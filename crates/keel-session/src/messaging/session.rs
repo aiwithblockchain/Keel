@@ -858,9 +858,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             storage_gate(&dir),
             ReadyOrigin::CommitOrImport,
+            crate::messaging::LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         Harness {
@@ -966,10 +968,12 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 Arc::clone(&self.gate),
                 ReadyOrigin::CommitOrImport,
+                crate::messaging::LoginBoundary::Resume,
                 Arc::new(
                     crate::SettingsStore::open(self.db_path.with_file_name("settings.json"), 60)
                         .expect("settings"),
                 ),
+                Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
             )
             .expect("service")
         }
@@ -1455,9 +1459,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             storage_gate(&dir),
             ReadyOrigin::CommitOrImport,
+            crate::messaging::LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         GatedHarness {
@@ -1640,10 +1646,12 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 storage_gate(&dir),
                 ReadyOrigin::CommitOrImport,
+                crate::messaging::LoginBoundary::Resume,
                 Arc::new(
                     crate::SettingsStore::open(dir.path().join("settings.json"), 60)
                         .expect("settings"),
                 ),
+                Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
             )
             .expect("service"),
         );
@@ -1744,10 +1752,12 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 storage_gate(&dir),
                 ReadyOrigin::CommitOrImport,
+                crate::messaging::LoginBoundary::Resume,
                 Arc::new(
                     crate::SettingsStore::open(dir.path().join("settings.json"), 60)
                         .expect("settings"),
                 ),
+                Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
             )
             .expect("service"),
         );
@@ -1894,10 +1904,12 @@ mod tests {
                 Arc::new(SystemClock::new()),
                 storage_gate(&dir),
                 ReadyOrigin::CommitOrImport,
+                crate::messaging::LoginBoundary::Resume,
                 Arc::new(
                     crate::SettingsStore::open(dir.path().join("settings.json"), 60)
                         .expect("settings"),
                 ),
+                Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
             )
             .expect("service"),
         );
@@ -2212,9 +2224,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             storage_gate(&dir),
             ReadyOrigin::CommitOrImport,
+            crate::messaging::LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
 
@@ -2564,10 +2578,12 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&harness.gate),
             ReadyOrigin::CommitOrImport,
+            crate::messaging::LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(harness.db_path.with_file_name("settings.json"), 60)
                     .expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         harness.vault.lock().expect("lock");

@@ -534,9 +534,11 @@ mod tests {
             Arc::clone(&clock) as Arc<dyn Clock>,
             gate,
             ReadyOrigin::CommitOrImport,
+            crate::messaging::LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         Harness {

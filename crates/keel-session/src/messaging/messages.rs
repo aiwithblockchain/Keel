@@ -234,7 +234,7 @@ fn attachments_from_media(media: &keel_core::envelope::MediaInner) -> Vec<Messag
             plaintext_size: attachment_plaintext_size(attachment),
             media_id: attachment.media_id.clone(),
             preview_media_id: None,
-            filename: None,
+            filename: attachment.filename.clone(),
             duration_ms: attachment.duration_ms.map(u64::from),
             width: attachment.width,
             height: attachment.height,

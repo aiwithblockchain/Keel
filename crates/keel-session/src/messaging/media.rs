@@ -1147,6 +1147,14 @@ impl MessagingService {
             } else {
                 stored.duration_ms
             },
+            filename: if variant == 0 {
+                request
+                    .filename
+                    .as_deref()
+                    .and_then(keel_core::envelope::normalize_attachment_filename)
+            } else {
+                None
+            },
             chunk_bytes: stored.chunk_bytes,
             chunks: stored.chunks,
         })

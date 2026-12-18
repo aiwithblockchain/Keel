@@ -1160,15 +1160,14 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            crate::messaging::LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::clone(&events) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service")
-        .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>)
-        .with_event_sink(
-            Arc::clone(&events) as Arc<dyn crate::messaging::events::MessagingEventSink>
-        );
+        .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>);
         Harness {
             vault,
             service,
@@ -1209,16 +1208,15 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&harness.gate),
             ReadyOrigin::CommitOrImport,
+            crate::messaging::LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(harness._dir.path().join("settings.json"), 60)
                     .expect("settings"),
             ),
+            Arc::clone(&events) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service")
-        .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>)
-        .with_event_sink(
-            Arc::clone(&events) as Arc<dyn crate::messaging::events::MessagingEventSink>
-        );
+        .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>);
         Restarted {
             service,
             ws,
@@ -1367,6 +1365,7 @@ mod tests {
             width: Some(1),
             height: Some(1),
             duration_ms: None,
+            filename: None,
             chunk_bytes: 4096,
             chunks: 1,
         };

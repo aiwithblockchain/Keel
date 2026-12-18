@@ -51,6 +51,7 @@ pub trait MessagingEventSink: Send + Sync {
 
 /// Used until the shell registers its platform emitter, and in tests without
 /// event assertions.
+#[allow(dead_code)]
 pub(crate) struct NoopSink;
 
 impl MessagingEventSink for NoopSink {

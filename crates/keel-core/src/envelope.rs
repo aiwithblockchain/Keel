@@ -344,6 +344,35 @@ pub const INNER_CONTROL: u64 = 6;
 /// unsigned values are clamped to this bound.
 pub const MAX_INNER_EXP_SECS: u64 = 604_800;
 
+/// Longest attachment display filename accepted in `atts[].fn` (UTF-8 bytes).
+pub const MAX_ATTACHMENT_FILENAME_BYTES: usize = 255;
+
+/// Normalizes an outbound attachment filename for `atts[].fn`: keep the
+/// basename (both `/` and `\` separate path components), strip control
+/// characters, require non-empty UTF-8 of at most 255 bytes. Invalid names
+/// are omitted by the encoder rather than rejecting the send.
+pub fn normalize_attachment_filename(raw: &str) -> Option<String> {
+    let basename = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let cleaned: String = basename
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    if cleaned.is_empty()
+        || cleaned == "."
+        || cleaned == ".."
+        || cleaned.len() > MAX_ATTACHMENT_FILENAME_BYTES
+    {
+        return None;
+    }
+    Some(cleaned)
+}
+
+fn valid_inbound_attachment_filename(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_ATTACHMENT_FILENAME_BYTES
+        && !text.chars().any(char::is_control)
+}
+
 /// One attachment inside an encrypted media payload (`atts` entry).
 #[derive(Clone, PartialEq, Eq)]
 pub struct InnerAttachment {
@@ -365,6 +394,8 @@ pub struct InnerAttachment {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub duration_ms: Option<u32>,
+    /// `fn`: optional display filename; main variant (`v=0`) only.
+    pub filename: Option<String>,
     pub chunk_bytes: u32,
     pub chunks: u32,
 }
@@ -383,6 +414,10 @@ impl fmt::Debug for InnerAttachment {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("duration_ms", &self.duration_ms)
+            .field(
+                "filename",
+                &self.filename.as_ref().map(|_| "<redacted>"),
+            )
             .field("chunk_bytes", &self.chunk_bytes)
             .field("chunks", &self.chunks)
             .finish()
@@ -394,6 +429,9 @@ impl Zeroize for InnerAttachment {
         self.content_key.zeroize();
         self.header.zeroize();
         self.mime.zeroize();
+        if let Some(filename) = &mut self.filename {
+            filename.zeroize();
+        }
     }
 }
 
@@ -623,6 +661,14 @@ pub fn media_inner_with_exp(
             if let Some(duration) = attachment.duration_ms {
                 fields.push(("dur", Value::from(u64::from(duration))));
             }
+            if attachment.variant == 0
+                && let Some(filename) = attachment
+                    .filename
+                    .as_deref()
+                    .and_then(normalize_attachment_filename)
+            {
+                fields.push(("fn", Value::Text(filename)));
+            }
             cbor::canonical_value_map(fields)
         })
         .collect();
@@ -657,7 +703,8 @@ pub fn parse_inner_with_meta(bytes: &[u8]) -> Result<ParsedInner, EnvelopeError>
         }
     }
 
-    let value = ZeroizedValue(cbor::decode(bytes).ok_or(EnvelopeError::InvalidCbor)?);
+    let decoded = decode_tolerant_inner(bytes).ok_or(EnvelopeError::InvalidCbor)?;
+    let value = ZeroizedValue(decoded);
     let Value::Map(entries) = &value.0 else {
         return Err(EnvelopeError::NotAMap);
     };
@@ -763,6 +810,14 @@ fn parse_payload(entries: &[(Value, Value)], kind: u64) -> Result<InnerPayload, 
                 let width = optional_u32(fields, "w")?;
                 let height = optional_u32(fields, "h")?;
                 let duration_ms = optional_u32(fields, "dur")?;
+                let filename = if variant == 0 {
+                    field(fields, "fn")
+                        .and_then(as_text)
+                        .filter(|text| valid_inbound_attachment_filename(text))
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
                 let chunk_bytes = field(fields, "chunk")
                     .and_then(as_u64)
                     .and_then(|value| u32::try_from(value).ok())
@@ -783,6 +838,7 @@ fn parse_payload(entries: &[(Value, Value)], kind: u64) -> Result<InnerPayload, 
                     width,
                     height,
                     duration_ms,
+                    filename,
                     chunk_bytes,
                     chunks,
                 });
@@ -811,6 +867,196 @@ fn parse_payload(entries: &[(Value, Value)], kind: u64) -> Result<InnerPayload, 
         }
         other => Ok(InnerPayload::Unsupported(other)),
     }
+}
+
+/// Decodes an inner payload. Malformed CBOR is rejected, except that an
+/// attachment `fn` value carrying invalid UTF-8 is dropped (replaced with
+/// null so the parser ignores the key) instead of rejecting the frame.
+fn decode_tolerant_inner(bytes: &[u8]) -> Option<Value> {
+    if let Some(value) = cbor::decode(bytes) {
+        return Some(value);
+    }
+    let mut sanitized = sanitize_invalid_fn_text(bytes)?;
+    let decoded = cbor::decode(&sanitized);
+    sanitized.zeroize();
+    decoded
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CborRole {
+    Normal,
+    TopMap,
+    AttsArray,
+    AttachmentMap,
+    FnValue,
+}
+
+const MAX_RAW_CBOR_DEPTH: usize = 256;
+
+struct RawCbor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> RawCbor<'a> {
+    fn parse_head(&mut self) -> Option<(u8, bool, u64)> {
+        let initial = *self.bytes.get(self.pos)?;
+        self.pos += 1;
+        let major = initial >> 5;
+        let info = initial & 0x1f;
+        if info == 31 {
+            return matches!(major, 2 | 3 | 4 | 5).then_some((major, true, 0));
+        }
+        let len = match info {
+            0..=23 => u64::from(info),
+            24 => u64::from(self.take(1)?[0]),
+            25 => {
+                let bytes = self.take(2)?;
+                u64::from(u16::from_be_bytes([bytes[0], bytes[1]]))
+            }
+            26 => {
+                let bytes = self.take(4)?;
+                u64::from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            }
+            27 => {
+                let bytes = self.take(8)?;
+                u64::from_be_bytes([
+                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                    bytes[7],
+                ])
+            }
+            _ => return None,
+        };
+        Some((major, false, len))
+    }
+
+    fn take(&mut self, len: u64) -> Option<&'a [u8]> {
+        let len = usize::try_from(len).ok()?;
+        let end = self.pos.checked_add(len)?;
+        let slice = self.bytes.get(self.pos..end)?;
+        self.pos = end;
+        Some(slice)
+    }
+
+    fn copy_item(
+        &mut self,
+        out: &mut Vec<u8>,
+        role: CborRole,
+        changed: &mut bool,
+        depth: usize,
+    ) -> Option<()> {
+        let start = self.pos;
+        let (major, indefinite, len) = self.parse_head()?;
+        if indefinite {
+            return None;
+        }
+        let head_end = self.pos;
+        match major {
+            0 | 1 | 7 => {
+                out.extend_from_slice(&self.bytes[start..self.pos]);
+            }
+            2 => {
+                self.take(len)?;
+                out.extend_from_slice(&self.bytes[start..self.pos]);
+            }
+            3 => {
+                let payload = self.take(len)?;
+                if role == CborRole::FnValue && std::str::from_utf8(payload).is_err() {
+                    out.push(0xf6);
+                    *changed = true;
+                } else {
+                    out.extend_from_slice(&self.bytes[start..self.pos]);
+                }
+            }
+            4 => {
+                let child_depth = depth.checked_add(1)?;
+                if child_depth > MAX_RAW_CBOR_DEPTH {
+                    return None;
+                }
+                out.extend_from_slice(&self.bytes[start..head_end]);
+                let child_role = if role == CborRole::AttsArray {
+                    CborRole::AttachmentMap
+                } else {
+                    CborRole::Normal
+                };
+                for _ in 0..len {
+                    self.copy_item(out, child_role, changed, child_depth)?;
+                }
+            }
+            5 => {
+                let child_depth = depth.checked_add(1)?;
+                if child_depth > MAX_RAW_CBOR_DEPTH {
+                    return None;
+                }
+                out.extend_from_slice(&self.bytes[start..head_end]);
+                for _ in 0..len {
+                    let key_start = self.pos;
+                    self.copy_item(out, CborRole::Normal, changed, child_depth)?;
+                    let key = raw_text_item(&self.bytes[key_start..self.pos]);
+                    let value_role = match (role, key) {
+                        (CborRole::TopMap, Some("atts")) => CborRole::AttsArray,
+                        (CborRole::AttachmentMap, Some("fn")) => CborRole::FnValue,
+                        _ => CborRole::Normal,
+                    };
+                    self.copy_item(out, value_role, changed, child_depth)?;
+                }
+            }
+            6 => {
+                let child_depth = depth.checked_add(1)?;
+                if child_depth > MAX_RAW_CBOR_DEPTH {
+                    return None;
+                }
+                out.extend_from_slice(&self.bytes[start..head_end]);
+                self.copy_item(out, CborRole::Normal, changed, child_depth)?;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+fn raw_text_item(raw: &[u8]) -> Option<&str> {
+    let initial = *raw.first()?;
+    if initial >> 5 != 3 {
+        return None;
+    }
+    let info = initial & 0x1f;
+    let (len, offset): (usize, usize) = match info {
+        0..=23 => (usize::from(info), 1),
+        24 => (usize::from(*raw.get(1)?), 2),
+        25 => {
+            let bytes = raw.get(1..3)?;
+            (usize::from(u16::from_be_bytes([bytes[0], bytes[1]])), 3)
+        }
+        26 => {
+            let bytes = raw.get(1..5)?;
+            (
+                usize::try_from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                    .ok()?,
+                5,
+            )
+        }
+        _ => return None,
+    };
+    let payload = raw.get(offset..offset.checked_add(len)?)?;
+    if offset.checked_add(len)? != raw.len() {
+        return None;
+    }
+    std::str::from_utf8(payload).ok()
+}
+
+/// Rewrites a copy of `bytes` replacing an invalid-UTF-8 `fn` text value in
+/// an `atts` attachment map with CBOR null. Returns `None` when no such value
+/// was found, so unrelated malformed inputs keep failing closed.
+fn sanitize_invalid_fn_text(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut cursor = RawCbor { bytes, pos: 0 };
+    let mut out = Zeroizing::new(Vec::with_capacity(bytes.len() + 8));
+    let mut changed = false;
+    cursor.copy_item(&mut *out, CborRole::TopMap, &mut changed, 0)?;
+    if cursor.pos != bytes.len() || !changed {
+        return None;
+    }
+    Some(std::mem::take(&mut *out))
 }
 
 fn field<'a>(entries: &'a [(Value, Value)], key: &str) -> Option<&'a Value> {
@@ -1199,6 +1445,7 @@ mod tests {
             width: Some(640),
             height: Some(480),
             duration_ms: None,
+            filename: None,
             chunk_bytes: crate::media_stream::CHUNK_BYTES as u32,
             chunks: 1,
         };
@@ -1219,6 +1466,300 @@ mod tests {
         assert_eq!(inner.kind, INNER_IMAGE);
         assert_eq!(inner.caption.as_deref(), Some("cap"));
         assert_eq!(inner.attachments, vec![attachment]);
+    }
+
+    #[test]
+    fn filename_vector_uses_canonical_encoding_and_redacts_debug() {
+        let raw = std::fs::read_to_string(VECTORS).expect("suite1 vectors");
+        let document: serde_json::Value = serde_json::from_str(&raw).expect("vectors json");
+        let vectors = document["vectors"].as_array().expect("vectors");
+        assert_eq!(vectors.len(), 5, "all five suite1 vectors stay present");
+        let vector = vectors
+            .iter()
+            .find(|vector| vector["name"] == "suite1-media-filename")
+            .expect("filename vector");
+        let inner_bytes = hex_field(&vector["inputs"], "inner_payload_hex");
+
+        let parsed = parse_inner_with_meta(&inner_bytes).expect("filename inner");
+        assert_eq!(parsed.exp, Some(604_800));
+        let InnerPayload::Media(media) = parsed.payload else {
+            panic!("expected media");
+        };
+        assert_eq!(media.attachments.len(), 1);
+        assert_eq!(media.attachments[0].filename.as_deref(), Some("photo.jpg"));
+
+        let mut attachment = media.attachments[0].clone();
+        attachment.filename = Some("photo.jpg".into());
+        let built = media_inner_with_exp(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&attachment),
+            None,
+            Some(604_800),
+        );
+        assert_eq!(hex::encode(&*built), hex::encode(&inner_bytes));
+
+        // The canonical map order places `fn` after `w` and before `sz`.
+        let decoded = cbor::decode(&built).expect("decode built");
+        let Value::Map(entries) = decoded else {
+            panic!("inner map");
+        };
+        let Value::Array(atts) = field(&entries, "atts").expect("atts") else {
+            panic!("atts array");
+        };
+        let Value::Map(att) = &atts[0] else {
+            panic!("attachment map");
+        };
+        let keys: Vec<&str> = att
+            .iter()
+            .filter_map(|(key, _)| match key {
+                Value::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let fn_index = keys.iter().position(|key| *key == "fn").expect("fn key");
+        let w_index = keys.iter().position(|key| *key == "w").expect("w key");
+        let sz_index = keys.iter().position(|key| *key == "sz").expect("sz key");
+        assert!(w_index < fn_index && fn_index < sz_index, "{keys:?}");
+
+        let debug = format!("{attachment:?}");
+        assert!(!debug.contains("photo.jpg"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn attachment_filename_outbound_sanitizes_and_invalid_inbound_is_ignored() {
+        assert_eq!(
+            normalize_attachment_filename("photo.jpg").as_deref(),
+            Some("photo.jpg")
+        );
+        assert_eq!(
+            normalize_attachment_filename("dir/sub/photo.jpg").as_deref(),
+            Some("photo.jpg")
+        );
+        assert_eq!(
+            normalize_attachment_filename("C:\\Users\\a\\photo.jpg").as_deref(),
+            Some("photo.jpg")
+        );
+        assert_eq!(
+            normalize_attachment_filename("pho\x00to\n.jpg").as_deref(),
+            Some("photo.jpg")
+        );
+        assert_eq!(
+            normalize_attachment_filename("照片😀.jpg").as_deref(),
+            Some("照片😀.jpg")
+        );
+        assert_eq!(normalize_attachment_filename("dir/"), None);
+        assert_eq!(normalize_attachment_filename("\\dir\\"), None);
+        assert_eq!(normalize_attachment_filename("."), None);
+        assert_eq!(normalize_attachment_filename("dir/.."), None);
+        assert_eq!(normalize_attachment_filename("\x00\n"), None);
+        assert_eq!(normalize_attachment_filename(""), None);
+        let max_ok = "a".repeat(MAX_ATTACHMENT_FILENAME_BYTES);
+        assert_eq!(
+            normalize_attachment_filename(&max_ok).as_deref(),
+            Some(max_ok.as_str())
+        );
+        let too_long = "a".repeat(MAX_ATTACHMENT_FILENAME_BYTES + 1);
+        assert_eq!(normalize_attachment_filename(&too_long), None);
+
+        // Outbound builder omits invalid, empty, overlong and preview filenames.
+        let bare = media_inner(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&sample_attachment()),
+        );
+        for bad in [
+            None,
+            Some("".to_owned()),
+            Some(too_long.clone()),
+            Some("dir/".to_owned()),
+            Some("\x00\n".to_owned()),
+        ] {
+            let mut attachment = sample_attachment();
+            attachment.filename = bad;
+            let built = media_inner(INNER_IMAGE, Some("cap"), std::slice::from_ref(&attachment));
+            assert_eq!(*built, *bare, "invalid outbound fn must be omitted");
+        }
+        let mut preview = sample_attachment();
+        preview.variant = 1;
+        let preview_bare = media_inner(INNER_IMAGE, Some("cap"), std::slice::from_ref(&preview));
+        preview.filename = Some("photo.jpg".into());
+        assert_eq!(
+            *media_inner(INNER_IMAGE, Some("cap"), std::slice::from_ref(&preview)),
+            *preview_bare,
+            "preview variants never emit fn"
+        );
+        let mut sanitized = sample_attachment();
+        sanitized.filename = Some("../dir/ph\x00oto.jpg".into());
+        let built = media_inner(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&sanitized),
+        );
+        let parsed = parse_inner(&built).expect("sanitized parse");
+        let InnerPayload::Media(media) = parsed else {
+            panic!("media");
+        };
+        assert_eq!(media.attachments[0].filename.as_deref(), Some("photo.jpg"));
+
+        // Inbound fn validation: valid main only; bad types/lengths/control/
+        // empty/preview are ignored without rejecting the frame.
+        let build_with_fn = |variant: u8, value: Value| {
+            let mut attachment = sample_attachment();
+            attachment.variant = variant;
+            let mut fields = vec![
+                ("aid", Value::Text(attachment.attachment_id.clone())),
+                ("v", Value::from(u64::from(attachment.variant))),
+                ("obj", Value::Text(attachment.media_id.clone())),
+                ("k", Value::Bytes(attachment.content_key.to_vec())),
+                ("hdr", Value::Bytes(attachment.header.clone())),
+                ("sz", Value::from(attachment.ciphertext_size)),
+                ("mime", Value::Text(attachment.mime.clone())),
+                ("chunk", Value::from(u64::from(attachment.chunk_bytes))),
+                ("chunks", Value::from(u64::from(attachment.chunks))),
+                ("fn", value),
+            ];
+            // Keep fields unique; build inner map directly.
+            let _ = &mut fields;
+            let att = cbor::canonical_value_map(fields);
+            cbor::canonical_map(vec![
+                ("t", Value::from(INNER_IMAGE)),
+                ("atts", Value::Array(vec![att])),
+            ])
+        };
+        let parse_filename = |bytes: &[u8]| -> Option<String> {
+            let parsed = parse_inner_with_meta(bytes).expect("frame must not be rejected");
+            let InnerPayload::Media(media) = parsed.payload else {
+                panic!("media");
+            };
+            media.attachments[0].filename.clone()
+        };
+        assert_eq!(
+            parse_filename(&build_with_fn(0, Value::Text("photo.jpg".into()))).as_deref(),
+            Some("photo.jpg")
+        );
+        assert_eq!(parse_filename(&build_with_fn(0, Value::from(5u64))), None);
+        assert_eq!(
+            parse_filename(&build_with_fn(0, Value::Bytes(b"photo.jpg".to_vec()))),
+            None
+        );
+        assert_eq!(
+            parse_filename(&build_with_fn(0, Value::Text(too_long))),
+            None
+        );
+        assert_eq!(
+            parse_filename(&build_with_fn(0, Value::Text("bad\nname".into()))),
+            None
+        );
+        assert_eq!(
+            parse_filename(&build_with_fn(0, Value::Text(String::new()))),
+            None
+        );
+        assert_eq!(
+            parse_filename(&build_with_fn(1, Value::Text("photo.jpg".into()))),
+            None,
+            "preview fn is not exposed"
+        );
+        // A v8-style frame without fn still parses with no filename.
+        let mut no_fn = sample_attachment();
+        no_fn.filename = None;
+        let no_fn_bytes = media_inner(INNER_IMAGE, Some("cap"), std::slice::from_ref(&no_fn));
+        assert_eq!(parse_filename(&no_fn_bytes), None);
+
+        // Invalid UTF-8 inside fn is dropped as well (frame accepted).
+        let mut invalid_utf8_attachment = sample_attachment();
+        invalid_utf8_attachment.filename = Some("abcdefghi".into());
+        let valid_bytes = media_inner(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&invalid_utf8_attachment),
+        );
+        let needle = b"abcdefghi";
+        let position = valid_bytes
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("fn payload");
+        let mut invalid_bytes = valid_bytes.to_vec();
+        invalid_bytes[position..position + needle.len()]
+            .copy_from_slice(&[0xff, 0xfe, 0xfd, 0xfc, 0xfb, 0xfa, 0xf9, 0xf8, 0xf7]);
+        assert!(cbor::decode(&invalid_bytes).is_none());
+        assert_eq!(parse_filename(&invalid_bytes), None);
+
+        // Invalid UTF-8 outside fn still rejects the frame (fail closed).
+        let mut top_level = sample_attachment();
+        top_level.filename = None;
+        let bytes = media_inner(INNER_IMAGE, Some("abcdefghi"), std::slice::from_ref(&top_level));
+        let position = bytes
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("caption payload");
+        let mut bad_caption = bytes.to_vec();
+        bad_caption[position..position + needle.len()][0] = 0xff;
+        assert_eq!(
+            parse_inner_with_meta(&bad_caption),
+            Err(EnvelopeError::InvalidCbor)
+        );
+    }
+
+    #[test]
+    fn deeply_nested_cbor_is_rejected_without_exhausting_the_stack() {
+        for depth in [512usize, 10_000] {
+            let mut arrays = vec![0x81u8; depth];
+            arrays.push(0x00);
+            assert_eq!(
+                parse_inner_with_meta(&arrays),
+                Err(EnvelopeError::InvalidCbor),
+                "nested arrays depth {depth}"
+            );
+
+            let mut maps = Vec::with_capacity(depth * 3 + 1);
+            for _ in 0..depth {
+                maps.extend_from_slice(&[0xa1, 0x00]);
+            }
+            maps.push(0x00);
+            assert_eq!(
+                parse_inner_with_meta(&maps),
+                Err(EnvelopeError::InvalidCbor),
+                "nested maps depth {depth}"
+            );
+        }
+    }
+
+    #[test]
+    fn fn_tolerance_accepts_nesting_within_the_depth_limit() {
+        let mut attachment = sample_attachment();
+        attachment.filename = Some("abcdefghi".into());
+        let mut bytes = media_inner(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&attachment),
+        )
+        .to_vec();
+        let needle = b"abcdefghi";
+        let position = bytes
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("fn payload");
+        bytes[position..position + needle.len()]
+            .copy_from_slice(&[0xff, 0xfe, 0xfd, 0xfc, 0xfb, 0xfa, 0xf9, 0xf8, 0xf7]);
+        assert!(cbor::decode(&bytes).is_none());
+
+        // Add an unknown key holding 255 nested arrays: with the top map this
+        // reaches the 256-container limit; the invalid-UTF-8 `fn` must still
+        // be sanitized and the frame accepted.
+        assert_eq!(bytes[0], 0xa3, "media inner map starts with three entries");
+        bytes[0] = 0xa4;
+        bytes.extend_from_slice(&[0x61, b'x']);
+        bytes.extend(std::iter::repeat_n(0x81u8, 255));
+        bytes.push(0x00);
+        let parsed = parse_inner_with_meta(&bytes).expect("depth-256 frame");
+        let InnerPayload::Media(media) = parsed.payload else {
+            panic!("media payload");
+        };
+        assert_eq!(media.attachments.len(), 1);
+        assert_eq!(media.attachments[0].filename, None);
+        assert_eq!(media.caption.as_deref(), Some("cap"));
     }
 
     #[test]
@@ -1268,6 +1809,7 @@ mod tests {
             width: Some(640),
             height: Some(480),
             duration_ms: None,
+            filename: None,
             chunk_bytes: crate::media_stream::CHUNK_BYTES as u32,
             chunks: 1,
         };
@@ -1304,6 +1846,7 @@ mod tests {
             width: None,
             height: None,
             duration_ms: None,
+            filename: None,
             chunk_bytes: crate::media_stream::CHUNK_BYTES as u32,
             chunks: 1,
         }
@@ -1416,6 +1959,10 @@ mod tests {
         assert_eq!(parsed.payload, InnerPayload::Text("hello".into()));
         assert_eq!(parsed.profile, Some(profile.clone()));
         assert_eq!(parsed.exp, Some(86_400));
+        let three_days = text_inner_with_exp("hello", Some(&profile), Some(259_200));
+        let parsed = parse_inner_with_meta(&three_days).expect("text 3d exp");
+        assert_eq!(parsed.exp, Some(259_200));
+        assert_ne!(three_days, text_inner_with_exp("hello", Some(&profile), None));
         assert_eq!(
             parse_inner(&text).expect("payload"),
             InnerPayload::Text("hello".into())
@@ -1463,6 +2010,17 @@ mod tests {
         );
         let parsed = parse_inner_with_meta(&media).expect("media exp");
         assert_eq!(parsed.exp, Some(604_800));
+        let media_3d = media_inner_with_exp(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&attachment),
+            None,
+            Some(259_200),
+        );
+        assert_eq!(
+            parse_inner_with_meta(&media_3d).expect("media 3d").exp,
+            Some(259_200)
+        );
         assert!(matches!(parsed.payload, InnerPayload::Media(_)));
         assert_eq!(parsed.profile, Some(profile.clone()));
 
@@ -1494,6 +2052,7 @@ mod tests {
         for (raw, expected) in [
             (1u64, Some(1)),
             (86_400, Some(86_400)),
+            (259_200, Some(259_200)),
             (604_800, Some(604_800)),
             (604_801, Some(604_800)),
             (u64::MAX, Some(604_800)),
@@ -1545,6 +2104,15 @@ mod tests {
         assert_eq!(
             parse_inner_with_meta(&media).expect("media").exp,
             Some(604_800)
+        );
+        let media_3d = cbor::canonical_map(vec![
+            ("t", Value::from(INNER_IMAGE)),
+            ("atts", Value::Array(vec![])),
+            ("exp", Value::from(259_200u64)),
+        ]);
+        assert_eq!(
+            parse_inner_with_meta(&media_3d).expect("media 3d").exp,
+            Some(259_200)
         );
     }
 

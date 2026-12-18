@@ -62,7 +62,7 @@ use crate::storage::GuardedError;
 use crate::{LockSignal, NetworkGate, SettingsStore, StorageGate, VaultSession};
 use clock::Clock;
 use db::{DbError, MessageDb, commit_guarded};
-use events::{MessagingEvent, MessagingEventSink, NoopSink};
+use events::{MessagingEvent, MessagingEventSink};
 use session::SessionState;
 use tokens::RefreshTokenStore;
 use transport::HttpTransport;
@@ -181,6 +181,12 @@ fn remove_temp_paths(paths: &[PathBuf]) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_BOUNDARY_POST_VERIFY_EPOCH_FAIL: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 #[derive(Default)]
 struct CleanupBatch {
     message_ids: Vec<String>,
@@ -220,6 +226,89 @@ fn cleanup_expired_rows_in_tx(
             .map_err(DbError::Sqlite)?;
         let rows = statement
             .query_map(rusqlite::params![now, limit], |row| row.get(0))
+            .map_err(DbError::Sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(DbError::Sqlite)?);
+        }
+        out
+    };
+    for id in ids {
+        let changed = transaction
+            .execute(
+                "UPDATE messages SET deleted_at = ?1, envelope = NULL, local_blob = NULL, \
+                 nonce = NULL, unread = 0, inbound_placeholder = NULL, failure_kind = NULL \
+                 WHERE id = ?2 AND deleted_at IS NULL",
+                rusqlite::params![now, &id],
+            )
+            .map_err(DbError::Sqlite)?;
+        if changed == 0 {
+            continue;
+        }
+        let media: Vec<(Option<String>, Option<String>)> = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT media_id, ciphertext_path FROM media_objects WHERE message_id = ?1",
+                )
+                .map_err(DbError::Sqlite)?;
+            let rows = statement
+                .query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(DbError::Sqlite)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(DbError::Sqlite)?);
+            }
+            out
+        };
+        for (media_id, ciphertext_path) in media {
+            if let Some(media_id) = media_id {
+                CleanupBatch::push_unique(&mut batch.media_ids, media_id);
+            }
+            if let Some(path) = ciphertext_path {
+                CleanupBatch::push_unique(&mut batch.media_paths, path);
+            }
+        }
+        transaction
+            .execute("DELETE FROM media_objects WHERE message_id = ?1", [&id])
+            .map_err(DbError::Sqlite)?;
+        CleanupBatch::push_unique(&mut batch.message_ids, id);
+    }
+    Ok(batch)
+}
+
+/// Tombstones up to `limit` surviving rows with `local_seq <= watermark` (all
+/// peers, directions, kinds and statuses) and deletes their media_objects rows
+/// inside the caller's transaction. The watermark is captured from
+/// `MAX(local_seq)` on the first batch. No file I/O happens here.
+fn cleanup_boundary_rows_in_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    now_ms: u64,
+    watermark: &mut Option<i64>,
+    limit: i64,
+) -> Result<CleanupBatch, DbError> {
+    let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let watermark_value = match *watermark {
+        Some(value) => value,
+        None => {
+            let value: i64 = transaction
+                .query_row("SELECT COALESCE(MAX(local_seq), 0) FROM messages", [], |row| {
+                    row.get(0)
+                })
+                .map_err(DbError::Sqlite)?;
+            *watermark = Some(value);
+            value
+        }
+    };
+    let mut batch = CleanupBatch::default();
+    let ids: Vec<String> = {
+        let mut statement = transaction
+            .prepare(
+                "SELECT id FROM messages WHERE deleted_at IS NULL AND local_seq <= ?1 \
+                 ORDER BY local_seq ASC LIMIT ?2",
+            )
+            .map_err(DbError::Sqlite)?;
+        let rows = statement
+            .query_map(rusqlite::params![watermark_value, limit], |row| row.get(0))
             .map_err(DbError::Sqlite)?;
         let mut out = Vec::new();
         for row in rows {
@@ -439,6 +528,223 @@ impl MessagingService {
         if self.gate.epoch() == epoch && !self.expiry_cancel.is_cancelled() {
             checkpoint_wal_guarded(&self.db, &self.gate, epoch);
             self.emit_expired_batch(&batch);
+        }
+    }
+}
+
+impl MessagingService {
+    /// Detaches any temp views registered for `media_ids` from the in-memory
+    /// handle map, appending their paths to `temp_paths` (deduplicated).
+    fn drain_batch_handles(&self, media_ids: &[String], temp_paths: &mut Vec<PathBuf>) {
+        let mut handles = self
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for media_id in media_ids {
+            if let Some(path) = handles.remove(media_id)
+                && !temp_paths.iter().any(|existing| existing == &path)
+            {
+                temp_paths.push(path);
+            }
+        }
+    }
+
+    /// Phase B for one committed NextLogin boundary batch. Runs under the gate
+    /// read side + media_ops, mirrors B1 `finish_startup_batch`, re-checks
+    /// residual handles, and returns whether the full cleanup path completed
+    /// (so the caller may checkpoint). Never returns an error: every failure
+    /// only does best-effort cleanup and logs a count.
+    fn boundary_phase_b_cleanup(&self, batch: &CleanupBatch, epoch: u64) -> bool {
+        let gate = Arc::clone(self.gate());
+        let guard = match gate.read() {
+            Ok(guard) => guard,
+            Err(_) => {
+                log_cleanup_failure("startup_b_gate_failed", 1);
+                // Without a read guard there is no safe fence to re-check
+                // handles under; mirror B1 and only drop the batch's own temp
+                // views.
+                remove_temp_paths(&batch.temp_paths);
+                return false;
+            }
+        };
+        if guard.check_epoch(epoch).is_err() {
+            log_cleanup_failure("startup_b_epoch_failed", 1);
+            // The read guard is held, so read → media_ops is the legal order
+            // to re-check and drain any residual handles registered between
+            // Phase A and Phase B.
+            let media_guard = lock_media_ops(&self.media_ops);
+            let mut temp_paths = batch.temp_paths.clone();
+            self.drain_batch_handles(&batch.media_ids, &mut temp_paths);
+            remove_temp_paths(&temp_paths);
+            drop(media_guard);
+            drop(guard);
+            return false;
+        }
+        let media_guard = lock_media_ops(&self.media_ops);
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let verified = self
+            .db
+            .with_connection_guarded(&gate, epoch, |connection, inner_guard| {
+                let transaction = connection.transaction()?;
+                for id in &batch.message_ids {
+                    transaction.execute(
+                        "UPDATE messages SET deleted_at = COALESCE(deleted_at, ?1), \
+                         envelope = NULL, local_blob = NULL, nonce = NULL, unread = 0, \
+                         inbound_placeholder = NULL, failure_kind = NULL \
+                         WHERE id = ?2 AND deleted_at IS NOT NULL",
+                        rusqlite::params![now, id],
+                    )?;
+                    transaction.execute("DELETE FROM media_objects WHERE message_id = ?1", [id])?;
+                }
+                commit_guarded(transaction, inner_guard, epoch)?;
+                Ok(())
+            });
+        if verified.is_err() {
+            log_cleanup_failure("startup_b_verify_failed", 1);
+            let mut temp_paths = batch.temp_paths.clone();
+            self.drain_batch_handles(&batch.media_ids, &mut temp_paths);
+            remove_temp_paths(&temp_paths);
+            drop(media_guard);
+            drop(guard);
+            return false;
+        }
+        let post_verify_epoch_ok = guard.check_epoch(epoch).is_ok() && {
+            #[cfg(test)]
+            {
+                FORCE_BOUNDARY_POST_VERIFY_EPOCH_FAIL.with(|flag| !flag.replace(false))
+            }
+            #[cfg(not(test))]
+            {
+                true
+            }
+        };
+        if !post_verify_epoch_ok {
+            log_cleanup_failure("startup_b_epoch_failed", 1);
+            let mut temp_paths = batch.temp_paths.clone();
+            self.drain_batch_handles(&batch.media_ids, &mut temp_paths);
+            remove_temp_paths(&temp_paths);
+            drop(media_guard);
+            drop(guard);
+            return false;
+        }
+        let mut temp_paths = batch.temp_paths.clone();
+        self.drain_batch_handles(&batch.media_ids, &mut temp_paths);
+        for relative in &batch.media_paths {
+            self.media_files.remove(relative);
+        }
+        remove_temp_paths(&temp_paths);
+        drop(media_guard);
+        drop(guard);
+        true
+    }
+
+    /// Finishes one committed boundary batch: Phase B is best effort, then
+    /// (after all locks are released) an eligible checkpoint and exactly one
+    /// `messages-expired` logical event from the committed batch, even when
+    /// Phase B failed, the epoch moved or the service was cancelled.
+    fn finish_boundary_batch_with<F: FnOnce()>(&self, batch: CleanupBatch, after_cleanup: F) {
+        if batch.is_empty() {
+            return;
+        }
+        let epoch = self.storage_epoch();
+        let checkpoint_eligible = self.boundary_phase_b_cleanup(&batch, epoch);
+        after_cleanup();
+        if checkpoint_eligible && self.gate.epoch() == epoch && !self.expiry_cancel.is_cancelled() {
+            checkpoint_wal_guarded(&self.db, &self.gate, epoch);
+        }
+        self.emit_expired_batch(&batch);
+    }
+
+    fn finish_boundary_batch(&self, batch: CleanupBatch) {
+        self.finish_boundary_batch_with(batch, || {});
+    }
+
+    fn abort_login_boundary_cleanup(&self, error: CommandError) -> CommandError {
+        log_cleanup_failure("startup_a_failed", 1);
+        self.db.close();
+        error
+    }
+
+    /// Phase A for one NextLogin boundary batch: under the caller's storage
+    /// write lease, tombstone up to 200 rows with `local_seq <= watermark`,
+    /// commit, then detach the batch's in-memory temp handles while still
+    /// holding `media_ops`. No file I/O or checkpoint happens here.
+    fn run_boundary_phase_a(&self, watermark: &mut Option<i64>) -> Result<CleanupBatch, DbError> {
+        let media_guard = lock_media_ops(&self.media_ops);
+        let now = self.clock.now_ms();
+        let result = self.db.with_connection(|connection| {
+            let transaction = connection.transaction()?;
+            let batch =
+                cleanup_boundary_rows_in_tx(&transaction, now, watermark, EXPIRY_BATCH_ROWS)?;
+            transaction.commit()?;
+            Ok(batch)
+        });
+        match result {
+            Ok(mut batch) => {
+                if !batch.is_empty() {
+                    let mut temp_paths = Vec::new();
+                    self.drain_batch_handles(&batch.media_ids, &mut temp_paths);
+                    batch.temp_paths = temp_paths;
+                }
+                drop(media_guard);
+                Ok(batch)
+            }
+            Err(error) => {
+                drop(media_guard);
+                Err(error)
+            }
+        }
+    }
+
+    /// Login-boundary full local cleanup (NextLogin, setting 0). Runs after
+    /// `assemble` releases the outer write lease and before the service is
+    /// returned; every batch takes and releases its own lease around Phase A,
+    /// then runs Phase B and emits the committed batch's event lock-free.
+    fn run_login_boundary_cleanup(&self) -> Result<(), CommandError> {
+        let expected_epoch = self.storage_epoch();
+        let mut watermark: Option<i64> = None;
+        loop {
+            if self.gate.epoch() != expected_epoch {
+                return Err(self.abort_login_boundary_cleanup(vault_locked_error()));
+            }
+            if self.expiry_cancel.is_cancelled() {
+                return Err(self.abort_login_boundary_cleanup(internal_error()));
+            }
+            let lease = match self.gate.maintenance_lease() {
+                Ok(lease) => lease,
+                Err(_) => return Err(self.abort_login_boundary_cleanup(internal_error())),
+            };
+            if lease.epoch() != expected_epoch {
+                drop(lease);
+                return Err(self.abort_login_boundary_cleanup(vault_locked_error()));
+            }
+            if self.expiry_cancel.is_cancelled() {
+                drop(lease);
+                return Err(self.abort_login_boundary_cleanup(internal_error()));
+            }
+            let batch_result = self.run_boundary_phase_a(&mut watermark);
+            drop(lease);
+            let batch = match batch_result {
+                Ok(batch) => batch,
+                Err(_) => return Err(self.abort_login_boundary_cleanup(internal_error())),
+            };
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let selected_full_batch =
+                batch.message_ids.len() == usize::try_from(EXPIRY_BATCH_ROWS).unwrap_or(usize::MAX);
+
+            self.finish_boundary_batch(batch);
+
+            if self.gate.epoch() != expected_epoch {
+                return Err(self.abort_login_boundary_cleanup(vault_locked_error()));
+            }
+            if self.expiry_cancel.is_cancelled() {
+                return Err(self.abort_login_boundary_cleanup(internal_error()));
+            }
+            if !selected_full_batch {
+                return Ok(());
+            }
         }
     }
 }
@@ -811,6 +1117,15 @@ fn register_messaging_lock_hook(
     }));
 }
 
+/// Why a new service is being opened: a login boundary (cold start, logout /
+/// session invalidation then login) may trigger the local-only NextLogin
+/// cleanup when the setting is 0; Resume (locks, soft lock) never does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginBoundary {
+    NewLogin,
+    Resume,
+}
+
 /// Why the service is being built (design §5.2).
 ///
 /// Both origins build the same readiness set — database open + migrate, media
@@ -906,6 +1221,7 @@ impl MessagingService {
         clock: Arc<dyn Clock>,
         gate: Arc<StorageGate>,
         settings: Arc<SettingsStore>,
+        events: Arc<dyn MessagingEventSink>,
     ) -> Result<Self, CommandError> {
         let epoch = gate.epoch();
         let db = Arc::new(MessageDb::open(db_path)?);
@@ -973,7 +1289,7 @@ impl MessagingService {
             network,
             http,
             ws: Arc::new(TungsteniteConnector::new()),
-            events: Arc::new(Mutex::new(Arc::new(NoopSink))),
+            events: Arc::new(Mutex::new(events)),
             base_url,
             session,
             refresh_guard: tokio::sync::Mutex::new(()),
@@ -1063,7 +1379,9 @@ impl MessagingService {
         clock: Arc<dyn Clock>,
         gate: Arc<StorageGate>,
         origin: ReadyOrigin,
+        login_boundary: LoginBoundary,
         settings: Arc<SettingsStore>,
+        events: Arc<dyn MessagingEventSink>,
     ) -> Result<Self, CommandError> {
         let _ = origin;
         let base_url: String = base_url.into();
@@ -1091,6 +1409,7 @@ impl MessagingService {
             clock,
             gate,
             settings,
+            events,
         )?;
         // A lock that landed between the first probe and the hook
         // registration would otherwise leave this service with an open
@@ -1099,18 +1418,29 @@ impl MessagingService {
             service.db().close();
             return Err(CommandError::new(ErrorCode::VaultLocked));
         }
-        let startup_batch = match service.run_startup_phase_a() {
-            Ok(batch) => batch,
-            Err(_) => {
-                log_cleanup_failure("startup_a_failed", 1);
-                service.db().close();
-                drop(lease);
-                return Err(internal_error());
+        // Snapshot the setting once: only a NewLogin boundary with the
+        // local-only NextLogin sentinel (0) runs the full local cleanup; every
+        // other case keeps the B1 wall-clock startup cleanup.
+        let message_expiry_secs = service.settings_store().settings_get().message_expiry_secs;
+        if login_boundary == LoginBoundary::NewLogin && message_expiry_secs == Some(0) {
+            // Release the outer assemble lease before taking per-batch leases;
+            // holding it across `maintenance_lease()` would be NestedLock.
+            drop(lease);
+            service.run_login_boundary_cleanup()?;
+        } else {
+            let startup_batch = match service.run_startup_phase_a() {
+                Ok(batch) => batch,
+                Err(_) => {
+                    log_cleanup_failure("startup_a_failed", 1);
+                    service.db().close();
+                    drop(lease);
+                    return Err(internal_error());
+                }
+            };
+            drop(lease);
+            if let Some(batch) = startup_batch {
+                service.finish_startup_batch(batch);
             }
-        };
-        drop(lease);
-        if let Some(batch) = startup_batch {
-            service.finish_startup_batch(batch);
         }
         spawn_expiry_worker(&service);
         Ok(service)
@@ -1359,9 +1689,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::Unlock,
+            LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("db");
         service.tokens().store("refresh-token").expect("store");
@@ -1396,9 +1728,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         store.store("refresh-injected").expect("store");
@@ -1448,9 +1782,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::Unlock,
+            LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         assert!(Arc::ptr_eq(service.gate(), &gate));
@@ -1502,9 +1838,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::Unlock,
+            LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .err()
         .expect("a latched gate must refuse the build");
@@ -1529,9 +1867,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         assert_eq!(service.base_url(), "https://api.test");
@@ -1556,9 +1896,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         ) {
             Ok(_) => panic!("plaintext remote base must be rejected"),
             Err(error) => error,
@@ -1586,9 +1928,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::CommitOrImport,
+            LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .err()
         .expect("a locked vault must refuse the build");
@@ -1615,9 +1959,11 @@ mod tests {
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
             ReadyOrigin::Unlock,
+            LoginBoundary::Resume,
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
+            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         assert!(service.db().is_open());

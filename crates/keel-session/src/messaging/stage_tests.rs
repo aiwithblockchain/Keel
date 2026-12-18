@@ -21,6 +21,7 @@ use keel_core::{KeyPair, Mnemonic, envelope};
 use serde_json::{Value, json};
 
 use super::MessagingService;
+use super::LoginBoundary;
 use super::ReadyOrigin;
 use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
@@ -184,12 +185,13 @@ fn harness_with_clock(name: &str, network: bool, clock: Arc<dyn super::clock::Cl
         clock,
         Arc::clone(&gate),
         ReadyOrigin::CommitOrImport,
+        LoginBoundary::Resume,
         Arc::new(
             crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
         ),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
     )
-    .expect("service")
-    .with_event_sink(Arc::clone(&events) as Arc<dyn MessagingEventSink>);
+    .expect("service");
     Harness {
         vault,
         service,
@@ -400,6 +402,7 @@ fn inbound_media_object_for(harness: &Harness, media_id: &str, tag: u8) -> (Vec<
         width: None,
         height: None,
         duration_ms: None,
+        filename: None,
         chunk_bytes: sealed.chunk_bytes,
         chunks: sealed.chunks,
     };
@@ -1258,6 +1261,7 @@ fn media_attachment(variant: u8, media_id: &str) -> envelope::InnerAttachment {
         width: Some(1),
         height: Some(1),
         duration_ms: None,
+        filename: None,
         chunk_bytes: 4096,
         chunks: 1,
     }
@@ -3333,10 +3337,12 @@ async fn persisted_download_survives_restart_without_network() {
         Arc::new(super::clock::SystemClock::new()),
         Arc::clone(&harness.gate),
         ReadyOrigin::CommitOrImport,
+        LoginBoundary::Resume,
         Arc::new(
             crate::SettingsStore::open(harness._dir.path().join("settings.json"), 60)
                 .expect("settings"),
         ),
+        Arc::clone(&harness.events) as Arc<dyn MessagingEventSink>,
     )
     .expect("restart");
     assert!(!std::path::Path::new(handle).exists());
@@ -7192,6 +7198,12 @@ async fn cleanup_before_materialize_leaves_no_temp_or_handle() {
 #[tokio::test]
 async fn lock_hook_media_ops_contention_fails_closed_without_blocking() {
     let harness = harness("expiry-lockhook-contention", false);
+    // Stop the background expiry worker before holding media_ops: otherwise it
+    // can acquire the gate read side and block on media_ops, leaving the lock
+    // hook waiting for the write lease until the test deadlocks with itself.
+    harness.service.expiry_cancel.cancel();
+    let worker_stopped = harness.gate.maintenance_lease().expect("lease");
+    drop(worker_stopped);
     let temp_dir = harness._dir.path().join("media-tmp/kernel");
     std::fs::create_dir_all(&temp_dir).expect("temp dir");
     let temp_file = temp_dir.join("leftover.bin");
@@ -7790,4 +7802,2347 @@ async fn startup_cleanup_phase_b_entry_epoch_change_removes_detached_temp_view()
         "phase B entry early exit skips ciphertext cleanup"
     );
     assert!(expired_events(&harness).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// NL-1: NextLogin cleanup, C-17 filenames, expiry snapshot (0 / 3 days).
+// ---------------------------------------------------------------------------
+
+struct HookedCollector {
+    events: std::sync::Mutex<Vec<MessagingEvent>>,
+    hook: Box<dyn Fn(&MessagingEvent) + Send + Sync>,
+}
+
+impl HookedCollector {
+    fn new(hook: impl Fn(&MessagingEvent) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            events: std::sync::Mutex::new(Vec::new()),
+            hook: Box::new(hook),
+        })
+    }
+
+    fn events(&self) -> Vec<MessagingEvent> {
+        self.events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl MessagingEventSink for HookedCollector {
+    fn emit(&self, event: MessagingEvent) {
+        (self.hook)(&event);
+        self.events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(event);
+    }
+}
+
+fn expired_events_in(events: &[MessagingEvent]) -> Vec<keel_contracts::events::MessagesExpiredPayload> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            MessagingEvent::MessagesExpired(payload) => Some(payload.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_nl_message(
+    db: &Arc<super::db::MessageDb>,
+    id: &str,
+    peer: &str,
+    direction: i64,
+    kind: i64,
+    status: &str,
+    local_seq: i64,
+    unread: i64,
+    placeholder: Option<&str>,
+    failure_kind: Option<&str>,
+    content: bool,
+) {
+    let sent_at = 1_000 + local_seq;
+    db.with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO messages \
+             (id, client_id, direction, peer, kind, status, failure_kind, inbound_placeholder, \
+              sent_at, created_at, local_seq, envelope, local_blob, nonce, unread, exp_checked) \
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, 1)",
+            rusqlite::params![
+                id,
+                direction,
+                peer,
+                kind,
+                status,
+                failure_kind,
+                placeholder,
+                sent_at,
+                local_seq,
+                content.then_some(vec![1u8, 2, 3]),
+                content.then_some(vec![4u8, 5, 6]),
+                content.then_some(vec![7u8; 24]),
+                unread
+            ],
+        )?;
+        Ok(())
+    })
+    .expect("insert NL message");
+}
+
+fn insert_nl_media(
+    db: &Arc<super::db::MessageDb>,
+    message_id: &str,
+    media_id: &str,
+    peer: &str,
+    direction: i64,
+    ciphertext_path: Option<&str>,
+) {
+    db.with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO media_objects \
+             (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
+              plaintext_size, key_sealed, key_nonce, header, ciphertext_path, ciphertext_size, \
+              chunk_bytes, chunks, direction, created_at) \
+             VALUES (?1, ?2, ?3, ?4, 'att-nl', 'media', 'image', 'image/jpeg', 5, \
+              X'00', X'00', X'00', ?5, 1, 1, 1, ?6, 1)",
+            rusqlite::params![media_id, media_id, message_id, peer, ciphertext_path, direction],
+        )?;
+        Ok(())
+    })
+    .expect("insert NL media");
+}
+
+fn insert_nl_media_with_id(
+    db: &Arc<super::db::MessageDb>,
+    upload_id: &str,
+    message_id: &str,
+    media_id: &str,
+    peer: &str,
+    direction: i64,
+    ciphertext_path: Option<&str>,
+) {
+    db.with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO media_objects \
+             (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
+              plaintext_size, key_sealed, key_nonce, header, ciphertext_path, ciphertext_size, \
+              chunk_bytes, chunks, direction, created_at) \
+             VALUES (?1, ?2, ?3, ?4, 'att-nl', 'media', 'image', 'image/jpeg', 5, \
+              X'00', X'00', X'00', ?5, 1, 1, 1, ?6, 1)",
+            rusqlite::params![
+                upload_id,
+                media_id,
+                message_id,
+                peer,
+                ciphertext_path,
+                direction
+            ],
+        )?;
+        Ok(())
+    })
+    .expect("insert NL media");
+}
+
+fn open_boundary_service(
+    harness: &Harness,
+    boundary: LoginBoundary,
+    clock: Arc<dyn super::clock::Clock>,
+    events: Arc<dyn MessagingEventSink>,
+    settings: Option<Arc<crate::SettingsStore>>,
+) -> Result<MessagingService, keel_contracts::error::CommandError> {
+    let settings = settings.unwrap_or_else(|| {
+        Arc::new(
+            crate::SettingsStore::open(harness._dir.path().join("settings.json"), 60)
+                .expect("settings"),
+        )
+    });
+    MessagingService::open_ready(
+        Arc::clone(&harness.vault),
+        harness._dir.path().join("messages.db"),
+        "https://api.test",
+        Arc::clone(&harness.mock) as Arc<dyn HttpTransport>,
+        Arc::new(super::tokens::MemoryTokenStore::new())
+            as Arc<dyn super::tokens::RefreshTokenStore>,
+        clock,
+        Arc::clone(&harness.gate),
+        ReadyOrigin::CommitOrImport,
+        boundary,
+        settings,
+        events,
+    )
+}
+
+fn message_count_where(db: &Arc<super::db::MessageDb>, sql: &str) -> i64 {
+    db.with_connection(|connection| {
+        Ok(connection.query_row(sql, [], |row| row.get(0))?)
+    })
+    .expect("count query")
+}
+
+#[tokio::test]
+async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "nl-open-ready-cleanup",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer1) = peer();
+    let (_, peer2) = peer_with([0x33; 16]);
+    let (_, peer3) = peer_with([0x55; 16]);
+    let db = Arc::clone(harness.service.db());
+    harness
+        .service
+        .set_relation(&peer1, "accepted", None, None)
+        .expect("accept peer1");
+    harness
+        .service
+        .set_relation(&peer2, "accepted", None, None)
+        .expect("accept peer2");
+    harness
+        .service
+        .set_relation(&peer3, "blocked", Some(50), None)
+        .expect("block peer3");
+    db.with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) VALUES (?1, 'Nova', 7, 123)",
+            [&peer1],
+        )?;
+        connection.execute(
+            "INSERT INTO contact_notes (peer, note, updated_at) VALUES (?1, 'local note', 123)",
+            [&peer1],
+        )?;
+        connection.execute(
+            "INSERT OR REPLACE INTO sync_state (scope, last_applied_seq) VALUES (?1, 42)",
+            [rows::SCOPE_INBOUND],
+        )?;
+        Ok(())
+    })
+    .expect("metadata");
+
+    insert_nl_message(&db, "nl-in", &peer1, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "nl-out-sending", &peer1, rows::DIRECTION_OUT, 1, "sending", 2, 0, None, None, true);
+    insert_nl_message(&db, "nl-out-failed", &peer1, rows::DIRECTION_OUT, 1, "failed", 3, 0, None, Some("terminal"), true);
+    insert_nl_message(&db, "nl-media", &peer1, rows::DIRECTION_IN, 2, "delivered", 4, 1, None, None, true);
+    insert_nl_message(&db, "nl-placeholder", &peer2, rows::DIRECTION_IN, 2, "delivered", 5, 0, Some("undecryptable"), None, false);
+    insert_nl_message(&db, "nl-in-2", &peer2, rows::DIRECTION_IN, 1, "delivered", 6, 1, None, None, true);
+    insert_nl_message(&db, "nl-blocked", &peer3, rows::DIRECTION_OUT, 1, "failed", 7, 0, None, Some("network"), true);
+    let ciphertext_rel = "recv/nl-media.ct";
+    insert_nl_media(&db, "nl-media", "nl-media", &peer1, rows::DIRECTION_IN, Some(ciphertext_rel));
+    let ciphertext_path = harness._dir.path().join("media-objects").join(ciphertext_rel);
+    std::fs::create_dir_all(ciphertext_path.parent().expect("parent")).expect("media dir");
+    std::fs::write(&ciphertext_path, b"ciphertext").expect("write ciphertext");
+    let all_ids = [
+        "nl-in",
+        "nl-out-sending",
+        "nl-out-failed",
+        "nl-media",
+        "nl-placeholder",
+        "nl-in-2",
+        "nl-blocked",
+    ];
+
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let events = Collector::new();
+    let service = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .expect("NewLogin service");
+    let new_db = Arc::clone(service.db());
+
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        7
+    );
+    assert_eq!(
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE envelope IS NOT NULL OR local_blob IS NOT NULL \
+             OR nonce IS NOT NULL OR unread != 0 OR inbound_placeholder IS NOT NULL \
+             OR failure_kind IS NOT NULL"
+        ),
+        0
+    );
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM media_objects"),
+        0
+    );
+    assert!(!ciphertext_path.exists(), "Phase B removes registered ciphertext");
+
+    // Metadata tables and relations survive untouched.
+    let relations: Vec<(String, String, Option<i64>, Option<i64>)> = new_db
+        .with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT peer, relation, blocked_at, cooldown_until FROM relations ORDER BY peer",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .expect("relations");
+    assert!(relations.iter().any(|(peer, relation, _, _)| peer == &peer1 && relation == "accepted"));
+    assert!(relations.iter().any(|(peer, relation, _, _)| peer == &peer2 && relation == "accepted"));
+    assert!(relations.iter().any(|(peer, relation, blocked, _)| peer == &peer3
+        && relation == "blocked"
+        && *blocked == Some(50)));
+    let (nickname, avatar, note, cursor): (Option<String>, Option<i64>, Option<String>, i64) = new_db
+        .with_connection(|connection| {
+            let nickname = connection.query_row(
+                "SELECT nickname FROM peer_profiles WHERE peer = ?1",
+                [&peer1],
+                |row| row.get(0),
+            )?;
+            let avatar = connection.query_row(
+                "SELECT avatar_id FROM peer_profiles WHERE peer = ?1",
+                [&peer1],
+                |row| row.get(0),
+            )?;
+            let note = connection.query_row(
+                "SELECT note FROM contact_notes WHERE peer = ?1",
+                [&peer1],
+                |row| row.get(0),
+            )?;
+            let cursor = connection.query_row(
+                "SELECT last_applied_seq FROM sync_state WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+                |row| row.get(0),
+            )?;
+            Ok((nickname, avatar, note, cursor))
+        })
+        .expect("metadata preserved");
+    assert_eq!(
+        (nickname, avatar, note, cursor),
+        (Some("Nova".into()), Some(7), Some("local note".into()), 42)
+    );
+    assert_eq!(
+        service.settings_store().settings_get().message_expiry_secs,
+        Some(0)
+    );
+
+    // Tombstone identity and conversation shell behavior.
+    let tombstones: Vec<(String, String, i64, i64)> = new_db
+        .with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT id, peer, local_seq, deleted_at FROM messages ORDER BY local_seq",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .expect("tombstones");
+    assert_eq!(tombstones.len(), 7);
+    for (index, (id, _, local_seq, deleted_at)) in tombstones.iter().enumerate() {
+        assert_eq!(id, all_ids[index]);
+        assert_eq!(*local_seq, i64::try_from(index + 1).expect("seq"));
+        assert!(*deleted_at > 0);
+    }
+    let conversations = service.conversation_list().expect("conversations");
+    assert_eq!(conversations.conversations.len(), 2, "blocked peer stays hidden");
+    let peer1_summary = conversations
+        .conversations
+        .iter()
+        .find(|summary| summary.address == peer1)
+        .expect("peer1 stays listed");
+    assert_eq!(peer1_summary.unread, 0);
+    assert_eq!(peer1_summary.last_message_at, None);
+    assert_eq!(peer1_summary.last_preview, None);
+    assert_eq!(peer1_summary.last_message_status, None);
+    assert_eq!(peer1_summary.peer_nickname.as_deref(), Some("Nova"));
+    assert_eq!(peer1_summary.peer_avatar_id, 7);
+    assert_eq!(peer1_summary.peer_note.as_deref(), Some("local note"));
+    assert!(
+        conversations
+            .conversations
+            .iter()
+            .all(|summary| summary.address != peer3),
+        "blocked conversation remains hidden"
+    );
+    let listed = service
+        .message_list(MessageListRequest {
+            address: peer1.clone(),
+            before_seq: None,
+            limit: 20,
+        })
+        .expect("message list");
+    assert!(listed.messages.is_empty());
+    assert!(!listed.has_more);
+    assert_eq!(
+        service
+            .confirm_media_alive_for_shell("nl-media", service.storage_epoch())
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        service
+            .message_retry(MessageRetryRequest {
+                id: "nl-out-failed".into(),
+            })
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+
+    let events = expired_events_in(&events.events());
+    assert_eq!(events.len(), 1);
+    let mut ids = events[0].message_ids.clone();
+    ids.sort();
+    let mut expected: Vec<String> = all_ids.iter().map(|id| (*id).to_owned()).collect();
+    expected.sort();
+    assert_eq!(ids, expected);
+    assert_eq!(events[0].media_ids, vec!["nl-media".to_owned()]);
+    let wire = serde_json::to_value(&events[0]).expect("payload json");
+    let keys: Vec<&str> = wire
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert!(keys.contains(&"messageIds") && keys.contains(&"mediaIds"));
+}
+
+#[test]
+fn next_login_batches_over_200_and_splits_more_than_600_media_ids() {
+    let harness = harness("nl-batches-media-split", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    for index in 0..205i64 {
+        let id = format!("nl-batch-{index}");
+        insert_nl_message(
+            &db,
+            &id,
+            &peer,
+            rows::DIRECTION_IN,
+            2,
+            "delivered",
+            index + 1,
+            1,
+            None,
+            None,
+            true,
+        );
+        if index < 200 {
+            for slot in 0..5 {
+                insert_nl_media_with_id(
+                    &db,
+                    &format!("nl-up-{index}-{slot}"),
+                    &id,
+                    &format!("nl-m-{index}-{slot}"),
+                    &peer,
+                    rows::DIRECTION_IN,
+                    None,
+                );
+            }
+        }
+    }
+    set_message_expiry(&harness, Some(0));
+    harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect("boundary cleanup");
+
+    assert_eq!(
+        message_count_where(&db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        205
+    );
+    assert_eq!(
+        message_count_where(&db, "SELECT count(*) FROM media_objects"),
+        0
+    );
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 3, "first batch 1000 media -> 600 + 400, then 5 rows");
+    let mut seen_messages = std::collections::HashSet::new();
+    let mut seen_media = std::collections::HashSet::new();
+    for event in &events {
+        let mut local_ids = std::collections::HashSet::new();
+        for id in &event.message_ids {
+            assert!(local_ids.insert(id.clone()), "messageIds unique within an event");
+            seen_messages.insert(id.clone());
+        }
+        assert!(event.media_ids.len() <= 600);
+        seen_media.extend(event.media_ids.iter().cloned());
+        let wire = serde_json::to_value(event).expect("payload json");
+        assert_eq!(wire.as_object().expect("object").len(), 2);
+    }
+    assert_eq!(seen_messages.len(), 205, "messageIds are never truncated");
+    assert_eq!(seen_media.len(), 1000);
+    assert_eq!(events[0].message_ids.len(), 100);
+    assert_eq!(events[1].message_ids.len(), 100);
+    assert_eq!(events[2].message_ids.len(), 5);
+}
+
+#[test]
+fn next_login_watermark_keeps_concurrently_inserted_new_row() {
+    let harness = harness("nl-watermark-concurrent", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    for index in 0..201i64 {
+        insert_nl_message(
+            &db,
+            &format!("nl-old-{index}"),
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            index + 1,
+            1,
+            None,
+            None,
+            true,
+        );
+    }
+    set_message_expiry(&harness, Some(0));
+    let inserted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_db = Arc::clone(&db);
+    let hook_inserted = Arc::clone(&inserted);
+    let hook_peer = peer.clone();
+    let hooked = HookedCollector::new(move |event| {
+        if matches!(event, MessagingEvent::MessagesExpired(_))
+            && !hook_inserted.swap(true, Ordering::SeqCst)
+        {
+            insert_nl_message(
+                &hook_db,
+                "nl-new-during-cleanup",
+                &hook_peer,
+                rows::DIRECTION_IN,
+                1,
+                "delivered",
+                202,
+                1,
+                None,
+                None,
+                true,
+            );
+        }
+    });
+    *harness
+        .service
+        .events
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Arc::clone(&hooked) as Arc<dyn MessagingEventSink>;
+
+    harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect("boundary cleanup");
+
+    assert_eq!(
+        message_count_where(&db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        201,
+        "only rows at or below the first-batch watermark are tombstoned"
+    );
+    let (deleted_at, envelope): (Option<i64>, Option<Vec<u8>>) = db
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT deleted_at, envelope FROM messages WHERE id = 'nl-new-during-cleanup'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .expect("new row");
+    assert_eq!(deleted_at, None);
+    assert!(envelope.is_some(), "new row keeps its content");
+    let events = expired_events_in(&hooked.events());
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|event| !event
+        .message_ids
+        .iter()
+        .any(|id| id == "nl-new-during-cleanup")));
+    let total: usize = events.iter().map(|event| event.message_ids.len()).sum();
+    assert_eq!(total, 201);
+}
+
+#[test]
+fn next_login_post_boundary_sync_pull_keeps_new_row_and_replay_stays_dead() {
+    let harness = harness("nl-post-boundary-sync", false);
+    let (peer_key, peer_address) = peer();
+    let old_inner = envelope::text_inner("old before boundary");
+    let old_frame = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xC1; 16],
+        envelope::KIND_TEXT,
+        &old_inner,
+    );
+    let old = harness
+        .service
+        .apply_inbound(&old_frame, 1)
+        .expect("old apply")
+        .expect("old inserted");
+    set_message_expiry(&harness, Some(0));
+    harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect("first boundary");
+
+    // A server-synced frame first seen after the boundary is a new message:
+    // its local_seq is past the old watermark and it survives until the next
+    // boundary.
+    let new_inner = envelope::text_inner("new after boundary");
+    let new_frame = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xC2; 16],
+        envelope::KIND_TEXT,
+        &new_inner,
+    );
+    let fresh = harness
+        .service
+        .apply_inbound(&new_frame, 2)
+        .expect("new apply")
+        .expect("new inserted");
+    let (old_deleted, old_envelope, old_seq, new_deleted, new_envelope, new_seq) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let old = connection.query_row(
+                "SELECT deleted_at, envelope, local_seq FROM messages WHERE id = ?1",
+                [&old.message_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )?;
+            let new = connection.query_row(
+                "SELECT deleted_at, envelope, local_seq FROM messages WHERE id = ?1",
+                [&fresh.message_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, Option<Vec<u8>>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )?;
+            Ok((old.0, old.1, old.2, new.0, new.1, new.2))
+        })
+        .expect("post-boundary rows");
+    assert!(old_deleted.is_some() && old_envelope.is_none());
+    assert_eq!(new_deleted, None);
+    assert!(new_envelope.is_some());
+    assert!(new_seq > old_seq, "post-boundary row sits above the watermark");
+
+    // Replaying the tombstoned frame is consumed without resurrecting it.
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&old_frame, 3)
+            .expect("dead replay")
+            .is_none()
+    );
+    let (still_deleted, still_envelope): (Option<i64>, Option<Vec<u8>>) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT deleted_at, envelope FROM messages WHERE id = ?1",
+                [&old.message_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .expect("replay tombstone");
+    assert!(still_deleted.is_some() && still_envelope.is_none());
+
+    // The next login boundary clears the row that arrived after the last one.
+    harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect("next boundary");
+    assert_eq!(
+        message_count_where(
+            harness.service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
+        0
+    );
+}
+
+#[tokio::test]
+async fn next_login_open_ready_snapshots_setting_and_next_start_uses_new_value() {
+    let harness = harness("nl-settings-snapshot", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    for index in 0..201i64 {
+        insert_nl_message(
+            &db,
+            &format!("nl-snap-{index}"),
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            index + 1,
+            1,
+            None,
+            None,
+            true,
+        );
+    }
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let settings = Arc::new(
+        crate::SettingsStore::open(harness._dir.path().join("settings.json"), 60)
+            .expect("settings"),
+    );
+    let hook_settings = Arc::clone(&settings);
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_done = Arc::clone(&done);
+    let hooked = HookedCollector::new(move |event| {
+        if matches!(event, MessagingEvent::MessagesExpired(_))
+            && !hook_done.swap(true, Ordering::SeqCst)
+        {
+            let patch = SettingsPatch {
+                auto_decrypt: None,
+                auto_lock_minutes: None,
+                message_expiry_secs: Some(None),
+                cache_cleanup_interval: None,
+            };
+            hook_settings
+                .settings_update(SettingsUpdateRequest { patch })
+                .expect("clear setting mid-cleanup");
+        }
+    });
+    let service = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&hooked) as Arc<dyn MessagingEventSink>,
+        Some(Arc::clone(&settings)),
+    )
+    .expect("snapshot clean");
+    let new_db = Arc::clone(service.db());
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        201,
+        "snapshot Some(0) governs the whole cleanup even after settings change"
+    );
+    assert_eq!(expired_events_in(&hooked.events()).len(), 2);
+    assert_eq!(
+        settings.settings_get().message_expiry_secs,
+        None,
+        "concurrent update persisted"
+    );
+    insert_nl_message(
+        &new_db,
+        "nl-after-setting-change",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        202,
+        1,
+        None,
+        None,
+        true,
+    );
+    new_db.close();
+    let events = Collector::new();
+    let restarted = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .expect("next start");
+    assert_eq!(
+        message_count_where(
+            restarted.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
+        1,
+        "setting None no longer runs NextLogin cleanup"
+    );
+    assert!(expired_events_in(&events.events()).is_empty());
+}
+
+#[tokio::test]
+async fn next_login_between_batch_epoch_abort_emits_once_and_retry_cleans_remaining() {
+    let harness = harness("nl-epoch-abort-retry", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    for index in 0..201i64 {
+        insert_nl_message(
+            &db,
+            &format!("nl-retry-{index}"),
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            index + 1,
+            1,
+            None,
+            None,
+            true,
+        );
+    }
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let gate = Arc::clone(&harness.gate);
+    let bumped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_bumped = Arc::clone(&bumped);
+    let hooked = HookedCollector::new(move |event| {
+        if matches!(event, MessagingEvent::MessagesExpired(_))
+            && !hook_bumped.swap(true, Ordering::SeqCst)
+        {
+            let lease = gate.maintenance_lease().expect("lease between batches");
+            lease.bump_epoch();
+            drop(lease);
+        }
+    });
+    let error = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&hooked) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .err()
+    .expect("epoch move between batches must fail open_ready");
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    let first_events = expired_events_in(&hooked.events());
+    assert_eq!(first_events.len(), 1);
+    assert_eq!(first_events[0].message_ids.len(), 200);
+    let committed_ids: std::collections::HashSet<String> =
+        first_events[0].message_ids.iter().cloned().collect();
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
+        .expect("raw db");
+    let deleted: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("deleted");
+    assert_eq!(deleted, 200, "first committed batch stays tombstoned");
+    let remaining: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("remaining");
+    assert_eq!(remaining, 1, "uncommitted batch is not tombstoned");
+    drop(raw);
+
+    // A retry (new cold start) re-takes the watermark and clears only what is left.
+    {
+        let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
+            .expect("raw db for extra");
+        raw.execute(
+            "INSERT INTO messages \
+             (id, client_id, direction, peer, kind, status, sent_at, created_at, local_seq, \
+              envelope, local_blob, nonce, unread, exp_checked) \
+             VALUES ('nl-retry-extra', 'nl-retry-extra', 1, ?1, 1, 'delivered', 1202, 1202, \n              202, X'010203', X'040506', X'070707070707070707070707070707070707070707070707', 1, 1)",
+            [&peer],
+        )
+        .expect("insert extra row");
+    }
+    let events = Collector::new();
+    let service = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .expect("retry clean");
+    let retry_events = expired_events_in(&events.events());
+    assert_eq!(retry_events.len(), 1);
+    let mut retry_ids = retry_events[0].message_ids.clone();
+    retry_ids.sort();
+    assert_eq!(
+        retry_ids,
+        vec!["nl-retry-200".to_owned(), "nl-retry-extra".to_owned()]
+    );
+    assert!(
+        retry_ids.iter().all(|id| !committed_ids.contains(id)),
+        "already committed rows are never re-tombstoned or re-emitted"
+    );
+    assert_eq!(
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
+        202
+    );
+}
+
+#[test]
+fn next_login_lock_hook_between_batches_aborts_and_emits_once() {
+    let harness = harness("nl-lock-hook-abort", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    for index in 0..201i64 {
+        insert_nl_message(
+            &db,
+            &format!("nl-lock-{index}"),
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            index + 1,
+            1,
+            None,
+            None,
+            true,
+        );
+    }
+    set_message_expiry(&harness, Some(0));
+    let vault = Arc::clone(&harness.vault);
+    let locked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_locked = Arc::clone(&locked);
+    let hooked = HookedCollector::new(move |event| {
+        if matches!(event, MessagingEvent::MessagesExpired(_))
+            && !hook_locked.swap(true, Ordering::SeqCst)
+        {
+            vault.lock().expect("lock hook between batches");
+        }
+    });
+    *harness
+        .service
+        .events
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Arc::clone(&hooked) as Arc<dyn MessagingEventSink>;
+    let started = std::time::Instant::now();
+    let error = harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect_err("lock hook between batches aborts cleanup");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "lock hook waits at most one batch"
+    );
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    assert!(!harness.service.db().is_open());
+    assert!(locked.load(Ordering::SeqCst));
+    let events = expired_events_in(&hooked.events());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids.len(), 200);
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
+        .expect("raw db");
+    let remaining: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("remaining");
+    assert_eq!(remaining, 1);
+}
+
+fn nl_media_fixture(harness: &Harness, id: &str, media_id: &str) -> (PathBuf, PathBuf) {
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(
+        &db,
+        id,
+        &peer,
+        rows::DIRECTION_IN,
+        2,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    let relative = format!("recv/{media_id}.ct");
+    insert_nl_media(
+        &db,
+        id,
+        media_id,
+        &peer,
+        rows::DIRECTION_IN,
+        Some(&relative),
+    );
+    let ciphertext = harness._dir.path().join("media-objects").join(&relative);
+    std::fs::create_dir_all(ciphertext.parent().expect("parent")).expect("media dir");
+    std::fs::write(&ciphertext, b"ciphertext").expect("ciphertext");
+    let temp_dir = harness._dir.path().join("media-tmp/kernel");
+    std::fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp = temp_dir.join(format!("{id}.view"));
+    std::fs::write(&temp, b"plaintext").expect("temp view");
+    {
+        let mut handles = harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        handles.insert(media_id.to_owned(), temp.clone());
+    }
+    (ciphertext, temp)
+}
+
+fn register_nl_residual_handle(harness: &Harness, media_id: &str, name: &str) -> PathBuf {
+    let temp_dir = harness._dir.path().join("media-tmp/kernel");
+    std::fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp = temp_dir.join(name);
+    std::fs::write(&temp, b"residual plaintext").expect("residual temp");
+    harness
+        .service
+        .media_handles
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(media_id.to_owned(), temp.clone());
+    temp
+}
+
+#[test]
+fn next_login_phase_a_commits_without_file_io_and_detaches_handles() {
+    let harness = harness("nl-phase-a-no-file-io", false);
+    let (ciphertext, temp) = nl_media_fixture(&harness, "nl-phase-a", "nl-pa-media");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let mut watermark = None;
+    let batch = harness
+        .service
+        .run_boundary_phase_a(&mut watermark)
+        .expect("phase a");
+    assert_eq!(batch.message_ids, vec!["nl-phase-a".to_owned()]);
+    assert_eq!(batch.media_ids, vec!["nl-pa-media".to_owned()]);
+    assert_eq!(watermark, Some(1));
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty(),
+        "phase A detaches the handle in memory"
+    );
+    assert!(temp.is_file(), "phase A performs no temp deletion");
+    assert!(ciphertext.is_file(), "phase A performs no ciphertext deletion");
+    assert_eq!(
+        message_count_where(harness.service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        1
+    );
+    assert_eq!(
+        message_count_where(harness.service.db(), "SELECT count(*) FROM media_objects"),
+        0
+    );
+    assert!(expired_events(&harness).is_empty(), "phase A never emits");
+    drop(lease);
+}
+
+#[test]
+fn next_login_phase_b_entry_epoch_failure_emits_once_and_cleans_temp_and_residual_handles() {
+    let harness = harness("nl-phase-b-entry-epoch", false);
+    let (ciphertext, temp) = nl_media_fixture(&harness, "nl-pb-epoch", "nl-pbe-media");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let mut watermark = None;
+    let batch = harness
+        .service
+        .run_boundary_phase_a(&mut watermark)
+        .expect("phase a");
+    drop(lease);
+    let residual = register_nl_residual_handle(&harness, "nl-pbe-media", "residual.view");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    lease.bump_epoch();
+    drop(lease);
+    harness.service.finish_boundary_batch(batch);
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids, vec!["nl-pb-epoch".to_owned()]);
+    assert!(!temp.exists() && !residual.exists());
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    );
+    assert!(ciphertext.is_file(), "entry epoch failure keeps ciphertext like B1");
+}
+
+#[test]
+fn next_login_phase_b_gate_read_failure_emits_once_and_removes_temp() {
+    let harness = harness("nl-phase-b-gate-fail", false);
+    let (ciphertext, temp) = nl_media_fixture(&harness, "nl-pb-gate", "nl-pbg-media");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let mut watermark = None;
+    let batch = harness
+        .service
+        .run_boundary_phase_a(&mut watermark)
+        .expect("phase a");
+    drop(lease);
+    harness.gate.set_erase_latched();
+    harness.service.finish_boundary_batch(batch);
+    harness.gate.clear_erase_latched();
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids, vec!["nl-pb-gate".to_owned()]);
+    assert!(!temp.exists());
+    assert!(ciphertext.is_file());
+}
+
+#[test]
+fn next_login_phase_b_verify_failure_emits_once_and_removes_temp() {
+    let harness = harness("nl-phase-b-verify-fail", false);
+    let (ciphertext, temp) = nl_media_fixture(&harness, "nl-pb-verify", "nl-pbv-media");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let mut watermark = None;
+    let batch = harness
+        .service
+        .run_boundary_phase_a(&mut watermark)
+        .expect("phase a");
+    drop(lease);
+    harness.service.db().close();
+    harness.service.finish_boundary_batch(batch);
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids, vec!["nl-pb-verify".to_owned()]);
+    assert!(!temp.exists());
+    assert!(ciphertext.is_file());
+}
+
+#[test]
+fn next_login_phase_b_success_rechecks_residual_handles_and_emits_after_end_epoch_move() {
+    let harness = harness("nl-phase-b-end-epoch", false);
+    let (ciphertext, temp) = nl_media_fixture(&harness, "nl-pb-end", "nl-pbe2-media");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let mut watermark = None;
+    let batch = harness
+        .service
+        .run_boundary_phase_a(&mut watermark)
+        .expect("phase a");
+    drop(lease);
+    let residual = register_nl_residual_handle(&harness, "nl-pbe2-media", "residual-end.view");
+    let gate = Arc::clone(&harness.gate);
+    harness.service.finish_boundary_batch_with(batch, move || {
+        let lease = gate.maintenance_lease().expect("lease after cleanup");
+        lease.bump_epoch();
+        drop(lease);
+    });
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids, vec!["nl-pb-end".to_owned()]);
+    assert!(!temp.exists() && !residual.exists());
+    assert!(!ciphertext.exists(), "successful Phase B removes ciphertext");
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    );
+}
+
+#[test]
+fn next_login_phase_b_cancel_still_cleans_and_emits_once() {
+    let harness = harness("nl-phase-b-cancel", false);
+    let (ciphertext, temp) = nl_media_fixture(&harness, "nl-pb-cancel", "nl-pbc-media");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let mut watermark = None;
+    let batch = harness
+        .service
+        .run_boundary_phase_a(&mut watermark)
+        .expect("phase a");
+    drop(lease);
+    harness.service.expiry_cancel.cancel();
+    harness.service.finish_boundary_batch(batch);
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids, vec!["nl-pb-cancel".to_owned()]);
+    assert!(!temp.exists());
+    assert!(!ciphertext.exists());
+}
+
+#[test]
+fn next_login_phase_a_failure_fails_closed_without_event() {
+    let harness = harness("nl-phase-a-fail", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(
+        &db,
+        "nl-pa-fail",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    set_message_expiry(&harness, Some(0));
+    db.with_connection(|connection| {
+        connection.execute_batch("PRAGMA query_only = ON")?;
+        Ok(())
+    })
+    .expect("query only");
+    let error = harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect_err("phase A failure must fail closed");
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(!harness.service.db().is_open());
+    assert!(expired_events(&harness).is_empty());
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
+        .expect("raw db");
+    let deleted: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("deleted");
+    assert_eq!(deleted, 0);
+}
+
+#[test]
+fn next_login_open_ready_phase_a_failure_returns_err_without_service() {
+    let harness = harness("nl-open-ready-a-fail", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(
+        &db,
+        "nl-open-ready-a-fail",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    set_message_expiry(&harness, Some(0));
+    db.with_connection(|connection| {
+        connection.execute_batch(
+            "CREATE TRIGGER nl_abort_phase_a BEFORE UPDATE ON messages \
+             BEGIN SELECT RAISE(ABORT, 'phase-a-fail'); END;",
+        )?;
+        Ok(())
+    })
+    .expect("abort trigger");
+    db.close();
+    let events = Collector::new();
+    let error = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .err()
+    .expect("open_ready must fail closed when Phase A fails");
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert!(expired_events_in(&events.events()).is_empty());
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
+        .expect("raw db");
+    let deleted: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("deleted");
+    assert_eq!(deleted, 0, "failed Phase A leaves no tombstone committed");
+}
+
+#[test]
+fn next_login_epoch_move_before_cleanup_fails_closed_without_event() {
+    let harness = harness("nl-epoch-before", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(
+        &db,
+        "nl-epoch-before",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    set_message_expiry(&harness, Some(0));
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    lease.bump_epoch();
+    drop(lease);
+    let error = harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect_err("epoch move must fail closed");
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    assert!(!harness.service.db().is_open());
+    assert!(expired_events(&harness).is_empty());
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
+        .expect("raw db");
+    let deleted: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("deleted");
+    assert_eq!(deleted, 0);
+}
+
+#[test]
+fn next_login_event_is_emitted_without_leaving_any_lock_held() {
+    let harness = harness("nl-event-lock-free", false);
+    let (_, _temp) = nl_media_fixture(&harness, "nl-lock-free", "nl-lf-media");
+    set_message_expiry(&harness, Some(0));
+    let gate = Arc::clone(&harness.gate);
+    let media_ops = Arc::clone(&harness.service.media_ops);
+    let lease_free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let media_free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_lease = Arc::clone(&lease_free);
+    let hook_media = Arc::clone(&media_free);
+    let hooked = HookedCollector::new(move |event| {
+        if matches!(event, MessagingEvent::MessagesExpired(_)) {
+            if let Ok(lease) = gate.maintenance_lease() {
+                drop(lease);
+                hook_lease.store(true, Ordering::SeqCst);
+            }
+            if let Ok(guard) = media_ops.try_lock() {
+                drop(guard);
+                hook_media.store(true, Ordering::SeqCst);
+            }
+        }
+    });
+    *harness
+        .service
+        .events
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Arc::clone(&hooked) as Arc<dyn MessagingEventSink>;
+    harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect("cleanup");
+    assert!(lease_free.load(Ordering::SeqCst), "no lease/read guard held");
+    assert!(media_free.load(Ordering::SeqCst), "media_ops released");
+    assert_eq!(expired_events_in(&hooked.events()).len(), 1);
+}
+
+#[tokio::test]
+async fn resume_with_zero_setting_keeps_live_rows_and_runs_b1_wall_clock_cleanup() {
+    let harness = harness("nl-resume-zero", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(
+        &db,
+        "nl-resume-live",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-resume-expired",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
+    db.with_connection(|connection| {
+        connection.execute(
+            "UPDATE messages SET exp_secs = 86400, expire_at = 1 WHERE id = 'nl-resume-expired'",
+            [],
+        )?;
+        Ok(())
+    })
+    .expect("expire row");
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let events = Collector::new();
+    let service = open_boundary_service(
+        &harness,
+        LoginBoundary::Resume,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .expect("resume service");
+    let (live_deleted, expired_deleted): (Option<i64>, Option<i64>) = service
+        .db()
+        .with_connection(|connection| {
+            let live = connection.query_row(
+                "SELECT deleted_at FROM messages WHERE id = 'nl-resume-live'",
+                [],
+                |row| row.get(0),
+            )?;
+            let expired = connection.query_row(
+                "SELECT deleted_at FROM messages WHERE id = 'nl-resume-expired'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((live, expired))
+        })
+        .expect("rows");
+    assert_eq!(live_deleted, None, "Resume never runs the NextLogin full clear");
+    assert!(expired_deleted.is_some(), "B1 wall-clock cleanup still runs");
+    let emitted = expired_events_in(&events.events());
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].message_ids, vec!["nl-resume-expired".to_owned()]);
+}
+
+#[tokio::test]
+async fn new_login_with_nonzero_setting_only_runs_b1_wall_clock_cleanup() {
+    let harness = harness("nl-newlogin-nonzero", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(
+        &db,
+        "nl-nonzero-live",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-nonzero-expired",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
+    db.with_connection(|connection| {
+        connection.execute(
+            "UPDATE messages SET exp_secs = 86400, expire_at = 1 WHERE id = 'nl-nonzero-expired'",
+            [],
+        )?;
+        Ok(())
+    })
+    .expect("expire row");
+    set_message_expiry(&harness, Some(86_400));
+    db.close();
+    let events = Collector::new();
+    let service = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .expect("new login non-zero");
+    let (live_deleted, expired_deleted): (Option<i64>, Option<i64>) = service
+        .db()
+        .with_connection(|connection| {
+            let live = connection.query_row(
+                "SELECT deleted_at FROM messages WHERE id = 'nl-nonzero-live'",
+                [],
+                |row| row.get(0),
+            )?;
+            let expired = connection.query_row(
+                "SELECT deleted_at FROM messages WHERE id = 'nl-nonzero-expired'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok((live, expired))
+        })
+        .expect("rows");
+    assert_eq!(live_deleted, None);
+    assert!(expired_deleted.is_some());
+    let emitted = expired_events_in(&events.events());
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0].message_ids, vec!["nl-nonzero-expired".to_owned()]);
+}
+
+#[test]
+fn next_login_cleanup_is_clock_independent() {
+    let clock = ManualClock::new(0);
+    let harness = harness_with_clock(
+        "nl-clock-independent",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(
+        &db,
+        "nl-clock-future",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-clock-none",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
+    db.with_connection(|connection| {
+        connection.execute(
+            "UPDATE messages SET exp_secs = 86400, expire_at = 4000000000000 \
+             WHERE id = 'nl-clock-future'",
+            [],
+        )?;
+        Ok(())
+    })
+    .expect("future expiry");
+    set_message_expiry(&harness, Some(0));
+    clock.set(0);
+    harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect("clock-independent cleanup");
+    assert_eq!(
+        message_count_where(&db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        2,
+        "NextLogin clears rows regardless of clock or expire_at"
+    );
+}
+
+#[tokio::test]
+async fn send_zero_three_day_snapshots_and_retry_keep_original_expiry() {
+    let harness = harness("nl-send-expiry", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+
+    set_message_expiry(&harness, Some(259_200));
+    harness.mock.push_fn(accepted(5));
+    let three_day = harness
+        .service
+        .message_send(send_request(&peer_address, "c-3d", "three days"))
+        .await
+        .expect("send 3d");
+    let sent_at = three_day.sent_at.expect("sent_at");
+    let row = expiry_row(&harness, &three_day.id);
+    assert_eq!(row.0, Some(259_200));
+    assert_eq!(row.2, Some((sent_at + 259_200_000) as i64));
+    assert_eq!(row.5, 0);
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    assert_eq!(open_text_inner(&harness, &wire).exp, Some(259_200));
+
+    set_message_expiry(&harness, Some(0));
+    harness.mock.push_fn(accepted(6));
+    let next_login = harness
+        .service
+        .message_send(send_request(&peer_address, "c-0", "next login"))
+        .await
+        .expect("send 0");
+    let row = expiry_row(&harness, &next_login.id);
+    assert_eq!(row.0, None, "setting 0 never writes exp_secs");
+    assert_eq!(row.2, None, "setting 0 never writes expire_at");
+    assert_eq!(row.4, 1);
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    assert_eq!(open_text_inner(&harness, &wire).exp, None);
+
+    // Retry under setting 0 keeps no exp and preserves sent_at.
+    harness.mock.push_error(unanswered_timeout());
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "c-0-retry", "retry zero"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    let zero_id: String = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT id FROM messages WHERE client_id = 'c-0-retry'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("zero row id");
+    let before = expiry_row(&harness, &zero_id);
+    let sent_before: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT sent_at FROM messages WHERE id = ?1",
+                [&zero_id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("sent_at");
+    set_message_expiry(&harness, Some(259_200));
+    harness.mock.push_fn(accepted(7));
+    harness
+        .service
+        .message_retry(MessageRetryRequest { id: zero_id.clone() })
+        .await
+        .expect("retry zero");
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    assert_eq!(open_text_inner(&harness, &wire).exp, None);
+    let after = expiry_row(&harness, &zero_id);
+    assert_eq!((after.0, after.2), (None, None));
+    assert_eq!(before.0, None);
+    let sent_after: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT sent_at FROM messages WHERE id = ?1",
+                [&zero_id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("sent_at after");
+    assert_eq!(sent_after, sent_before);
+
+    // Retry after the setting switches to 0 keeps the original 3-day exp.
+    set_message_expiry(&harness, Some(259_200));
+    harness.mock.push_error(unanswered_timeout());
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "c-3d-retry", "retry three"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    let three_id: String = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT id FROM messages WHERE client_id = 'c-3d-retry'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("three row id");
+    let before = expiry_row(&harness, &three_id);
+    let sent_before: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT sent_at FROM messages WHERE id = ?1",
+                [&three_id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("sent_at");
+    set_message_expiry(&harness, Some(0));
+    harness.mock.push_fn(accepted(8));
+    harness
+        .service
+        .message_retry(MessageRetryRequest { id: three_id.clone() })
+        .await
+        .expect("retry three");
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    assert_eq!(open_text_inner(&harness, &wire).exp, Some(259_200));
+    let after = expiry_row(&harness, &three_id);
+    assert_eq!(after.0, Some(259_200));
+    assert_eq!(after.2, before.2);
+    let sent_after: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT sent_at FROM messages WHERE id = ?1",
+                [&three_id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("sent_at after");
+    assert_eq!(sent_after, sent_before);
+}
+
+#[tokio::test]
+async fn inbound_three_day_expiry_full_chain_and_truncation() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "nl-inbound-3d",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (peer_key, peer_address) = peer();
+    let bytes = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xD1; 16],
+        1_000,
+        "three day",
+        Some(259_200),
+    );
+    let applied = harness
+        .service
+        .apply_inbound(&bytes, 5)
+        .expect("apply")
+        .expect("inserted");
+    let row = expiry_row(&harness, &applied.message_id);
+    assert_eq!(row.0, Some(259_200));
+    assert_eq!(row.1, None);
+    assert_eq!(row.2, None);
+    assert_eq!(row.4, 1);
+    assert_eq!(row.5, 1);
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    assert_eq!(
+        harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer_address.clone(),
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("list")
+            .messages
+            .len(),
+        1
+    );
+    assert_eq!(expiry_row(&harness, &applied.message_id), row);
+    clock.advance(5_000);
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("mark read");
+    let anchored = expiry_row(&harness, &applied.message_id);
+    assert_eq!(anchored.1, Some(1_700_000_005_000));
+    assert_eq!(
+        anchored.2,
+        Some(1_700_000_005_000 + 259_200_000),
+        "first read anchors now + 3 days"
+    );
+    clock.advance(10_000);
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("repeat mark read");
+    assert_eq!(expiry_row(&harness, &applied.message_id), anchored);
+    clock.set(1_700_000_005_000 + 259_200_000);
+    assert!(harness.service.expiry_cleanup_batch_for_test());
+    let expired = expiry_row(&harness, &applied.message_id);
+    assert!(expired.3.is_some());
+    assert!(expired.6.is_none() && expired.7.is_none());
+    assert_eq!(expired_events(&harness).len(), 1);
+    assert_eq!(expired_events(&harness)[0].message_ids, vec![applied.message_id]);
+
+    // The outbound builder never emits 604801; craft an inbound frame that
+    // carries it so the inbound clamp (1..=604800) is exercised end to end.
+    let mut inner = envelope::text_inner_with_exp("clamped", None, Some(604_800));
+    let exp_marker = [0x1a, 0x00, 0x09, 0x3a, 0x80];
+    let position = inner
+        .windows(exp_marker.len())
+        .position(|window| window == exp_marker)
+        .expect("exp CBOR bytes");
+    inner[position + 4] = 0x81;
+    let truncated = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xD2; 16],
+        envelope::KIND_TEXT,
+        &inner,
+    );
+    let clamped = harness
+        .service
+        .apply_inbound(&truncated, 6)
+        .expect("apply")
+        .expect("inserted");
+    let row = expiry_row(&harness, &clamped.message_id);
+    assert_eq!(row.0, Some(604_800));
+    assert_eq!(row.2, None);
+    assert_eq!(row.4, 1);
+
+    // An undecryptable placeholder never anchors or gains an expiry from bytes
+    // it could not authenticate.
+    let poison = inbound_text_with_exp(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xD3; 16],
+        1_000,
+        "poison with exp",
+        Some(259_200),
+    );
+    let mut envelope = envelope::decode(&poison).expect("decode");
+    envelope.ct[0] ^= 0x01;
+    let tampered = envelope::encode(&envelope);
+    let id = http::base64url_encode(&[0xD3; 16]);
+    harness
+        .service
+        .apply_inbound_classified(&tampered, 7)
+        .expect("terminal frame handled")
+        .expect("placeholder inserted");
+    assert_eq!(placeholder_of(&harness, &id).as_deref(), Some("undecryptable"));
+    let placeholder_row = expiry_row(&harness, &id);
+    assert_eq!(placeholder_row.0, None);
+    assert_eq!(placeholder_row.2, None);
+    assert_eq!(placeholder_row.5, 0);
+}
+
+#[tokio::test]
+async fn media_filename_round_trip_sanitizes_send_and_tolerates_bad_inbound() {
+    let harness = harness("nl-media-filename", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+
+    harness.mock.push_fn(upload_accepted_for("media-1"));
+    harness
+        .service
+        .media_upload(media_upload_request(&peer_address))
+        .await
+        .expect("upload 1");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    harness.mock.push_fn(accepted(7));
+    let first = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address.clone(),
+            client_id: "nl-fn-1".into(),
+            kind: MessageKind::Media,
+            text: Some("caption".into()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-1".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-1".into(),
+                preview_media_id: None,
+                filename: Some("folder/sub/My Photo\x1f.jpg".into()),
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+        })
+        .await
+        .expect("send named media");
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    let parsed = open_text_inner(&harness, &wire);
+    let envelope::InnerPayload::Media(media) = parsed.payload else {
+        panic!("media inner");
+    };
+    assert_eq!(media.attachments[0].filename.as_deref(), Some("My Photo.jpg"));
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 20,
+        })
+        .expect("list");
+    let attachment = listed.messages[0]
+        .attachments
+        .as_ref()
+        .expect("attachments")[0]
+        .clone();
+    assert_eq!(attachment.filename.as_deref(), Some("My Photo.jpg"));
+    let debug = format!("{attachment:?}");
+    assert!(!debug.contains("My Photo"));
+    assert!(debug.contains("<redacted>"));
+    assert_eq!(listed.messages[0].id, first.id);
+
+    // Invalid overlong outbound filename is omitted, never rejects the send.
+    let mut upload2 = media_upload_request(&peer_address);
+    upload2.task_id = "task-2".into();
+    upload2.upload_id = "upload-2".into();
+    upload2.message_id = "placeholder-2".into();
+    upload2.attachment_id = "att-2".into();
+    harness.mock.push_fn(upload_accepted_for("media-2"));
+    harness
+        .service
+        .media_upload(upload2)
+        .await
+        .expect("upload 2");
+    let too_long = "a".repeat(256);
+    harness.mock.push_fn(accepted(8));
+    harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address.clone(),
+            client_id: "nl-fn-2".into(),
+            kind: MessageKind::Media,
+            text: None,
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-2".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-2".into(),
+                preview_media_id: None,
+                filename: Some(too_long),
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+        })
+        .await
+        .expect("overlong filename omitted, not rejected");
+    let wire = harness.mock.requests().last().expect("wire").clone();
+    let parsed = open_text_inner(&harness, &wire);
+    let envelope::InnerPayload::Media(media) = parsed.payload else {
+        panic!("media inner");
+    };
+    assert_eq!(media.attachments[0].filename, None);
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 20,
+        })
+        .expect("list");
+    let second = listed
+        .messages
+        .iter()
+        .find(|message| message.id != first.id)
+        .expect("second message");
+    assert_eq!(second.attachments.as_ref().expect("att")[0].filename, None);
+
+    // Inbound valid filename lands on MessageAttachment.
+    let build_inbound_media = |media_id: &str, filename: Option<&str>, corrupt_utf8: bool| {
+        let key = [0x44u8; 32];
+        let sealed = keel_core::media_stream::encrypt(&key, &[9u8; 5], |_, _| {}).expect("encrypt");
+        let attachment = envelope::InnerAttachment {
+            attachment_id: format!("att-{media_id}"),
+            variant: 0,
+            media_id: media_id.into(),
+            content_key: key,
+            header: sealed.header.to_vec(),
+            ciphertext_size: sealed.ciphertext.len() as u64,
+            plaintext_sha256: Some(sealed.plaintext_sha256),
+            mime: "image/jpeg".into(),
+            width: None,
+            height: None,
+            duration_ms: None,
+            filename: filename.map(str::to_owned),
+            chunk_bytes: sealed.chunk_bytes,
+            chunks: sealed.chunks,
+        };
+        let mut inner = envelope::media_inner(
+            envelope::INNER_IMAGE,
+            None,
+            std::slice::from_ref(&attachment),
+        )
+        .to_vec();
+        if corrupt_utf8 {
+            let needle = b"abcdefghi";
+            let position = inner
+                .windows(needle.len())
+                .position(|window| window == needle)
+                .expect("fn bytes");
+            inner[position..position + needle.len()]
+                .copy_from_slice(&[0xff, 0xfe, 0xfd, 0xfc, 0xfb, 0xfa, 0xf9, 0xf8, 0xf7]);
+        }
+        inner
+    };
+    let valid_inner = build_inbound_media("media-in-fn", Some("photo.png"), false);
+    let frame = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xA1; 16],
+        envelope::KIND_MEDIA,
+        &valid_inner,
+    );
+    harness
+        .service
+        .apply_inbound(&frame, 9)
+        .expect("apply valid fn")
+        .expect("inserted");
+    let bad_inner = build_inbound_media("media-in-bad", Some("abcdefghi"), true);
+    let frame = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0xA2; 16],
+        envelope::KIND_MEDIA,
+        &bad_inner,
+    );
+    harness
+        .service
+        .apply_inbound(&frame, 10)
+        .expect("invalid UTF-8 fn must not reject the frame")
+        .expect("inserted");
+    assert_eq!(
+        placeholder_of(&harness, &http::base64url_encode(&[0xA2; 16])),
+        None,
+        "invalid fn never lands a placeholder"
+    );
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 20,
+        })
+        .expect("list");
+    let valid = listed
+        .messages
+        .iter()
+        .find_map(|message| {
+            message.attachments.as_ref().and_then(|attachments| {
+                attachments
+                    .iter()
+                    .find(|attachment| attachment.media_id == "media-in-fn")
+            })
+        })
+        .expect("valid inbound attachment");
+    assert_eq!(valid.filename.as_deref(), Some("photo.png"));
+    let bad = listed
+        .messages
+        .iter()
+        .find_map(|message| {
+            message.attachments.as_ref().and_then(|attachments| {
+                attachments
+                    .iter()
+                    .find(|attachment| attachment.media_id == "media-in-bad")
+            })
+        })
+        .expect("bad-fn inbound attachment");
+    assert_eq!(bad.filename, None);
+}
+
+#[tokio::test]
+async fn next_login_tombstones_block_replay_receipts_and_preserve_requests() {
+    let harness = harness("nl-tombstone-interactions", true);
+    login(&harness).await;
+    let (_peer_key, peer_address) = peer();
+    let profile = envelope::ProfileFields {
+        nickname: Some("OldNick".into()),
+        avatar_id: Some(3),
+    };
+    let inbound_frame = inbound_text_with_profile(
+        &harness,
+        [0xB1; 16],
+        1_700_000_000_000,
+        "secret",
+        Some(&profile),
+    );
+    let inbound = harness
+        .service
+        .apply_inbound(&inbound_frame, 5)
+        .expect("apply inbound")
+        .expect("inserted");
+    let (media_frame, _ciphertext) = inbound_media_object(&harness);
+    let media_applied = harness
+        .service
+        .apply_inbound(&media_frame, 6)
+        .expect("apply media")
+        .expect("inserted");
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    harness.mock.push_fn(accepted(7));
+    let outbound = harness
+        .service
+        .message_send(send_request(&peer_address, "nl-tomb-out", "out"))
+        .await
+        .expect("send outbound");
+
+    let (peer2_key, peer2_address) = peer_with([0x66; 16]);
+    let peer2_inner = envelope::text_inner("request body");
+    let peer2_frame = seal_with_inner(
+        &harness,
+        &peer2_key,
+        &peer2_address,
+        [0xB4; 16],
+        envelope::KIND_TEXT,
+        &peer2_inner,
+    );
+    let peer2_applied = harness
+        .service
+        .apply_inbound(&peer2_frame, 8)
+        .expect("apply request")
+        .expect("inserted");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) VALUES (?1, 'Ree', 8, 1) \
+                 ON CONFLICT(peer) DO UPDATE SET nickname = 'Ree', avatar_id = 8, updated_at = 1",
+                [&peer2_address],
+            )?;
+            Ok(())
+        })
+        .expect("seed request profile");
+
+    set_message_expiry(&harness, Some(0));
+    let events_before = harness.events.events().len();
+    harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect("cleanup");
+    let events_after_cleanup = harness.events.events().len();
+    let expired = expired_events(&harness);
+    assert_eq!(expired.len(), 1);
+    let mut ids = expired[0].message_ids.clone();
+    ids.sort();
+    let mut expected = [
+        inbound.message_id.clone(),
+        media_applied.message_id.clone(),
+        outbound.id.clone(),
+        peer2_applied.message_id.clone(),
+    ]
+    .to_vec();
+    expected.sort();
+    assert_eq!(ids, expected);
+    assert_eq!(expired[0].media_ids, vec!["media-in".to_owned()]);
+
+    // A replay of a tombstoned frame is consumed without resurrecting content
+    // or updating the peer profile, and advances the cursor.
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE peer_profiles SET nickname = 'Keep', avatar_id = NULL, updated_at = 0 \
+                 WHERE peer = ?1",
+                [&peer_address],
+            )?;
+            connection.execute(
+                "UPDATE sync_state SET last_applied_seq = 0 WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+            )?;
+            Ok(())
+        })
+        .expect("prepare replay");
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&inbound_frame, 21)
+            .expect("replay consumed")
+            .is_none()
+    );
+    let (nickname, cursor): (Option<String>, i64) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let nickname = connection.query_row(
+                "SELECT nickname FROM peer_profiles WHERE peer = ?1",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let cursor = connection.query_row(
+                "SELECT last_applied_seq FROM sync_state WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+                |row| row.get(0),
+            )?;
+            Ok((nickname, cursor))
+        })
+        .expect("replay checks");
+    assert_eq!(nickname.as_deref(), Some("Keep"));
+    assert_eq!(cursor, 21);
+    let (deleted_at, envelope, placeholder): (Option<i64>, Option<Vec<u8>>, Option<String>) =
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection.query_row(
+                    "SELECT deleted_at, envelope, inbound_placeholder FROM messages WHERE id = ?1",
+                    [&inbound.message_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?)
+            })
+            .expect("tombstone row");
+    assert!(deleted_at.is_some() && envelope.is_none() && placeholder.is_none());
+
+    // A tampered frame with the same id still hits the replay precheck and
+    // never writes a placeholder over the tombstone.
+    let mut tampered = envelope::decode(&inbound_frame).expect("decode");
+    tampered.ct[0] ^= 0x01;
+    let tampered_bytes = envelope::encode(&tampered);
+    assert!(
+        harness
+            .service
+            .apply_inbound_classified(&tampered_bytes, 22)
+            .expect("tampered replay consumed")
+            .is_none()
+    );
+    let (cursor, placeholder): (i64, Option<String>) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let cursor = connection.query_row(
+                "SELECT last_applied_seq FROM sync_state WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+                |row| row.get(0),
+            )?;
+            let placeholder = connection.query_row(
+                "SELECT inbound_placeholder FROM messages WHERE id = ?1",
+                [&inbound.message_id],
+                |row| row.get(0),
+            )?;
+            Ok((cursor, placeholder))
+        })
+        .expect("tampered checks");
+    assert_eq!(cursor, 22);
+    assert_eq!(placeholder, None);
+
+    // Tombstoned rows ignore late receipts, retry and media ack.
+    assert!(
+        !harness
+            .service
+            .apply_receipt(&outbound.id, DeliveryStatus::Delivered)
+            .expect("late receipt")
+    );
+    let status: String = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT status FROM messages WHERE id = ?1",
+                [&outbound.id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("status");
+    assert_eq!(status, "sent");
+    assert_eq!(
+        harness
+            .service
+            .message_retry(MessageRetryRequest {
+                id: outbound.id.clone(),
+            })
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    let requests_before = harness.mock.requests().len();
+    let ack = harness
+        .service
+        .media_ack(keel_contracts::media::MediaAckRequest {
+            media_id: "media-in".into(),
+        })
+        .await
+        .expect("late media ack");
+    assert!(ack.already_acked);
+    assert_eq!(ack.acked_at, None);
+    assert_eq!(harness.mock.requests().len(), requests_before);
+    assert_eq!(
+        harness
+            .service
+            .confirm_media_alive_for_shell("media-in", harness.service.storage_epoch())
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(harness.events.events().len(), events_after_cleanup);
+    assert!(events_after_cleanup > events_before);
+
+    // Tombstone-only conversation stays listed with an empty shell.
+    let conversations = harness.service.conversation_list().expect("conversations");
+    let summary = conversations
+        .conversations
+        .iter()
+        .find(|summary| summary.address == peer_address)
+        .expect("accepted conversation remains");
+    assert_eq!(summary.unread, 0);
+    assert_eq!(summary.last_preview, None);
+    assert_eq!(summary.last_message_at, None);
+    assert_eq!(summary.last_message_status, None);
+    assert!(
+        conversations
+            .conversations
+            .iter()
+            .all(|summary| summary.address != peer2_address),
+        "pending request is not a conversation"
+    );
+
+    // request_list keeps server order and profile fields; the tombstoned local
+    // preview goes away (UI falls back to its fixed new-request copy).
+    let request_id = http::base64url_encode(&[0xB5; 16]);
+    harness.mock.push(
+        200,
+        json!({"requests": [
+            {"peer": peer2_address, "receivedAt": 10u64, "id": request_id}
+        ]})
+        .to_string()
+        .into_bytes(),
+    );
+    let listed = harness.service.request_list().await.expect("request list");
+    assert_eq!(listed.requests.len(), 1);
+    assert_eq!(listed.requests[0].peer, peer2_address);
+    assert_eq!(listed.requests[0].preview, None);
+    assert_eq!(listed.requests[0].peer_nickname.as_deref(), Some("Ree"));
+    assert_eq!(listed.requests[0].peer_avatar_id, 8);
+    assert_eq!(harness.events.events().len(), events_after_cleanup);
+}
+
+#[test]
+fn next_login_phase_b_post_verify_epoch_failure_emits_once_and_removes_temp() {
+    let harness = harness("nl-phase-b-post-verify-epoch", false);
+    let (ciphertext, temp) = nl_media_fixture(&harness, "nl-pb-post", "nl-pbp-media");
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    let mut watermark = None;
+    let batch = harness
+        .service
+        .run_boundary_phase_a(&mut watermark)
+        .expect("phase a");
+    drop(lease);
+    // Simulate the guard-period epoch change branch; the gate invariant makes
+    // an actual bump while a read guard is live impossible to schedule.
+    super::FORCE_BOUNDARY_POST_VERIFY_EPOCH_FAIL.with(|flag| flag.set(true));
+    harness.service.finish_boundary_batch(batch);
+    let events = expired_events(&harness);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].message_ids, vec!["nl-pb-post".to_owned()]);
+    assert!(!temp.exists(), "post-verify epoch failure still removes temp");
+    assert!(
+        ciphertext.is_file(),
+        "post-verify epoch failure keeps ciphertext like B1"
+    );
 }
