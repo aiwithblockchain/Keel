@@ -395,7 +395,7 @@ WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP �
 
 | 命令 | 请求 | 响应 | 主要错误码 | 备注 |
 |---|---|---|---|---|
-| `report_submit` | `{ target: { messageId } \| { peer }, category, includePlaintext? }` | `{ reportId, receivedAt }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`AUTH_FAILED`、`VAULT_LOCKED`、`INTERNAL` | target 二选一；`includePlaintext` 仅 messageId 目标允许，默认 false；仅入站消息可作消息级举报；证据只送 `messageId`（`sentAt` 可选、仅 ±24h 交叉校验），未 ack 用服务端副本、已 ack 由内核补可选 `envelope`（UI 不传），服务端按入库 sha256 校验，缺失/不一致 400；明文限文字 ≤16 KiB；限流 10 次/分、50 次/天（`csam` 免日限）；状态查询暂不做（I8） |
+| `report_submit` | `{ target: { messageId } \| { peer }, category, includePlaintext? }` | `{ reportId, receivedAt }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`AUTH_FAILED`、`VAULT_LOCKED`、`INTERNAL` | target 二选一；`includePlaintext` 仅 messageId 目标允许，默认 false；仅入站消息可作消息级举报；证据只送 `messageId`（`sentAt` 可选、仅 ±24h 交叉校验），未 ack 用服务端副本、已 ack 由内核补可选 `envelope`（UI 不传），服务端按入库 sha256 校验，缺失/不一致 400；明文限文字 ≤16 KiB；限流 10 次/分、50 次/天（`csam` 免日限）；状态查询不做（I8 已关闭，2026-12-18 用户拍板） |
 | `account_delete` | `{ password, deleteServer }` | `{ taskId?, acceptedAt?, alreadyAccepted? }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`NOT_FOUND`、`INTERNAL` | 本地密码校验；`deleteServer=false` 只清本地、无 task；true 先签名提交后擦除；请求前离线只清本地，已发起后失败返回 `NETWORK`、不擦除；`taskId` 仅回执，不展示不轮询 |
 
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个 + S0b 5 个 = 11）

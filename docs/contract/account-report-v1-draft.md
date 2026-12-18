@@ -33,7 +33,7 @@ interface ReportSubmitResponse {
 }
 ```
 
-- 客户端只展示举报编号与受理时间；**不提供状态查询**（I8 未决，`report_status` 不实现）。
+- 客户端只展示举报编号与受理时间；**不提供状态查询**（I8 已关闭（2026-12-18 用户拍板不做），`report_status` 不实现）。
 - 无网络时返回 `NETWORK`，UI 明确提示失败，不得伪装成功。
 
 ### 1.3 证据与隐私（2026-12-12 口径修正）
@@ -78,7 +78,7 @@ interface ReportSubmitResponse {
 - `{peer}` 目标为 `{"target":{"peer":"kl1…"},"category":"spam"}`，不允许出现 `sentAt`、`envelope`、`includePlaintext` 或 `plaintext`。
 - 请求体上限 **128 KiB**（envelope 原始 ≤64 KiB，base64url 后约 85.3 KiB；可选明文 base64url ≤21.3 KiB；最坏约 107 KiB）。服务端解析上限须 ≥128 KiB；`plaintext` 必须是 base64url 无填充，`includePlaintext=true` 时必填，false 或缺省时禁止出现。
 - 响应 `{ reportId, receivedAt }`；`csam` 直接进入最高优先级队列。
-- 举报状态查询本批不做（I8 维持待确认）。
+- 举报状态查询不做（I8 已关闭，2026-12-18 用户拍板；维持回执口径）。
 
 ## 2. 账号删除：`account_delete`
 

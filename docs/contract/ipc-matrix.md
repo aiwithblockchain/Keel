@@ -167,7 +167,7 @@
 | CH-04 提交举报 | `report_submit` | 已进契约（2026-12-12） | 见 3.4 | 选择分类即提交 |
 | CH-05 消息菜单 | 本地 | — | — | Reply/Copy 本地完成；消息始终自动解密，无需 `message_decrypt` |
 | CH-06 拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 会话隐藏、停止推送 |
-| CH-07 举报回执 | `report_submit` 响应 | 已进契约（2026-12-12） | `{ reportId, receivedAt }` | 不承诺处理结果；状态查询暂不做（I8） |
+| CH-07 举报回执 | `report_submit` 响应 | 已进契约（2026-12-12） | `{ reportId, receivedAt }` | 不承诺处理结果；状态查询不做（I8 已关闭，2026-12-18 用户拍板） |
 | CH-08 会话菜单：举报会话 | `report_submit` | 已进契约（2026-12-12） | `{ target: { peer }, category }` → `{ reportId, receivedAt }` | 与 CH-04 共用命令 |
 | CH-08 会话菜单：拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 先进入 CH-06 确认 |
 | CH-08 会话菜单：复制地址 | 本地 | — | — | 不走 IPC |
@@ -265,7 +265,7 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
 | `report_submit` | `{ target: { messageId } \| { peer }, category, includePlaintext? }` | `{ reportId, receivedAt }` | 已进契约（2026-12-12） | 分类 `spam`/`harassment`/`csam`/`other`；默认不附明文；仅入站消息可作消息级举报。证据只送 `messageId`（`sentAt` 可选，仅 ±24h 交叉校验），未 ack 用服务端副本、已 ack 由内核补可选 `envelope`（UI 不传），服务端按入库 sha256 校验；可选明文仅文字、≤16 KiB（base64url）。限流 10 次/分钟、50 次/天（`csam` 免日限）。见[契约增量](account-report-v1-draft.md) |
-| `report_status` | `{ reportId }` | `{ state: "received" \| "handled" }` | 待确认 | I8 未决，本轮不实现；UI 只展示受理回执 |
+| `report_status` | `{ reportId }` | `{ state: "received" \| "handled" }` | 不做（I8 已关闭） | I8 已关闭（2026-12-18 用户拍板不做），维持回执口径；UI 只展示受理回执 |
 
 ### 3.5 媒体
 
@@ -439,7 +439,7 @@ interface PlatformAdapter {
 | I5 | `membership_manage` / `media_pick` 是否进 CoreClient | 架构分层 |
 | I6 | 媒体下载进度用事件还是 channel | 已定：两个进度事件；取消新增 `media_cancel`（2026-12-07） |
 | I7 | 通知预览/声音是否扩展 `settings_update` | 避免命令膨胀；语言不在此列，走 `core_init.locale` |
-| I8 | 举报状态是否可查询 | 影响 `report_status` |
+| I8 | 举报状态是否可查询 | 已关闭（2026-12-18 用户拍板不做）；维持回执口径，`report_status` 不实现 |
 | I9 | `message_send` 是否统一承载文字与媒体 | 已定（2026-12-11）：统一承载，`kind:"text"\|"media"`；媒体变体见消息契约 §6.2 |
 | I10 | ack 与已读是否合并 | 影响未读数与隐私 |
 | I11 | 昵称是否同步给联系人 | 已定（2026-12-14）：昵称随消息加密内层携带、服务端不可读不存储，对端收到消息后才可见 |
