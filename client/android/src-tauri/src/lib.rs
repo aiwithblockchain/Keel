@@ -3,6 +3,7 @@ mod clock;
 mod commands;
 mod core;
 mod error;
+mod log;
 mod media;
 mod platform;
 mod scanner;

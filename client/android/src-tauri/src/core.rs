@@ -970,6 +970,10 @@ impl CoreState {
     }
 
     pub fn new(platform: Arc<AndroidPlatform>, gate: Arc<StorageGate>) -> Self {
+        // Forward shared-kernel log lines to the device log before any kernel
+        // service can be built; the one-time guard keeps repeated state
+        // construction (tests included) idempotent.
+        crate::log::install_kernel_sink();
         let clock: Arc<dyn Clock> = Arc::new(PlatformClock::new(platform.clone()));
         let events: Arc<dyn EventSink> = Arc::new(TauriEventSink {
             app: OnceLock::new(),
