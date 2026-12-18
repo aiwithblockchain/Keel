@@ -389,7 +389,111 @@ pub fn request_notification_permission() -> Result<String, PlatformError> {
     })
 }
 
-pub fn camera_permission() -> Result<String, PlatformError> {
+const PUSH_CLASS: &str = "com.huaxia.keel.KeelPush";
+
+fn push_class<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    context: &JObject<'local>,
+) -> Result<JClass<'local>, PlatformError> {
+    class_by_name(env, context, PUSH_CLASS)
+}
+
+/// Read-only readiness probe for FCM push: Google Play services usable and
+/// Firebase initialized. Any JNI/Kotlin failure fails closed to false.
+pub(crate) fn push_available() -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let result: Result<bool, PlatformError> = (|| {
+            let class = push_class(env, &context)?;
+            env.call_static_method(
+                &class,
+                "isAvailable",
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(&context)],
+            )
+            .and_then(|value| value.z())
+            .map_err(|_| jni_failure())
+        })();
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result
+    })
+}
+
+/// Returns the cached OS-issued FCM token, or None when there is no token, no
+/// GMS, or any platform failure. Never logs the token.
+pub(crate) fn push_current_token() -> Result<Option<String>, PlatformError> {
+    with_env(|env, context| {
+        let result: Result<Option<String>, PlatformError> = (|| {
+            let class = push_class(env, &context)?;
+            let value = env
+                .call_static_method(
+                    &class,
+                    "currentToken",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(&context)],
+                )
+                .map_err(|_| jni_failure())?;
+            let object = value.l().map_err(|_| jni_failure())?;
+            if object.is_null() {
+                return Ok(None);
+            }
+            let token: String = env
+                .get_string(&JString::from(object))
+                .map_err(|_| jni_failure())?
+                .into();
+            Ok(Some(token))
+        })();
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result
+    })
+}
+
+/// Starts FCM token acquisition after notification permission is granted.
+/// Fail-soft: errors only clear pending JNI exceptions.
+pub(crate) fn push_ensure_registered() -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let result = (|| -> Result<(), PlatformError> {
+            let class = push_class(env, &context)?;
+            call_static_void(
+                env,
+                &class,
+                "ensureRegistered",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(&context)],
+            )
+        })();
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result
+    })
+}
+
+fn push_consume_pending(method: &str) -> bool {
+    with_env(|env, context| {
+        let result: Result<bool, PlatformError> = (|| {
+            let class = push_class(env, &context)?;
+            env.call_static_method(
+                &class,
+                method,
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(&context)],
+            )
+            .and_then(|value| value.z())
+            .map_err(|_| jni_failure())
+        })();
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        Ok(result.unwrap_or(false))
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn camera_permission() -> Result<String, PlatformError> {
     with_env(|env, context| {
         let class = platform_class(env, &context)?;
         call_static_string(
@@ -764,6 +868,110 @@ pub(crate) fn request_initial_lifecycle_replay() -> Result<(), PlatformError> {
         }
         result
     })
+}
+
+struct PushBridge {
+    state: Option<crate::core::CoreState>,
+    pending_wake: bool,
+    pending_token_refresh: bool,
+}
+
+/// Buffers native push callbacks that race Rust setup. The token itself is
+/// never passed through JNI here: Kotlin stores it privately and Rust reads
+/// it later through `PushRegistrar::current_token` when conditions hold.
+static PUSH_BRIDGE: OnceLock<Mutex<PushBridge>> = OnceLock::new();
+
+fn push_bridge() -> MutexGuard<'static, PushBridge> {
+    match PUSH_BRIDGE
+        .get_or_init(|| {
+            Mutex::new(PushBridge {
+                state: None,
+                pending_wake: false,
+                pending_token_refresh: false,
+            })
+        })
+        .lock()
+    {
+        Ok(bridge) => bridge,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn enqueue_push_wake() {
+    let state = {
+        let mut bridge = push_bridge();
+        if bridge.state.is_some() {
+            bridge.state.clone()
+        } else {
+            bridge.pending_wake = true;
+            None
+        }
+    };
+    if let Some(state) = state {
+        state.on_native_push_wake();
+    }
+}
+
+fn enqueue_push_token_refresh() {
+    let state = {
+        let mut bridge = push_bridge();
+        if bridge.state.is_some() {
+            bridge.state.clone()
+        } else {
+            bridge.pending_token_refresh = true;
+            None
+        }
+    };
+    if let Some(state) = state {
+        state.on_native_push_token_refreshed();
+    }
+}
+
+/// Registers the core state for native push callbacks and drains both the
+/// in-process buffer and Kotlin's private fallback flags (when a background
+/// service called JNI before the library was loaded).
+pub(crate) fn attach_push(state: crate::core::CoreState) {
+    let (pending_wake, pending_token_refresh) = {
+        let mut bridge = push_bridge();
+        if bridge.state.is_none() {
+            bridge.state = Some(state.clone());
+        }
+        let pending_wake = std::mem::take(&mut bridge.pending_wake);
+        let pending_token_refresh = std::mem::take(&mut bridge.pending_token_refresh);
+        (pending_wake, pending_token_refresh)
+    };
+    if pending_wake {
+        state.on_native_push_wake();
+    }
+    if pending_token_refresh {
+        state.on_native_push_token_refreshed();
+    }
+    if push_consume_pending("consumePendingWake") {
+        state.on_native_push_wake();
+    }
+    if push_consume_pending("consumePendingTokenRefresh") {
+        state.on_native_push_token_refreshed();
+    }
+}
+
+// Called by Kotlin from FCM onNewToken. No arguments: the token stays in
+// Kotlin's private store and is read by Rust's kernel sync only if allowed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_huaxia_keel_KeelPush_nativePushTokenRefreshed(
+    _env: jni::JNIEnv<'_>,
+    _this: JObject<'_>,
+) {
+    enqueue_push_token_refresh();
+}
+
+// Called by Kotlin from MainActivity on a notification click. Emits the empty
+// `push-wake` payload once the core/UI is ready (buffered for cold start).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_huaxia_keel_KeelPush_nativePushWake(
+    _env: jni::JNIEnv<'_>,
+    _this: JObject<'_>,
+) {
+    enqueue_push_wake();
 }
 
 // Called by Kotlin on the main thread from the live Activity's

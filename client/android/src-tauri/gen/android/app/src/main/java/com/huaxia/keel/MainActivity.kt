@@ -1,5 +1,6 @@
 package com.huaxia.keel
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
@@ -69,6 +70,18 @@ class MainActivity : TauriActivity() {
       KeelPlatform.resetBackGuard()
     }
     KeelPlatform.attach(this)
+    // Cold start from an FCM notification click: consume/clear markers and
+    // wake Rust (buffered until core_init so the UI listener is ready). Run
+    // even when savedInstanceState is non-null (task/process restore can
+    // bring a fresh click); KeelPush dedupes already-consumed message markers
+    // so recreating/restoring the same intent never wakes twice.
+    KeelPush.handleClickIntent(this, intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    KeelPush.handleClickIntent(this, intent)
   }
 
   override fun onWebViewCreate(webView: WebView) {

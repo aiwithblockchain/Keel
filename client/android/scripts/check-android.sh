@@ -512,7 +512,16 @@ if not match:
     sys.exit(1)
 expected = "Java_" + match.group(1).replace(".", "_") + "_nativeComplete"
 lifecycle_expected = "Java_" + match.group(1).replace(".", "_") + "_nativeLifecycleEvent"
-required = {expected, lifecycle_expected}
+push_match = re.search(r'PUSH_CLASS\s*:\s*&str\s*=\s*"([^"]+)"', source)
+if not push_match:
+    print("FAIL: PUSH_CLASS not found in bridge.rs", file=sys.stderr)
+    sys.exit(1)
+push_prefix = "Java_" + push_match.group(1).replace(".", "_") + "_"
+push_expected = {
+    push_prefix + "nativePushTokenRefreshed",
+    push_prefix + "nativePushWake",
+}
+required = {expected, lifecycle_expected} | push_expected
 
 stripped = strip_rust_comments(source)
 exports = re.findall(r"\bfn\s+(Java_com_[A-Za-z0-9_]+)\s*\(", stripped)
@@ -530,7 +539,7 @@ if stale:
     )
 if missing or stale:
     sys.exit(1)
-print(f"OK: JNI exports match PLATFORM_CLASS ({', '.join(sorted(required))})")
+print(f"OK: JNI exports match PLATFORM_CLASS/PUSH_CLASS ({', '.join(sorted(required))})")
 PY
 then
   fail "JNI export checks failed"
@@ -1738,6 +1747,16 @@ if [[ -f "$GMS_GUARD" ]]; then
   else
     fail "GMS guard mutation self-check failed (a required FAIL fixture passed)"
   fi
+  if python3 -I "$GMS_GUARD" push-runtime "$ROOT"; then
+    ok "Android push runtime static assertions (KeelPush service, push-wake, token handling)"
+  else
+    fail "Android push runtime static assertions failed"
+  fi
+  if python3 -I "$GMS_GUARD" push-self-check; then
+    ok "Android push runtime static mutation self-check"
+  else
+    fail "Android push runtime static mutation self-check failed"
+  fi
 fi
 
 # Layer 2 (default on): the authoritative Firebase/GMS allowlist audit. Layer 1
@@ -1774,7 +1793,7 @@ if [[ "$GRADLE_AUDIT" -eq 1 ]]; then
         "${RELEASE_CONFIGS//$'\n'/ }"
       if python3 -I "$GMS_GUARD" graph "$AUDIT_LOG"; then
         rm -f "$AUDIT_LOG"
-        ok "Gradle dependency audit: exact Firebase/GMS allowlist (firebase-messaging 26.0.3)"
+        ok "Gradle dependency audit: exact Firebase/GMS/supporting allowlist (firebase-messaging 26.0.3)"
       else
         printf 'audit log kept at %s\n' "$AUDIT_LOG" >&2
         fail "resolved dependencies violate the Firebase/GMS allowlist; log kept at $AUDIT_LOG"

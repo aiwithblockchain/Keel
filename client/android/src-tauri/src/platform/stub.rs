@@ -20,6 +20,7 @@ struct StubPush {
     enabled: bool,
     permission: PushPermission,
     token: Option<String>,
+    available: bool,
     generation: u64,
     #[cfg(test)]
     set_enabled_calls: Vec<bool>,
@@ -31,6 +32,7 @@ impl Default for StubPush {
             enabled: true,
             permission: PushPermission::Undetermined,
             token: None,
+            available: true,
             generation: 0,
             #[cfg(test)]
             set_enabled_calls: Vec::new(),
@@ -44,6 +46,10 @@ pub struct AndroidPlatform {
     push: Mutex<StubPush>,
     #[cfg(test)]
     set_enabled_hook: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
+    /// Runs before the controller captures its generation, modeling a close
+    /// that lands before `request_permission_blocking` starts.
+    #[cfg(test)]
+    set_enabled_pre_hook: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
 }
 
 impl AndroidPlatform {
@@ -65,6 +71,10 @@ impl AndroidPlatform {
         self.lock_push().token = token.map(str::to_owned);
     }
 
+    pub(crate) fn set_push_available_for_test(&self, available: bool) {
+        self.lock_push().available = available;
+    }
+
     pub(crate) fn push_set_enabled_calls(&self) -> Vec<bool> {
         self.lock_push().set_enabled_calls.clone()
     }
@@ -74,6 +84,17 @@ impl AndroidPlatform {
         hook: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     ) {
         let mut slot = match self.set_enabled_hook.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = hook;
+    }
+
+    pub(crate) fn set_push_set_enabled_pre_hook_for_test(
+        &self,
+        hook: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    ) {
+        let mut slot = match self.set_enabled_pre_hook.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
@@ -204,18 +225,34 @@ impl PushRegistrar for AndroidPlatform {
         PushStatus {
             enabled: push.enabled,
             permission: push.permission,
-            token_available: push.token.is_some(),
+            token_available: push.available && push.token.is_some(),
         }
     }
 
     fn current_token(&self) -> Option<PushToken> {
-        self.lock_push()
-            .token
-            .clone()
-            .map(PushToken::new)
+        let push = self.lock_push();
+        if !push.available {
+            return None;
+        }
+        push.token.clone().map(PushToken::new)
     }
 
     async fn set_enabled(&self, enabled: bool) -> Result<(), PlatformError> {
+        // Model a device without usable GMS/Firebase: enabling fails closed as
+        // Unsupported (mapped to PUSH_UNAVAILABLE), while disabling still
+        // persists the app-level intent so unregister can retry.
+        if enabled && !self.lock_push().available {
+            return Err(PlatformError::new(PlatformErrorCode::Unsupported));
+        }
+        #[cfg(test)]
+        let pre_hook = match self.set_enabled_pre_hook.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        #[cfg(test)]
+        if let Some(pre_hook) = pre_hook {
+            pre_hook(enabled);
+        }
         let started_generation = self.lock_push().generation;
         #[cfg(test)]
         let hook = match self.set_enabled_hook.lock() {

@@ -31,6 +31,10 @@
 -keep class com.huaxia.keel.KeelCacheWorker { *; }
 -keep class com.huaxia.keel.KeelMedia { *; }
 -keep class com.huaxia.keel.KeelScanner { *; }
+# Rust calls KeelPush statics by name through JNI; the service is instantiated
+# by FCM from the manifest. Both must survive R8 in release builds.
+-keep class com.huaxia.keel.KeelPush { *; }
+-keep class com.huaxia.keel.KeelPushService { *; }
 
 # ZXing core ships no consumer ProGuard rules. The decoder and the
 # multi-code reader reach their tables through the library's own entry

@@ -94,6 +94,14 @@ mod tests {
             ErrorCode::PushUnavailable
         );
         assert_eq!(
+            push_error(PlatformError::new(PlatformErrorCode::Unsupported)).code,
+            ErrorCode::PushUnavailable
+        );
+        assert_eq!(
+            push_error(PlatformError::new(PlatformErrorCode::NoHardware)).code,
+            ErrorCode::PushUnavailable
+        );
+        assert_eq!(
             push_error(PlatformError::new(PlatformErrorCode::NotificationDenied)).code,
             ErrorCode::NotificationDenied
         );

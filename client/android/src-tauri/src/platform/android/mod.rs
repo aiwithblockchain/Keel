@@ -452,9 +452,9 @@ impl PushRegistrar for AndroidPlatform {
         // Unset (missing key) and Enabled resolve true; Disabled resolves
         // false; a storage read failure/corrupt value fails closed to false
         // without overwriting the stored state. Only reading happens here: no
-        // OS prompt, registration, or network. No FCM token source exists
-        // before P1, so `current_token` reports None and `token_available` is
-        // false.
+        // OS prompt, registration, or network. `current_token` is the cached
+        // OS-issued FCM token and stays readable while disabled/permission is
+        // lost so unregistration retries can use it.
         PushStatus {
             enabled: self.push_ops.status_enabled(),
             permission: os_push_permission(),
@@ -463,10 +463,13 @@ impl PushRegistrar for AndroidPlatform {
     }
 
     fn current_token(&self) -> Option<PushToken> {
-        // P1 supplies the OS-issued token from FCM; it must stay readable while
-        // the app-level intent is disabled or OS permission is unavailable so
-        // unregistration retries can use it.
-        None
+        // Strictly read-only: Kotlin returns the cached FCM token without
+        // prompting or registering, or null on no GMS/no token/failure.
+        bridge::push_current_token()
+            .ok()
+            .flatten()
+            .filter(|token| !token.is_empty())
+            .map(PushToken::new)
     }
 
     async fn set_enabled(&self, enabled: bool) -> Result<(), PlatformError> {
@@ -477,12 +480,25 @@ impl PushRegistrar for AndroidPlatform {
         // and stays Disabled on denial. set_enabled(false) persists Disabled
         // immediately without revoking permission or clearing the token. A
         // concurrent prompt is coalesced and an explicit close already on disk
-        // wins over any late permission callback. P1 keeps FCM registration
-        // behind the same gate.
+        // wins over any late permission callback. No GMS/Firebase readiness
+        // maps to Unsupported (PUSH_UNAVAILABLE) without prompting or
+        // registering; FCM token acquisition starts only after an enable
+        // actually landed.
         let push_ops = Arc::clone(&self.push_ops);
-        tauri::async_runtime::spawn_blocking(move || push_ops.set_enabled(enabled))
-            .await
-            .map_err(|_| PlatformError::new(PlatformErrorCode::Internal))?
+        tauri::async_runtime::spawn_blocking(move || {
+            if enabled && !bridge::push_available().unwrap_or(false) {
+                return Err(PlatformError::new(PlatformErrorCode::Unsupported));
+            }
+            push_ops.set_enabled(enabled)?;
+            if enabled && push_ops.status_enabled() {
+                // Token fetch is asynchronous and fail-soft; a JNI error only
+                // leaves token_available false until the next sync trigger.
+                let _ = bridge::push_ensure_registered();
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| PlatformError::new(PlatformErrorCode::Internal))?
     }
 }
 

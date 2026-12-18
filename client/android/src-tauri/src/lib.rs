@@ -63,6 +63,10 @@ pub fn run() {
                     // real lifecycle callbacks still deliver once registered.
                     let _ = platform::android::bridge::request_initial_lifecycle_replay();
                 }
+                // Register native push callbacks and drain any early FCM
+                // token-refresh/click signals (cold start wake stays buffered
+                // in core until the first core_init).
+                platform::android::bridge::attach_push(state.clone());
             }
             scanner::attach(app.handle().clone());
             voice_route::attach(app.handle().clone());

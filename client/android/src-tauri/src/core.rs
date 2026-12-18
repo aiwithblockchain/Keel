@@ -12,10 +12,11 @@ use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::{
     AppLockedPayload, BioInvalidatedCode, BioInvalidatedPayload, SoftLockedPayload,
     APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
-    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MESSAGES_EXPIRED_EVENT,
+    MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MESSAGES_EXPIRED_EVENT, PUSH_WAKE_EVENT,
     RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT,
     SOFT_LOCKED_EVENT, WS_STATUS_EVENT,
 };
+use keel_contracts::events::PushWakePayload;
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
     MediaDownloadRequest, MediaDownloadResponse, MediaPayload, MediaPlaintextSource,
@@ -467,6 +468,8 @@ pub trait EventSink: Send + Sync {
     fn emit_bio_invalidated(&self, payload: BioInvalidatedPayload);
     fn emit_app_active(&self);
     fn emit_app_background(&self);
+    /// Empty `{}` wake for a notification click; never carries push content.
+    fn emit_push_wake(&self);
     /// Production implementations store the app handle; tests ignore it.
     fn set_app(&self, _app: tauri::AppHandle) {}
 }
@@ -545,6 +548,12 @@ impl EventSink for TauriEventSink {
     fn emit_app_background(&self) {
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_BACKGROUND_EVENT, ());
+        }
+    }
+
+    fn emit_push_wake(&self) {
+        if let Some(app) = self.app.get() {
+            let _ = app.emit(PUSH_WAKE_EVENT, PushWakePayload {});
         }
     }
 
@@ -860,6 +869,11 @@ struct CoreInner {
     /// enable compares it after its permission prompt and skips the kernel
     /// enable path when a close won the race.
     push_close_gen: AtomicU64,
+    /// Set once the first successful `core_init` has returned, which is after
+    /// the UI registered its event listeners; a cold-start push-wake click is
+    /// held in `pending_push_wake` until then and flushed once.
+    ui_ready: AtomicBool,
+    pending_push_wake: AtomicBool,
     /// Serializes biometric key lifecycle commands (enable, disable, unlock and
     /// vault mutations that clear the key) across the system prompt.
     bio_ops: Arc<BioOpsGate>,
@@ -1196,11 +1210,19 @@ impl CoreState {
         &self,
         request: AccountDeleteRequest,
     ) -> Result<AccountDeleteResponse, CommandError> {
+        // The local-only path synchronously sends the best-effort push
+        // unregister before erasing credentials. Serialize the preflight with
+        // every other push/HTTP path so a concurrent sync cannot register or
+        // race that unregister; the online preflight only writes its marker and
+        // returns the service, so the lock is not held across the delete HTTP.
+        let push_lock = Arc::clone(&self.inner.push_lock);
         let inner = self.inner.clone();
+        let _push_guard = push_lock.lock().await;
         let outcome =
             tauri::async_runtime::spawn_blocking(move || inner.account_delete_begin(request))
                 .await
                 .map_err(|_| error::internal())??;
+        drop(_push_guard);
         let service = match outcome {
             AccountDeleteOutcome::Local(response) => return Ok(response),
             AccountDeleteOutcome::Online(service) => service,
@@ -2136,6 +2158,11 @@ impl CoreState {
             return service.push_set_enabled(true).await;
         }
 
+        // Re-check right before entering the platform call: an explicit close
+        // that completed since the first read must not start a new prompt.
+        if self.inner.push_close_gen.load(Ordering::SeqCst) != close_gen {
+            return Ok(self.push_state());
+        }
         // A permission request may open a system dialog. Land it outside the
         // serialization lock so an explicit disable can persist Disabled and
         // cancel the prompt while it is still open.
@@ -2143,9 +2170,13 @@ impl CoreState {
             Ok(()) => {
                 let _push_guard = self.inner.push_lock.lock().await;
                 if self.inner.push_close_gen.load(Ordering::SeqCst) != close_gen {
-                    // Explicit close won while the prompt was in flight: never
-                    // call the kernel enable path, which would write Enabled
-                    // back through the platform.
+                    // Explicit close may have completed before the platform
+                    // controller captured its generation, letting the late
+                    // prompt grant write Enabled back. Force the platform to
+                    // Disabled again under the lock; the kernel disable and
+                    // unregister already ran, so this direct platform call
+                    // sends no HTTP and does not touch the kernel.
+                    let _ = PushRegistrar::set_enabled(&*self.inner.platform, false).await;
                     return Ok(self.push_state());
                 }
                 service.push_set_enabled(true).await
@@ -2182,6 +2213,24 @@ impl CoreState {
             let _push_guard = self.inner.push_lock.lock().await;
             service.on_push_token_refreshed().await;
         }
+    }
+
+    /// Native internal callback for an FCM token refresh (no token argument).
+    /// Runs off the caller's thread and only syncs under kernel conditions.
+    #[allow(dead_code)]
+    pub(crate) fn on_native_push_token_refreshed(&self) {
+        let state = self.clone();
+        tauri::async_runtime::spawn(async move {
+            state.on_push_token_refreshed().await;
+        });
+    }
+
+    /// Native callback for a notification click. Emits `push-wake` with `{}`
+    /// immediately once the UI is ready; before first `core_init` it buffers
+    /// one pending wake that `init` flushes after the listeners exist.
+    #[allow(dead_code)]
+    pub(crate) fn on_native_push_wake(&self) {
+        self.inner.on_push_wake();
     }
 }
 
@@ -2223,6 +2272,8 @@ impl CoreInner {
             lock_ops: Mutex::new(()),
             push_lock: Arc::new(AsyncMutex::new(())),
             push_close_gen: AtomicU64::new(0),
+            ui_ready: AtomicBool::new(false),
+            pending_push_wake: AtomicBool::new(false),
             bio_ops: Arc::new(BioOpsGate::new()),
             secure: AtomicBool::new(false),
             preview_reasons: AtomicU8::new(0),
@@ -2357,7 +2408,29 @@ impl CoreInner {
         // the page-load replay may have run before the WebView registered its
         // listeners, and init must recover the correct state for the page.
         self.refresh_app_state(true);
+        // Listeners are registered before core_init; release any cold-start
+        // notification-click wake now (one pending wake, never replayed).
+        self.ui_ready.store(true, Ordering::SeqCst);
+        self.flush_pending_push_wake();
         Ok(response)
+    }
+
+    fn on_push_wake(&self) {
+        if self.ui_ready.load(Ordering::SeqCst) {
+            self.events.emit_push_wake();
+            return;
+        }
+        self.pending_push_wake.store(true, Ordering::SeqCst);
+        // Close the race with init setting `ui_ready` after our check.
+        if self.ui_ready.load(Ordering::SeqCst) {
+            self.flush_pending_push_wake();
+        }
+    }
+
+    fn flush_pending_push_wake(&self) {
+        if self.pending_push_wake.swap(false, Ordering::SeqCst) {
+            self.events.emit_push_wake();
+        }
     }
 
     fn session(&self) -> Result<&VaultSession, CommandError> {
@@ -5915,6 +5988,7 @@ mod tests {
         soft_locked: AtomicUsize,
         app_active: AtomicUsize,
         app_background: AtomicUsize,
+        push_wake: AtomicUsize,
         order: Mutex<Vec<&'static str>>,
     }
 
@@ -5928,6 +6002,7 @@ mod tests {
             self.soft_locked.store(0, Ordering::SeqCst);
             self.app_active.store(0, Ordering::SeqCst);
             self.app_background.store(0, Ordering::SeqCst);
+            self.push_wake.store(0, Ordering::SeqCst);
             lock(&self.order).clear();
         }
     }
@@ -5953,6 +6028,11 @@ mod tests {
         fn emit_app_background(&self) {
             self.app_background.fetch_add(1, Ordering::SeqCst);
             lock(&self.order).push("app-background");
+        }
+
+        fn emit_push_wake(&self) {
+            self.push_wake.fetch_add(1, Ordering::SeqCst);
+            lock(&self.order).push("push-wake");
         }
     }
 
@@ -6888,6 +6968,343 @@ mod tests {
         assert!(bodies.iter().all(|body| body.contains("synthetic-token-2")));
         assert!(!h.state.push_state().enabled);
         assert_eq!(platform.push_set_enabled_calls(), vec![true, false]);
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn push_registrar_no_gms_maps_to_push_unavailable_without_token() {
+        let (dir, platform, state) = push_core("push-no-gms");
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import unlocks");
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("gate open");
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        platform.set_push_token_for_test(Some("synthetic-no-gms-token"));
+        platform.set_push_available_for_test(false);
+
+        let status = PushRegistrar::status(&*platform);
+        assert!(status.enabled, "intent stays default true without GMS");
+        assert_eq!(status.permission, PushPermission::Granted);
+        assert!(!status.token_available, "no GMS reports no usable token");
+        assert!(
+            PushRegistrar::current_token(&*platform).is_none(),
+            "cached token is hidden when the push platform is unavailable"
+        );
+        assert!(!state.push_state().token_available);
+
+        let error = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect_err("no GMS enable fails closed");
+        assert_eq!(error.code, ErrorCode::PushUnavailable);
+        assert!(
+            platform.push_set_enabled_calls().is_empty(),
+            "no platform registration/prompt when unavailable"
+        );
+        assert!(state.push_state().enabled, "failed enable keeps intent");
+
+        // Undetermined permission also fails closed before any OS prompt when
+        // the platform (GMS/Firebase readiness) is unavailable.
+        platform.set_push_permission_for_test(PushPermission::Undetermined);
+        let error = tauri::async_runtime::block_on(state.set_push_enabled(true))
+            .expect_err("no GMS undetermined enable fails closed");
+        assert_eq!(error.code, ErrorCode::PushUnavailable);
+        assert!(
+            platform.push_set_enabled_calls().is_empty(),
+            "no prompt/registration when unavailable"
+        );
+
+        // Disabling still persists the app-level intent without GMS.
+        let disabled = tauri::async_runtime::block_on(state.set_push_enabled(false))
+            .expect("disable persists without GMS");
+        assert!(!disabled.enabled);
+        assert_eq!(platform.push_set_enabled_calls(), vec![false]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_push_token_refresh_syncs_only_when_conditions_hold_and_never_leaks_token() {
+        let h = nl2_import("push-native-refresh");
+        let platform = Arc::clone(&h.state.inner.platform);
+        platform.set_push_permission_for_test(PushPermission::Granted);
+
+        // Gate closed: the native callback path must not send HTTP.
+        platform.set_push_token_for_test(Some("synthetic-native-token-0"));
+        tauri::async_runtime::block_on(h.state.on_push_token_refreshed());
+        assert!(push_requests_of(&h.http).is_empty());
+
+        // Gate open but logged out: still no push HTTP on token refresh.
+        h.state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("gate open");
+        tauri::async_runtime::block_on(h.state.on_push_token_refreshed());
+        assert!(
+            push_requests_of(&h.http).is_empty(),
+            "logged-out token refresh must not POST"
+        );
+
+        // Log in with no token: login sync cannot register yet, so set the
+        // token only after login to model a later FCM onNewToken callback.
+        platform.set_push_token_for_test(None);
+        push_test_login(&h);
+        assert!(push_requests_of(&h.http).is_empty());
+        platform.set_push_token_for_test(Some("synthetic-native-token-1"));
+        h.http.push(200, br#"{"ok":true}"#.to_vec());
+        h.state.on_native_push_token_refreshed();
+        assert!(
+            nl2_wait_until(Duration::from_secs(2), || {
+                push_requests_of(&h.http).len() == 1
+            }),
+            "native token refresh should register once conditions hold"
+        );
+        let bodies = push_requests_of(&h.http);
+        assert!(bodies[0].contains(r#""enabled":true"#));
+        assert!(bodies[0].contains("synthetic-native-token-1"));
+
+        // Explicit disable unregisters; a later refresh with a disabled
+        // intent must not send enabled=true or register again.
+        h.http.push(200, br#"{"ok":true}"#.to_vec());
+        let disabled = tauri::async_runtime::block_on(h.state.set_push_enabled(false))
+            .expect("explicit disable");
+        assert!(!disabled.enabled);
+        assert_eq!(push_requests_of(&h.http).len(), 2);
+        platform.set_push_token_for_test(Some("synthetic-native-token-2"));
+        h.state.on_native_push_token_refreshed();
+        std::thread::sleep(Duration::from_millis(120));
+        let after_refresh = push_requests_of(&h.http);
+        assert_eq!(
+            after_refresh.len(),
+            2,
+            "disabled intent must not sync on token refresh: {after_refresh:?}"
+        );
+        assert!(after_refresh.iter().all(|body| !body.contains("synthetic-native-token-2")));
+
+        // No public state/debug output or recorded request debug leaks tokens.
+        let state_debug = format!("{:?}", h.state.push_state());
+        let request_debug = format!("{:?}", h.http.requests());
+        for token in [
+            "synthetic-native-token-0",
+            "synthetic-native-token-1",
+            "synthetic-native-token-2",
+        ] {
+            assert!(!state_debug.contains(token), "state leaked token");
+            assert!(!request_debug.contains(token), "request debug leaked token");
+        }
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn native_push_wake_buffers_until_first_init_and_emits_empty_payload_once() {
+        let dir = temp_dir("push-wake-native");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        inner.messaging_events.set_core(Arc::downgrade(&inner));
+        let state = CoreState { inner };
+
+        // Two cold-start clicks before core_init collapse to one pending wake.
+        state.on_native_push_wake();
+        state.on_native_push_wake();
+        assert_eq!(events.push_wake.load(Ordering::SeqCst), 0);
+        assert!(events.order().iter().all(|event| *event != "push-wake"));
+
+        state.inner.init("en-US", "0.1.0").expect("init");
+        assert_eq!(
+            events.push_wake.load(Ordering::SeqCst),
+            1,
+            "pending wake flushes once after listeners are ready"
+        );
+        assert_eq!(
+            events.order().iter().filter(|event| **event == "push-wake").count(),
+            1
+        );
+
+        // Live clicks after init emit once each, never replaying the pending
+        // one again.
+        state.on_native_push_wake();
+        assert_eq!(events.push_wake.load(Ordering::SeqCst), 2);
+        state.on_native_push_wake();
+        assert_eq!(events.push_wake.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            std::mem::size_of::<PushWakePayload>(),
+            0,
+            "push-wake payload is empty {{}}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_disable_completed_before_platform_capture_wins_over_late_enable() {
+        let h = nl2_import("push-disable-before-capture");
+        let platform = Arc::clone(&h.state.inner.platform);
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        push_test_login(&h);
+        platform.set_push_token_for_test(Some("synthetic-b1-token"));
+        platform.set_push_permission_for_test(PushPermission::Undetermined);
+
+        // Block the platform enable call before its controller captures a
+        // generation; an explicit disable completes in that window.
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let gate_for_hook = Arc::clone(&gate);
+        platform.set_push_set_enabled_pre_hook_for_test(Some(Arc::new(move |enabled| {
+            if !enabled {
+                return;
+            }
+            let (lock, wake) = &*gate_for_hook;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.0 = true;
+            wake.notify_all();
+            while !state.1 {
+                state = wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        })));
+        // The explicit close's kernel unregister request.
+        h.http.push(200, br#"{"ok":true}"#.to_vec());
+
+        let enable_state = h.state.clone();
+        let enable_thread = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(enable_state.set_push_enabled(true))
+        });
+        let entered = nl2_wait_until(Duration::from_secs(1), || {
+            let (lock, _) = &*gate;
+            lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0
+        });
+        assert!(
+            entered,
+            "enable should reach the platform before the controller captures generation"
+        );
+
+        let disabled = tauri::async_runtime::block_on(h.state.set_push_enabled(false))
+            .expect("explicit close before prompt capture");
+        assert!(!disabled.enabled);
+
+        {
+            let (lock, wake) = &*gate;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.1 = true;
+            wake.notify_all();
+        }
+        let late = enable_thread
+            .join()
+            .expect("enable thread")
+            .expect("late enable returns current state");
+        platform.set_push_set_enabled_pre_hook_for_test(None);
+
+        assert!(!late.enabled, "late enable must not revive explicit close");
+        assert!(!h.state.push_state().enabled);
+        assert!(
+            !PushRegistrar::status(&*platform).enabled,
+            "platform intent must be forced back to Disabled under push_lock"
+        );
+        let bodies = push_requests_of(&h.http);
+        assert_eq!(
+            bodies.len(),
+            1,
+            "only the kernel disable unregister may leave: {bodies:?}"
+        );
+        assert!(bodies[0].contains(r#""enabled":false"#));
+        assert!(bodies.iter().all(|body| !body.contains(r#""enabled":true"#)));
+        let calls = platform.push_set_enabled_calls();
+        assert!(
+            calls.last() == Some(&false),
+            "force-disable must be the final platform action: {calls:?}"
+        );
+        assert!(
+            calls.iter().filter(|call| !**call).count() >= 2,
+            "both explicit disable and force-disable must be recorded: {calls:?}"
+        );
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    #[test]
+    fn local_account_delete_waits_for_in_flight_push_sync_before_unregister() {
+        let h = nl2_import("push-local-erase-lock");
+        let platform = Arc::clone(&h.state.inner.platform);
+        platform.set_push_permission_for_test(PushPermission::Granted);
+        push_test_login(&h);
+        platform.set_push_token_for_test(Some("synthetic-erase-lock-token"));
+
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let gate_for_http = Arc::clone(&gate);
+        h.http.push_fn(move |request| {
+            let body = String::from_utf8_lossy(request.body.as_deref().unwrap_or(&[]));
+            assert!(body.contains(r#""enabled":true"#), "push body: {body}");
+            let (lock, wake) = &*gate_for_http;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.0 = true;
+            wake.notify_all();
+            while !state.1 {
+                state = wake.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            ok_push_response()
+        });
+        // Local-only erase's best-effort unregister request after the sync.
+        h.http.push(200, br#"{"ok":true}"#.to_vec());
+
+        let refresh_state = h.state.clone();
+        let refresh_thread = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(refresh_state.on_push_token_refreshed());
+        });
+        let entered = nl2_wait_until(Duration::from_secs(1), || {
+            let (lock, _) = &*gate;
+            lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0
+        });
+        assert!(entered, "auto refresh should reach the push request");
+
+        let delete_state = h.state.clone();
+        let delete_thread = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(delete_state.account_delete(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: false,
+            }))
+        });
+        // While the refresh holds push_lock, the local-only erase must wait
+        // and must not erase the keystore or issue its unregister early.
+        std::thread::sleep(Duration::from_millis(500));
+        let waiting_bodies = push_requests_of(&h.http);
+        assert!(
+            h.dir.join(KEYSTORE_FILE).exists(),
+            "local erase must wait for push_lock while sync is in flight"
+        );
+        assert_eq!(
+            waiting_bodies.len(),
+            1,
+            "only the in-flight registration may exist while delete waits: {waiting_bodies:?}"
+        );
+
+        {
+            let (lock, wake) = &*gate;
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.1 = true;
+            wake.notify_all();
+        }
+        refresh_thread.join().expect("refresh thread");
+        let response = delete_thread
+            .join()
+            .expect("delete thread")
+            .expect("local delete");
+        assert_eq!(response, AccountDeleteResponse::default());
+        assert!(!h.dir.join(KEYSTORE_FILE).exists());
+        let bodies = push_requests_of(&h.http);
+        assert_eq!(
+            bodies.len(),
+            2,
+            "registration then local-erase unregister, serialized: {bodies:?}"
+        );
+        assert!(bodies[0].contains(r#""enabled":true"#));
+        assert!(bodies[1].contains(r#""enabled":false"#));
+        assert!(bodies
+            .iter()
+            .all(|body| body.contains("synthetic-erase-lock-token")));
         let _ = std::fs::remove_dir_all(&h.dir);
     }
 

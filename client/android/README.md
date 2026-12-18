@@ -72,6 +72,7 @@
 - 推送仅支持 GMS 设备、仅 FCM；直接依赖只允许 `com.google.firebase:firebase-messaging:26.0.3`（并排除 `firebase-measurement-connector`），GMS/Firebase 传递项由 `scripts/check-android.sh` 的 `scripts/gms_guard.py` Layer 1（文本声明）与 Layer 2（Gradle release runtime classpath）精确 allowlist 校验，附纯文本变异自检；扫码 ZXing/CameraX 路径保持零 GMS。
 - 真实 FCM 配置文件约定路径：`client/android/src-tauri/gen/android/app/google-services.json`（已被 `.gitignore` 的 `**/google-services.json` 忽略，**不得入库**）。仅当该文件存在时，根 `build.gradle.kts` 才加载 `com.google.gms:google-services:4.6.0` classpath，`app/build.gradle.kts` 以同一条件 apply 插件；文件不存在时不加载、不报错，构建照常。
 - 仓库内不提交真实或占位凭据值；拿到 FCM 凭据后在构建机本地放置该 JSON 再出包。
+- 运行时：`KeelPush.kt` 的 `KeelPushService`（Manifest `exported=false`）接收 FCM 回调；前台消息抑制系统横幅且不建本地通知，后台使用 FCM 默认系统通知。token 仅存放于应用私有缓存并经无参 JNI 回调通知 Rust，经 `PushToken`/`Zeroizing` 进入内核，不入日志/事件/前端；`current_token` 必须 GMS 与 Firebase 同时就绪才返回缓存 token（fail-closed）；通知点击清标记并比对已消费 marker 后经 `nativePushWake()` 发出恒为 `{}` 的 `push-wake` 事件（冷启动无论保存态均处理未消费 marker，重建/历史重放不二次唤醒；首次 `core_init` 前缓冲一次）。无 GMS/Play 服务不可用或 Firebase 未初始化时 `push_set_enabled(true)` 返回 `PUSH_UNAVAILABLE`，不提示、不注册、不崩溃；无 `google-services.json` 时构建与启动仍正常。
 
 ## 支持面
 
