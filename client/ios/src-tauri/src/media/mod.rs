@@ -174,19 +174,48 @@ impl PickedImage {
 
 /// Chooses the display filename returned to the UI: the provider's suggested
 /// name first, then the file representation's own name; missing/empty/
-/// whitespace-only values collapse to `None`. This is display metadata only and
-/// must not feed any draft path, log or upload field.
+/// whitespace-only values collapse to `None`. When the suggested name has no
+/// extension but the file representation has a valid ASCII extension
+/// (1..=8 alphanumeric chars, lowercased), that extension is appended so names
+/// such as `holiday photo` become `holiday photo.jpg`. This is display metadata
+/// only and must not feed any draft path, log or upload field.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) fn display_filename(
     suggested: Option<&str>,
     file_name: Option<&str>,
 ) -> Option<String> {
-    [suggested, file_name]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|name| !name.is_empty())
-        .map(str::to_owned)
+    let suggested = suggested.map(str::trim).filter(|name| !name.is_empty());
+    let file_name = file_name.map(str::trim).filter(|name| !name.is_empty());
+    match (suggested, file_name) {
+        (Some(suggested), Some(file_name)) => {
+            if Path::new(suggested)
+                .extension()
+                .is_some_and(|extension| !extension.is_empty())
+            {
+                return Some(suggested.to_owned());
+            }
+            match display_extension(file_name) {
+                Some(extension) => Some(format!("{suggested}.{extension}")),
+                None => Some(suggested.to_owned()),
+            }
+        }
+        (Some(suggested), None) => Some(suggested.to_owned()),
+        (None, Some(file_name)) => Some(file_name.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// Valid display extension from a file representation name: 1..=8 ASCII
+/// alphanumeric chars, lowercased. Anything else is not appended.
+fn display_extension(file_name: &str) -> Option<String> {
+    let extension = Path::new(file_name).extension()?.to_str()?;
+    if extension.is_empty()
+        || extension.len() > 8
+        || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some(extension.to_ascii_lowercase())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -598,6 +627,98 @@ mod tests {
             display_filename(Some("  trimmed.jpg  "), None).as_deref(),
             Some("trimmed.jpg")
         );
+    }
+
+    #[test]
+    fn display_filename_appends_missing_extension_from_file_name() {
+        assert_eq!(
+            display_filename(Some("holiday photo"), Some("IMG_0010.JPG")).as_deref(),
+            Some("holiday photo.jpg")
+        );
+        assert_eq!(
+            display_filename(Some("  holiday photo  "), Some(" IMG_0010.HeIc ")).as_deref(),
+            Some("holiday photo.heic")
+        );
+        // Suggested already carries an extension: keep it untouched.
+        assert_eq!(
+            display_filename(Some("holiday.png"), Some("IMG_0010.JPG")).as_deref(),
+            Some("holiday.png")
+        );
+        assert_eq!(
+            display_filename(Some("Holiday.JPG"), Some("IMG_0010.png")).as_deref(),
+            Some("Holiday.JPG")
+        );
+        // Missing or invalid file_name extensions leave the suggested name as-is.
+        assert_eq!(
+            display_filename(Some("holiday photo"), Some("IMG_0010")).as_deref(),
+            Some("holiday photo")
+        );
+        assert_eq!(
+            display_filename(Some("holiday photo"), Some("IMG_0010.JPEGXXXXX")).as_deref(),
+            Some("holiday photo")
+        );
+        assert_eq!(
+            display_filename(Some("holiday photo"), Some("IMG_0010.图片")).as_deref(),
+            Some("holiday photo")
+        );
+        assert_eq!(
+            display_filename(Some("holiday photo"), Some("IMG_0010.a-b")).as_deref(),
+            Some("holiday photo")
+        );
+        assert_eq!(
+            display_filename(Some("holiday photo"), Some("IMG_0010.")).as_deref(),
+            Some("holiday photo")
+        );
+        // Empty suggested keeps the existing trimmed file_name fallback,
+        // including its original extension case.
+        assert_eq!(
+            display_filename(Some("   "), Some("  IMG_0010.JPG  ")).as_deref(),
+            Some("IMG_0010.JPG")
+        );
+        assert_eq!(display_filename(Some(""), Some("   ")), None);
+    }
+
+    #[test]
+    fn multi_select_extension_completion_is_independent_per_pick() {
+        let picks = vec![
+            PickedImage {
+                path: "/tmp/1.jpg".into(),
+                preview_path: "/tmp/1p.jpg".into(),
+                mime: "image/jpeg".into(),
+                width: 10,
+                height: 10,
+                filename: display_filename(Some("first"), Some("IMG_0001.JPG")),
+            },
+            PickedImage {
+                path: "/tmp/2.jpg".into(),
+                preview_path: "/tmp/2p.jpg".into(),
+                mime: "image/jpeg".into(),
+                width: 20,
+                height: 20,
+                filename: display_filename(Some("second.png"), Some("IMG_0002.JPG")),
+            },
+            PickedImage {
+                path: "/tmp/3.jpg".into(),
+                preview_path: "/tmp/3p.jpg".into(),
+                mime: "image/jpeg".into(),
+                width: 30,
+                height: 30,
+                filename: display_filename(None, Some("  third.webp ")),
+            },
+            PickedImage {
+                path: "/tmp/4.jpg".into(),
+                preview_path: "/tmp/4p.jpg".into(),
+                mime: "image/jpeg".into(),
+                width: 40,
+                height: 40,
+                filename: display_filename(Some("  "), None),
+            },
+        ];
+        let tuples: Vec<_> = picks.into_iter().map(PickedImage::into_tuple).collect();
+        assert_eq!(tuples[0].5.as_deref(), Some("first.jpg"));
+        assert_eq!(tuples[1].5.as_deref(), Some("second.png"));
+        assert_eq!(tuples[2].5.as_deref(), Some("third.webp"));
+        assert_eq!(tuples[3].5, None);
     }
 
     #[test]
