@@ -178,7 +178,7 @@ test("deletion dialogs share Escape and focus with the rest of the app", () => {
   // mandatory, not optional.
   assert.match(
     app,
-    /function resetAfterErase\(\) \{\s*\n\s*onboardingCreatedRef\.current = false;\s*\n\s*syncCursor\.clear\(\);\s*\n\s*discardOutbox\(\);\s*\n\s*setTermsDeleteOpen\(false\);\s*\n\s*void core\.termsStatus\(\)\.then\(setTermsRecord\)\.catch\(\(\) => undefined\);\s*\n\s*networkPermission\.reset\(\);\s*\n\s*setNetworkFailed\(false\);\s*\n\s*clearSessionView\(\);\s*\n\s*dispatch\(\{ type: "status", state: "uninitialized" \}\);\s*\n\s*setBioInvalid\(false\);\s*\n\s*\}/,
+    /function resetAfterErase\(\) \{\s*\n\s*onboardingCreatedRef\.current = false;\s*\n\s*syncCursor\.clear\(\);\s*\n\s*discardOutbox\(\);\s*\n\s*resetPromptForUninitialized\(\);\s*\n\s*setTermsDeleteOpen\(false\);\s*\n\s*void core\.termsStatus\(\)\.then\(setTermsRecord\)\.catch\(\(\) => undefined\);\s*\n\s*networkPermission\.reset\(\);\s*\n\s*setNetworkFailed\(false\);\s*\n\s*clearSessionView\(\);\s*\n\s*dispatch\(\{ type: "status", state: "uninitialized" \}\);\s*\n\s*setBioInvalid\(false\);\s*\n\s*\}/,
   );
 });
 

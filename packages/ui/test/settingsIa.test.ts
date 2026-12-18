@@ -13,6 +13,7 @@ import {
   normalizeBiometryKind,
   notificationRootValue,
   notificationRowKind,
+  pushRootValue,
   readBiometryKind,
 } from "../src/settingsSections.ts";
 import { settingsBackAction } from "../src/settingsBack.ts";
@@ -163,7 +164,7 @@ test("Lock now leaves Settings for the Chats header", () => {
   );
   // Keyboard and screen readers are blocked too: panels and tab bar go inert
   // and focus sits on the retry button.
-  assert.match(appTabs, /inert=\{lockFailed\}/);
+  assert.match(appTabs, /inert=\{lockFailed \|\| modalOpen\}/);
   assert.match(appTabs, /lockRetryRef\.current\?\.focus\(\)/);
   assert.match(appTabs, /ref=\{lockRetryRef\}/);
   // Tab stays inside the overlay, whose only control is the retry button.
@@ -369,8 +370,15 @@ test("notifications is one state row on General and in its own page", () => {
     settings,
     /notificationKind === "on" \? \(\s*<p className="hint">\{t\.settings\.notificationsPage\.onHint\}<\/p>\s*\) : \(\s*<p className="hint">\{t\.settings\.notificationsPage\.hint\}<\/p>\s*\)/,
   );
-  // No push/preview/sound switches or preview copy before S6.
-  assert.ok(!settings.includes("pushSetEnabled"));
+  // Capability-gated D31 UI: the new controls use the optional core bridge;
+  // the legacy single-row page remains when the shell lacks both commands.
+  assert.match(settings, /pushSupported \? \(/);
+  assert.match(settings, /pushPrompt\.setEnabled\(/);
+  assert.match(settings, /t\.settings\.notificationsPage\.appSwitch/);
+  assert.match(settings, /t\.settings\.notificationsPage\.permissionLabel/);
+  assert.match(settings, /t\.settings\.notificationsPage\.openSettings/);
+  assert.match(settings, /pushPrompt\?\.refresh/);
+  assert.match(settings, /const next = await pushRefresh\(\);/);
   assert.ok(!settings.includes("Notification preview"));
   assert.ok(!settings.includes("previewHint"));
   // Permission states map onto the one row (design ruling 2026-12-15).
@@ -404,6 +412,36 @@ test("notifications is one state row on General and in its own page", () => {
   );
   assert.equal(notificationRootValue("open", t), undefined);
   assert.equal(notificationRootValue("unavailable", t), undefined);
+  // D31 root value mirrors PushState: explicit off outranks permission.
+  assert.equal(
+    pushRootValue(
+      { enabled: true, permission: "granted", tokenAvailable: true },
+      t,
+    ),
+    t.settings.notificationsPage.on,
+  );
+  assert.equal(
+    pushRootValue(
+      { enabled: true, permission: "undetermined", tokenAvailable: false },
+      t,
+    ),
+    t.settings.notificationsPage.notAsked,
+  );
+  assert.equal(
+    pushRootValue(
+      { enabled: true, permission: "denied", tokenAvailable: false },
+      t,
+    ),
+    t.settings.notificationsPage.systemOff,
+  );
+  assert.equal(
+    pushRootValue(
+      { enabled: false, permission: "granted", tokenAvailable: true },
+      t,
+    ),
+    t.settings.notificationsPage.off,
+  );
+  assert.equal(pushRootValue(null, t), undefined);
   // The unavailable page still renders one system-status row plus the sentence.
   assert.match(
     settings,
@@ -668,6 +706,33 @@ test("the four groups and their labels exist in both locales", () => {
       t.settings.notificationsPage.unavailableStatus,
       t.settings.notificationsPage.hint,
       t.settings.notificationsPage.onHint,
+      t.settings.notificationsPage.off,
+      t.settings.notificationsPage.appSwitch,
+      t.settings.notificationsPage.appSwitchHint,
+      t.settings.notificationsPage.permissionLabel,
+      t.settings.notificationsPage.enable,
+      t.settings.notificationsPage.openSettings,
+      t.settings.notificationsPage.undeterminedHint,
+      t.settings.notificationsPage.deniedHint,
+      t.settings.notificationsPage.grantedHint,
+      t.settings.notificationsPage.offHint,
+      t.settings.notificationsPage.loadFailed,
+      t.pushPrompt.strongTitle,
+      t.pushPrompt.strongBody,
+      t.pushPrompt.strongPrimary,
+      t.pushPrompt.strongSecondary,
+      t.pushPrompt.enableFailed,
+      t.pushPrompt.weakTitleUndetermined,
+      t.pushPrompt.weakBodyUndetermined,
+      t.pushPrompt.weakTitleDenied,
+      t.pushPrompt.weakBodyDenied,
+      t.pushPrompt.weakTitleAppOff,
+      t.pushPrompt.weakBodyAppOff,
+      t.pushPrompt.weakEnable,
+      t.pushPrompt.weakRetry,
+      t.pushPrompt.weakOpenSettings,
+      t.pushPrompt.weakDismiss,
+      t.pushPrompt.weakEnableFailed,
       t.settings.biometricConfirmTitle(t.settings.biometry, true),
       t.settings.biometricConfirmTitle(t.settings.biometry, false),
       t.settings.biometricTurnOn,
@@ -969,9 +1034,9 @@ test("Appearance is implemented end-to-end but hidden until phase B opens the sw
   // The root renders the registry, so the flag hides the only entry to the
   // page without deleting the implementation.
   assert.match(settings, /SETTINGS_SECTIONS/);
-  // With the switch off, startup must not write data-theme (dark zero
-  // regression on system-light devices); flipping the single constant turns
-  // it on automatically.
+  // With the switch off, startup forces data-theme="dark" (so the system-light
+  // media fallback never mixes light tokens into the dark UI); flipping the
+  // single constant turns initTheme on automatically.
   assert.match(
     keelApp,
     /import \{ APPEARANCE_SETTING_ENABLED \} from "\.\/settingsSections\.ts";/,
@@ -979,6 +1044,10 @@ test("Appearance is implemented end-to-end but hidden until phase B opens the sw
   assert.match(
     keelApp,
     /if \(APPEARANCE_SETTING_ENABLED && typeof window !== "undefined"\) \{\s*initTheme\(\);\s*\}/,
+  );
+  assert.match(
+    keelApp,
+    /else if \(typeof window !== "undefined"\) \{\s*forceDarkAppearance\(\);\s*\}/,
   );
   assert.equal((keelApp.match(/\binitTheme\(\)/g) ?? []).length, 1);
   // Only one definition of the switch exists in the UI sources.

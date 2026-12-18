@@ -43,6 +43,7 @@ export function canRequestPermission(state: PermissionState): boolean {
  */
 export function permissionRowAction(
   state: PermissionState,
+  options: { pushControlsSupported?: boolean } = {},
 ): PermissionRowAction {
   if (!state.supported) {
     return "none";
@@ -50,7 +51,9 @@ export function permissionRowAction(
   switch (state.kind) {
     case "notifications":
       if (canRequestPermission(state)) {
-        return "request";
+        // With the D31 push commands the notification request belongs to the
+        // controlled notification page; this row stays read-only.
+        return options.pushControlsSupported ? "none" : "request";
       }
       return state.status === "granted" ? "none" : "settings";
     case "faceId":

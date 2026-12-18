@@ -39,6 +39,7 @@ import type {
   ProfileGetResponse,
   ProfileSetRequest,
   ProfileSetResponse,
+  PushState,
   RequestAcceptRequest,
   RequestListResponse,
   RequestRejectRequest,
@@ -228,6 +229,14 @@ export interface VaultCoreClient extends CoreClient {
   termsStatus(): Promise<TermsStatus>;
   /** Records the bundled version; a version that differs is INVALID_INPUT. */
   termsAccept(request: TermsAcceptRequest): Promise<TermsStatus>;
+
+  /**
+   * D31 push status and app-level intent. Both optional until a shell wires
+   * the commands; the UI enables push controls and prompts only when both
+   * functions exist.
+   */
+  pushStatus?(): Promise<PushState>;
+  pushSetEnabled?(enabled: boolean): Promise<PushState>;
 
   /**
    * StoreKit membership entitlement. The server owns it: `membershipStatus`

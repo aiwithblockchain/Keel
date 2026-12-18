@@ -59,6 +59,35 @@ test("only a not-determined notification row can request", () => {
   );
 });
 
+test("push controls keep the App permissions notifications row read-only", () => {
+  const undecided = state({
+    kind: "notifications",
+    status: "notDetermined",
+    canRequest: true,
+  });
+  // Legacy path (no push commands) still offers the request action.
+  assert.equal(permissionRowAction(undecided), "request");
+  assert.equal(
+    permissionRowAction(undecided, { pushControlsSupported: true }),
+    "none",
+  );
+  assert.equal(
+    permissionRowAction(
+      state({ kind: "notifications", status: "denied", canRequest: true }),
+      { pushControlsSupported: true },
+    ),
+    "settings",
+  );
+  // Non-notification rows keep their existing request behavior.
+  assert.equal(
+    permissionRowAction(
+      state({ kind: "camera", status: "notDetermined", canRequest: true }),
+      { pushControlsSupported: true },
+    ),
+    "request",
+  );
+});
+
 test("Face ID is never requested: manage unless denied or restricted", () => {
   assert.equal(
     permissionRowAction(state({ kind: "faceId", status: "granted" })),

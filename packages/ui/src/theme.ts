@@ -141,6 +141,16 @@ export function applyTheme(
   element.dataset.theme = effective;
 }
 
+/**
+ * While the appearance setting is hidden, pin the root to dark so the
+ * prefers-color-scheme light fallback cannot mix light tokens into the
+ * existing dark UI on system-light hosts.
+ */
+export function forceDarkAppearance(env?: ThemeEnvironment): void {
+  const resolved = resolveEnvironment(env);
+  applyTheme(resolved.document, "dark");
+}
+
 let activeEnvironment: ResolvedThemeEnvironment | null = null;
 let detachSystemListener: (() => void) | null = null;
 

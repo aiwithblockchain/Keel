@@ -5130,3 +5130,107 @@ html.keel-platform-android .secondary {
     animation: none;
   }
 }
+
+
+/* D31 push recommendation sheet, weak inline banners and notifications page.
+   Semantic tokens only, so these surfaces follow the light theme phase B. */
+.sheet-wrap.push-prompt-wrap {
+  background: var(--scrim);
+}
+
+.sheet.push-prompt-sheet {
+  background: var(--sheet-bg);
+  border-top-color: var(--border-control);
+  color: var(--text);
+}
+
+.push-prompt-sheet h2 {
+  font-size: 17px;
+  line-height: 1.35;
+  color: var(--text);
+  margin: 0 0 8px;
+}
+
+.push-prompt-sheet .hint {
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0 0 16px;
+}
+
+.push-prompt-sheet .lock-error,
+.push-prompt-inline .lock-error,
+.push-notifications-actions + .hint ~ .lock-error {
+  color: var(--danger-ink);
+}
+
+.push-prompt-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.push-prompt-sheet .push-prompt-actions > button {
+  width: 100%;
+  min-height: 48px;
+}
+
+.push-prompt-actions .primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.push-prompt-actions .secondary {
+  border-color: var(--border-control);
+  color: var(--text);
+  background: transparent;
+}
+
+.push-prompt-actions .ghost {
+  color: var(--text-muted);
+}
+
+.push-prompt-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--surface);
+  border-color: var(--border-control);
+  color: var(--text);
+}
+
+.push-prompt-inline > strong {
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.push-prompt-inline .hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.push-prompt-inline .push-prompt-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.push-prompt-inline .push-prompt-actions .primary,
+.push-prompt-inline .push-prompt-actions .secondary {
+  width: auto;
+  flex: 1 1 auto;
+  min-height: 48px;
+  padding: 10px 14px;
+}
+
+.push-prompt-inline .push-prompt-actions .ghost {
+  min-height: 48px;
+  padding: 10px 12px;
+}
+
+.push-notifications-actions .primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}

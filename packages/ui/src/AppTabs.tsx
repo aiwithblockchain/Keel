@@ -31,6 +31,7 @@ import { RequestsScreen } from "./RequestsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { useSessionView } from "./sessionState.ts";
 import type { Strings } from "./i18n.ts";
+import type { PushPromptController } from "./pushPrompt.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { lockVault } from "./vaultLock.ts";
 
@@ -112,6 +113,9 @@ export function AppTabs({
   onScannedConsumed,
   addressFocusRequest,
   vaultInteractive = false,
+  pushPrompt = null,
+  modalOpen = false,
+  onMainSurfaceChange,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -134,6 +138,12 @@ export function AppTabs({
   addressFocusRequest?: number;
   /** vaultUi is unlocked and interactive; false (default) is fail-closed. */
   vaultInteractive?: boolean;
+  /** Shared D31 push controls; null keeps the legacy notifications page. */
+  pushPrompt?: PushPromptController | null;
+  /** A root-level modal owns the screen; tab panels are inert. */
+  modalOpen?: boolean;
+  /** Chats tab root is visible with no blocking page; strong prompt gate. */
+  onMainSurfaceChange?: (ready: boolean) => void;
 }) {
   const platform = usePlatform();
   const desktop = useDesktopTabs();
@@ -207,6 +217,24 @@ export function AppTabs({
   // §1.1: a conversation or New chat page fills the screen; the mobile tab
   // bar returns with the list or root.
   const fullScreen = pageHidesTabs(tabs);
+  const [chatsSurfaceReady, setChatsSurfaceReady] = useState(false);
+  const chatsRootActive =
+    tabs.active === "chats" &&
+    atTabRoot(tabs) &&
+    !lockFailed &&
+    accountEntry === null;
+  const mainSurfaceReady = chatsRootActive && chatsSurfaceReady;
+  const onMainSurfaceChangeRef = useRef(onMainSurfaceChange);
+  onMainSurfaceChangeRef.current = onMainSurfaceChange;
+  useEffect(() => {
+    onMainSurfaceChangeRef.current?.(mainSurfaceReady);
+  }, [mainSurfaceReady]);
+  useEffect(
+    () => () => {
+      onMainSurfaceChangeRef.current?.(false);
+    },
+    [],
+  );
 
   const tabsRef = useRef(tabs);
   useEffect(() => {
@@ -400,7 +428,7 @@ export function AppTabs({
     }
   };
 
-  function pageFor(tab: TabId, page: TabPage) {
+  function pageFor(tab: TabId, page: TabPage, surfaceActive: boolean) {
     if (page.kind === "new") {
       return (
         <NewChatScreen
@@ -455,6 +483,8 @@ export function AppTabs({
         focus={page.focus}
         syncTick={syncTick}
         vaultInteractive={vaultInteractive}
+        pushPrompt={pushPrompt}
+        surfaceActive={surfaceActive}
         onRead={() => setReadTick((tick) => tick + 1)}
         onPeerBlocked={(peer) => {
           setBlockedPeer((current) => ({
@@ -493,6 +523,8 @@ export function AppTabs({
               readTick={readTick}
               toast={listToast}
               blockedAddress={blockedPeer}
+              surfaceActive={chatsRootActive}
+              onSurfaceReady={setChatsSurfaceReady}
             />
           ) : null}
           {tab === "settings" ? (
@@ -510,6 +542,8 @@ export function AppTabs({
               appBuild={appBuild}
               accountEntry={accountEntry}
               onAccountShareBack={returnFromShare}
+              pushPrompt={pushPrompt}
+              active={tabs.active === tab}
             />
           ) : null}
         </div>
@@ -519,7 +553,7 @@ export function AppTabs({
             key={`${page.kind}-${index}`}
             inert={index < top}
           >
-            {pageFor(tab, page)}
+            {pageFor(tab, page, tabs.active === tab && index === top)}
           </div>
         ))}
       </>
@@ -527,7 +561,7 @@ export function AppTabs({
   }
 
   const tabbar = (
-    <div className="tabbar" inert={lockFailed}>
+    <div className="tabbar" inert={lockFailed || modalOpen}>
       <div className="tabbar-brand" aria-hidden="true">
         {t.brand}
         {__KEEL_DEMO__ === true ? (
@@ -587,7 +621,7 @@ export function AppTabs({
   return (
     <div className="app-tabs">
       {desktop ? tabbar : null}
-      <div className="tab-panels" inert={lockFailed}>
+      <div className="tab-panels" inert={lockFailed || modalOpen}>
         {TAB_IDS.map((tab) => (
           <div
             className="tab-panel"

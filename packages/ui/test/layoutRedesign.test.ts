@@ -560,13 +560,17 @@ test("Settings root values and truthful notification page stay narrow", () => {
     settings,
     /entry\.value === "membership" && membershipActive \? " brass" : ""/,
   );
-  // Notifications root row shows only system status; page has one row + hint.
+  // Notifications root row follows PushState when the core exposes both push
+  // commands; the legacy row-only page stays for shells without them.
+  assert.match(settings, /pushSupported \? \(/);
+  assert.match(settings, /pushRootValue\(pushState, t\)/);
   assert.match(settings, /notificationKind === "on" \? \(/);
   assert.match(settings, /t\.settings\.notificationsPage\.onHint/);
   assert.match(settings, /t\.settings\.notificationsPage\.hint/);
+  assert.match(settings, /t\.settings\.notificationsPage\.appSwitch/);
   assert.match(settings, /platform\.requestNotificationPermission\(\)/);
   assert.match(settings, /openSystemSettings\("notifications"\)/);
-  assert.ok(!settings.includes("pushSetEnabled"));
+  assert.match(settings, /openPushSettings\(\)/);
   assert.ok(!settings.includes("previewHint"));
   assert.ok(!settings.includes("notificationSound"));
   // App permissions label matches page title and lives in General.

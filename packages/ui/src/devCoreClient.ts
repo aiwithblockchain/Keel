@@ -514,11 +514,12 @@ export function createDevCoreClient(): DevCoreClient {
     biometricEnabled,
   });
 
-  const push: PushState = {
-    enabled: false,
+  let push: PushState = {
+    enabled: true,
     permission: "undetermined",
     tokenAvailable: false,
   };
+  const pushSnapshot = (): PushState => ({ ...push });
 
   // The effective id is the stored pick, else the derived default (§2).
   const profileResponse = (): ProfileGetResponse => {
@@ -553,7 +554,24 @@ export function createDevCoreClient(): DevCoreClient {
     },
 
     async coreInit(): Promise<CoreInitResponse> {
-      return { contractVersion: CONTRACT_VERSION, vault: status(), push };
+      return { contractVersion: CONTRACT_VERSION, vault: status(), push: pushSnapshot() };
+    },
+
+    async pushStatus(): Promise<PushState> {
+      return pushSnapshot();
+    },
+
+    async pushSetEnabled(enabled: boolean): Promise<PushState> {
+      if (!enabled) {
+        push = { ...push, enabled: false };
+        return pushSnapshot();
+      }
+      if (push.permission === "undetermined") {
+        push = { ...push, enabled: true, permission: "granted", tokenAvailable: true };
+      } else {
+        push = { ...push, enabled: true };
+      }
+      return pushSnapshot();
     },
 
     async vaultStatus() {

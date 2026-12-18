@@ -402,3 +402,42 @@ export function newClientId(): string | null {
   }
   return null;
 }
+
+/**
+ * Pending push-wake state machine for the Chats list. A wake that arrives
+ * while the list is still loading/session/error is remembered and replayed
+ * once after the list reaches `ready` or `empty`; logout/ended/unmount clears
+ * it without a refresh.
+ */
+export function isPushWakeReadyPhase(phase: string): boolean {
+  return phase === "ready" || phase === "empty";
+}
+/**
+ * The Chats list is interactive enough for a strong prompt only when its tab
+ * root is actually active and the list finished its cold-start/session load
+ * (ready or empty). Loading, session, error and ended screens stay quiet.
+ */
+export function isChatsSurfaceReady(surfaceActive: boolean, phase: string): boolean {
+  return surfaceActive && (phase === "ready" || phase === "empty");
+}
+
+export type PendingPushWakeResult = "none" | "wait" | "clear" | "refresh";
+
+export function nextPendingPushWake(input: {
+  pending: boolean;
+  phase: string;
+  mounted: boolean;
+  signedIn: boolean;
+  ended: boolean;
+}): PendingPushWakeResult {
+  if (!input.pending) {
+    return "none";
+  }
+  if (!input.mounted || !input.signedIn || input.ended) {
+    return "clear";
+  }
+  if (!isPushWakeReadyPhase(input.phase)) {
+    return "wait";
+  }
+  return "refresh";
+}

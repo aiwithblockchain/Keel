@@ -7,6 +7,7 @@ import {
   SYSTEM_THEME_QUERY,
   THEME_STORAGE_KEY,
   applyTheme,
+  forceDarkAppearance,
   initTheme,
   normalizeThemePreference,
   readThemePreference,
@@ -402,7 +403,22 @@ test("theme functions stay safe without window, document or storage", () => {
   initTheme({ storage: null, document: null, matchMedia: null });
 });
 
-test("the hidden appearance switch gates the startup initTheme call", () => {
+test("the hidden appearance switch gates initTheme and forces dark on system-light hosts", () => {
+  // Flipping the switch off must still pin data-theme=dark so the CSS
+  // prefers-color-scheme fallback never mixes light tokens into the dark UI.
+  const doc = fakeDocument();
+  let mediaCalls = 0;
+  forceDarkAppearance({
+    document: doc,
+    storage: null,
+    matchMedia: () => {
+      mediaCalls += 1;
+      return { matches: true };
+    },
+  });
+  assert.equal(doc.documentElement.dataset.theme, "dark");
+  assert.equal(mediaCalls, 0, "forced dark must not consult system appearance");
+
   const keelApp = readFileSync(
     new URL("../src/KeelApp.tsx", import.meta.url),
     "utf8",
@@ -419,5 +435,9 @@ test("the hidden appearance switch gates the startup initTheme call", () => {
   assert.match(
     keelApp,
     /if \(APPEARANCE_SETTING_ENABLED && typeof window !== "undefined"\) \{\s*initTheme\(\);\s*\}/,
+  );
+  assert.match(
+    keelApp,
+    /else if \(typeof window !== "undefined"\) \{\s*forceDarkAppearance\(\);\s*\}/,
   );
 });

@@ -5,6 +5,7 @@ import {
   type PermissionState,
   type PlatformAdapter,
   type PlatformKind,
+  type PushState,
 } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
@@ -385,5 +386,29 @@ export function notificationRootValue(
     case "open":
     case "unavailable":
       return undefined;
+  }
+}
+
+/**
+ * Root row value when the optional push commands are available. App-level
+ * off outranks permission because the user explicitly turned Keel alerts off.
+ */
+export function pushRootValue(
+  push: PushState | null,
+  t: Strings,
+): string | undefined {
+  if (push === null) {
+    return undefined;
+  }
+  if (!push.enabled) {
+    return t.settings.notificationsPage.off;
+  }
+  switch (push.permission) {
+    case "granted":
+      return t.settings.notificationsPage.on;
+    case "undetermined":
+      return t.settings.notificationsPage.notAsked;
+    case "denied":
+      return t.settings.notificationsPage.systemOff;
   }
 }

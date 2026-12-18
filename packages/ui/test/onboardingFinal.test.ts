@@ -172,9 +172,14 @@ test("Done survives a foreground reconcile until Start, while reset clears the m
   const reconcile = between(
     keel,
     "const reconcile = useCallback",
-    "}, [core, applyVaultStatus]);",
+    "}, [core, applyVaultStatus, resetPromptForUninitialized]);",
   );
   assert.match(reconcile, /applyVaultStatus\(status\);/);
+  // An explicitly uninitialized vault clears local prompt frequency state.
+  assert.match(
+    reconcile,
+    /if \(status\.state === "uninitialized"\) \{\s*resetPromptForUninitialized\(\);\s*\}/,
+  );
   assert.match(
     reconcile,
     /const stayOnDone =\s*onboardingCreatedRef\.current && status\.state === "unlocked";/,

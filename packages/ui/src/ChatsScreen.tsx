@@ -11,7 +11,10 @@ import {
   conversationUnread,
   displayAddress,
   formatConversationTime,
+  isChatsSurfaceReady,
+  isPushWakeReadyPhase,
   isRequestExpired,
+  nextPendingPushWake,
   peerTitle,
   sortConversations,
   totalUnread,
@@ -75,6 +78,8 @@ export function ChatsScreen({
   blockedAddress,
   lockBusy,
   onLockNow,
+  surfaceActive,
+  onSurfaceReady,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -97,6 +102,10 @@ export function ChatsScreen({
   lockBusy?: boolean;
   /** Hard-lock the vault; the shell owns the failure overlay. */
   onLockNow?: () => void;
+  /** The Chats root is the visible, unlocked tab surface. */
+  surfaceActive?: boolean;
+  /** Reports when the list is ready for quiet-surface gates (strong prompt). */
+  onSurfaceReady?: (ready: boolean) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("session");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -120,6 +129,9 @@ export function ChatsScreen({
   // A session ended by another device (or a revoked token) stays ended for
   // this run: the next unlock signs in again, nothing in between may retry.
   const ended = useRef(false);
+  // A push-wake replayed before the first list is ready is replayed once
+  // after phase becomes ready; logout/ended/unmount clears it.
+  const pendingWakeRef = useRef(false);
   // P1 delivers `ws-status` before `end_session`, so the terminal close right
   // before the logout event is that logout's cause.
   const lastCloseCode = useRef<number | null>(null);
@@ -132,6 +144,7 @@ export function ChatsScreen({
     return () => {
       mounted.current = false;
       retryingRef.current = false;
+      pendingWakeRef.current = false;
     };
   }, []);
 
@@ -319,6 +332,7 @@ export function ChatsScreen({
         signedIn.current = false;
         hasLoadedRef.current = false;
         loadedPhaseRef.current = "empty";
+        pendingWakeRef.current = false;
         setRefreshErrorCode("");
         setConversations([]);
         setRequestCount(0);
@@ -377,6 +391,18 @@ export function ChatsScreen({
     drain.current = cycle;
     return cycle;
   }, [runOnce]);
+
+  const runWakeRefresh = useCallback((): void => {
+    if (!mounted.current || !signedIn.current || ended.current) {
+      return;
+    }
+    setChecking(true);
+    void refreshList().finally(() => {
+      if (mounted.current) {
+        setChecking(false);
+      }
+    });
+  }, [mounted, refreshList]);
 
   // Another demo screen (requests, blocked list) may change the demo world.
   useEffect(() => {
@@ -621,6 +647,38 @@ export function ChatsScreen({
     phaseRef.current = phase;
   }, [phase]);
 
+  const onSurfaceReadyRef = useRef(onSurfaceReady);
+  onSurfaceReadyRef.current = onSurfaceReady;
+  const surfaceReady = isChatsSurfaceReady(surfaceActive === true, phase);
+  useEffect(() => {
+    onSurfaceReadyRef.current?.(surfaceReady);
+  }, [surfaceReady]);
+  useEffect(
+    () => () => {
+      onSurfaceReadyRef.current?.(false);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const next = nextPendingPushWake({
+      pending: pendingWakeRef.current,
+      phase,
+      mounted: mounted.current,
+      signedIn: signedIn.current,
+      ended: ended.current,
+    });
+    if (next === "clear") {
+      pendingWakeRef.current = false;
+      return;
+    }
+    if (next !== "refresh") {
+      return;
+    }
+    pendingWakeRef.current = false;
+    runWakeRefresh();
+  }, [phase, runWakeRefresh]);
+
   useEffect(() => {
     const stops = [
       core.subscribeUiEvent("message-received", () => {
@@ -650,6 +708,7 @@ export function ChatsScreen({
           signedIn.current = false;
           hasLoadedRef.current = false;
           loadedPhaseRef.current = "empty";
+          pendingWakeRef.current = false;
           setRefreshErrorCode("");
           setConversations([]);
           setRequestCount(0);
@@ -666,15 +725,11 @@ export function ChatsScreen({
         void refreshList();
       }),
       core.subscribeUiEvent("push-wake", () => {
-        if (phaseRef.current !== "ready") {
+        if (!isPushWakeReadyPhase(phaseRef.current)) {
+          pendingWakeRef.current = true;
           return;
         }
-        setChecking(true);
-        void refreshList().finally(() => {
-          if (mounted.current) {
-            setChecking(false);
-          }
-        });
+        runWakeRefresh();
       }),
       // The list is a snapshot from the last successful read: a reconnect is
       // the moment to catch up, and a down stream holds new sends.
@@ -724,7 +779,7 @@ export function ChatsScreen({
         stop();
       }
     };
-  }, [core, refreshList, mounted]);
+  }, [core, refreshList, mounted, runWakeRefresh]);
 
   // An open chat that cleared its unread count bumps readTick; the list stays
   // mounted while its page sits on top, so nothing else would reread it. The

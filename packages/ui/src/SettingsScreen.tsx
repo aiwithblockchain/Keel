@@ -9,6 +9,7 @@ import {
   type PermissionKind,
   type PermissionState,
   type ProfileGetResponse,
+  type PushState,
   type VaultStatus,
 } from "@keel/contracts";
 
@@ -49,6 +50,13 @@ import {
 import { membershipPhase, refreshMembership } from "./membershipState.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
+  decidePushEnable,
+  reconcileWeakPromptKind,
+  weakPromptAllowsRetry,
+  type PushPromptController,
+  type WeakPromptKind,
+} from "./pushPrompt.ts";
+import {
   PERMISSION_ROWS,
   permissionRowAction,
   visiblePermissionRows,
@@ -68,6 +76,7 @@ import {
   normalizeMessageExpirySetting,
   notificationRootValue,
   notificationRowKind,
+  pushRootValue,
   SETTINGS_SECTIONS,
   type MessageExpirySetting,
   type SettingsDocument,
@@ -109,6 +118,8 @@ export function SettingsScreen({
   appBuild,
   accountEntry = null,
   onAccountShareBack,
+  pushPrompt = null,
+  active = true,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -134,6 +145,10 @@ export function SettingsScreen({
    */
   accountEntry?: { token: number; from: "chats" | "new" } | null;
   onAccountShareBack?: () => void;
+  /** Shared D31 push controls; absent means the shell has no push commands. */
+  pushPrompt?: PushPromptController | null;
+  /** Settings tab is the visible surface; hidden tabs never claim weak prompts. */
+  active?: boolean;
 }) {
   const versionLabel = formatVersionLabel(appVersion, appBuild);
   const [page, setPage] = useState<SettingsPage>("root");
@@ -321,6 +336,22 @@ export function SettingsScreen({
   const [permissionError, setPermissionError] = useState("");
   const [requestingNotifications, setRequestingNotifications] =
     useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState("");
+  const [pushWeakKind, setPushWeakKind] = useState<WeakPromptKind | null>(
+    null,
+  );
+  const [pushWeakBusy, setPushWeakBusy] = useState(false);
+  const pushSupported = pushPrompt?.supported === true;
+  const pushState: PushState | null = pushSupported
+    ? (pushPrompt?.push ?? null)
+    : null;
+  const pushRefreshFailed = pushPrompt?.refreshFailed === true;
+  const pushRefresh = pushPrompt?.refresh;
+  const pushClaimWeakRef = useRef(pushPrompt?.claimWeakPrompt);
+  pushClaimWeakRef.current = pushPrompt?.claimWeakPrompt;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   // The blocked row shows a count; a failed read leaves the value blank
   // instead of surfacing an error on the root (§5.2).
   const [blockedCount, setBlockedCount] = useState<number | undefined>(
@@ -653,6 +684,54 @@ export function SettingsScreen({
       }
     });
   }, [page, platform, refreshPermissions]);
+
+  // D31: entering the root/notifications reads push_status (never a system
+  // prompt) and re-reads on foreground resume. The notifications page may show
+  // its extra inline reminder once per foreground session, sharing the same
+  // persisted frequency state as Chat and the strong recommendation.
+  useEffect(() => {
+    if (!pushSupported || !pushRefresh || !active) {
+      return undefined;
+    }
+    if (page !== "root" && page !== "notifications") {
+      return undefined;
+    }
+    let cancelled = false;
+    const read = async () => {
+      const next = await pushRefresh();
+      if (
+        cancelled ||
+        next === null ||
+        pageRef.current !== "notifications" ||
+        !activeRef.current ||
+        platform.getAppState() !== "active" ||
+        (typeof document !== "undefined" &&
+          document.visibilityState === "hidden")
+      ) {
+        return;
+      }
+      const claimed = pushClaimWeakRef.current?.() ?? null;
+      setPushWeakKind((current) =>
+        reconcileWeakPromptKind(current, claimed, next),
+      );
+    };
+    void read();
+    const stop = platform.subscribeAppState((state) => {
+      if (state === "active") {
+        void read();
+      }
+    });
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [active, page, platform, pushRefresh, pushSupported]);
+
+  useEffect(() => {
+    if (page !== "notifications" || !active) {
+      setPushWeakKind(null);
+    }
+  }, [active, page]);
 
   // System back is always consumed here: falling through to the native
   // dispatcher would call finishAffinity() and tear down the whole Activity
@@ -1154,6 +1233,105 @@ export function SettingsScreen({
     }
   }
 
+  async function togglePush(enabled: boolean) {
+    if (!pushPrompt || pushBusy) {
+      return;
+    }
+    if (
+      decidePushEnable(
+        enabled,
+        pushState,
+        pushPrompt.promptState,
+        platform.kind,
+      ) !== "allow"
+    ) {
+      await openPushSettings();
+      return;
+    }
+    setPushBusy(true);
+    setPushError("");
+    try {
+      const outcome = await pushPrompt.setEnabled(enabled);
+      if (!outcome.ok && !outcome.denied) {
+        setPushError(t.settings.actionFailed);
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function openPushSettings(): Promise<boolean> {
+    setPushError("");
+    try {
+      const opened = await platform.openAppSettings("notifications");
+      if (!opened) {
+        setPushError(t.settings.actionFailed);
+      }
+      return opened;
+    } catch {
+      setPushError(t.settings.actionFailed);
+      return false;
+    }
+  }
+
+  async function openWeakPushSettings(kind: WeakPromptKind): Promise<void> {
+    if (!(await openPushSettings())) {
+      return;
+    }
+    pushPrompt?.acknowledgeWeakPrompt(kind);
+    setPushWeakKind(null);
+  }
+
+  async function actOnWeakPush(kind: WeakPromptKind) {
+    if (kind === "denied" && !weakPromptAllowsRetry(kind, platform.kind)) {
+      await openWeakPushSettings(kind);
+      return;
+    }
+    if (!pushPrompt || pushWeakBusy) {
+      return;
+    }
+    setPushWeakBusy(true);
+    setPushError("");
+    try {
+      const outcome = await pushPrompt.setEnabled(true);
+      if (outcome.ok || outcome.denied) {
+        setPushWeakKind(null);
+      } else {
+        setPushError(t.pushPrompt.weakEnableFailed);
+      }
+    } finally {
+      setPushWeakBusy(false);
+    }
+  }
+
+  function dismissWeakPush(kind: WeakPromptKind) {
+    pushPrompt?.dismissWeakPrompt(kind);
+    setPushWeakKind(null);
+    setPushError("");
+  }
+
+  function weakPushTitle(kind: WeakPromptKind): string {
+    switch (kind) {
+      case "undetermined":
+        return t.pushPrompt.weakTitleUndetermined;
+      case "denied":
+        return t.pushPrompt.weakTitleDenied;
+      case "appOff":
+        return t.pushPrompt.weakTitleAppOff;
+    }
+  }
+
+  function weakPushBody(kind: WeakPromptKind): string {
+    switch (kind) {
+      case "undetermined":
+        return t.pushPrompt.weakBodyUndetermined;
+      case "denied":
+        return t.pushPrompt.weakBodyDenied;
+      case "appOff":
+        return t.pushPrompt.weakBodyAppOff;
+    }
+  }
+
   function permissionName(state: PermissionState): string {
     switch (state.kind) {
       case "notifications":
@@ -1326,12 +1504,36 @@ export function SettingsScreen({
   const notificationKind =
     permissions === null ? null : notificationRowKind(notificationState);
   const notificationValue =
-    notificationKind === null
+    pushSupported && pushState !== null
+      ? pushRootValue(pushState, t)
+      : notificationKind === null
+        ? undefined
+        : notificationRootValue(notificationKind, t);
+  const pushPermissionValue =
+    pushState === null
       ? undefined
-      : notificationRootValue(notificationKind, t);
+      : pushState.permission === "granted"
+        ? t.settings.notificationsPage.on
+        : pushState.permission === "undetermined"
+          ? t.settings.notificationsPage.notAsked
+          : t.settings.notificationsPage.systemOff;
+  const pushHint =
+    pushState === null
+      ? ""
+      : !pushState.enabled
+        ? t.settings.notificationsPage.offHint
+        : pushState.permission === "granted"
+          ? t.settings.notificationsPage.grantedHint
+          : pushState.permission === "denied"
+            ? t.settings.notificationsPage.deniedHint
+            : t.settings.notificationsPage.undeterminedHint;
 
   // Only an explicit tap on an undecided row may show the one system prompt.
+  // With push controls the notification request is owned by push_set_enabled.
   async function requestPermission(kind: PermissionKind): Promise<void> {
+    if (pushSupported && kind === "notifications") {
+      return;
+    }
     try {
       await platform.requestPermission(kind);
     } catch {
@@ -1342,7 +1544,9 @@ export function SettingsScreen({
   }
 
   function permissionRow(state: PermissionState) {
-    const action = permissionRowAction(state);
+    const action = permissionRowAction(state, {
+      pushControlsSupported: pushSupported,
+    });
     const body = (
       <>
         <span>{permissionName(state)}</span>
@@ -1808,72 +2012,211 @@ export function SettingsScreen({
         ) : null}
 
         {page === "notifications" ? (
-          <>
-            {notificationKind === null ? null : (
-              <>
-                <div className="settings-card">
-                  {notificationKind === "on" ? (
-                    <div className="settings-row">
-                      <span>{t.settings.notificationsPage.title}</span>
-                      <span className="settings-value">
-                        {t.settings.notificationsPage.on}
-                      </span>
-                    </div>
-                  ) : notificationKind === "unavailable" ? (
-                    <div className="settings-row">
-                      <span>{t.settings.notificationsPage.title}</span>
-                      <span className="settings-value">
-                        {t.settings.notificationsPage.unavailableStatus}
-                      </span>
-                    </div>
-                  ) : notificationKind === "request" ? (
+          pushSupported ? (
+            <>
+              {pushWeakKind !== null ? (
+                <div className="notice push-prompt-inline" role="status">
+                  <strong>{weakPushTitle(pushWeakKind)}</strong>
+                  <p className="hint">{weakPushBody(pushWeakKind)}</p>
+                  <div className="push-prompt-actions">
+                    {pushWeakKind === "denied" &&
+                    !weakPromptAllowsRetry(pushWeakKind, platform.kind) ? (
+                      <button
+                        className="primary"
+                        type="button"
+                        disabled={pushWeakBusy}
+                        onClick={() => void openWeakPushSettings(pushWeakKind)}
+                      >
+                        {t.pushPrompt.weakOpenSettings}
+                      </button>
+                    ) : (
+                      <button
+                        className="primary"
+                        type="button"
+                        disabled={pushWeakBusy}
+                        onClick={() => void actOnWeakPush(pushWeakKind)}
+                      >
+                        {pushWeakKind === "denied"
+                          ? t.pushPrompt.weakRetry
+                          : t.pushPrompt.weakEnable}
+                      </button>
+                    )}
+                    {pushWeakKind === "denied" &&
+                    weakPromptAllowsRetry(pushWeakKind, platform.kind) ? (
+                      <button
+                        className="secondary"
+                        type="button"
+                        disabled={pushWeakBusy}
+                        onClick={() => void openWeakPushSettings(pushWeakKind)}
+                      >
+                        {t.pushPrompt.weakOpenSettings}
+                      </button>
+                    ) : null}
                     <button
-                      className="settings-row"
+                      className="ghost"
                       type="button"
-                      disabled={requestingNotifications}
-                      onClick={() => void requestNotifications()}
+                      disabled={pushWeakBusy}
+                      onClick={() => dismissWeakPush(pushWeakKind)}
                     >
-                      <span>{t.settings.notificationsPage.title}</span>
-                      <span className="settings-value">
-                        {t.settings.notificationsPage.notAsked}
-                      </span>
-                      <span className="settings-chevron">›</span>
+                      {t.pushPrompt.weakDismiss}
                     </button>
-                  ) : (
-                    <button
-                      className="settings-row"
-                      type="button"
-                      onClick={() => void openSystemSettings("notifications")}
-                    >
-                      <span>
-                        {notificationKind === "systemOff"
-                          ? t.settings.notificationsPage.systemOffTitle
-                          : t.settings.notificationsPage.title}
-                      </span>
-                      <span className="settings-value link">
-                        {t.settings.permissionOpenSettings}
-                      </span>
-                      <span className="settings-chevron">›</span>
-                    </button>
-                  )}
+                  </div>
                 </div>
-                {notificationKind === "unavailable" ? (
+              ) : null}
+              {pushState === null ? (
+                <>
+                  <div className="settings-card">
+                    <div className="settings-row">
+                      <span>{t.settings.notificationsPage.title}</span>
+                      <span className="settings-value">—</span>
+                    </div>
+                  </div>
+                  {pushRefreshFailed ? (
+                    <>
+                      <p className="hint lock-error" role="alert">
+                        {t.settings.notificationsPage.loadFailed}
+                      </p>
+                      <div className="settings-actions push-notifications-actions">
+                        <button
+                          className="secondary"
+                          type="button"
+                          onClick={() => void pushPrompt?.refresh()}
+                        >
+                          {t.retry}
+                        </button>
+                      </div>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <div className="settings-card">
+                    <button
+                      className="settings-row"
+                      type="button"
+                      role="switch"
+                      aria-checked={pushState.enabled}
+                      aria-label={t.settings.notificationsPage.appSwitch}
+                      disabled={pushBusy}
+                      onClick={() => void togglePush(!pushState.enabled)}
+                    >
+                      <span>{t.settings.notificationsPage.appSwitch}</span>
+                      <span
+                        className={`switch${pushState.enabled ? " on" : ""}`}
+                        aria-hidden="true"
+                      >
+                        <span className="switch-knob" />
+                      </span>
+                    </button>
+                    <div className="settings-row">
+                      <span>{t.settings.notificationsPage.permissionLabel}</span>
+                      <span className="settings-value">
+                        {pushPermissionValue}
+                      </span>
+                    </div>
+                    {pushState.permission === "denied" ? (
+                      <button
+                        className="settings-row"
+                        type="button"
+                        onClick={() => void openPushSettings()}
+                      >
+                        <span>{t.settings.notificationsPage.openSettings}</span>
+                        <span className="settings-chevron">›</span>
+                      </button>
+                    ) : null}
+                  </div>
+                  {pushState.permission === "undetermined" ? (
+                    <div className="settings-actions push-notifications-actions">
+                      <button
+                        className="primary"
+                        type="button"
+                        disabled={pushBusy}
+                        onClick={() => void togglePush(true)}
+                      >
+                        {t.settings.notificationsPage.enable}
+                      </button>
+                    </div>
+                  ) : null}
+                  <p className="hint">{pushHint}</p>
                   <p className="hint">
-                    {t.settings.notificationsPage.unavailable}
+                    {t.settings.notificationsPage.appSwitchHint}
                   </p>
-                ) : notificationKind === "on" ? (
-                  <p className="hint">{t.settings.notificationsPage.onHint}</p>
-                ) : (
-                  <p className="hint">{t.settings.notificationsPage.hint}</p>
-                )}
-              </>
-            )}
-            {permissionError ? (
-              <p className="lock-error" role="alert">
-                {permissionError}
-              </p>
-            ) : null}
-          </>
+                </>
+              )}
+              {pushError ? (
+                <p className="lock-error" role="alert">
+                  {pushError}
+                </p>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {notificationKind === null ? null : (
+                <>
+                  <div className="settings-card">
+                    {notificationKind === "on" ? (
+                      <div className="settings-row">
+                        <span>{t.settings.notificationsPage.title}</span>
+                        <span className="settings-value">
+                          {t.settings.notificationsPage.on}
+                        </span>
+                      </div>
+                    ) : notificationKind === "unavailable" ? (
+                      <div className="settings-row">
+                        <span>{t.settings.notificationsPage.title}</span>
+                        <span className="settings-value">
+                          {t.settings.notificationsPage.unavailableStatus}
+                        </span>
+                      </div>
+                    ) : notificationKind === "request" ? (
+                      <button
+                        className="settings-row"
+                        type="button"
+                        disabled={requestingNotifications}
+                        onClick={() => void requestNotifications()}
+                      >
+                        <span>{t.settings.notificationsPage.title}</span>
+                        <span className="settings-value">
+                          {t.settings.notificationsPage.notAsked}
+                        </span>
+                        <span className="settings-chevron">›</span>
+                      </button>
+                    ) : (
+                      <button
+                        className="settings-row"
+                        type="button"
+                        onClick={() => void openSystemSettings("notifications")}
+                      >
+                        <span>
+                          {notificationKind === "systemOff"
+                            ? t.settings.notificationsPage.systemOffTitle
+                            : t.settings.notificationsPage.title}
+                        </span>
+                        <span className="settings-value link">
+                          {t.settings.permissionOpenSettings}
+                        </span>
+                        <span className="settings-chevron">›</span>
+                      </button>
+                    )}
+                  </div>
+                  {notificationKind === "unavailable" ? (
+                    <p className="hint">
+                      {t.settings.notificationsPage.unavailable}
+                    </p>
+                  ) : notificationKind === "on" ? (
+                    <p className="hint">{t.settings.notificationsPage.onHint}</p>
+                  ) : (
+                    <p className="hint">{t.settings.notificationsPage.hint}</p>
+                  )}
+                </>
+              )}
+              {permissionError ? (
+                <p className="lock-error" role="alert">
+                  {permissionError}
+                </p>
+              ) : null}
+            </>
+          )
         ) : null}
 
         {page === "permissions" ? (

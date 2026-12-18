@@ -8,7 +8,12 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import type { TermsStatus, VaultStatus } from "@keel/contracts";
+import type {
+  CommandError,
+  PushState,
+  TermsStatus,
+  VaultStatus,
+} from "@keel/contracts";
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AppTabs } from "./AppTabs.tsx";
 import { displayAddress } from "./chats.ts";
@@ -35,6 +40,32 @@ import {
   subscribeNetworkFailure,
 } from "./networkPermission.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { useDialogFocus } from "./dialogFocus.ts";
+import {
+  acknowledgeWeakPrompt as acknowledgeWeakPromptState,
+  beginForegroundSession,
+  defaultPushPromptState,
+  dismissStrongPrompt as dismissStrongPromptState,
+  dismissWeakPrompt as dismissWeakPromptState,
+  markWeakPromptShown,
+  observePushEnabled,
+  readPushPrompt,
+  recordStrongPromptDenied,
+  recordStrongPromptShown,
+  recordWeakPromptShown,
+  resetPushPromptState,
+  resolveDeniedPushState,
+  shouldShowStrongPrompt,
+  shouldShowWeakPrompt,
+  supportsPushControls,
+  weakPromptEnvironmentOpen,
+  writePushPrompt,
+  type PushPromptActionOutcome,
+  type PushPromptController,
+  type PushPromptReadResult,
+  type PushPromptState,
+  type WeakPromptKind,
+} from "./pushPrompt.ts";
 import { STRINGS, resolveLocale } from "./i18n.ts";
 import { dismissKeyboardOnBackgroundTap } from "./keyboardDismiss.ts";
 import { shouldActivateOnClick } from "./clickGuard.ts";
@@ -61,16 +92,18 @@ import { useIncrementalSync } from "./useIncrementalSync.ts";
 import { initialVaultUiState, reduceVaultUi } from "./vaultUiState.ts";
 import { clearVoicePlayed } from "./voicePlayed.ts";
 import { useVisualViewportLayout } from "./viewport.ts";
-import { initTheme } from "./theme.ts";
+import { forceDarkAppearance, initTheme } from "./theme.ts";
 import { APPEARANCE_SETTING_ENABLED } from "./settingsSections.ts";
 import "./styles.css";
 
 // Apply the saved/system theme before React's first render so every entry
 // state (onboarding, lock, signed-out) paints with the right tokens. While
-// the appearance setting is hidden, never write data-theme: the existing dark
-// UI must stay untouched on system-light devices until phase B migrates it.
+// the appearance setting is hidden, pin data-theme="dark" so the CSS
+// prefers-color-scheme fallback cannot mix light tokens into the dark UI.
 if (APPEARANCE_SETTING_ENABLED && typeof window !== "undefined") {
   initTheme();
+} else if (typeof window !== "undefined") {
+  forceDarkAppearance();
 }
 
 type Boot = "loading" | "ready" | "failed";
@@ -386,6 +419,243 @@ export function KeelApp({
     }
   }, []);
 
+  // ── D31 push status, local frequency state and shared controller ────────
+  const pushSupported = useMemo(() => supportsPushControls(core), [core]);
+  const initialPromptRef = useRef<PushPromptReadResult | null>(null);
+  if (initialPromptRef.current === null) {
+    initialPromptRef.current = readPushPrompt();
+  }
+  const promptStateRef = useRef(initialPromptRef.current.state);
+  const [pushPromptState, setPushPromptState] = useState<PushPromptState>(
+    initialPromptRef.current.state,
+  );
+  const storageClosedRef = useRef(initialPromptRef.current.closed);
+  const [pushStorageClosed, setPushStorageClosed] = useState(
+    initialPromptRef.current.closed,
+  );
+  const [pushState, setPushState] = useState<PushState | null>(null);
+  const pushStateRef = useRef<PushState | null>(null);
+  pushStateRef.current = pushState;
+  const [pushRefreshFailed, setPushRefreshFailed] = useState(false);
+  const pushRefreshFailedRef = useRef(false);
+  pushRefreshFailedRef.current = pushRefreshFailed;
+  const [weakShownInSession, setWeakShownInSession] = useState(false);
+  const weakShownRef = useRef(false);
+  const weakPromptEnvRef = useRef({
+    unlocked: false,
+    networkOpen: false,
+    appActive: false,
+    pageVisible: false,
+  });
+  const [appActiveState, setAppActiveState] = useState(
+    () => platform.getAppState() === "active",
+  );
+  const [mainSurfaceReady, setMainSurfaceReady] = useState(false);
+  const strongOpenRef = useRef(false);
+  const [strongOpen, setStrongOpen] = useState(false);
+  const strongBusyRef = useRef(false);
+  const [strongBusy, setStrongBusy] = useState(false);
+  const [strongError, setStrongError] = useState("");
+  const strongDialogRef = useRef<HTMLDivElement | null>(null);
+
+  const applyPromptState = useCallback((next: PushPromptState) => {
+    if (next === promptStateRef.current) {
+      return;
+    }
+    promptStateRef.current = next;
+    setPushPromptState(next);
+    if (!writePushPrompt(next)) {
+      storageClosedRef.current = true;
+      setPushStorageClosed(true);
+    }
+  }, []);
+
+  const resetPromptForUninitialized = useCallback(() => {
+    resetPushPromptState();
+    const fresh = defaultPushPromptState();
+    promptStateRef.current = fresh;
+    setPushPromptState(fresh);
+    storageClosedRef.current = false;
+    setPushStorageClosed(false);
+    weakShownRef.current = false;
+    setWeakShownInSession(false);
+    strongOpenRef.current = false;
+    setStrongOpen(false);
+    strongBusyRef.current = false;
+    setStrongBusy(false);
+    setStrongError("");
+  }, []);
+
+  const refreshPushStatus = useCallback(async (): Promise<PushState | null> => {
+    const read = core.pushStatus;
+    const write = core.pushSetEnabled;
+    if (!pushSupported || typeof read !== "function" || typeof write !== "function") {
+      return null;
+    }
+    try {
+      const next = await read.call(core);
+      pushStateRef.current = next;
+      setPushState(next);
+      pushRefreshFailedRef.current = false;
+      setPushRefreshFailed(false);
+      applyPromptState(
+        observePushEnabled(promptStateRef.current, next.enabled, Date.now()),
+      );
+      return next;
+    } catch {
+      // Fail closed: a failed read keeps every prompt hidden.
+      pushRefreshFailedRef.current = true;
+      setPushRefreshFailed(true);
+      return null;
+    }
+  }, [applyPromptState, core, pushSupported]);
+
+  const setPushEnabled = useCallback(async (
+    enabled: boolean,
+  ): Promise<PushPromptActionOutcome> => {
+    const write = core.pushSetEnabled;
+    if (!pushSupported || typeof write !== "function") {
+      return { ok: false, denied: false };
+    }
+    try {
+      const next = await write.call(core, enabled);
+      pushStateRef.current = next;
+      setPushState(next);
+      pushRefreshFailedRef.current = false;
+      setPushRefreshFailed(false);
+      applyPromptState(
+        observePushEnabled(promptStateRef.current, next.enabled, Date.now()),
+      );
+      if (enabled && next.permission === "denied") {
+        applyPromptState(
+          recordStrongPromptDenied(promptStateRef.current, Date.now()),
+        );
+        return { ok: true, denied: true, state: next };
+      }
+      return { ok: true, denied: false, state: next };
+    } catch (failure) {
+      const code = (failure as CommandError | null)?.code;
+      if (code === "NOTIFICATION_DENIED") {
+        // Denial never flips the app-level intent. Re-read the authoritative
+        // PushState read-only when possible; otherwise keep the current
+        // intent/token flag and only mark permission denied (never infer from
+        // the attempted `enabled` argument).
+        const read = core.pushStatus;
+        const resolved = await resolveDeniedPushState({
+          current: pushStateRef.current,
+          readStatus:
+            typeof read === "function" ? () => read.call(core) : null,
+        });
+        const next = resolved.state;
+        pushStateRef.current = next;
+        setPushState(next);
+        if (resolved.authoritative) {
+          pushRefreshFailedRef.current = false;
+          setPushRefreshFailed(false);
+        }
+        applyPromptState(
+          observePushEnabled(
+            recordStrongPromptDenied(promptStateRef.current, Date.now()),
+            next.enabled,
+            Date.now(),
+          ),
+        );
+        return { ok: false, denied: true, code, state: next };
+      }
+      return { ok: false, denied: false, code };
+    }
+  }, [applyPromptState, core, pushSupported]);
+
+  const claimWeakPrompt = useCallback((): WeakPromptKind | null => {
+    if (
+      !pushSupported ||
+      strongOpenRef.current ||
+      pushRefreshFailedRef.current ||
+      !weakPromptEnvironmentOpen(weakPromptEnvRef.current)
+    ) {
+      return null;
+    }
+    const push = pushStateRef.current;
+    if (push === null) {
+      return null;
+    }
+    const kind = shouldShowWeakPrompt(push, promptStateRef.current, {
+      storageClosed: storageClosedRef.current,
+      sessionWeakShown: weakShownRef.current,
+    });
+    if (kind === null) {
+      return null;
+    }
+    markWeakPromptShown();
+    weakShownRef.current = true;
+    setWeakShownInSession(true);
+    applyPromptState(
+      recordWeakPromptShown(promptStateRef.current, Date.now(), kind),
+    );
+    return kind;
+  }, [applyPromptState, pushSupported]);
+
+  const dismissWeakPrompt = useCallback((kind?: WeakPromptKind): void => {
+    applyPromptState(
+      dismissWeakPromptState(promptStateRef.current, Date.now(), kind),
+    );
+  }, [applyPromptState]);
+
+  const acknowledgeWeakPrompt = useCallback((kind?: WeakPromptKind): void => {
+    applyPromptState(
+      acknowledgeWeakPromptState(promptStateRef.current, Date.now(), kind),
+    );
+  }, [applyPromptState]);
+
+  const pushPromptController = useMemo<PushPromptController>(
+    () => ({
+      supported: pushSupported,
+      push: pushState,
+      promptState: pushPromptState,
+      storageClosed: pushStorageClosed,
+      refreshFailed: pushRefreshFailed,
+      weakShownInSession,
+      refresh: refreshPushStatus,
+      setEnabled: setPushEnabled,
+      claimWeakPrompt,
+      dismissWeakPrompt,
+      acknowledgeWeakPrompt,
+    }),
+    [
+      acknowledgeWeakPrompt,
+      claimWeakPrompt,
+      dismissWeakPrompt,
+      pushPromptState,
+      pushRefreshFailed,
+      pushState,
+      pushStorageClosed,
+      pushSupported,
+      refreshPushStatus,
+      setPushEnabled,
+      weakShownInSession,
+    ],
+  );
+
+  const finishStrongPrompt = useCallback(() => {
+    strongOpenRef.current = false;
+    setStrongOpen(false);
+    strongBusyRef.current = false;
+    setStrongBusy(false);
+    setStrongError("");
+  }, []);
+
+  const dismissStrongPrompt = useCallback(() => {
+    if (strongBusyRef.current) {
+      return;
+    }
+    applyPromptState(
+      dismissStrongPromptState(promptStateRef.current, Date.now()),
+    );
+    finishStrongPrompt();
+  }, [applyPromptState, finishStrongPrompt]);
+
+  useDialogFocus(strongOpen, strongDialogRef, dismissStrongPrompt, "button.primary");
+
   // The vault exists but Onboarding is still on its Done step (Start has not
   // saved the nickname yet). While set, a foreground status reconcile must
   // not dispatch "unlocked" and unmount Onboarding into Chats; "locked" and
@@ -419,6 +689,9 @@ export function KeelApp({
         try {
           const status = await core.vaultStatus();
           applyVaultStatus(status);
+          if (status.state === "uninitialized") {
+            resetPromptForUninitialized();
+          }
           // Done step after commit/import: suppress only an "unlocked"
           // readback so Onboarding stays mounted until Start saves the
           // nickname. A "locked" status must still dispatch to the LockScreen
@@ -437,7 +710,7 @@ export function KeelApp({
     })();
     reconcileRef.current = entry;
     return entry.promise;
-  }, [core, applyVaultStatus]);
+  }, [core, applyVaultStatus, resetPromptForUninitialized]);
 
   // Register listeners before core_init: the core replays lock events during
   // init, and a replay emitted before the async bridge attaches was dropped.
@@ -513,6 +786,22 @@ export function KeelApp({
         }
         applyVaultStatus(response.vault);
         dispatch({ type: "status", state: response.vault.state });
+        if (response.vault.state === "uninitialized") {
+          resetPromptForUninitialized();
+        }
+        pushStateRef.current = response.push;
+        setPushState(response.push);
+        pushRefreshFailedRef.current = false;
+        setPushRefreshFailed(false);
+        if (pushSupported && response.vault.state !== "uninitialized") {
+          applyPromptState(
+            observePushEnabled(
+              promptStateRef.current,
+              response.push.enabled,
+              Date.now(),
+            ),
+          );
+        }
         setBoot("ready");
         void refreshSessionView(core);
       })
@@ -524,7 +813,16 @@ export function KeelApp({
     return () => {
       cancelled = true;
     };
-  }, [core, osLocale, appVersion, bootAttempt, applyVaultStatus]);
+  }, [
+    applyPromptState,
+    applyVaultStatus,
+    core,
+    osLocale,
+    appVersion,
+    bootAttempt,
+    pushSupported,
+    resetPromptForUninitialized,
+  ]);
 
   const homeVisible = isNetworkGateHomeVisible({
     bootReady: boot === "ready",
@@ -550,6 +848,15 @@ export function KeelApp({
     vaultState: vaultUi.vault,
     locked: vaultUi.lock !== null,
   });
+  // Weak prompts share the same quiet-surface gate as the strong prompt:
+  // unlocked, foreground/visible app and an open network gate (no blocking
+  // permission dialog).
+  weakPromptEnvRef.current = {
+    unlocked: unlockedNow,
+    networkOpen: !networkFailed && !networkPermissionView.dialogOpen,
+    appActive: appActiveState,
+    pageVisible,
+  };
 
   // Incremental inbound sync runs whenever the vault is unlocked; screens
   // refetch through the list commands when the returned tick advances.
@@ -563,6 +870,157 @@ export function KeelApp({
       void networkPermission.start();
     }
   }, [unlockedNow, networkGate, core, networkPermission]);
+
+  // D31: refresh push_status once the vault is unlocked and the network gate
+  // is usable. Errors fail closed silently; there is no prompt from here.
+  useEffect(() => {
+    if (!pushSupported || boot !== "ready" || !unlockedNow || networkFailed) {
+      return;
+    }
+    void refreshPushStatus();
+  }, [boot, networkFailed, pushSupported, refreshPushStatus, unlockedNow]);
+
+  // Background → active resets the once-per-foreground-session weak prompt
+  // allowance and re-reads push status. The runtime session marker is never
+  // persisted; lock/logout alone must not reset prompt frequency.
+  useEffect(() => {
+    let lastActive = platform.getAppState() === "active";
+    const onActive = () => {
+      if (lastActive) {
+        return;
+      }
+      lastActive = true;
+      beginForegroundSession();
+      weakShownRef.current = false;
+      setWeakShownInSession(false);
+      void refreshPushStatus();
+    };
+    const onBackground = () => {
+      lastActive = false;
+    };
+    const stop = platform.subscribeAppState((state) => {
+      setAppActiveState(state === "active");
+      if (state === "active") {
+        onActive();
+      } else {
+        onBackground();
+      }
+    });
+    const onVisibility = () => {
+      if (typeof document === "undefined") {
+        return;
+      }
+      if (document.visibilityState === "visible") {
+        onActive();
+      } else {
+        onBackground();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      stop();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }, [platform, refreshPushStatus]);
+
+  // System back while the strong prompt is open closes it like the secondary
+  // button (never calls the core). Registered last so it gets the key first.
+  useEffect(() => {
+    if (!strongOpen) {
+      return undefined;
+    }
+    return platform.subscribeBackButton(() => {
+      if (strongBusyRef.current) {
+        return true;
+      }
+      dismissStrongPrompt();
+      return true;
+    });
+  }, [dismissStrongPrompt, platform, strongOpen]);
+
+  const strongPromptCandidate =
+    pushSupported &&
+    !pushRefreshFailed &&
+    !pushStorageClosed &&
+    pushState !== null &&
+    boot === "ready" &&
+    unlockedNow &&
+    vaultUi.vault === "unlocked" &&
+    vaultUi.lock === null &&
+    appActiveState &&
+    pageVisible &&
+    homeVisible &&
+    !networkFailed &&
+    !networkPermissionView.dialogOpen &&
+    mainSurfaceReady &&
+    termsRecord !== null &&
+    !termsGateVisible(termsRecord) &&
+    shouldShowStrongPrompt(pushState, pushPromptState, {
+      unlocked: unlockedNow && vaultUi.vault === "unlocked",
+      appActive: appActiveState && pageVisible,
+      networkOpen: homeVisible && !networkFailed,
+      mainReady: mainSurfaceReady,
+      storageClosed: pushStorageClosed,
+    });
+
+  useEffect(() => {
+    if (!strongPromptCandidate || strongOpenRef.current) {
+      return;
+    }
+    strongOpenRef.current = true;
+    setStrongOpen(true);
+    setStrongError("");
+    applyPromptState(
+      recordStrongPromptShown(promptStateRef.current, Date.now()),
+    );
+  }, [applyPromptState, strongPromptCandidate]);
+
+  // A lock/wipe, pending terms gate or blocking network dialog takes the
+  // sheet down without counting an ignore; the install-level strongShown flag
+  // was already written when it displayed.
+  useEffect(() => {
+    if (
+      strongOpen &&
+      (vaultUi.vault !== "unlocked" ||
+        vaultUi.lock !== null ||
+        networkPermissionView.dialogOpen ||
+        termsRecord === null ||
+        termsGateVisible(termsRecord))
+    ) {
+      finishStrongPrompt();
+    }
+  }, [
+    finishStrongPrompt,
+    networkPermissionView.dialogOpen,
+    strongOpen,
+    termsRecord,
+    vaultUi.lock,
+    vaultUi.vault,
+  ]);
+
+  async function acceptStrongPrompt() {
+    if (strongBusyRef.current) {
+      return;
+    }
+    strongBusyRef.current = true;
+    setStrongBusy(true);
+    setStrongError("");
+    try {
+      const outcome = await setPushEnabled(true);
+      if (outcome.ok || outcome.denied) {
+        finishStrongPrompt();
+      } else {
+        setStrongError(t.pushPrompt.enableFailed);
+      }
+    } finally {
+      strongBusyRef.current = false;
+      setStrongBusy(false);
+    }
+  }
 
   // The terms record is installation-level: one read after boot is enough for
   // the unlock gate, and accepting refreshes it in place.
@@ -1062,6 +1520,7 @@ export function KeelApp({
     onboardingCreatedRef.current = false;
     syncCursor.clear();
     discardOutbox();
+    resetPromptForUninitialized();
     setTermsDeleteOpen(false);
     void core.termsStatus().then(setTermsRecord).catch(() => undefined);
     networkPermission.reset();
@@ -1317,6 +1776,7 @@ export function KeelApp({
             // next one (same reset as `resetAfterErase`).
             onboardingCreatedRef.current = false;
             discardOutbox();
+            resetPromptForUninitialized();
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
           }}
@@ -1384,6 +1844,9 @@ export function KeelApp({
           onScannedConsumed={() => setScannedAddress(null)}
           addressFocusRequest={addressFocusRequest}
           vaultInteractive={unlockedNow}
+          pushPrompt={pushPromptController}
+          modalOpen={strongOpen}
+          onMainSurfaceChange={setMainSurfaceReady}
         />
       )}
       </div>
@@ -1426,6 +1889,55 @@ export function KeelApp({
       {scanToast !== null ? (
         <div className="ob-toast" role="status" aria-live="polite">
           {scanToast}
+        </div>
+      ) : null}
+      {strongOpen ? (
+        <div
+          className="sheet-wrap push-prompt-wrap"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !strongBusyRef.current) {
+              dismissStrongPrompt();
+            }
+          }}
+        >
+          <div
+            ref={strongDialogRef}
+            className="sheet sheet-dock push-prompt-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="keel-push-prompt-title"
+            aria-describedby="keel-push-prompt-body"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="keel-push-prompt-title">{t.pushPrompt.strongTitle}</h2>
+            <p id="keel-push-prompt-body" className="hint">
+              {t.pushPrompt.strongBody}
+            </p>
+            {strongError ? (
+              <p className="lock-error" role="alert">
+                {strongError}
+              </p>
+            ) : null}
+            <div className="push-prompt-actions">
+              <button
+                className="primary"
+                type="button"
+                disabled={strongBusy}
+                onClick={() => void acceptStrongPrompt()}
+              >
+                {t.pushPrompt.strongPrimary}
+              </button>
+              <button
+                className="ghost"
+                type="button"
+                disabled={strongBusy}
+                onClick={dismissStrongPrompt}
+              >
+                {t.pushPrompt.strongSecondary}
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
     </div>

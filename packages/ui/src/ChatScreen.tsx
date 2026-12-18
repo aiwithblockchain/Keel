@@ -111,6 +111,11 @@ import {
   type Recording,
 } from "./media.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import {
+  weakPromptAllowsRetry,
+  type PushPromptController,
+  type WeakPromptKind,
+} from "./pushPrompt.ts";
 import { ReportSheet } from "./ReportSheet.tsx";
 import { reportEvidenceAvailable } from "./reportText.ts";
 import {
@@ -257,6 +262,8 @@ export function ChatScreen({
   onPeerBlocked,
   syncTick,
   vaultInteractive = false,
+  pushPrompt = null,
+  surfaceActive = true,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -275,12 +282,38 @@ export function ChatScreen({
   syncTick?: number;
   /** vaultUi is unlocked and interactive; false (default) is fail-closed. */
   vaultInteractive?: boolean;
+  /** Shared D31 push controls; null disables the inline weak prompt. */
+  pushPrompt?: PushPromptController | null;
+  /** This chat page is the visible surface; hidden tabs never claim prompts. */
+  surfaceActive?: boolean;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [relation, setRelation] = useState<Relation>(
     initialRelation ?? "requested",
   );
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const [weakPushKind, setWeakPushKind] = useState<WeakPromptKind | null>(null);
+  const [weakPushBusy, setWeakPushBusy] = useState(false);
+  const [weakPushError, setWeakPushError] = useState("");
+  const weakPushRequestedRef = useRef(false);
+  const pushPromptRef = useRef(pushPrompt);
+  pushPromptRef.current = pushPrompt;
+  const surfaceActiveRef = useRef(surfaceActive);
+  surfaceActiveRef.current = surfaceActive;
+  const weakPromptSessionShown = pushPrompt?.weakShownInSession === true;
+  useEffect(() => {
+    if (!weakPromptSessionShown) {
+      weakPushRequestedRef.current = false;
+      setWeakPushKind(null);
+    }
+  }, [weakPromptSessionShown]);
+  useEffect(() => {
+    if (!surfaceActive) {
+      setWeakPushKind(null);
+    }
+  }, [surfaceActive]);
   const [errorCode, setErrorCode] = useState("");
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
@@ -868,6 +901,7 @@ export function ChatScreen({
       subscribeOutboxAccepted(address, () => {
         setRelation((current) => (current === "none" ? "requested" : current));
         refreshMessagesRef.current();
+        requestWeakPush();
       }),
       subscribeOutboxMembership(address, () => {
         membershipRequiredRef.current();
@@ -2606,7 +2640,21 @@ export function ChatScreen({
   useEffect(() => {
     const stops = [
       core.subscribeUiEvent("message-received", () => {
-        void refreshMessages();
+        const before = new Set(messagesRef.current.map((message) => message.id));
+        const wasReady = phaseRef.current === "ready";
+        void refreshMessages().then((next) => {
+          if (!next || !wasReady) {
+            return;
+          }
+          if (
+            next.some(
+              (message) =>
+                message.direction === "in" && !before.has(message.id),
+            )
+          ) {
+            requestWeakPush();
+          }
+        });
         // A new message may carry a fresh nickname/avatar snapshot.
         void refreshPeerProfile();
       }),
@@ -2859,6 +2907,102 @@ export function ChatScreen({
   }, [address, messages]);
 
   const requestExpired = outgoingRequestExpired(relation, messages);
+  function requestWeakPush(): void {
+    if (
+      !surfaceActiveRef.current ||
+      !appActive.current ||
+      (typeof document !== "undefined" &&
+        document.visibilityState === "hidden") ||
+      weakPushRequestedRef.current
+    ) {
+      return;
+    }
+    const controller = pushPromptRef.current;
+    if (!controller?.supported) {
+      return;
+    }
+    const kind = controller.claimWeakPrompt();
+    if (kind === null) {
+      return;
+    }
+    weakPushRequestedRef.current = true;
+    setWeakPushError("");
+    setWeakPushKind(kind);
+  }
+
+  async function openPushSettingsForChat(): Promise<boolean> {
+    setWeakPushError("");
+    try {
+      const opened = await platform.openAppSettings("notifications");
+      if (!opened) {
+        setWeakPushError(t.settings.actionFailed);
+      }
+      return opened;
+    } catch {
+      setWeakPushError(t.settings.actionFailed);
+      return false;
+    }
+  }
+
+  async function openWeakPushSettings(kind: WeakPromptKind): Promise<void> {
+    if (!(await openPushSettingsForChat())) {
+      return;
+    }
+    pushPromptRef.current?.acknowledgeWeakPrompt(kind);
+    setWeakPushKind(null);
+  }
+
+  async function actOnWeakPush(kind: WeakPromptKind): Promise<void> {
+    if (kind === "denied" && !weakPromptAllowsRetry(kind, platform.kind)) {
+      await openWeakPushSettings(kind);
+      return;
+    }
+    const controller = pushPromptRef.current;
+    if (!controller || weakPushBusy) {
+      return;
+    }
+    setWeakPushBusy(true);
+    setWeakPushError("");
+    try {
+      const outcome = await controller.setEnabled(true);
+      if (outcome.ok || outcome.denied) {
+        setWeakPushKind(null);
+      } else {
+        setWeakPushError(t.pushPrompt.weakEnableFailed);
+      }
+    } finally {
+      setWeakPushBusy(false);
+    }
+  }
+
+  function dismissWeakPush(kind: WeakPromptKind): void {
+    pushPromptRef.current?.dismissWeakPrompt(kind);
+    setWeakPushKind(null);
+    setWeakPushError("");
+  }
+
+  function weakPushTitle(kind: WeakPromptKind): string {
+    switch (kind) {
+      case "undetermined":
+        return t.pushPrompt.weakTitleUndetermined;
+      case "denied":
+        return t.pushPrompt.weakTitleDenied;
+      case "appOff":
+        return t.pushPrompt.weakTitleAppOff;
+    }
+  }
+
+  function weakPushBody(kind: WeakPromptKind): string {
+    switch (kind) {
+      case "undetermined":
+        return t.pushPrompt.weakBodyUndetermined;
+      case "denied":
+        return t.pushPrompt.weakBodyDenied;
+      case "appOff":
+        return t.pushPrompt.weakBodyAppOff;
+    }
+  }
+
   const notice = chatNoticeState(relation, requestExpired);
   const locked = composerLocked(relation, requestExpired);
   const draftState = composerTextState(textByteLength(draft));
@@ -3155,6 +3299,60 @@ export function ChatScreen({
           </button>
         </div>
 
+        {weakPushKind !== null && pushPrompt?.supported ? (
+          <div className="notice push-prompt-inline" role="status">
+            <strong>{weakPushTitle(weakPushKind)}</strong>
+            <p className="hint">{weakPushBody(weakPushKind)}</p>
+            <div className="push-prompt-actions">
+              {weakPushKind === "denied" &&
+              !weakPromptAllowsRetry(weakPushKind, platform.kind) ? (
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={weakPushBusy}
+                  onClick={() => void openWeakPushSettings(weakPushKind)}
+                >
+                  {t.pushPrompt.weakOpenSettings}
+                </button>
+              ) : (
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={weakPushBusy}
+                  onClick={() => void actOnWeakPush(weakPushKind)}
+                >
+                  {weakPushKind === "denied"
+                    ? t.pushPrompt.weakRetry
+                    : t.pushPrompt.weakEnable}
+                </button>
+              )}
+              {weakPushKind === "denied" &&
+              weakPromptAllowsRetry(weakPushKind, platform.kind) ? (
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={weakPushBusy}
+                  onClick={() => void openWeakPushSettings(weakPushKind)}
+                >
+                  {t.pushPrompt.weakOpenSettings}
+                </button>
+              ) : null}
+              <button
+                className="ghost"
+                type="button"
+                disabled={weakPushBusy}
+                onClick={() => dismissWeakPush(weakPushKind)}
+              >
+                {t.pushPrompt.weakDismiss}
+              </button>
+            </div>
+            {weakPushError ? (
+              <p className="lock-error" role="alert">
+                {weakPushError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         {notice === "pending" ? (
           <div className="notice pending" role="status">
             {t.chat.pendingNotice}

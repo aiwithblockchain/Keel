@@ -45,6 +45,26 @@ export interface Strings {
     releaseHint: string;
   };
 
+  /** D31 push recommendation and non-blocking prompt copy. */
+  pushPrompt: {
+    strongTitle: string;
+    strongBody: string;
+    strongPrimary: string;
+    strongSecondary: string;
+    enableFailed: string;
+    weakTitleUndetermined: string;
+    weakBodyUndetermined: string;
+    weakTitleDenied: string;
+    weakBodyDenied: string;
+    weakTitleAppOff: string;
+    weakBodyAppOff: string;
+    weakEnable: string;
+    weakRetry: string;
+    weakOpenSettings: string;
+    weakDismiss: string;
+    weakEnableFailed: string;
+  };
+
   stepOf: (step: number, total: number) => string;
 
   tabs: {
@@ -729,10 +749,21 @@ export interface Strings {
       on: string;
       notAsked: string;
       systemOff: string;
+      off: string;
       unavailable: string;
       unavailableStatus: string;
       hint: string;
       onHint: string;
+      appSwitch: string;
+      appSwitchHint: string;
+      permissionLabel: string;
+      enable: string;
+      openSettings: string;
+      undeterminedHint: string;
+      deniedHint: string;
+      grantedHint: string;
+      offHint: string;
+      loadFailed: string;
     };
     storage: {
       title: string;
@@ -782,6 +813,28 @@ const en: Strings = {
     pullHint: "Pull to reconnect",
     releaseHint: "Release to reconnect",
   },
+  pushPrompt: {
+    strongTitle: "Get notified of new messages",
+    strongBody:
+      "Keel only alerts you when a new message arrives. It never shows the message content or who sent it. You can turn notifications off anytime in Settings.",
+    strongPrimary: "Turn on notifications",
+    strongSecondary: "Not now",
+    enableFailed: "Couldn’t turn on notifications. Try again.",
+    weakTitleUndetermined: "Get notified of new messages",
+    weakBodyUndetermined:
+      "Get notified when a new message arrives. Message content and sender stay hidden.",
+    weakTitleDenied: "Notifications are off",
+    weakBodyDenied:
+      "Notifications are off. Go to system settings to allow notifications.",
+    weakTitleAppOff: "Notifications are off",
+    weakBodyAppOff:
+      "You turned notifications off. You can turn them back on anytime in Settings.",
+    weakEnable: "Turn on notifications",
+    weakRetry: "Try again",
+    weakOpenSettings: "Open Settings",
+    weakDismiss: "Ignore",
+    weakEnableFailed: "Couldn’t turn on notifications. Try again.",
+  },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
     label: "Navigation",
@@ -803,7 +856,7 @@ const en: Strings = {
     },
     gateHint: "Accept the terms below to continue.",
     dataNote:
-      "Keel sends your chat address, nickname, profile photo, message metadata and push token to its relay to deliver messages and notifications. Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.",
+      "Keel sends your chat address, nickname, profile photo and message metadata to its relay to deliver messages and notifications. If you allow notifications, your push token and platform are sent to our own relay and used only to deliver generic alerts through Apple Push Notification service (iOS) or Google Firebase Cloud Messaging (Android). Encrypted messages are deleted after 7 days or on delivery. Nothing is sent before you continue.",
     consent: {
       acceptLabel: "Accept the terms",
       before: "I accept the ",
@@ -948,7 +1001,7 @@ const en: Strings = {
             ],
           },
           { kind: "heading", text: "What we do not collect" },
-          { kind: "paragraph", text: "Keel does not require an email address, phone number, or real name to create or use an identity. It does not include advertising, analytics, or crash-reporting SDKs, does not use advertising identifiers, and does not track you across other apps or websites. Push notifications are not currently enabled, so no push token is collected. Nicknames travel only inside encrypted message envelopes and are not stored on the server in readable form; avatars are chosen from a built-in set, so there is no avatar upload." },
+          { kind: "paragraph", text: "Keel does not require an email address, phone number, or real name to create or use an identity. It does not include advertising, analytics, or crash-reporting SDKs, does not use advertising identifiers, and does not track you across other apps or websites. Push notifications are on by default; we never use the push token to read or profile your messages. If you allow notifications, your push token and platform are sent to our own relay and used only to deliver generic alerts through Apple Push Notification service (iOS) or Google Firebase Cloud Messaging (Android). Alerts never include message content or the sender, and you can turn notifications off anytime in Settings. Nicknames travel only inside encrypted message envelopes and are not stored on the server in readable form; avatars are chosen from a built-in set, so there is no avatar upload." },
           { kind: "heading", text: "How we use data" },
           { kind: "paragraph", text: "We use data to provide and secure the service, deliver messages and media, manage membership, process payments, respond to support requests, prevent abuse and enforce rate limits, and comply with law. IP addresses are used for rate limiting and abuse prevention only, and rate-limit counters expire within 48 hours. Keel has no ads, no analytics SDK, and no cross-app tracking, and we do not sell personal information." },
           { kind: "heading", text: "Retention" },
@@ -1630,10 +1683,26 @@ const en: Strings = {
       on: "On",
       notAsked: "Not asked",
       systemOff: "System off",
+      off: "Off",
       unavailable: "Notifications are not available on this device.",
       unavailableStatus: "Unavailable",
       hint: "System-controlled; Keel can’t switch it on from here.",
       onHint: "System-controlled; Keel can’t turn it off from here.",
+      appSwitch: "Allow notifications",
+      appSwitchHint:
+        "Keel only alerts you to new messages; message content and sender are never shown.",
+      permissionLabel: "System permission",
+      enable: "Turn on notifications",
+      openSettings: "Open Settings",
+      undeterminedHint:
+        "System permission hasn’t been asked yet. Turn on notifications to get alerts for new messages.",
+      deniedHint:
+        "Notifications are off. Go to system settings to allow notifications.",
+      grantedHint:
+        "System permission is on. You can turn app notifications off anytime.",
+      offHint:
+        "Notifications are off. You can turn them back on anytime.",
+      loadFailed: "Couldn’t load notification settings. Try again.",
     },
     storage: {
       title: "Storage & data",
@@ -1686,6 +1755,25 @@ const zhHans: Strings = {
     pullHint: "下拉重连",
     releaseHint: "松开重连",
   },
+  pushPrompt: {
+    strongTitle: "开启通知，第一时间知道有新消息",
+    strongBody:
+      "Keel 只提示你收到新消息，不会显示消息内容或发送者；你可以随时在设置里关闭通知",
+    strongPrimary: "开启通知",
+    strongSecondary: "暂不开启",
+    enableFailed: "无法开启通知，请重试。",
+    weakTitleUndetermined: "开启通知，第一时间知道有新消息",
+    weakBodyUndetermined: "收到新消息时提醒你，不显示消息内容或发送者。",
+    weakTitleDenied: "通知未开启",
+    weakBodyDenied: "通知未开启，前往系统设置允许通知",
+    weakTitleAppOff: "通知已关闭",
+    weakBodyAppOff: "你已关闭通知，可以随时在设置里重新开启。",
+    weakEnable: "开启通知",
+    weakRetry: "重试",
+    weakOpenSettings: "前往设置",
+    weakDismiss: "忽略",
+    weakEnableFailed: "无法开启通知，请重试。",
+  },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
     label: "导航",
@@ -1707,7 +1795,7 @@ const zhHans: Strings = {
     },
     gateHint: "请先接受下方条款再继续。",
     dataNote:
-      "Keel 会将你的聊天地址、昵称、头像、消息元数据和推送令牌发送到自有中继，用于投递消息和通知。加密消息在 7 天后或送达时删除。在你继续之前不会发送任何内容。",
+      "Keel 会将你的聊天地址、昵称、头像和消息元数据发送到自有中继，用于投递消息和通知。允许通知后，你的推送令牌与平台会发送到我们的自有中继，仅用于通过 Apple Push Notification service（iOS）或 Google Firebase Cloud Messaging（Android）投递通用提醒。加密消息在 7 天后或送达时删除。在你继续之前不会发送任何内容。",
     consent: {
       acceptLabel: "接受条款",
       before: "我接受",
@@ -1848,7 +1936,7 @@ const zhHans: Strings = {
             ],
           },
           { kind: "heading", text: "我们不收集的数据" },
-          { kind: "paragraph", text: "Keel 不要求你提供邮箱、手机号或真实姓名来创建或使用身份。应用不含广告、分析或崩溃上报 SDK，不使用广告标识符，也不跨其他应用或网站追踪你。当前未启用推送通知，因此不收集推送令牌。昵称只随加密消息信封传输，不以可读形式保存在服务器；头像从内置素材中选择，因此不存在头像上传。" },
+          { kind: "paragraph", text: "Keel 不要求你提供邮箱、手机号或真实姓名来创建或使用身份。应用不含广告、分析或崩溃上报 SDK，不使用广告标识符，也不跨其他应用或网站追踪你。推送通知默认开启；我们不会利用推送令牌读取或分析你的消息。允许通知后，你的推送令牌与平台会发送到我们的自有中继，仅用于通过 Apple Push Notification service（iOS）或 Google Firebase Cloud Messaging（Android）投递通用提醒。通知提醒不包含消息内容或发送者，你可以随时在设置中关闭通知。昵称只随加密消息信封传输，不以可读形式保存在服务器；头像从内置素材中选择，因此不存在头像上传。" },
           { kind: "heading", text: "数据的使用方式" },
           { kind: "paragraph", text: "我们使用数据来提供并保护服务、投递消息与媒体、管理会员、处理支付、答复客服请求、防范滥用并执行限流，以及遵守法律。IP 地址仅用于限流与防范滥用，限流计数在 48 小时内过期。Keel 不含广告、分析 SDK 与跨应用追踪，我们不出售个人信息。" },
           { kind: "heading", text: "保留期限" },
@@ -2504,10 +2592,21 @@ const zhHans: Strings = {
       on: "已开启",
       notAsked: "未询问",
       systemOff: "系统关闭",
+      off: "已关闭",
       unavailable: "此设备不支持通知。",
       unavailableStatus: "不可用",
       hint: "由系统控制，Keel 无法在此开启。",
       onHint: "由系统控制，Keel 无法在此关闭。",
+      appSwitch: "允许通知",
+      appSwitchHint: "Keel 只提醒你收到新消息，不显示消息内容或发送者。",
+      permissionLabel: "系统权限",
+      enable: "开启通知",
+      openSettings: "前往设置",
+      undeterminedHint: "尚未请求系统通知权限，开启后即可收到新消息提醒。",
+      deniedHint: "通知未开启，前往系统设置允许通知",
+      grantedHint: "系统权限已开启；你可以随时关闭应用内通知。",
+      offHint: "通知已关闭，你可以随时重新开启。",
+      loadFailed: "无法加载通知设置，请重试。",
     },
     storage: {
       title: "存储与数据",
