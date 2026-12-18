@@ -468,3 +468,100 @@ test("AppState replay is not requested after a failed registration", async () =>
     console.warn = originalWarn;
   }
 });
+
+function withFakeWindow<T>(value: unknown, run: () => T): T {
+  const globals = globalThis as unknown as { window?: unknown };
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
+  const previous = globals.window;
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value,
+  });
+  try {
+    return run();
+  } finally {
+    if (hadWindow) {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: previous,
+      });
+    } else {
+      delete globals.window;
+    }
+  }
+}
+
+test("setSystemBars forwards changes and skips repeated identical tones", () => {
+  const platform = createAndroidPlatform(createFakeEvents().events);
+  const calls: boolean[] = [];
+  let returned: unknown = "unset";
+  withFakeWindow(
+    {
+      keelSystemBars: {
+        setDark: (dark: boolean) => {
+          calls.push(dark);
+        },
+      },
+    },
+    () => {
+      returned = platform.setSystemBars?.({ dark: true });
+      assert.equal(platform.setSystemBars?.({ dark: true }), undefined);
+      assert.equal(platform.setSystemBars?.({ dark: false }), undefined);
+      assert.equal(platform.setSystemBars?.({ dark: false }), undefined);
+      assert.equal(platform.setSystemBars?.({ dark: true }), undefined);
+    },
+  );
+  assert.equal(returned, undefined, "setSystemBars is synchronous and returns void");
+  assert.deepEqual(calls, [true, false, true]);
+});
+
+test("setSystemBars is a silent no-op without a usable bridge", () => {
+  const platform = createAndroidPlatform(createFakeEvents().events);
+  withFakeWindow(undefined, () => {
+    assert.doesNotThrow(() => platform.setSystemBars?.({ dark: true }));
+    assert.equal(platform.setSystemBars?.({ dark: true }), undefined);
+  });
+  withFakeWindow({}, () => {
+    assert.doesNotThrow(() => platform.setSystemBars?.({ dark: false }));
+  });
+  withFakeWindow({ keelSystemBars: { setDark: "not-a-function" } }, () => {
+    assert.doesNotThrow(() => platform.setSystemBars?.({ dark: true }));
+  });
+});
+
+test("setSystemBars swallows bridge errors and retries the tone later", () => {
+  const platform = createAndroidPlatform(createFakeEvents().events);
+  const calls: boolean[] = [];
+  withFakeWindow(
+    {
+      keelSystemBars: {
+        setDark: (dark: boolean) => {
+          calls.push(dark);
+          throw new Error("bridge failure");
+        },
+      },
+    },
+    () => {
+      let returned: unknown = "unset";
+      assert.doesNotThrow(() => {
+        returned = platform.setSystemBars?.({ dark: true });
+      });
+      assert.equal(returned, undefined);
+    },
+  );
+  assert.equal(calls.length, 1, "the throwing call reached the bridge and threw");
+  // A failed call does not commit the dedupe state; a later call can sync.
+  withFakeWindow(
+    {
+      keelSystemBars: {
+        setDark: (dark: boolean) => {
+          calls.push(dark);
+        },
+      },
+    },
+    () => {
+      platform.setSystemBars?.({ dark: true });
+    },
+  );
+  assert.deepEqual(calls, [true, true]);
+});

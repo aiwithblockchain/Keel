@@ -1,7 +1,9 @@
 package com.huaxia.keel
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +13,7 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
 
 class MainActivity : TauriActivity() {
   /**
@@ -37,6 +40,9 @@ class MainActivity : TauriActivity() {
    */
   private var webView: WebView? = null
 
+  /** Last style/background applied to this instance; repeated values are a no-op. */
+  private var appliedSystemBars: AppliedSystemBars? = null
+
   /** Non-null while one press is being resolved. Doubles as the de-dupe guard
    * for repeated presses and as the token that settles a press exactly once. */
   private var backToken: Any? = null
@@ -47,11 +53,12 @@ class MainActivity : TauriActivity() {
     // Draft cleanup is not this Activity's job: the shell's startup
     // maintenance runs it under the storage fence before the command channel
     // opens (design v7 §5.4), and onDestroy hands the rest to RunEvent::Exit.
-    // The UI is always dark, so keep light system-bar icons even when the
-    // device is in light mode.
-    enableEdgeToEdge(
-      statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-      navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+    KeelSystemBars.attach(this)
+    // DayNight covers the launch window; the first frame follows the current
+    // uiMode, or the remembered runtime style when recreating inside a fixed
+    // dark surface such as the scanner overlay or full-screen viewer.
+    applySystemBars(
+      KeelSystemBars.desiredDarkFor(resources.configuration.uiMode),
     )
     // Edge-to-edge delivers the IME inset instead of resizing the window;
     // KeelPlatform shrinks the content area by that inset. adjustResize keeps
@@ -84,6 +91,13 @@ class MainActivity : TauriActivity() {
     KeelPush.handleClickIntent(this, intent)
   }
 
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    // uiMode is in configChanges, so the Activity is not recreated; resync the
+    // remembered runtime style or the new DayNight default.
+    applySystemBars(KeelSystemBars.desiredDarkFor(newConfig.uiMode))
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
@@ -93,6 +107,10 @@ class MainActivity : TauriActivity() {
     // in place for the first document. A recreated Activity re-registers on
     // its own WebView here.
     KeelConsole.install(webView)
+    // Same timing for the system-bars bridge: page scripts can sync the
+    // effective theme as soon as they mount, and a recreated WebView gets the
+    // interface again.
+    KeelSystemBars.install(webView)
     // The shell publishes the navigation/gesture inset to CSS on this
     // instance; a recreated Activity re-binds the new WebView here.
     KeelPlatform.bindWebView(webView)
@@ -126,6 +144,43 @@ class MainActivity : TauriActivity() {
     webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
   }
 
+  /**
+   * Applies the system-bar tone and window background on the main thread.
+   * `dark` means a dark surface behind the bars: light icons and the brand
+   * navy window backdrop (#0B1220, including behind the scanner's transparent
+   * WebView); `false` restores dark icons and the light window backdrop
+   * (#F4F8F7), independent of the current uiMode. Repeated identical requests
+   * are a no-op.
+   */
+  internal fun applySystemBars(dark: Boolean) {
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      mainHandler.post {
+        if (!isFinishing && !isDestroyed) applySystemBars(dark)
+      }
+      return
+    }
+    if (isFinishing || isDestroyed) return
+    val background = systemBarBackgroundArgb(
+      dark,
+      ContextCompat.getColor(this, R.color.keel_navy),
+      ContextCompat.getColor(this, R.color.keel_light_background),
+    )
+    val next = AppliedSystemBars(dark, background)
+    if (!shouldApplySystemBars(appliedSystemBars, next)) return
+    val style = when (systemBarTone(dark)) {
+      SystemBarTone.DarkSurfaceLightIcons -> SystemBarStyle.dark(Color.TRANSPARENT)
+      SystemBarTone.LightSurfaceDarkIcons ->
+        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+    }
+    try {
+      enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+      window.setBackgroundDrawable(ColorDrawable(background))
+      appliedSystemBars = next
+    } catch (_: Throwable) {
+      // Best effort: a failed chrome sync must not break the page or Activity.
+    }
+  }
+
   override fun onPause() {
     // The outgoing instance can still receive the press while a recreate is in
     // flight; arm the shared guard from there too.
@@ -146,6 +201,7 @@ class MainActivity : TauriActivity() {
     webView = null
     backToken = null
     mainHandler.removeCallbacksAndMessages(null)
+    KeelSystemBars.detach(this)
     KeelPlatform.detach(this)
     super.onDestroy()
   }

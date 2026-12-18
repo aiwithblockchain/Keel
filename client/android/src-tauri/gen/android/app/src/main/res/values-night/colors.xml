@@ -1,0 +1,5 @@
+<resources>
+    <!-- Night variant of the DayNight page/launch background; shares the brand
+         navy so the launch window and dark first frame match. -->
+    <color name="keel_background">#0B1220</color>
+</resources>

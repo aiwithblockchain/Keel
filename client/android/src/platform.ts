@@ -6,6 +6,7 @@ import type {
   NotificationPermission,
   PermissionKind,
   PlatformAdapter,
+  SystemBarStyle,
 } from "@keel/contracts";
 import { createBackRouter } from "@keel/ui/backRouter";
 
@@ -39,6 +40,14 @@ declare global {
      * press"; a missing function or `false` falls through to native back.
      */
     __keelBack?: () => boolean;
+    /**
+     * Native system-bar seam installed by the Android shell before page
+     * scripts run. Synchronous and best-effort; a missing or throwing bridge
+     * is ignored by the adapter.
+     */
+    keelSystemBars?: {
+      setDark?: (dark: boolean) => void;
+    };
   }
 }
 
@@ -133,6 +142,10 @@ export function createAndroidPlatform(
   let releaseAppBackground: UnlistenFn | null = null;
   let appStateReady: Promise<void> = Promise.resolve();
   let finalizeReady: ((failure?: Error) => void) | null = null;
+
+  // Last tone forwarded to the native bridge; repeated identical requests are
+  // no-ops so re-renders cannot churn system bars. Per adapter instance.
+  let lastSystemBarDark: boolean | null = null;
 
   const notifyAppState = (state: AppState) => {
     // Kotlin reports `background` from pause, stop (backstop) and detach;
@@ -425,6 +438,25 @@ export function createAndroidPlatform(
     },
     subscribeSafeAreaInsets(listener) {
       return subscribeAndroidSafeAreaInsets(listener);
+    },
+    setSystemBars(style: SystemBarStyle): void {
+      const dark = style.dark === true;
+      if (dark === lastSystemBarDark) {
+        return;
+      }
+      try {
+        if (typeof window === "undefined") {
+          return;
+        }
+        const bridge = window.keelSystemBars;
+        if (!bridge || typeof bridge.setDark !== "function") {
+          return;
+        }
+        bridge.setDark(dark);
+        lastSystemBarDark = dark;
+      } catch {
+        // Best-effort native chrome sync: a missing or throwing bridge is a no-op.
+      }
     },
     async clearClipboard() {
       try {
