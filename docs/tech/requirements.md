@@ -532,7 +532,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 **举报证据**
 
-- 出站消息本地不保存外层信封；入站消息保留外层信封（ack/登出不清理），内核在 HTTP 转发时自动以可选 `envelope`（base64url）补充，UI 不传。默认只上传消息 `id` 与本地 `sentAt`、举报分类，被举报地址由服务端从消息记录推导。服务端以 7 天内保留的消息元数据核对（存在性、recipient；`sentAt` 可选，有则作 ±24 小时交叉校验；超过 7 天无记录，`messageId` 举报返回 400，UI 回退为 `peer` 举报）；未 ack 的消息仍有信封副本、直接作为证据，已 ack 时请求必须带 `envelope`，且信封内 `id`/`from`/`to` 与 `messageId`/发件人/举报人一致，否则 400 `invalid_request`，不允许空证据返回 200。服务端在消息入库时保留 `envelope_sha256`（随 7 天元数据；ack 只清信封、不清 hash），补交 `envelope` 时**必须校验其 sha256 与入库值一致**，否则 400；仅入站消息可作消息级举报对象，UI 不在自己发出的消息上展示入口。**层次区分**：内核本地失败与服务端 400 在 IPC 上同为 `INVALID_INPUT`（传输层把 HTTP 400 `invalid_request` 统一映射为 `INVALID_INPUT`）；服务端 400 的判据属 HTTP 层（记录已过 7 天、信封与 id/from/to 或 `envelope_sha256` 不一致等），UI 对该命令的 `INVALID_INPUT` 统一回退为 `peer` 举报。举报人地址单独受限存储，仅合规人员可见。
+- 出站消息本地不保存外层信封；入站消息保留外层信封（ack/登出不清理），内核在 HTTP 转发时自动以可选 `envelope`（base64url）补充，UI 不传。默认只上传消息 `id` 与本地 `sentAt`、举报分类，被举报地址由服务端从消息记录推导。服务端以 7 天内保留的消息元数据核对（存在性、recipient；`sentAt` 可选，有则作 ±24 小时交叉校验；超过 7 天无记录，`messageId` 举报返回 400，UI 回退为 `peer` 举报）；未 ack 的消息仍有信封副本、直接作为证据，已 ack 时请求必须带 `envelope`，且信封内 `id`/`from`/`to` 与 `messageId`/发件人/举报人一致，否则 400 `invalid_request`，不允许空证据返回 200。服务端在消息入库时保留 `envelope_sha256`（随 7 天元数据；ack 只清信封、不清 hash），补交 `envelope` 时**必须校验其 sha256 与入库值一致**，否则 400；仅入站消息可作消息级举报对象，UI 不在自己发出的消息上展示入口。**层次区分**：内核本地失败与服务端 400 在 IPC 上同为 `INVALID_INPUT`（传输层把 HTTP 400 `invalid_request` 统一映射为 `INVALID_INPUT`）；服务端 400 的判据属 HTTP 层（记录已过 7 天、信封与 id/from/to 或 `envelope_sha256` 不一致等），UI 对该命令的 `INVALID_INPUT` 统一回退为 `peer` 举报。举报人地址单独受限存储，仅合规人员可见；自 0015 起仅以 HMAC 派生 `reporter_hash` 受限存储，不落明文地址（2026-12-18 文档澄清，不改 wire/契约版本）。
 - 可选明文：用户主动勾选“附带解密内容”，默认不勾选；勾选后客户端按需解密所选消息，**仅文字消息、明文 ≤16 KiB**（base64url 传输）。勾选后展示说明：E2E 下服务端无法读取消息，不附明文只能依据元数据与行为处置。会话级（`peer`）举报不附明文。
 - 限流：每举报人 10 次/分钟、50 次/天；`csam` 不受日限（分钟限流仍生效）。
 - 不要求用户附带整段会话；只上传所选消息及其必要上下文。
@@ -576,7 +576,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 #### 2.5.5 举报数据模型与运营后台（待运营）
 
-- 举报记录至少包含：`report_id`、分类、举报人地址（受限）、被举报地址、消息 id、`sentAt`（可选）、信封哈希（未 ack 时取自存副本；已 ack 时取本次补充的 `envelope`，与入库 `envelope_sha256` 核验一致后留存）、是否附带明文、证据引用、创建时间、状态、处理人、SLA 到期时间、处置结果。
+- 举报记录至少包含：`report_id`、分类、举报人地址（受限；自 0015 起仅以 HMAC 派生 `reporter_hash` 受限存储，不落明文地址；2026-12-18 文档澄清）、被举报地址、消息 id、`sentAt`（可选）、信封哈希（未 ack 时取自存副本；已 ack 时取本次补充的 `envelope`，与入库 `envelope_sha256` 核验一致后留存）、是否附带明文、证据引用、创建时间、状态、处理人、SLA 到期时间、处置结果。
 - 状态机建议：`received → triaged → actioned / dismissed / escalated`；`csam` 直接进入 `escalated`。
 - 访问控制：最小权限、按角色分配、每次查看证据写审计日志；离职/角色变更立即回收。
 - 处置能力：警告、封禁地址、封禁设备（设备令牌哈希）、删除账号、CSAM 升级；封禁对发送方只返回通用错误。
@@ -742,7 +742,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 1. 固定 BIP-39 熵/助记词 → 钱包地址、通信公钥、聊天地址。
 2. 固定 `from/to/id/ts/eph` + 固定明文 → 内层 CBOR、AAD、密文（固定 nonce 仅测试用）。
-3. 固定 keystore + 密码/自毁密码 → MWK、熵、LSK、`duressEnabled`、解包结果（当前已有 12 词、无 duress 的向量；24 词、开启/未开启自毁两组向量待补）。两组文件必须同形同长：槽位数量固定 2、`ct` 均 48 字节、无 `id`，不能从文件判断自毁是否开启。
+3. 固定 keystore + 密码/自毁密码 → MWK、熵、LSK、`duressEnabled`、解包结果（当前已有 12 词内联向量：`crates/keel-core/src/keystore.rs` 未开启自毁 `FIXED_KEYSTORE_HEX` 与开启自毁 `FIXED_DURESS_KEYSTORE_HEX` 各一组，含同形同长断言；24 词（32 字节熵）开启/未开启自毁两组向量待补；是否另建独立向量文件由内核线按现状约定决定）。两组文件必须同形同长：槽位数量固定 2、`ct` 均 48 字节、无 `id`，不能从文件判断自毁是否开启。
 4. 固定媒体流 → secretstream header、分块 tag、截断/重排拒绝。
 5. bech32m 地址 → 编码/解码/校验和错误位置。
 6. 登录签名与账号删除签名：固定私钥/挑战/`iat`/`nonce` → 64B `r||s` low-S、base64url 无填充；ECDSA nonce 按 RFC 6979/HMAC-SHA256 派生；拒绝 high-S、DER、`r`/`s` 越界；两个域（`keel/auth/v1`、`keel/account/v1`）各一组。
