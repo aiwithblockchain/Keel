@@ -429,10 +429,10 @@ XCUITest 套件与端到端自动化统一在此轮维护并执行；开发期�
 | Android 无 GMS 支持面文档口径 | 已闭（2026-12-16 用户拍板） | 否 | 口径定为**只支持 GMS 设备**：`docs/product/requirements.md`、`docs/tech/requirements.md`、`client/android/README.md` 已一致（Android 11+、GMS 设备；推送仅 FCM、支付仅 Google Play Billing；无 GMS 设备不在支持范围） |
 | 横屏三键导航右侧 inset 未处理 | 未闭 | 否 | Android，入册不修 |
 | Android 分屏/多窗口焦点不产生 Backgrounded | 未闭 | 否 | 入册不修 |
-| 安全区变量双轨（`--keel-safe-bottom` 与 `--keel-nav-safe-bottom`） | 未闭 | 否 | 未来双垫风险 |
+| 安全区变量单轨（`--keel-safe-bottom` 唯一有效变量；原双轨/多处 max() 已收敛） | 已闭（0.3.22 D29 `233b959`） | 否 | `:root` 组合 `--keel-env-bottom` 与 Android `--keel-nav-safe-bottom` 派生 `--keel-safe-bottom`；`.keel-app`/浮层/固定条只读该变量，tab 栏/composer/contact/requests 不再叠加；0.3.22 出包验证 iOS/Android 无双重安全区 |
 | 硬锁打断在途发送：文本留失败气泡、媒体气泡被丢弃 | 未闭 | 否（产品语义待定） | 验收按现状记录 |
 | 媒体下载/回执遇锁不自动续传 | 未闭 | 否 | `failed` + 手动 Retry |
-| 离线引导卡片「无线数据」文案偏通用 | 未闭 | 否 | 等 UI 重构批 |
+| 离线引导卡片「无线数据」文案（D28） | 已闭（0.3.22 `233b959`，待出包验证） | 否 | body 去掉通用无线数据句；iOS 单独渲染 `network.unreachable.iosFirstUse` 段（首次使用/系统弹窗），Android/桌面不渲染该段；中英文案与 platform 路径由 `networkPermission.test.ts` 断言 |
 | iOS 控制中心/通知中心/系统弹窗触发 resign | 既定行为 | 否 | 按普通后台处理：停预览、覆盖层保留、回前台自动重启一次；报告中写明，避免被当缺陷 |
 | 扫码页无 FLAG_SECURE | 既定行为 | 否 | 已裁定 |
 | 扫码自动恢复（锁后）未实现 | 记债 | 否 | 本阶段不做 |

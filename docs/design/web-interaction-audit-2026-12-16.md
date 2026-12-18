@@ -106,7 +106,7 @@
 - 评审：交 Rhea·OS 评审（共享 UI + 原型清单/改动逐项核对）。
 - 真机/模拟器 0.3.7：按 §1–§6 验证点覆盖首启（导入 textarea、昵称）、会话（长按气泡、图片、语音、composer）、设置（账号地址选取、导出 key、昵称、备注、密码/自动锁/会员/通知/存储）、弹层（头像选择器、举报、退出确认）、锁屏、扫码页；iOS 真机 + Android 模拟器/真机各一轮。
 - 本轮不构建安装包（用户指示等下一轮）。
-- **Rhea 评审（2026-12-16）**：初评有条件通过；两项已闭环——① 白名单：`KeelApp.tsx` 已补 `isSelectableText`，原型 `SELECTABLE_SELECTOR` 与 `callout:default` 已同步（主 PM 授权仅改原型/docs，未碰 `packages/ui/**`）；② `.export-key` 主 PM 裁定保留可选、Copy 优先手选兜底，文档口径已注明。**复核通过（闭环，无必改）**：Rhea 确认 `packages/ui/**` 与冻结快照一致、原型例外/event 白名单正确、文档口径一致；遗留小项（出包后）：`nativeTouch.test.ts` 补 `isSelectableText` 断言、overscroll contain 精确计数断言放宽为逐容器断言（当前 7 处有意锁数量）。非阻断备忘：共享 UI `dragstart` 仅放行 `editable`、原型同表放行例外（§4.6 已精确表述）；旧副本 `_meta/ui-redesign-20261215/web-interaction-audit.md` 已于 2026-12-18 删除，本文件（`docs/design/web-interaction-audit-2026-12-16.md`）为唯一权威；残余 UI 测试断言项（`nativeTouch.test.ts` 补 `isSelectableText` 断言、overscroll 精确计数断言放宽为逐容器断言）交共享 UI 线另派，不在本文件维护。
+- **Rhea 评审（2026-12-16）**：初评有条件通过；两项已闭环——① 白名单：`KeelApp.tsx` 已补 `isSelectableText`，原型 `SELECTABLE_SELECTOR` 与 `callout:default` 已同步（主 PM 授权仅改原型/docs，未碰 `packages/ui/**`）；② `.export-key` 主 PM 裁定保留可选、Copy 优先手选兜底，文档口径已注明。**复核通过（闭环，无必改）**：Rhea 确认 `packages/ui/**` 与冻结快照一致、原型例外/event 白名单正确、文档口径一致；**遗留小项已关闭（2026-12-18 D38 `233b959`）**：已补 `nativeTouch.test.ts` 的 `isSelectableText` 断言（contextmenu 放行可编辑与 `.settings-address-value/.settings-url/.qr-address/.export-key` 四类可选文本、dragstart 仅放行可编辑）并把 overscroll 断言改为逐容器 `contain` 单次声明断言（移除全局 7 处精确计数）。非阻断备忘：共享 UI `dragstart` 仅放行 `editable`、原型同表放行例外（§4.6 已精确表述）；旧副本 `_meta/ui-redesign-20261215/web-interaction-audit.md` 已于 2026-12-18 删除，本文件（`docs/design/web-interaction-audit-2026-12-16.md`）为唯一权威；残余 UI 测试断言项已随 2026-12-18 D38 `233b959` 关闭（见前）。
 
 ## 10. 与旧《UI 差距审计（2026-12-12）》的合并与分叉差异清单（2026-12-17）
 
