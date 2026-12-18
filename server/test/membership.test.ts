@@ -35,7 +35,7 @@ function tx(overrides: Partial<AppStoreTransaction> = {}): AppStoreTransaction {
   return {
     transactionId: "t1",
     originalTransactionId: "o1",
-    productId: "com.huaxia.keel.member.annual",
+    productId: "keel.membership.annual",
     environment: "Production",
     purchaseDate: 1_000,
     expiresDate: 2_000,
@@ -299,5 +299,88 @@ describe("applyAppStoreTransaction", () => {
         now,
       ),
     ).rejects.toMatchObject({ code: "membership_conflict", status: 409 });
+  });
+
+  it("maps quarterly and annual product ids to membership tiers", async () => {
+    const now = 1_500;
+    const token = await ensureAppAccountToken(env, ADDRESS_A);
+    await applyAppStoreTransaction(
+      env,
+      ADDRESS_A,
+      tx({
+        transactionId: "q1",
+        originalTransactionId: "oq1",
+        productId: "keel.membership.quarterly",
+        appAccountToken: token,
+      }),
+      now,
+    );
+    expect(await readMembership(env, ADDRESS_A, now)).toMatchObject({
+      active: true,
+      until: 2_000,
+      tier: "quarterly",
+    });
+
+    await applyAppStoreTransaction(
+      env,
+      ADDRESS_A,
+      tx({
+        transactionId: "a1",
+        originalTransactionId: "oa1",
+        productId: "keel.membership.annual",
+        purchaseDate: 2_000,
+        expiresDate: 3_000,
+        appAccountToken: token,
+      }),
+      now,
+    );
+    expect(await readMembership(env, ADDRESS_A, now)).toMatchObject({
+      active: true,
+      until: 3_000,
+      tier: "annual",
+    });
+  });
+
+  it("rejects unknown product ids as invalid_transaction without writing", async () => {
+    const now = 1_500;
+    const token = await ensureAppAccountToken(env, ADDRESS_A);
+    await expect(
+      applyAppStoreTransaction(
+        env,
+        ADDRESS_A,
+        tx({ productId: "keel.membership.unknown", appAccountToken: token }),
+        now,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_transaction", status: 400 });
+    const ledger = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM app_store_transactions",
+    ).first<{ n: number }>();
+    expect(ledger?.n).toBe(0);
+    const membership = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM memberships",
+    ).first<{ n: number }>();
+    expect(membership?.n).toBe(0);
+  });
+
+  it("preserves the tier of a higher protected-source entitlement", async () => {
+    const now = 1_500;
+    const token = await ensureAppAccountToken(env, ADDRESS_A);
+    await env.DB.prepare(
+      `INSERT INTO memberships (address, until, tier, source, updated_at)
+       VALUES (?, ?, 'legacy', ?, ?)`,
+    )
+      .bind(ADDRESS_A, 9_000, "web", Date.now())
+      .run();
+    await applyAppStoreTransaction(
+      env,
+      ADDRESS_A,
+      tx({ productId: "keel.membership.quarterly", appAccountToken: token }),
+      now,
+    );
+    expect(await readMembership(env, ADDRESS_A, now)).toMatchObject({
+      until: 9_000,
+      tier: "legacy",
+      source: "web",
+    });
   });
 });

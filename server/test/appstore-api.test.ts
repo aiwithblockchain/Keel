@@ -69,7 +69,7 @@ function transactionPayload(
     environment: "Production",
     transactionId: "2000000000000001",
     originalTransactionId: "1000000000000001",
-    productId: "com.huaxia.keel.member.annual",
+    productId: "keel.membership.annual",
     purchaseDate: 1_800_000_000_000,
     expiresDate: 1_830_000_000_000,
     ...overrides,
@@ -156,7 +156,7 @@ describe("fetchTransaction", () => {
     expect(tx).toMatchObject({
       transactionId: "2000000000000001",
       originalTransactionId: "1000000000000001",
-      productId: "com.huaxia.keel.member.annual",
+      productId: "keel.membership.annual",
       environment: "Production",
       purchaseDate: 1_800_000_000_000,
       expiresDate: 1_830_000_000_000,

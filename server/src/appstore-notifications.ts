@@ -16,7 +16,7 @@ import type { Env } from "./config";
 import { RATE_LIMIT_MINUTE_WINDOW_MS } from "./config";
 import { ApiError, appstoreUnavailable, invalidRequest } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
-import { applyAppStoreTransaction } from "./membership";
+import { applyAppStoreTransaction, membershipTierForProduct } from "./membership";
 import { clientIp, enforceRateLimit } from "./ratelimit";
 import { sha256Hex } from "./tokens";
 import { X509Error, verifyX5cJws } from "./x509";
@@ -170,7 +170,8 @@ function normalizeTransaction(
     transactionId === null ||
     originalTransactionId === null ||
     productId === null ||
-    purchaseDate === null
+    purchaseDate === null ||
+    membershipTierForProduct(productId) === null
   ) {
     return null;
   }

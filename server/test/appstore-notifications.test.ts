@@ -74,7 +74,7 @@ function transaction(overrides: TxOverrides = {}): Record<string, unknown> {
     environment: "Production",
     transactionId: "tx-1",
     originalTransactionId: "orig-1",
-    productId: "com.huaxia.keel.member.annual",
+    productId: "keel.membership.annual",
     purchaseDate: now - 1_000,
     expiresDate: now + 86_400_000,
     appAccountToken: TOKEN,
@@ -706,5 +706,37 @@ describe("POST /v1/webhooks/appstore", () => {
       postWebhook(testEnv(), notificationPayload(), chain),
     ).rejects.toMatchObject({ status: 429 });
     expect(await countNotifications()).toBe(0);
+  });
+
+  it("maps quarterly product notifications to the quarterly tier", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const payload = notificationPayload({
+      tx: transaction({ productId: "keel.membership.quarterly" }),
+    });
+    expect((await postWebhook(testEnv(), payload, chain)).status).toBe(200);
+    const state = await readMembership(env, ADDRESS);
+    expect(state.active).toBe(true);
+    expect(state.tier).toBe("quarterly");
+  });
+
+  it("rejects notifications for unknown product ids with 400 and writes nothing", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    await expect(
+      postWebhook(
+        testEnv(),
+        notificationPayload({
+          tx: transaction({ productId: "keel.membership.unknown" }),
+        }),
+        chain,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: "invalid_request" });
+    expect(await countNotifications()).toBe(0);
+    const ledger = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM app_store_transactions",
+    ).first<{ count: number }>();
+    expect(ledger?.count).toBe(0);
+    expect((await readMembership(env, ADDRESS)).active).toBe(false);
   });
 });

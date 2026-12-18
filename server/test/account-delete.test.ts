@@ -725,7 +725,7 @@ describe("runAccountDeletionJobs", () => {
       `INSERT INTO app_store_transactions
          (transaction_id, original_transaction_id, address, product_id, environment,
           purchase_date, expires_date, raw_sha256, updated_at)
-       VALUES ('tx-delete', 'orig-delete', ?, 'com.huaxia.keel.member.annual',
+       VALUES ('tx-delete', 'orig-delete', ?, 'keel.membership.annual',
                'Production', ?, ?, ?, ?)`,
     )
       .bind(target.address, now, now + 86_400_000, "d".repeat(64), now)

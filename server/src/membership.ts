@@ -48,6 +48,22 @@ export interface MembershipState {
   enforced?: boolean;
 }
 
+/** ASC 订阅商品 ID → `memberships.tier` 映射（2026-12-18 商品定稿）。 */
+export const MEMBERSHIP_PRODUCTS = {
+  "keel.membership.quarterly": "quarterly",
+  "keel.membership.annual": "annual",
+} as const;
+
+export type MembershipTier =
+  (typeof MEMBERSHIP_PRODUCTS)[keyof typeof MEMBERSHIP_PRODUCTS];
+
+/** 未知商品 ID 返回 null（调用方按 invalid_transaction / 400 拒绝）。 */
+export function membershipTierForProduct(productId: string): MembershipTier | null {
+  return Object.prototype.hasOwnProperty.call(MEMBERSHIP_PRODUCTS, productId)
+    ? MEMBERSHIP_PRODUCTS[productId as keyof typeof MEMBERSHIP_PRODUCTS]
+    : null;
+}
+
 export interface AppStoreLookup {
   fetchTransaction: (
     env: Env,
@@ -193,6 +209,10 @@ export async function applyAppStoreTransaction(
   now: number = Date.now(),
   options: { clearRevocation?: boolean } = {},
 ): Promise<void> {
+  const tier = membershipTierForProduct(transaction.productId);
+  if (tier === null) {
+    throw invalidTransaction();
+  }
   await assertOwnership(env, address, transaction);
 
   const clearRevocation = options.clearRevocation === true;
@@ -262,38 +282,44 @@ export async function applyAppStoreTransaction(
     throw membershipConflict();
   }
 
-  const max = await env.DB.prepare(
-    `SELECT MAX(expires_date) AS until
+  const active = await env.DB.prepare(
+    `SELECT product_id, expires_date AS until
        FROM app_store_transactions
-      WHERE address = ? AND revocation_date IS NULL AND expires_date IS NOT NULL`,
+      WHERE address = ? AND revocation_date IS NULL AND expires_date IS NOT NULL
+      ORDER BY expires_date DESC, purchase_date DESC, updated_at DESC, transaction_id DESC
+      LIMIT 1`,
   )
     .bind(address)
-    .first<{ until: number | null }>();
-  const until = max?.until ?? 0;
+    .first<{ product_id: string; until: number }>();
+  const until = active?.until ?? 0;
+  const ledgerTier =
+    active === null ? "" : (membershipTierForProduct(active.product_id) ?? "");
 
   const existing = await env.DB.prepare(
-    "SELECT until, source FROM memberships WHERE address = ?",
+    "SELECT until, tier, source FROM memberships WHERE address = ?",
   )
     .bind(address)
-    .first<{ until: number; source: string | null }>();
+    .first<{ until: number; tier: string | null; source: string | null }>();
   // NULL 来源（人工发放等）与 web 一样视为受保护来源：更高的 until 不被 iOS 下调。
   let nextUntil = until;
   let nextSource: string | null = "ios";
+  let nextTier = ledgerTier;
   if (existing !== null && existing.source !== "ios" && until < existing.until) {
     nextUntil = existing.until;
     nextSource = existing.source;
+    nextTier = existing.tier ?? ledgerTier;
   }
 
   await env.DB.prepare(
     `INSERT INTO memberships (address, until, tier, source, updated_at)
-     VALUES (?, ?, 'annual', ?, ?)
+     VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(address) DO UPDATE SET
        until = excluded.until,
        tier = excluded.tier,
        source = excluded.source,
        updated_at = excluded.updated_at`,
   )
-    .bind(address, nextUntil, nextSource, now)
+    .bind(address, nextUntil, nextTier, nextSource, now)
     .run();
 }
 

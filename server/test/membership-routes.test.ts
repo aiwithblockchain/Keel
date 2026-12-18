@@ -38,7 +38,7 @@ function tx(overrides: Partial<AppStoreTransaction> = {}): AppStoreTransaction {
   return {
     transactionId: "route-t1",
     originalTransactionId: "route-o1",
-    productId: "com.huaxia.keel.member.annual",
+    productId: "keel.membership.annual",
     environment: "Production",
     purchaseDate: 1_000,
     expiresDate: Date.now() + 86_400_000,
@@ -373,5 +373,44 @@ describe("POST /v1/membership/appstore", () => {
     }
     expect(last?.status).toBe(429);
     expect(last?.headers.get("retry-after")).not.toBeNull();
+  });
+
+  it("maps product ids to tiers and rejects unknown products", async () => {
+    const account = await login(0x4e);
+    const token = await ensureAppAccountToken(env, account.address);
+    const quarterly = tx({
+      transactionId: "route-t4e",
+      productId: "keel.membership.quarterly",
+      appAccountToken: token,
+    });
+    const ok = await submitWithLookup(
+      { transactionId: "route-t4e" },
+      account.address,
+      quarterly,
+    );
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({
+      active: true,
+      tier: "quarterly",
+      source: "ios",
+    });
+
+    await expect(
+      submitWithLookup(
+        { transactionId: "route-t4f" },
+        account.address,
+        tx({
+          transactionId: "route-t4f",
+          productId: "keel.membership.unknown",
+          appAccountToken: token,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: "invalid_transaction", status: 400 });
+    const count = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM app_store_transactions WHERE address = ?",
+    )
+      .bind(account.address)
+      .first<{ count: number }>();
+    expect(count?.count).toBe(1);
   });
 });
