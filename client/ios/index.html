@@ -17,6 +17,12 @@
       body {
         background: #0b1220;
       }
+      @media (prefers-color-scheme: light) {
+        html[data-appearance="on"]:not([data-theme]),
+        html[data-appearance="on"]:not([data-theme]) body {
+          background: #f4f8f7;
+        }
+      }
     </style>
   </head>
   <body>

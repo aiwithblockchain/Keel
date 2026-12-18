@@ -18,6 +18,7 @@ mod scanner;
 mod screen_guard;
 mod session_env;
 mod storage;
+mod theme;
 mod voice_route;
 
 use keel_platform::{PlatformError, PlatformErrorCode};
@@ -119,6 +120,9 @@ pub fn run() {
             // First paint can happen before the scene/window hooks fire, so
             // the inset is also pushed on a fixed timer.
             safe_area::start(app.handle().clone());
+            // Install the native WKWebView message handler used by
+            // PlatformAdapter.setSystemBars (C0: no Tauri command/event).
+            theme::install();
             Ok(())
         })
         // The shared layout pads with env(safe-area-inset-bottom), which is 0
@@ -130,9 +134,13 @@ pub fn run() {
                 // A reload/new document has no "push-wake" subscriber yet:
                 // buffer wakes again until core_init reports JS listeners ready.
                 crate::push_bridge::on_page_unload();
+                // Install before the document's scripts run so the first
+                // setSystemBars post is not lost.
+                theme::install();
             }
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let app = webview.app_handle().clone();
+                theme::install();
                 crate::push_bridge::on_page_ready(&app);
                 if let Some(window) = app.get_webview_window(webview.label()) {
                     safe_area::apply(&window);
@@ -151,6 +159,9 @@ pub fn run() {
             ) {
                 if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
                     safe_area::apply(&webview);
+                }
+                if matches!(event, tauri::WindowEvent::Focused(true)) {
+                    theme::install();
                 }
             }
         });

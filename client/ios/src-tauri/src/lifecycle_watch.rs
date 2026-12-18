@@ -85,6 +85,9 @@ mod imp {
             let Some(_mtm) = MainThreadMarker::new() else {
                 return;
             };
+            // Returning to the foreground may attach the scene/WebView after
+            // setup's install attempt; re-run the idempotent handler install.
+            crate::theme::install();
             // `try_state` is structurally panic-free: it yields `None` when the
             // state is not managed (teardown, or a callback before `manage()`
             // ran) and the block just returns.

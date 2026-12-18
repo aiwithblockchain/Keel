@@ -155,7 +155,7 @@ xcodebuild test -project tests/ui/KeelUITests.xcodeproj \
   -destination "id=$SIM_UDID"
 ```
 
-启动页、Info.plist（强制 Dark）与 WebView 首帧背景统一为 `#0B1220`；改色时同步 `LaunchScreen.storyboard`、`tauri.conf.json` 的 `backgroundColor` 与 `index.html` 的兜底背景。
+外观开关关闭期间（`APPEARANCE_SETTING_ENABLED = false`）首帧保持深色：启动页使用 `LaunchBackground` 命名色（`Assets.xcassets/LaunchBackground.colorset` 保留 Any/Dark 动态结构，当前两项均为 `#0B1220`），`Info.plist` 的 `UIUserInterfaceStyle` 为 `Dark`，`index.html` 兜底 `#0B1220` 且浅色媒体规则由 `html[data-appearance="on"]:not([data-theme])` 门控，`tauri.conf.json` 暂保留静态 `backgroundColor: "#0B1220"`。C2 开启外观开关时须同批调整为 `UIUserInterfaceStyle: Automatic`、`LaunchBackground` Any `#F4F8F7`、移除外层静态 `backgroundColor`（Tauri v2 不支持动态值，由 wry 系统背景过渡）并复核首帧。有效主题与固定深色面由运行时 `setSystemBars({ dark })` 经 `ThemeBridge` 的 WKWebView 消息处理器 `keelSystemBars` 同步状态栏图标与窗口/WebView 背景（不新增 Tauri 命令/事件）；桥在 `setup`、页面加载、窗口聚焦与前台激活时幂等安装处理器并持续重试，`platform.ts` 缓存最后样式并在 app active 时补发。改色时同步 colorset、`ThemeBridge.mm` 与 `index.html`。
 
 ## 产物与版本
 

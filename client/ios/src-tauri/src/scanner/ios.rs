@@ -339,6 +339,13 @@ thread_local! {
     static SESSIONS: RefCell<HashMap<u64, MainSession>> = RefCell::new(HashMap::new());
 }
 
+/// Whether a preview layer is attached to the main window's WebView. Main
+/// thread only: the registry is thread-local and every insert/detach runs on
+/// the main thread.
+pub(super) fn preview_active_on_main() -> bool {
+    SESSIONS.with(|sessions| !sessions.borrow().is_empty())
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 // ---- preview layer --------------------------------------------------------
@@ -410,9 +417,10 @@ unsafe fn restore_color(snapshot: Option<[f64; 4]>) -> *mut AnyObject {
 /// surface between the window and the page, so the camera shows through where
 /// the page paints nothing:
 ///
-/// * the whole ancestor chain from the WebView up to the window, which Tauri
-///   paints with the launch colour (`backgroundColor: "#0B1220"`): every view
-///   gets `opaque = false` and `backgroundColor = clear`;
+/// * the whole ancestor chain from the WebView up to the window, which the
+///   shell paints with the launch/theme background (dynamic launch colour or
+///   `setSystemBars`): every view gets `opaque = false` and
+///   `backgroundColor = clear`;
 /// * the WebView's inner scroll view: WebKit gives it its own opaque
 ///   background that no ancestor clearing can reach;
 /// * `underPageBackgroundColor` (iOS 15+): WebKit paints it behind page

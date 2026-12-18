@@ -561,6 +561,14 @@ pub fn active() -> &'static Arc<SessionSlot> {
     ACTIVE.get_or_init(|| Arc::new(SessionSlot::new()))
 }
 
+/// Whether a scanner preview layer is attached to the main window right now.
+/// Main thread only: the iOS preview registry is thread-local and every
+/// attach/detach runs on the main thread.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn preview_active_on_main() -> bool {
+    imp::preview_active_on_main()
+}
+
 /// Stops the camera for a boundary that must not report anything to the UI
 /// (background, lock, erase, shutdown). Never blocks the caller.
 ///
@@ -593,6 +601,10 @@ mod imp {
     }
 
     pub(super) fn set_torch(_on: bool) -> bool {
+        false
+    }
+
+    pub(super) fn preview_active_on_main() -> bool {
         false
     }
 }

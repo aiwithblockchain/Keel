@@ -8,6 +8,7 @@ import type {
   PermissionState,
   PushState,
   PlatformAdapter,
+  SystemBarStyle,
 } from "@keel/contracts";
 
 import {
@@ -205,9 +206,36 @@ export function createIosPlatform(
   // before invoking and ignores its response if an event landed meanwhile
   // (the event is at least as fresh; transitions always emit an event).
   let appStateEventRevision = 0;
+  // Last style requested by the UI. The native WKWebView message handler may
+  // not exist yet when the first post fires (late-attached scene or reload);
+  // resend it on foreground activation and on every later call.
+  let lastSystemBarsStyle: SystemBarStyle | null = null;
+
+  const postSystemBarsStyle = (style: SystemBarStyle) => {
+    try {
+      const handler = (
+        globalThis as {
+          webkit?: {
+            messageHandlers?: Record<
+              string,
+              { postMessage?: (body: unknown) => void }
+            >;
+          };
+        }
+      ).webkit?.messageHandlers?.keelSystemBars;
+      if (handler && typeof handler.postMessage === "function") {
+        handler.postMessage({ dark: style.dark === true });
+      }
+    } catch {
+      // Best effort: native chrome sync is fire-and-forget.
+    }
+  };
 
   const notifyAppState = (state: AppState) => {
     appState = state;
+    if (state === "active" && lastSystemBarsStyle !== null) {
+      postSystemBarsStyle(lastSystemBarsStyle);
+    }
     for (const listener of [...appStateListeners]) {
       listener(state);
     }
@@ -398,6 +426,14 @@ export function createIosPlatform(
     },
     subscribeSafeAreaInsets(listener) {
       return subscribeIosSafeAreaInsets(listener);
+    },
+    setSystemBars(style: SystemBarStyle) {
+      // C0 keeps this synchronous and adds no Tauri command/event: post to the
+      // native WKWebView script message handler directly (fire-and-forget).
+      // Hosts without the handler (older shell/dev browser) treat this as a
+      // no-op, and failures must never break the theme flow.
+      lastSystemBarsStyle = { dark: style.dark === true };
+      postSystemBarsStyle(lastSystemBarsStyle);
     },
     async clearClipboard() {
       // Same native command as Android. WebKit refuses scripted clipboard

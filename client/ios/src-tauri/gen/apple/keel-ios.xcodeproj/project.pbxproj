@@ -22,6 +22,7 @@
 		744E98F1FE049DD4D5F4BFA2 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0FFD3F86BF2417836E9EADAF /* AVFoundation.framework */; };
 		ACA34687D04719255402C2D0 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 740385BB0DAB8A476561D2A4 /* assets */; };
 		C73BB6B35EA27F80733FB6D2 /* AVFAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F2195B501FF1A50C3F8123B1 /* AVFAudio.framework */; };
+		DEC0D7117CD03D1AA31D3661 /* ThemeBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = 38F9347B0D8FC4D681DE029E /* ThemeBridge.mm */; };
 		DFC35DC4A2511F8B9CCDFB99 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 64C03A5FA63CB058147B51ED /* UserNotifications.framework */; };
 		E0DB338DDDF620CE75F981E0 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 42031666AB48B2F9697E81C6 /* Metal.framework */; };
 		EFFAA1FB5A48C99F21910742 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = C5B9A5B09F5994E2630DADD9 /* Assets.xcassets */; };
@@ -39,6 +40,7 @@
 		22CA11FF7961A45DB654EEF1 /* keel-ios_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "keel-ios_iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		28AFD0A91979937F879C667C /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
 		32B7885EB829232D54C6DFBE /* Staging.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Staging.xcconfig; sourceTree = "<group>"; };
+		38F9347B0D8FC4D681DE029E /* ThemeBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = ThemeBridge.mm; sourceTree = "<group>"; };
 		397A515EFFA9B0233DB9A835 /* session_env.rs */ = {isa = PBXFileReference; path = session_env.rs; sourceTree = "<group>"; };
 		3FF771CCA50EE6AA06C99660 /* log.rs */ = {isa = PBXFileReference; path = log.rs; sourceTree = "<group>"; };
 		4104A4DF2CA4AA9DAAFD8C79 /* screen_guard.rs */ = {isa = PBXFileReference; path = screen_guard.rs; sourceTree = "<group>"; };
@@ -74,11 +76,13 @@
 		AFE84341BBD81A07FFA7379D /* recorder.rs */ = {isa = PBXFileReference; path = recorder.rs; sourceTree = "<group>"; };
 		B3C9318346422C6BEBA550F8 /* PushBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = PushBridge.mm; sourceTree = "<group>"; };
 		B408FE920E66F3A6567BACB0 /* cache.rs */ = {isa = PBXFileReference; path = cache.rs; sourceTree = "<group>"; };
+		B55216767B928C03CCEF88AF /* theme.rs */ = {isa = PBXFileReference; path = theme.rs; sourceTree = "<group>"; };
 		C050812D099E10B0CC487DF5 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		C5B9A5B09F5994E2630DADD9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		CC4082B717CE92B4FDA47CCE /* purchases.rs */ = {isa = PBXFileReference; path = purchases.rs; sourceTree = "<group>"; };
 		D075101F5EF8FEE64BC75971 /* safe_area.rs */ = {isa = PBXFileReference; path = safe_area.rs; sourceTree = "<group>"; };
 		D1376674D85AD1BD6D255584 /* messaging.rs */ = {isa = PBXFileReference; path = messaging.rs; sourceTree = "<group>"; };
+		DBFF7CE69BA0158093B9CA3B /* ThemeBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ThemeBridge.h; sourceTree = "<group>"; };
 		F2195B501FF1A50C3F8123B1 /* AVFAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFAudio.framework; path = System/Library/Frameworks/AVFAudio.framework; sourceTree = SDKROOT; };
 		F97C329CC3AD7DBF2BD4172E /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
 		F99ADF0E7BCECA964F497C69 /* core.rs */ = {isa = PBXFileReference; path = core.rs; sourceTree = "<group>"; };
@@ -202,6 +206,7 @@
 				4104A4DF2CA4AA9DAAFD8C79 /* screen_guard.rs */,
 				397A515EFFA9B0233DB9A835 /* session_env.rs */,
 				4DD65EDC43079571A502C100 /* storage.rs */,
+				B55216767B928C03CCEF88AF /* theme.rs */,
 				0BD1E194FB458BE9598C055C /* voice_route.rs */,
 				06485F87D930AB614BB268A4 /* media */,
 				7B1215802906DAD428D8569C /* scanner */,
@@ -253,20 +258,22 @@
 				9206C405122120E6B8741E24 /* PushBridge.h */,
 				B3C9318346422C6BEBA550F8 /* PushBridge.mm */,
 				8E33040AA4B35606BF3EDCC3 /* StoreKitBridge.swift */,
+				DBFF7CE69BA0158093B9CA3B /* ThemeBridge.h */,
+				38F9347B0D8FC4D681DE029E /* ThemeBridge.mm */,
 				94D54FB3123F09D3342C7BBE /* bindings */,
 				43C52DB15D9CE18D8749FAE7 /* Localizable.strings */,
 			);
 			path = "keel-ios";
 			sourceTree = "<group>";
 		};
-		"TEMP_4B895BA7-4F2E-4B24-A6F8-CCF1478CC5F7" /* arm64 */ = {
+		"TEMP_2776B87F-169A-479F-A6D5-513D00AD83DE" /* arm64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
 			path = arm64;
 			sourceTree = "<group>";
 		};
-		"TEMP_D3A2EA35-AF0A-40F7-B993-69AA4975CDC6" /* x86_64 */ = {
+		"TEMP_EA0452DD-C1FA-489E-8E45-C18CA68CDCCB" /* x86_64 */ = {
 			isa = PBXGroup;
 			children = (
 			);
@@ -396,6 +403,7 @@
 			files = (
 				4939D3861FC006CD3CD76154 /* PushBridge.mm in Sources */,
 				2158CB4A5DAE52D9E616191A /* StoreKitBridge.swift in Sources */,
+				DEC0D7117CD03D1AA31D3661 /* ThemeBridge.mm in Sources */,
 				1CEBDF62CCA7238358BADFDB /* main.mm in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -441,7 +449,7 @@
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.huaxia.keel;
-				PRODUCT_NAME = "Keel";
+				PRODUCT_NAME = Keel;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
@@ -538,7 +546,7 @@
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.huaxia.keel;
-				PRODUCT_NAME = "Keel";
+				PRODUCT_NAME = Keel;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
@@ -571,7 +579,7 @@
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.huaxia.keel;
-				PRODUCT_NAME = "Keel";
+				PRODUCT_NAME = Keel;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
