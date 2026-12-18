@@ -43,7 +43,8 @@ xcrun simctl launch booted com.huaxia.keel
 # 真机安装 release 归档产物（Apple Development 签名，内嵌开发 profile 含已注册测试设备）
 xcrun devicectl device install app --device <UDID> src-tauri/gen/apple/build/keel-ios_iOS.xcarchive/Products/Applications/Keel.app
 
-# 或先导出开发签名 IPA 再安装（与发布归档同一 release + 生产配置，仅导出方式不同）
+# 或先导出开发签名 IPA 再安装（与发布归档同一 release + 生产配置，仅导出方式不同；
+# 连生产地址、开发签名仅限本机测试设备，不得外传）
 bash scripts/ios-archive.sh --export-method debugging   # → src-tauri/gen/apple/build/arm64/Keel.ipa
 ```
 
@@ -115,7 +116,8 @@ git status --short
 ### 发布构建门禁
 
 - **商店包必须连生产（2026-12-14 硬约束，无豁免开关）**：生产基址只在 `src-tauri/ios-config/Base.xcconfig` 定义（`KEEL_MESSAGING_PROD_URL`），`Release.xcconfig` 由它派生 `KEEL_MESSAGING_BASE_URL`；`Debug`/`Staging` 也 include 该文件供门禁比较，脚本不含任何域名字面量，其它 xcconfig 不含**生产**域名字面量（改生产地址只改 `Base.xcconfig`，取值以 `server/DEPLOYMENT.md` 为准）。build phase `Assert Messaging Base URL` 执行三道检查：①归档判定：`ACTION` 为 `install`/`archive` 或其它非 build/clean/test/analyze/build-for-testing/test-without-building 的值，或 `BUILD_DIR` 含 `ArchiveIntermediates`、`ARCHIVE_PATH` 非空，即按归档处理；设备归档（SDK 非 Simulator）只允许 release 或**仅限 debug 配置**的开发签名（`EXPANDED_CODE_SIGN_IDENTITY` 与 `CODE_SIGN_IDENTITY` **任一**含 Development/Developer；EXPANDED 常为 SHA-1 哈希、以 `CODE_SIGN_IDENTITY` 的 `iPhone Developer` 名称判定；staging 开发签名也拒，分发签名与缺签名仍拒）；开发签名归档仅限 debug 配置本机调试，任何归档都不得用于分发重签。模拟器归档为本地调试豁免该条，但仍受地址与 plist 校验；`SDK_NAME`/`PLATFORM_NAME` 缺失按设备归档 fail closed，staging/debug 的**分发签名**设备归档一律失败（即使其基址被改成生产地址也不行），文案「归档只允许 release 配置 + 生产地址或开发签名；分发签名的 staging/debug 设备归档不得归档、不得上传」；②release 配置的任何构建都要求 `KEEL_MESSAGING_BASE_URL` 等于 `KEEL_MESSAGING_PROD_URL`；③归档与 release 构建还会读取生成的 `keel-ios_iOS/Info.plist` 里的 `KeelMessagingBaseURL` 实值，与 xcconfig 不一致（例如叠加 staging Info.plist 覆盖）即失败，取不到该键也失败。**TestFlight 与正式版一律 release 配置 + 生产地址；debug/staging 只能本机调试（禁外发）。**
-- **构建号（CFBundleVersion）门禁**：发布包必须经 `bash scripts/ios-archive.sh` 归档。脚本按 UTC 时间生成 `yyMMddHHmm` 构建号（10 位、不依赖 git），注入受跟踪的 `gen/apple/keel-ios_iOS/Info.plist`，执行 `tauri ios build --target aarch64 --ci --export-method app-store-connect --config '{"bundle":{"iOS":{"bundleVersion":"<时间戳>"}}}'`（release + 生产地址由上面的工程内闸门再验；`--config` 必须带：`tauri ios build` 归档前会按 `bundle.iOS.bundleVersion`（未设时回退 `version`）执行 `xcrun agvtool new-version -all` 重写 Info.plist，不带就会把注入的时间戳改回 `tauri.conf.json` 里的 `1`；`--export-method` 还可用 `debugging` 导出开发签名 IPA，见上文），归档后从导出 IPA 的 `Payload/Keel.app/Info.plist` 回读 CFBundleVersion（解包到临时文件后 `plutil -extract`；IPA 缺失时回退 xcarchive 产物），与注入值比对，不一致即失败；无论成功与否，退出时都会把 Info.plist 整文件还原（字节级回到注入前字节，正常流程下即提交值，`git status` 干净，而非仅回写值）。**缺这一步的后果**：`CFBundleVersion` 仍是仓库提交值 `1`，与历史构建同号，App Store Connect 会直接拒收。手工分两步跑时（`ios-build-number.sh --apply` → `tauri ios build …`），构建后必须执行 `bash scripts/ios-build-number.sh --restore`，且不得提交时间戳值。同一分钟内重建会再次撞号：等下一分钟重出，或手工 +1（+1 后不要再跑 `--apply`，否则会被更小的时间戳覆盖）。
+- **构建号（CFBundleVersion）门禁**：发布包必须经 `bash scripts/ios-archive.sh` 归档。脚本按 UTC 时间生成 `yyMMddHHmm` 构建号（10 位、不依赖 git），注入受跟踪的 `gen/apple/keel-ios_iOS/Info.plist`，执行 `tauri ios build --target aarch64 --ci --export-method app-store-connect --config '{"bundle":{"iOS":{"bundleVersion":"<时间戳>"}}}'`（release + 生产地址由上面的工程内闸门再验；`--config` 必须带：`tauri ios build` 归档前会按 `bundle.iOS.bundleVersion`（未设时回退 `version`）执行 `xcrun agvtool new-version -all` 重写 Info.plist，不带就会把注入的时间戳改回 `tauri.conf.json` 里的 `1`；`--export-method` 还可用 `debugging` 导出开发签名 IPA，见上文；该导出同样是 release 配置 + 生产地址、连生产服务，**仅限本机测试设备，不得外传**），归档后从导出 IPA 的 `Payload/Keel.app/Info.plist` 回读 CFBundleVersion（解包到临时文件后 `plutil -extract`；IPA 缺失时回退 xcarchive 产物），与注入值比对，不一致即失败；无论成功与否，退出时都会把 Info.plist 整文件还原（字节级回到注入前字节，正常流程下即提交值，`git status` 干净，而非仅回写值）。**缺这一步的后果**：`CFBundleVersion` 仍是仓库提交值 `1`，与历史构建同号，App Store Connect 会直接拒收。手工分两步跑时（`ios-build-number.sh --apply` → `tauri ios build …`），构建后必须执行 `bash scripts/ios-build-number.sh --restore`，且不得提交时间戳值。同一分钟内重建会再次撞号：等下一分钟重出，或手工 +1（+1 后不要再跑 `--apply`，否则会被更小的时间戳覆盖）。
+- **出包并发与产物新鲜度**：`ios-archive.sh` 与 `ios-sim-package.sh` 启动即取机器级共享构建锁 `${TMPDIR:-/tmp}/keel-ios-build.lock`（macOS 无 `flock(1)`，用 python3 `fcntl.flock` 对继承 FD 非阻塞加锁；进程退出或被杀由内核自动释放），并发第二个直接报错退出，不再互删 `$TMPDIR/keel-ios-cfbundleversion.<hash>.orig` 备份；备份本身以临时文件 + rename 原子写入。`ios-sim-package.sh` 另校验产物 `Info.plist` 的 mtime ≥ 本次构建开始时间，防止同一分钟内重跑读到上一次的旧产物（时间戳相同）而伪成功。
 
 阶段 1 的壳只接入 `@keel/ui/dev`，生产包会带上假 core 与测试钩子，因此：
 
@@ -173,6 +175,6 @@ xcodebuild test -project tests/ui/KeelUITests.xcodeproj \
 - iOS 输入框聚焦时，WKWebView 会因输入字体小于 16px 自动放大页面，且放大状态会带到后续页面。当前壳在 `index.html` 的 viewport 里禁用缩放（`maximum-scale=1, user-scalable=no`），不改共享 UI 外观；代价是禁用双指缩放，阶段 3 评估改为 16px 输入字号或其他方案。
 - Xcode 27 默认开启脚本沙箱，可能拒绝 Rust 构建脚本读取 `gen/apple/.tauri`；出现时在模板/工程设置里置 `ENABLE_USER_SCRIPT_SANDBOXING: NO`。
 - `tests/ui/.ui-test.lock` 用 pid 判断存活；PID 复用可能让崩溃留下的锁被误判为存活，必要时手动删除 `tests/ui/.ui-test.lock` 与 `tests/ui/.ui-test.lock.reclaim`。
-- 同一时刻只允许一个 `tauri ios` 构建，否则会争抢共享的 `.tauri/cli-options-server.json`。
+- 同一时刻只允许一个 `tauri ios` 构建，否则会争抢共享的 `.tauri/cli-options-server.json`。`ios-archive.sh` 与 `ios-sim-package.sh` 已通过 `${TMPDIR:-/tmp}/keel-ios-build.lock` 互斥（并发调用第二个直接失败，锁在持锁进程退出时由内核释放）；其它直接跑 `tauri ios build` 的路径（`ios-ui-test.sh`、`ios-run.sh`、手工命令）仍须自行避让。
 - 当前 `gen/apple` 直接由 CLI 生成；引入 entitlement、Info.plist 或原生源码后，改为维护 `src-tauri/ios/` 模板并用脚本重新生成，不要把手工修改留在 `gen/apple`。
 - **不要重跑 `npx tauri ios init`**：会覆盖 `src-tauri/gen/apple` 下的手工修改，包括 `keel-ios_iOS/keel-ios_iOS.entitlements` 中的 `com.apple.developer.default-data-protection = NSFileProtectionComplete`。Tauri 2 的 iOS 配置段（`bundle.iOS`）没有 entitlements 入口，无法写进 `tauri.conf.json`；改工程配置时直接改 `gen/apple` 并提交，或先迁移到 `src-tauri/ios/` 模板再生成。

@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Release simulator acceptance package: injects the timestamp CFBundleVersion,
 # builds the release configuration for the iOS simulator (production frontend,
-# production messaging URL), verifies the product's version fields and usage
-# descriptions, and always restores the tracked Info.plist afterwards (trap on
-# EXIT, INT and TERM).
+# production messaging URL), verifies the product's version fields, freshness
+# and usage descriptions, and always restores the tracked Info.plist afterwards
+# (trap on EXIT, INT and TERM). Takes the shared build lock
+# (scripts/ios-build-lock.sh) so it cannot race ios-archive.sh on the backup.
+# The product Info.plist mtime must be >= the build start: a stale product from
+# an earlier build carries the same yyMMddHHmm when re-run within the minute.
 #
 # Usage:
 #   bash scripts/ios-sim-package.sh
@@ -27,6 +30,10 @@ APPLE_DIR="$ROOT/src-tauri/gen/apple"
 PRODUCT="$APPLE_DIR/build/arm64-sim/Keel.app"
 PRODUCT_PLIST="$PRODUCT/Info.plist"
 EXPECTED_SHORT_VERSION="$(node -e 'const fs=require("fs");process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version)' "$ROOT/src-tauri/tauri.conf.json")"
+
+# shellcheck source=./ios-build-lock.sh
+source "$SCRIPTS/ios-build-lock.sh"
+acquire_build_lock
 
 applied=0
 apply_ok=0
@@ -74,12 +81,24 @@ apply_ok=1
 echo "keel-ios: building release simulator package with CFBundleVersion=$version" >&2
 
 version_config="$(printf '{"bundle":{"iOS":{"bundleVersion":"%s"}}}' "$version")"
-( cd "$ROOT" && npx tauri ios build --target aarch64-sim --ci --config "$version_config" )
+build_start="$(date +%s)"
+( cd "$ROOT" && npx tauri ios build --target aarch64-sim --ci --config "$version_config" ) 9>&-
 
 [ -f "$PRODUCT_PLIST" ] || {
   echo "error: simulator product plist is missing: $PRODUCT_PLIST" >&2
   exit 1
 }
+product_mtime="$(/usr/bin/stat -f %m "$PRODUCT_PLIST" 2>/dev/null)" || product_mtime=""
+case "$product_mtime" in
+  ''|*[!0-9]*)
+    echo "error: cannot read product plist mtime: $PRODUCT_PLIST" >&2
+    exit 1
+    ;;
+esac
+if [ "$product_mtime" -lt "$build_start" ]; then
+  echo "error: simulator product was not rebuilt by this run: $PRODUCT_PLIST mtime $product_mtime < build start $build_start" >&2
+  exit 1
+fi
 actual="$(/usr/bin/plutil -extract CFBundleVersion raw "$PRODUCT_PLIST" 2>/dev/null)" || actual=""
 if [ "$actual" != "$version" ]; then
   echo "error: built CFBundleVersion ${actual:-<missing>} != injected $version ($PRODUCT_PLIST)" >&2

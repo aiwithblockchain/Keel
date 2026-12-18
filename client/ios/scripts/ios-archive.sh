@@ -13,7 +13,9 @@
 # step differs. app-store-connect needs an App Store distribution certificate
 # and account (export fails without them); debugging exports a development-
 # signed IPA, and the archived `.app` itself is also installable with devicectl
-# because its embedded development profile lists the test devices.
+# because its embedded development profile lists the test devices. A
+# `debugging` IPA still talks to production: local test devices only, never
+# hand it out.
 #
 # Steps:
 # 1. If `src-tauri/gen/apple` is missing, run `npx tauri ios init` once. An
@@ -53,6 +55,8 @@
 #    never succeeded.
 #
 # The archive keeps the existing serial rule: one `tauri ios` build at a time.
+# It takes the shared machine-wide build lock (scripts/ios-build-lock.sh) so a
+# concurrent ios-sim-package.sh fails fast instead of racing on the backup.
 # Upload the IPA from `build/arm64/Keel.ipa`; App Store Connect compares the
 # build number it receives there, so do not edit the archive after this run.
 set -euo pipefail
@@ -85,6 +89,10 @@ SCRIPTS="$ROOT/scripts"
 APPLE_DIR="$ROOT/src-tauri/gen/apple"
 IPA_CANDIDATES=("$APPLE_DIR/build/arm64/Keel.ipa" "$ROOT/build/arm64/Keel.ipa")
 PRODUCT_PLIST="$APPLE_DIR/build/keel-ios_iOS.xcarchive/Products/Applications/Keel.app/Info.plist"
+
+# shellcheck source=./ios-build-lock.sh
+source "$SCRIPTS/ios-build-lock.sh"
+acquire_build_lock
 
 # 1 once --apply succeeded, so the EXIT trap can tell a benign "no backup"
 # restore (nothing was injected) from a lost backup after a real injection.
@@ -191,7 +199,7 @@ verify_usage_descriptions() {
 
 if [ ! -f "$APPLE_DIR/project.yml" ]; then
   echo "keel-ios: gen/apple is missing; running tauri ios init" >&2
-  ( cd "$ROOT" && npx tauri ios init )
+  ( cd "$ROOT" && npx tauri ios init ) 9>&-
 fi
 
 [ -f "$APPLE_DIR/keel-ios_iOS/Info.plist" ] || {
@@ -211,7 +219,7 @@ echo "keel-ios: archiving with CFBundleVersion=$version" >&2
 # unset. Pin it to the injected timestamp so the plist we read back below is
 # what the archive was built with.
 version_config="$(printf '{"bundle":{"iOS":{"bundleVersion":"%s"}}}' "$version")"
-( cd "$ROOT" && npx tauri ios build --target aarch64 --ci --export-method "$export_method" --config "$version_config" )
+( cd "$ROOT" && npx tauri ios build --target aarch64 --ci --export-method "$export_method" --config "$version_config" ) 9>&-
 
 actual="$(read_archived_version)" || exit 1
 if [ "$actual" != "$version" ]; then

@@ -27,7 +27,12 @@
 # a timestamp value. If a toolchain regenerates the whole file (a fresh
 # `tauri ios init` / xcodegen pass), the tracked value from git is the
 # original: run `--restore` (the backup still holds it) or `git checkout --`
-# the file before committing.
+# the file before committing. The build wrappers (ios-archive.sh and
+# ios-sim-package.sh) hold the shared build lock (scripts/ios-build-lock.sh)
+# across apply → build → restore, so they cannot race on this backup; do not
+# run a manual --apply alongside an active build. The backup itself is written
+# via a temp file and renamed, so an interrupted copy never leaves a partial
+# backup behind.
 #
 # `--restore` fails closed: the backup must exist, and the copied file must
 # lint and read back the original value; any failure exits non-zero and keeps
@@ -121,6 +126,14 @@ read_version() {
   /usr/bin/plutil -extract CFBundleVersion raw "$1" 2>/dev/null
 }
 
+# Write the backup atomically (temp file in the same directory, then rename)
+# so an interrupted copy never leaves a truncated backup for --restore.
+write_backup() {
+  local src="$1" tmp="${backup}.tmp.$$"
+  cp -p "$src" "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$backup" || { rm -f "$tmp"; return 1; }
+}
+
 write_version() {
   local target="$1" value="$2" written
   /usr/bin/plutil -replace CFBundleVersion -string "$value" "$target"
@@ -211,7 +224,7 @@ if [ "$apply" -eq 1 ]; then
       [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
       *)
         echo "keel-ios: current CFBundleVersion=$current is not a timestamp; refreshing the backup to this file" >&2
-        cp -p "$plist" "$backup" || {
+        write_backup "$plist" || {
           echo "error: cannot refresh the backup at $backup" >&2
           exit 1
         }
@@ -223,7 +236,7 @@ if [ "$apply" -eq 1 ]; then
       echo "error: $plist has no readable CFBundleVersion to back up" >&2
       exit 1
     }
-    cp -p "$plist" "$backup" || {
+    write_backup "$plist" || {
       echo "error: cannot write the backup at $backup" >&2
       exit 1
     }
