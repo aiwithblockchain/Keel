@@ -32,6 +32,8 @@ const MAX_PICKS: usize = 9;
 /// duration of the completion handler.
 pub(super) struct PickedFile {
     pub name: Option<String>,
+    /// `NSItemProvider.suggestedName`: display metadata only, never a path.
+    pub suggested_name: Option<String>,
     pub bytes: Vec<u8>,
 }
 
@@ -77,12 +79,14 @@ define_class!(
             let Some(sender) = sender else {
                 return;
             };
+            // Display metadata only, captured before the provider callback.
+            let suggested_name = provider.suggestedName().map(|name| name.to_string());
             let block =
                 RcBlock::new(move |url: *mut NSURL, _error: *mut objc2_foundation::NSError| {
                     // SAFETY: the URL is owned by the provider and valid for
                     // this callback only, which is why the file is read now.
                     let outcome = match unsafe { url.as_ref() } {
-                        Some(url) => read_picked_file(url),
+                        Some(url) => read_picked_file(url, suggested_name.as_deref()),
                         None => Err(()),
                     };
                     let _ = sender.send(outcome);
@@ -115,7 +119,7 @@ impl PickerDelegate {
     }
 }
 
-fn read_picked_file(url: &NSURL) -> Outcome {
+fn read_picked_file(url: &NSURL, suggested_name: Option<&str>) -> Outcome {
     let path = url.path().map(|path| path.to_string());
     let Some(path) = path else {
         return Err(());
@@ -125,7 +129,11 @@ fn read_picked_file(url: &NSURL) -> Outcome {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
-    Ok(Some(PickedFile { name, bytes }))
+    Ok(Some(PickedFile {
+        name,
+        suggested_name: suggested_name.map(str::to_owned),
+        bytes,
+    }))
 }
 
 // UIKit only keeps a weak reference to a presented controller's delegate; both
@@ -227,6 +235,8 @@ fn release_active_picker() {
 /// A picked image already written to a protected draft file by the shim.
 pub(super) struct StagedPick {
     pub path: PathBuf,
+    /// Display filename for the UI; metadata only, never used in `path`.
+    pub filename: Option<String>,
 }
 
 pub(super) struct PickBatch {
@@ -404,6 +414,8 @@ define_class!(
                     Some(provider) => {
                         let shared = Arc::clone(&self.ivars().shared);
                         lock(&shared.state).sent_at[index] = Some(Instant::now());
+                        // Display metadata only; each pick keeps its own name.
+                        let suggested_name = provider.suggestedName().map(|name| name.to_string());
                         let block = RcBlock::new(
                             move |url: *mut NSURL, _error: *mut objc2_foundation::NSError| {
                                 // The URL is valid only inside this callback;
@@ -417,9 +429,12 @@ define_class!(
                                     };
                                     if open {
                                         Some(match unsafe { url.as_ref() } {
-                                            Some(url) => {
-                                                stage_file(url, &shared.drafts, &shared.gate)
-                                            }
+                                            Some(url) => stage_file(
+                                                url,
+                                                suggested_name.as_deref(),
+                                                &shared.drafts,
+                                                &shared.gate,
+                                            ),
                                             None => Err(()),
                                         })
                                     } else {
@@ -490,13 +505,19 @@ impl MultiPickerDelegate {
     }
 }
 
-fn stage_file(url: &NSURL, drafts: &Path, gate: &StorageGate) -> Result<StagedPick, ()> {
+fn stage_file(
+    url: &NSURL,
+    suggested_name: Option<&str>,
+    drafts: &Path,
+    gate: &StorageGate,
+) -> Result<StagedPick, ()> {
     let path = url.path().map(|path| path.to_string()).ok_or(())?;
     let source = Path::new(&path);
     let bytes = std::fs::read(source).map_err(|_| ())?;
     let name = source
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
+    let filename = super::display_filename(suggested_name, name.as_deref());
     let extension = name
         .as_deref()
         .and_then(|name| Path::new(name).extension())
@@ -523,7 +544,7 @@ fn stage_file(url: &NSURL, drafts: &Path, gate: &StorageGate) -> Result<StagedPi
         let _ = std::fs::remove_file(&target);
         return Err(());
     }
-    Ok(StagedPick { path: target })
+    Ok(StagedPick { path: target, filename })
 }
 
 thread_local! {

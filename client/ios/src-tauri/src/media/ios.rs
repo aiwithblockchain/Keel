@@ -142,6 +142,9 @@ fn write_jpeg(
 struct Drafted {
     path: PathBuf,
     format: Option<ImageFormat>,
+    /// Display filename from the library picker; never used for naming `path`
+    /// or the preview. Camera picks leave it `None`.
+    filename: Option<String>,
 }
 
 fn describe_drafted(
@@ -177,6 +180,7 @@ fn describe_drafted(
             .to_owned(),
         width,
         height,
+        filename: drafted.filename,
     })
 }
 
@@ -217,6 +221,7 @@ fn import_file(
     Ok(Drafted {
         path: target,
         format,
+        filename: super::display_filename(file.suggested_name.as_deref(), file.name.as_deref()),
     })
 }
 
@@ -665,6 +670,7 @@ pub(super) fn pick_image(
         "camera" => pick_camera(data_dir, gate)?.map(|path| Drafted {
             path,
             format: Some(ImageFormat::Jpeg),
+            filename: None,
         }),
         _ => return Err(error::invalid_input()),
     };
@@ -689,6 +695,7 @@ pub(super) fn pick_images(
     let mut failed = batch.failed;
     for staged in batch.picks {
         let path = staged.path;
+        let filename = staged.filename;
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(_) => {
@@ -700,6 +707,7 @@ pub(super) fn pick_images(
         let drafted = Drafted {
             path,
             format: super::sniff(&bytes),
+            filename,
         };
         let drafted_path = drafted.path.clone();
         match describe_drafted(drafted, &gate) {

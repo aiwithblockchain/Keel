@@ -34,8 +34,8 @@ use crate::core::CoreState;
 use crate::permissions;
 
 /// Bridge payload for `media_pick_image`: path, preview path, mime, width,
-/// height.
-type PickedImageTuple = (String, String, String, u32, u32);
+/// height, display filename (`null` when the picker provides none).
+type PickedImageTuple = (String, String, String, u32, u32, Option<String>);
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn core_init(
@@ -624,7 +624,9 @@ pub fn shell_log(line: String) {
     crate::log::log_line(&cleaned[..end]);
 }
 
-/// (path, preview_path, mime, width, height); null means the user cancelled.
+/// (path, preview_path, mime, width, height, filename); null means the user
+/// cancelled. `filename` is display metadata only and serializes as `null`
+/// for camera or unnamed picks.
 #[tauri::command]
 pub async fn media_pick_image(
     state: State<'_, CoreState>,
@@ -644,6 +646,7 @@ pub async fn media_pick_image(
 }
 
 /// Library multi-select: ordered picks plus the count that could not be read.
+/// Each pick carries its own optional display filename in the 6-tuple.
 #[tauri::command]
 pub async fn media_pick_images(
     state: State<'_, CoreState>,

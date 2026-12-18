@@ -154,18 +154,39 @@ pub struct PickedImage {
     pub mime: String,
     pub width: u32,
     pub height: u32,
+    /// Display filename from the picker (C-17); metadata only, never a path
+    /// component, log field or upload field.
+    pub filename: Option<String>,
 }
 
 impl PickedImage {
-    pub fn into_tuple(self) -> (String, String, String, u32, u32) {
+    pub fn into_tuple(self) -> (String, String, String, u32, u32, Option<String>) {
         (
             self.path,
             self.preview_path,
             self.mime,
             self.width,
             self.height,
+            self.filename,
         )
     }
+}
+
+/// Chooses the display filename returned to the UI: the provider's suggested
+/// name first, then the file representation's own name; missing/empty/
+/// whitespace-only values collapse to `None`. This is display metadata only and
+/// must not feed any draft path, log or upload field.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn display_filename(
+    suggested: Option<&str>,
+    file_name: Option<&str>,
+) -> Option<String> {
+    [suggested, file_name]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -523,8 +544,22 @@ mod tests {
             mime: "image/jpeg".into(),
             width: 1600,
             height: 1200,
+            filename: Some("holiday.jpg".into()),
         };
-        assert_eq!(picked.into_tuple().3, 1600);
+        let tuple = picked.into_tuple();
+        assert_eq!(tuple.2, "image/jpeg");
+        assert_eq!(tuple.3, 1600);
+        assert_eq!(tuple.4, 1200);
+        assert_eq!(tuple.5.as_deref(), Some("holiday.jpg"));
+        let camera = PickedImage {
+            path: "/tmp/c.jpg".into(),
+            preview_path: "/tmp/cp.jpg".into(),
+            mime: "image/jpeg".into(),
+            width: 1600,
+            height: 1200,
+            filename: None,
+        };
+        assert_eq!(camera.into_tuple().5, None);
         let recording = Recording {
             path: "/tmp/voice.m4a".into(),
             mime: VOICE_MIME_M4A.into(),
@@ -540,6 +575,66 @@ mod tests {
             size_bytes: 30_000,
         };
         assert_eq!(image.into_tuple().2, 1200);
+    }
+
+    #[test]
+    fn display_filename_prefers_suggested_then_file_name() {
+        assert_eq!(
+            display_filename(Some("suggested.jpg"), Some("file.jpg")).as_deref(),
+            Some("suggested.jpg")
+        );
+        assert_eq!(
+            display_filename(None, Some("file.jpg")).as_deref(),
+            Some("file.jpg")
+        );
+        assert_eq!(
+            display_filename(Some("  "), Some("file.jpg")).as_deref(),
+            Some("file.jpg")
+        );
+        assert_eq!(display_filename(None, None), None);
+        assert_eq!(display_filename(Some(""), Some("   ")), None);
+        assert_eq!(display_filename(Some("\t\n"), Some("")), None);
+        assert_eq!(
+            display_filename(Some("  trimmed.jpg  "), None).as_deref(),
+            Some("trimmed.jpg")
+        );
+    }
+
+    #[test]
+    fn multi_select_keeps_each_picks_own_filename() {
+        let picks = vec![
+            PickedImage {
+                path: "/tmp/1.jpg".into(),
+                preview_path: "/tmp/1p.jpg".into(),
+                mime: "image/jpeg".into(),
+                width: 10,
+                height: 10,
+                filename: display_filename(Some("first.jpg"), None),
+            },
+            PickedImage {
+                path: "/tmp/2.jpg".into(),
+                preview_path: "/tmp/2p.jpg".into(),
+                mime: "image/jpeg".into(),
+                width: 20,
+                height: 20,
+                filename: display_filename(None, Some("second.png")),
+            },
+            PickedImage {
+                path: "/tmp/3.jpg".into(),
+                preview_path: "/tmp/3p.jpg".into(),
+                mime: "image/jpeg".into(),
+                width: 30,
+                height: 30,
+                filename: display_filename(None, None),
+            },
+        ];
+        let tuples: Vec<_> = picks.into_iter().map(PickedImage::into_tuple).collect();
+        assert_eq!(tuples[0].5.as_deref(), Some("first.jpg"));
+        assert_eq!(tuples[1].5.as_deref(), Some("second.png"));
+        assert_eq!(tuples[2].5, None);
+        assert_eq!(tuples[0].0, "/tmp/1.jpg");
+        assert_eq!(tuples[1].0, "/tmp/2.jpg");
+        assert_eq!(tuples[2].0, "/tmp/3.jpg");
     }
 
     #[test]
