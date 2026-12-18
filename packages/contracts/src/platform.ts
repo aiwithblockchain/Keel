@@ -29,6 +29,13 @@ export interface SafeAreaInsets {
   left: number;
 }
 
+/** `dark: true` means the surface behind the system bars is dark (dark theme
+ *  or a fixed dark surface), so the shell renders light icons; `dark: false`
+ *  means a light surface and dark icons. */
+export interface SystemBarStyle {
+  dark: boolean;
+}
+
 export interface ScanResultPayload {
   /**
    * Raw whole-frame text, in decode order. Dedupe and the kernel
@@ -107,6 +114,14 @@ export interface PlatformAdapter {
 
   getSafeAreaInsets(): SafeAreaInsets;
   subscribeSafeAreaInsets(listener: (insets: SafeAreaInsets) => void): () => void;
+
+  /**
+   * Best-effort native chrome sync. Called when the effective theme changes and
+   * when a fixed dark surface (scanner overlay, full-screen viewer) opens or
+   * closes. Optional so existing shells keep compiling; the UI treats a missing
+   * member as a no-op and ignores failures. Idempotent.
+   */
+  setSystemBars?(style: SystemBarStyle): void;
 
   /**
    * Best-effort clipboard wipe while the app is in the foreground. Not every
