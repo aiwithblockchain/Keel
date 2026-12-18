@@ -604,6 +604,8 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - 开关与 vars：`MEDIA_MEMBERSHIP_ENFORCED` 是 kill switch（只有显式 `"false"` 关闭）；`MEDIA_MEMBERSHIP_PLATFORMS` 为小写逗号枚举（`ios` / `ios,android` / `all`），未设置、空串或非法值 → 不判定任何平台并打告警。
 - **部署硬检查（必须）**：翻 `MEDIA_MEMBERSHIP_ENFORCED` 前，确认 `MEDIA_MEMBERSHIP_PLATFORMS` 已在两环境配置且取值合法；非法/未配置等于全平台不判定（fail-open），门禁形同虚设。
 - secret：`APPSTORE_API_KEY`（.p8）；vars：`APPSTORE_KEY_ID`、`APPSTORE_ISSUER_ID`、`APPSTORE_BUNDLE_ID`、`APPSTORE_APP_APPLE_ID`。
+  - 已配（staging，2026-12-18）：vars 写入 `wrangler.jsonc` env.staging.vars：`APPSTORE_KEY_ID=NX42WZN6XT`、`APPSTORE_ISSUER_ID=69a6de81-49b4-47e3-e053-5b8c7c11a4d1`、`APPSTORE_BUNDLE_ID=com.huaxia.keel`、`APPSTORE_APP_APPLE_ID=6849095918`；secret `APPSTORE_API_KEY` 经 `wrangler secret put APPSTORE_API_KEY --env staging < ~/.keel-secrets/SubscriptionKey_NX42WZN6XT.p8`（值不入库/日志）。
+  - 待配：production 的 4 个 `APPSTORE_*` vars 与 `APPSTORE_API_KEY` secret；ASSN V2 URL 待用户在 ASC 填写（staging 填 `https://keel-dev-api.dessage.org/v1/webhooks/appstore`，production 填 `https://keel-api.dessage.org/v1/webhooks/appstore`）。
 - 交易端点：`GET /inApps/v1/transactions/{transactionId}`、`GET /inApps/v1/subscriptions/{originalTransactionId}`；生产 `api.storekit.apple.com`，沙盒 `api.storekit-sandbox.apple.com`，生产 404 回退沙盒。Sandbox 交易同样计入并授予会员（TestFlight/审核内购是 Sandbox）；上线后监控 Sandbox 来源会员数量，异常时按人工处置。
 - **客户端必须先取 appAccountToken**：无 token 的已付交易不会被认领（防枚举抢占）；客户端须先调 `POST /v1/membership/app-account-token`，把返回值作为 `appAccountToken` 传入购买。P3 通知落地后核对无 token 的已付交易，并保留人工兜底路径（客服/后台修复）。
 - **0016 索引硬检查（P4 手册）**：apply 0016 后执行 `PRAGMA index_list(app_account_tokens)`，确认 `app_account_tokens_address_idx` 的 `unique=1`；同时确认两环境从未 apply 过旧版 0016（旧版该索引非唯一）。

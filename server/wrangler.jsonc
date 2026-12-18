@@ -83,7 +83,13 @@
         "APNS_ENVIRONMENT": "sandbox",
         "APNS_KEY_ID": "WM576R5PAL",
         "APNS_TEAM_ID": "2XYK8RBB6M",
-        "APNS_TOPIC": "com.huaxia.keel"
+        "APNS_TOPIC": "com.huaxia.keel",
+        // StoreKit 会员（D31 前批次）：staging 已配 App Store Server API 非敏感 vars；
+        // .p8 仅经 wrangler secret put APPSTORE_API_KEY --env staging。production 均待配。
+        "APPSTORE_KEY_ID": "NX42WZN6XT",
+        "APPSTORE_ISSUER_ID": "69a6de81-49b4-47e3-e053-5b8c7c11a4d1",
+        "APPSTORE_BUNDLE_ID": "com.huaxia.keel",
+        "APPSTORE_APP_APPLE_ID": "6849095918"
       },
       "d1_databases": [
         {
