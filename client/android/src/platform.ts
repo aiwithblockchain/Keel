@@ -100,8 +100,10 @@ let latestAppStateReady: (() => Promise<void>) | null = null;
 
 /**
  * Resolves once the current Android platform's AppState listeners have
- * finished registering (or their registration failed and was reported).
- * Never rejects; `core_init` awaits it before replaying authoritative state.
+ * finished registering. Rejects if an active listener registration fails so
+ * `whenUiEventsReady` cannot mistake a broken bridge for readiness; the next
+ * call retries registration. A promise belonging to a detached or superseded
+ * generation resolves without reporting a failure.
  */
 export function whenAppStateReady(): Promise<void> {
   return latestAppStateReady ? latestAppStateReady() : Promise.resolve();
@@ -121,9 +123,13 @@ export function createAndroidPlatform(
   let releaseAppActive: UnlistenFn | null = null;
   let releaseAppBackground: UnlistenFn | null = null;
   let appStateReady: Promise<void> = Promise.resolve();
-  let finalizeReady: (() => void) | null = null;
+  let finalizeReady: ((failure?: Error) => void) | null = null;
 
   const notifyAppState = (state: AppState) => {
+    // Kotlin reports `background` from pause, stop (backstop) and detach;
+    // duplicates are intentional fail-closed behavior. Re-notifying keeps the
+    // state background and is idempotent for subscribers: no listener is
+    // re-registered and no other side effect is triggered.
     appState = state;
     for (const listener of [...appStateListeners]) {
       listener(state);
@@ -147,8 +153,9 @@ export function createAndroidPlatform(
     const generation = ++appStateGeneration;
     let remaining = 2;
     let resolveReady = () => {};
+    let rejectReady = (_failure: Error) => {};
     let finished = false;
-    const finish = () => {
+    const finish = (failure?: Error) => {
       if (finished) {
         return;
       }
@@ -156,11 +163,21 @@ export function createAndroidPlatform(
       if (finalizeReady === finish) {
         finalizeReady = null;
       }
-      resolveReady();
+      if (failure) {
+        rejectReady(failure);
+      } else {
+        resolveReady();
+      }
     };
-    appStateReady = new Promise<void>((resolve) => {
+    appStateReady = new Promise<void>((resolve, reject) => {
       resolveReady = resolve;
+      rejectReady = reject;
     });
+    // Keep a no-op handler attached so a failed registration that nobody is
+    // currently awaiting cannot surface as an unhandled rejection. Callers of
+    // the original promise still observe the rejection, so readiness is never
+    // reported as successful on failure.
+    void appStateReady.catch(() => undefined);
     finalizeReady = finish;
     const attachOne = (
       event: string,
@@ -198,7 +215,9 @@ export function createAndroidPlatform(
           appStateAttached = false;
           appStateGeneration += 1;
           clearAppStateListeners();
-          finish();
+          // Reject the readiness promise rather than resolving it: the
+          // AppState bridge is not attached, so callers must not report ready.
+          finish(new Error(`AppState listen failed: ${event}`));
         })
         .finally(() => {
           if (failed) {
@@ -222,6 +241,9 @@ export function createAndroidPlatform(
     appStateGeneration += 1;
     appStateAttached = false;
     clearAppStateListeners();
+    // A detach is not a registration failure: resolve the old promise so an
+    // in-flight waiter does not hang, and a late rejection from this
+    // generation is ignored by the generation checks above.
     finalizeReady?.();
   };
 
@@ -229,6 +251,8 @@ export function createAndroidPlatform(
     if (!appStateAttached) {
       // Retry after a failed registration (or attach again after a detach);
       // this keeps `whenUiEventsReady` from waiting on a dead registration.
+      // The failed attempt already rejected its own promise; this call starts
+      // a fresh registration and returns the new readiness promise.
       attachAppState();
     }
     return appStateReady;
@@ -339,7 +363,12 @@ export function createAndroidPlatform(
     },
     subscribeAppState(listener) {
       appStateListeners.add(listener);
-      attachAppState();
+      if (!appStateAttached) {
+        // A previous listen failure (or detach) cleared the attachment;
+        // subscribing again retries so a transient failure does not leave this
+        // subscriber without AppState updates forever.
+        attachAppState();
+      }
       let subscribed = true;
       return () => {
         if (!subscribed) {

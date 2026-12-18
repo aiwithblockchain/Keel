@@ -109,8 +109,11 @@ export interface AndroidCoreClient extends VaultCoreClient {
   vaultDisableBiometric(request: PasswordRequest): Promise<VaultStatus>;
   vaultUnlockBiometric(): Promise<VaultStatus>;
   /**
-   * Resolves once every UI event listener registered so far has been attached
-   * to the Tauri event bridge. Never rejects.
+   * Resolves once every UI event listener registered so far and the AppState
+   * listeners have been attached to the Tauri event bridge. Rejects when a
+   * listener fails to register or the bounded 900 ms wait times out (fail
+   * closed: readiness is never reported optimistically); callers such as
+   * `KeelApp.waitForUiEvents` catch the rejection and keep booting.
    */
   whenUiEventsReady(): Promise<void>;
   pushStatus(): Promise<PushState>;
@@ -290,10 +293,18 @@ export function createAndroidCoreClient(): AndroidCoreClient {
         clearTimeout(timer);
       }
       if (outcome === "timeout") {
+        // Fail closed: a timeout rejects instead of reporting readiness. A
+        // listener that finishes late can still settle `settled`, but events
+        // emitted during `core_init` in this window are not replayed, and a
+        // late completion never retroactively turns this call into ready.
+        // `KeelApp.waitForUiEvents` races its own timer and catches this
+        // rejection so boot continues; replay loss in this boundary is the
+        // known fail-closed tradeoff. The next `whenUiEventsReady()` call
+        // inspects the now-settled listeners and can resolve once they are up.
         console.warn(
-          "[keel] UI event listeners did not finish registering before timeout",
+          `[keel] UI event listeners did not finish registering within ${uiEventListenTimeoutMs}ms; events emitted during core_init may be lost`,
         );
-        return;
+        throw new Error("UI event listeners not ready before timeout");
       }
       const failed = outcome.results.filter(
         (result) => result.status === "rejected",
@@ -301,6 +312,9 @@ export function createAndroidCoreClient(): AndroidCoreClient {
       if (failed > 0) {
         console.warn(
           `[keel] ${failed} UI event listener(s) failed to register; events emitted during core_init may be lost`,
+        );
+        throw new Error(
+          `${failed} UI event listener(s) failed to register`,
         );
       }
     },

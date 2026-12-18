@@ -3834,6 +3834,9 @@ impl CoreInner {
         // lock, like iOS: the user may leave the app to store the words and
         // come back to the same preview. The words stay painted behind a
         // flag-protected window, so a recents snapshot cannot capture them.
+        // Repeated background signals (pause → stop → detach) keep the first
+        // timestamp: only `None` records a new start, so duplicates cannot
+        // reset or shorten the elapsed interval.
         let mut at = lock(&self.background_at_ms);
         if at.is_none() {
             *at = Some(now_ms);
@@ -3993,6 +3996,13 @@ impl CoreInner {
     }
 
     fn on_native_background(&self) {
+        // Kotlin reports `background` from pause, stop (backstop) and detach;
+        // repeated signals are intentional fail-closed behavior. Each call
+        // re-announces background and advances the lifecycle generation so a
+        // stale foreground/resume decision cannot revive active, while
+        // `on_backgrounded` keeps the first `background_at_ms` and
+        // `login_boundary_gen` is untouched. Subscribers are idempotent for a
+        // repeated background.
         {
             let mut state = lock(&self.app_lifecycle);
             state.native_observed = true;
@@ -4645,6 +4655,62 @@ mod tests {
         assert_eq!(events.app_background.load(Ordering::SeqCst), 1);
         assert_eq!(events.order(), vec!["app-active", "app-background"]);
         assert!(!lock(&inner.app_lifecycle).native_foreground);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_native_background_emits_each_time_and_keeps_the_first_timestamp() {
+        let (dir, inner, clock, events) = imported_core("native-repeat-background");
+        let inner = Arc::new(inner);
+        events.clear();
+        let boundary_before = inner.login_boundary_gen.load(Ordering::SeqCst);
+        let vault_before = inner.vault_status().expect("status").state;
+
+        inner.on_native_app_lifecycle("background");
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 1);
+        assert_eq!(events.app_active.load(Ordering::SeqCst), 0);
+        assert_eq!(*lock(&inner.background_at_ms), Some(clock.now_ms()));
+        let first_generation = lock(&inner.app_lifecycle).generation;
+        assert!(!lock(&inner.app_lifecycle).native_foreground);
+        assert_eq!(
+            inner.login_boundary_gen.load(Ordering::SeqCst),
+            boundary_before
+        );
+        assert_eq!(inner.vault_status().expect("status").state, vault_before);
+
+        clock.advance(5_000);
+        inner.on_native_app_lifecycle("background");
+        inner.on_native_app_lifecycle("background");
+        assert_eq!(events.app_background.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            events.order(),
+            vec!["app-background", "app-background", "app-background"],
+            "each pause/stop/detach signal still announces background"
+        );
+        assert_eq!(
+            *lock(&inner.background_at_ms),
+            Some(0),
+            "repeated signals keep the first background timestamp"
+        );
+        assert_eq!(
+            lock(&inner.app_lifecycle).generation,
+            first_generation.wrapping_add(2),
+            "lifecycle generation still advances on every signal"
+        );
+        assert_eq!(
+            inner.login_boundary_gen.load(Ordering::SeqCst),
+            boundary_before,
+            "repeated background never advances the login boundary generation"
+        );
+        assert_eq!(inner.vault_status().expect("status").state, vault_before);
+
+        // The next foreground measures the whole interval from the first
+        // background signal, proving duplicates did not shorten it.
+        clock.advance(DEFAULT_HARD_LOCK_MS);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("background interval");
+        assert_eq!(elapsed, 5_000 + DEFAULT_HARD_LOCK_MS);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

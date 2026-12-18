@@ -54,6 +54,22 @@ const flush = async () => {
   await Promise.resolve();
 };
 
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 test("createAndroidPlatform builds without the Vite demo define and starts background", () => {
   // `node --test` never injects `__KEEL_DEMO__`; constructing the adapter must
   // still succeed and report the production default.
@@ -183,7 +199,7 @@ test("AppState listeners start at creation and readiness waits for delayed regis
   assert.equal(platform.getAppState(), "active");
 });
 
-test("AppState listen failure settles readiness and retries on the next wait", async () => {
+test("AppState listen failure rejects readiness and retries on the next wait", async () => {
   const warnings: string[] = [];
   const originalWarn = console.warn;
   console.warn = (...args: unknown[]) => {
@@ -209,12 +225,27 @@ test("AppState listen failure settles readiness and retries on the next wait", a
       },
     };
     const platform = createAndroidPlatform(events);
+    const firstReady = whenAppStateReady();
+    const firstOutcome = firstReady.then(
+      () => "resolved",
+      () => "rejected",
+    );
     await flush();
     await flush();
     assert.equal(attempts, 2);
+    assert.equal(
+      await firstOutcome,
+      "rejected",
+      "a failed registration must not report readiness",
+    );
     assert.ok(
       warnings.some((line) => line.includes("keel:app-active")),
       "failed listen reports the event name only",
+    );
+    assert.equal(
+      warnings.some((line) => line.includes("listen unavailable")),
+      false,
+      "the underlying error detail is not logged",
     );
     assert.equal(platform.getAppState(), "background");
 
@@ -230,4 +261,151 @@ test("AppState listen failure settles readiness and retries on the next wait", a
   } finally {
     console.warn = originalWarn;
   }
+});
+
+test("subscribeAppState retries a failed registration and resumes delivery", async () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    const registered: Array<{ event: string; handler: Handler }> = [];
+    let attempts = 0;
+    const events: AppStateEvents = {
+      listen<T>(event: string, handler: (event: { payload: T }) => void) {
+        attempts += 1;
+        if (attempts <= 2) {
+          return Promise.reject(new Error("transient failure"));
+        }
+        const entry = { event, handler: handler as Handler };
+        registered.push(entry);
+        return Promise.resolve(() => {
+          const index = registered.indexOf(entry);
+          if (index >= 0) {
+            registered.splice(index, 1);
+          }
+        });
+      },
+    };
+    const platform = createAndroidPlatform(events);
+    await flush();
+    await flush();
+    assert.equal(attempts, 2);
+    assert.equal(platform.getAppState(), "background");
+
+    const seen: string[] = [];
+    const unsubscribe = platform.subscribeAppState((state) => seen.push(state));
+    assert.equal(
+      attempts,
+      4,
+      "subscribing after a failed registration retries the listen calls",
+    );
+    await flush();
+    await whenAppStateReady();
+    assert.equal(registered.length, 2);
+    const active = registered.find(
+      (entry) => entry.event === "keel:app-active",
+    );
+    assert.ok(active);
+    active.handler({ payload: null });
+    assert.equal(platform.getAppState(), "active");
+    assert.deepEqual(seen, ["active"]);
+    assert.equal(
+      warnings.some((line) => line.includes("transient failure")),
+      false,
+    );
+    unsubscribe();
+    assert.equal(registered.length, 0);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test("detached or superseded listen failures do not reject readiness", async () => {
+  const warnings: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    const pending: Array<Deferred<Unlisten>> = [];
+    let attempts = 0;
+    const events: AppStateEvents = {
+      listen<T>() {
+        attempts += 1;
+        const request = deferred<Unlisten>();
+        pending.push(request);
+        return request.promise;
+      },
+    };
+    const platform = createAndroidPlatform(events);
+    const oldReady = whenAppStateReady();
+    const oldOutcome = oldReady.then(
+      () => "resolved",
+      () => "rejected",
+    );
+    const unsubscribe = platform.subscribeAppState(() => undefined);
+    unsubscribe();
+    assert.equal(await oldOutcome, "resolved", "detach is not a failure");
+
+    const freshReady = whenAppStateReady();
+    const freshOutcome = freshReady.then(
+      () => "resolved",
+      () => "rejected",
+    );
+    assert.equal(attempts, 4, "the next wait re-attaches a fresh generation");
+    pending[0].reject(new Error("stale generation"));
+    pending[1].reject(new Error("stale generation"));
+    await flush();
+    await flush();
+    assert.deepEqual(warnings, [], "stale failures do not warn");
+    let freshSettled = false;
+    void freshOutcome.then(() => {
+      freshSettled = true;
+    });
+    await flush();
+    assert.equal(
+      freshSettled,
+      false,
+      "stale failures cannot settle the new readiness promise",
+    );
+
+    pending[2].resolve(() => undefined);
+    pending[3].resolve(() => undefined);
+    await flush();
+    assert.equal(await freshOutcome, "resolved");
+    assert.equal(platform.getAppState(), "background");
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test("repeated keel:app-background notifications are idempotent", async () => {
+  const fake = createFakeEvents();
+  const platform = createAndroidPlatform(fake.events);
+  const seen: string[] = [];
+  const unsubscribe = platform.subscribeAppState((state) => seen.push(state));
+  fake.resolveAll();
+  await flush();
+
+  fake.emit("keel:app-active", null);
+  fake.emit("keel:app-background", null);
+  fake.emit("keel:app-background", null);
+  fake.emit("keel:app-background", null);
+  assert.equal(platform.getAppState(), "background");
+  assert.deepEqual(seen, [
+    "active",
+    "background",
+    "background",
+    "background",
+  ]);
+  assert.equal(
+    fake.listenCalls.length,
+    2,
+    "duplicate background signals never re-register listeners",
+  );
+  assert.equal(fake.registered.length, 2);
+  assert.equal(fake.unlistened.length, 0);
+  unsubscribe();
 });
