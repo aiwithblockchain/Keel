@@ -1,0 +1,467 @@
+// StoreKit 2 bridge for the Keel iOS shell (StoreKit P5 / phase A1).
+//
+// The Rust shell (`src-tauri/src/purchases.rs`) calls these `@_cdecl`
+// functions through `extern "C"`. Every function copies its C string inputs
+// synchronously before returning and delivers exactly one JSON envelope
+// through the callback:
+//
+//   {"ok":true,"data":...}
+//   {"ok":false,"error":{"code":"..."}}
+//
+// The callback context is owned by Rust and handed back untouched; Swift
+// never dereferences it. No token, transaction id or other purchase detail is
+// logged or persisted here. The app account token arrives as a transient Swift
+// String copy (Rust holds it in `Zeroizing<String>`) and is never logged,
+// stored or reused. `Product` price and period are the only source of
+// pricing/period data; nothing is hardcoded in the UI path.
+//
+// Transaction finish policy: verified transactions from `purchase()`, restore
+// current entitlements and pending `Transaction.updates` are returned
+// unfinished. Rust records the server outcome (success, permanent rejection,
+// or a durable `pending-membership.json` staging) and then calls
+// `keel_storekit_finish`; only that call finishes the StoreKit transaction. If
+// the app is killed before that, StoreKit redelivers the unfinished
+// transaction (`Transaction.unfinished` / `Transaction.updates`).
+
+import Foundation
+import StoreKit
+
+typealias RawCallback = @convention(c) (
+    UnsafePointer<CChar>?, UnsafeMutableRawPointer?
+) -> Void
+
+private struct BridgeProduct: Encodable {
+    let id: String
+    let displayPrice: String
+    let displayName: String
+    let periodUnit: String
+}
+
+private struct BridgePurchaseResult: Encodable {
+    let result: String
+    let transactionId: String?
+    let originalTransactionId: String?
+}
+
+private struct BridgeRestoreResult: Encodable {
+    let transactionIds: [String]
+    let originalTransactionIds: [String]
+}
+
+private struct BridgePendingTransaction: Encodable {
+    let transactionId: String
+    let originalTransactionId: String
+}
+
+private struct BridgeFinishResult: Encodable {
+    let finished: Bool
+}
+
+private struct ErrorPayload: Encodable {
+    let code: String
+}
+
+private struct SuccessEnvelope<T: Encodable>: Encodable {
+    let ok: Bool
+    let data: T
+}
+
+private struct FailureEnvelope: Encodable {
+    let ok: Bool
+    let error: ErrorPayload
+}
+
+private func encodeJSON<T: Encodable>(_ value: T) -> String? {
+    let encoder = JSONEncoder()
+    guard let data = try? encoder.encode(value),
+          let text = String(data: data, encoding: .utf8) else {
+        return nil
+    }
+    return text
+}
+
+/// Copies `json` into a temporary C string, invokes the Rust callback, and
+/// frees the copy after the callback returns (Rust copies the payload before
+/// returning). `nil` signals a bridge encoding failure to Rust.
+private func emit(_ callback: RawCallback, _ context: UnsafeMutableRawPointer?, _ json: String?) {
+    guard let json = json, let cString = strdup(json) else {
+        callback(nil, context)
+        return
+    }
+    callback(UnsafePointer(cString), context)
+    free(cString)
+}
+
+private func sendSuccess<T: Encodable>(
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?,
+    _ data: T
+) {
+    let envelope = SuccessEnvelope(ok: true, data: data)
+    emit(callback, context, encodeJSON(envelope))
+}
+
+private func sendFailure(
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?,
+    code: String
+) {
+    let envelope = FailureEnvelope(ok: false, error: ErrorPayload(code: code))
+    emit(callback, context, encodeJSON(envelope))
+}
+
+/// Map StoreKit's subscription period onto the shared contract literal.
+/// Only the two configured plans are exposed; anything else is filtered out
+/// by the products query so the UI never shows an unrecognized plan.
+private func mapPeriodUnit(_ period: Product.SubscriptionPeriod) -> String? {
+    switch (period.unit, period.value) {
+    case (.month, 3):
+        return "quarter"
+    case (.year, 1):
+        return "year"
+    default:
+        return nil
+    }
+}
+
+/// Rust callback invoked when a new verified transaction is buffered, so the
+/// WebView can drain and submit it without waiting for a foreground cycle.
+typealias UpdateNotifyCallback = @convention(c) () -> Void
+
+private final class UpdateNotifier {
+    static let shared = UpdateNotifier()
+    private let lock = NSLock()
+    private var callback: UpdateNotifyCallback?
+
+    func set(_ callback: @escaping UpdateNotifyCallback) {
+        lock.lock()
+        self.callback = callback
+        lock.unlock()
+    }
+
+    func notify() {
+        lock.lock()
+        let callback = self.callback
+        lock.unlock()
+        callback?()
+    }
+}
+
+/// Verified transactions observed through `Transaction.updates` while the app
+/// is running (for example an Ask to Buy purchase approved after `purchase()`
+/// returned `pending`). Held unfinished until drained by
+/// `keel_storekit_pending`; `keel_storekit_pending` also re-reads
+/// `Transaction.unfinished`, so StoreKit redelivers them after a relaunch if
+/// the app is killed before its server outcome is recorded.
+private final class PendingTransactionStore {
+    static let shared = PendingTransactionStore()
+
+    private let lock = NSLock()
+    private var transactions: [Transaction] = []
+    private var seen: Set<String> = []
+    private let cap = 100
+
+    func add(_ transaction: Transaction) {
+        let id = String(transaction.id)
+        var added = false
+        lock.lock()
+        if !seen.contains(id) && transactions.count < cap {
+            seen.insert(id)
+            transactions.append(transaction)
+            added = true
+        }
+        lock.unlock()
+        if added {
+            UpdateNotifier.shared.notify()
+        }
+    }
+
+    func drain() -> [Transaction] {
+        lock.lock()
+        defer { lock.unlock() }
+        let items = transactions
+        transactions.removeAll()
+        seen.removeAll()
+        return items
+    }
+}
+
+/// Starts the `Transaction.updates` listener at most once per process.
+private final class ListenerState {
+    static let shared = ListenerState()
+
+    private let lock = NSLock()
+    private var started = false
+
+    func ensureStarted() {
+        lock.lock()
+        if started {
+            lock.unlock()
+            return
+        }
+        started = true
+        lock.unlock()
+
+        Task.detached(priority: .background) {
+            // Seed any transaction left unfinished by an earlier process
+            // before observing new updates; this is how a verified purchase
+            // killed before its server submission comes back.
+            for await result in Transaction.unfinished {
+                if case .verified(let transaction) = result {
+                    PendingTransactionStore.shared.add(transaction)
+                }
+            }
+            for await update in Transaction.updates {
+                switch update {
+                case .verified(let transaction):
+                    PendingTransactionStore.shared.add(transaction)
+                case .unverified(_, _):
+                    // Failure closed: an unverified update never stows a
+                    // transaction for submission.
+                    break
+                }
+            }
+        }
+    }
+}
+
+private func ensureUpdatesListener() {
+    ListenerState.shared.ensureStarted()
+}
+
+/// Starts the StoreKit updates listener. Called from the shell setup so
+/// transactions approved while the app was closed are observed promptly.
+@_cdecl("keel_storekit_ensure_listener")
+func keelStoreKitEnsureListener() {
+    ensureUpdatesListener()
+}
+
+/// Registers the Rust pending-update callback before the listener starts.
+@_cdecl("keel_storekit_set_update_callback")
+func keelStoreKitSetUpdateCallback(_ callback: @escaping UpdateNotifyCallback) {
+    UpdateNotifier.shared.set(callback)
+}
+
+/// Queries StoreKit for the configured subscription product ids (comma
+/// separated, already validated by Rust). `displayPrice`, `displayName` and
+/// the period all come from `Product`.
+@_cdecl("keel_storekit_products")
+func keelStoreKitProducts(
+    _ productIds: UnsafePointer<CChar>?,
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    let joined = productIds.map { String(cString: $0) } ?? ""
+    let ids = joined.split(separator: ",", omittingEmptySubsequences: true).map(String.init)
+    ensureUpdatesListener()
+    guard !ids.isEmpty else {
+        sendFailure(callback, context, code: "invalid_product")
+        return
+    }
+
+    Task {
+        do {
+            let fetched = try await Product.products(for: ids)
+            let mapped = fetched.compactMap { product -> BridgeProduct? in
+                guard product.type == .autoRenewable,
+                      product.subscription != nil,
+                      let period = product.subscription?.subscriptionPeriod,
+                      let periodUnit = mapPeriodUnit(period) else {
+                    return nil
+                }
+                return BridgeProduct(
+                    id: product.id,
+                    displayPrice: product.displayPrice,
+                    displayName: product.displayName,
+                    periodUnit: periodUnit
+                )
+            }
+            sendSuccess(callback, context, mapped)
+        } catch {
+            sendFailure(callback, context, code: "products_failed")
+        }
+    }
+}
+
+/// Purchases one configured product with the server-issued app account token.
+/// Handles verified (returns ids, left unfinished for `keel_storekit_finish`),
+/// unverified (failure, never success), user cancelled and pending (Ask to
+/// Buy).
+@_cdecl("keel_storekit_purchase")
+func keelStoreKitPurchase(
+    _ productIdPointer: UnsafePointer<CChar>?,
+    _ tokenPointer: UnsafePointer<CChar>?,
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    let productId = productIdPointer.map { String(cString: $0) } ?? ""
+    let token = tokenPointer.map { String(cString: $0) } ?? ""
+    ensureUpdatesListener()
+
+    guard !productId.isEmpty else {
+        sendFailure(callback, context, code: "invalid_product")
+        return
+    }
+    guard let uuid = UUID(uuidString: token) else {
+        sendFailure(callback, context, code: "invalid_token")
+        return
+    }
+
+    Task {
+        do {
+            guard let product = try await Product.products(for: [productId]).first else {
+                sendFailure(callback, context, code: "product_not_found")
+                return
+            }
+            guard product.type == .autoRenewable, product.subscription != nil else {
+                sendFailure(callback, context, code: "invalid_product")
+                return
+            }
+            let outcome = try await product.purchase(options: [.appAccountToken(uuid)])
+            switch outcome {
+            case .success(let verification):
+                switch verification {
+                case .verified(let transaction):
+                    // Deliberately not finished here: Rust finishes only after
+                    // the server outcome is recorded (or the id is durably
+                    // staged), so a kill/cancel before that cannot lose a paid
+                    // transaction.
+                    let payload = BridgePurchaseResult(
+                        result: "purchased",
+                        transactionId: String(transaction.id),
+                        originalTransactionId: String(transaction.originalID)
+                    )
+                    sendSuccess(callback, context, payload)
+                case .unverified(_, _):
+                    sendFailure(callback, context, code: "verification_failed")
+                }
+            case .pending:
+                sendSuccess(
+                    callback,
+                    context,
+                    BridgePurchaseResult(result: "pending", transactionId: nil, originalTransactionId: nil)
+                )
+            case .userCancelled:
+                sendSuccess(
+                    callback,
+                    context,
+                    BridgePurchaseResult(result: "cancelled", transactionId: nil, originalTransactionId: nil)
+                )
+            @unknown default:
+                sendFailure(callback, context, code: "purchase_failed")
+            }
+        } catch {
+            sendFailure(callback, context, code: "purchase_failed")
+        }
+    }
+}
+
+/// Restores purchases: `AppStore.sync()` followed by every verified entry in
+/// `Transaction.currentEntitlements`. Transactions stay unfinished; returned
+/// ids are submitted by the UI and finished by `keel_storekit_finish` once
+/// Rust records each server outcome.
+@_cdecl("keel_storekit_restore")
+func keelStoreKitRestore(
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    ensureUpdatesListener()
+
+    Task {
+        do {
+            try await AppStore.sync()
+            var transactionIds = Set<String>()
+            var originalTransactionIds = Set<String>()
+            for await result in Transaction.currentEntitlements {
+                if case .verified(let transaction) = result {
+                    transactionIds.insert(String(transaction.id))
+                    originalTransactionIds.insert(String(transaction.originalID))
+                }
+            }
+            let payload = BridgeRestoreResult(
+                transactionIds: transactionIds.sorted(),
+                originalTransactionIds: originalTransactionIds.sorted()
+            )
+            sendSuccess(callback, context, payload)
+        } catch {
+            sendFailure(callback, context, code: "restore_failed")
+        }
+    }
+}
+
+/// Drains verified transactions collected by the `Transaction.updates`
+/// listener plus any unfinished transactions redelivered by StoreKit. Nothing
+/// is finished here: Rust records the server outcome and calls
+/// `keel_storekit_finish` for each id.
+@_cdecl("keel_storekit_pending")
+func keelStoreKitPending(
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    ensureUpdatesListener()
+    let drained = PendingTransactionStore.shared.drain()
+    Task {
+        var transactions = drained
+        var seen = Set(drained.map { String($0.id) })
+        for await result in Transaction.unfinished {
+            if case .verified(let transaction) = result {
+                let id = String(transaction.id)
+                if !seen.contains(id) {
+                    seen.insert(id)
+                    transactions.append(transaction)
+                }
+            }
+        }
+        let payload = transactions.map {
+            BridgePendingTransaction(
+                transactionId: String($0.id),
+                originalTransactionId: String($0.originalID)
+            )
+        }
+        sendSuccess(callback, context, payload)
+    }
+}
+
+/// Finishes one verified transaction (or every unfinished transaction matching
+/// an original transaction id) after Rust recorded its server outcome or
+/// durably staged it. Idempotent: an already-finished/absent id answers
+/// `{ "finished": false }` as success.
+private func finishStoreKitTransaction(_ identifier: String) async -> Bool {
+    var matched = false
+    for await result in Transaction.unfinished {
+        guard case .verified(let transaction) = result else { continue }
+        if String(transaction.id) == identifier || String(transaction.originalID) == identifier {
+            await transaction.finish()
+            matched = true
+        }
+    }
+    if matched {
+        return true
+    }
+    for await result in Transaction.currentEntitlements {
+        guard case .verified(let transaction) = result else { continue }
+        if String(transaction.id) == identifier || String(transaction.originalID) == identifier {
+            await transaction.finish()
+            return true
+        }
+    }
+    return false
+}
+
+@_cdecl("keel_storekit_finish")
+func keelStoreKitFinish(
+    _ identifierPointer: UnsafePointer<CChar>?,
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    let identifier = identifierPointer.map { String(cString: $0) } ?? ""
+    let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.count <= 64 else {
+        sendFailure(callback, context, code: "invalid_transaction")
+        return
+    }
+    Task {
+        let finished = await finishStoreKitTransaction(trimmed)
+        sendSuccess(callback, context, BridgeFinishResult(finished: finished))
+    }
+}

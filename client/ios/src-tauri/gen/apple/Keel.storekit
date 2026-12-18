@@ -1,0 +1,134 @@
+{
+  "appPolicies": {
+    "eula": "",
+    "policies": [
+      {
+        "locale": "en_US",
+        "policyText": "",
+        "policyURL": ""
+      }
+    ]
+  },
+  "identifier": "B7F3A6C2-6B22-4C8E-9D1B-4F0C2E5A7A10",
+  "nonRenewingSubscriptions": [],
+  "products": [],
+  "settings": {
+    "_applicationInternalID": "",
+    "_developerTeamID": "",
+    "_failTransactionsEnabled": false,
+    "_locale": "en_US",
+    "_storefront": "USA",
+    "_storeKitErrors": [
+      {
+        "current": null,
+        "enabled": false,
+        "name": "Load Products"
+      },
+      {
+        "current": null,
+        "enabled": false,
+        "name": "Purchase"
+      },
+      {
+        "current": null,
+        "enabled": false,
+        "name": "Verification"
+      },
+      {
+        "current": null,
+        "enabled": false,
+        "name": "App Store Sync"
+      },
+      {
+        "current": null,
+        "enabled": false,
+        "name": "Subscription Status"
+      },
+      {
+        "current": null,
+        "enabled": false,
+        "name": "App Transaction"
+      },
+      {
+        "current": null,
+        "enabled": false,
+        "name": "Manage Subscriptions Sheet"
+      },
+      {
+        "current": null,
+        "enabled": false,
+        "name": "Refund Request Sheet"
+      },
+      {
+        "current": null,
+        "enabled": false,
+        "name": "Offer Code Redeem Sheet"
+      }
+    ]
+  },
+  "subscriptionGroups": [
+    {
+      "id": "2061734001",
+      "localizations": [],
+      "name": "Keel Membership",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "105.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "2061734011",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Send photos and voice messages. Billed every 3 months.",
+              "displayName": "Keel Membership Quarterly",
+              "locale": "en_US"
+            },
+            {
+              "description": "发送照片和语音消息，每 3 个月计费。",
+              "displayName": "Keel 会员（季度）",
+              "locale": "zh_Hans"
+            }
+          ],
+          "productID": "keel.membership.quarterly",
+          "recurringSubscriptionPeriod": "P3M",
+          "referenceName": "Quarterly",
+          "subscriptionGroupID": "2061734001",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "359.99",
+          "familyShareable": false,
+          "groupNumber": 2,
+          "internalID": "2061734012",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Send photos and voice messages. Billed every year.",
+              "displayName": "Keel Membership Annual",
+              "locale": "en_US"
+            },
+            {
+              "description": "发送照片和语音消息，每年计费。",
+              "displayName": "Keel 会员（年度）",
+              "locale": "zh_Hans"
+            }
+          ],
+          "productID": "keel.membership.annual",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Annual",
+          "subscriptionGroupID": "2061734001",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 4,
+    "minor": 0
+  }
+}

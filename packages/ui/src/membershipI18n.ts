@@ -57,7 +57,12 @@ export interface MembershipStrings {
   manageProduct: string;
   manageNote: string;
   manageClose: string;
+  manageInStore: string;
   purchaseUnavailable: string;
+  purchasePendingNotice: string;
+  purchaseStagedNotice: string;
+  restoreStagedNotice: string;
+  upgrade: string;
   paywallTitle: string;
   paywallBody: string;
   paywallRestore: string;
@@ -67,6 +72,7 @@ export interface MembershipStrings {
   voiceDraftNeedsMembership: string;
   errorConflict: string;
   errorUnavailable: string;
+  errorNetwork: string;
   errorGeneric: string;
 }
 
@@ -125,7 +131,15 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     manageNote:
       "Keel Plus renews automatically unless cancelled. Plan changes and cancellation are handled by App Store or Google Play; access continues until the end of the current paid period.",
     manageClose: "Close",
+    manageInStore: "Manage in App Store",
     purchaseUnavailable: "Purchases aren’t available in this build yet.",
+    purchasePendingNotice:
+      "Purchase is pending approval. Membership updates after the App Store approves it.",
+    purchaseStagedNotice:
+      "Purchase complete. We couldn’t confirm membership yet; it will retry automatically.",
+    restoreStagedNotice:
+      "Restore started. Confirmation will retry automatically.",
+    upgrade: "Upgrade to Plus",
     paywallTitle: "Membership required",
     paywallBody:
       "Sending photos or voice messages requires membership. Membership is an auto-renewing subscription; manage or cancel it in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
@@ -138,6 +152,8 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     errorConflict:
       "This subscription is linked to another account. Sign in with that account or restore purchases.",
     errorUnavailable: "The App Store is unavailable right now. Try again later.",
+    errorNetwork:
+      "Couldn’t reach the server. Check your connection and try again.",
     errorGeneric: "Membership could not be updated. Try again.",
   },
   "zh-Hans": {
@@ -189,7 +205,14 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     manageNote:
       "除非取消，否则 Keel Plus 会自动续订。更改方案与取消由 App Store 或 Google Play 处理；当前已付费周期内仍可继续使用。",
     manageClose: "关闭",
+    manageInStore: "在 App Store 中管理",
     purchaseUnavailable: "此版本暂不支持购买。",
+    purchasePendingNotice:
+      "购买正在等待批准，App Store 批准后会员会自动更新。",
+    purchaseStagedNotice:
+      "购买已完成，暂时无法确认会员状态，将自动重试。",
+    restoreStagedNotice: "已开始恢复购买，确认将自动重试。",
+    upgrade: "升级到 Plus",
     paywallTitle: "需要会员",
     paywallBody:
       "发送图片或语音消息需要会员。会员为自动续订订阅，可在 App Store 或 Google Play 订阅设置中管理或取消；取消后当前已付费周期内仍可继续使用。",
@@ -200,6 +223,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     voiceDraftNeedsMembership: "语音已保留，发送需要会员。",
     errorConflict: "该订阅已绑定其他账号，请用原账号登录或恢复购买。",
     errorUnavailable: "App Store 暂时不可用，请稍后重试。",
+    errorNetwork: "无法连接服务器，请检查网络后重试。",
     errorGeneric: "会员状态更新失败，请重试。",
   },
 };
@@ -239,6 +263,8 @@ export function membershipErrorStrings(
       return t.errorConflict;
     case "APPSTORE_UNAVAILABLE":
       return t.errorUnavailable;
+    case "NETWORK":
+      return t.errorNetwork;
     default:
       return t.errorGeneric;
   }

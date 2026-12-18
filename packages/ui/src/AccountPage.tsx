@@ -13,6 +13,8 @@ import { AvatarPicker } from "./AvatarPicker.tsx";
 import { displayAddress, peerTitle } from "./chats.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
+import type { MembershipStrings } from "./membershipI18n.ts";
+import type { MembershipPhase } from "./membershipState.ts";
 import { copyAddressText } from "./settingsAddress.ts";
 import { useSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -37,6 +39,11 @@ export function AccountPage({
   onLocked,
   onExport,
   onDeletingChange,
+  membershipT,
+  membershipPhase,
+  membershipUntilLabel,
+  membershipCanUpgrade = false,
+  onOpenMembership,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -57,6 +64,13 @@ export function AccountPage({
   onExport?: (kind: "mnemonic" | "walletKey") => void;
   /** The page bar outside the scroll area needs the delete title. */
   onDeletingChange?: (deleting: boolean) => void;
+  /** Membership tier/expiry block; settings supplies the localized strings. */
+  membershipT?: MembershipStrings;
+  membershipPhase?: MembershipPhase;
+  membershipUntilLabel?: string;
+  /** True only where the store can actually sell (iOS today). */
+  membershipCanUpgrade?: boolean;
+  onOpenMembership?: () => void;
 }) {
   const { address, loggedIn } = useSessionView();
   const [deleting, setDeleting] = useState(false);
@@ -436,6 +450,52 @@ export function AccountPage({
           <p className="hint" role="alert">
             {avatarSaveError}
           </p>
+
+          {membershipT && onOpenMembership ? (
+            <>
+              <h2 className="settings-group-head">{membershipT.pageTitle}</h2>
+              <div className="settings-card">
+                <button
+                  className="settings-row"
+                  type="button"
+                  onClick={onOpenMembership}
+                >
+                  <span>{membershipT.pageTitle}</span>
+                  <span
+                    className={`tier-badge ${
+                      membershipPhase === "active"
+                        ? "plus"
+                        : membershipPhase === "unknown"
+                          ? "checking"
+                          : "free"
+                    }`}
+                  >
+                    {membershipPhase === "active"
+                      ? membershipT.badgePlus
+                      : membershipPhase === "unknown"
+                        ? membershipT.badgeChecking
+                        : membershipT.badgeFree}
+                  </span>
+                  <span className="settings-chevron">›</span>
+                </button>
+              </div>
+              {membershipPhase === "active" && membershipUntilLabel ? (
+                <p className="membership-note">
+                  {membershipT.memberUntil(membershipUntilLabel)}
+                </p>
+              ) : membershipPhase === "expired" && membershipCanUpgrade ? (
+                <div className="membership-actions">
+                  <button
+                    className="primary"
+                    type="button"
+                    onClick={onOpenMembership}
+                  >
+                    {membershipT.upgrade}
+                  </button>
+                </div>
+              ) : null}
+            </>
+          ) : null}
 
           {address ? (
             <>

@@ -1,4 +1,5 @@
 import type { NotificationPermission } from "./push.ts";
+import type { PurchaseAdapter } from "./membership.ts";
 import type {
   AppSettingsTarget,
   PermissionKind,
@@ -253,4 +254,11 @@ export interface PlatformAdapter {
   subscribeVoiceRoute?(
     handler: (event: VoiceRouteEvent) => void,
   ): () => void;
+
+  /**
+   * Store purchase surface. Only the iOS shell provides it; Android and
+   * desktop leave it absent and the UI hides every purchase entry when
+   * missing.
+   */
+  purchases?: PurchaseAdapter;
 }

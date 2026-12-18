@@ -11,6 +11,7 @@ mod log;
 mod media;
 mod messaging;
 mod permissions;
+mod purchases;
 mod safe_area;
 mod scanner;
 mod screen_guard;
@@ -72,6 +73,7 @@ pub fn run() {
             // is on screen. The probe only reads an atomic flag.
             let preview_state = state.clone();
             let maintenance = state.clone();
+            let purchases_state = state.clone();
             app.manage(state);
             // `lifecycle_watch` owns the authoritative iOS AppState and
             // foreground/background lifecycle bridge, observing both
@@ -84,6 +86,9 @@ pub fn run() {
             // Scan events go to the WebView through this sink; attaching here
             // keeps the camera-session module free of Tauri state lookups.
             scanner::attach(app.handle().clone());
+            // Start the StoreKit Transaction.updates listener early so pending
+            // approvals are observed even before the paywall opens.
+            purchases::install(purchases_state);
             // Voice output routing keeps observing external devices while the
             // UI is subscribed; audio session work and proximity events are
             // all dispatched to the main thread inside the module.
@@ -141,6 +146,11 @@ pub fn run() {
         commands::membership_status,
         commands::membership_app_account_token,
         commands::membership_submit_appstore,
+        commands::purchases_products,
+        commands::purchases_purchase,
+        commands::purchases_restore,
+        commands::purchases_manage,
+        commands::purchases_pending_transactions,
         commands::session_login,
         commands::session_logout,
         commands::account_delete,
@@ -230,6 +240,11 @@ pub fn run() {
         commands::membership_status,
         commands::membership_app_account_token,
         commands::membership_submit_appstore,
+        commands::purchases_products,
+        commands::purchases_purchase,
+        commands::purchases_restore,
+        commands::purchases_manage,
+        commands::purchases_pending_transactions,
         commands::session_login,
         commands::session_logout,
         commands::account_delete,

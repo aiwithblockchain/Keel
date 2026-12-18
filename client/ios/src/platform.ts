@@ -13,6 +13,7 @@ import {
   liveSafeAreaInsets,
   subscribeSafeAreaInsets as subscribeIosSafeAreaInsets,
 } from "./safeArea.ts";
+import { createIosPurchases } from "./purchases.ts";
 import {
   scanSetTorch,
   scanStart,
@@ -311,6 +312,7 @@ export function createIosPlatform(
     // the literal true/false, so a normal bundle carries `demoMode: false` and
     // any future demo-only branch folds away with it.
     demoMode,
+    purchases: createIosPurchases(),
     async getNotificationPermission() {
       // Same native source as the permission center: WKWebView has no
       // Notification API, so its own state would always read undetermined.

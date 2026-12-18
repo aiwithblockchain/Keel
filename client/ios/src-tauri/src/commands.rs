@@ -25,13 +25,17 @@ use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
     VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
-    VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
+    VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_session::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 use tauri::State;
+use zeroize::Zeroizing;
 
 use crate::core::CoreState;
 use crate::permissions;
+use crate::purchases::{
+    PendingPurchaseTransaction, PurchaseProduct, PurchaseRestoreResult, PurchaseResult,
+};
 
 /// Bridge payload for `media_pick_image`: path, preview path, mime, width,
 /// height, display filename (`null` when the picker provides none).
@@ -52,7 +56,13 @@ pub async fn network_enable(
 ) -> Result<NetworkEnableResponse, CommandError> {
     // The gate check takes the vault lock (keystore load on a cold call), so
     // keep it off the async runtime like the other blocking commands.
-    state.network_enable().await
+    let response = state.network_enable().await?;
+    if response.enabled {
+        // The vault is unlocked and the gate is open: wake the WebView so
+        // StoreKit unfinished/pending transactions are drained now.
+        crate::purchases::emit_pending_event();
+    }
+    Ok(response)
 }
 
 /// Forwards the kernel's read-only reachability probe. No vault, database or
@@ -101,7 +111,78 @@ pub async fn membership_submit_appstore(
     state: State<'_, CoreState>,
     request: AppStoreVerifyRequest,
 ) -> Result<MembershipStatus, CommandError> {
-    state.membership_submit_appstore(request).await
+    let outcome = state.membership_submit_appstore(request.clone()).await;
+    let mut staged = false;
+    if let Ok(data_dir) = state.app_data_dir() {
+        match crate::purchases::record_submission_outcome(&data_dir, &request, &outcome) {
+            Ok(value) => staged = value,
+            Err(_) => crate::core::log_warn("membership pending store update failed"),
+        }
+    }
+    // Finish only after the server outcome is known or the retryable failure
+    // is durably staged; a store failure leaves the transaction unfinished for
+    // StoreKit redelivery.
+    if crate::purchases::should_finish_submission(&outcome, staged) {
+        crate::purchases::finish_submission(&request).await;
+    }
+    if staged {
+        crate::purchases::request_replay(state.inner().clone());
+    }
+    outcome
+}
+
+/// StoreKit product query. `productIds` is optional; when omitted the shell
+/// uses the build-time defaults (aligned with `membershipConfig.ts`).
+#[tauri::command(rename_all = "camelCase")]
+pub async fn purchases_products(
+    state: State<'_, CoreState>,
+    product_ids: Option<Vec<String>>,
+) -> Result<Vec<PurchaseProduct>, CommandError> {
+    state.ensure_purchases_available()?;
+    crate::purchases::products(product_ids).await
+}
+
+/// StoreKit purchase with the server-issued app account token. The token is
+/// wrapped in `Zeroizing` after IPC, validated before crossing FFI, and never
+/// logged; vault lock and the closed network gate fail closed.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn purchases_purchase(
+    state: State<'_, CoreState>,
+    product_id: String,
+    app_account_token: String,
+) -> Result<PurchaseResult, CommandError> {
+    state.ensure_purchases_available()?;
+    crate::purchases::purchase(product_id, Zeroizing::new(app_account_token)).await
+}
+
+/// `AppStore.sync()` followed by current verified entitlements. A completed
+/// restore also kicks any staged membership submissions for replay; returned
+/// transactions are finished only after their server submission outcome.
+#[tauri::command]
+pub async fn purchases_restore(
+    state: State<'_, CoreState>,
+) -> Result<PurchaseRestoreResult, CommandError> {
+    state.ensure_purchases_available()?;
+    let result = crate::purchases::restore().await?;
+    crate::purchases::request_replay(state.inner().clone());
+    Ok(result)
+}
+
+/// Opens the App Store manage-subscriptions page through `open_external`.
+#[tauri::command]
+pub async fn purchases_manage() -> Result<(), CommandError> {
+    crate::purchases::manage_subscriptions().await
+}
+
+/// Drains verified transactions delivered by `Transaction.updates` (pending
+/// approval flow). Leaves them unfinished until the server submission outcome
+/// is recorded.
+#[tauri::command]
+pub async fn purchases_pending_transactions(
+    state: State<'_, CoreState>,
+) -> Result<Vec<PendingPurchaseTransaction>, CommandError> {
+    state.ensure_purchases_available()?;
+    crate::purchases::pending_transactions().await
 }
 
 #[tauri::command]
@@ -387,7 +468,12 @@ pub async fn vault_unlock(
     state: State<'_, CoreState>,
     password: String,
 ) -> Result<VaultStatus, CommandError> {
-    state.unlock(password).await
+    let status = state.unlock(password).await?;
+    if matches!(status.state, VaultState::Unlocked) {
+        crate::purchases::request_replay(state.inner().clone());
+        crate::purchases::emit_pending_event();
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -458,7 +544,12 @@ pub async fn vault_disable_biometric(
 pub async fn vault_unlock_biometric(
     state: State<'_, CoreState>,
 ) -> Result<VaultStatus, CommandError> {
-    state.unlock_biometric().await
+    let status = state.unlock_biometric().await?;
+    if matches!(status.state, VaultState::Unlocked) {
+        crate::purchases::request_replay(state.inner().clone());
+        crate::purchases::emit_pending_event();
+    }
+    Ok(status)
 }
 
 /// Reads OS permission state without prompting. Returns a flat tuple matching

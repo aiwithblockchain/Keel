@@ -8,9 +8,14 @@ import {
 
 import {
   createMembershipStore,
+  refreshMembership,
   startMembershipRefreshLoop,
   type MembershipStore,
 } from "./membershipState.ts";
+import {
+  drainPendingStoreTransactions,
+  startPendingStoreDrain,
+} from "./membershipPurchase.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { getSessionView, subscribeSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -49,6 +54,50 @@ export function CoreProvider({
     });
     return () => {
       loop.stop();
+    };
+  }, [client, membership, platform]);
+  // Ask-to-Buy approvals and other StoreKit Transaction.updates land while
+  // the app is active; submit them once and refresh the shared entitlement.
+  // The controller drains only while active, retries failed drains (locked
+  // vault / closed network gate) with backoff, and re-drains when the shell
+  // reports unlocked/network-enabled or a new StoreKit update.
+  useEffect(() => {
+    if (platform.kind !== "ios" || !platform.purchases) {
+      return;
+    }
+    let active = true;
+    const controller = startPendingStoreDrain({
+      core: client,
+      platform,
+      run: () => {
+        const epoch = membership.epoch;
+        return drainPendingStoreTransactions({ core: client, platform }).then(
+          (outcome) => {
+            if (membership.epoch !== epoch) {
+              return {
+                submitted: 0,
+                pendingConfirmation: false,
+                status: null,
+              };
+            }
+            return outcome;
+          },
+        );
+      },
+      onOutcome: (outcome) => {
+        if (!active) {
+          return;
+        }
+        if (outcome.status) {
+          membership.apply(outcome.status);
+        } else if (outcome.submitted > 0) {
+          void refreshMembership(membership, client);
+        }
+      },
+    });
+    return () => {
+      active = false;
+      controller.stop();
     };
   }, [client, membership, platform]);
   return (

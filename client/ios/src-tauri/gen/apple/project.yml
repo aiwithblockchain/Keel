@@ -84,6 +84,10 @@ targets:
       environmentVariables:
         RUST_BACKTRACE: full
         RUST_LOG: info
+      # Local StoreKit testing configuration (debug/local only; business code
+      # never mocks purchases). Product ids/periods align with
+      # packages/contracts/src/membership.ts and the Rust purchase bridge.
+      storeKitConfiguration: Keel.storekit
     settings:
       base:
         ENABLE_BITCODE: false
@@ -107,6 +111,7 @@ targets:
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: Security.framework
+      - sdk: StoreKit.framework
       - sdk: UIKit.framework
       - sdk: WebKit.framework
     preBuildScripts:

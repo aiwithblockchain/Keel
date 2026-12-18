@@ -31,9 +31,22 @@ import {
   resetDemoData,
   subscribeDemo,
 } from "./demo/demoStore.ts";
-import { MembershipPage } from "./MembershipPage.tsx";
-import { formatMembershipDate, membershipStrings } from "./membershipI18n.ts";
-import { membershipPhase } from "./membershipState.ts";
+import { MembershipPage, type MembershipPlan } from "./MembershipPage.tsx";
+import {
+  formatMembershipDate,
+  membershipErrorStrings,
+  membershipStrings,
+} from "./membershipI18n.ts";
+import {
+  canPurchaseMembership,
+  indexMembershipProducts,
+  membershipErrorCode,
+  membershipProductsView,
+  openMembershipManagement,
+  purchaseMembershipPlan,
+  restoreMembershipPurchases,
+} from "./membershipPurchase.ts";
+import { membershipPhase, refreshMembership } from "./membershipState.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
   PERMISSION_ROWS,
@@ -365,7 +378,155 @@ export function SettingsScreen({
             formatMembershipDate(membershipSnapshot.status.until),
           )
       : t.settings.account.free;
+  const membershipUntilLabel =
+    membershipSnapshot && membershipSnapshot.status.until > 0
+      ? formatMembershipDate(membershipSnapshot.status.until)
+      : undefined;
+  const membershipCanPurchase = canPurchaseMembership(platform, core);
+  const [membershipStoreProducts, setMembershipStoreProducts] = useState<
+    ReturnType<typeof indexMembershipProducts> | null
+  >(null);
+  const [membershipPurchasing, setMembershipPurchasing] = useState(false);
+  const [membershipRestoring, setMembershipRestoring] = useState(false);
+  const [membershipError, setMembershipError] = useState("");
+  const [membershipRestoreError, setMembershipRestoreError] = useState("");
+  const [membershipRestoreResult, setMembershipRestoreResult] = useState<
+    "restored" | "none" | null
+  >(null);
+  const [membershipNotice, setMembershipNotice] = useState("");
+  const membershipProductsRequested = useRef(false);
+  const membershipProducts = membershipProductsView(membershipStoreProducts);
   const permissionReading = useRef(false);
+
+  useEffect(() => {
+    if (
+      page !== "membership" ||
+      !membershipCanPurchase ||
+      membershipProductsRequested.current
+    ) {
+      return;
+    }
+    const purchases = platform.purchases;
+    if (!purchases || typeof purchases.products !== "function") {
+      return;
+    }
+    membershipProductsRequested.current = true;
+    void purchases
+      .products()
+      .then((list) => {
+        setMembershipStoreProducts(indexMembershipProducts(list));
+      })
+      .catch(() => {
+        membershipProductsRequested.current = false;
+      });
+  }, [page, membershipCanPurchase, platform]);
+
+  useEffect(() => {
+    if (page !== "membership") {
+      return;
+    }
+    setMembershipError("");
+    setMembershipRestoreError("");
+    setMembershipRestoreResult(null);
+    setMembershipNotice("");
+  }, [page]);
+
+  async function purchaseMembership(plan: MembershipPlan): Promise<void> {
+    if (membershipPurchasing || !membershipCanPurchase) {
+      return;
+    }
+    setMembershipPurchasing(true);
+    setMembershipError("");
+    setMembershipRestoreResult(null);
+    setMembershipNotice("");
+    const epoch = membershipStore.epoch;
+    try {
+      const outcome = await purchaseMembershipPlan(plan, {
+        core,
+        platform,
+        products: membershipStoreProducts,
+      });
+      if (outcome.result === "cancelled") {
+        return;
+      }
+      if (outcome.result === "pending") {
+        setMembershipNotice(membershipT.purchasePendingNotice);
+        return;
+      }
+      if (membershipStore.epoch !== epoch) {
+        return;
+      }
+      if (outcome.status) {
+        membershipStore.apply(outcome.status);
+      }
+      if (outcome.pendingConfirmation) {
+        setMembershipNotice(membershipT.purchaseStagedNotice);
+      } else if (!outcome.status) {
+        void refreshMembership(membershipStore, core);
+      }
+    } catch (failure) {
+      setMembershipError(
+        membershipErrorStrings(membershipErrorCode(failure), membershipLocale),
+      );
+    } finally {
+      setMembershipPurchasing(false);
+    }
+  }
+
+  async function restoreMembershipFromStore(): Promise<void> {
+    if (membershipRestoring || !membershipCanPurchase) {
+      return;
+    }
+    setMembershipRestoring(true);
+    setMembershipError("");
+    setMembershipRestoreError("");
+    setMembershipRestoreResult(null);
+    setMembershipNotice("");
+    const epoch = membershipStore.epoch;
+    try {
+      const outcome = await restoreMembershipPurchases({
+        core,
+        platform,
+        products: membershipStoreProducts,
+      });
+      if (membershipStore.epoch !== epoch) {
+        return;
+      }
+      if (outcome.status) {
+        membershipStore.apply(outcome.status);
+      }
+      if (
+        outcome.submitted > 0 ||
+        (outcome.status && outcome.status.until > Date.now())
+      ) {
+        setMembershipRestoreResult("restored");
+      } else if (outcome.pendingConfirmation) {
+        setMembershipNotice(membershipT.restoreStagedNotice);
+      } else {
+        setMembershipRestoreResult("none");
+      }
+    } catch (failure) {
+      setMembershipRestoreError(
+        membershipErrorStrings(membershipErrorCode(failure), membershipLocale),
+      );
+    } finally {
+      setMembershipRestoring(false);
+    }
+  }
+
+  async function openStoreMembershipManagement(): Promise<void> {
+    if (!membershipCanPurchase) {
+      return;
+    }
+    setMembershipError("");
+    try {
+      await openMembershipManagement(platform);
+    } catch (failure) {
+      setMembershipError(
+        membershipErrorStrings(membershipErrorCode(failure), membershipLocale),
+      );
+    }
+  }
 
   // Own profile (§5): read on page open (and on the root, where the account
   // card shows the nickname and avatar); every save replaces it with the
@@ -1559,6 +1720,11 @@ export function SettingsScreen({
             onLocked={onLocked}
             onExport={(kind) => setExportKind(kind)}
             onDeletingChange={setAccountDeleting}
+            membershipT={membershipT}
+            membershipPhase={membershipPhaseNow}
+            membershipUntilLabel={membershipUntilLabel}
+            membershipCanUpgrade={membershipCanPurchase}
+            onOpenMembership={() => setPage("membership")}
           />
         ) : null}
 
@@ -1870,7 +2036,29 @@ export function SettingsScreen({
             core={core}
             t={membershipT}
             platform={platform.kind}
-            canPurchase={false}
+            canPurchase={membershipCanPurchase}
+            products={membershipProducts}
+            purchasing={membershipPurchasing}
+            restoring={membershipRestoring}
+            error={membershipError}
+            restoreError={membershipRestoreError}
+            restoreResult={membershipRestoreResult}
+            notice={membershipNotice}
+            onPurchase={
+              membershipCanPurchase
+                ? (plan) => void purchaseMembership(plan)
+                : undefined
+            }
+            onRestore={
+              membershipCanPurchase
+                ? () => void restoreMembershipFromStore()
+                : undefined
+            }
+            onOpenStoreSubscriptions={
+              membershipCanPurchase
+                ? () => void openStoreMembershipManagement()
+                : undefined
+            }
             onOpenDoc={openDoc}
             backRef={membershipBackRef}
           />

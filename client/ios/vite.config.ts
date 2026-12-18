@@ -13,6 +13,20 @@ const host = process.env.TAURI_DEV_HOST;
 // literal false, so a normal bundle can never open demo behaviour.
 const demo = process.env.KEEL_DEMO === "1";
 
+// StoreKit product ids: final ASC ids by default, same env override names as
+// the Rust shell (`client/ios/src-tauri/src/purchases.rs`).
+const envProductId = (name: string): string | undefined => {
+  const value = process.env[name]?.trim();
+  return value && value.length > 0 ? value : undefined;
+};
+const quarterlyProductId =
+  envProductId("KEEL_MEMBERSHIP_QUARTERLY_PRODUCT_ID") ??
+  "keel.membership.quarterly";
+const annualProductId =
+  envProductId("KEEL_MEMBERSHIP_ANNUAL_PRODUCT_ID") ??
+  envProductId("KEEL_MEMBERSHIP_PRODUCT_ID") ??
+  "keel.membership.annual";
+
 /**
  * CFBundleVersion read from the iOS Info.plist at bundle time. The archive
  * wrapper injects the timestamp build number just before `tauri ios build`,
@@ -71,6 +85,8 @@ export default defineConfig({
     __APP_BUILD__: appBuild ? JSON.stringify(appBuild) : "undefined",
     // Unset KEEL_DEMO leaves the literal false: no demo branch survives.
     __KEEL_DEMO__: demo ? "true" : "false",
+    __MEMBERSHIP_QUARTERLY_PRODUCT_ID__: JSON.stringify(quarterlyProductId),
+    __MEMBERSHIP_ANNUAL_PRODUCT_ID__: JSON.stringify(annualProductId),
   },
   server: {
     port: 1420,

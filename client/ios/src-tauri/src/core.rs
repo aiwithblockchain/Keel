@@ -932,6 +932,21 @@ impl CoreState {
         }
     }
 
+    /// App data root for shell-owned state files (for example the purchases
+    /// pending-membership store). Fails closed with `INTERNAL` like media.
+    pub fn app_data_dir(&self) -> Result<PathBuf, CommandError> {
+        match &self.inner.data_dir {
+            Ok(dir) => Ok(dir.clone()),
+            Err(_) => Err(error::internal()),
+        }
+    }
+
+    /// Tauri handle once attached by shell setup, used by P5 purchase
+    /// notifications to wake the WebView for pending StoreKit drains.
+    pub(crate) fn app_handle(&self) -> Option<tauri::AppHandle> {
+        self.inner.app.get().cloned()
+    }
+
     /// Read-only accessor for the process-wide fence: it clones the existing
     /// `inner.gate` and never constructs a gate. Shell media writers stage
     /// drafts under this same instance (design §5.3④); a second gate over the
@@ -942,6 +957,15 @@ impl CoreState {
 
     pub fn vault_unlocked(&self) -> bool {
         self.inner.is_unlocked()
+    }
+
+    /// StoreKit network entry points need an unlocked vault and the P0 network
+    /// gate open; both failures are fail-closed codes (`VAULT_LOCKED` /
+    /// `NETWORK`).
+    pub fn ensure_purchases_available(&self) -> Result<(), CommandError> {
+        self.ensure_unlocked()?;
+        let session = self.inner.session()?;
+        session.network_gate().require_enabled()
     }
 
     /// Fails closed after a media command that finished while the vault
@@ -1222,6 +1246,7 @@ impl CoreState {
     /// the background lifecycle bridge / fail-closed lock.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub(crate) fn handle_native_will_resign_active(&self, app: tauri::AppHandle) {
+        crate::purchases::on_background();
         self.inner
             .handle_native_will_resign_active_with(|| {
                 let _ = app.emit(APP_BACKGROUND_EVENT, ());
@@ -1242,6 +1267,9 @@ impl CoreState {
         inner.handle_native_became_active_with(move || {
             let _ = app.emit(APP_ACTIVE_EVENT, ());
         });
+        // Returning to the foreground replays any staged membership
+        // submissions once the vault/network are usable.
+        crate::purchases::request_replay(self.clone());
     }
 
     /// Opens the P0 network gate. The shared UI calls it once Home is on
@@ -1255,6 +1283,9 @@ impl CoreState {
             .map_err(|_| error::internal())??;
         if response.enabled {
             self.inner.resume_messaging();
+            // The gate just opened; replay any membership submission staged
+            // while it was closed.
+            crate::purchases::request_replay(self.clone());
         }
         Ok(response)
     }
@@ -2091,8 +2122,29 @@ impl CoreInner {
         if result.is_ok() {
             self.soft_locked.store(false, Ordering::SeqCst);
             self.app_locked_reported.store(false, Ordering::SeqCst);
+        } else {
+            // A duress unlock wipes the keystore inside the kernel; clear any
+            // staged StoreKit submissions so they can never replay under a
+            // later account/vault in this process.
+            self.clear_purchases_after_wipe();
         }
         result
+    }
+
+    /// Clears the pending-membership store and cancels replay when the
+    /// keystore is gone or marked wipe-pending (duress wipe / failed wipe).
+    fn clear_purchases_after_wipe(&self) {
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return;
+        };
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        let wiped = !keystore.exists() || with_suffix(&keystore, ".wipe-pending").exists();
+        if !wiped {
+            return;
+        }
+        if crate::purchases::clear_pending_store(dir).is_err() {
+            log_warn("account wipe: pending membership store could not be cleared");
+        }
     }
 
     /// First enable step. The existing-wrap flag decides whether the platform
@@ -3401,6 +3453,8 @@ impl CoreInner {
     /// WebView clear is best effort and never blocks the erase.
     fn erase_local_data(&self) -> Result<(), CommandError> {
         let _guard = lock(&self.erase_ops);
+        // Stop any pending membership replay before deleting its store.
+        crate::purchases::cancel_replay();
         // Stay blocked from the first step; only a fully complete erase may
         // lift the block (and a restart retries whatever failed).
         self.erase_failed.store(true, Ordering::SeqCst);
@@ -3477,6 +3531,10 @@ impl CoreInner {
             }
             if !remove_media_objects_dir(dir) {
                 log_warn("account erase: media ciphertext store could not be cleared");
+                complete = false;
+            }
+            if crate::purchases::clear_pending_store(dir).is_err() {
+                log_warn("account erase: pending membership store could not be cleared");
                 complete = false;
             }
             for path in [
@@ -3664,6 +3722,7 @@ impl CoreInner {
             return;
         };
         let _cleanup = lock(&self.cleanup_ops);
+        crate::purchases::cancel_replay();
         let mut complete = true;
         if cache_view_clear_locked(&lease, &db).is_err() {
             complete = false;
@@ -3672,6 +3731,9 @@ impl CoreInner {
             complete = false;
         }
         if !remove_media_objects_dir(dir) {
+            complete = false;
+        }
+        if crate::purchases::clear_pending_store(dir).is_err() {
             complete = false;
         }
         let mut removed = 0u32;
@@ -5706,6 +5768,9 @@ mod tests {
         write_file(&journal, &[9; 4]);
         let temp = write_file(&secure.join(".settings-4242-1.tmp"), b"{}");
         write_file(&settings, b"{}");
+        let pending_membership =
+            write_file(&secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE), b"[]");
+        let pending_temp = write_file(&secure.join(".pending-membership-4242-0.tmp"), b"[]");
         assert!(keystore.exists());
         assert!(inner.session().expect("session").network_enable().expect("enable").enabled);
 
@@ -5715,7 +5780,19 @@ mod tests {
             !cached.db().is_open(),
             "the erase closes the cached SQLite handle before deleting it"
         );
-        for path in [&db, &wal, &shm, &journal, &settings, &temp, &kernel, &received, &draft] {
+        for path in [
+            &db,
+            &wal,
+            &shm,
+            &journal,
+            &settings,
+            &temp,
+            &kernel,
+            &received,
+            &draft,
+            &pending_membership,
+            &pending_temp,
+        ] {
             assert!(!path.exists(), "{} must be gone", path.display());
         }
         assert_eq!(
@@ -5801,6 +5878,9 @@ mod tests {
         // directory with the same prefix is left alone.
         let temp = write_file(&secure.join(".settings-321-1.tmp"), b"{}");
         std::fs::create_dir(secure.join(".settings-dir.tmp")).unwrap();
+        let pending_membership =
+            write_file(&secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE), b"[]");
+        let pending_temp = write_file(&secure.join(".pending-membership-321-0.tmp"), b"[]");
         let sentinel = write_file(&dir.join("sentinel.bin"), b"keep");
         std::os::unix::fs::symlink(&sentinel, secure.join(".settings-link.tmp")).unwrap();
 
@@ -5813,6 +5893,8 @@ mod tests {
         assert!(!settings.exists());
         assert!(!kernel.exists());
         assert!(!received.exists());
+        assert!(!pending_membership.exists(), "pending membership store is swept");
+        assert!(!pending_temp.exists(), "pending membership temp is swept");
         assert!(!temp.exists(), "a stale settings temp is swept");
         assert!(
             secure.join(".settings-link.tmp").exists(),
@@ -5824,11 +5906,16 @@ mod tests {
         // A live keystore means a real account: nothing is touched.
         write_file(&db, &[6]);
         write_file(&settings, b"{}");
+        write_file(&pending_membership, b"[]");
         let keystore = write_file(&secure.join(KEYSTORE_FILE), &[7]);
         inner.cleanup_residual_account_data();
         assert!(keystore.exists());
         assert!(db.exists());
         assert!(settings.exists());
+        assert!(
+            pending_membership.exists(),
+            "a live account keeps its pending membership store"
+        );
 
         // A zero-length keystore is damage, not an erased account: keep data.
         std::fs::write(&keystore, b"").unwrap();
@@ -6846,6 +6933,56 @@ mod tests {
         assert_eq!(events.order(), vec!["soft-locked", "app-active"]);
         assert!(events.app_locked().is_empty());
         drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_wipe_clears_pending_membership_store() {
+        let (dir, inner, _clock, _events) = imported_core("duress-pending-store");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        let secure = dir.join(SECURE_DIR);
+        let pending =
+            write_file(&secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE), b"[]");
+        let pending_temp = write_file(&secure.join(".pending-membership-99-0.tmp"), b"[]");
+
+        let error = inner.unlock(DURESS).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(!pending.exists(), "duress wipe clears the pending store");
+        assert!(!pending_temp.exists(), "duress wipe clears pending temps");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purchases_gate_fails_closed_when_network_gate_closed_or_vault_locked() {
+        let (dir, inner, _clock, _events) = imported_core("purchases-gate");
+        let inner = Arc::new(inner);
+        let state = CoreState { inner };
+        assert_eq!(
+            state.ensure_purchases_available().unwrap_err().code,
+            ErrorCode::Network,
+            "the default-closed network gate blocks StoreKit calls"
+        );
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("enable");
+        assert!(state.ensure_purchases_available().is_ok());
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(
+            state.ensure_purchases_available().unwrap_err().code,
+            ErrorCode::VaultLocked,
+            "a locked vault blocks StoreKit calls"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

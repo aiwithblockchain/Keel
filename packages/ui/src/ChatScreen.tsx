@@ -71,11 +71,20 @@ import { messageExpiry, type MessageExpiryEvent } from "./messageExpiry.ts";
 import { MembershipPaywall } from "./MembershipPaywall.tsx";
 import {
   formatMembershipDate,
+  membershipErrorStrings,
   membershipStrings,
 } from "./membershipI18n.ts";
 import {
+  canPurchaseMembership,
+  indexMembershipProducts,
+  membershipErrorCode,
+  purchaseMembershipPlan,
+  restoreMembershipPurchases,
+} from "./membershipPurchase.ts";
+import {
   gateMediaSend,
   membershipEnforced,
+  membershipRefreshFailed,
   refreshMembership,
 } from "./membershipState.ts";
 import { historyAfterRefresh, locateOutcome, messageDomId } from "./messageLocate.ts";
@@ -290,6 +299,7 @@ export function ChatScreen({
     membership.getSnapshot,
   );
   const membershipT = membershipStrings(locale);
+  const membershipCanPurchase = canPurchaseMembership(platform, core);
   const mounted = useRef(true);
   const messagesRef = useRef<Message[]>([]);
   const addressRef = useRef(address);
@@ -378,6 +388,14 @@ export function ChatScreen({
   const [messageToast, setMessageToast] = useState("");
   const [limitToast, setLimitToast] = useState("");
   const [memberToast, setMemberToast] = useState("");
+  const [paywallProducts, setPaywallProducts] = useState<
+    ReturnType<typeof indexMembershipProducts> | null
+  >(null);
+  const [paywallBusy, setPaywallBusy] = useState(false);
+  const [paywallError, setPaywallError] = useState("");
+  const [paywallCheckingFailed, setPaywallCheckingFailed] = useState(false);
+  const [paywallRetrying, setPaywallRetrying] = useState(false);
+  const paywallProductsRequested = useRef(false);
   // Contact page (§5): the peer profile is read on open and refreshed with
   // new messages; the page itself replaces the chat while it is open.
   const [contactOpen, setContactOpen] = useState(false);
@@ -658,6 +676,183 @@ export function ChatScreen({
   }, [core, membership, platform.kind]);
   const membershipRequiredRef = useRef(handleMembershipRequired);
   membershipRequiredRef.current = handleMembershipRequired;
+
+  // Load store products so the paywall can show the App Store's localized
+  // price; a failed read is retried when the paywall opens or connectivity
+  // returns.
+  useEffect(() => {
+    if (!membershipCanPurchase || paywallProductsRequested.current) {
+      return;
+    }
+    const purchases = platform.purchases;
+    if (!purchases || typeof purchases.products !== "function") {
+      return;
+    }
+    paywallProductsRequested.current = true;
+    void purchases
+      .products()
+      .then((list) => {
+        if (mounted.current) {
+          setPaywallProducts(indexMembershipProducts(list));
+        }
+      })
+      .catch(() => {
+        paywallProductsRequested.current = false;
+      });
+  }, [membershipCanPurchase, online, paywallOpen, platform]);
+
+  // Opening the paywall with no cached entitlement triggers one status read so
+  // a failed first read turns into the retry state instead of endless CHECKING.
+  useEffect(() => {
+    if (!paywallOpen) {
+      setPaywallCheckingFailed(false);
+      return;
+    }
+    setPaywallError("");
+    let active = true;
+    if (membership.getSnapshot() === null) {
+      setPaywallCheckingFailed(false);
+      void refreshMembership(membership, core).then(() => {
+        if (active && mounted.current) {
+          setPaywallCheckingFailed(membershipRefreshFailed(membership));
+        }
+      });
+    } else {
+      setPaywallCheckingFailed(false);
+    }
+    return () => {
+      active = false;
+    };
+  }, [paywallOpen, membership, core]);
+
+  const retryPaywallMembership = useCallback(async () => {
+    setPaywallRetrying(true);
+    try {
+      await refreshMembership(membership, core);
+      if (mounted.current) {
+        setPaywallCheckingFailed(membershipRefreshFailed(membership));
+      }
+    } finally {
+      if (mounted.current) {
+        setPaywallRetrying(false);
+      }
+    }
+  }, [core, membership]);
+
+  const purchaseFromPaywall = useCallback(async () => {
+    if (paywallBusy || !membershipCanPurchase) {
+      return;
+    }
+    setPaywallBusy(true);
+    setPaywallError("");
+    const epoch = membership.epoch;
+    try {
+      const outcome = await purchaseMembershipPlan("annual", {
+        core,
+        platform,
+        products: paywallProducts,
+      });
+      if (outcome.result === "cancelled") {
+        return;
+      }
+      if (outcome.result === "pending") {
+        if (mounted.current) {
+          setMemberToast(membershipT.purchasePendingNotice);
+          setPaywallOpen(false);
+        }
+        return;
+      }
+      if (membership.epoch !== epoch) {
+        return;
+      }
+      if (outcome.status) {
+        membership.apply(outcome.status);
+      }
+      if (outcome.pendingConfirmation) {
+        if (mounted.current) {
+          setMemberToast(membershipT.purchaseStagedNotice);
+        }
+      } else if (!outcome.status) {
+        void refreshMembership(membership, core);
+      }
+      if (mounted.current) {
+        setPaywallOpen(false);
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setPaywallError(
+          membershipErrorStrings(membershipErrorCode(failure), locale),
+        );
+      }
+    } finally {
+      if (mounted.current) {
+        setPaywallBusy(false);
+      }
+    }
+  }, [
+    core,
+    locale,
+    membership,
+    membershipCanPurchase,
+    membershipT,
+    paywallBusy,
+    paywallProducts,
+    platform,
+  ]);
+
+  const restoreFromPaywall = useCallback(async () => {
+    if (paywallBusy || !membershipCanPurchase) {
+      return;
+    }
+    setPaywallBusy(true);
+    setPaywallError("");
+    const epoch = membership.epoch;
+    try {
+      const outcome = await restoreMembershipPurchases({
+        core,
+        platform,
+        products: paywallProducts,
+      });
+      if (membership.epoch !== epoch) {
+        return;
+      }
+      if (outcome.status) {
+        membership.apply(outcome.status);
+      }
+      if (mounted.current) {
+        if (
+          outcome.submitted > 0 ||
+          (outcome.status && outcome.status.until > Date.now())
+        ) {
+          setMemberToast(membershipT.restored);
+        } else if (outcome.pendingConfirmation) {
+          setMemberToast(membershipT.restoreStagedNotice);
+        } else {
+          setMemberToast(membershipT.restoreNone);
+        }
+        setPaywallOpen(false);
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setPaywallError(
+          membershipErrorStrings(membershipErrorCode(failure), locale),
+        );
+      }
+    } finally {
+      if (mounted.current) {
+        setPaywallBusy(false);
+      }
+    }
+  }, [
+    core,
+    locale,
+    membership,
+    membershipCanPurchase,
+    membershipT,
+    paywallBusy,
+    paywallProducts,
+    platform,
+  ]);
 
   // Queue events fan out by address: this page only sees its own bucket, and
   // unmounting removes just its listeners. Accepted events always refresh
@@ -4148,8 +4343,20 @@ export function ChatScreen({
                     ? formatMembershipDate(snapshot.status.until)
                     : undefined
                 }
-                product={null}
-                canPurchase={false}
+                product={paywallProducts?.annual ?? null}
+                canPurchase={membershipCanPurchase}
+                busy={paywallBusy}
+                offline={!online}
+                checkingFailed={paywallCheckingFailed}
+                retrying={paywallRetrying}
+                error={paywallError}
+                onUpgrade={() => void purchaseFromPaywall()}
+                onRetry={() => void retryPaywallMembership()}
+                onRestore={
+                  membershipCanPurchase
+                    ? () => void restoreFromPaywall()
+                    : undefined
+                }
                 onClose={() => setPaywallOpen(false)}
               />
             );

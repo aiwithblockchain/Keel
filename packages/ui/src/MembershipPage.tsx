@@ -52,8 +52,10 @@ export function MembershipPage({
   error = "",
   restoreError = "",
   restoreResult = null,
+  notice = "",
   onPurchase,
   onRestore,
+  onOpenStoreSubscriptions,
   onOpenDoc,
   backRef,
 }: {
@@ -71,8 +73,11 @@ export function MembershipPage({
   /** Localized restore failure text; empty when nothing failed. */
   restoreError?: string;
   restoreResult?: "restored" | "none" | null;
+  /** Localized pending/staged purchase or restore notice; empty hides it. */
+  notice?: string;
   onPurchase?: (plan: MembershipPlan) => void;
   onRestore?: () => void;
+  onOpenStoreSubscriptions?: () => void;
   onOpenDoc?: (doc: "terms" | "privacy") => void;
   /** Settings owns system back; an open Manage dialog closes before the page. */
   backRef?: { current: (() => boolean) | null };
@@ -364,6 +369,11 @@ export function MembershipPage({
           {t.offlineNote}
         </p>
       ) : null}
+      {notice ? (
+        <p className="membership-note" role="status">
+          {notice}
+        </p>
+      ) : null}
 
       {mobileStore ? (
         <>
@@ -491,6 +501,18 @@ export function MembershipPage({
             {untilLabel ? <p>{t.memberUntil(untilLabel)}</p> : null}
             <p>{t.manageNote}</p>
             <div className="dialog-actions">
+              {onOpenStoreSubscriptions ? (
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={() => {
+                    closeManage();
+                    onOpenStoreSubscriptions();
+                  }}
+                >
+                  {t.manageInStore}
+                </button>
+              ) : null}
               <button
                 className="secondary"
                 type="button"

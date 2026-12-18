@@ -1,0 +1,769 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import type {
+  AppStoreVerifyRequest,
+  MembershipStatus,
+  PendingPurchaseTransaction,
+  PlatformAdapter,
+  PurchaseAdapter,
+  PurchaseProduct,
+} from "@keel/contracts";
+
+import {
+  MEMBERSHIP_PRODUCT_IDS,
+} from "@keel/contracts";
+
+import {
+  MEMBERSHIP_STRINGS,
+  membershipErrorStrings,
+  membershipStrings,
+} from "../src/membershipI18n.ts";
+import {
+  MembershipFlowError,
+  canPurchaseMembership,
+  drainPendingStoreTransactions,
+  indexMembershipProducts,
+  isPermanentMembershipError,
+  membershipErrorCode,
+  membershipProductsView,
+  openMembershipManagement,
+  purchaseMembershipPlan,
+  restoreMembershipPurchases,
+  startPendingStoreDrain,
+  type PendingStoreOutcome,
+} from "../src/membershipPurchase.ts";
+
+function status(overrides: Partial<MembershipStatus> = {}): MembershipStatus {
+  return { active: true, until: 4_000_000, tier: "annual", source: "ios", ...overrides };
+}
+
+function product(
+  id: string,
+  periodUnit: PurchaseProduct["periodUnit"],
+  displayPrice = "$1.00",
+): PurchaseProduct {
+  return { id, periodUnit, displayPrice };
+}
+
+function fakePlatform(
+  adapter: PurchaseAdapter | undefined,
+  kind: PlatformAdapter["kind"] = "ios",
+): Pick<
+  PlatformAdapter,
+  "kind" | "purchases" | "getAppState" | "subscribeAppState"
+> {
+  return {
+    kind,
+    ...(adapter ? { purchases: adapter } : {}),
+    getAppState: () => "active",
+    subscribeAppState: () => () => undefined,
+  };
+}
+
+function fakeAdapter(overrides: Partial<PurchaseAdapter> = {}): PurchaseAdapter {
+  return {
+    products: async () => [],
+    purchase: async () => ({ result: "cancelled" }),
+    restore: async () => ({ transactionIds: [], originalTransactionIds: [] }),
+    manageSubscriptions: async () => undefined,
+    takePendingTransactions: async () => [],
+    ...overrides,
+  };
+}
+
+interface CoreSpy {
+  core: {
+    membershipStatus: () => Promise<MembershipStatus>;
+    membershipAppAccountToken: () => Promise<{ token: string }>;
+    membershipSubmitAppstore: (
+      request: AppStoreVerifyRequest,
+    ) => Promise<MembershipStatus>;
+  };
+  calls: {
+    token: number;
+    submit: AppStoreVerifyRequest[];
+    status: number;
+  };
+}
+
+function coreSpy(
+  options: {
+    token?: string;
+    submitError?: unknown;
+    statusError?: unknown;
+    confirm?: MembershipStatus;
+  } = {},
+): CoreSpy {
+  const calls = { token: 0, submit: [] as AppStoreVerifyRequest[], status: 0 };
+  return {
+    calls,
+    core: {
+      membershipAppAccountToken: async () => {
+        calls.token += 1;
+        return { token: options.token ?? "app-token" };
+      },
+      membershipSubmitAppstore: async (request) => {
+        calls.submit.push(request);
+        if (options.submitError !== undefined) {
+          throw options.submitError;
+        }
+        return status();
+      },
+      membershipStatus: async () => {
+        calls.status += 1;
+        if (options.statusError !== undefined) {
+          throw options.statusError;
+        }
+        return options.confirm ?? status({ until: 9_000_000 });
+      },
+    },
+  };
+}
+
+test("store products map onto plans by billing period, not by product id", () => {
+  const indexed = indexMembershipProducts([
+    product("custom.q", "quarter", "$105.99"),
+    product("keel.membership.annual", "year", "$359.99"),
+  ]);
+  assert.equal(indexed.quarterly?.id, "custom.q");
+  assert.equal(indexed.annual?.displayPrice, "$359.99");
+  assert.deepEqual(membershipProductsView(indexed), {
+    quarterly: { displayPrice: "$105.99" },
+    annual: { displayPrice: "$359.99" },
+  });
+  assert.equal(membershipProductsView(null), null);
+  assert.equal(membershipProductsView({}), null);
+});
+
+test("purchases stay iOS-only and require the adapter and core commands", () => {
+  const adapter = fakeAdapter();
+  const core = coreSpy().core;
+  assert.equal(canPurchaseMembership(fakePlatform(adapter, "ios"), core), true);
+  assert.equal(
+    canPurchaseMembership(fakePlatform(adapter, "android"), core),
+    false,
+  );
+  assert.equal(
+    canPurchaseMembership(fakePlatform(adapter, "macos"), core),
+    false,
+  );
+  assert.equal(canPurchaseMembership(fakePlatform(undefined, "ios"), core), false);
+  assert.equal(
+    canPurchaseMembership(fakePlatform(adapter, "ios"), {}),
+    false,
+  );
+});
+
+test("a successful purchase runs token → purchase → submit → GET confirm", async () => {
+  const calls: string[] = [];
+  const adapter = fakeAdapter({
+    purchase: async (productId, appAccountToken) => {
+      calls.push(`purchase:${productId}:${appAccountToken}`);
+      return {
+        result: "purchased",
+        transactionId: "tx-1",
+        originalTransactionId: "orig-1",
+      };
+    },
+  });
+  const spy = coreSpy({ confirm: status({ until: 9_000_000 }) });
+  const outcome = await purchaseMembershipPlan("annual", {
+    core: spy.core,
+    platform: fakePlatform(adapter),
+    products: { annual: product("actual.annual", "year", "$359.99") },
+  });
+  assert.equal(outcome.result, "purchased");
+  if (outcome.result === "purchased") {
+    assert.equal(outcome.pendingConfirmation, false);
+    assert.equal(outcome.status?.until, 9_000_000);
+  }
+  assert.deepEqual(spy.calls.submit, [{ transactionId: "tx-1" }]);
+  assert.equal(spy.calls.status, 1);
+  assert.deepEqual(calls, ["purchase:actual.annual:app-token"]);
+});
+
+test("without loaded products the purchase falls back to the contract id", async () => {
+  const ids: string[] = [];
+  const adapter = fakeAdapter({
+    purchase: async (productId) => {
+      ids.push(productId);
+      return { result: "cancelled" };
+    },
+  });
+  const spy = coreSpy();
+  const outcome = await purchaseMembershipPlan("quarterly", {
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.deepEqual(outcome, { result: "cancelled" });
+  assert.deepEqual(ids, [MEMBERSHIP_PRODUCT_IDS.quarterly]);
+  assert.equal(spy.calls.submit.length, 0);
+});
+
+test("cancelled and pending purchases never submit a transaction", async () => {
+  const spy = coreSpy();
+  for (const result of ["cancelled", "pending"] as const) {
+    const adapter = fakeAdapter({
+      purchase: async () => ({ result }),
+    });
+    const outcome = await purchaseMembershipPlan("annual", {
+      core: spy.core,
+      platform: fakePlatform(adapter),
+    });
+    assert.deepEqual(outcome, { result });
+  }
+  assert.equal(spy.calls.submit.length, 0);
+  assert.equal(spy.calls.status, 0);
+});
+
+test("a transient submission failure reports a staged confirmation", async () => {
+  const adapter = fakeAdapter({
+    purchase: async () => ({
+      result: "purchased",
+      transactionId: "tx-net",
+      originalTransactionId: "orig-net",
+    }),
+  });
+  const spy = coreSpy({ submitError: { code: "NETWORK" } });
+  const outcome = await purchaseMembershipPlan("annual", {
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.deepEqual(outcome, {
+    result: "purchased",
+    status: null,
+    pendingConfirmation: true,
+  });
+  assert.equal(spy.calls.status, 0);
+});
+
+test("permanent submission failures reject with their code (409/400)", async () => {
+  for (const code of ["MEMBERSHIP_CONFLICT", "INVALID_INPUT"]) {
+    const adapter = fakeAdapter({
+      purchase: async () => ({
+        result: "purchased",
+        transactionId: "tx-perm",
+        originalTransactionId: "orig-perm",
+      }),
+    });
+    const spy = coreSpy({ submitError: { code } });
+    await assert.rejects(
+      () =>
+        purchaseMembershipPlan("annual", {
+          core: spy.core,
+          platform: fakePlatform(adapter),
+        }),
+      (failure: unknown) => membershipErrorCode(failure) === code,
+    );
+    assert.equal(
+      membershipErrorStrings(code),
+      code === "MEMBERSHIP_CONFLICT"
+        ? MEMBERSHIP_STRINGS.en.errorConflict
+        : MEMBERSHIP_STRINGS.en.errorGeneric,
+    );
+  }
+  assert.equal(isPermanentMembershipError({ code: "MEMBERSHIP_CONFLICT" }), true);
+  assert.equal(isPermanentMembershipError({ code: "INVALID_INPUT" }), true);
+  assert.equal(isPermanentMembershipError({ code: "NETWORK" }), false);
+  assert.equal(isPermanentMembershipError(undefined), false);
+});
+
+test("error codes normalize strings, objects and flow errors", () => {
+  assert.equal(membershipErrorCode("NETWORK"), "NETWORK");
+  assert.equal(membershipErrorCode({ code: "AUTH_FAILED" }), "AUTH_FAILED");
+  assert.equal(membershipErrorCode(new MembershipFlowError("INTERNAL")), "INTERNAL");
+  assert.equal(membershipErrorCode(new Error("boom")), "INTERNAL");
+  assert.equal(
+    membershipErrorStrings("NETWORK"),
+    MEMBERSHIP_STRINGS.en.errorNetwork,
+  );
+  assert.equal(
+    membershipErrorStrings("NETWORK", "zh-Hans"),
+    MEMBERSHIP_STRINGS["zh-Hans"].errorNetwork,
+  );
+});
+
+test("restore submits each original transaction once and drains pending updates", async () => {
+  const submitted: AppStoreVerifyRequest[] = [];
+  const adapter = fakeAdapter({
+    restore: async () => ({
+      transactionIds: ["tx-a", "tx-b"],
+      originalTransactionIds: [" orig-1 ", "orig-1", "", "orig-2"],
+    }),
+    takePendingTransactions: async (): Promise<PendingPurchaseTransaction[]> => [
+      { transactionId: "tx-update-1", originalTransactionId: "orig-3" },
+      { transactionId: "tx-update-1", originalTransactionId: "orig-3" },
+    ],
+  });
+  const spy = coreSpy({ confirm: status({ until: 12_000_000 }) });
+  spy.core.membershipSubmitAppstore = async (request) => {
+    submitted.push(request);
+    return status({ until: 5_000_000 });
+  };
+  const outcome = await restoreMembershipPurchases({
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.deepEqual(submitted, [
+    { originalTransactionId: "orig-1" },
+    { originalTransactionId: "orig-2" },
+    { transactionId: "tx-update-1" },
+  ]);
+  assert.equal(outcome.submitted, 3);
+  assert.equal(outcome.pendingConfirmation, false);
+  assert.equal(outcome.status?.until, 12_000_000);
+  assert.equal(spy.calls.status, 1);
+});
+
+test("restore with nothing to restore does not call the server", async () => {
+  const adapter = fakeAdapter();
+  const spy = coreSpy();
+  const outcome = await restoreMembershipPurchases({
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.deepEqual(outcome, {
+    submitted: 0,
+    pendingConfirmation: false,
+    status: null,
+  });
+  assert.equal(spy.calls.submit.length, 0);
+  assert.equal(spy.calls.status, 0);
+});
+
+test("restore reports staged confirmation when submission is transient", async () => {
+  const adapter = fakeAdapter({
+    restore: async () => ({
+      transactionIds: [],
+      originalTransactionIds: ["orig-net"],
+    }),
+  });
+  const spy = coreSpy({ submitError: { code: "NETWORK" } });
+  const outcome = await restoreMembershipPurchases({
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.equal(outcome.submitted, 0);
+  assert.equal(outcome.pendingConfirmation, true);
+});
+
+test("restore skips a permanently conflicted original and still submits later ones", async () => {
+  const submitted: AppStoreVerifyRequest[] = [];
+  const adapter = fakeAdapter({
+    restore: async () => ({
+      transactionIds: [],
+      originalTransactionIds: ["orig-bad", "orig-good"],
+    }),
+  });
+  const spy = coreSpy({ confirm: status({ until: 12_000_000 }) });
+  spy.core.membershipSubmitAppstore = async (request) => {
+    submitted.push(request);
+    if (request.originalTransactionId === "orig-bad") {
+      throw { code: "MEMBERSHIP_CONFLICT" };
+    }
+    return status({ until: 5_000_000 });
+  };
+  const outcome = await restoreMembershipPurchases({
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.deepEqual(submitted, [
+    { originalTransactionId: "orig-bad" },
+    { originalTransactionId: "orig-good" },
+  ]);
+  assert.equal(outcome.submitted, 1);
+  assert.equal(outcome.pendingConfirmation, false);
+  assert.equal(outcome.status?.until, 12_000_000);
+  assert.equal(spy.calls.status, 1);
+});
+
+test("restore rejects with the first permanent failure when every original conflicts", async () => {
+  const adapter = fakeAdapter({
+    restore: async () => ({
+      transactionIds: [],
+      originalTransactionIds: ["orig-bad", "orig-bad-2"],
+    }),
+  });
+  const spy = coreSpy();
+  let calls = 0;
+  spy.core.membershipSubmitAppstore = async () => {
+    calls += 1;
+    throw { code: calls === 1 ? "MEMBERSHIP_CONFLICT" : "INVALID_INPUT" };
+  };
+  await assert.rejects(
+    restoreMembershipPurchases({
+      core: spy.core,
+      platform: fakePlatform(adapter),
+    }),
+    (error: unknown) => membershipErrorCode(error) === "MEMBERSHIP_CONFLICT",
+  );
+  assert.equal(calls, 2);
+});
+
+test("restore does not throw when a conflict is paired with a transient staging", async () => {
+  const adapter = fakeAdapter({
+    restore: async () => ({
+      transactionIds: [],
+      originalTransactionIds: ["orig-bad", "orig-net"],
+    }),
+  });
+  const spy = coreSpy();
+  let calls = 0;
+  spy.core.membershipSubmitAppstore = async () => {
+    calls += 1;
+    if (calls === 1) {
+      throw { code: "MEMBERSHIP_CONFLICT" };
+    }
+    throw { code: "NETWORK" };
+  };
+  const outcome = await restoreMembershipPurchases({
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.equal(calls, 2);
+  assert.equal(outcome.submitted, 0);
+  assert.equal(outcome.pendingConfirmation, true);
+});
+
+test("pending store updates drain once and tolerate missing adapters", async () => {
+  const absent = await drainPendingStoreTransactions({
+    core: coreSpy().core,
+    platform: fakePlatform(undefined),
+  });
+  assert.deepEqual(absent, {
+    submitted: 0,
+    pendingConfirmation: false,
+    status: null,
+  });
+  const noMethod = await drainPendingStoreTransactions({
+    core: coreSpy().core,
+    platform: fakePlatform({
+      ...fakeAdapter(),
+      takePendingTransactions: undefined,
+    }),
+  });
+  assert.equal(noMethod.submitted, 0);
+
+  const submitted: AppStoreVerifyRequest[] = [];
+  const spy = coreSpy();
+  spy.core.membershipSubmitAppstore = async (request) => {
+    submitted.push(request);
+    return status();
+  };
+  const adapter = fakeAdapter({
+    takePendingTransactions: async () => [
+      { transactionId: "tx-1", originalTransactionId: "orig-1" },
+      { transactionId: "tx-1", originalTransactionId: "orig-1" },
+      { transactionId: "tx-2", originalTransactionId: "orig-2" },
+    ],
+  });
+  const outcome = await drainPendingStoreTransactions({
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.deepEqual(submitted, [
+    { transactionId: "tx-1" },
+    { transactionId: "tx-2" },
+  ]);
+  assert.equal(outcome.submitted, 2);
+  assert.equal(outcome.pendingConfirmation, false);
+});
+
+test("a permanently rejected queued transaction does not block the rest", async () => {
+  const submitted: AppStoreVerifyRequest[] = [];
+  const spy = coreSpy();
+  let call = 0;
+  spy.core.membershipSubmitAppstore = async (request) => {
+    call += 1;
+    submitted.push(request);
+    if (call === 1) {
+      throw { code: "MEMBERSHIP_CONFLICT" };
+    }
+    return status();
+  };
+  const adapter = fakeAdapter({
+    takePendingTransactions: async () => [
+      { transactionId: "tx-bad", originalTransactionId: "orig-bad" },
+      { transactionId: "tx-good", originalTransactionId: "orig-good" },
+    ],
+  });
+  const outcome = await drainPendingStoreTransactions({
+    core: spy.core,
+    platform: fakePlatform(adapter),
+  });
+  assert.deepEqual(submitted, [
+    { transactionId: "tx-bad" },
+    { transactionId: "tx-good" },
+  ]);
+  assert.equal(outcome.submitted, 1);
+  assert.equal(outcome.status?.active, true);
+});
+
+test("a pending drain blocked by the locked vault resumes after the unlock notification", async () => {
+  let attempts = 0;
+  let pendingNotify: (() => void) | undefined;
+  const adapter: PurchaseAdapter = {
+    ...fakeAdapter(),
+    takePendingTransactions: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw { code: "VAULT_LOCKED" };
+      }
+      return [
+        { transactionId: "tx-after-unlock", originalTransactionId: "orig-after-unlock" },
+      ];
+    },
+    subscribePendingTransactions: (listener) => {
+      pendingNotify = listener;
+      return () => {
+        pendingNotify = undefined;
+      };
+    },
+  };
+  const platform = {
+    kind: "ios" as const,
+    purchases: adapter,
+    getAppState: () => "active" as const,
+    subscribeAppState: () => () => undefined,
+  };
+  const submitted: AppStoreVerifyRequest[] = [];
+  const spy = coreSpy({ confirm: status({ until: 12_000_000 }) });
+  spy.core.membershipSubmitAppstore = async (request) => {
+    submitted.push(request);
+    return status({ until: 5_000_000 });
+  };
+  const outcomes: PendingStoreOutcome[] = [];
+  const controller = startPendingStoreDrain({
+    core: spy.core,
+    platform,
+    onOutcome: (outcome) => outcomes.push(outcome),
+    retryDelaysMs: [60_000],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempts, 1, "a locked vault fails closed instead of staging");
+  assert.equal(outcomes.length, 0);
+  assert.equal(typeof pendingNotify, "function");
+
+  pendingNotify?.();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempts, 2, "unlock notification retries the drain");
+  assert.deepEqual(submitted, [{ transactionId: "tx-after-unlock" }]);
+  assert.equal(outcomes.length, 1);
+  assert.equal(outcomes[0].submitted, 1);
+  assert.equal(outcomes[0].status?.until, 12_000_000);
+  controller.stop();
+});
+
+test("a pending drain waits for foreground activation and ignores background events", async () => {
+  let attempts = 0;
+  let appStateListener: ((state: "active" | "background") => void) | undefined;
+  let pendingNotify: (() => void) | undefined;
+  const adapter: PurchaseAdapter = {
+    ...fakeAdapter(),
+    takePendingTransactions: async () => {
+      attempts += 1;
+      return [{ transactionId: "tx-active", originalTransactionId: "orig-active" }];
+    },
+    subscribePendingTransactions: (listener) => {
+      pendingNotify = listener;
+      return () => {
+        pendingNotify = undefined;
+      };
+    },
+  };
+  const platform = {
+    kind: "ios" as const,
+    purchases: adapter,
+    getAppState: () => "background" as const,
+    subscribeAppState: (listener: (state: "active" | "background") => void) => {
+      appStateListener = listener;
+      return () => {
+        appStateListener = undefined;
+      };
+    },
+  };
+  const spy = coreSpy({ confirm: status({ until: 7_000_000 }) });
+  const outcomes: PendingStoreOutcome[] = [];
+  const controller = startPendingStoreDrain({
+    core: spy.core,
+    platform,
+    onOutcome: (outcome) => outcomes.push(outcome),
+  });
+  pendingNotify?.();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempts, 0, "background notifications and mounts do not drain");
+  appStateListener?.("active");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(attempts, 1);
+  assert.equal(outcomes.length, 1);
+  controller.stop();
+});
+
+test("manage opens the store sheet through the adapter", async () => {
+  let opened = 0;
+  const adapter = fakeAdapter({
+    manageSubscriptions: async () => {
+      opened += 1;
+    },
+  });
+  await openMembershipManagement(fakePlatform(adapter));
+  assert.equal(opened, 1);
+  await assert.rejects(
+    () => openMembershipManagement(fakePlatform(undefined)),
+    MembershipFlowError,
+  );
+});
+
+test("membership copy carries the new purchase/restore and account strings", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  for (const key of [
+    "manageInStore",
+    "purchasePendingNotice",
+    "purchaseStagedNotice",
+    "restoreStagedNotice",
+    "upgrade",
+    "errorNetwork",
+  ] as const) {
+    assert.ok(en[key].trim().length > 0, `en.${key}`);
+    assert.ok(zh[key].trim().length > 0, `zh.${key}`);
+  }
+  assert.equal(membershipStrings("fr-FR"), en);
+});
+
+const settings = readFileSync(
+  new URL("../src/SettingsScreen.tsx", import.meta.url),
+  "utf8",
+);
+const chat = readFileSync(
+  new URL("../src/ChatScreen.tsx", import.meta.url),
+  "utf8",
+);
+const account = readFileSync(
+  new URL("../src/AccountPage.tsx", import.meta.url),
+  "utf8",
+);
+const page = readFileSync(
+  new URL("../src/MembershipPage.tsx", import.meta.url),
+  "utf8",
+);
+const paywall = readFileSync(
+  new URL("../src/MembershipPaywall.tsx", import.meta.url),
+  "utf8",
+);
+const provider = readFileSync(
+  new URL("../src/CoreProvider.tsx", import.meta.url),
+  "utf8",
+);
+const i18n = readFileSync(
+  new URL("../src/membershipI18n.ts", import.meta.url),
+  "utf8",
+);
+
+test("settings wires purchase, restore, management and staged notices", () => {
+  assert.match(settings, /canPurchaseMembership\(platform, core\)/);
+  assert.match(settings, /canPurchase=\{membershipCanPurchase\}/);
+  assert.doesNotMatch(settings, /canPurchase=\{false\}/);
+  assert.match(settings, /products=\{membershipProducts\}/);
+  assert.match(settings, /purchasing=\{membershipPurchasing\}/);
+  assert.match(settings, /restoring=\{membershipRestoring\}/);
+  assert.match(
+    settings,
+    /onPurchase=\{\s*membershipCanPurchase\s*\?\s*\(plan\) => void purchaseMembership\(plan\)\s*:\s*undefined\s*\}/,
+  );
+  assert.match(
+    settings,
+    /onRestore=\{\s*membershipCanPurchase\s*\?\s*\(\) => void restoreMembershipFromStore\(\)\s*:\s*undefined\s*\}/,
+  );
+  assert.match(
+    settings,
+    /onOpenStoreSubscriptions=\{\s*membershipCanPurchase\s*\?\s*\(\) => void openStoreMembershipManagement\(\)\s*:\s*undefined\s*\}/,
+  );
+  assert.match(settings, /t\.purchasePendingNotice|membershipT\.purchasePendingNotice/);
+  assert.match(settings, /membershipT\.purchaseStagedNotice/);
+  assert.match(settings, /membershipT\.restoreStagedNotice/);
+  assert.match(settings, /membershipErrorStrings\(\s*membershipErrorCode\(failure\),\s*membershipLocale,?\s*\)/);
+  assert.match(settings, /<AccountPage[\s\S]*?membershipT=\{membershipT\}[\s\S]*?onOpenMembership=\{/);
+});
+
+test("the paywall is wired to StoreKit products and the purchase flow", () => {
+  assert.match(chat, /purchaseMembershipPlan\("annual",\s*\{/);
+  assert.match(chat, /restoreMembershipPurchases\(\{/);
+  assert.match(chat, /product=\{paywallProducts\?\.annual \?\? null\}/);
+  assert.match(chat, /canPurchase=\{membershipCanPurchase\}/);
+  assert.match(chat, /busy=\{paywallBusy\}/);
+  assert.match(chat, /offline=\{!online\}/);
+  assert.match(chat, /checkingFailed=\{paywallCheckingFailed\}/);
+  assert.match(chat, /retrying=\{paywallRetrying\}/);
+  assert.match(chat, /onUpgrade=\{\(\) => void purchaseFromPaywall\(\)\}/);
+  assert.match(chat, /onRetry=\{\(\) => void retryPaywallMembership\(\)\}/);
+  assert.match(chat, /onRestore=\{/);
+  assert.match(chat, /t\.purchasePendingNotice|membershipT\.purchasePendingNotice/);
+  assert.match(chat, /membershipErrorStrings\(\s*membershipErrorCode\(failure\),\s*locale,?\s*\)/);
+});
+
+test("account block shows tier/expiry and gates upgrade to purchasable hosts", () => {
+  assert.match(account, /membershipT && onOpenMembership/);
+  assert.match(account, /membershipT\.badgePlus/);
+  assert.match(account, /membershipT\.badgeFree/);
+  assert.match(account, /membershipT\.badgeChecking/);
+  assert.match(account, /membershipT\.memberUntil\(membershipUntilLabel\)/);
+  assert.match(account, /membershipCanUpgrade/);
+  assert.match(account, /membershipT\.upgrade/);
+  assert.match(settings, /membershipCanUpgrade=\{membershipCanPurchase\}/);
+  assert.doesNotMatch(account, /\$\d|¥\d/);
+});
+
+test("membership page exposes store management and pending notices", () => {
+  assert.match(page, /\{notice \? \(/);
+  assert.match(page, /t\.manageInStore/);
+  assert.match(page, /onOpenStoreSubscriptions/);
+  assert.match(page, /t\.restoreStagedNotice|notice/);
+  assert.doesNotMatch(page, /\$\d|¥\d|https?:\/\//);
+  assert.doesNotMatch(paywall, /https?:\/\//);
+  assert.doesNotMatch(i18n, /https?:\/\//);
+});
+
+test("the provider drains StoreKit Transaction.updates on foreground", () => {
+  assert.match(provider, /drainPendingStoreTransactions\(\{ core: client, platform \}\)/);
+  assert.match(provider, /platform\.kind !== "ios" \|\| !platform\.purchases/);
+  assert.match(provider, /startPendingStoreDrain\(/);
+  assert.match(provider, /platform\.subscribeAppState\(/);
+});
+
+test("pending drain controller covers unlock events and failed-drain backoff", () => {
+  const source = readFileSync(
+    new URL("../src/membershipPurchase.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /subscribePendingTransactions\?\.\(/);
+  assert.match(source, /PENDING_DRAIN_RETRY_DELAYS_MS = \[30_000, 60_000, 120_000, 300_000\]/);
+  assert.match(source, /platform\.getAppState\(\) === "active"/);
+});
+
+test("paywall product loading retries when connectivity returns", () => {
+  assert.match(
+    chat,
+    /\}, \[membershipCanPurchase, online, paywallOpen, platform\]\);/,
+  );
+});
+
+test("purchase orchestration lives only in the shared UI module", () => {
+  const iosAdapter = readFileSync(
+    new URL("../../../client/ios/src/purchases.ts", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(iosAdapter, /purchaseMembershipPlan|restoreMembershipPurchases|drainPendingStoreTransactions|submitPendingStoreTransactions/);
+  assert.match(
+    readFileSync(new URL("../src/membershipPurchase.ts", import.meta.url), "utf8"),
+    /export async function purchaseMembershipPlan/,
+  );
+});
+
+test("terms price matches the final annual product price", () => {
+  const terms = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(terms, /\$352\.99/);
+  assert.equal(terms.match(/\$359\.99/g)?.length, 2);
+});

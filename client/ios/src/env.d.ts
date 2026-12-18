@@ -13,3 +13,10 @@ declare const __APP_BUILD__: string | undefined;
  * shell is built with KEEL_DEMO=1; unset builds compile to the literal false.
  */
 declare const __KEEL_DEMO__: boolean;
+
+/**
+ * StoreKit product ids from vite.config.ts define (same build env as the Rust
+ * shell). Unset builds use the final App Store Connect ids.
+ */
+declare const __MEMBERSHIP_QUARTERLY_PRODUCT_ID__: string;
+declare const __MEMBERSHIP_ANNUAL_PRODUCT_ID__: string;
