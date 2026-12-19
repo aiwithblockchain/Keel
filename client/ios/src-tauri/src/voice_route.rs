@@ -12,7 +12,8 @@
 //! `overrideOutputAudioPort:error:` are reached through `objc2::msg_send!`.
 //! Audio route descriptions use the typed `AVAudioSessionRoute` bindings.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
@@ -26,6 +27,328 @@ const DISCONNECT_CONFIRM_SAMPLES: u8 = 2;
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static STATE: Mutex<RouteState> = Mutex::new(RouteState::new());
 static ROUTE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static NEXT_ROUTE_APPLY_ID: AtomicU64 = AtomicU64::new(0);
+
+const ATTEMPT_PENDING: u8 = 0;
+const ATTEMPT_COMMITTED: u8 = 1;
+const ATTEMPT_FAILED: u8 = 2;
+const ATTEMPT_TIMED_OUT: u8 = 3;
+
+/// Atomically arbitrates a route attempt's terminal outcome: commit, failure
+/// event, or the worker's 2s timeout. Exactly one side wins, so an attempt
+/// emits at most one terminal result/event and a timed-out attempt can never
+/// commit or emit a duplicate failure.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) struct AttemptArbiter {
+    state: AtomicU8,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+impl AttemptArbiter {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(ATTEMPT_PENDING),
+        }
+    }
+
+    fn try_transition(&self, next: u8) -> bool {
+        self.state
+            .compare_exchange(ATTEMPT_PENDING, next, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    pub(crate) fn try_commit(&self) -> bool {
+        self.try_transition(ATTEMPT_COMMITTED)
+    }
+
+    pub(crate) fn try_failure(&self) -> bool {
+        self.try_transition(ATTEMPT_FAILED)
+    }
+
+    pub(crate) fn try_timeout(&self) -> bool {
+        self.try_transition(ATTEMPT_TIMED_OUT)
+    }
+
+    pub(crate) fn is_committed(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == ATTEMPT_COMMITTED
+    }
+
+    pub(crate) fn is_failed(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == ATTEMPT_FAILED
+    }
+
+    pub(crate) fn is_timed_out(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == ATTEMPT_TIMED_OUT
+    }
+}
+
+/// Serializes AVAudioSession activation/deactivation requests. Only one native
+/// or background-queue operation is in flight at a time; later operations wait
+/// in FIFO order so a rollback/release deactivate can never be overtaken by a
+/// subsequent apply activation.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) struct SerialSessionQueue<T> {
+    next_id: u64,
+    in_flight_id: Option<u64>,
+    pending: VecDeque<(u64, T)>,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SerialSessionComplete<T> {
+    Stale,
+    Advanced(Option<(u64, T)>),
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+impl<T> SerialSessionQueue<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            next_id: 1,
+            in_flight_id: None,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// Enqueues an item; returns it with its id when nothing is in flight so
+    /// the caller can dispatch it immediately.
+    pub(crate) fn enqueue(&mut self, item: T) -> Option<(u64, T)> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        if self.in_flight_id.is_none() {
+            self.in_flight_id = Some(id);
+            Some((id, item))
+        } else {
+            self.pending.push_back((id, item));
+            None
+        }
+    }
+
+    /// Completes the in-flight item with `id`. A stale or duplicate id is
+    /// reported as `Stale` and leaves the queue untouched; otherwise returns
+    /// the next item, already marked in flight.
+    pub(crate) fn complete(&mut self, id: u64) -> SerialSessionComplete<T> {
+        self.advance(id)
+    }
+
+    /// Evicts a stuck in-flight item after a timeout, marking its id stale and
+    /// advancing to the next pending item. A late callback for the evicted id
+    /// then gets `Stale` from `complete` and cannot disturb the new in-flight
+    /// operation.
+    pub(crate) fn abandon(&mut self, id: u64) -> SerialSessionComplete<T> {
+        self.advance(id)
+    }
+
+    fn advance(&mut self, id: u64) -> SerialSessionComplete<T> {
+        if self.in_flight_id != Some(id) {
+            return SerialSessionComplete::Stale;
+        }
+        self.in_flight_id = None;
+        let next = self.pending.pop_front();
+        if let Some((next_id, _)) = &next {
+            self.in_flight_id = Some(*next_id);
+        }
+        SerialSessionComplete::Advanced(next)
+    }
+
+    pub(crate) fn pending_iter(&self) -> impl Iterator<Item = &(u64, T)> {
+        self.pending.iter()
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) trait SessionOpMeta {
+    fn is_activation(&self) -> bool;
+    fn attempt_id(&self) -> Option<u64>;
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InFlightSessionMeta {
+    pub id: u64,
+    pub attempt_id: Option<u64>,
+    pub is_activation: bool,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SessionSchedulerEvent<T> {
+    /// The in-flight op completed normally; invoke its completion callback
+    /// and dispatch the next queued op (already marked in flight).
+    Completed(Option<(u64, T)>),
+    /// A previously abandoned activation finally called back. The caller may
+    /// enqueue a convergence deactivate when no newer active op exists.
+    LateAbandonedActivation {
+        success: bool,
+        has_newer_activation: bool,
+        attempt_id: Option<u64>,
+    },
+    Stale,
+}
+
+/// Queue plus in-flight/abandoned bookkeeping for serialized session ops.
+/// Only attempt-owned Activate operations are evictable; Deactivate is a
+/// barrier and is never dropped by a watchdog/eviction.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) struct SessionScheduler<T> {
+    queue: SerialSessionQueue<T>,
+    in_flight: Option<InFlightSessionMeta>,
+    abandoned_activations: Vec<(u64, Option<u64>)>,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+impl<T: SessionOpMeta> SessionScheduler<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            queue: SerialSessionQueue::new(),
+            in_flight: None,
+            abandoned_activations: Vec::new(),
+        }
+    }
+
+    pub(crate) fn enqueue(&mut self, item: T) -> Option<(u64, T)> {
+        let meta = InFlightSessionMeta {
+            id: 0,
+            attempt_id: item.attempt_id(),
+            is_activation: item.is_activation(),
+        };
+        let started = self.queue.enqueue(item);
+        if let Some((id, _)) = &started {
+            self.in_flight = Some(InFlightSessionMeta { id: *id, ..meta });
+        }
+        started
+    }
+
+    fn set_in_flight_for_next(&mut self, next: &Option<(u64, T)>) {
+        self.in_flight = next.as_ref().map(|(next_id, item)| InFlightSessionMeta {
+            id: *next_id,
+            attempt_id: item.attempt_id(),
+            is_activation: item.is_activation(),
+        });
+    }
+
+    pub(crate) fn complete(&mut self, id: u64, success: bool) -> SessionSchedulerEvent<T> {
+        if self.in_flight.as_ref().map(|meta| meta.id) == Some(id) {
+            self.in_flight = None;
+            let next = match self.queue.complete(id) {
+                SerialSessionComplete::Advanced(next) => next,
+                SerialSessionComplete::Stale => return SessionSchedulerEvent::Stale,
+            };
+            self.set_in_flight_for_next(&next);
+            return SessionSchedulerEvent::Completed(next);
+        }
+        if let Some(position) = self
+            .abandoned_activations
+            .iter()
+            .position(|(abandoned_id, _)| *abandoned_id == id)
+        {
+            let (_, attempt_id) = self.abandoned_activations.remove(position);
+            return SessionSchedulerEvent::LateAbandonedActivation {
+                success,
+                has_newer_activation: self.has_newer_activation(),
+                attempt_id,
+            };
+        }
+        SessionSchedulerEvent::Stale
+    }
+
+    fn has_newer_activation(&self) -> bool {
+        self.in_flight
+            .as_ref()
+            .map(|meta| meta.is_activation)
+            .unwrap_or(false)
+            || self
+                .queue
+                .pending_iter()
+                .any(|(_, item)| item.is_activation())
+    }
+
+    fn abandon_in_flight(&mut self, id: u64) -> Option<Option<(u64, T)>> {
+        let meta = self.in_flight?;
+        if meta.id != id || !meta.is_activation || meta.attempt_id.is_none() {
+            // Deactivate is a barrier and task-less operations cannot be
+            // evicted; only attempt-owned activations are evictable.
+            return None;
+        }
+        self.in_flight = None;
+        self.abandoned_activations.push((id, meta.attempt_id));
+        let next = match self.queue.abandon(id) {
+            SerialSessionComplete::Advanced(next) => next,
+            SerialSessionComplete::Stale => return None,
+        };
+        self.set_in_flight_for_next(&next);
+        Some(next)
+    }
+
+    pub(crate) fn abandon_attempt(&mut self, attempt_id: u64) -> Option<Option<(u64, T)>> {
+        let id = match &self.in_flight {
+            Some(meta) if meta.is_activation && meta.attempt_id == Some(attempt_id) => meta.id,
+            _ => return None,
+        };
+        self.abandon_in_flight(id)
+    }
+
+    pub(crate) fn watchdog_evict(&mut self, id: u64) -> Option<Option<(u64, T)>> {
+        self.abandon_in_flight(id)
+    }
+}
+
+/// A late success from an evicted activation must converge the physical
+/// session back to inactive unless a newer activation or a newer committed /
+/// applying route attempt owns the session.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn late_activation_requires_deactivate(
+    success: bool,
+    has_newer_activation: bool,
+    route_active: bool,
+    applying_attempt: Option<u64>,
+    abandoned_attempt_id: Option<u64>,
+) -> bool {
+    if !success || has_newer_activation || route_active {
+        return false;
+    }
+    match applying_attempt {
+        Some(id) if Some(id) != abandoned_attempt_id => false,
+        _ => true,
+    }
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActivationCompletionAction {
+    Continue,
+    FailLive,
+    RollbackOwned,
+    IgnoreStale,
+}
+
+/// Decides what an asynchronous AVAudioSession activation completion may do.
+/// Only the live attempt that still owns the apply state may continue or fail;
+/// stale/late completions never commit, override, sample or emit, and only the
+/// owning attempt rolls back its own state (a newer attempt keeps its state).
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn activation_completion_action(
+    succeeded: bool,
+    entry_generation: u64,
+    current_generation: u64,
+    cancelled: bool,
+    owns_apply: bool,
+) -> ActivationCompletionAction {
+    if !owns_apply {
+        return ActivationCompletionAction::IgnoreStale;
+    }
+    if route_commit_gate(entry_generation, current_generation, cancelled)
+        == RouteCommitGate::Commit
+    {
+        if succeeded {
+            ActivationCompletionAction::Continue
+        } else {
+            ActivationCompletionAction::FailLive
+        }
+    } else {
+        ActivationCompletionAction::RollbackOwned
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -116,6 +439,7 @@ struct AppliedRoute {
 struct RouteState {
     active: bool,
     applying: bool,
+    apply_attempt: u64,
     manual_route: Option<VoiceRouteChoice>,
     external: ExternalAudioRoute,
     last_audible: Option<bool>,
@@ -137,6 +461,7 @@ impl RouteState {
         Self {
             active: false,
             applying: false,
+            apply_attempt: 0,
             manual_route: None,
             external: ExternalAudioRoute::None,
             last_audible: None,
@@ -230,9 +555,15 @@ fn route_applied_events(
 }
 
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn next_route_apply_id() -> u64 {
+    NEXT_ROUTE_APPLY_ID.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 fn rollback_route_state(state: &mut RouteState) {
     state.active = false;
     state.applying = false;
+    state.apply_attempt = 0;
     state.manual_route = None;
     state.last_audible = None;
     state.session_category = None;
@@ -684,6 +1015,7 @@ fn begin_route_apply_state(state: &mut RouteState) {
     state.pending_old_device_unavailable = false;
     state.pending_previous_external = None;
     state.applying = true;
+    state.apply_attempt = next_route_apply_id();
 }
 
 /// Clears pending route-change evidence when an apply commits or fails
@@ -703,6 +1035,7 @@ fn consume_pending_route_evidence(state: &mut RouteState) -> bool {
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
 fn cancel_route_apply_state(state: &mut RouteState) {
     state.applying = false;
+    state.apply_attempt = 0;
     state.pending_route_resample = false;
     state.pending_old_device_unavailable = false;
     state.pending_previous_external = None;
@@ -1122,21 +1455,21 @@ mod imp {
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, ProtocolObject};
+    use objc2::runtime::{AnyObject, Bool, ProtocolObject};
     use objc2::{msg_send, MainThreadMarker};
     use objc2_avf_audio::{
-        AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
-        AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification,
-        AVAudioSessionInterruptionReasonKey, AVAudioSessionInterruptionTypeKey,
-        AVAudioSessionModeDefault, AVAudioSessionPortOverride,
-        AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangePreviousRouteKey,
-        AVAudioSessionRouteChangeReasonKey, AVAudioSessionRouteDescription,
-        AVAudioSessionSetActiveOptions,
+        AVAudioSession, AVAudioSessionActivationOptions, AVAudioSessionCategoryOptions,
+        AVAudioSessionCategoryPlayAndRecord, AVAudioSessionCategoryPlayback,
+        AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionReasonKey,
+        AVAudioSessionInterruptionTypeKey, AVAudioSessionModeDefault,
+        AVAudioSessionPortOverride, AVAudioSessionRouteChangeNotification,
+        AVAudioSessionRouteChangePreviousRouteKey, AVAudioSessionRouteChangeReasonKey,
+        AVAudioSessionRouteDescription, AVAudioSessionSetActiveOptions,
     };
     use objc2_foundation::{
         NSError, NSNotification, NSNotificationCenter, NSNotificationName,
@@ -1164,6 +1497,38 @@ mod imp {
     static PROXIMITY_GEN: AtomicU64 = AtomicU64::new(0);
     static ROUTE_RESAMPLE_GEN: AtomicU64 = AtomicU64::new(0);
     static ROUTE_RECHECK_GEN: AtomicU64 = AtomicU64::new(0);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SessionOpKind {
+        Activate,
+        Deactivate { notify_others: bool },
+    }
+
+    type SessionOpCompletion = Box<dyn FnOnce(bool) + Send + 'static>;
+
+    struct QueuedSessionOp {
+        kind: SessionOpKind,
+        /// Route attempt that requested this activation, used to evict a stuck
+        /// in-flight activation on timeout.
+        attempt_id: Option<u64>,
+        /// Activation ops belonging to a route attempt are skipped when the
+        /// attempt is cancelled or its generation is no longer current.
+        liveness: Option<(u64, Arc<AtomicBool>)>,
+        completion: SessionOpCompletion,
+    }
+
+    impl SessionOpMeta for QueuedSessionOp {
+        fn is_activation(&self) -> bool {
+            matches!(self.kind, SessionOpKind::Activate)
+        }
+
+        fn attempt_id(&self) -> Option<u64> {
+            self.attempt_id
+        }
+    }
+
+    static SESSION_SCHEDULER: Mutex<SessionScheduler<QueuedSessionOp>> =
+        Mutex::new(SessionScheduler::new());
 
     thread_local! {
         /// Observer tokens retained for the process lifetime: `releaseAudio`
@@ -1201,6 +1566,304 @@ mod imp {
             return;
         }
         let _ = app.run_on_main_thread(action);
+    }
+
+    fn hop_to_main(action: impl FnOnce() + Send + 'static) {
+        if MainThreadMarker::new().is_some() {
+            action();
+            return;
+        }
+        let slot = Mutex::new(Some(action));
+        let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
+            if let Some(action) = slot.lock().ok().and_then(|mut slot| slot.take()) {
+                action();
+            }
+        });
+        // SAFETY: mainQueue is process-wide and the block owns its closure.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    }
+
+    fn native_activation_available(session: &AVAudioSession) -> bool {
+        let selector = objc2::sel!(activateWithOptions:completionHandler:);
+        let responds: bool = unsafe { msg_send![session, respondsToSelector: selector] };
+        responds
+    }
+
+    fn native_deactivation_available(session: &AVAudioSession) -> bool {
+        let selector = objc2::sel!(deactivateWithOptions:completionHandler:);
+        let responds: bool = unsafe { msg_send![session, respondsToSelector: selector] };
+        responds
+    }
+
+    fn run_fallback_session_op(kind: SessionOpKind) -> bool {
+        let session = unsafe { AVAudioSession::sharedInstance() };
+        let (active, options) = match kind {
+            SessionOpKind::Activate => (true, AVAudioSessionSetActiveOptions::empty()),
+            SessionOpKind::Deactivate { notify_others } => (
+                false,
+                if notify_others {
+                    AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation
+                } else {
+                    AVAudioSessionSetActiveOptions::empty()
+                },
+            ),
+        };
+        // SAFETY: the fallback worker runs off the main thread; the shared
+        // session is a process singleton.
+        unsafe { session.setActive_withOptions_error(active, options) }.is_ok()
+    }
+
+    fn dispatch_native_session_op(
+        session: &AVAudioSession,
+        id: u64,
+        kind: SessionOpKind,
+        completion: SessionOpCompletion,
+    ) {
+        let slot = Mutex::new(Some(completion));
+        let block: RcBlock<dyn Fn(Bool, *mut NSError)> =
+            RcBlock::new(move |activated: Bool, _error: *mut NSError| {
+                let completion = slot.lock().ok().and_then(|mut slot| slot.take());
+                if let Some(completion) = completion {
+                    let activated = activated.as_bool();
+                    hop_to_main(move || finish_session_op(id, activated, completion));
+                }
+            });
+        match kind {
+            SessionOpKind::Activate => {
+                // SAFETY: iOS 27+ selector was checked with respondsToSelector;
+                // the completion block only forwards the boolean result.
+                unsafe {
+                    session.activateWithOptions_completionHandler(
+                        AVAudioSessionActivationOptions::None,
+                        &block,
+                    );
+                }
+            }
+            SessionOpKind::Deactivate { notify_others } => {
+                let options: usize = usize::from(notify_others);
+                // SAFETY: iOS 27+ selector was checked with respondsToSelector;
+                // the NSUInteger option is AVAudioSessionDeactivationOptions
+                // and the block only forwards the boolean result.
+                let _: () = unsafe {
+                    msg_send![
+                        session,
+                        deactivateWithOptions: options,
+                        completionHandler: &*block
+                    ]
+                };
+            }
+        }
+    }
+
+    fn dispatch_fallback_session_op(
+        id: u64,
+        kind: SessionOpKind,
+        completion: SessionOpCompletion,
+    ) {
+        // The serial queue dispatches at most one op at a time, so a fresh
+        // background thread per op keeps FIFO order while allowing a stuck
+        // abandoned op to be evicted by a timeout without wedging the queue.
+        let slot = Arc::new(Mutex::new(Some(completion)));
+        let slot_for_thread = Arc::clone(&slot);
+        let spawned = std::thread::Builder::new()
+            .name("keel-audio-session".to_string())
+            .spawn(move || {
+                let ok = run_fallback_session_op(kind);
+                let completion = slot_for_thread
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
+                if let Some(completion) = completion {
+                    hop_to_main(move || finish_session_op(id, ok, completion));
+                }
+            });
+        if spawned.is_err() {
+            let completion = slot.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(completion) = completion {
+                finish_session_op(id, false, completion);
+            }
+        }
+    }
+
+    fn dispatch_session_op(id: u64, op: QueuedSessionOp) {
+        if MainThreadMarker::new().is_none() {
+            hop_to_main(move || dispatch_session_op(id, op));
+            return;
+        }
+        let QueuedSessionOp {
+            kind,
+            attempt_id,
+            liveness,
+            completion,
+        } = op;
+        if let Some((entry_generation, cancelled)) = liveness {
+            if !attempt_still_live(entry_generation, cancelled.as_ref()) {
+                finish_session_op(id, false, completion);
+                return;
+            }
+        }
+        let session = unsafe { AVAudioSession::sharedInstance() };
+        let native_available = match kind {
+            SessionOpKind::Activate => native_activation_available(&session),
+            SessionOpKind::Deactivate { .. } => native_deactivation_available(&session),
+        };
+        if native_available {
+            dispatch_native_session_op(&session, id, kind, completion);
+        } else {
+            dispatch_fallback_session_op(id, kind, completion);
+        }
+        // Only attempt-owned activations may be evicted on timeout; a
+        // Deactivate is a barrier and must never be dropped by the watchdog.
+        if matches!(kind, SessionOpKind::Activate) && attempt_id.is_some() {
+            arm_session_op_watchdog(id);
+        }
+    }
+
+    fn arm_session_op_watchdog(id: u64) {
+        let _ = std::thread::Builder::new()
+            .name("keel-audio-session-watchdog".to_string())
+            .spawn(move || {
+                std::thread::sleep(MAIN_ANSWER_TIMEOUT);
+                hop_to_main(move || evict_session_op_by_id_on_main(id));
+            });
+    }
+
+    fn finish_session_op(id: u64, ok: bool, completion: SessionOpCompletion) {
+        if MainThreadMarker::new().is_none() {
+            hop_to_main(move || finish_session_op(id, ok, completion));
+            return;
+        }
+        let outcome = {
+            let mut scheduler = SESSION_SCHEDULER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            scheduler.complete(id, ok)
+        };
+        match outcome {
+            SessionSchedulerEvent::Stale => {
+                // A duplicate/unrelated callback must not touch the queue or
+                // re-enter its completion.
+            }
+            SessionSchedulerEvent::Completed(next) => {
+                // Complete the queue transition before invoking the route
+                // completion, so a re-entrant enqueue inside the callback is
+                // ordered behind the already-advanced next operation.
+                completion(ok);
+                if let Some((next_id, next_op)) = next {
+                    dispatch_session_op(next_id, next_op);
+                }
+            }
+            SessionSchedulerEvent::LateAbandonedActivation {
+                success,
+                has_newer_activation,
+                attempt_id,
+            } => {
+                if success {
+                    let (route_active, applying_attempt) = with_state(|state| {
+                        (
+                            state.active,
+                            state
+                                .applying
+                                .then_some(state.apply_attempt)
+                                .filter(|attempt| *attempt != 0),
+                        )
+                    });
+                    if late_activation_requires_deactivate(
+                        success,
+                        has_newer_activation,
+                        route_active,
+                        applying_attempt,
+                        attempt_id,
+                    ) {
+                        deactivate_session_on_main();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Evicts the stuck in-flight activation owned by `attempt_id` after its
+    /// worker timed out, advancing queued deactivate/activate operations.
+    fn evict_in_flight_session_op_for_attempt_on_main(attempt_id: u64) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let next = {
+            let mut scheduler = SESSION_SCHEDULER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            scheduler.abandon_attempt(attempt_id)
+        };
+        if let Some(Some((next_id, next_op))) = next {
+            dispatch_session_op(next_id, next_op);
+        }
+    }
+
+    fn evict_session_op_by_id_on_main(id: u64) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let next = {
+            let mut scheduler = SESSION_SCHEDULER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            scheduler.watchdog_evict(id)
+        };
+        if let Some(Some((next_id, next_op))) = next {
+            dispatch_session_op(next_id, next_op);
+        }
+    }
+
+    fn enqueue_session_op(
+        kind: SessionOpKind,
+        attempt_id: Option<u64>,
+        liveness: Option<(u64, Arc<AtomicBool>)>,
+        completion: SessionOpCompletion,
+    ) {
+        if MainThreadMarker::new().is_none() {
+            hop_to_main(move || {
+                enqueue_session_op(kind, attempt_id, liveness, completion)
+            });
+            return;
+        }
+        let item = QueuedSessionOp {
+            kind,
+            attempt_id,
+            liveness,
+            completion,
+        };
+        let start = {
+            let mut scheduler = SESSION_SCHEDULER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            scheduler.enqueue(item)
+        };
+        if let Some((id, op)) = start {
+            dispatch_session_op(id, op);
+        }
+    }
+
+    fn activate_session_async_on_main(
+        entry_generation: u64,
+        attempt_id: u64,
+        cancelled: &Arc<AtomicBool>,
+        completion: impl FnOnce(bool) + Send + 'static,
+    ) {
+        enqueue_session_op(
+            SessionOpKind::Activate,
+            Some(attempt_id),
+            Some((entry_generation, Arc::clone(cancelled))),
+            Box::new(completion),
+        );
+    }
+
+    fn deactivate_session_on_main() {
+        enqueue_session_op(
+            SessionOpKind::Deactivate { notify_others: true },
+            None,
+            None,
+            Box::new(|_| {}),
+        );
     }
 
     fn install_on_main(_app: AppHandle) {
@@ -1482,51 +2145,6 @@ mod imp {
             .map_err(|_| VoiceRouteFailureReason::Session)
     }
 
-    fn activate_session_on_main(session: &AVAudioSession) -> Result<(), VoiceRouteFailureReason> {
-        unsafe {
-            session.setActive_withOptions_error(true, AVAudioSessionSetActiveOptions::empty())
-        }
-        .map_err(|_| VoiceRouteFailureReason::Session)
-    }
-
-    fn apply_playback_session_on_main(
-        session: &AVAudioSession,
-        playback: &NSString,
-        mode: &NSString,
-    ) -> Result<(), VoiceRouteFailureReason> {
-        // MixWithOthers keeps this route-holding session alive while the
-        // same-app WKWebView GPU process starts its MediaPlayback session;
-        // without it WebKit preempts us and our interruption event pauses the
-        // UI before any sound is heard.
-        configure_category_on_main(
-            session,
-            playback,
-            mode,
-            AVAudioSessionCategoryOptions::MixWithOthers,
-        )?;
-        activate_session_on_main(session)
-    }
-
-    fn apply_play_and_record_session_on_main(
-        session: &AVAudioSession,
-        play_and_record: &NSString,
-        mode: &NSString,
-        output: SessionOutputOverride,
-    ) -> Result<(), VoiceRouteFailureReason> {
-        // PlayAndRecord does not route A2DP unless explicitly allowed. Only
-        // A2DP is enabled here; AllowBluetooth (HFP) stays off so we never
-        // preempt an HFP call route.
-        configure_category_on_main(
-            session,
-            play_and_record,
-            mode,
-            AVAudioSessionCategoryOptions::MixWithOthers
-                | AVAudioSessionCategoryOptions::AllowBluetoothA2DP,
-        )?;
-        activate_session_on_main(session)?;
-        override_output_port_on_main(session, output)
-    }
-
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct AppliedSession {
         category: SessionCategory,
@@ -1534,11 +2152,6 @@ mod imp {
         /// Probe-known external value; other sources are merged with state.
         probed_external: Option<ExternalAudioRoute>,
         known_external: ExternalAudioRoute,
-    }
-
-    enum ApplyChoiceError {
-        Cancelled,
-        Failed(VoiceRouteFailureReason),
     }
 
     fn reconcile_output_override_on_main(
@@ -1578,94 +2191,22 @@ mod imp {
         }
     }
 
-    fn apply_session_choice_on_main(
-        requested: VoiceRouteChoice,
+    /// Applies a plan for an already-active session. KeepPlayback and
+    /// PlayAndRecordOverride never reconfigure the category or call setActive
+    /// while WebKit is playing; ProbePlayback is only driven by the async
+    /// initial flow and fails closed here if it unexpectedly appears.
+    fn apply_active_session_choice_on_main(
         plan: SessionApplyPlan,
-        handset: bool,
         known_external: ExternalAudioRoute,
-        entry_generation: u64,
-        cancelled: &AtomicBool,
-    ) -> Result<AppliedSession, ApplyChoiceError> {
+    ) -> Result<AppliedSession, VoiceRouteFailureReason> {
+        let _ = unsafe { AVAudioSessionModeDefault }
+            .ok_or(VoiceRouteFailureReason::Unavailable)?;
+        let _ = unsafe { AVAudioSessionCategoryPlayback }
+            .ok_or(VoiceRouteFailureReason::Unavailable)?;
+        let _ = unsafe { AVAudioSessionCategoryPlayAndRecord }
+            .ok_or(VoiceRouteFailureReason::Unavailable)?;
         let session = unsafe { AVAudioSession::sharedInstance() };
-        let mode = unsafe { AVAudioSessionModeDefault }
-            .ok_or(ApplyChoiceError::Failed(VoiceRouteFailureReason::Unavailable))?;
-        let playback = unsafe { AVAudioSessionCategoryPlayback }
-            .ok_or(ApplyChoiceError::Failed(VoiceRouteFailureReason::Unavailable))?;
-        let play_and_record = unsafe { AVAudioSessionCategoryPlayAndRecord }
-            .ok_or(ApplyChoiceError::Failed(VoiceRouteFailureReason::Unavailable))?;
         match plan {
-            SessionApplyPlan::ProbePlayback => {
-                // Playback is activated only before audio is playing; on this
-                // device it is the reliable window to read HeadphonesBT before
-                // the category change. Empty outputs are retried a bounded
-                // number of times while A2DP is still settling.
-                if !attempt_still_live(entry_generation, cancelled) {
-                    return Err(ApplyChoiceError::Cancelled);
-                }
-                apply_playback_session_on_main(&session, playback, mode)
-                    .map_err(ApplyChoiceError::Failed)?;
-                if !attempt_still_live(entry_generation, cancelled) {
-                    return Err(ApplyChoiceError::Cancelled);
-                }
-                let mut retries_used = 0u8;
-                let probe_sample = loop {
-                    let sampled = current_route_sample_on_main();
-                    match initial_probe_settle_decision(
-                        sampled,
-                        retries_used,
-                        PROBE_SETTLE_MAX_RETRIES,
-                    ) {
-                        ProbeSettleDecision::Settle(sample) => break sample,
-                        ProbeSettleDecision::Retry => {
-                            std::thread::sleep(Duration::from_millis(PROBE_SETTLE_STEP_MS));
-                            if !attempt_still_live(entry_generation, cancelled) {
-                                return Err(ApplyChoiceError::Cancelled);
-                            }
-                            retries_used += 1;
-                        }
-                    }
-                };
-                if !attempt_still_live(entry_generation, cancelled) {
-                    return Err(ApplyChoiceError::Cancelled);
-                }
-                let probed_external = probed_external_from_sample(probe_sample);
-                let probe_external = probed_external.unwrap_or(known_external);
-                let known_after_probe = apply_route_transition(
-                    known_external,
-                    None,
-                    probe_sample,
-                    false,
-                    0,
-                    0,
-                    ROUTE_RESAMPLE_MAX_ATTEMPTS,
-                )
-                .external;
-                let category = category_after_probe(requested, probe_external, handset);
-                let output = match category {
-                    SessionCategory::Playback => SessionOutputOverride::None,
-                    SessionCategory::PlayAndRecord => {
-                        let output = output_override_after_probe(
-                            requested,
-                            category,
-                            probe_external,
-                        );
-                        apply_play_and_record_session_on_main(
-                            &session,
-                            play_and_record,
-                            mode,
-                            output,
-                        )
-                        .map_err(ApplyChoiceError::Failed)?;
-                        output
-                    }
-                };
-                Ok(AppliedSession {
-                    category,
-                    output,
-                    probed_external,
-                    known_external: known_after_probe,
-                })
-            }
             SessionApplyPlan::KeepPlayback => {
                 // The session is already active in Playback; calling
                 // setCategory/setActive again while WebKit plays can make the
@@ -1681,8 +2222,7 @@ mod imp {
                 // Only change the receiver/speaker override on the already-
                 // active PlayAndRecord session; never reconfigure category or
                 // call setActive while WebKit is playing.
-                override_output_port_on_main(&session, output)
-                    .map_err(ApplyChoiceError::Failed)?;
+                override_output_port_on_main(&session, output)?;
                 Ok(AppliedSession {
                     category: SessionCategory::PlayAndRecord,
                     output,
@@ -1690,23 +2230,10 @@ mod imp {
                     known_external,
                 })
             }
-            SessionApplyPlan::FailClosed => {
-                Err(ApplyChoiceError::Failed(VoiceRouteFailureReason::Session))
+            SessionApplyPlan::ProbePlayback | SessionApplyPlan::FailClosed => {
+                Err(VoiceRouteFailureReason::Session)
             }
         }
-    }
-
-    fn deactivate_session_on_main() {
-        if MainThreadMarker::new().is_none() {
-            return;
-        }
-        let session = unsafe { AVAudioSession::sharedInstance() };
-        let _ = unsafe {
-            session.setActive_withOptions_error(
-                false,
-                AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation,
-            )
-        };
     }
 
     fn attempt_still_live(entry_generation: u64, cancelled: &AtomicBool) -> bool {
@@ -1822,66 +2349,394 @@ mod imp {
         release_session: bool,
         entry_generation: u64,
         cancelled: &AtomicBool,
+        arbiter: &AttemptArbiter,
     ) -> bool {
         let live = attempt_still_live(entry_generation, cancelled);
-        if release_session || !live {
+        let claimed = live && arbiter.try_failure();
+        if claimed {
+            if release_session || !live {
+                rollback_route_session_on_main();
+            } else {
+                let pending = with_state(|state| {
+                    state.applying = false;
+                    state.apply_attempt = 0;
+                    consume_pending_route_evidence(state)
+                });
+                if pending {
+                    schedule_immediate_route_recheck_on_main();
+                }
+            }
+            if live {
+                emit(VoiceRouteEvent::RouteFailed { requested, reason });
+            }
+            return false;
+        }
+        // Lost arbitration to a timeout (or stale/stale-generation failure):
+        // never emit a second RouteFailed. Still fail closed unless commit won.
+        if arbiter.is_committed() {
+            return false;
+        }
+        if release_session || !live || arbiter.is_timed_out() {
             rollback_route_session_on_main();
-        } else {
+        } else if !arbiter.is_failed() {
             let pending = with_state(|state| {
                 state.applying = false;
+                state.apply_attempt = 0;
                 consume_pending_route_evidence(state)
             });
             if pending {
                 schedule_immediate_route_recheck_on_main();
             }
         }
-        if live {
-            emit(VoiceRouteEvent::RouteFailed { requested, reason });
-        }
         false
     }
 
-    fn set_route_on_main(
+    fn attempt_owns_apply(attempt_id: u64) -> bool {
+        with_state(|state| state.applying && state.apply_attempt == attempt_id)
+    }
+
+    fn rollback_attempt_if_owner_on_main(attempt_id: u64) {
+        if attempt_owns_apply(attempt_id) {
+            rollback_route_session_on_main();
+        }
+    }
+
+    fn finish_route_result(finish: mpsc::Sender<bool>, applied: bool) {
+        let _ = finish.send(applied);
+    }
+
+    fn on_set_route_timeout_on_main(attempt_id: u64) {
+        rollback_attempt_if_owner_on_main(attempt_id);
+        evict_in_flight_session_op_for_attempt_on_main(attempt_id);
+    }
+
+    fn on_play_and_record_activation_complete_on_main(
+        requested: VoiceRouteChoice,
+        output: SessionOutputOverride,
+        probed_external: Option<ExternalAudioRoute>,
+        known_external: ExternalAudioRoute,
+        initial_handset_start: bool,
+        entry_generation: u64,
+        attempt_id: u64,
+        cancelled: Arc<AtomicBool>,
+        arbiter: Arc<AttemptArbiter>,
+        activated: bool,
+        finish: mpsc::Sender<bool>,
+    ) {
+        let owns = attempt_owns_apply(attempt_id);
+        let action = activation_completion_action(
+            activated,
+            entry_generation,
+            capture_route_generation(),
+            cancelled.load(Ordering::SeqCst),
+            owns,
+        );
+        match action {
+            ActivationCompletionAction::Continue => {}
+            ActivationCompletionAction::FailLive => {
+                let result = fail_set_route_on_main(
+                    requested,
+                    VoiceRouteFailureReason::Session,
+                    true,
+                    entry_generation,
+                    &cancelled,
+                    &arbiter,
+                );
+                finish_route_result(finish, result);
+                return;
+            }
+            ActivationCompletionAction::RollbackOwned => {
+                rollback_route_session_on_main();
+                finish_route_result(finish, false);
+                return;
+            }
+            ActivationCompletionAction::IgnoreStale => {
+                finish_route_result(finish, false);
+                return;
+            }
+        }
+        if !attempt_still_live(entry_generation, &cancelled) {
+            rollback_attempt_if_owner_on_main(attempt_id);
+            finish_route_result(finish, false);
+            return;
+        }
+        let session = unsafe { AVAudioSession::sharedInstance() };
+        if let Err(reason) = override_output_port_on_main(&session, output) {
+            let result = fail_set_route_on_main(
+                requested,
+                reason,
+                true,
+                entry_generation,
+                &cancelled,
+                &arbiter,
+            );
+            finish_route_result(finish, result);
+            return;
+        }
+        let applied = AppliedSession {
+            category: SessionCategory::PlayAndRecord,
+            output,
+            probed_external,
+            known_external,
+        };
+        let result = complete_applied_route_on_main(
+            requested,
+            applied,
+            initial_handset_start,
+            entry_generation,
+            &cancelled,
+            attempt_id,
+            &arbiter,
+        );
+        finish_route_result(finish, result);
+    }
+
+    fn on_playback_activation_complete_on_main(
+        requested: VoiceRouteChoice,
+        handset: bool,
+        known_external: ExternalAudioRoute,
+        initial_handset_start: bool,
+        entry_generation: u64,
+        attempt_id: u64,
+        cancelled: Arc<AtomicBool>,
+        arbiter: Arc<AttemptArbiter>,
+        activated: bool,
+        finish: mpsc::Sender<bool>,
+    ) {
+        let owns = attempt_owns_apply(attempt_id);
+        let action = activation_completion_action(
+            activated,
+            entry_generation,
+            capture_route_generation(),
+            cancelled.load(Ordering::SeqCst),
+            owns,
+        );
+        match action {
+            ActivationCompletionAction::Continue => {}
+            ActivationCompletionAction::FailLive => {
+                let result = fail_set_route_on_main(
+                    requested,
+                    VoiceRouteFailureReason::Session,
+                    true,
+                    entry_generation,
+                    &cancelled,
+                    &arbiter,
+                );
+                finish_route_result(finish, result);
+                return;
+            }
+            ActivationCompletionAction::RollbackOwned => {
+                rollback_route_session_on_main();
+                finish_route_result(finish, false);
+                return;
+            }
+            ActivationCompletionAction::IgnoreStale => {
+                finish_route_result(finish, false);
+                return;
+            }
+        }
+        if !attempt_still_live(entry_generation, &cancelled) {
+            rollback_attempt_if_owner_on_main(attempt_id);
+            finish_route_result(finish, false);
+            return;
+        }
+        // Playback is activated only before audio is playing; on this device
+        // it is the reliable window to read HeadphonesBT before the category
+        // change. Empty outputs are retried a bounded number of times while
+        // A2DP is still settling.
+        let mut retries_used = 0u8;
+        let probe_sample = loop {
+            let sampled = current_route_sample_on_main();
+            match initial_probe_settle_decision(
+                sampled,
+                retries_used,
+                PROBE_SETTLE_MAX_RETRIES,
+            ) {
+                ProbeSettleDecision::Settle(sample) => break sample,
+                ProbeSettleDecision::Retry => {
+                    std::thread::sleep(Duration::from_millis(PROBE_SETTLE_STEP_MS));
+                    if !attempt_still_live(entry_generation, &cancelled) {
+                        rollback_attempt_if_owner_on_main(attempt_id);
+                        finish_route_result(finish, false);
+                        return;
+                    }
+                    retries_used += 1;
+                }
+            }
+        };
+        if !attempt_still_live(entry_generation, &cancelled) {
+            rollback_attempt_if_owner_on_main(attempt_id);
+            finish_route_result(finish, false);
+            return;
+        }
+        let probed_external = probed_external_from_sample(probe_sample);
+        let probe_external = probed_external.unwrap_or(known_external);
+        let known_after_probe = apply_route_transition(
+            known_external,
+            None,
+            probe_sample,
+            false,
+            0,
+            0,
+            ROUTE_RESAMPLE_MAX_ATTEMPTS,
+        )
+        .external;
+        let category = category_after_probe(requested, probe_external, handset);
+        match category {
+            SessionCategory::Playback => {
+                let applied = AppliedSession {
+                    category,
+                    output: SessionOutputOverride::None,
+                    probed_external,
+                    known_external: known_after_probe,
+                };
+                let result = complete_applied_route_on_main(
+                    requested,
+                    applied,
+                    initial_handset_start,
+                    entry_generation,
+                    &cancelled,
+                    attempt_id,
+                    &arbiter,
+                );
+                finish_route_result(finish, result);
+            }
+            SessionCategory::PlayAndRecord => {
+                let output =
+                    output_override_after_probe(requested, category, probe_external);
+                let Some(mode) = (unsafe { AVAudioSessionModeDefault }) else {
+                    let result = fail_set_route_on_main(
+                        requested,
+                        VoiceRouteFailureReason::Unavailable,
+                        true,
+                        entry_generation,
+                        &cancelled,
+                        &arbiter,
+                    );
+                    finish_route_result(finish, result);
+                    return;
+                };
+                let Some(play_and_record) = (unsafe { AVAudioSessionCategoryPlayAndRecord })
+                else {
+                    let result = fail_set_route_on_main(
+                        requested,
+                        VoiceRouteFailureReason::Unavailable,
+                        true,
+                        entry_generation,
+                        &cancelled,
+                        &arbiter,
+                    );
+                    finish_route_result(finish, result);
+                    return;
+                };
+                if !attempt_still_live(entry_generation, &cancelled) {
+                    rollback_attempt_if_owner_on_main(attempt_id);
+                    finish_route_result(finish, false);
+                    return;
+                }
+                let session = unsafe { AVAudioSession::sharedInstance() };
+                // PlayAndRecord does not route A2DP unless explicitly allowed.
+                // Only A2DP is enabled here; AllowBluetooth (HFP) stays off so
+                // we never preempt an HFP call route.
+                if let Err(reason) = configure_category_on_main(
+                    &session,
+                    play_and_record,
+                    mode,
+                    AVAudioSessionCategoryOptions::MixWithOthers
+                        | AVAudioSessionCategoryOptions::AllowBluetoothA2DP,
+                ) {
+                    let result = fail_set_route_on_main(
+                        requested,
+                        reason,
+                        true,
+                        entry_generation,
+                        &cancelled,
+                        &arbiter,
+                    );
+                    finish_route_result(finish, result);
+                    return;
+                }
+                let cancelled_for_op = Arc::clone(&cancelled);
+                let arbiter_for_op = Arc::clone(&arbiter);
+                activate_session_async_on_main(
+                    entry_generation,
+                    attempt_id,
+                    &cancelled,
+                    move |activated| {
+                        on_play_and_record_activation_complete_on_main(
+                            requested,
+                            output,
+                            probed_external,
+                            known_after_probe,
+                            initial_handset_start,
+                            entry_generation,
+                            attempt_id,
+                            cancelled_for_op,
+                            arbiter_for_op,
+                            activated,
+                            finish,
+                        );
+                    },
+                );
+            }
+        }
+    }
+
+    fn set_route_on_main_start(
         requested: VoiceRouteChoice,
         entry_generation: u64,
         cancelled: Arc<AtomicBool>,
-    ) -> bool {
+        attempt_id: u64,
+        arbiter: Arc<AttemptArbiter>,
+        finish: mpsc::Sender<bool>,
+    ) {
         if !attempt_still_live(entry_generation, &cancelled) {
-            return false;
+            finish_route_result(finish, false);
+            return;
         }
         let Some(mtm) = MainThreadMarker::new() else {
-            return fail_set_route_on_main(
+            let result = fail_set_route_on_main(
                 requested,
                 VoiceRouteFailureReason::Other,
                 false,
                 entry_generation,
                 &cancelled,
+                &arbiter,
             );
+            finish_route_result(finish, result);
+            return;
         };
         let application = UIApplication::sharedApplication(mtm);
         if application.applicationState() != UIApplicationState::Active {
-            return fail_set_route_on_main(
+            let result = fail_set_route_on_main(
                 requested,
                 VoiceRouteFailureReason::Session,
                 false,
                 entry_generation,
                 &cancelled,
+                &arbiter,
             );
+            finish_route_result(finish, result);
+            return;
         }
         let form_factor = current_device_form_factor_on_main();
         if matches!(requested, VoiceRouteChoice::Earpiece)
             && !matches!(form_factor, FormFactor::Handset)
         {
-            return fail_set_route_on_main(
+            let result = fail_set_route_on_main(
                 requested,
                 VoiceRouteFailureReason::Unavailable,
                 false,
                 entry_generation,
                 &cancelled,
+                &arbiter,
             );
+            finish_route_result(finish, result);
+            return;
         }
         if !attempt_still_live(entry_generation, &cancelled) {
-            return false;
+            finish_route_result(finish, false);
+            return;
         }
         let handset = matches!(form_factor, FormFactor::Handset);
         let (active, known_external, current_category) = with_state(|state| {
@@ -1890,155 +2745,266 @@ mod imp {
         let plan = session_apply_plan(requested, active, known_external, current_category);
         let initial_handset_start = !active && handset;
         invalidate_route_rechecks_on_main();
-        with_state(begin_route_apply_state);
-        let (external, audible, session_category, sampled, pending_disconnect) =
-            match apply_session_choice_on_main(
-                requested,
-                plan,
-                handset,
-                known_external,
-                entry_generation,
-                &cancelled,
-            ) {
-                Ok(applied) => {
-                    if !attempt_still_live(entry_generation, &cancelled) {
-                        rollback_route_session_on_main();
-                        return false;
-                    }
-                    let mut sampled = current_route_sample_on_main();
-                    let external = apply_route_transition(
-                        applied.known_external,
-                        applied.probed_external,
-                        sampled,
-                        false,
-                        0,
-                        0,
-                        ROUTE_RESAMPLE_MAX_ATTEMPTS,
-                    )
-                    .external;
-                    if initial_handset_start
-                        && applied.category == SessionCategory::PlayAndRecord
-                        && external == ExternalAudioRoute::None
-                        && (matches!(requested, VoiceRouteChoice::Speaker)
-                            || matches!(sampled, RouteSample::Unknown))
-                    {
-                        // Speaker waits the full bounded window before applying
-                        // Speaker. Earpiece waits only when the post-apply sample
-                        // is Unknown; if Unknown persists to the end, continue
-                        // with the applied PlayAndRecord route (override None)
-                        // rather than releasing a legitimate playback attempt.
-                        let mut resolved = false;
-                        for attempt in 1..=SPEAKER_CONFIRM_MAX_ATTEMPTS {
-                            std::thread::sleep(Duration::from_millis(
-                                SPEAKER_CONFIRM_STEP_MS,
-                            ));
-                            if !attempt_still_live(entry_generation, &cancelled) {
-                                rollback_route_session_on_main();
-                                return false;
-                            }
-                            let next_sample = current_route_sample_on_main();
-                            sampled = next_sample;
-                            match requested {
-                                VoiceRouteChoice::Speaker => {
-                                    match initial_speaker_confirmation_decision(
-                                        next_sample,
-                                        attempt,
-                                        SPEAKER_CONFIRM_MAX_ATTEMPTS,
-                                    ) {
-                                        SpeakerConfirmDecision::Retry => continue,
-                                        SpeakerConfirmDecision::UseSpeaker => {
-                                            resolved = true;
-                                            break;
-                                        }
-                                        SpeakerConfirmDecision::UseExternal(_) => {
-                                            resolved = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                                VoiceRouteChoice::Earpiece => {
-                                    match initial_earpiece_confirmation_decision(
-                                        next_sample,
-                                        attempt,
-                                        SPEAKER_CONFIRM_MAX_ATTEMPTS,
-                                    ) {
-                                        EarpieceConfirmDecision::Retry => continue,
-                                        EarpieceConfirmDecision::UseBuiltIn => {
-                                            resolved = true;
-                                            break;
-                                        }
-                                        EarpieceConfirmDecision::UseExternal(_) => {
-                                            resolved = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !resolved {
-                            return fail_set_route_on_main(
-                                requested,
-                                VoiceRouteFailureReason::Route,
-                                true,
-                                entry_generation,
-                                &cancelled,
-                            );
-                        }
-                    }
-                    let transition = apply_route_transition(
-                        applied.known_external,
-                        applied.probed_external,
-                        sampled,
-                        false,
-                        0,
-                        0,
-                        ROUTE_RESAMPLE_MAX_ATTEMPTS,
-                    );
-                    let mut external = transition.external;
-                    let pending_disconnect = transition.pending_disconnect;
-                    match reconcile_output_override_on_main(
+        with_state(|state| {
+            begin_route_apply_state(state);
+            state.apply_attempt = attempt_id;
+        });
+        match plan {
+            SessionApplyPlan::ProbePlayback => {
+                let Some(mode) = (unsafe { AVAudioSessionModeDefault }) else {
+                    let result = fail_set_route_on_main(
                         requested,
-                        applied.category,
-                        applied.output,
-                        external,
-                    ) {
-                        Ok((_, reconciled_external)) => external = reconciled_external,
-                        Err(reason) => {
-                            return fail_set_route_on_main(
-                                requested,
-                                reason,
-                                true,
-                                entry_generation,
-                                &cancelled,
-                            );
-                        }
-                    }
-                    let category = applied.category;
-                    let audible = sample_audibility_on_main();
-                    if external != ExternalAudioRoute::None {
-                        // An external device takes priority over the earpiece
-                        // proximity shield; keep it off even if the UI's
-                        // proximity-enable call raced with this route attempt.
-                        stop_proximity_on_main();
-                    }
-                    (external, audible, category, sampled, pending_disconnect)
+                        VoiceRouteFailureReason::Unavailable,
+                        true,
+                        entry_generation,
+                        &cancelled,
+                        &arbiter,
+                    );
+                    finish_route_result(finish, result);
+                    return;
+                };
+                let Some(playback) = (unsafe { AVAudioSessionCategoryPlayback }) else {
+                    let result = fail_set_route_on_main(
+                        requested,
+                        VoiceRouteFailureReason::Unavailable,
+                        true,
+                        entry_generation,
+                        &cancelled,
+                        &arbiter,
+                    );
+                    finish_route_result(finish, result);
+                    return;
+                };
+                if unsafe { AVAudioSessionCategoryPlayAndRecord }.is_none() {
+                    let result = fail_set_route_on_main(
+                        requested,
+                        VoiceRouteFailureReason::Unavailable,
+                        true,
+                        entry_generation,
+                        &cancelled,
+                        &arbiter,
+                    );
+                    finish_route_result(finish, result);
+                    return;
                 }
-                Err(ApplyChoiceError::Cancelled) => {
-                    rollback_route_session_on_main();
-                    return false;
+                if !attempt_still_live(entry_generation, &cancelled) {
+                    rollback_attempt_if_owner_on_main(attempt_id);
+                    finish_route_result(finish, false);
+                    return;
                 }
-                Err(ApplyChoiceError::Failed(reason)) => {
-                    return fail_set_route_on_main(
+                let session = unsafe { AVAudioSession::sharedInstance() };
+                // MixWithOthers keeps this route-holding session alive while
+                // the same-app WKWebView GPU process starts its MediaPlayback
+                // session; without it WebKit preempts us and our interruption
+                // event pauses the UI before any sound is heard.
+                if let Err(reason) = configure_category_on_main(
+                    &session,
+                    playback,
+                    mode,
+                    AVAudioSessionCategoryOptions::MixWithOthers,
+                ) {
+                    let result = fail_set_route_on_main(
                         requested,
                         reason,
                         true,
                         entry_generation,
                         &cancelled,
+                        &arbiter,
                     );
+                    finish_route_result(finish, result);
+                    return;
                 }
-            };
-        if !attempt_still_live(entry_generation, &cancelled) {
-            rollback_route_session_on_main();
+                let cancelled_for_op = Arc::clone(&cancelled);
+                let arbiter_for_op = Arc::clone(&arbiter);
+                activate_session_async_on_main(
+                    entry_generation,
+                    attempt_id,
+                    &cancelled,
+                    move |activated| {
+                        on_playback_activation_complete_on_main(
+                            requested,
+                            handset,
+                            known_external,
+                            initial_handset_start,
+                            entry_generation,
+                            attempt_id,
+                            cancelled_for_op,
+                            arbiter_for_op,
+                            activated,
+                            finish,
+                        );
+                    },
+                );
+            }
+            plan => {
+                match apply_active_session_choice_on_main(plan, known_external) {
+                    Ok(applied) => {
+                        let result = complete_applied_route_on_main(
+                            requested,
+                            applied,
+                            initial_handset_start,
+                            entry_generation,
+                            &cancelled,
+                            attempt_id,
+                            &arbiter,
+                        );
+                        finish_route_result(finish, result);
+                    }
+                    Err(reason) => {
+                        let result = fail_set_route_on_main(
+                            requested,
+                            reason,
+                            true,
+                            entry_generation,
+                            &cancelled,
+                            &arbiter,
+                        );
+                        finish_route_result(finish, result);
+                    }
+                }
+            }
+        }
+    }
+
+    fn complete_applied_route_on_main(
+        requested: VoiceRouteChoice,
+        applied: AppliedSession,
+        initial_handset_start: bool,
+        entry_generation: u64,
+        cancelled: &AtomicBool,
+        attempt_id: u64,
+        arbiter: &AttemptArbiter,
+    ) -> bool {
+        if !attempt_still_live(entry_generation, cancelled) {
+            rollback_attempt_if_owner_on_main(attempt_id);
+            return false;
+        }
+        let mut sampled = current_route_sample_on_main();
+        let external = apply_route_transition(
+            applied.known_external,
+            applied.probed_external,
+            sampled,
+            false,
+            0,
+            0,
+            ROUTE_RESAMPLE_MAX_ATTEMPTS,
+        )
+        .external;
+        if initial_handset_start
+            && applied.category == SessionCategory::PlayAndRecord
+            && external == ExternalAudioRoute::None
+            && (matches!(requested, VoiceRouteChoice::Speaker)
+                || matches!(sampled, RouteSample::Unknown))
+        {
+            // Speaker waits the full bounded window before applying Speaker.
+            // Earpiece waits only when the post-apply sample is Unknown; if
+            // Unknown persists to the end, continue with the applied
+            // PlayAndRecord route (override None) rather than releasing a
+            // legitimate playback attempt.
+            let mut resolved = false;
+            for attempt in 1..=SPEAKER_CONFIRM_MAX_ATTEMPTS {
+                std::thread::sleep(Duration::from_millis(SPEAKER_CONFIRM_STEP_MS));
+                if !attempt_still_live(entry_generation, cancelled) {
+                    rollback_attempt_if_owner_on_main(attempt_id);
+                    return false;
+                }
+                let next_sample = current_route_sample_on_main();
+                sampled = next_sample;
+                match requested {
+                    VoiceRouteChoice::Speaker => {
+                        match initial_speaker_confirmation_decision(
+                            next_sample,
+                            attempt,
+                            SPEAKER_CONFIRM_MAX_ATTEMPTS,
+                        ) {
+                            SpeakerConfirmDecision::Retry => continue,
+                            SpeakerConfirmDecision::UseSpeaker => {
+                                resolved = true;
+                                break;
+                            }
+                            SpeakerConfirmDecision::UseExternal(_) => {
+                                resolved = true;
+                                break;
+                            }
+                        }
+                    }
+                    VoiceRouteChoice::Earpiece => {
+                        match initial_earpiece_confirmation_decision(
+                            next_sample,
+                            attempt,
+                            SPEAKER_CONFIRM_MAX_ATTEMPTS,
+                        ) {
+                            EarpieceConfirmDecision::Retry => continue,
+                            EarpieceConfirmDecision::UseBuiltIn => {
+                                resolved = true;
+                                break;
+                            }
+                            EarpieceConfirmDecision::UseExternal(_) => {
+                                resolved = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if !resolved {
+                return fail_set_route_on_main(
+                    requested,
+                    VoiceRouteFailureReason::Route,
+                    true,
+                    entry_generation,
+                    cancelled,
+                    arbiter,
+                );
+            }
+        }
+        let transition = apply_route_transition(
+            applied.known_external,
+            applied.probed_external,
+            sampled,
+            false,
+            0,
+            0,
+            ROUTE_RESAMPLE_MAX_ATTEMPTS,
+        );
+        let mut external = transition.external;
+        let pending_disconnect = transition.pending_disconnect;
+        match reconcile_output_override_on_main(
+            requested,
+            applied.category,
+            applied.output,
+            external,
+        ) {
+            Ok((_, reconciled_external)) => external = reconciled_external,
+            Err(reason) => {
+                return fail_set_route_on_main(
+                    requested,
+                    reason,
+                    true,
+                    entry_generation,
+                    cancelled,
+                    arbiter,
+                );
+            }
+        }
+        let category = applied.category;
+        let audible = sample_audibility_on_main();
+        if external != ExternalAudioRoute::None {
+            // An external device takes priority over the earpiece proximity
+            // shield; keep it off even if the UI's proximity-enable call
+            // raced with this route attempt.
+            stop_proximity_on_main();
+        }
+        if !attempt_still_live(entry_generation, cancelled) {
+            rollback_attempt_if_owner_on_main(attempt_id);
+            return false;
+        }
+        // Atomic commit/timeout arbitration: if the worker's 2s timeout won
+        // the race, do not commit state, emit RouteApplied, or leave the
+        // native session active. If commit wins, the worker returns success
+        // and does not emit RouteFailed.
+        if !arbiter.try_commit() {
+            rollback_attempt_if_owner_on_main(attempt_id);
             return false;
         }
         let applied = AppliedRoute {
@@ -2055,10 +3021,11 @@ mod imp {
         let pending_recheck = with_state(|state| {
             state.active = true;
             state.applying = false;
+            state.apply_attempt = 0;
             state.manual_route = Some(requested);
             state.external = applied.external;
             state.last_audible = None;
-            state.session_category = Some(session_category);
+            state.session_category = Some(category);
             state.pending_disconnect_confirm = pending_disconnect;
             state.resample_attempts = 0;
             state.disconnect_confirm_attempts = 0;
@@ -2085,27 +3052,61 @@ mod imp {
         entry_generation: u64,
     ) -> bool {
         let cancelled = Arc::new(AtomicBool::new(false));
-        let action_cancelled = Arc::clone(&cancelled);
-        let result = on_main_result(app, move || {
-            set_route_on_main(requested, entry_generation, action_cancelled)
+        let attempt_id = next_route_apply_id();
+        let arbiter = Arc::new(AttemptArbiter::new());
+        let (finish, result) = mpsc::channel::<bool>();
+        let cancelled_for_main = Arc::clone(&cancelled);
+        let arbiter_for_main = Arc::clone(&arbiter);
+        let scheduled = app.run_on_main_thread(move || {
+            set_route_on_main_start(
+                requested,
+                entry_generation,
+                cancelled_for_main,
+                attempt_id,
+                arbiter_for_main,
+                finish,
+            );
         });
-        match result {
-            Some(applied) => applied,
-            None => {
-                cancelled.store(true, Ordering::SeqCst);
-                if route_commit_gate(
-                    entry_generation,
-                    capture_route_generation(),
-                    false,
-                ) == RouteCommitGate::RollbackStale
-                {
-                    return false;
+        if scheduled.is_err() {
+            cancelled.store(true, Ordering::SeqCst);
+            if route_commit_gate(entry_generation, capture_route_generation(), false)
+                == RouteCommitGate::RollbackStale
+            {
+                return false;
+            }
+            emit(VoiceRouteEvent::RouteFailed {
+                requested,
+                reason: VoiceRouteFailureReason::Other,
+            });
+            return false;
+        }
+        match result.recv_timeout(MAIN_ANSWER_TIMEOUT) {
+            Ok(applied) => applied,
+            Err(_) => {
+                if arbiter.try_timeout() {
+                    cancelled.store(true, Ordering::SeqCst);
+                    let timeout_app = app.clone();
+                    let _ = timeout_app.run_on_main_thread(move || {
+                        on_set_route_timeout_on_main(attempt_id);
+                    });
+                    if route_commit_gate(entry_generation, capture_route_generation(), false)
+                        == RouteCommitGate::RollbackStale
+                    {
+                        return false;
+                    }
+                    emit(VoiceRouteEvent::RouteFailed {
+                        requested,
+                        reason: VoiceRouteFailureReason::Other,
+                    });
+                    false
+                } else if arbiter.is_committed() || arbiter.is_failed() {
+                    // Commit/failure won the arbitration at the timeout
+                    // boundary; wait for the single terminal result and do
+                    // not emit a duplicate RouteFailed(Other).
+                    result.recv().unwrap_or(false)
+                } else {
+                    false
                 }
-                emit(VoiceRouteEvent::RouteFailed {
-                    requested,
-                    reason: VoiceRouteFailureReason::Other,
-                });
-                false
             }
         }
     }
@@ -2432,28 +3433,16 @@ mod imp {
                     state.session_category
                 });
                 let plan = session_apply_plan(choice, true, external, current_category);
-                let entry_generation = capture_route_generation();
-                let cancelled = AtomicBool::new(false);
-                match apply_session_choice_on_main(
-                    choice,
-                    plan,
-                    handset,
-                    external,
-                    entry_generation,
-                    &cancelled,
-                ) {
+                match apply_active_session_choice_on_main(plan, external) {
                     Ok(applied) => {
                         pending_after_apply = with_state(|state| {
                             state.applying = false;
+                            state.apply_attempt = 0;
                             state.session_category = Some(applied.category);
                             consume_pending_route_evidence(state)
                         });
                     }
-                    Err(ApplyChoiceError::Cancelled) => {
-                        with_state(cancel_route_apply_state);
-                        return;
-                    }
-                    Err(ApplyChoiceError::Failed(reason)) => {
+                    Err(reason) => {
                         with_state(cancel_route_apply_state);
                         emit(VoiceRouteEvent::RouteFailed {
                             requested: choice,
@@ -4778,6 +5767,393 @@ mod tests {
             json(&FormFactor::DesktopWeb),
             r#""desktop-web""#
         );
+    }
+
+    #[test]
+    fn activation_completion_handles_success_failure_late_callbacks_and_ownership() {
+        // Live, owned attempt: success continues, failure fails closed.
+        assert_eq!(
+            activation_completion_action(true, 5, 5, false, true),
+            ActivationCompletionAction::Continue
+        );
+        assert_eq!(
+            activation_completion_action(false, 5, 5, false, true),
+            ActivationCompletionAction::FailLive
+        );
+        // Timeout/cancel of the owning attempt: late success must roll back,
+        // never continue to override/sampling/commit.
+        assert_eq!(
+            activation_completion_action(true, 5, 5, true, true),
+            ActivationCompletionAction::RollbackOwned
+        );
+        assert_eq!(
+            activation_completion_action(true, 5, 5, false, true),
+            ActivationCompletionAction::Continue
+        );
+        // Release/suspend bumps the generation: late completion is stale.
+        assert_eq!(
+            activation_completion_action(true, 5, 6, false, true),
+            ActivationCompletionAction::RollbackOwned
+        );
+        // A stale callback for an attempt that no longer owns the apply state
+        // (e.g. a newer attempt started) must not touch the newer state.
+        assert_eq!(
+            activation_completion_action(true, 5, 6, false, false),
+            ActivationCompletionAction::IgnoreStale
+        );
+        assert_eq!(
+            activation_completion_action(false, 5, 5, true, false),
+            ActivationCompletionAction::IgnoreStale
+        );
+    }
+
+    #[test]
+    fn attempt_arbiter_commit_and_timeout_are_mutually_exclusive() {
+        // Deterministic orders: timeout first prevents commit; commit first
+        // prevents timeout.
+        let arbiter = AttemptArbiter::new();
+        assert!(arbiter.try_timeout());
+        assert!(!arbiter.try_commit());
+        assert!(!arbiter.is_committed());
+        let arbiter = AttemptArbiter::new();
+        assert!(arbiter.try_commit());
+        assert!(!arbiter.try_timeout());
+        assert!(arbiter.is_committed());
+
+        // Concurrent boundary stress: exactly one side wins, so a committed
+        // route can never be returned as failed with RouteFailed, and a
+        // timed-out route can never commit.
+        use std::sync::Barrier;
+        for _ in 0..64 {
+            let arbiter = std::sync::Arc::new(AttemptArbiter::new());
+            let commit_arbiter = std::sync::Arc::clone(&arbiter);
+            let timeout_arbiter = std::sync::Arc::clone(&arbiter);
+            let barrier = std::sync::Arc::new(Barrier::new(2));
+            let commit_barrier = std::sync::Arc::clone(&barrier);
+            let timeout_barrier = std::sync::Arc::clone(&barrier);
+            let commit = std::thread::spawn(move || {
+                commit_barrier.wait();
+                commit_arbiter.try_commit()
+            });
+            let timeout = std::thread::spawn(move || {
+                timeout_barrier.wait();
+                timeout_arbiter.try_timeout()
+            });
+            let commit_won = commit.join().expect("commit thread");
+            let timeout_won = timeout.join().expect("timeout thread");
+            assert!(commit_won ^ timeout_won);
+            assert_eq!(arbiter.is_committed(), commit_won);
+        }
+    }
+
+    #[test]
+    fn serial_session_queue_orders_deactivate_before_later_activate() {
+        let mut queue = SerialSessionQueue::new();
+        // First activate starts immediately; a release deactivate queues
+        // behind it and cannot be overtaken.
+        let (first_id, first) = queue.enqueue("activate-1").expect("first starts");
+        assert_eq!(first, "activate-1");
+        assert_eq!(queue.enqueue("deactivate-1"), None);
+        // A later apply activation queues behind the deactivate.
+        assert_eq!(queue.enqueue("activate-2"), None);
+        let next = queue.complete(first_id);
+        assert_eq!(
+            next,
+            SerialSessionComplete::Advanced(Some((first_id + 1, "deactivate-1")))
+        );
+        assert_eq!(
+            queue.complete(first_id + 1),
+            SerialSessionComplete::Advanced(Some((first_id + 2, "activate-2")))
+        );
+        assert_eq!(
+            queue.complete(first_id + 2),
+            SerialSessionComplete::Advanced(None)
+        );
+        // Duplicate/stale completions do not disturb a fresh in-flight op.
+        let (fresh_id, fresh) = queue.enqueue("deactivate-2").expect("fresh starts");
+        assert_eq!(fresh, "deactivate-2");
+        assert_eq!(
+            queue.complete(fresh_id + 10),
+            SerialSessionComplete::Stale
+        );
+        assert_eq!(queue.enqueue("activate-3"), None);
+        assert_eq!(
+            queue.complete(fresh_id),
+            SerialSessionComplete::Advanced(Some((fresh_id + 1, "activate-3")))
+        );
+    }
+
+    #[test]
+    fn serial_session_queue_abandons_stuck_activation_without_wedging_deactivate() {
+        let mut queue = SerialSessionQueue::new();
+        let (stuck_id, _) = queue.enqueue("activate-stuck").expect("first starts");
+        assert_eq!(queue.enqueue("deactivate"), None);
+        assert_eq!(queue.enqueue("activate-next"), None);
+        // Worker timeout evicts the never-completing activation and advances
+        // straight to the queued deactivate, then the later apply activation.
+        assert_eq!(
+            queue.abandon(stuck_id),
+            SerialSessionComplete::Advanced(Some((stuck_id + 1, "deactivate")))
+        );
+        // A late callback for the evicted id is stale and cannot disturb the
+        // deactivate/new activation queue.
+        assert_eq!(queue.complete(stuck_id), SerialSessionComplete::Stale);
+        assert_eq!(
+            queue.complete(stuck_id + 1),
+            SerialSessionComplete::Advanced(Some((stuck_id + 2, "activate-next")))
+        );
+        assert_eq!(
+            queue.complete(stuck_id + 2),
+            SerialSessionComplete::Advanced(None)
+        );
+    }
+
+    #[test]
+    fn serial_session_queue_reentrant_enqueue_after_complete_keeps_fifo() {
+        // finish_session_op calls queue.complete (advancing next to in-flight)
+        // before invoking the completed op's completion callback. A re-entrant
+        // enqueue inside that callback must land behind the advanced next op.
+        let mut queue = SerialSessionQueue::new();
+        let (first_id, _) = queue.enqueue("activate-first").expect("first starts");
+        assert_eq!(queue.enqueue("deactivate-next"), None);
+        let next = queue.complete(first_id);
+        assert_eq!(
+            next,
+            SerialSessionComplete::Advanced(Some((first_id + 1, "deactivate-next")))
+        );
+        // Completion callback re-enters enqueue.
+        assert_eq!(queue.enqueue("activate-reentrant"), None);
+        assert_eq!(
+            queue.complete(first_id + 1),
+            SerialSessionComplete::Advanced(Some((
+                first_id + 2,
+                "activate-reentrant"
+            )))
+        );
+        assert_eq!(
+            queue.complete(first_id + 2),
+            SerialSessionComplete::Advanced(None)
+        );
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum TestSessionOp {
+        Activate(Option<u64>),
+        Deactivate,
+    }
+
+    impl SessionOpMeta for TestSessionOp {
+        fn is_activation(&self) -> bool {
+            matches!(self, TestSessionOp::Activate(_))
+        }
+
+        fn attempt_id(&self) -> Option<u64> {
+            match self {
+                TestSessionOp::Activate(attempt) => *attempt,
+                TestSessionOp::Deactivate => None,
+            }
+        }
+    }
+
+    #[test]
+    fn scheduler_watchdog_never_evicts_in_flight_deactivate() {
+        let mut scheduler = SessionScheduler::new();
+        let (activate_id, _) = scheduler
+            .enqueue(TestSessionOp::Activate(Some(1)))
+            .expect("activation starts");
+        assert!(scheduler.enqueue(TestSessionOp::Deactivate).is_none());
+        // Complete activation so the rollback/release deactivate is in flight.
+        let next = scheduler.complete(activate_id, true);
+        let deactivate_id = activate_id + 1;
+        assert_eq!(
+            next,
+            SessionSchedulerEvent::Completed(Some((
+                deactivate_id,
+                TestSessionOp::Deactivate
+            )))
+        );
+        assert!(scheduler
+            .enqueue(TestSessionOp::Activate(Some(2)))
+            .is_none());
+        // Watchdog/abandon must refuse to evict a Deactivate barrier, so the
+        // later apply activation cannot overtake it.
+        assert_eq!(scheduler.watchdog_evict(deactivate_id), None);
+        assert_eq!(scheduler.abandon_attempt(2), None);
+        assert_eq!(
+            scheduler.complete(deactivate_id, true),
+            SessionSchedulerEvent::Completed(Some((
+                deactivate_id + 1,
+                TestSessionOp::Activate(Some(2))
+            )))
+        );
+    }
+
+    #[test]
+    fn aborted_activation_late_success_converges_with_deactivate_unless_superseded() {
+        // Scenario A: stuck activation is abandoned, rollback deactivate is
+        // in flight; its late success returns after the deactivate was already
+        // started, so the caller must enqueue a convergence deactivate behind
+        // the current deactivate.
+        let mut scheduler = SessionScheduler::new();
+        let (stuck_id, _) = scheduler
+            .enqueue(TestSessionOp::Activate(Some(7)))
+            .expect("activation starts");
+        assert!(scheduler.enqueue(TestSessionOp::Deactivate).is_none());
+        let next = scheduler
+            .abandon_attempt(7)
+            .expect("attempt activation evicted");
+        let deactivate_id = stuck_id + 1;
+        assert_eq!(
+            next,
+            Some((deactivate_id, TestSessionOp::Deactivate))
+        );
+        let late = scheduler.complete(stuck_id, true);
+        assert_eq!(
+            late,
+            SessionSchedulerEvent::LateAbandonedActivation {
+                success: true,
+                has_newer_activation: false,
+                attempt_id: Some(7),
+            }
+        );
+        assert!(late_activation_requires_deactivate(
+            true,
+            false,
+            false,
+            None,
+            Some(7)
+        ));
+        // Late convergence enqueue lands behind the in-flight deactivate.
+        assert!(scheduler.enqueue(TestSessionOp::Deactivate).is_none());
+        assert_eq!(
+            scheduler.complete(deactivate_id, true),
+            SessionSchedulerEvent::Completed(Some((
+                deactivate_id + 1,
+                TestSessionOp::Deactivate
+            )))
+        );
+
+        // Scenario B: a newer apply activation is pending; late success must
+        // not append a deactivate that would overtake/kill the new activation.
+        let mut scheduler = SessionScheduler::new();
+        let (stuck_id, _) = scheduler
+            .enqueue(TestSessionOp::Activate(Some(8)))
+            .expect("activation starts");
+        assert!(scheduler.enqueue(TestSessionOp::Deactivate).is_none());
+        assert!(scheduler
+            .enqueue(TestSessionOp::Activate(Some(9)))
+            .is_none());
+        assert_eq!(
+            scheduler.abandon_attempt(8),
+            Some(Some((stuck_id + 1, TestSessionOp::Deactivate)))
+        );
+        let late = scheduler.complete(stuck_id, true);
+        assert_eq!(
+            late,
+            SessionSchedulerEvent::LateAbandonedActivation {
+                success: true,
+                has_newer_activation: true,
+                attempt_id: Some(8),
+            }
+        );
+        assert!(!late_activation_requires_deactivate(
+            true,
+            true,
+            false,
+            None,
+            Some(8)
+        ));
+
+        // Scenario C: late failure needs no convergence; a committed active
+        // route or a newer applying attempt also owns the session and must
+        // not be deactivated by the stale callback.
+        assert!(!late_activation_requires_deactivate(
+            false,
+            false,
+            false,
+            None,
+            Some(8)
+        ));
+        assert!(!late_activation_requires_deactivate(
+            true,
+            false,
+            true,
+            None,
+            Some(8)
+        ));
+        assert!(!late_activation_requires_deactivate(
+            true,
+            false,
+            false,
+            Some(9),
+            Some(8)
+        ));
+        // Same (still rolled-back-in-progress) attempt does converge.
+        assert!(late_activation_requires_deactivate(
+            true,
+            false,
+            false,
+            Some(8),
+            Some(8)
+        ));
+    }
+
+    #[test]
+    fn failure_and_timeout_claim_emit_at_most_one_route_failed() {
+        // Deterministic orders: failure first blocks timeout and commit;
+        // timeout first blocks failure and commit.
+        let arbiter = AttemptArbiter::new();
+        assert!(arbiter.try_failure());
+        assert!(!arbiter.try_timeout());
+        assert!(!arbiter.try_commit());
+        assert!(arbiter.is_failed());
+        assert!(!arbiter.is_timed_out());
+        assert!(!arbiter.is_committed());
+
+        let arbiter = AttemptArbiter::new();
+        assert!(arbiter.try_timeout());
+        assert!(!arbiter.try_failure());
+        assert!(!arbiter.try_commit());
+        assert!(arbiter.is_timed_out());
+        assert!(!arbiter.is_failed());
+
+        let arbiter = AttemptArbiter::new();
+        assert!(arbiter.try_commit());
+        assert!(!arbiter.try_failure());
+        assert!(!arbiter.try_timeout());
+        assert!(arbiter.is_committed());
+
+        // Concurrent commit/failure/timeout contention: exactly one terminal
+        // claim wins, so a single attempt can never emit RouteFailed twice.
+        use std::sync::Barrier;
+        for _ in 0..64 {
+            let arbiter = std::sync::Arc::new(AttemptArbiter::new());
+            let barrier = std::sync::Arc::new(Barrier::new(3));
+            let mut handles = Vec::new();
+            for contender in 0..3 {
+                let arbiter = std::sync::Arc::clone(&arbiter);
+                let barrier = std::sync::Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    match contender {
+                        0 => arbiter.try_commit(),
+                        1 => arbiter.try_failure(),
+                        _ => arbiter.try_timeout(),
+                    }
+                }));
+            }
+            let wins: usize = handles
+                .into_iter()
+                .map(|handle| usize::from(handle.join().expect("contender")))
+                .sum();
+            assert_eq!(wins, 1);
+            let states = [
+                arbiter.is_committed(),
+                arbiter.is_failed(),
+                arbiter.is_timed_out(),
+            ];
+            assert_eq!(states.into_iter().filter(|won| *won).count(), 1);
+        }
     }
 
     #[test]

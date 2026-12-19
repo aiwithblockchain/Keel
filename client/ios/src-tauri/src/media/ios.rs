@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::ffi::c_uint;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -30,7 +30,7 @@ use objc2_avf_audio::{
     AVEncoderBitRateKey, AVFormatIDKey, AVNumberOfChannelsKey, AVSampleRateKey,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSData, NSDictionary, NSNumber, NSOperationQueue, NSString, NSURL};
+use objc2_foundation::{NSData, NSDictionary, NSError, NSNumber, NSOperationQueue, NSString, NSURL};
 use objc2_ui_kit::{
     UIApplication, UIColor, UIGraphicsImageRenderer, UIGraphicsImageRendererContext,
     UIGraphicsImageRendererFormat, UIImage, UIImagePickerController,
@@ -41,7 +41,8 @@ use objc2_ui_kit::{
 use super::recorder::{Cancel, FinishStart, Slot};
 use super::{
     adopt_staged, capture_storage_epoch, check_recording_epoch, ImageFile, ImageFormat,
-    PickedImage, Recording, JPEG_QUALITY, MAX_RECORD_MS, PREVIEW_MAX_EDGE, VOICE_MIME_M4A,
+    MediaSessionWorker, PickedImage, Recording, JPEG_QUALITY, MAX_RECORD_MS,
+    PREVIEW_MAX_EDGE, VOICE_MIME_M4A,
 };
 use crate::error;
 use keel_session::StorageGate;
@@ -469,6 +470,91 @@ fn audio_session() -> Retained<AVAudioSession> {
     unsafe { AVAudioSession::sharedInstance() }
 }
 
+static MEDIA_SESSION_WORKER: OnceLock<Option<MediaSessionWorker>> = OnceLock::new();
+
+const MEDIA_SESSION_OP_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn run_media_session_op(active: bool) -> bool {
+    let session = audio_session();
+    let selector = if active {
+        objc2::sel!(activateWithOptions:completionHandler:)
+    } else {
+        objc2::sel!(deactivateWithOptions:completionHandler:)
+    };
+    let responds: bool = unsafe { msg_send![&*session, respondsToSelector: selector] };
+    if responds {
+        let (sender, result) = mpsc::channel();
+        let block: RcBlock<dyn Fn(Bool, *mut NSError)> =
+            RcBlock::new(move |ok: Bool, _error: *mut NSError| {
+                let _ = sender.send(ok.as_bool());
+            });
+        let options: usize = 0;
+        // SAFETY: the iOS 27+ selector was verified with respondsToSelector;
+        // this always runs on a background worker/thread, and the completion
+        // block only forwards the boolean result.
+        let _: () = unsafe {
+            if active {
+                msg_send![
+                    &*session,
+                    activateWithOptions: options,
+                    completionHandler: &*block
+                ]
+            } else {
+                msg_send![
+                    &*session,
+                    deactivateWithOptions: options,
+                    completionHandler: &*block
+                ]
+            }
+        };
+        return result
+            .recv_timeout(MEDIA_SESSION_OP_TIMEOUT)
+            .unwrap_or(false);
+    }
+    // SAFETY: the shared session is a process singleton; the fallback always
+    // runs on a background worker thread, never the main thread.
+    unsafe { session.setActive_error(active) }.is_ok()
+}
+
+fn media_session_worker() -> Option<&'static MediaSessionWorker> {
+    MEDIA_SESSION_WORKER
+        .get_or_init(|| MediaSessionWorker::start(run_media_session_op))
+        .as_ref()
+}
+
+/// Runs `setActive` on the serial background worker and waits for the result.
+/// Only called from background command workers; main-thread callers use
+/// [`deactivate_media_session`], which never blocks the main thread.
+fn set_session_active_off_main(active: bool) -> bool {
+    if MainThreadMarker::new().is_some() {
+        return false;
+    }
+    if let Some(worker) = media_session_worker() {
+        if let Some(ok) = worker.set_active_wait(active, MEDIA_SESSION_OP_TIMEOUT) {
+            return ok;
+        }
+    }
+    run_media_session_op(active)
+}
+
+/// Enqueues a best-effort deactivation on the same serial worker queue as
+/// activation/stop operations, so an unfinished activation on iOS 27+ or the
+/// old-OS fallback cannot be overtaken by a later record start. Never blocks
+/// the main thread; runs on a fresh background thread only if the worker
+/// thread cannot be reached.
+fn deactivate_media_session() {
+    if let Some(worker) = media_session_worker() {
+        if worker.set_active(false) {
+            return;
+        }
+    }
+    let _ = std::thread::Builder::new()
+        .name("keel-media-session-fallback".to_string())
+        .spawn(|| {
+            let _ = run_media_session_op(false);
+        });
+}
+
 /// `AVAudioSession`'s record-permission API is deprecated in favour of
 /// `AVAudioApplication`, which only exists from iOS 17 while this shell's
 /// deployment target is 15.0. The old API reports the same grant.
@@ -561,9 +647,13 @@ fn build_recorder(data_dir: &Path, gate: &StorageGate) -> Result<RecorderState, 
         let category: &AVAudioSessionCategory =
             AVAudioSessionCategoryRecord.ok_or_else(error::internal)?;
         let _ = session.setCategory_error(category);
-        session
-            .setActive_error(true)
-            .map_err(|_| error::internal())?;
+    }
+    if !set_session_active_off_main(true) {
+        // A timeout can return while the worker still finishes the pending
+        // activation later; queue a deactivation behind it on the same worker
+        // so the failed start never leaves an active Record session behind.
+        deactivate_media_session();
+        return Err(error::internal());
     }
     let path = super::unique_path(&super::drafts_dir(data_dir), "voice", "m4a");
     let text = NSString::from_str(&path.to_string_lossy());
@@ -582,8 +672,7 @@ fn build_recorder(data_dir: &Path, gate: &StorageGate) -> Result<RecorderState, 
     };
     if !started {
         let _ = std::fs::remove_file(&path);
-        // SAFETY: deactivating the session that was just activated.
-        let _ = unsafe { session.setActive_error(false) };
+        deactivate_media_session();
         return Err(error::internal());
     }
     Ok(RecorderState {
@@ -598,8 +687,8 @@ fn stop_and_remove(state: RecorderState) {
     // SAFETY: this recorder was created and started by this module.
     unsafe {
         state.recorder.stop();
-        let _ = audio_session().setActive_error(false);
     }
+    deactivate_media_session();
     let _ = std::fs::remove_file(&state.path);
 }
 
@@ -613,8 +702,8 @@ pub(super) fn record_stop(gate: &StorageGate) -> Result<Recording, CommandError>
     // SAFETY: this recorder was created and started by this module.
     unsafe {
         state.recorder.stop();
-        let _ = audio_session().setActive_error(false);
     }
+    deactivate_media_session();
     // The recording ran without a lease; the stop is its commit point. An
     // erase or lock during the take bumped the epoch, so the plaintext must
     // never be adopted (design §5.3④, P1b-1b).

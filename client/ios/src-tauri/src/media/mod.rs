@@ -13,12 +13,75 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::time::Duration;
 
 use keel_contracts::error::CommandError;
 use keel_session::StorageGate;
 
 use crate::error;
+
+enum MediaSessionRequest {
+    SetActive {
+        active: bool,
+        reply: Option<mpsc::Sender<bool>>,
+    },
+}
+
+/// Host-testable serial worker for recording-session activation/deactivation.
+/// The iOS implementation supplies the AVAudioSession executor; all ops stay
+/// FIFO on one background thread so a failed/timed-out start can enqueue a
+/// deactivate behind the pending activation.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[derive(Clone)]
+pub(crate) struct MediaSessionWorker {
+    sender: mpsc::Sender<MediaSessionRequest>,
+}
+
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+impl MediaSessionWorker {
+    pub(crate) fn start(
+        run: impl Fn(bool) -> bool + Send + 'static,
+    ) -> Option<Self> {
+        let (sender, receiver) = mpsc::channel::<MediaSessionRequest>();
+        let spawned = std::thread::Builder::new()
+            .name("keel-media-session".to_string())
+            .spawn(move || {
+                while let Ok(request) = receiver.recv() {
+                    match request {
+                        MediaSessionRequest::SetActive { active, reply } => {
+                            let ok = run(active);
+                            if let Some(reply) = reply {
+                                let _ = reply.send(ok);
+                            }
+                        }
+                    }
+                }
+            });
+        spawned.ok().map(|_| Self { sender })
+    }
+
+    /// Enqueues a best-effort deactivate without blocking; false when the
+    /// worker thread is gone.
+    pub(crate) fn set_active(&self, active: bool) -> bool {
+        self.sender
+            .send(MediaSessionRequest::SetActive { active, reply: None })
+            .is_ok()
+    }
+
+    /// Enqueues an activation and waits up to `timeout` for its result. None
+    /// means the worker channel is gone; Some(false) includes timeout.
+    pub(crate) fn set_active_wait(&self, active: bool, timeout: Duration) -> Option<bool> {
+        let (reply, result) = mpsc::channel();
+        self.sender
+            .send(MediaSessionRequest::SetActive {
+                active,
+                reply: Some(reply),
+            })
+            .ok()?;
+        Some(result.recv_timeout(timeout).unwrap_or(false))
+    }
+}
 
 pub(crate) mod cache;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -1198,6 +1261,86 @@ mod tests {
                 "{name} writes a draft target outside the fence"
             );
         }
+    }
+
+    /// Recording session activation/deactivation must stay serialized on the
+    /// media background worker: failed/timeout starts enqueue a cleanup
+    /// deactivate behind the pending activation, and main-thread deactivation
+    /// never calls AVAudioSession directly.
+    #[test]
+    fn media_session_ops_are_serialized_and_timeout_cleans_up() {
+        let ios = include_str!("ios.rs");
+        let build = function_body(ios, "fn build_recorder(");
+        let activation = build
+            .find("if !set_session_active_off_main(true)")
+            .expect("build_recorder routes activation through the worker");
+        let cleanup = build[activation..]
+            .find("deactivate_media_session();")
+            .expect("failed activation queues a deactivate behind the worker");
+        assert!(
+            build[activation..].find("return Err(error::internal());").unwrap() > cleanup
+        );
+        let deactivate = function_body(ios, "fn deactivate_media_session(");
+        assert!(deactivate.contains("media_session_worker()"));
+        assert!(deactivate.contains(".set_active(false)"));
+        assert!(deactivate.contains("std::thread::Builder::new()"));
+        assert!(!deactivate.contains("deactivateWithOptions:"));
+        assert!(!deactivate.contains("setActive_error"));
+        let run = function_body(ios, "fn run_media_session_op(");
+        assert!(run.contains("activateWithOptions:"));
+        assert!(run.contains("deactivateWithOptions:"));
+        assert!(run.contains("setActive_error(active)"));
+        let stop = function_body(ios, "fn record_stop(");
+        assert!(stop.contains("deactivate_media_session();"));
+        let cancel = function_body(ios, "fn stop_and_remove(");
+        assert!(cancel.contains("deactivate_media_session();"));
+        assert_eq!(
+            ios.matches("setActive_error(").count(),
+            1,
+            "only the background media session op may call synchronous setActive"
+        );
+    }
+
+    #[test]
+    fn media_session_worker_timeout_enqueues_deactivate_behind_pending_activation() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let run_log = Arc::clone(&log);
+        let release_slot = Mutex::new(Some(release_rx));
+        let worker = MediaSessionWorker::start(move |active| {
+            if active {
+                let _ = entered_tx.send(());
+                let release = release_slot
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
+                if let Some(release) = release {
+                    let _ = release.recv();
+                }
+            }
+            run_log.lock().unwrap().push(active);
+            active
+        })
+        .expect("media worker starts");
+
+        let waiter = worker.clone();
+        let wait = std::thread::spawn(move || {
+            waiter.set_active_wait(true, Duration::from_millis(50))
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("activation entered worker");
+        // Caller times out while the activation is still running, then (as
+        // build_recorder does on failure) enqueues cleanup deactivate.
+        assert_eq!(wait.join().expect("waiter"), Some(false));
+        assert!(worker.set_active(false));
+        release_tx.send(()).expect("release activation");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while log.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*log.lock().unwrap(), vec![true, false]);
     }
 
     /// The negative side of the gate above: no writer may write anywhere but
