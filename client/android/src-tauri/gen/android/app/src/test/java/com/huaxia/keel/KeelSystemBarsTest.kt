@@ -125,6 +125,64 @@ class KeelSystemBarsTest {
     }
 
     @Test
+    fun webViewInitialBackgroundFollowsEffectiveTheme() {
+        // System light + switch on + no request -> light backdrop.
+        assertEquals(
+            background,
+            webViewInitialBackgroundArgb(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = true,
+                keelNavy = navy,
+                keelLightBackground = background,
+            ),
+        )
+        // System dark + switch on + no request -> navy backdrop.
+        assertEquals(
+            navy,
+            webViewInitialBackgroundArgb(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_YES,
+                appearanceEnabled = true,
+                keelNavy = navy,
+                keelLightBackground = background,
+            ),
+        )
+        // A remembered runtime request wins over uiMode and the switch.
+        assertEquals(
+            background,
+            webViewInitialBackgroundArgb(
+                requestedDark = false,
+                uiMode = Configuration.UI_MODE_NIGHT_YES,
+                appearanceEnabled = false,
+                keelNavy = navy,
+                keelLightBackground = background,
+            ),
+        )
+        assertEquals(
+            navy,
+            webViewInitialBackgroundArgb(
+                requestedDark = true,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = true,
+                keelNavy = navy,
+                keelLightBackground = background,
+            ),
+        )
+        // Switch off pins dark even when the system is light.
+        assertEquals(
+            navy,
+            webViewInitialBackgroundArgb(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = false,
+                keelNavy = navy,
+                keelLightBackground = background,
+            ),
+        )
+    }
+
+    @Test
     fun repeatedIdenticalStyleIsIdempotentButAChangedBackgroundOrToneApplies() {
         val dark = AppliedSystemBars(true, navy)
         assertTrue(shouldApplySystemBars(null, dark))

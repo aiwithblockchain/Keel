@@ -1,5 +1,6 @@
 package com.huaxia.keel
 
+import android.content.res.Configuration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -68,5 +69,39 @@ class KeelScannerBackgroundRestoreTest {
             originalColorArgb = null,
         )
         assertEquals(WebViewBackgroundRestore.OriginalDrawable, restore)
+    }
+
+    @Test
+    fun themeColorWebViewBackgroundGoesTransparentForScanAndRestoresThemeColor() {
+        val navy = 0xFF0B1220.toInt()
+        val lightBackground = 0xFFF4F8F7.toInt()
+        val themeColors = listOf(
+            webViewInitialBackgroundArgb(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_NO,
+                appearanceEnabled = true,
+                keelNavy = navy,
+                keelLightBackground = lightBackground,
+            ),
+            webViewInitialBackgroundArgb(
+                requestedDark = null,
+                uiMode = Configuration.UI_MODE_NIGHT_YES,
+                appearanceEnabled = true,
+                keelNavy = navy,
+                keelLightBackground = lightBackground,
+            ),
+        )
+        for (original in themeColors) {
+            assertNotEquals(
+                "scanning must make the theme-coloured WebView transparent",
+                original,
+                SCAN_WEBVIEW_BACKGROUND_ARGB,
+            )
+            val restore = planWebViewBackgroundRestore(
+                originalPresent = true,
+                originalColorArgb = original,
+            )
+            assertEquals(WebViewBackgroundRestore.Color(original), restore)
+        }
     }
 }

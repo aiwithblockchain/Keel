@@ -45,6 +45,22 @@ internal fun systemBarBackgroundArgb(
     keelLightBackground: Int,
 ): Int = if (darkSurface) keelNavy else keelLightBackground
 
+/**
+ * WebView's pre-content fallback background: the same effective-theme colour
+ * as the window backdrop, so WebView never paints its own white/black default.
+ */
+internal fun webViewInitialBackgroundArgb(
+    requestedDark: Boolean?,
+    uiMode: Int,
+    appearanceEnabled: Boolean,
+    keelNavy: Int,
+    keelLightBackground: Int,
+): Int = systemBarBackgroundArgb(
+    effectiveSystemBarDark(requestedDark, uiMode, appearanceEnabled),
+    keelNavy,
+    keelLightBackground,
+)
+
 internal data class AppliedSystemBars(
     val darkSurface: Boolean,
     val backgroundArgb: Int,
@@ -110,6 +126,21 @@ object KeelSystemBars {
     @JvmStatic
     fun desiredDarkFor(uiMode: Int, appearanceEnabled: Boolean): Boolean =
         effectiveSystemBarDark(requestedDark, uiMode, appearanceEnabled)
+
+    /** Effective theme background for WebView's initial fallback paint. */
+    @JvmStatic
+    fun desiredBackgroundArgb(
+        uiMode: Int,
+        appearanceEnabled: Boolean,
+        keelNavy: Int,
+        keelLightBackground: Int,
+    ): Int = webViewInitialBackgroundArgb(
+        requestedDark = requestedDark,
+        uiMode = uiMode,
+        appearanceEnabled = appearanceEnabled,
+        keelNavy = keelNavy,
+        keelLightBackground = keelLightBackground,
+    )
 
     /** Registers the interface before wry loads the page; re-run per WebView. */
     @JvmStatic

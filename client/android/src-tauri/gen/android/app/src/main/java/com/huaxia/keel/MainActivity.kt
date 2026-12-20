@@ -35,8 +35,8 @@ class MainActivity : TauriActivity() {
   /**
    * Current WebView, captured through Wry's `onWebViewCreate`. Wry re-creates
    * the WebView for every Activity create (including config-change recreates)
-   * and calls the hook right after `setContentView`, so this tracks the live
-   * instance instead of the previous Activity's WebView.
+   * and calls the hook before loading the page and calling `setContentView`,
+   * so this tracks the live instance instead of the previous Activity's WebView.
    */
   private var webView: WebView? = null
 
@@ -111,6 +111,11 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    // Android WebView paints its own default white/black backdrop until the
+    // renderer reports a page background; set the effective theme color here,
+    // before Wry loads the page and attaches the WebView, so the first frame
+    // never flashes white in light mode or pure black in dark mode.
+    webView.setBackgroundColor(effectiveWebViewBackgroundArgb())
     lockWebViewZoom(webView)
     applyNativeWebViewSettings(webView)
     // Registers the console bridge before wry loads the page, so the shim is
@@ -156,6 +161,14 @@ class MainActivity : TauriActivity() {
 
   private fun appearanceEnabled(): Boolean =
     resources.getBoolean(R.bool.keel_appearance_enabled)
+
+  private fun effectiveWebViewBackgroundArgb(): Int =
+    KeelSystemBars.desiredBackgroundArgb(
+      uiMode = resources.configuration.uiMode,
+      appearanceEnabled = appearanceEnabled(),
+      keelNavy = ContextCompat.getColor(this, R.color.keel_navy),
+      keelLightBackground = ContextCompat.getColor(this, R.color.keel_light_background),
+    )
 
   /**
    * Applies the system-bar tone and window background on the main thread.
