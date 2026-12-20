@@ -1017,32 +1017,17 @@ object KeelPlatform {
                 if (granted && !notificationGrantedSeen(context)) {
                     setNotificationGrantedSeen(context, true)
                 }
-                val status: String
-                var canRequest = false
-                when {
-                    granted -> status = if (enabled) "granted" else "denied"
-                    notificationGrantedSeen(context) -> {
-                        // A prior grant is gone without an in-app dialog
-                        // denial: external revocation. Leave the flag set
-                        // until a dialog result rewrites it, so repeated reads
-                        // keep reporting the requestable state.
-                        status = "notDetermined"
-                        canRequest = true
-                    }
-                    !notificationRequested(context) -> {
-                        status = "notDetermined"
-                        canRequest = true
-                    }
-                    else -> {
-                        val rationale =
-                            activityRef?.get()?.shouldShowRequestPermissionRationale(
-                                Manifest.permission.POST_NOTIFICATIONS,
-                            ) ?: false
-                        status = "denied"
-                        canRequest = rationale
-                    }
-                }
-                "$status|${if (canRequest) 1 else 0}"
+                encodeNotificationPermission(
+                    granted = granted,
+                    enabled = enabled,
+                    requested = notificationRequested(context),
+                    grantedSeen = notificationGrantedSeen(context),
+                    rationale = {
+                        activityRef?.get()?.shouldShowRequestPermissionRationale(
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) ?: false
+                    },
+                )
             } else {
                 "${if (enabled) "granted" else "denied"}|0"
             }
@@ -1220,10 +1205,21 @@ object KeelPlatform {
         }
     }
 
+    private fun permissionRationale(activity: Activity, permissionName: String): Boolean {
+        return try {
+            activity.shouldShowRequestPermissionRationale(permissionName)
+        } catch (_: Throwable) {
+            // Unreadable rationale fails closed to a denial, never a cancel.
+            true
+        }
+    }
+
     /**
      * Delivers one system permission answer to the single waiting caller. The
      * marker is written in the same segment as the delivery, and only for a
-     * dialog that actually reached the user.
+     * dialog that actually reached a decision; a prompt dismissed without a
+     * choice (Back/outside) leaves the markers and the notification grant-seen
+     * hint untouched so the state stays notDetermined/requestable.
      */
     private fun dispatchPermissionResult(grants: Map<String, Boolean>) {
         val pending = pendingPermission ?: return
@@ -1232,19 +1228,24 @@ object KeelPlatform {
             return
         }
         pendingPermission = null
-        val plan = planPermissionResult(pending.name)
+        val granted = grants[pending.name] == true
         activityRef?.get()?.let { activity ->
-            plan.requestedMarkerKey?.let { key ->
+            val effects = permissionResultEffects(
+                permissionName = pending.name,
+                granted = granted,
+                rationale = permissionRationale(activity, pending.name),
+            )
+            effects.requestedMarkerKey?.let { key ->
                 markPermissionRequested(activity, key)
             }
-            if (plan.updatesNotificationGrantedSeen) {
+            effects.notificationGrantedSeen?.let { seen ->
                 // The dialog result owns the granted state: a denial
                 // clears the revoked-grant hint so the next read reports
                 // denied, a grant keeps it set.
-                setNotificationGrantedSeen(activity, grants[pending.name] == true)
+                setNotificationGrantedSeen(activity, seen)
             }
         }
-        pending.onResult(grants[pending.name] == true)
+        pending.onResult(granted)
     }
 
     /**
@@ -1600,6 +1601,66 @@ internal fun planPermissionResult(permissionName: String): PermissionResultPlan 
             PermissionResultPlan(KEY_MICROPHONE_REQUESTED, updatesNotificationGrantedSeen = false)
         else -> PermissionResultPlan(null, updatesNotificationGrantedSeen = false)
     }
+
+/**
+ * Whether a permission result with `granted=false` was a cancelled prompt
+ * rather than a denial. Android's dialog returns granted=false both when the
+ * user taps Deny and when they dismiss it with Back or outside. A first denial
+ * sets shouldShowRequestPermissionRationale; a cancel never does. Later
+ * permanent denials also report rationale=false, but they already carry the
+ * requested marker from the earlier denial, so leaving the marker untouched
+ * keeps them denied.
+ */
+internal fun isPermissionResultDismissed(
+    granted: Boolean,
+    rationale: Boolean,
+): Boolean = !granted && !rationale
+
+/**
+ * What dispatchPermissionResult must record for one permission answer. Both
+ * fields are null for a dismissed prompt so neither the requested marker nor
+ * the notification grant-seen hint changes; `notificationGrantedSeen` is null
+ * for non-notification permissions and for dismissed prompts.
+ */
+internal data class PermissionResultEffects(
+    val requestedMarkerKey: String?,
+    val notificationGrantedSeen: Boolean?,
+)
+
+internal fun permissionResultEffects(
+    permissionName: String,
+    granted: Boolean,
+    rationale: Boolean,
+): PermissionResultEffects {
+    if (isPermissionResultDismissed(granted, rationale)) {
+        return PermissionResultEffects(null, null)
+    }
+    val plan = planPermissionResult(permissionName)
+    return PermissionResultEffects(
+        requestedMarkerKey = plan.requestedMarkerKey,
+        notificationGrantedSeen =
+            if (plan.updatesNotificationGrantedSeen) granted else null,
+    )
+}
+
+/**
+ * Encodes the API 33+ notification permission as "status|canRequest". A prior
+ * grant whose permission disappeared without an in-app dialog denial is an
+ * external revocation and stays requestable; `rationale` is only read for a
+ * recorded denial.
+ */
+internal fun encodeNotificationPermission(
+    granted: Boolean,
+    enabled: Boolean,
+    requested: Boolean,
+    grantedSeen: Boolean,
+    rationale: () -> Boolean,
+): String = when {
+    granted -> "${if (enabled) "granted" else "denied"}|0"
+    grantedSeen -> "notDetermined|1"
+    !requested -> "notDetermined|1"
+    else -> "denied|${if (rationale()) 1 else 0}"
+}
 
 /**
  * Encodes a runtime permission as "status|canRequest". Android cannot tell
