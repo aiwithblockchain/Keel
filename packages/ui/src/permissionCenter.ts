@@ -204,10 +204,13 @@ export type PermissionRowDecision =
   | { type: "manage" }
   | { type: "none" };
 
+/** Outcome code when the fallback system notification prompt was dismissed. */
+export const NOTIFICATION_PROMPT_DISMISSED = "NOTIFICATION_PROMPT_DISMISSED";
+
 /**
  * A shell can expose push controls while lacking push credentials; the D31
- * set-enabled call then fails with PUSH_UNAVAILABLE. Only a not-determined
- * notification row may fall back to the platform's own permission request.
+ * set-enabled call then fails with PUSH_UNAVAILABLE. Only a notification
+ * enable request may fall back to the platform's own permission request.
  */
 export function shouldFallbackNotificationRequest(
   outcome: { ok: boolean; denied: boolean; code?: string },
@@ -219,6 +222,31 @@ export function shouldFallbackNotificationRequest(
     !outcome.denied &&
     outcome.code === "PUSH_UNAVAILABLE"
   );
+}
+
+/**
+ * Map the system request result to the D31 outcome after a PUSH_UNAVAILABLE
+ * fallback. A successful push_status refresh is authoritative; otherwise the
+ * PermissionState returned by requestPermission decides (limited counts as
+ * granted, restricted as denied, unknown/undetermined stays undecided).
+ */
+export function fallbackNotificationPermission(
+  requested: Pick<PermissionState, "status" | "supported">,
+  refreshed: PushState | null,
+): "granted" | "denied" | "undetermined" {
+  if (refreshed !== null) {
+    return refreshed.permission;
+  }
+  if (!requested.supported) {
+    return "undetermined";
+  }
+  if (requested.status === "granted" || requested.status === "limited") {
+    return "granted";
+  }
+  if (requested.status === "denied" || requested.status === "restricted") {
+    return "denied";
+  }
+  return "undetermined";
 }
 
 export function permissionRowDecision(

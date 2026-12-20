@@ -103,6 +103,7 @@ import {
   type Recording,
 } from "./media.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { NOTIFICATION_PROMPT_DISMISSED } from "./permissionCenter.ts";
 import {
   weakPromptAllowsRetry,
   type PushPromptController,
@@ -2837,8 +2838,13 @@ export function ChatScreen({
     setWeakPushError("");
     try {
       const outcome = await controller.setEnabled(true);
-      if (outcome.ok || outcome.denied) {
+      if (
+        outcome.ok ||
+        outcome.denied ||
+        outcome.code === NOTIFICATION_PROMPT_DISMISSED
+      ) {
         setWeakPushKind(null);
+        setWeakPushError("");
       } else {
         setWeakPushError(t.pushPrompt.weakEnableFailed);
       }

@@ -577,6 +577,73 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   assert.match(keel, /beginForegroundSession\(\);/);
   assert.match(keel, /resetPromptForUninitialized\(\)/);
   assert.match(keel, /resetPushPromptState\(\)/);
+  // PUSH_UNAVAILABLE falls back to the system request only after push_set_enabled.
+  const fallbackStart = keel.indexOf("enabled === true &&");
+  const fallbackEnd = keel.indexOf(
+    "\n      return { ok: false, denied: false, code };\n    }\n  }, [applyPromptState, core, platform, pushSupported, refreshPushStatus]);",
+    fallbackStart,
+  );
+  assert.ok(
+    keel.indexOf("await write.call(core, enabled)") > 0 &&
+      keel.indexOf("await write.call(core, enabled)") < fallbackStart,
+  );
+  assert.ok(fallbackStart > 0 && fallbackEnd > fallbackStart);
+  const keelFallback = keel.slice(fallbackStart, fallbackEnd);
+  assert.match(keelFallback, /enabled === true/);
+  assert.match(
+    keelFallback,
+    /shouldFallbackNotificationRequest\(\s*\{ ok: false, denied: false, code \},\s*"notifications",\s*\)/,
+  );
+  assert.match(
+    keelFallback,
+    /try \{\s*requested = await platform\.requestPermission\("notifications"\);\s*\} catch \{\s*return \{ ok: false, denied: false, code \};\s*\}/,
+  );
+  assert.match(keelFallback, /const refreshed = await refreshPushStatus\(\);/);
+  assert.match(keelFallback, /fallbackNotificationPermission\(requested, refreshed\)/);
+  assert.match(keelFallback, /recordStrongPromptDenied\(promptStateRef\.current, Date\.now\(\)\)/);
+  assert.match(keelFallback, /return \{ ok: true, denied: false, state \};/);
+  assert.match(keelFallback, /return \{ ok: false, denied: true, code, state \};/);
+  assert.match(
+    keelFallback,
+    /return \{\s*ok: false,\s*denied: false,\s*code: NOTIFICATION_PROMPT_DISMISSED,\s*\};/,
+  );
+  // Prompt entry points close silently on a cancelled system prompt.
+  const strongStart = keel.indexOf("async function acceptStrongPrompt()");
+  const strongEnd = keel.indexOf("\n  }", strongStart);
+  assert.ok(strongStart > 0 && strongEnd > strongStart);
+  const strongBlock = keel.slice(strongStart, strongEnd);
+  assert.match(
+    strongBlock,
+    /outcome\.ok \|\|[\s\S]*?outcome\.denied \|\|[\s\S]*?outcome\.code === NOTIFICATION_PROMPT_DISMISSED[\s\S]*?\) \{\s*finishStrongPrompt\(\);/,
+  );
+  assert.match(strongBlock, /setStrongError\(t\.pushPrompt\.enableFailed\)/);
+  const settingsWeakStart = settings.indexOf(
+    "async function actOnWeakPush(kind: WeakPromptKind)",
+  );
+  const settingsWeakEnd = settings.indexOf("\n  }", settingsWeakStart);
+  assert.ok(settingsWeakStart > 0 && settingsWeakEnd > settingsWeakStart);
+  const settingsWeakBlock = settings.slice(settingsWeakStart, settingsWeakEnd);
+  assert.match(
+    settingsWeakBlock,
+    /outcome\.ok \|\|[\s\S]*?outcome\.denied \|\|[\s\S]*?outcome\.code === NOTIFICATION_PROMPT_DISMISSED[\s\S]*?\) \{\s*setPushWeakKind\(null\);/,
+  );
+  assert.match(settingsWeakBlock, /setPushError\(t\.pushPrompt\.weakEnableFailed\)/);
+  const chatWeakStart = chat.indexOf(
+    "async function actOnWeakPush(kind: WeakPromptKind): Promise<void>",
+  );
+  const chatWeakEnd = chat.indexOf("function dismissWeakPush", chatWeakStart);
+  assert.ok(chatWeakStart > 0 && chatWeakEnd > chatWeakStart);
+  const chatWeakBlock = chat.slice(chatWeakStart, chatWeakEnd);
+  assert.match(
+    chatWeakBlock,
+    /outcome\.ok \|\|[\s\S]*?outcome\.denied \|\|[\s\S]*?outcome\.code === NOTIFICATION_PROMPT_DISMISSED[\s\S]*?\) \{\s*setWeakPushKind\(null\);/,
+  );
+  assert.match(chatWeakBlock, /setWeakPushError\(t\.pushPrompt\.weakEnableFailed\)/);
+  // Non-PUSH_UNAVAILABLE errors still fall through fail-closed.
+  assert.match(
+    keel.slice(fallbackEnd),
+    /return \{ ok: false, denied: false, code \};/,
+  );
   // Strong prompt conditions and actions.
   assert.match(keel, /shouldShowStrongPrompt\(pushState, pushPromptState,/);
   assert.match(keel, /recordStrongPromptShown\(promptStateRef\.current, Date\.now\(\)\)/);
@@ -690,9 +757,20 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   const settingsRow = settings.slice(settingsRowStart, settingsRowEnd);
   assert.match(settingsRow, /if \(decision\.type === "d31-request"\)/);
   assert.match(settingsRow, /pushPrompt\.setEnabled\(true\)/);
-  assert.match(settingsRow, /if \(shouldFallbackNotificationRequest\(outcome, row\.kind\)\)/);
-  assert.match(settingsRow, /await platform\.requestPermission\("notifications"\)/);
-  assert.match(settingsRow, /const refreshedPush = await pushPrompt\.refresh\(\)/);
+  const settingsD31Start = settingsRow.indexOf(
+    'if (decision.type === "d31-request")',
+  );
+  const settingsD31End = settingsRow.indexOf(
+    'if (decision.type === "request")',
+    settingsD31Start,
+  );
+  assert.ok(settingsD31Start > 0 && settingsD31End > settingsD31Start);
+  const settingsD31 = settingsRow.slice(settingsD31Start, settingsD31End);
+  assert.match(settingsD31, /outcome\.code === NOTIFICATION_PROMPT_DISMISSED/);
+  assert.match(settingsD31, /t\.permission\.banner\.cancelled/);
+  assert.ok(!settingsD31.includes("requestPermission"));
+  assert.ok(!settingsD31.includes("shouldFallbackNotificationRequest"));
+  assert.ok(!settings.includes("shouldFallbackNotificationRequest"));
   assert.match(settingsRow, /platform\.requestPermission\(decision\.kind\)/);
   assert.match(settingsRow, /setPermissionError\(t\.settings\.actionFailed\)/);
   assert.ok(!settingsRow.includes("requestNotificationPermission"));

@@ -54,8 +54,8 @@ import {
   permissionDisplayStatus,
   permissionNameKey,
   permissionReadKinds,
+  NOTIFICATION_PROMPT_DISMISSED,
   permissionRowDecision,
-  shouldFallbackNotificationRequest,
   withPushNotificationStatus,
   type PermissionCenterRow,
   type PermissionDisplayStatus,
@@ -1361,8 +1361,13 @@ export function SettingsScreen({
     setPushError("");
     try {
       const outcome = await pushPrompt.setEnabled(true);
-      if (outcome.ok || outcome.denied) {
+      if (
+        outcome.ok ||
+        outcome.denied ||
+        outcome.code === NOTIFICATION_PROMPT_DISMISSED
+      ) {
         setPushWeakKind(null);
+        setPushError("");
         void refreshPermissions();
       } else {
         setPushError(t.pushPrompt.weakEnableFailed);
@@ -1439,41 +1444,6 @@ export function SettingsScreen({
       });
       try {
         const outcome = await pushPrompt.setEnabled(true);
-        if (shouldFallbackNotificationRequest(outcome, row.kind)) {
-          await platform.requestPermission("notifications");
-          const refreshedPush = await pushPrompt.refresh();
-          const next = await refreshPermissions();
-          const effectiveStates = withPushNotificationStatus(
-            next ?? permissionsRef.current ?? [],
-            refreshedPush,
-          );
-          const notification = effectiveStates.find(
-            (item) => item.kind === "notifications",
-          );
-          const status =
-            notification === undefined
-              ? "unknown"
-              : permissionDisplayStatus(notification);
-          if (status === "granted") {
-            setPermissionBanner({
-              tone: "success",
-              text: t.permission.banner.updated(name),
-            });
-            triggerPermissionPulse(row.kind);
-          } else if (status === "notDetermined") {
-            setPermissionBanner({
-              tone: "neutral",
-              text: t.permission.banner.cancelled,
-            });
-          } else {
-            setPermissionBanner({
-              tone: "neutral",
-              text: t.permission.banner.notAllowed(name),
-            });
-            triggerPermissionPulse(row.kind);
-          }
-          return;
-        }
         const next = await refreshPermissions();
         const effectivePush = outcome.state ?? pushStateRef.current;
         const effectiveStates = withPushNotificationStatus(
@@ -1483,23 +1453,35 @@ export function SettingsScreen({
         const notification = effectiveStates.find(
           (item) => item.kind === "notifications",
         );
+        const status =
+          notification === undefined
+            ? "unknown"
+            : permissionDisplayStatus(notification);
         if (
           outcome.state?.permission === "granted" ||
-          (notification !== undefined &&
-            permissionDisplayStatus(notification) === "granted" &&
-            !outcome.denied)
+          (status === "granted" && !outcome.denied)
         ) {
           setPermissionBanner({
             tone: "success",
             text: t.permission.banner.updated(name),
           });
           triggerPermissionPulse(row.kind);
-        } else if (outcome.ok || outcome.denied) {
+        } else if (
+          outcome.ok ||
+          outcome.denied ||
+          status === "denied" ||
+          status === "restricted"
+        ) {
           setPermissionBanner({
             tone: "neutral",
             text: t.permission.banner.notAllowed(name),
           });
           triggerPermissionPulse(row.kind);
+        } else if (outcome.code === NOTIFICATION_PROMPT_DISMISSED) {
+          setPermissionBanner({
+            tone: "neutral",
+            text: t.permission.banner.cancelled,
+          });
         } else {
           setPermissionBanner(null);
           setPermissionError(t.settings.actionFailed);

@@ -10,6 +10,7 @@ import {
 
 import type {
   CommandError,
+  PermissionState,
   PushState,
   TermsStatus,
   VaultStatus,
@@ -66,6 +67,11 @@ import {
   type PushPromptState,
   type WeakPromptKind,
 } from "./pushPrompt.ts";
+import {
+  NOTIFICATION_PROMPT_DISMISSED,
+  fallbackNotificationPermission,
+  shouldFallbackNotificationRequest,
+} from "./permissionCenter.ts";
 import { STRINGS, resolveLocale } from "./i18n.ts";
 import { dismissKeyboardOnBackgroundTap } from "./keyboardDismiss.ts";
 import { shouldActivateOnClick } from "./clickGuard.ts";
@@ -554,9 +560,57 @@ export function KeelApp({
         );
         return { ok: false, denied: true, code, state: next };
       }
+      if (
+        enabled === true &&
+        shouldFallbackNotificationRequest(
+          { ok: false, denied: false, code },
+          "notifications",
+        )
+      ) {
+        let requested: PermissionState;
+        try {
+          requested = await platform.requestPermission("notifications");
+        } catch {
+          return { ok: false, denied: false, code };
+        }
+        const refreshed = await refreshPushStatus();
+        const permission = fallbackNotificationPermission(requested, refreshed);
+        if (permission === "granted") {
+          const state: PushState =
+            refreshed ?? {
+              enabled: pushStateRef.current?.enabled ?? true,
+              permission: "granted",
+              tokenAvailable: pushStateRef.current?.tokenAvailable ?? false,
+            };
+          if (refreshed === null) {
+            pushStateRef.current = state;
+            setPushState(state);
+          }
+          return { ok: true, denied: false, state };
+        }
+        if (permission === "denied") {
+          const state: PushState =
+            refreshed ?? {
+              enabled: pushStateRef.current?.enabled ?? true,
+              permission: "denied",
+              tokenAvailable: pushStateRef.current?.tokenAvailable ?? false,
+            };
+          pushStateRef.current = state;
+          setPushState(state);
+          applyPromptState(
+            recordStrongPromptDenied(promptStateRef.current, Date.now()),
+          );
+          return { ok: false, denied: true, code, state };
+        }
+        return {
+          ok: false,
+          denied: false,
+          code: NOTIFICATION_PROMPT_DISMISSED,
+        };
+      }
       return { ok: false, denied: false, code };
     }
-  }, [applyPromptState, core, pushSupported]);
+  }, [applyPromptState, core, platform, pushSupported, refreshPushStatus]);
 
   const claimWeakPrompt = useCallback((): WeakPromptKind | null => {
     if (
@@ -990,7 +1044,11 @@ export function KeelApp({
     setStrongError("");
     try {
       const outcome = await setPushEnabled(true);
-      if (outcome.ok || outcome.denied) {
+      if (
+        outcome.ok ||
+        outcome.denied ||
+        outcome.code === NOTIFICATION_PROMPT_DISMISSED
+      ) {
         finishStrongPrompt();
       } else {
         setStrongError(t.pushPrompt.enableFailed);
