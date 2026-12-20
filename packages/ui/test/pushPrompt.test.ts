@@ -690,7 +690,11 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   const settingsRow = settings.slice(settingsRowStart, settingsRowEnd);
   assert.match(settingsRow, /if \(decision\.type === "d31-request"\)/);
   assert.match(settingsRow, /pushPrompt\.setEnabled\(true\)/);
+  assert.match(settingsRow, /if \(shouldFallbackNotificationRequest\(outcome, row\.kind\)\)/);
+  assert.match(settingsRow, /await platform\.requestPermission\("notifications"\)/);
+  assert.match(settingsRow, /const refreshedPush = await pushPrompt\.refresh\(\)/);
   assert.match(settingsRow, /platform\.requestPermission\(decision\.kind\)/);
+  assert.match(settingsRow, /setPermissionError\(t\.settings\.actionFailed\)/);
   assert.ok(!settingsRow.includes("requestNotificationPermission"));
   assert.ok(!settings.includes("requestNotificationPermission"));
   assert.match(settings, /pushControlsSupported: pushSupported/);

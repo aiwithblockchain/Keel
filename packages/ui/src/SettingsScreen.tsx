@@ -55,6 +55,7 @@ import {
   permissionNameKey,
   permissionReadKinds,
   permissionRowDecision,
+  shouldFallbackNotificationRequest,
   withPushNotificationStatus,
   type PermissionCenterRow,
   type PermissionDisplayStatus,
@@ -1438,6 +1439,41 @@ export function SettingsScreen({
       });
       try {
         const outcome = await pushPrompt.setEnabled(true);
+        if (shouldFallbackNotificationRequest(outcome, row.kind)) {
+          await platform.requestPermission("notifications");
+          const refreshedPush = await pushPrompt.refresh();
+          const next = await refreshPermissions();
+          const effectiveStates = withPushNotificationStatus(
+            next ?? permissionsRef.current ?? [],
+            refreshedPush,
+          );
+          const notification = effectiveStates.find(
+            (item) => item.kind === "notifications",
+          );
+          const status =
+            notification === undefined
+              ? "unknown"
+              : permissionDisplayStatus(notification);
+          if (status === "granted") {
+            setPermissionBanner({
+              tone: "success",
+              text: t.permission.banner.updated(name),
+            });
+            triggerPermissionPulse(row.kind);
+          } else if (status === "notDetermined") {
+            setPermissionBanner({
+              tone: "neutral",
+              text: t.permission.banner.cancelled,
+            });
+          } else {
+            setPermissionBanner({
+              tone: "neutral",
+              text: t.permission.banner.notAllowed(name),
+            });
+            triggerPermissionPulse(row.kind);
+          }
+          return;
+        }
         const next = await refreshPermissions();
         const effectivePush = outcome.state ?? pushStateRef.current;
         const effectiveStates = withPushNotificationStatus(

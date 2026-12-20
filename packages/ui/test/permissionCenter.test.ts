@@ -15,6 +15,7 @@ import {
   permissionReadKinds,
   permissionRowAction,
   permissionRowDecision,
+  shouldFallbackNotificationRequest,
   visiblePermissionRows,
   withPushNotificationStatus,
 } from "../src/permissionCenter.ts";
@@ -190,6 +191,41 @@ test("limited is never rendered and normalizes to unknown", () => {
   assert.equal(STRINGS["zh-Hans"].permission.status.noPermission, "无需授权");
   assert.equal(STRINGS.en.permission.info.androidNetwork, "No app permission");
   assert.equal(STRINGS["zh-Hans"].permission.info.androidNetwork, "无应用权限");
+});
+
+test("only PUSH_UNAVAILABLE notification requests fall back to the system request", () => {
+  const unavailable = { ok: false, denied: false, code: "PUSH_UNAVAILABLE" };
+  assert.equal(shouldFallbackNotificationRequest(unavailable, "notifications"), true);
+  assert.equal(shouldFallbackNotificationRequest(unavailable, "microphone"), false);
+  assert.equal(shouldFallbackNotificationRequest(unavailable, "camera"), false);
+  assert.equal(
+    shouldFallbackNotificationRequest(
+      { ok: false, denied: false, code: "NOTIFICATION_DENIED" },
+      "notifications",
+    ),
+    false,
+  );
+  assert.equal(
+    shouldFallbackNotificationRequest(
+      { ok: false, denied: false, code: "OTHER" },
+      "notifications",
+    ),
+    false,
+  );
+  assert.equal(
+    shouldFallbackNotificationRequest(
+      { ok: true, denied: false, code: "PUSH_UNAVAILABLE" },
+      "notifications",
+    ),
+    false,
+  );
+  assert.equal(
+    shouldFallbackNotificationRequest(
+      { ok: false, denied: true, code: "PUSH_UNAVAILABLE" },
+      "notifications",
+    ),
+    false,
+  );
 });
 
 test("row actions cover every permission state and D31 capability branch", () => {
@@ -463,6 +499,26 @@ test("SettingsScreen wires the permission center without an in-app preference", 
   // D31-controlled notification request vs capability-free fallback.
   assert.match(settings, /outcome = await pushPrompt\.setEnabled\(true\)/);
   assert.match(settings, /await platform\.requestPermission\(decision\.kind\)/);
+  const fallbackStart = settings.indexOf(
+    "if (shouldFallbackNotificationRequest(outcome, row.kind)) {",
+  );
+  assert.ok(fallbackStart > 0);
+  const fallbackEnd = settings.indexOf(
+    "\n        }\n        const next = await refreshPermissions();",
+    fallbackStart,
+  );
+  assert.ok(fallbackEnd > fallbackStart);
+  const fallbackBlock = settings.slice(fallbackStart, fallbackEnd);
+  assert.match(fallbackBlock, /await platform\.requestPermission\("notifications"\)/);
+  assert.match(fallbackBlock, /const refreshedPush = await pushPrompt\.refresh\(\)/);
+  assert.match(fallbackBlock, /const next = await refreshPermissions\(\)/);
+  assert.match(fallbackBlock, /t\.permission\.banner\.updated\(name\)/);
+  assert.match(fallbackBlock, /t\.permission\.banner\.cancelled/);
+  assert.match(fallbackBlock, /t\.permission\.banner\.notAllowed\(name\)/);
+  assert.ok(!fallbackBlock.includes("actionFailed"));
+  assert.ok(
+    settings.slice(fallbackEnd).includes("setPermissionError(t.settings.actionFailed)"),
+  );
   assert.ok(!settings.includes("requestNotificationPermission"));
   assert.ok(!settings.includes("requestingNotifications"));
   assert.ok(!settings.includes("pushSwitchAction"));

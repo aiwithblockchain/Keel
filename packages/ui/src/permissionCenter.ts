@@ -204,6 +204,23 @@ export type PermissionRowDecision =
   | { type: "manage" }
   | { type: "none" };
 
+/**
+ * A shell can expose push controls while lacking push credentials; the D31
+ * set-enabled call then fails with PUSH_UNAVAILABLE. Only a not-determined
+ * notification row may fall back to the platform's own permission request.
+ */
+export function shouldFallbackNotificationRequest(
+  outcome: { ok: boolean; denied: boolean; code?: string },
+  kind: PermissionRowKind,
+): boolean {
+  return (
+    kind === "notifications" &&
+    !outcome.ok &&
+    !outcome.denied &&
+    outcome.code === "PUSH_UNAVAILABLE"
+  );
+}
+
 export function permissionRowDecision(
   row: Pick<PermissionCenterRow, "kind" | "action" | "info">,
 ): PermissionRowDecision {
