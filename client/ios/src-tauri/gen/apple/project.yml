@@ -69,7 +69,7 @@ targets:
           - UIInterfaceOrientationPortrait
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
-        CFBundleShortVersionString: 0.3.32
+        CFBundleShortVersionString: 0.3.33
         CFBundleVersion: "1"
         # Mirrors src-tauri/Info.ios.plist so regenerating the project keeps the
         # placeholder that messaging.rs expands at build time.
