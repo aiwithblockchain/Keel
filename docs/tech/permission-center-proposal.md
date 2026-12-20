@@ -2,7 +2,7 @@
 
 > 2026-12-09　依据：`docs/tech/messaging-mvp-plan.md` P0 节（:31-47，da234f6 用户拍板）、`docs/design/ui.md` §6.4（:534-554）、`docs/contract/v3-draft.md` 2.10（:221-250）、`docs/contract/ipc-matrix.md` 3.10/5.1（:245-271, :313）。**2026-12-09 按用户补充口径修订：一律按需请求、Face ID 不预取、首批只做文字/语音/图片相关权限的框架、范围收窄。** 同日用户拍板：接受 iOS 系统键盘弹窗为 OS 例外，首批约 3–4 人天。本轮未改任何实现代码。
 >
-> **2026-12-20 口径更新**：权限中心设计与系统真实权限对齐以 [`docs/design/ui.md`](../design/ui.md) §2.17 / §6.4 及 [`docs/design/permissions-hifi-20261220.md`](../design/permissions-hifi-20261220.md) 为准；设置根页移除独立 Notifications 入口，`App permissions` 集中展示通知、相册、录音与麦克风、相机、网络（iOS 无线数据）、Face ID（仅 iOS 只读 + Manage）；未请求且可请求时整行触发系统权限请求，其余未允许/不可请求状态整行自动跳系统设置对应页并返回重检；应用内通知偏好独立分区。本文早期关于“权限页未允许只跳设置/不触发请求”“不能深链单个开关”等描述已被上述最新设计覆盖；面向用户术语改为「自毁密码 / Self-destruct password」（内部 duress 不改）。
+> **2026-12-20 口径更新**：权限中心设计与系统真实权限对齐以 [`docs/design/ui.md`](../design/ui.md) §2.17 / §6.4 及 [`docs/design/permissions-hifi-20261220.md`](../design/permissions-hifi-20261220.md) 为准；设置根页移除独立 Notifications 入口，`App permissions` 为单张卡片普通权限列表（图标 + 权限名 + 右侧简短状态文字；可操作行可点；无 legend/footnote/彩色胶囊/自造标签/长说明/副文案）：iOS 行 Notifications、Photos 说明行、Recording & microphone、Camera、Network（CoreTelephony 只读）、Face ID（只读 + 管理）；Android 行 Notifications、Photos 说明行、Recording & microphone、Camera、Network 只读说明行「无应用权限」；相册仅说明「使用系统照片选择器选择照片」+「无需授权」；相机/麦克风未询问可请求触发系统请求，通知经 D31 门控，其余未允许/不可请求整行跳系统设置对应页并返回重检；不设应用级通知开关、分区或说明文案。本文早期关于“权限页未允许只跳设置/不触发请求”“不能深链单个开关”等描述已被上述最新设计覆盖；面向用户术语改为「自毁密码 / Self-destruct password」（内部 duress 不改）。
 
 ## 0. 结论摘要
 
@@ -141,9 +141,9 @@ notDetermined | granted | denied | restricted | limited | unknown
 
 | 权限 | 来源 | 映射 | 首批 |
 |---|---|---|---|
-| 通知 | API 33+ `POST_NOTIFICATIONS`；更低版本 `NotificationManagerCompat.areNotificationsEnabled()` | granted/denied；未请求过 → notDetermined | 是（状态 + 用户动作请求） |
+| 通知 | API 33+ `POST_NOTIFICATIONS`；更低版本 `NotificationManagerCompat.areNotificationsEnabled()` | granted/denied；未询问过 → notDetermined | 是（状态 + 用户动作请求） |
 | Face ID / 无线数据 | 不适用 | `supported=false`，UI 不渲染 | — |
-| 相机/麦克风 | `checkSelfPermission` + `shouldShowRequestPermissionRationale` + 本地 `hasRequested` 标记 | granted；未请求过 → notDetermined；请求过且 rationale 可显示 → denied（可再问）；请求过且 rationale 不显示 → denied（视为永久，引导去设置；仍允许再试一次以兼容厂商差异） | 否，S6 |
+| 相机/麦克风 | `checkSelfPermission` + `shouldShowRequestPermissionRationale` + 本地 `hasRequested` 标记 | granted；未询问过 → notDetermined；请求过且 rationale 可显示 → denied（可再问）；请求过且 rationale 不显示 → denied（视为永久，引导去设置；仍允许再试一次以兼容厂商差异） | 否，S6 |
 | 相册 | 建议用系统照片选择器（`PickVisualMedia`，无需权限）；若直接读媒体库再用 `READ_MEDIA_IMAGES` / `READ_MEDIA_VISUAL_USER_SELECTED` | 选择器方案：`supported=false`（或显示“Not required”）；直读方案：granted/limited/denied | 否，S6 |
 
 Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNET` 安装时授予，设计已明确不提供网络权限开关，`ui.md:551`）。
@@ -195,7 +195,7 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 
 1. **只渲染已实现的行**：通知、Face ID（iOS）、无线数据（iOS）。相机/相册/麦克风行在 S6 之前不渲染（`supported=false`），避免出现点了没有实际效果的入口。
 2. **Face ID 行（iOS）**：显示 Available / Not enrolled / Restricted 等状态；动作是「Manage」进入安全与隐私 → Biometrics（复用现有开启流程），被拒/受限时给 Open Settings。**进入权限中心不弹认证，行内也没有 Request**；系统认证提示只在用户开启生物识别时出现。
-3. **无线数据行（iOS）**：状态恒为 `Unknown`，标注 “System-controlled”；说明写清 “If Keel can’t connect on cellular, open Settings → Cellular → Keel”；按钮是 Open Settings（只能到应用设置页，不能深链到 Cellular）。**不得**画成 App 内开关（`ui.md:551` 的既有原则）。
+3. **无线数据行（iOS）**：普通行「网络」右侧显示 CoreTelephony 只读状态（已允许/受限/未知）；整行点击打开本应用设置页（只能到应用设置页，不能深链到 Cellular），无 spoof 开关、无长说明。**不得**画成应用内开关。
 4. **通知行**：Not asked 时显示一行，**点按是用户明确动作**才弹系统框；被拒/受限时显示 System notifications off + Open Settings；进入页面本身不弹框。原生状态替换现在的 WebView 状态。
 5. **首次联网说明**：Home 首次出现时一张**非模态** inline 卡：说明联网用途（送达消息/同步），按钮 Continue；点后调用 `network_enable` 并发首个请求。只出现一次（本地持久化“已说明”标记），后续启动在 Home 直接静默 enable。它不是权限弹窗，不拦路。
 6. **按需请求**：录音/选图/拍照的权限请求随 S6 在对应操作入口触发；首批不提前请求，也不在权限页做「预授权」。

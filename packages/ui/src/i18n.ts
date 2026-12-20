@@ -56,8 +56,6 @@ export interface Strings {
     weakBodyUndetermined: string;
     weakTitleDenied: string;
     weakBodyDenied: string;
-    weakTitleAppOff: string;
-    weakBodyAppOff: string;
     weakEnable: string;
     weakRetry: string;
     weakOpenSettings: string;
@@ -68,57 +66,25 @@ export interface Strings {
   /** App permissions center copy (design 2026-12-20 §9). */
   permission: {
     notifications: string;
-    photos: string;
+    photos: {
+      name: string;
+      pickerNote: string;
+    };
     microphone: string;
     camera: string;
     network: string;
-    cellularData: string;
     faceId: string;
-    context: {
-      notifications: string;
-      photos: string;
-      microphone: string;
-      camera: string;
-      cellularData: string;
-      androidNetwork: string;
-      faceId: string;
-    };
     status: {
       granted: string;
       notDetermined: string;
       denied: string;
       restricted: string;
       unknown: string;
-      systemManaged: string;
-    };
-    hint: {
-      notAskedRequest: string;
-      notAskedSettings: string;
-      allowed: string;
-      denied: string;
-      dontAskAgain: string;
-      restricted: string;
-      unknown: string;
-      cellularAllowed: string;
-      cellularRestricted: string;
-      cellularUnknown: string;
-      faceId: string;
-      faceIdNotSetUp: string;
-      faceIdRestricted: string;
+      noPermission: string;
+      noAppPermission: string;
     };
     action: {
       manage: string;
-    };
-    pref: {
-      title: string;
-      description: string;
-      loading: string;
-      loadFailed: string;
-      hint: {
-        on: string;
-        off: string;
-        systemOff: string;
-      };
     };
     banner: {
       updated: (name: string) => string;
@@ -133,7 +99,6 @@ export interface Strings {
       openingAppSettings: string;
       openingNotificationSettings: string;
     };
-    footnote: string;
   };
 
   stepOf: (step: number, total: number) => string;
@@ -800,12 +765,6 @@ export interface Strings {
     duressSameAsPassword: string;
     saved: string;
     permissions: string;
-    appPermissions: {
-      systemControlled: string;
-      systemSection: string;
-      inAppSection: string;
-      inAppOnly: string;
-    };
     permissionDenied: string;
     permissionRestricted: string;
     permissionOpenSettings: string;
@@ -871,9 +830,6 @@ const en: Strings = {
     weakTitleDenied: "Notifications are off",
     weakBodyDenied:
       "Notifications are off. Go to system settings to allow notifications.",
-    weakTitleAppOff: "Notifications are off",
-    weakBodyAppOff:
-      "You turned notifications off. You can turn them back on anytime in Settings.",
     weakEnable: "Turn on notifications",
     weakRetry: "Try again",
     weakOpenSettings: "Open Settings",
@@ -882,59 +838,25 @@ const en: Strings = {
   },
   permission: {
     notifications: "Notifications",
-    photos: "Photos",
+    photos: {
+      name: "Photos",
+      pickerNote: "Pick photos with the system photo picker",
+    },
     microphone: "Recording & microphone",
     camera: "Camera",
     network: "Network",
-    cellularData: "Cellular data",
     faceId: "Face ID",
-    context: {
-      notifications: "Alerts for new messages",
-      photos: "Pick photos with the system photo picker",
-      microphone: "Record voice messages",
-      camera: "Scan QR and take photos",
-      cellularData: "Cellular data (read-only)",
-      androidNetwork: "No app permission needed · Managed by the system",
-      faceId: "Used for app unlock",
-    },
     status: {
       granted: "Allowed",
       notDetermined: "Not asked",
       denied: "Denied",
       restricted: "Restricted",
       unknown: "Unknown",
-      systemManaged: "System-managed",
-    },
-    hint: {
-      notAskedRequest: "Not asked · Tap to allow",
-      notAskedSettings: "Tap to open system settings",
-      allowed: "Allowed by system",
-      denied: "Denied · Tap for system settings",
-      dontAskAgain: "Don't ask again · Tap for system settings",
-      restricted: "Restricted · Tap for settings",
-      unknown: "System-controlled · Tap for guidance",
-      cellularAllowed: "Allowed · Tap to open app settings",
-      cellularRestricted: "Restricted · Tap to open app settings",
-      cellularUnknown: "Unknown · Tap to open app settings",
-      faceId: "Set up · Manage in Lock & password",
-      faceIdNotSetUp: "Not set up · Manage in Lock & password",
-      faceIdRestricted: "Restricted · Manage in Lock & password",
+      noPermission: "No permission needed",
+      noAppPermission: "No app permission",
     },
     action: {
       manage: "Manage",
-    },
-    pref: {
-      title: "New message alerts",
-      description:
-        "This is a Keel in-app preference, not a system permission. System notifications must be allowed above before alerts can arrive.",
-      loading: "Loading notification preference…",
-      loadFailed: "Couldn’t load notification preference. Try again.",
-      hint: {
-        on: "Controls in-app alert preference only. System permission stays on.",
-        off: "In-app alerts are off; system notification permission stays on.",
-        systemOff:
-          "System notifications are not allowed. Allow them in system settings first.",
-      },
     },
     banner: {
       updated: (name) => `Permission updated: ${name} is now allowed.`,
@@ -945,16 +867,14 @@ const en: Strings = {
       returnedStillRestricted: (name) =>
         `Returned from system settings and rechecked: ${name} is still restricted.`,
       notAllowed: (name) =>
-        `${name} was not allowed. Tap the row again to open system settings.`,
+        `${name} is off. Tap again to open system settings.`,
       cancelled: "Cancelled; permission state did not change.",
       requesting: "Requesting system permission…",
-      d31Requesting: "Requesting notifications through the D31 gate…",
+      d31Requesting: "Requesting notification permission…",
       openingSettings: "Opening the matching system settings page…",
       openingAppSettings: "Opening this app’s settings page…",
       openingNotificationSettings: "Opening system notification settings…",
     },
-    footnote:
-      "System permission prompts and settings pages are provided by the system and are not mocked here.",
   },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
@@ -1785,12 +1705,6 @@ const en: Strings = {
       "The self-destruct password must be different from your password.",
     saved: "Saved.",
     permissions: "App permissions",
-    appPermissions: {
-      systemControlled: "System-controlled; always matches system settings",
-      systemSection: "System permissions",
-      inAppSection: "In-app preference",
-      inAppOnly: "In-app only",
-    },
     permissionDenied: "Denied",
     permissionRestricted: "Restricted",
     permissionOpenSettings: "Open Settings",
@@ -1857,8 +1771,6 @@ const zhHans: Strings = {
     weakBodyUndetermined: "收到新消息时提醒你，不显示消息内容或发送者。",
     weakTitleDenied: "通知未开启",
     weakBodyDenied: "通知未开启，前往系统设置允许通知",
-    weakTitleAppOff: "通知已关闭",
-    weakBodyAppOff: "你已关闭通知，可以随时在设置里重新开启。",
     weakEnable: "开启通知",
     weakRetry: "重试",
     weakOpenSettings: "前往设置",
@@ -1866,59 +1778,26 @@ const zhHans: Strings = {
     weakEnableFailed: "无法开启通知，请重试。",
   },
   permission: {
-    notifications: "通知",
-    photos: "相册",
+    notifications: "新消息通知",
+    photos: {
+      name: "相册",
+      pickerNote: "使用系统照片选择器选择照片",
+    },
     microphone: "录音与麦克风",
     camera: "相机",
     network: "网络",
-    cellularData: "无线数据",
     faceId: "Face ID",
-    context: {
-      notifications: "新消息提醒",
-      photos: "使用系统照片选择器选择照片",
-      microphone: "录制语音消息",
-      camera: "扫码与拍照",
-      cellularData: "无线数据（只读状态）",
-      androidNetwork: "无应用权限，由系统管理",
-      faceId: "用于应用解锁",
-    },
     status: {
       granted: "已允许",
-      notDetermined: "未请求",
+      notDetermined: "未询问",
       denied: "已拒绝",
       restricted: "受限",
       unknown: "未知",
-      systemManaged: "无需授权",
-    },
-    hint: {
-      notAskedRequest: "尚未请求 · 点按授权",
-      notAskedSettings: "点按前往系统设置",
-      allowed: "系统权限已开启",
-      denied: "已拒绝 · 点按前往系统设置",
-      dontAskAgain: "不再询问 · 点按前往系统设置",
-      restricted: "受系统限制 · 点按前往设置",
-      unknown: "由系统管理 · 点按查看设置引导",
-      cellularAllowed: "已允许 · 点按打开应用设置",
-      cellularRestricted: "受系统限制 · 点按打开应用设置",
-      cellularUnknown: "状态未知 · 点按打开应用设置",
-      faceId: "已设置 · 在锁定与密码中管理",
-      faceIdNotSetUp: "未设置 · 在锁定与密码中管理",
-      faceIdRestricted: "受系统限制 · 在锁定与密码中管理",
+      noPermission: "无需授权",
+      noAppPermission: "无应用权限",
     },
     action: {
       manage: "管理",
-    },
-    pref: {
-      title: "新消息提醒",
-      description:
-        "这是 Keel 应用内偏好，不是系统权限；系统通知需先在上方允许，提醒才会送达。",
-      loading: "正在加载通知偏好…",
-      loadFailed: "无法加载通知偏好，请重试。",
-      hint: {
-        on: "仅控制应用内提醒偏好，不会改变系统权限。",
-        off: "应用内提醒已关闭；系统通知权限仍保持开启。",
-        systemOff: "系统通知权限未允许，请先允许系统通知。",
-      },
     },
     banner: {
       updated: (name) => `权限已更新：${name}已允许。`,
@@ -1929,15 +1808,14 @@ const zhHans: Strings = {
       returnedStillRestricted: (name) =>
         `已从系统设置返回并重检：${name}仍受限。`,
       notAllowed: (name) =>
-        `未允许 ${name}。可再点整行前往系统设置。`,
+        `未允许${name}。可再次点按前往系统设置。`,
       cancelled: "已取消，权限状态未变化。",
       requesting: "正在请求系统权限…",
-      d31Requesting: "正在通过 D31 门控请求通知权限…",
+      d31Requesting: "正在请求通知权限…",
       openingSettings: "正在打开系统设置对应页面…",
       openingAppSettings: "正在打开本应用设置页…",
       openingNotificationSettings: "正在打开系统通知设置页…",
     },
-    footnote: "系统权限弹窗与系统设置页由系统提供，本页不仿绘系统界面。",
   },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
@@ -2737,12 +2615,6 @@ const zhHans: Strings = {
     duressSameAsPassword: "自毁密码必须与正常密码不同。",
     saved: "已保存。",
     permissions: "应用权限",
-    appPermissions: {
-      systemControlled: "由系统管理；状态与系统设置实时一致",
-      systemSection: "系统权限",
-      inAppSection: "应用内偏好",
-      inAppOnly: "仅应用内",
-    },
     permissionDenied: "已拒绝",
     permissionRestricted: "受限",
     permissionOpenSettings: "打开设置",

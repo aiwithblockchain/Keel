@@ -51,10 +51,7 @@ import {
 } from "./pushPrompt.ts";
 import {
   buildPermissionCenterRows,
-  notificationPreferenceView,
-  permissionContextKey,
   permissionDisplayStatus,
-  permissionHintKey,
   permissionNameKey,
   permissionReadKinds,
   permissionRowDecision,
@@ -62,7 +59,6 @@ import {
   type PermissionCenterRow,
   type PermissionDisplayStatus,
   type PermissionRowKind,
-  type PermissionRowAction,
 } from "./permissionCenter.ts";
 import {
   settingsBackAction,
@@ -107,11 +103,7 @@ type GlyphName =
   | "camera"
   | "network"
   | "face"
-  | "shield"
-  | "clock"
   | "check"
-  | "x"
-  | "lock"
   | "help"
   | "chevron"
   | "spinner";
@@ -168,28 +160,8 @@ function PermissionGlyph({ name }: { name: GlyphName }) {
           <circle cx="15" cy="10" r="1" fill="currentColor" stroke="none" />
           <path d="M9 15c1.5 1.4 4.5 1.4 6 0" />
         </>
-      ) : name === "shield" ? (
-        <>
-          <path d="M12 3l8 3v6c0 4.5-3.4 7.7-8 9-4.6-1.3-8-4.5-8-9V6l8-3z" />
-          <path d="M9 12l2 2 4-4" />
-        </>
-      ) : name === "clock" ? (
-        <>
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 7v5l3 2" />
-        </>
       ) : name === "check" ? (
         <path d="M5 12.5l4.5 4.5L19 7.5" />
-      ) : name === "x" ? (
-        <>
-          <path d="M6 6l12 12" />
-          <path d="M18 6L6 18" />
-        </>
-      ) : name === "lock" ? (
-        <>
-          <rect x="5" y="11" width="14" height="9" rx="2" />
-          <path d="M8 11V8a4 4 0 0 1 8 0v3" />
-        </>
       ) : name === "help" ? (
         <>
           <circle cx="12" cy="12" r="9" />
@@ -220,23 +192,6 @@ function permissionRowGlyph(kind: PermissionRowKind): GlyphName {
       return "network";
     case "faceId":
       return "face";
-  }
-}
-
-function permissionStatusGlyph(status: PermissionDisplayStatus): GlyphName {
-  switch (status) {
-    case "granted":
-      return "check";
-    case "notDetermined":
-      return "clock";
-    case "denied":
-      return "x";
-    case "restricted":
-      return "lock";
-    case "unknown":
-      return "help";
-    case "systemManaged":
-      return "shield";
   }
 }
 
@@ -484,7 +439,6 @@ export function SettingsScreen({
   } | null>(null);
   const [permissionPulseKind, setPermissionPulseKind] =
     useState<PermissionRowKind | null>(null);
-  const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState("");
   const [pushWeakKind, setPushWeakKind] = useState<WeakPromptKind | null>(
     null,
@@ -712,7 +666,7 @@ export function SettingsScreen({
         case "notifications":
           return t.permission.notifications;
         case "photos":
-          return t.permission.photos;
+          return t.permission.photos.name;
         case "microphone":
           return t.permission.microphone;
         case "camera":
@@ -1386,67 +1340,17 @@ export function SettingsScreen({
     return true;
   }
 
-  async function togglePush(enabled: boolean) {
-    if (!pushPrompt || !pushSupported || pushBusy) {
-      return;
-    }
-    setPushBusy(true);
-    setPushError("");
-    setPermissionBanner(null);
-    try {
-      const outcome = await pushPrompt.setEnabled(enabled);
-      if (!outcome.ok && !outcome.denied) {
-        setPushError(t.settings.actionFailed);
-      }
-    } catch {
-      setPushError(t.settings.actionFailed);
-    } finally {
-      setPushBusy(false);
-      void refreshPermissions();
-    }
-  }
-
-  async function handlePreferenceToggle(): Promise<void> {
-    if (!pushPrompt || !pushSupported || pushBusy || pushState === null) {
-      return;
-    }
-    const view = notificationPreferenceView(pushState);
-    if (!view.systemGranted) {
-      return;
-    }
-    await togglePush(!view.checked);
-  }
-
-  async function openPreferenceSettings(): Promise<void> {
-    if (pushBusy || permissionBusyKind !== null) {
-      return;
-    }
-    setPushBusy(true);
-    setPushError("");
-    setPermissionError("");
-    setPermissionBanner({
-      tone: "busy",
-      text: t.permission.banner.openingNotificationSettings,
-    });
-    try {
-      await openPushSettings();
-    } finally {
-      setPermissionBanner(null);
-      setPushBusy(false);
-    }
-  }
-
-  async function openWeakPushSettings(kind: WeakPromptKind): Promise<void> {
+  async function openWeakPushSettings(): Promise<void> {
     if (!(await openPushSettings())) {
       return;
     }
-    pushPrompt?.acknowledgeWeakPrompt(kind);
+    pushPrompt?.acknowledgeWeakPrompt();
     setPushWeakKind(null);
   }
 
   async function actOnWeakPush(kind: WeakPromptKind) {
     if (kind === "denied" && !weakPromptAllowsRetry(kind, platform.kind)) {
-      await openWeakPushSettings(kind);
+      await openWeakPushSettings();
       return;
     }
     if (!pushPrompt || pushWeakBusy) {
@@ -1467,32 +1371,22 @@ export function SettingsScreen({
     }
   }
 
-  function dismissWeakPush(kind: WeakPromptKind) {
-    pushPrompt?.dismissWeakPrompt(kind);
+  function dismissWeakPush() {
+    pushPrompt?.dismissWeakPrompt();
     setPushWeakKind(null);
     setPushError("");
   }
 
   function weakPushTitle(kind: WeakPromptKind): string {
-    switch (kind) {
-      case "undetermined":
-        return t.pushPrompt.weakTitleUndetermined;
-      case "denied":
-        return t.pushPrompt.weakTitleDenied;
-      case "appOff":
-        return t.pushPrompt.weakTitleAppOff;
-    }
+    return kind === "undetermined"
+      ? t.pushPrompt.weakTitleUndetermined
+      : t.pushPrompt.weakTitleDenied;
   }
 
   function weakPushBody(kind: WeakPromptKind): string {
-    switch (kind) {
-      case "undetermined":
-        return t.pushPrompt.weakBodyUndetermined;
-      case "denied":
-        return t.pushPrompt.weakBodyDenied;
-      case "appOff":
-        return t.pushPrompt.weakBodyAppOff;
-    }
+    return kind === "undetermined"
+      ? t.pushPrompt.weakBodyUndetermined
+      : t.pushPrompt.weakBodyDenied;
   }
 
   function permissionStatusLabel(status: PermissionDisplayStatus): string {
@@ -1507,66 +1401,15 @@ export function SettingsScreen({
         return t.permission.status.restricted;
       case "unknown":
         return t.permission.status.unknown;
-      case "systemManaged":
-        return t.permission.status.systemManaged;
-    }
-  }
-
-  function permissionHintLabel(
-    state: PermissionState,
-    action: PermissionRowAction,
-  ): string {
-    switch (permissionHintKey(state, action, platform.kind)) {
-      case "notAskedRequest":
-        return t.permission.hint.notAskedRequest;
-      case "notAskedSettings":
-        return t.permission.hint.notAskedSettings;
-      case "allowed":
-        return t.permission.hint.allowed;
-      case "denied":
-        return t.permission.hint.denied;
-      case "dontAskAgain":
-        return t.permission.hint.dontAskAgain;
-      case "restricted":
-        return t.permission.hint.restricted;
-      case "unknown":
-        return t.permission.hint.unknown;
-      case "cellularAllowed":
-        return t.permission.hint.cellularAllowed;
-      case "cellularRestricted":
-        return t.permission.hint.cellularRestricted;
-      case "cellularUnknown":
-        return t.permission.hint.cellularUnknown;
-      case "faceId":
-        return t.permission.hint.faceId;
-      case "faceIdNotSetUp":
-        return t.permission.hint.faceIdNotSetUp;
-      case "faceIdRestricted":
-        return t.permission.hint.faceIdRestricted;
-    }
-  }
-
-  function permissionContextLabel(kind: PermissionRowKind): string {
-    switch (permissionContextKey(kind)) {
-      case "notifications":
-        return t.permission.context.notifications;
-      case "photos":
-        return t.permission.context.photos;
-      case "microphone":
-        return t.permission.context.microphone;
-      case "camera":
-        return t.permission.context.camera;
-      case "cellularData":
-        return t.permission.context.cellularData;
-      case "androidNetwork":
-        return t.permission.context.androidNetwork;
-      case "faceId":
-        return t.permission.context.faceId;
+      case "noPermission":
+        return t.permission.status.noPermission;
+      case "noAppPermission":
+        return t.permission.status.noAppPermission;
     }
   }
 
   async function handlePermissionRow(row: PermissionCenterRow): Promise<void> {
-    if (row.info || permissionBusyKind !== null || pushBusy) {
+    if (row.info || permissionBusyKind !== null) {
       return;
     }
     const decision = permissionRowDecision(row);
@@ -1710,10 +1553,6 @@ export function SettingsScreen({
     const clickable = decision.type !== "none" && !row.info;
     const busy = permissionBusyKind === row.kind;
     const pulse = permissionPulseKind === row.kind;
-    const hint =
-      row.info || row.state === null
-        ? null
-        : permissionHintLabel(row.state, row.action);
     const body = (
       <>
         <span className="perm-icon" aria-hidden="true">
@@ -1721,15 +1560,13 @@ export function SettingsScreen({
         </span>
         <span className="perm-main">
           <span className="perm-name">{permissionName(row.kind)}</span>
-          <span className="perm-sub">
-            {permissionContextLabel(row.kind)}
-            {hint !== null ? ` · ${hint}` : ""}
-          </span>
+          {row.kind === "photos" ? (
+            <span className="perm-sub">{t.permission.photos.pickerNote}</span>
+          ) : null}
         </span>
         <span className="perm-right">
-          <span className={`perm-pill ${row.status}`}>
-            <PermissionGlyph name={permissionStatusGlyph(row.status)} />
-            <span>{permissionStatusLabel(row.status)}</span>
+          <span className="perm-status">
+            {permissionStatusLabel(row.status)}
           </span>
           {decision.type === "manage" ? (
             <span className="perm-manage">
@@ -1764,122 +1601,6 @@ export function SettingsScreen({
       >
         {body}
       </button>
-    );
-  }
-
-  function renderNotificationPreference() {
-    if (!pushSupported) {
-      return null;
-    }
-    let content;
-    if (pushRefreshFailed || pushState === null) {
-      content = (
-        <div className="pref-card" aria-busy={!pushRefreshFailed}>
-          {pushRefreshFailed ? (
-            <>
-              <p className="hint lock-error" role="alert">
-                {t.permission.pref.loadFailed}
-              </p>
-              <button
-                className="secondary pref-retry"
-                type="button"
-                onClick={() => void pushPrompt?.refresh()}
-              >
-                {t.retry}
-              </button>
-            </>
-          ) : (
-            <p className="pref-loading">{t.permission.pref.loading}</p>
-          )}
-        </div>
-      );
-    } else {
-      const view = notificationPreferenceView(pushState);
-      const systemOff = !view.systemGranted;
-      const hint = t.permission.pref.hint[view.hint];
-      const body = (
-        <>
-          <span className="perm-icon" aria-hidden="true">
-            <PermissionGlyph name="bell" />
-          </span>
-          <span className="pref-main">
-            <span className="pref-name">
-              {t.permission.pref.title}
-              <span className="pref-tag">
-                {t.settings.appPermissions.inAppOnly}
-              </span>
-            </span>
-            <span className="pref-desc">
-              {t.permission.pref.description}
-            </span>
-          </span>
-          {systemOff ? (
-            <span className="switch pref-visual" aria-hidden="true">
-              <span className="switch-knob" />
-            </span>
-          ) : (
-            <button
-              className="pref-switch"
-              type="button"
-              role="switch"
-              aria-label={t.permission.pref.title}
-              aria-checked={view.checked}
-              aria-disabled={false}
-              disabled={pushBusy}
-              onClick={() => void handlePreferenceToggle()}
-            >
-              <span
-                className={`switch${view.checked ? " on" : ""}`}
-                aria-hidden="true"
-              >
-                <span className="switch-knob" />
-              </span>
-            </button>
-          )}
-        </>
-      );
-      content = (
-        <div className={`pref-card${systemOff ? " system-off" : ""}`}>
-          {systemOff ? (
-            <button
-              className="pref-row"
-              type="button"
-              aria-busy={pushBusy}
-              disabled={pushBusy}
-              onClick={() => void openPreferenceSettings()}
-            >
-              {body}
-            </button>
-          ) : (
-            <div className="pref-row">{body}</div>
-          )}
-          <div className="pref-warning">
-            <PermissionGlyph name={systemOff ? "lock" : "check"} />
-            <span>{hint}</span>
-          </div>
-          {pushError ? (
-            <p className="lock-error" role="alert">
-              {pushError}
-            </p>
-          ) : null}
-        </div>
-      );
-    }
-    return (
-      <section
-        className="pref-section"
-        aria-label={t.settings.appPermissions.inAppSection}
-      >
-        <div className="perm-section-head">
-          <h2 className="settings-group-head">
-            {t.settings.appPermissions.inAppSection}
-          </h2>
-          <span className="perm-section-tag">
-            {t.settings.appPermissions.inAppOnly}
-          </span>
-        </div>
-        {content}
-      </section>
     );
   }
 
@@ -2465,7 +2186,7 @@ export function SettingsScreen({
                       className="primary"
                       type="button"
                       disabled={pushWeakBusy}
-                      onClick={() => void openWeakPushSettings(pushWeakKind)}
+                      onClick={() => void openWeakPushSettings()}
                     >
                       {t.pushPrompt.weakOpenSettings}
                     </button>
@@ -2487,7 +2208,7 @@ export function SettingsScreen({
                       className="secondary"
                       type="button"
                       disabled={pushWeakBusy}
-                      onClick={() => void openWeakPushSettings(pushWeakKind)}
+                      onClick={() => void openWeakPushSettings()}
                     >
                       {t.pushPrompt.weakOpenSettings}
                     </button>
@@ -2496,22 +2217,18 @@ export function SettingsScreen({
                     className="ghost"
                     type="button"
                     disabled={pushWeakBusy}
-                    onClick={() => dismissWeakPush(pushWeakKind)}
+                    onClick={() => dismissWeakPush()}
                   >
                     {t.pushPrompt.weakDismiss}
                   </button>
                 </div>
+                {pushError ? (
+                  <p className="lock-error" role="alert">
+                    {pushError}
+                  </p>
+                ) : null}
               </div>
             ) : null}
-            <div className="perm-legend">
-              <PermissionGlyph name="shield" />
-              <span>{t.settings.appPermissions.systemControlled}</span>
-            </div>
-            <div className="perm-section-head">
-              <h2 className="settings-group-head">
-                {t.settings.appPermissions.systemSection}
-              </h2>
-            </div>
             <div className="settings-card perm-card">
               {permissionRows.map((row) => renderPermissionRow(row))}
             </div>
@@ -2520,8 +2237,6 @@ export function SettingsScreen({
                 {permissionError}
               </p>
             ) : null}
-            {renderNotificationPreference()}
-            <p className="permission-footnote">{t.permission.footnote}</p>
           </div>
         ) : null}
 

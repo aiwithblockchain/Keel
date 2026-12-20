@@ -368,18 +368,15 @@ test("General has three rows and no standalone notifications page", () => {
   assert.match(settings, /platform\.openAppSettings\("app"\)/);
   assert.match(settings, /openSystemSettings\(decision\.target, row\.kind\)/);
   assert.match(settings, /permissionRowDecision\(row\)/);
-  assert.match(settings, /renderNotificationPreference\(\)/);
+  assert.ok(!settings.includes("renderNotificationPreference"));
   assert.match(settings, /role="status"\s+aria-live="polite"/);
   assert.ok(!settings.includes("previewHint"));
   assert.equal(STRINGS.en.settings.permissions, "App permissions");
   assert.equal(STRINGS["zh-Hans"].settings.permissions, "应用权限");
   assert.match(settings, /case "permissions":\s*return t\.settings\.permissions;/);
-  assert.deepEqual(STRINGS.en.settings.appPermissions, {
-    systemControlled: "System-controlled; always matches system settings",
-    systemSection: "System permissions",
-    inAppSection: "In-app preference",
-    inAppOnly: "In-app only",
-  });
+  assert.ok(!("appPermissions" in STRINGS.en.settings));
+  assert.ok(!("appPermissions" in STRINGS["zh-Hans"].settings));
+  assert.ok(!settings.includes("appPermissions"));
 });
 
 test("Lock & password keeps one group and no explanatory copy", () => {
@@ -461,14 +458,25 @@ test("App permissions is the complete permission center", () => {
   assert.ok(!settings.includes("permissionsLede"));
   assert.ok(!settings.includes("perm-note"));
   assert.match(settings, /t\.settings\.permissions/);
-  assert.match(settings, /t\.settings\.appPermissions\.systemControlled/);
-  assert.match(settings, /t\.settings\.appPermissions\.systemSection/);
-  assert.match(settings, /t\.settings\.appPermissions\.inAppSection/);
-  assert.match(settings, /t\.settings\.appPermissions\.inAppOnly/);
   assert.match(settings, /t\.permission\.action\.manage/);
-  assert.match(settings, /t\.permission\.pref\.title/);
-  assert.match(settings, /t\.permission\.pref\.description/);
-  assert.match(settings, /perm-pill \$\{row\.status\}/);
+  assert.match(settings, /t\.permission\.photos\.pickerNote/);
+  assert.match(settings, /t\.permission\.status\.noPermission/);
+  assert.ok(!settings.includes("perm-section-head"));
+  assert.ok(!settings.includes("perm-section-title"));
+  assert.match(settings, /t\.permission\.status\.noAppPermission/);
+  assert.ok(!settings.includes("permission.info"));
+  assert.ok(!settings.includes("systemManaged"));
+  assert.ok(!settings.includes("perm-legend"));
+  assert.ok(!settings.includes("permission-footnote"));
+  assert.ok(!settings.includes("perm-pill"));
+  assert.ok(!settings.includes("systemControlled"));
+  assert.ok(!settings.includes("permission.hint"));
+  assert.ok(!settings.includes("permission.context"));
+  assert.ok(!settings.includes("appPermissions.inApp"));
+  assert.ok(!settings.includes("permission.pref"));
+  assert.ok(!settings.includes("pref-section"));
+  assert.ok(!settings.includes("pref-card"));
+  assert.match(settings, /perm-status/);
   assert.match(settings, /const className = `perm-row/);
   assert.match(settings, /t\.permission\.banner\.updated\(name\)/);
   assert.match(settings, /t\.permission\.banner\.returnedStillOff\(name\)/);
@@ -604,24 +612,20 @@ test("the four groups and their labels exist in both locales", () => {
       t.settings.autoLockValue(60),
       t.settings.autoLockValue(240),
       t.settings.permissions,
-      t.settings.appPermissions.systemControlled,
-      t.settings.appPermissions.systemSection,
-      t.settings.appPermissions.inAppSection,
-      t.settings.appPermissions.inAppOnly,
       t.permission.notifications,
-      t.permission.photos,
+      t.permission.photos.name,
+      t.permission.photos.pickerNote,
       t.permission.microphone,
       t.permission.camera,
       t.permission.network,
-      t.permission.cellularData,
       t.permission.faceId,
+      t.permission.status.noPermission,
+      t.permission.status.noAppPermission,
       t.permission.banner.updated("Camera"),
       t.permission.banner.returnedAllowed("Camera"),
       t.permission.banner.returnedStillOff("Camera"),
       t.permission.banner.returnedStillRestricted("Camera"),
       t.permission.banner.cancelled,
-      t.permission.pref.title,
-      t.permission.pref.description,
       t.settings.biometry,
       t.settings.biometryIos,
       t.settings.biometryTouchId,
@@ -639,8 +643,6 @@ test("the four groups and their labels exist in both locales", () => {
       t.pushPrompt.weakBodyUndetermined,
       t.pushPrompt.weakTitleDenied,
       t.pushPrompt.weakBodyDenied,
-      t.pushPrompt.weakTitleAppOff,
-      t.pushPrompt.weakBodyAppOff,
       t.pushPrompt.weakEnable,
       t.pushPrompt.weakRetry,
       t.pushPrompt.weakOpenSettings,

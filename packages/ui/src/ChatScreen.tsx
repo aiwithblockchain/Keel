@@ -2816,17 +2816,17 @@ export function ChatScreen({
     }
   }
 
-  async function openWeakPushSettings(kind: WeakPromptKind): Promise<void> {
+  async function openWeakPushSettings(): Promise<void> {
     if (!(await openPushSettingsForChat())) {
       return;
     }
-    pushPromptRef.current?.acknowledgeWeakPrompt(kind);
+    pushPromptRef.current?.acknowledgeWeakPrompt();
     setWeakPushKind(null);
   }
 
   async function actOnWeakPush(kind: WeakPromptKind): Promise<void> {
     if (kind === "denied" && !weakPromptAllowsRetry(kind, platform.kind)) {
-      await openWeakPushSettings(kind);
+      await openWeakPushSettings();
       return;
     }
     const controller = pushPromptRef.current;
@@ -2847,32 +2847,22 @@ export function ChatScreen({
     }
   }
 
-  function dismissWeakPush(kind: WeakPromptKind): void {
-    pushPromptRef.current?.dismissWeakPrompt(kind);
+  function dismissWeakPush(): void {
+    pushPromptRef.current?.dismissWeakPrompt();
     setWeakPushKind(null);
     setWeakPushError("");
   }
 
   function weakPushTitle(kind: WeakPromptKind): string {
-    switch (kind) {
-      case "undetermined":
-        return t.pushPrompt.weakTitleUndetermined;
-      case "denied":
-        return t.pushPrompt.weakTitleDenied;
-      case "appOff":
-        return t.pushPrompt.weakTitleAppOff;
-    }
+    return kind === "undetermined"
+      ? t.pushPrompt.weakTitleUndetermined
+      : t.pushPrompt.weakTitleDenied;
   }
 
   function weakPushBody(kind: WeakPromptKind): string {
-    switch (kind) {
-      case "undetermined":
-        return t.pushPrompt.weakBodyUndetermined;
-      case "denied":
-        return t.pushPrompt.weakBodyDenied;
-      case "appOff":
-        return t.pushPrompt.weakBodyAppOff;
-    }
+    return kind === "undetermined"
+      ? t.pushPrompt.weakBodyUndetermined
+      : t.pushPrompt.weakBodyDenied;
   }
 
   const notice = chatNoticeState(relation, requestExpired);
@@ -3182,7 +3172,7 @@ export function ChatScreen({
                   className="secondary"
                   type="button"
                   disabled={weakPushBusy}
-                  onClick={() => void openWeakPushSettings(weakPushKind)}
+                  onClick={() => void openWeakPushSettings()}
                 >
                   {t.pushPrompt.weakOpenSettings}
                 </button>
@@ -3204,7 +3194,7 @@ export function ChatScreen({
                   className="secondary"
                   type="button"
                   disabled={weakPushBusy}
-                  onClick={() => void openWeakPushSettings(weakPushKind)}
+                  onClick={() => void openWeakPushSettings()}
                 >
                   {t.pushPrompt.weakOpenSettings}
                 </button>
@@ -3213,7 +3203,7 @@ export function ChatScreen({
                 className="ghost"
                 type="button"
                 disabled={weakPushBusy}
-                onClick={() => dismissWeakPush(weakPushKind)}
+                onClick={() => dismissWeakPush()}
               >
                 {t.pushPrompt.weakDismiss}
               </button>

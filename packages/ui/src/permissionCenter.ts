@@ -63,14 +63,15 @@ export type PermissionRowAction =
   | "manage"
   | "none";
 
-/** The status pill vocabulary; `limited` is never rendered. */
+/** The plain status vocabulary; `limited` is never rendered. */
 export type PermissionDisplayStatus =
   | "granted"
   | "notDetermined"
   | "denied"
   | "restricted"
   | "unknown"
-  | "systemManaged";
+  | "noPermission"
+  | "noAppPermission";
 
 export function permissionCenterRowKinds(
   platformKind: PlatformKind,
@@ -259,7 +260,7 @@ export function buildPermissionCenterRows(input: {
         kind,
         info: true,
         state: null,
-        status: "systemManaged",
+        status: kind === "photos" ? "noPermission" : "noAppPermission",
         action: "none",
       });
       continue;
@@ -292,98 +293,4 @@ export type PermissionNameKey =
 
 export function permissionNameKey(kind: PermissionRowKind): PermissionNameKey {
   return kind === "cellularData" ? "network" : kind;
-}
-
-export type PermissionContextKey =
-  | "notifications"
-  | "photos"
-  | "microphone"
-  | "camera"
-  | "cellularData"
-  | "androidNetwork"
-  | "faceId";
-
-export function permissionContextKey(
-  kind: PermissionRowKind,
-): PermissionContextKey {
-  return kind === "network" ? "androidNetwork" : kind;
-}
-
-export type PermissionHintKey =
-  | "notAskedRequest"
-  | "notAskedSettings"
-  | "allowed"
-  | "denied"
-  | "dontAskAgain"
-  | "restricted"
-  | "unknown"
-  | "cellularAllowed"
-  | "cellularRestricted"
-  | "cellularUnknown"
-  | "faceId"
-  | "faceIdNotSetUp"
-  | "faceIdRestricted";
-
-export function permissionHintKey(
-  state: PermissionState,
-  action: PermissionRowAction,
-  platformKind: PlatformKind,
-): PermissionHintKey {
-  const status = normalizePermissionStatus(state.status);
-  if (state.kind === "cellularData") {
-    if (status === "granted") {
-      return "cellularAllowed";
-    }
-    if (status === "restricted") {
-      return "cellularRestricted";
-    }
-    return "cellularUnknown";
-  }
-  if (state.kind === "faceId") {
-    if (status === "granted") {
-      return "faceId";
-    }
-    if (status === "notDetermined") {
-      return "faceIdNotSetUp";
-    }
-    return "faceIdRestricted";
-  }
-  if (status === "granted") {
-    return "allowed";
-  }
-  if (status === "notDetermined") {
-    return action === "request" || action === "d31-request"
-      ? "notAskedRequest"
-      : "notAskedSettings";
-  }
-  if (status === "denied") {
-    return platformKind === "android" && !state.canRequest
-      ? "dontAskAgain"
-      : "denied";
-  }
-  if (status === "restricted") {
-    return "restricted";
-  }
-  return "unknown";
-}
-
-export interface NotificationPreferenceView {
-  systemGranted: boolean;
-  /** Effective checked state: never ON while the system permission is off. */
-  checked: boolean;
-  hint: "on" | "off" | "systemOff";
-  rowAction: "toggle" | "open-settings";
-}
-
-export function notificationPreferenceView(
-  push: PushState | null,
-): NotificationPreferenceView {
-  const systemGranted = push !== null && push.permission === "granted";
-  const checked = systemGranted && push.enabled;
-  return {
-    systemGranted,
-    checked,
-    hint: !systemGranted ? "systemOff" : push.enabled ? "on" : "off",
-    rowAction: systemGranted ? "toggle" : "open-settings",
-  };
 }

@@ -49,7 +49,6 @@ import {
   dismissStrongPrompt as dismissStrongPromptState,
   dismissWeakPrompt as dismissWeakPromptState,
   markWeakPromptShown,
-  observePushEnabled,
   readPushPrompt,
   recordStrongPromptDenied,
   recordStrongPromptShown,
@@ -501,9 +500,6 @@ export function KeelApp({
       setPushState(next);
       pushRefreshFailedRef.current = false;
       setPushRefreshFailed(false);
-      applyPromptState(
-        observePushEnabled(promptStateRef.current, next.enabled, Date.now()),
-      );
       return next;
     } catch {
       // Fail closed: a failed read keeps every prompt hidden.
@@ -511,7 +507,7 @@ export function KeelApp({
       setPushRefreshFailed(true);
       return null;
     }
-  }, [applyPromptState, core, pushSupported]);
+  }, [core, pushSupported]);
 
   const setPushEnabled = useCallback(async (
     enabled: boolean,
@@ -526,9 +522,6 @@ export function KeelApp({
       setPushState(next);
       pushRefreshFailedRef.current = false;
       setPushRefreshFailed(false);
-      applyPromptState(
-        observePushEnabled(promptStateRef.current, next.enabled, Date.now()),
-      );
       if (enabled && next.permission === "denied") {
         applyPromptState(
           recordStrongPromptDenied(promptStateRef.current, Date.now()),
@@ -557,11 +550,7 @@ export function KeelApp({
           setPushRefreshFailed(false);
         }
         applyPromptState(
-          observePushEnabled(
-            recordStrongPromptDenied(promptStateRef.current, Date.now()),
-            next.enabled,
-            Date.now(),
-          ),
+          recordStrongPromptDenied(promptStateRef.current, Date.now()),
         );
         return { ok: false, denied: true, code, state: next };
       }
@@ -593,20 +582,18 @@ export function KeelApp({
     weakShownRef.current = true;
     setWeakShownInSession(true);
     applyPromptState(
-      recordWeakPromptShown(promptStateRef.current, Date.now(), kind),
+      recordWeakPromptShown(promptStateRef.current, Date.now()),
     );
     return kind;
   }, [applyPromptState, pushSupported]);
 
-  const dismissWeakPrompt = useCallback((kind?: WeakPromptKind): void => {
-    applyPromptState(
-      dismissWeakPromptState(promptStateRef.current, Date.now(), kind),
-    );
+  const dismissWeakPrompt = useCallback((): void => {
+    applyPromptState(dismissWeakPromptState(promptStateRef.current, Date.now()));
   }, [applyPromptState]);
 
-  const acknowledgeWeakPrompt = useCallback((kind?: WeakPromptKind): void => {
+  const acknowledgeWeakPrompt = useCallback((): void => {
     applyPromptState(
-      acknowledgeWeakPromptState(promptStateRef.current, Date.now(), kind),
+      acknowledgeWeakPromptState(promptStateRef.current, Date.now()),
     );
   }, [applyPromptState]);
 
@@ -796,15 +783,6 @@ export function KeelApp({
         setPushState(response.push);
         pushRefreshFailedRef.current = false;
         setPushRefreshFailed(false);
-        if (pushSupported && response.vault.state !== "uninitialized") {
-          applyPromptState(
-            observePushEnabled(
-              promptStateRef.current,
-              response.push.enabled,
-              Date.now(),
-            ),
-          );
-        }
         setBoot("ready");
         void refreshSessionView(core);
       })
@@ -817,13 +795,11 @@ export function KeelApp({
       cancelled = true;
     };
   }, [
-    applyPromptState,
     applyVaultStatus,
     core,
     osLocale,
     appVersion,
     bootAttempt,
-    pushSupported,
     resetPromptForUninitialized,
   ]);
 

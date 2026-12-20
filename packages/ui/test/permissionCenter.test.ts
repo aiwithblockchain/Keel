@@ -9,11 +9,8 @@ import {
   buildPermissionCenterRows,
   canRequestPermission,
   normalizePermissionStatus,
-  notificationPreferenceView,
   permissionCenterRowKinds,
-  permissionContextKey,
   permissionDisplayStatus,
-  permissionHintKey,
   permissionNameKey,
   permissionReadKinds,
   permissionRowAction,
@@ -63,21 +60,14 @@ function allPermissionStrings(locale: "en" | "zh-Hans"): string[] {
   const t = STRINGS[locale].permission;
   const values: string[] = [
     t.notifications,
-    t.photos,
+    t.photos.name,
+    t.photos.pickerNote,
     t.microphone,
     t.camera,
     t.network,
-    t.cellularData,
     t.faceId,
-    ...Object.values(t.context),
     ...Object.values(t.status),
-    ...Object.values(t.hint),
     t.action.manage,
-    t.pref.title,
-    t.pref.description,
-    t.pref.loading,
-    t.pref.loadFailed,
-    ...Object.values(t.pref.hint),
     t.banner.cancelled,
     t.banner.requesting,
     t.banner.d31Requesting,
@@ -89,7 +79,6 @@ function allPermissionStrings(locale: "en" | "zh-Hans"): string[] {
     t.banner.returnedStillOff("X"),
     t.banner.returnedStillRestricted("X"),
     t.banner.notAllowed("X"),
-    t.footnote,
   ];
   return values;
 }
@@ -125,7 +114,7 @@ test("platform rows follow the fixed design order with Info rows added", () => {
   assert.ok(!settings.includes('getPermission("photos")'));
 });
 
-test("Info rows are read-only system-managed facts with no action", () => {
+test("Photos and Android Network are read-only info rows with no action", () => {
   const iosRows = buildPermissionCenterRows({
     platformKind: "ios",
     states: [
@@ -136,18 +125,28 @@ test("Info rows are read-only system-managed facts with no action", () => {
   const photos = iosRows.find((row) => row.kind === "photos")!;
   assert.ok(photos.info);
   assert.equal(photos.state, null);
-  assert.equal(photos.status, "systemManaged");
+  assert.equal(photos.status, "noPermission");
   assert.equal(photos.action, "none");
   assert.deepEqual(permissionRowDecision(photos), { type: "none" });
 
   const androidRows = buildPermissionCenterRows({
     platformKind: "android",
-    states: [state({ kind: "camera", status: "granted" })],
+    states: [
+      state({ kind: "camera", status: "granted" }),
+      state({ kind: "notifications", status: "denied" }),
+    ],
   });
+  assert.deepEqual(
+    androidRows.map((row) => row.kind),
+    ["notifications", "photos", "camera", "network"],
+  );
   const network = androidRows.find((row) => row.kind === "network")!;
   assert.ok(network.info);
-  assert.equal(network.status, "systemManaged");
+  assert.equal(network.state, null);
+  assert.equal(network.status, "noAppPermission");
   assert.equal(network.action, "none");
+  assert.deepEqual(permissionRowDecision(network), { type: "none" });
+  assert.ok(androidRows.find((row) => row.kind === "photos")!.info);
   assert.ok(!androidRows.some((row) => row.kind === "faceId"));
   assert.ok(!androidRows.some((row) => row.kind === "cellularData"));
 });
@@ -186,8 +185,10 @@ test("limited is never rendered and normalizes to unknown", () => {
       assert.doesNotMatch(value, /limited|部分允许/i);
     }
   }
-  assert.equal(STRINGS.en.permission.status.systemManaged, "System-managed");
-  assert.equal(STRINGS["zh-Hans"].permission.status.systemManaged, "无需授权");
+  assert.equal(STRINGS.en.permission.status.noPermission, "No permission needed");
+  assert.equal(STRINGS["zh-Hans"].permission.status.noPermission, "无需授权");
+  assert.equal(STRINGS.en.permission.status.noAppPermission, "No app permission");
+  assert.equal(STRINGS["zh-Hans"].permission.status.noAppPermission, "无应用权限");
 });
 
 test("row actions cover every permission state and D31 capability branch", () => {
@@ -399,144 +400,10 @@ test("pushStatus permission is the notification row's authoritative status", () 
   );
 });
 
-test("hints and copy keys cover platform-specific states", () => {
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "cellularData", status: "granted" }),
-      "settings",
-      "ios",
-    ),
-    "cellularAllowed",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "cellularData", status: "restricted" }),
-      "settings",
-      "ios",
-    ),
-    "cellularRestricted",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "cellularData", status: "unknown" }),
-      "settings",
-      "ios",
-    ),
-    "cellularUnknown",
-  );
-  assert.equal(
-    permissionHintKey(state({ kind: "faceId", status: "granted" }), "manage", "ios"),
-    "faceId",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "faceId", status: "notDetermined" }),
-      "manage",
-      "ios",
-    ),
-    "faceIdNotSetUp",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "faceId", status: "restricted" }),
-      "manage",
-      "ios",
-    ),
-    "faceIdRestricted",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "camera", status: "notDetermined", canRequest: true }),
-      "request",
-      "ios",
-    ),
-    "notAskedRequest",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "camera", status: "notDetermined", canRequest: false }),
-      "settings",
-      "ios",
-    ),
-    "notAskedSettings",
-  );
-  assert.equal(
-    permissionHintKey(state({ kind: "camera", status: "granted" }), "none", "ios"),
-    "allowed",
-  );
-  assert.equal(
-    permissionHintKey(state({ kind: "camera", status: "denied" }), "settings", "ios"),
-    "denied",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "camera", status: "denied", canRequest: false }),
-      "settings",
-      "android",
-    ),
-    "dontAskAgain",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "microphone", status: "restricted" }),
-      "settings",
-      "android",
-    ),
-    "restricted",
-  );
-  assert.equal(
-    permissionHintKey(
-      state({ kind: "camera", status: "unknown" }),
-      "settings",
-      "ios",
-    ),
-    "unknown",
-  );
-  assert.equal(STRINGS.en.permission.hint.unknown, "System-controlled · Tap for guidance");
-  assert.equal(STRINGS["zh-Hans"].permission.hint.unknown, "由系统管理 · 点按查看设置引导");
+test("permission name keys stay short and platform-neutral", () => {
   assert.equal(permissionNameKey("cellularData"), "network");
-  assert.equal(permissionNameKey("network"), "network");
-  assert.equal(permissionContextKey("photos"), "photos");
-  assert.equal(permissionContextKey("network"), "androidNetwork");
-  assert.equal(permissionContextKey("cellularData"), "cellularData");
-});
-
-test("in-app preference is never independently ON while system permission is off", () => {
-  assert.deepEqual(notificationPreferenceView(null), {
-    systemGranted: false,
-    checked: false,
-    hint: "systemOff",
-    rowAction: "open-settings",
-  });
-  assert.deepEqual(
-    notificationPreferenceView(push({ permission: "granted", enabled: true })),
-    {
-      systemGranted: true,
-      checked: true,
-      hint: "on",
-      rowAction: "toggle",
-    },
-  );
-  assert.deepEqual(
-    notificationPreferenceView(push({ permission: "granted", enabled: false })),
-    {
-      systemGranted: true,
-      checked: false,
-      hint: "off",
-      rowAction: "toggle",
-    },
-  );
-  for (const permission of ["denied", "undetermined"] as const) {
-    assert.deepEqual(
-      notificationPreferenceView(push({ permission, enabled: true })),
-      {
-        systemGranted: false,
-        checked: false,
-        hint: "systemOff",
-        rowAction: "open-settings",
-      },
-    );
-  }
+  assert.equal(permissionNameKey("notifications"), "notifications");
+  assert.equal(permissionNameKey("faceId"), "faceId");
 });
 
 test("Settings General has three rows and notifications page is removed", () => {
@@ -579,7 +446,7 @@ test("Settings General has three rows and notifications page is removed", () => 
   });
 });
 
-test("SettingsScreen wires the permission center and preference semantics", () => {
+test("SettingsScreen wires the permission center without an in-app preference", () => {
   // Read-only platform reads and row model.
   assert.match(settings, /permissionReadKinds\(platform\.kind\)/);
   assert.match(settings, /buildPermissionCenterRows\(\{/);
@@ -587,7 +454,6 @@ test("SettingsScreen wires the permission center and preference semantics", () =
   assert.match(settings, /permissionRowDecision\(row\)/);
   assert.match(settings, /onClick=\{\(\) => void handlePermissionRow\(row\)\}/);
   assert.match(settings, /withPushNotificationStatus\(/);
-  assert.match(settings, /notificationPreferenceView\(pushState\)/);
   assert.match(
     settings,
     /pushPrompt\?\.supported === true && supportsPushControls\(core\)/,
@@ -624,30 +490,48 @@ test("SettingsScreen wires the permission center and preference semantics", () =
 
   // System permission rows never contain a switch.
   const rowStart = settings.indexOf("function renderPermissionRow(");
-  const rowEnd = settings.indexOf("function renderNotificationPreference(", rowStart);
+  const rowEnd = settings.indexOf("function docContent(", rowStart);
   assert.ok(rowStart > 0 && rowEnd > rowStart);
   const rowBlock = settings.slice(rowStart, rowEnd);
   assert.ok(!rowBlock.includes('role="switch"'));
   assert.ok(!rowBlock.includes("<input"));
-  assert.match(rowBlock, /perm-pill \$\{row\.status\}/);
-  assert.match(rowBlock, /permissionStatusGlyph\(row\.status\)/);
+  assert.match(rowBlock, /perm-status/);
+  assert.match(rowBlock, /permissionStatusLabel\(row\.status\)/);
   assert.match(rowBlock, /permissionName\(row\.kind\)/);
+  assert.match(rowBlock, /t\.permission\.photos\.pickerNote/);
+  assert.match(rowBlock, /row\.kind === "photos"/);
+  assert.match(rowBlock, /<span className="perm-status">/);
+  assert.ok(!rowBlock.includes("perm-pill"));
+  assert.ok(!rowBlock.includes("permissionStatusGlyph"));
+  assert.ok(!rowBlock.includes("permissionInfoLabel"));
+  assert.match(rowBlock, /const className = `perm-row/);
 
-  // In-app preference: granted -> switch button; not granted -> row button
-  // with a purely visual aria-hidden switch span (no nested interactive).
-  const prefStart = settings.indexOf("function renderNotificationPreference(");
-  const prefEnd = settings.indexOf("function title(", prefStart);
-  assert.ok(prefStart > 0 && prefEnd > prefStart);
-  const prefBlock = settings.slice(prefStart, prefEnd);
-  assert.match(prefBlock, /role="switch"/);
-  assert.match(prefBlock, /aria-checked=\{view\.checked\}/);
-  assert.match(prefBlock, /aria-disabled=\{false\}/);
-  assert.match(prefBlock, /aria-hidden="true"[\s\S]*?<span className="switch-knob" \/>/);
-  assert.match(prefBlock, /className="switch pref-visual" aria-hidden="true"/);
-  assert.match(prefBlock, /\{systemOff \? \(\s*<button\s+className="pref-row"[\s\S]*?onClick=\{\(\) => void openPreferenceSettings\(\)\}/);
-  assert.match(prefBlock, /t\.permission\.pref\.hint\[view\.hint\]/);
-  assert.match(prefBlock, /t\.settings\.appPermissions\.inAppSection/);
-  assert.match(prefBlock, /t\.settings\.appPermissions\.inAppOnly/);
+  // The rejected in-app preference concept is gone from the permission page.
+  assert.ok(!settings.includes("renderNotificationPreference"));
+  assert.ok(!settings.includes("notificationPreferenceView"));
+  assert.ok(!settings.includes("handlePreferenceToggle"));
+  assert.ok(!settings.includes("openPreferenceSettings"));
+  assert.ok(!settings.includes("togglePush"));
+  assert.ok(!settings.includes("permission.pref"));
+  assert.ok(!settings.includes("inAppSection"));
+  assert.ok(!settings.includes("inAppOnly"));
+  assert.ok(!settings.includes("pref-card"));
+  assert.ok(!settings.includes("pref-section"));
+  assert.ok(!settings.includes("pref-switch"));
+  assert.ok(!settings.includes("pref-row"));
+  assert.ok(!settings.includes("perm-legend"));
+  assert.ok(!settings.includes("permission-footnote"));
+  assert.ok(!settings.includes("perm-section-head"));
+  assert.ok(!settings.includes("perm-section-title"));
+  assert.ok(!settings.includes("perm-pill"));
+  assert.ok(!settings.includes("appPermissions"));
+  assert.match(settings, /t\.permission\.status\.noAppPermission/);
+  assert.ok(!settings.includes("permission.info"));
+  assert.ok(!settings.includes("systemManaged"));
+  assert.ok(!settings.includes("permissionStatusGlyph"));
+  assert.ok(!settings.includes("systemControlled"));
+  assert.ok(!settings.includes("permission.hint"));
+  assert.ok(!settings.includes("permission.context"));
 
   // System permission rows use inline SVG glyphs (no emoji), accessible pills.
   assert.match(settings, /function PermissionGlyph/);
@@ -663,7 +547,6 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
       assert.ok(value.length > 0, `${locale} empty permission copy`);
     }
     assert.ok(t.permission.notifications.length > 0);
-    assert.equal(t.settings.appPermissions.inAppOnly === "", false);
   }
   // Same key shape in both locales.
   const shape = (value: unknown): unknown => {
@@ -680,60 +563,47 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
     return typeof value;
   };
   assert.deepEqual(shape(STRINGS.en.permission), shape(STRINGS["zh-Hans"].permission));
-  assert.deepEqual(
-    shape(STRINGS.en.settings.appPermissions),
-    shape(STRINGS["zh-Hans"].settings.appPermissions),
-  );
+  assert.ok(!("appPermissions" in STRINGS.en.settings));
+  assert.ok(!("appPermissions" in STRINGS["zh-Hans"].settings));
 
-  // Design §9 exact copy (critical strings).
-  assert.equal(STRINGS.en.permission.photos, "Photos");
-  assert.equal(STRINGS["zh-Hans"].permission.photos, "相册");
+  // Simplified permission center copy: row name + plain status, one Info line.
+  assert.equal(STRINGS.en.permission.notifications, "Notifications");
+  assert.equal(STRINGS["zh-Hans"].permission.notifications, "新消息通知");
+  assert.equal(STRINGS.en.permission.photos.name, "Photos");
+  assert.equal(STRINGS["zh-Hans"].permission.photos.name, "相册");
   assert.equal(
-    STRINGS.en.permission.context.photos,
+    STRINGS.en.permission.photos.pickerNote,
     "Pick photos with the system photo picker",
   );
   assert.equal(
-    STRINGS["zh-Hans"].permission.context.photos,
+    STRINGS["zh-Hans"].permission.photos.pickerNote,
     "使用系统照片选择器选择照片",
   );
-  assert.equal(
-    STRINGS.en.permission.context.androidNetwork,
-    "No app permission needed · Managed by the system",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].permission.context.androidNetwork,
-    "无应用权限，由系统管理",
-  );
+  assert.equal(STRINGS.en.permission.status.granted, "Allowed");
+  assert.equal(STRINGS["zh-Hans"].permission.status.granted, "已允许");
   assert.equal(STRINGS.en.permission.status.notDetermined, "Not asked");
-  assert.equal(STRINGS["zh-Hans"].permission.status.notDetermined, "未请求");
-  assert.equal(STRINGS.en.permission.status.systemManaged, "System-managed");
-  assert.equal(STRINGS["zh-Hans"].permission.status.systemManaged, "无需授权");
-  assert.equal(
-    STRINGS.en.permission.hint.dontAskAgain,
-    "Don't ask again · Tap for system settings",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].permission.hint.dontAskAgain,
-    "不再询问 · 点按前往系统设置",
-  );
+  assert.equal(STRINGS["zh-Hans"].permission.status.notDetermined, "未询问");
+  assert.equal(STRINGS.en.permission.status.denied, "Denied");
+  assert.equal(STRINGS["zh-Hans"].permission.status.denied, "已拒绝");
+  assert.equal(STRINGS.en.permission.status.restricted, "Restricted");
+  assert.equal(STRINGS["zh-Hans"].permission.status.restricted, "受限");
+  assert.equal(STRINGS.en.permission.status.noPermission, "No permission needed");
+  assert.equal(STRINGS["zh-Hans"].permission.status.noPermission, "无需授权");
+  assert.equal(STRINGS.en.permission.status.noAppPermission, "No app permission");
+  assert.equal(STRINGS["zh-Hans"].permission.status.noAppPermission, "无应用权限");
   assert.equal(STRINGS.en.permission.action.manage, "Manage");
   assert.equal(STRINGS["zh-Hans"].permission.action.manage, "管理");
-  assert.equal(
-    STRINGS.en.permission.pref.description,
-    "This is a Keel in-app preference, not a system permission. System notifications must be allowed above before alerts can arrive.",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].permission.pref.description,
-    "这是 Keel 应用内偏好，不是系统权限；系统通知需先在上方允许，提醒才会送达。",
-  );
-  assert.equal(
-    STRINGS.en.permission.pref.hint.systemOff,
-    "System notifications are not allowed. Allow them in system settings first.",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].permission.pref.hint.systemOff,
-    "系统通知权限未允许，请先允许系统通知。",
-  );
+  for (const permission of [
+    STRINGS.en.permission,
+    STRINGS["zh-Hans"].permission,
+  ]) {
+    assert.ok(!("hint" in permission));
+    assert.ok(!("context" in permission));
+    assert.ok(!("footnote" in permission));
+    assert.ok(!("info" in permission));
+    assert.ok(!("cellularData" in permission));
+    assert.ok(!("systemManaged" in permission.status));
+  }
   assert.equal(
     STRINGS.en.permission.banner.updated("Camera"),
     "Permission updated: Camera is now allowed.",
@@ -743,6 +613,27 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
     "权限已更新：相机已允许。",
   );
   assert.equal(
+    STRINGS.en.permission.banner.d31Requesting,
+    "Requesting notification permission…",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].permission.banner.d31Requesting,
+    "正在请求通知权限…",
+  );
+  assert.equal(
+    STRINGS.en.permission.banner.notAllowed("Camera"),
+    "Camera is off. Tap again to open system settings.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].permission.banner.notAllowed("相机"),
+    "未允许相机。可再次点按前往系统设置。",
+  );
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const banner = STRINGS[locale].permission.banner;
+    assert.doesNotMatch(banner.d31Requesting, /D31|gate|门控/i);
+    assert.doesNotMatch(banner.notAllowed("Camera"), /row|整行/i);
+  }
+  assert.equal(
     STRINGS.en.permission.banner.returnedAllowed("Camera"),
     "Returned from system settings and rechecked: Camera is now allowed.",
   );
@@ -750,18 +641,14 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
     STRINGS["zh-Hans"].permission.banner.returnedStillOff("相机"),
     "已从系统设置返回并重检：相机仍未允许。",
   );
-  assert.equal(
-    STRINGS.en.settings.appPermissions.systemControlled,
-    "System-controlled; always matches system settings",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].settings.appPermissions.systemControlled,
-    "由系统管理；状态与系统设置实时一致",
-  );
-  assert.equal(STRINGS.en.settings.appPermissions.systemSection, "System permissions");
-  assert.equal(STRINGS.en.settings.appPermissions.inAppSection, "In-app preference");
-  assert.equal(STRINGS.en.settings.appPermissions.inAppOnly, "In-app only");
-  assert.equal(STRINGS["zh-Hans"].settings.appPermissions.inAppOnly, "仅应用内");
+  assert.ok(!("appPermissions" in STRINGS.en.settings));
+  assert.ok(!("appPermissions" in STRINGS["zh-Hans"].settings));
+  assert.ok(!("pref" in STRINGS.en.permission));
+  assert.ok(!("pref" in STRINGS["zh-Hans"].permission));
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const serialized = JSON.stringify(STRINGS[locale].permission);
+    assert.doesNotMatch(serialized, /in-app preference|应用内偏好|仅应用内|In-app only/i);
+  }
 
   // Complete terminology migration: user copy says Self-destruct password /
   // 自毁密码; internal duress* keys and legacy ChatScreen keys stay.
@@ -793,7 +680,6 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
     assert.ok(t.permissionRestricted.length > 0);
     assert.ok(t.permissionOpenSettings.length > 0);
     assert.ok(t.permissionReadFailed.length > 0);
-    assert.ok(t.appPermissions.systemControlled.length > 0);
   }
   assert.ok(!i18n.includes("notificationsPage"));
   assert.ok(!i18n.includes("permissionsMedia"));
@@ -802,10 +688,16 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
 test("permission center CSS meets touch, token, motion and focus rules", () => {
   assert.ok(permissionCss.length > 0);
   assert.match(permissionCss, /\.perm-row \{[^}]*min-height:\s*64px;/);
-  assert.match(permissionCss, /\.perm-pill\.granted \{[^}]*var\(--accent-dim\)/);
-  assert.match(permissionCss, /\.perm-pill\.systemManaged \{[^}]*border-style:\s*dashed/);
-  assert.match(permissionCss, /\.pref-card \{[^}]*border:\s*1px dashed/);
-  assert.match(permissionCss, /\.pref-switch \{[^}]*min-height:\s*44px;/);
+  assert.match(permissionCss, /\.perm-status \{[^}]*color:\s*var\(--text-muted\);/);
+  assert.match(permissionCss, /\.perm-status \{[^}]*font-weight:\s*400;/);
+  assert.match(permissionCss, /\.perm-sub \{/);
+  assert.ok(!/\.perm-pill/.test(permissionCss));
+  assert.ok(!/\.perm-legend/.test(permissionCss));
+  assert.ok(!/\.perm-section-head/.test(permissionCss));
+  assert.ok(!/\.permission-footnote/.test(permissionCss));
+  assert.ok(!/\.pref-/.test(permissionCss));
+  assert.ok(!/1px dashed/.test(permissionCss));
+  assert.ok(!/\.perm-section-tag/.test(permissionCss));
   assert.match(permissionCss, /focus-visible \{[^}]*outline:\s*2px solid var\(--focus-ring\)/);
   assert.match(permissionCss, /\.perm-row\.pulse \{[^}]*animation:\s*perm-recheck-pulse 1100ms/);
   assert.match(permissionCss, /prefers-reduced-motion:\s*reduce[\s\S]*?\.perm-row\.pulse \{\s*animation:\s*none;/);

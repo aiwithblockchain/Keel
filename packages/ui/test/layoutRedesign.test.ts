@@ -570,7 +570,7 @@ test("Settings root values and the permission center stay narrow", () => {
   assert.match(settings, /platform\.openAppSettings\("notifications"\)/);
   assert.match(settings, /platform\.openAppSettings\("app"\)/);
   assert.match(settings, /openSystemSettings\(decision\.target, row\.kind\)/);
-  assert.match(settings, /renderNotificationPreference\(\)/);
+  assert.ok(!settings.includes("renderNotificationPreference"));
   assert.ok(!settings.includes("previewHint"));
   assert.ok(!settings.includes("notificationSound"));
   // App permissions label matches page title and lives in General.

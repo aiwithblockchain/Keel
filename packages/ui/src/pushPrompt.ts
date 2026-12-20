@@ -2,7 +2,6 @@ import type { PlatformKind, PushState } from "@keel/contracts";
 
 export const PUSH_PROMPT_STORAGE_KEY = "keel.pushPrompt.v1";
 export const PUSH_PROMPT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
-export const PUSH_PROMPT_APP_OFF_REMINDER_MS = 14 * 24 * 60 * 60 * 1000;
 export const PUSH_PROMPT_MAX_IGNORES = 2;
 
 /**
@@ -13,7 +12,6 @@ export interface PushPromptState {
   strongShown: boolean;
   ignores: number;
   cooldownUntil: number;
-  appOffSince: number | null;
   lastPromptAt?: number;
 }
 
@@ -28,7 +26,7 @@ export interface PushPromptStorage {
   removeItem?(key: string): void;
 }
 
-export type WeakPromptKind = "undetermined" | "denied" | "appOff";
+export type WeakPromptKind = "undetermined" | "denied";
 
 export interface PushPromptEnv {
   unlocked: boolean;
@@ -62,8 +60,8 @@ export interface PushPromptController {
   refresh(): Promise<PushState | null>;
   setEnabled(enabled: boolean): Promise<PushPromptActionOutcome>;
   claimWeakPrompt(): WeakPromptKind | null;
-  dismissWeakPrompt(kind?: WeakPromptKind): void;
-  acknowledgeWeakPrompt(kind?: WeakPromptKind): void;
+  dismissWeakPrompt(): void;
+  acknowledgeWeakPrompt(): void;
 }
 
 export function defaultPushPromptState(): PushPromptState {
@@ -71,7 +69,6 @@ export function defaultPushPromptState(): PushPromptState {
     strongShown: false,
     ignores: 0,
     cooldownUntil: 0,
-    appOffSince: null,
   };
 }
 
@@ -84,24 +81,6 @@ export function supportsPushControls(core: unknown): boolean {
     typeof candidate.pushStatus === "function" &&
     typeof candidate.pushSetEnabled === "function"
   );
-}
-
-export type PushSwitchAction = "enable" | "disable" | "open-settings";
-
-/** Effective alert state: OS permission must be granted and app intent on. */
-export function effectivePushEnabled(push: PushState | null): boolean {
-  return push !== null && push.enabled && push.permission === "granted";
-}
-
-/** What the Notifications switch does for the current PushState. */
-export function pushSwitchAction(push: PushState): PushSwitchAction {
-  if (push.permission === "denied") {
-    return "open-settings";
-  }
-  if (push.permission === "undetermined") {
-    return "enable";
-  }
-  return push.enabled ? "disable" : "enable";
 }
 
 function defaultStorage(): PushPromptStorage | null {
@@ -140,11 +119,6 @@ function parsePromptState(raw: string): PushPromptState | null {
     !Number.isInteger(record.ignores) ||
     !isFiniteNonNegative(record.cooldownUntil) ||
     !(
-      record.appOffSince === null ||
-      record.appOffSince === undefined ||
-      isFiniteNonNegative(record.appOffSince)
-    ) ||
-    !(
       record.lastPromptAt === undefined ||
       isFiniteNonNegative(record.lastPromptAt)
     )
@@ -155,8 +129,6 @@ function parsePromptState(raw: string): PushPromptState | null {
     strongShown: record.strongShown,
     ignores: record.ignores,
     cooldownUntil: record.cooldownUntil,
-    appOffSince:
-      record.appOffSince === undefined ? null : record.appOffSince,
     ...(record.lastPromptAt === undefined
       ? {}
       : { lastPromptAt: record.lastPromptAt }),
@@ -341,24 +313,10 @@ export function recordStrongPromptDenied(
   };
 }
 
-/** Track how long the user has explicitly kept the app-level switch off. */
-export function observePushEnabled(
-  state: PushPromptState,
-  enabled: boolean,
-  now: number = Date.now(),
-): PushPromptState {
-  if (enabled) {
-    return state.appOffSince === null ? state : { ...state, appOffSince: null };
-  }
-  return state.appOffSince === null
-    ? { ...state, appOffSince: now }
-    : state;
-}
-
 /**
- * Shared weak-prompt gate for Chat inline, Settings notifications and the
- * optional app-off reminder. All entry points spend the same ignore budget,
- * cooldown and once-per-foreground-session allowance.
+ * Shared weak-prompt gate for Chat inline and Settings notifications. All
+ * entry points spend the same ignore budget, cooldown and once-per-foreground-
+ * session allowance.
  */
 export function shouldShowWeakPrompt(
   push: PushState,
@@ -386,16 +344,7 @@ export function shouldShowWeakPrompt(
   if (shown) {
     return null;
   }
-  if (!push.enabled) {
-    if (
-      state.appOffSince !== null &&
-      now - state.appOffSince >= PUSH_PROMPT_APP_OFF_REMINDER_MS
-    ) {
-      return "appOff";
-    }
-    return null;
-  }
-  if (!state.strongShown) {
+  if (!push.enabled || !state.strongShown) {
     return null;
   }
   if (push.permission === "undetermined") {
@@ -410,19 +359,15 @@ export function shouldShowWeakPrompt(
 /**
  * Showing a weak prompt itself starts the cooldown, so switching away or
  * backgrounding without tapping Ignore can never replay it indefinitely.
- * Only an explicit Ignore/Close adds an ignore; app-off reminders hold 14 days.
+ * Only an explicit Ignore/Close adds an ignore.
  */
 export function recordWeakPromptShown(
   state: PushPromptState,
   now: number = Date.now(),
-  kind?: WeakPromptKind,
 ): PushPromptState {
   return {
     ...state,
-    cooldownUntil: Math.max(
-      state.cooldownUntil,
-      now + weakPromptCooldownMs(kind),
-    ),
+    cooldownUntil: Math.max(state.cooldownUntil, now + PUSH_PROMPT_COOLDOWN_MS),
     lastPromptAt: now,
   };
 }
@@ -445,29 +390,17 @@ export function weakPromptEnvironmentOpen(env: {
   );
 }
 
-function weakPromptCooldownMs(kind: WeakPromptKind | undefined): number {
-  return kind === "appOff"
-    ? PUSH_PROMPT_APP_OFF_REMINDER_MS
-    : PUSH_PROMPT_COOLDOWN_MS;
-}
-
 /**
- * Closing/ignoring a weak prompt: one more ignore and a fresh cooldown. The
- * app-off reminder keeps at least 14 days between reminders; every other kind
- * uses the 7-day cooldown.
+ * Closing/ignoring a weak prompt: one more ignore and a fresh 7-day cooldown.
  */
 export function dismissWeakPrompt(
   state: PushPromptState,
   now: number = Date.now(),
-  kind?: WeakPromptKind,
 ): PushPromptState {
   return {
     ...state,
     ignores: state.ignores + 1,
-    cooldownUntil: Math.max(
-      state.cooldownUntil,
-      now + weakPromptCooldownMs(kind),
-    ),
+    cooldownUntil: Math.max(state.cooldownUntil, now + PUSH_PROMPT_COOLDOWN_MS),
     lastPromptAt: now,
   };
 }
@@ -475,19 +408,15 @@ export function dismissWeakPrompt(
 /**
  * The user followed a weak prompt's Open Settings action. That is not an
  * ignore, but it must not resurface on the next foreground session: start the
- * cooldown (7 days; 14 for the app-off reminder) without adding an ignore.
+ * 7-day cooldown without adding an ignore.
  */
 export function acknowledgeWeakPrompt(
   state: PushPromptState,
   now: number = Date.now(),
-  kind?: WeakPromptKind,
 ): PushPromptState {
   return {
     ...state,
-    cooldownUntil: Math.max(
-      state.cooldownUntil,
-      now + weakPromptCooldownMs(kind),
-    ),
+    cooldownUntil: Math.max(state.cooldownUntil, now + PUSH_PROMPT_COOLDOWN_MS),
     lastPromptAt: now,
   };
 }
@@ -513,8 +442,6 @@ export function weakPromptKindStillApplies(
       return push.enabled && push.permission === "undetermined";
     case "denied":
       return push.enabled && push.permission === "denied";
-    case "appOff":
-      return !push.enabled;
   }
 }
 
@@ -534,28 +461,4 @@ export function reconcileWeakPromptKind(
     return current;
   }
   return null;
-}
-
-export type PushEnableGate = "allow" | "openSettings";
-
-/**
- * The app-level switch's off→on action when system permission is denied. It
- * may call push_set_enabled(true) again only on Android after the 7-day
- * cooldown; otherwise it must guide the user to system settings instead of
- * triggering a platform permission request.
- */
-export function decidePushEnable(
-  enabled: boolean,
-  push: PushState | null,
-  state: PushPromptState,
-  platformKind: PlatformKind | string | null | undefined,
-  now: number = Date.now(),
-): PushEnableGate {
-  if (!enabled || push?.permission !== "denied") {
-    return "allow";
-  }
-  if (!weakPromptAllowsRetry("denied", platformKind)) {
-    return "openSettings";
-  }
-  return now < state.cooldownUntil ? "openSettings" : "allow";
 }
