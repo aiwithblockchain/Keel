@@ -1205,21 +1205,19 @@ object KeelPlatform {
         }
     }
 
-    private fun permissionRationale(activity: Activity, permissionName: String): Boolean {
-        return try {
+    private fun permissionRationale(activity: Activity, permissionName: String): Boolean =
+        permissionRationaleOrFailClosed {
             activity.shouldShowRequestPermissionRationale(permissionName)
-        } catch (_: Throwable) {
-            // Unreadable rationale fails closed to a denial, never a cancel.
-            true
         }
-    }
 
     /**
      * Delivers one system permission answer to the single waiting caller. The
      * marker is written in the same segment as the delivery, and only for a
      * dialog that actually reached a decision; a prompt dismissed without a
      * choice (Back/outside) leaves the markers and the notification grant-seen
-     * hint untouched so the state stays notDetermined/requestable.
+     * hint untouched so the state stays notDetermined/requestable. Prior state
+     * is read before writing so a denial after an earlier denial or a revoked
+     * grant is never mistaken for a cancel.
      */
     private fun dispatchPermissionResult(grants: Map<String, Boolean>) {
         val pending = pendingPermission ?: return
@@ -1230,10 +1228,17 @@ object KeelPlatform {
         pendingPermission = null
         val granted = grants[pending.name] == true
         activityRef?.get()?.let { activity ->
+            val plan = planPermissionResult(pending.name)
+            val requested =
+                plan.requestedMarkerKey?.let { permissionRequested(activity, it) } ?: false
+            val grantedSeen =
+                plan.updatesNotificationGrantedSeen && notificationGrantedSeen(activity)
             val effects = permissionResultEffects(
                 permissionName = pending.name,
                 granted = granted,
                 rationale = permissionRationale(activity, pending.name),
+                requested = requested,
+                grantedSeen = grantedSeen,
             )
             effects.requestedMarkerKey?.let { key ->
                 markPermissionRequested(activity, key)
@@ -1603,24 +1608,38 @@ internal fun planPermissionResult(permissionName: String): PermissionResultPlan 
     }
 
 /**
+ * Reads the system rationale probe, failing closed to a denial when the probe
+ * throws instead of treating the result as a cancelled prompt.
+ */
+internal fun permissionRationaleOrFailClosed(read: () -> Boolean): Boolean {
+    return try {
+        read()
+    } catch (_: Throwable) {
+        true
+    }
+}
+
+/**
  * Whether a permission result with `granted=false` was a cancelled prompt
  * rather than a denial. Android's dialog returns granted=false both when the
  * user taps Deny and when they dismiss it with Back or outside. A first denial
  * sets shouldShowRequestPermissionRationale; a cancel never does. Later
- * permanent denials also report rationale=false, but they already carry the
- * requested marker from the earlier denial, so leaving the marker untouched
- * keeps them denied.
+ * permanent denials and denials after a revoked grant report rationale=false,
+ * but they carry prior state (requested marker or notification grant-seen), so
+ * only a false result with neither rationale nor prior state is a cancel.
  */
 internal fun isPermissionResultDismissed(
     granted: Boolean,
     rationale: Boolean,
-): Boolean = !granted && !rationale
+    hadPriorState: Boolean,
+): Boolean = !granted && !rationale && !hadPriorState
 
 /**
  * What dispatchPermissionResult must record for one permission answer. Both
  * fields are null for a dismissed prompt so neither the requested marker nor
  * the notification grant-seen hint changes; `notificationGrantedSeen` is null
- * for non-notification permissions and for dismissed prompts.
+ * for non-notification permissions and for dismissed prompts. `grantedSeen`
+ * only counts as prior state for notifications.
  */
 internal data class PermissionResultEffects(
     val requestedMarkerKey: String?,
@@ -1631,11 +1650,15 @@ internal fun permissionResultEffects(
     permissionName: String,
     granted: Boolean,
     rationale: Boolean,
+    requested: Boolean,
+    grantedSeen: Boolean,
 ): PermissionResultEffects {
-    if (isPermissionResultDismissed(granted, rationale)) {
+    val plan = planPermissionResult(permissionName)
+    val hadPriorState =
+        requested || (plan.updatesNotificationGrantedSeen && grantedSeen)
+    if (isPermissionResultDismissed(granted, rationale, hadPriorState)) {
         return PermissionResultEffects(null, null)
     }
-    val plan = planPermissionResult(permissionName)
     return PermissionResultEffects(
         requestedMarkerKey = plan.requestedMarkerKey,
         notificationGrantedSeen =
