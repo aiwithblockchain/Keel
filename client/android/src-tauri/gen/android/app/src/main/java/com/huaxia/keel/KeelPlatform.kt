@@ -920,29 +920,32 @@ object KeelPlatform {
     }
 
     private const val PERMISSION_PREFS = "keel.permissions"
-    private const val KEY_NOTIFICATION_REQUESTED = "notification_requested"
 
-    /** Whether the runtime POST_NOTIFICATIONS dialog was ever shown. */
-    private fun notificationRequested(context: Context): Boolean {
+    private fun permissionRequested(context: Context, key: String): Boolean {
         return try {
             context
                 .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
-                .getBoolean(KEY_NOTIFICATION_REQUESTED, false)
+                .getBoolean(key, false)
         } catch (_: Throwable) {
             false
         }
     }
 
-    private fun markNotificationRequested(context: Context) {
+    private fun markPermissionRequested(context: Context, key: String) {
         try {
             context
                 .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
                 .edit()
-                .putBoolean(KEY_NOTIFICATION_REQUESTED, true)
+                .putBoolean(key, true)
                 .apply()
         } catch (_: Throwable) {
             // Best effort: a lost flag only makes the state look unasked.
         }
+    }
+
+    /** Whether the runtime POST_NOTIFICATIONS dialog was ever shown. */
+    private fun notificationRequested(context: Context): Boolean {
+        return permissionRequested(context, KEY_NOTIFICATION_REQUESTED)
     }
 
     private const val KEY_NOTIFICATION_GRANTED_SEEN = "notification_granted_seen"
@@ -975,29 +978,14 @@ object KeelPlatform {
         }
     }
 
-    private const val KEY_CAMERA_REQUESTED = "camera_requested"
-
     /** Whether the runtime CAMERA dialog was ever shown. */
     private fun cameraRequested(context: Context): Boolean {
-        return try {
-            context
-                .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
-                .getBoolean(KEY_CAMERA_REQUESTED, false)
-        } catch (_: Throwable) {
-            false
-        }
+        return permissionRequested(context, KEY_CAMERA_REQUESTED)
     }
 
-    private fun markCameraRequested(context: Context) {
-        try {
-            context
-                .getSharedPreferences(PERMISSION_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_CAMERA_REQUESTED, true)
-                .apply()
-        } catch (_: Throwable) {
-            // Best effort: a lost flag only makes the state look unasked.
-        }
+    /** Whether the runtime RECORD_AUDIO dialog was ever shown. */
+    private fun microphoneRequested(context: Context): Boolean {
+        return permissionRequested(context, KEY_MICROPHONE_REQUESTED)
     }
 
     /** One system permission dialog at a time; see [PermissionRequestGate]. */
@@ -1144,6 +1132,58 @@ object KeelPlatform {
     }
 
     /**
+     * Reads the RECORD_AUDIO permission without prompting. Android cannot tell
+     * "never asked" from "denied for good", so a persisted marker (as with
+     * notifications and the camera) separates notDetermined from denied; a
+     * denial stays requestable while the system offers a rationale. The
+     * rationale probe needs a real Activity; without one the answer reports
+     * unknown rather than guessing.
+     */
+    @JvmStatic
+    fun microphonePermission(context: Context): String {
+        return try {
+            val granted =
+                context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+            val activity = activityRef?.get()
+            encodeRuntimePermission(
+                granted = granted,
+                requested = microphoneRequested(context),
+                rationale =
+                    activity?.shouldShowRequestPermissionRationale(
+                        Manifest.permission.RECORD_AUDIO,
+                    ) ?: false,
+                hasActivity = activity != null,
+            )
+        } catch (_: Throwable) {
+            "unknown|0"
+        }
+    }
+
+    /**
+     * Asks for RECORD_AUDIO through the Activity's launcher and blocks this
+     * (worker) thread until the system dialog settles. The "asked" marker is
+     * written from the permission result callback, so it only records a dialog
+     * that actually reached the user; a timeout, an exception, or a request
+     * that never ran leaves it unset and the next attempt may prompt again.
+     * Must never run on the UI thread; the Rust command and KeelMedia's
+     * recorder call it from blocking tasks.
+     */
+    @JvmStatic
+    fun requestMicrophonePermission(): String {
+        // Same rules as camera: the gate and the launcher's name check guard
+        // the single prompt; a busy or failed prompt answers "unknown".
+        val activity = activityRef?.get() ?: return "unknown|0"
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return microphonePermission(activity)
+        }
+        promptPermission(activity, Manifest.permission.RECORD_AUDIO) ?: return "unknown|0"
+        return microphonePermission(activity)
+    }
+
+    /**
      * Runs one system permission prompt through the shared launcher and blocks
      * the calling worker thread until it settles. `null` means the prompt
      * never ran (busy slot, missing launcher, launch failure) or timed out —
@@ -1192,16 +1232,16 @@ object KeelPlatform {
             return
         }
         pendingPermission = null
+        val plan = planPermissionResult(pending.name)
         activityRef?.get()?.let { activity ->
-            when (pending.name) {
-                Manifest.permission.POST_NOTIFICATIONS -> {
-                    markNotificationRequested(activity)
-                    // The dialog result owns the granted state: a denial
-                    // clears the revoked-grant hint so the next read reports
-                    // denied, a grant keeps it set.
-                    setNotificationGrantedSeen(activity, grants[pending.name] == true)
-                }
-                Manifest.permission.CAMERA -> markCameraRequested(activity)
+            plan.requestedMarkerKey?.let { key ->
+                markPermissionRequested(activity, key)
+            }
+            if (plan.updatesNotificationGrantedSeen) {
+                // The dialog result owns the granted state: a denial
+                // clears the revoked-grant hint so the next read reports
+                // denied, a grant keeps it set.
+                setNotificationGrantedSeen(activity, grants[pending.name] == true)
             }
         }
         pending.onResult(grants[pending.name] == true)
@@ -1536,24 +1576,60 @@ object KeelPlatform {
     }
 }
 
+internal const val KEY_NOTIFICATION_REQUESTED = "notification_requested"
+internal const val KEY_CAMERA_REQUESTED = "camera_requested"
+internal const val KEY_MICROPHONE_REQUESTED = "microphone_requested"
+
 /**
- * Encodes the camera permission as "status|canRequest". Android cannot tell
+ * What dispatchPermissionResult must record for one permission answer: the
+ * SharedPreferences marker that remembers the dialog was shown, and whether
+ * the notification grant-seen hint also needs updating.
+ */
+internal data class PermissionResultPlan(
+    val requestedMarkerKey: String?,
+    val updatesNotificationGrantedSeen: Boolean,
+)
+
+internal fun planPermissionResult(permissionName: String): PermissionResultPlan =
+    when (permissionName) {
+        Manifest.permission.POST_NOTIFICATIONS ->
+            PermissionResultPlan(KEY_NOTIFICATION_REQUESTED, updatesNotificationGrantedSeen = true)
+        Manifest.permission.CAMERA ->
+            PermissionResultPlan(KEY_CAMERA_REQUESTED, updatesNotificationGrantedSeen = false)
+        Manifest.permission.RECORD_AUDIO ->
+            PermissionResultPlan(KEY_MICROPHONE_REQUESTED, updatesNotificationGrantedSeen = false)
+        else -> PermissionResultPlan(null, updatesNotificationGrantedSeen = false)
+    }
+
+/**
+ * Encodes a runtime permission as "status|canRequest". Android cannot tell
  * "never asked" from "denied for good", so `requested` (a persisted marker)
  * separates notDetermined from denied; a denial stays requestable while the
  * system offers a rationale. Without an Activity the app cannot show the
  * dialog, so the state is reported as unknown.
  */
-internal fun encodeCameraPermission(
+internal fun encodeRuntimePermission(
     granted: Boolean,
     requested: Boolean,
     rationale: Boolean,
     hasActivity: Boolean,
 ): String = when {
     granted -> "granted|0"
-    !requested -> "notDetermined|1"
     !hasActivity -> "unknown|0"
+    !requested -> "notDetermined|1"
     else -> "denied|${if (rationale) 1 else 0}"
 }
+
+/**
+ * Camera wrapper kept for existing callers/tests; camera and microphone share
+ * the same runtime-permission encoding.
+ */
+internal fun encodeCameraPermission(
+    granted: Boolean,
+    requested: Boolean,
+    rationale: Boolean,
+    hasActivity: Boolean,
+): String = encodeRuntimePermission(granted, requested, rationale, hasActivity)
 
 /** Lowercase SHA-256 hex of clipboard text; matches the Rust marker. */
 internal fun clipboardTextHash(text: String): String =

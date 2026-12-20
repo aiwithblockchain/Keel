@@ -65,6 +65,77 @@ export interface Strings {
     weakEnableFailed: string;
   };
 
+  /** App permissions center copy (design 2026-12-20 §9). */
+  permission: {
+    notifications: string;
+    photos: string;
+    microphone: string;
+    camera: string;
+    network: string;
+    cellularData: string;
+    faceId: string;
+    context: {
+      notifications: string;
+      photos: string;
+      microphone: string;
+      camera: string;
+      cellularData: string;
+      androidNetwork: string;
+      faceId: string;
+    };
+    status: {
+      granted: string;
+      notDetermined: string;
+      denied: string;
+      restricted: string;
+      unknown: string;
+      systemManaged: string;
+    };
+    hint: {
+      notAskedRequest: string;
+      notAskedSettings: string;
+      allowed: string;
+      denied: string;
+      dontAskAgain: string;
+      restricted: string;
+      unknown: string;
+      cellularAllowed: string;
+      cellularRestricted: string;
+      cellularUnknown: string;
+      faceId: string;
+      faceIdNotSetUp: string;
+      faceIdRestricted: string;
+    };
+    action: {
+      manage: string;
+    };
+    pref: {
+      title: string;
+      description: string;
+      loading: string;
+      loadFailed: string;
+      hint: {
+        on: string;
+        off: string;
+        systemOff: string;
+      };
+    };
+    banner: {
+      updated: (name: string) => string;
+      returnedAllowed: (name: string) => string;
+      returnedStillOff: (name: string) => string;
+      returnedStillRestricted: (name: string) => string;
+      notAllowed: (name: string) => string;
+      cancelled: string;
+      requesting: string;
+      d31Requesting: string;
+      openingSettings: string;
+      openingAppSettings: string;
+      openingNotificationSettings: string;
+    };
+    footnote: string;
+  };
+
   stepOf: (step: number, total: number) => string;
 
   tabs: {
@@ -609,7 +680,6 @@ export interface Strings {
     groups: {
       general: string;
       security: string;
-      notifications: string;
       membership: string;
       help: string;
       about: string;
@@ -730,41 +800,16 @@ export interface Strings {
     duressSameAsPassword: string;
     saved: string;
     permissions: string;
-    permissionsMedia: string;
-    permissionNotifications: string;
-    permissionCamera: string;
-    permissionFaceId: string;
-    permissionCellular: string;
-    permissionNotAsked: string;
-    permissionAllowed: string;
+    appPermissions: {
+      systemControlled: string;
+      systemSection: string;
+      inAppSection: string;
+      inAppOnly: string;
+    };
     permissionDenied: string;
     permissionRestricted: string;
-    permissionLimited: string;
-    permissionUnknown: string;
     permissionOpenSettings: string;
     permissionReadFailed: string;
-    notificationsPage: {
-      title: string;
-      systemOffTitle: string;
-      on: string;
-      notAsked: string;
-      systemOff: string;
-      off: string;
-      unavailable: string;
-      unavailableStatus: string;
-      hint: string;
-      onHint: string;
-      appSwitch: string;
-      appSwitchHint: string;
-      permissionLabel: string;
-      enable: string;
-      openSettings: string;
-      undeterminedHint: string;
-      deniedHint: string;
-      grantedHint: string;
-      offHint: string;
-      loadFailed: string;
-    };
     storage: {
       title: string;
       cache: string;
@@ -834,6 +879,82 @@ const en: Strings = {
     weakOpenSettings: "Open Settings",
     weakDismiss: "Ignore",
     weakEnableFailed: "Couldn’t turn on notifications. Try again.",
+  },
+  permission: {
+    notifications: "Notifications",
+    photos: "Photos",
+    microphone: "Recording & microphone",
+    camera: "Camera",
+    network: "Network",
+    cellularData: "Cellular data",
+    faceId: "Face ID",
+    context: {
+      notifications: "Alerts for new messages",
+      photos: "Pick photos with the system photo picker",
+      microphone: "Record voice messages",
+      camera: "Scan QR and take photos",
+      cellularData: "Cellular data (read-only)",
+      androidNetwork: "No app permission needed · Managed by the system",
+      faceId: "Used for app unlock",
+    },
+    status: {
+      granted: "Allowed",
+      notDetermined: "Not asked",
+      denied: "Denied",
+      restricted: "Restricted",
+      unknown: "Unknown",
+      systemManaged: "System-managed",
+    },
+    hint: {
+      notAskedRequest: "Not asked · Tap to allow",
+      notAskedSettings: "Tap to open system settings",
+      allowed: "Allowed by system",
+      denied: "Denied · Tap for system settings",
+      dontAskAgain: "Don't ask again · Tap for system settings",
+      restricted: "Restricted · Tap for settings",
+      unknown: "System-controlled · Tap for guidance",
+      cellularAllowed: "Allowed · Tap to open app settings",
+      cellularRestricted: "Restricted · Tap to open app settings",
+      cellularUnknown: "Unknown · Tap to open app settings",
+      faceId: "Set up · Manage in Lock & password",
+      faceIdNotSetUp: "Not set up · Manage in Lock & password",
+      faceIdRestricted: "Restricted · Manage in Lock & password",
+    },
+    action: {
+      manage: "Manage",
+    },
+    pref: {
+      title: "New message alerts",
+      description:
+        "This is a Keel in-app preference, not a system permission. System notifications must be allowed above before alerts can arrive.",
+      loading: "Loading notification preference…",
+      loadFailed: "Couldn’t load notification preference. Try again.",
+      hint: {
+        on: "Controls in-app alert preference only. System permission stays on.",
+        off: "In-app alerts are off; system notification permission stays on.",
+        systemOff:
+          "System notifications are not allowed. Allow them in system settings first.",
+      },
+    },
+    banner: {
+      updated: (name) => `Permission updated: ${name} is now allowed.`,
+      returnedAllowed: (name) =>
+        `Returned from system settings and rechecked: ${name} is now allowed.`,
+      returnedStillOff: (name) =>
+        `Returned from system settings and rechecked: ${name} is still off.`,
+      returnedStillRestricted: (name) =>
+        `Returned from system settings and rechecked: ${name} is still restricted.`,
+      notAllowed: (name) =>
+        `${name} was not allowed. Tap the row again to open system settings.`,
+      cancelled: "Cancelled; permission state did not change.",
+      requesting: "Requesting system permission…",
+      d31Requesting: "Requesting notifications through the D31 gate…",
+      openingSettings: "Opening the matching system settings page…",
+      openingAppSettings: "Opening this app’s settings page…",
+      openingNotificationSettings: "Opening system notification settings…",
+    },
+    footnote:
+      "System permission prompts and settings pages are provided by the system and are not mocked here.",
   },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
@@ -1507,7 +1628,6 @@ const en: Strings = {
     groups: {
       general: "General",
       security: "Security",
-      notifications: "Notifications",
       membership: "Membership",
       help: "Help & legal",
       about: "About",
@@ -1635,16 +1755,17 @@ const en: Strings = {
     currentPasswordLabel: "Current password",
     newPasswordLabel: "New password",
     confirmPasswordLabel: "Confirm new password",
-    duressPassword: "Duress password",
+    duressPassword: "Self-destruct password",
     duressOn: "On",
     duressOff: "Off",
-    duressLabel: "Duress password",
-    duressConfirmLabel: "Confirm duress password",
+    duressLabel: "Self-destruct password",
+    duressConfirmLabel: "Confirm self-destruct password",
     duressEnableNote:
-      "Entering the duress password on the unlock screen silently erases this device’s vault. It can’t be undone — you can only rebuild it from your recovery phrase.",
-    duressDisableNote: "Once disabled, the duress password stops working.",
-    duressConfirmOn: "Turn on duress password?",
-    duressConfirmOff: "Turn off duress password?",
+      "Entering the self-destruct password on the unlock screen silently erases this device’s vault. It can’t be undone — you can only rebuild it from your recovery phrase.",
+    duressDisableNote:
+      "Once disabled, the self-destruct password stops working.",
+    duressConfirmOn: "Turn on self-destruct password?",
+    duressConfirmOff: "Turn off self-destruct password?",
     duressTurnOn: "Turn on",
     duressTurnOff: "Turn off",
     blockedAccounts: "Blocked accounts",
@@ -1661,49 +1782,19 @@ const en: Strings = {
     passwordRejected: "Choose a different password.",
     passwordChanged: "Password changed.",
     duressSameAsPassword:
-      "The duress password must be different from your password.",
+      "The self-destruct password must be different from your password.",
     saved: "Saved.",
     permissions: "App permissions",
-    permissionsMedia: "Media",
-    permissionNotifications: "Notifications",
-    permissionCamera: "Camera",
-    permissionFaceId: "Face ID",
-    permissionCellular: "Cellular data",
-    permissionNotAsked: "Not asked",
-    permissionAllowed: "Allowed",
+    appPermissions: {
+      systemControlled: "System-controlled; always matches system settings",
+      systemSection: "System permissions",
+      inAppSection: "In-app preference",
+      inAppOnly: "In-app only",
+    },
     permissionDenied: "Denied",
     permissionRestricted: "Restricted",
-    permissionLimited: "Limited",
-    permissionUnknown: "Unknown",
     permissionOpenSettings: "Open Settings",
     permissionReadFailed: "Couldn’t read permission status.",
-    notificationsPage: {
-      title: "Notifications",
-      systemOffTitle: "System notifications off",
-      on: "On",
-      notAsked: "Not asked",
-      systemOff: "System off",
-      off: "Off",
-      unavailable: "Notifications are not available on this device.",
-      unavailableStatus: "Unavailable",
-      hint: "System-controlled; Keel can’t switch it on from here.",
-      onHint: "System-controlled; Keel can’t turn it off from here.",
-      appSwitch: "Allow notifications",
-      appSwitchHint:
-        "Keel only alerts you to new messages; message content and sender are never shown.",
-      permissionLabel: "System permission",
-      enable: "Turn on notifications",
-      openSettings: "Open Settings",
-      undeterminedHint:
-        "Notifications are off until you allow system permission. Turn on notifications to get alerts for new messages.",
-      deniedHint:
-        "System notifications are off, so Keel can’t alert you. Go to system settings to allow notifications.",
-      grantedHint:
-        "Notifications are on. You can turn them off in Keel anytime.",
-      offHint:
-        "Notifications are off. You can turn them back on anytime.",
-      loadFailed: "Couldn’t load notification settings. Try again.",
-    },
     storage: {
       title: "Storage & data",
       cache: "Cache",
@@ -1773,6 +1864,80 @@ const zhHans: Strings = {
     weakOpenSettings: "前往设置",
     weakDismiss: "忽略",
     weakEnableFailed: "无法开启通知，请重试。",
+  },
+  permission: {
+    notifications: "通知",
+    photos: "相册",
+    microphone: "录音与麦克风",
+    camera: "相机",
+    network: "网络",
+    cellularData: "无线数据",
+    faceId: "Face ID",
+    context: {
+      notifications: "新消息提醒",
+      photos: "使用系统照片选择器选择照片",
+      microphone: "录制语音消息",
+      camera: "扫码与拍照",
+      cellularData: "无线数据（只读状态）",
+      androidNetwork: "无应用权限，由系统管理",
+      faceId: "用于应用解锁",
+    },
+    status: {
+      granted: "已允许",
+      notDetermined: "未请求",
+      denied: "已拒绝",
+      restricted: "受限",
+      unknown: "未知",
+      systemManaged: "无需授权",
+    },
+    hint: {
+      notAskedRequest: "尚未请求 · 点按授权",
+      notAskedSettings: "点按前往系统设置",
+      allowed: "系统权限已开启",
+      denied: "已拒绝 · 点按前往系统设置",
+      dontAskAgain: "不再询问 · 点按前往系统设置",
+      restricted: "受系统限制 · 点按前往设置",
+      unknown: "由系统管理 · 点按查看设置引导",
+      cellularAllowed: "已允许 · 点按打开应用设置",
+      cellularRestricted: "受系统限制 · 点按打开应用设置",
+      cellularUnknown: "状态未知 · 点按打开应用设置",
+      faceId: "已设置 · 在锁定与密码中管理",
+      faceIdNotSetUp: "未设置 · 在锁定与密码中管理",
+      faceIdRestricted: "受系统限制 · 在锁定与密码中管理",
+    },
+    action: {
+      manage: "管理",
+    },
+    pref: {
+      title: "新消息提醒",
+      description:
+        "这是 Keel 应用内偏好，不是系统权限；系统通知需先在上方允许，提醒才会送达。",
+      loading: "正在加载通知偏好…",
+      loadFailed: "无法加载通知偏好，请重试。",
+      hint: {
+        on: "仅控制应用内提醒偏好，不会改变系统权限。",
+        off: "应用内提醒已关闭；系统通知权限仍保持开启。",
+        systemOff: "系统通知权限未允许，请先允许系统通知。",
+      },
+    },
+    banner: {
+      updated: (name) => `权限已更新：${name}已允许。`,
+      returnedAllowed: (name) =>
+        `已从系统设置返回并重检：${name}已允许。`,
+      returnedStillOff: (name) =>
+        `已从系统设置返回并重检：${name}仍未允许。`,
+      returnedStillRestricted: (name) =>
+        `已从系统设置返回并重检：${name}仍受限。`,
+      notAllowed: (name) =>
+        `未允许 ${name}。可再点整行前往系统设置。`,
+      cancelled: "已取消，权限状态未变化。",
+      requesting: "正在请求系统权限…",
+      d31Requesting: "正在通过 D31 门控请求通知权限…",
+      openingSettings: "正在打开系统设置对应页面…",
+      openingAppSettings: "正在打开本应用设置页…",
+      openingNotificationSettings: "正在打开系统通知设置页…",
+    },
+    footnote: "系统权限弹窗与系统设置页由系统提供，本页不仿绘系统界面。",
   },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
@@ -2421,7 +2586,6 @@ const zhHans: Strings = {
     groups: {
       general: "通用",
       security: "安全",
-      notifications: "通知",
       membership: "会员",
       help: "帮助与法律",
       about: "关于",
@@ -2545,16 +2709,16 @@ const zhHans: Strings = {
     currentPasswordLabel: "当前密码",
     newPasswordLabel: "新密码",
     confirmPasswordLabel: "确认新密码",
-    duressPassword: "胁迫密码",
+    duressPassword: "自毁密码",
     duressOn: "已开启",
     duressOff: "已关闭",
-    duressLabel: "胁迫密码",
-    duressConfirmLabel: "确认胁迫密码",
+    duressLabel: "自毁密码",
+    duressConfirmLabel: "确认自毁密码",
     duressEnableNote:
-      "在解锁界面输入胁迫密码会静默擦除本机保险库，不可恢复，只能用助记词重建。",
-    duressDisableNote: "关闭后，胁迫密码不再生效。",
-    duressConfirmOn: "开启胁迫密码？",
-    duressConfirmOff: "关闭胁迫密码？",
+      "在解锁界面输入自毁密码会静默擦除本机保险库，不可恢复，只能用助记词重建。",
+    duressDisableNote: "关闭后，自毁密码不再生效。",
+    duressConfirmOn: "开启自毁密码？",
+    duressConfirmOff: "关闭自毁密码？",
     duressTurnOn: "开启",
     duressTurnOff: "关闭",
     blockedAccounts: "已拉黑账号",
@@ -2570,44 +2734,19 @@ const zhHans: Strings = {
     passwordTooShort: "请至少输入 8 个字符。",
     passwordRejected: "请换一个密码。",
     passwordChanged: "密码已修改。",
-    duressSameAsPassword: "胁迫密码必须与正常密码不同。",
+    duressSameAsPassword: "自毁密码必须与正常密码不同。",
     saved: "已保存。",
     permissions: "应用权限",
-    permissionsMedia: "媒体",
-    permissionNotifications: "通知",
-    permissionCamera: "相机",
-    permissionFaceId: "Face ID",
-    permissionCellular: "无线数据",
-    permissionNotAsked: "未请求",
-    permissionAllowed: "已允许",
+    appPermissions: {
+      systemControlled: "由系统管理；状态与系统设置实时一致",
+      systemSection: "系统权限",
+      inAppSection: "应用内偏好",
+      inAppOnly: "仅应用内",
+    },
     permissionDenied: "已拒绝",
     permissionRestricted: "受限",
-    permissionLimited: "部分允许",
-    permissionUnknown: "未知",
     permissionOpenSettings: "打开设置",
     permissionReadFailed: "无法读取权限状态。",
-    notificationsPage: {
-      title: "通知",
-      systemOffTitle: "系统通知已关闭",
-      on: "已开启",
-      notAsked: "未询问",
-      systemOff: "系统关闭",
-      off: "已关闭",
-      unavailable: "此设备不支持通知。",
-      unavailableStatus: "不可用",
-      hint: "由系统控制，Keel 无法在此开启。",
-      onHint: "由系统控制，Keel 无法在此关闭。",
-      appSwitch: "允许通知",
-      appSwitchHint: "Keel 只提醒你收到新消息，不显示消息内容或发送者。",
-      permissionLabel: "系统权限",
-      enable: "开启通知",
-      openSettings: "前往设置",
-      undeterminedHint: "尚未允许系统通知权限，开启后将请求权限，允许后即可收到新消息提醒。",
-      deniedHint: "系统通知已关闭，Keel 无法提醒你。前往系统设置允许通知。",
-      grantedHint: "通知已开启；你可以随时在应用内关闭。",
-      offHint: "通知已关闭，你可以随时重新开启。",
-      loadFailed: "无法加载通知设置，请重试。",
-    },
     storage: {
       title: "存储与数据",
       cache: "缓存",

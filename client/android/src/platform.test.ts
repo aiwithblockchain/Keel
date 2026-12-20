@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   createAndroidPlatform,
+  parsePermissionTuple,
+  permissionFallback,
   whenAppStateReady,
   type AppStateEvents,
 } from "./platform.ts";
@@ -564,4 +566,199 @@ test("setSystemBars swallows bridge errors and retries the tone later", () => {
     },
   );
   assert.deepEqual(calls, [true, true]);
+});
+
+async function withTauriInvoke<T>(
+  handler: (cmd: string, args: Record<string, unknown>) => unknown,
+  body: () => Promise<T>,
+): Promise<T> {
+  const globals = globalThis as unknown as { window?: unknown };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "window",
+  );
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string, args: Record<string, unknown>) =>
+          handler(cmd, args),
+      },
+    },
+  });
+  try {
+    return await body();
+  } finally {
+    if (previousDescriptor) {
+      Object.defineProperty(globalThis, "window", previousDescriptor);
+    } else {
+      delete globals.window;
+    }
+  }
+}
+
+test("parsePermissionTuple rebuilds permission states and fails closed on malformed tuples", () => {
+  assert.deepEqual(
+    parsePermissionTuple("microphone", ["microphone", "notDetermined", true, true]),
+    {
+      kind: "microphone",
+      status: "notDetermined",
+      supported: true,
+      canRequest: true,
+    },
+  );
+  assert.deepEqual(
+    parsePermissionTuple("camera", ["camera", "denied", true, false]),
+    {
+      kind: "camera",
+      status: "denied",
+      supported: true,
+      canRequest: false,
+    },
+  );
+  assert.deepEqual(
+    parsePermissionTuple("notifications", ["notifications", "busy", true, true]),
+    {
+      kind: "notifications",
+      status: "unknown",
+      supported: true,
+      canRequest: true,
+    },
+  );
+  assert.deepEqual(
+    parsePermissionTuple("photos", ["photos", "unknown", false, false]),
+    {
+      kind: "photos",
+      status: "unknown",
+      supported: false,
+      canRequest: false,
+    },
+  );
+  for (const malformed of [
+    null,
+    undefined,
+    "microphone",
+    [],
+    ["microphone"],
+    ["microphone", "granted", "yes", false],
+    ["microphone", 1, true, false],
+    ["microphone", "granted", true, false, "extra"],
+    ["camera", "granted", true, true],
+  ]) {
+    assert.deepEqual(
+      parsePermissionTuple("microphone", malformed),
+      permissionFallback("microphone"),
+    );
+  }
+});
+
+test("permission bridge forwards microphone/camera kinds and notification fallback", async () => {
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  await withTauriInvoke(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === "permission_get" && args.kind === "microphone") {
+        return ["microphone", "notDetermined", true, true];
+      }
+      if (cmd === "permission_get" && args.kind === "photos") {
+        return ["photos", "unknown", false, false];
+      }
+      if (cmd === "permission_get" && args.kind === "notifications") {
+        return ["notifications", "granted", true, false];
+      }
+      if (cmd === "permission_request" && args.kind === "microphone") {
+        return ["microphone", "granted", true, false];
+      }
+      if (cmd === "permission_request" && args.kind === "camera") {
+        return ["camera", "denied", true, false];
+      }
+      if (cmd === "permission_request" && args.kind === "notifications") {
+        return ["notifications", "denied", true, false];
+      }
+      if (cmd === "open_app_settings") {
+        return args.target === "notifications";
+      }
+      throw new Error("unexpected command");
+    },
+    async () => {
+      const platform = createAndroidPlatform(createFakeEvents().events);
+      assert.deepEqual(await platform.getPermission("microphone"), {
+        kind: "microphone",
+        status: "notDetermined",
+        supported: true,
+        canRequest: true,
+      });
+      assert.deepEqual(await platform.getPermission("photos"), {
+        kind: "photos",
+        status: "unknown",
+        supported: false,
+        canRequest: false,
+      });
+      assert.equal(await platform.getNotificationPermission(), "granted");
+      assert.deepEqual(await platform.requestPermission("microphone"), {
+        kind: "microphone",
+        status: "granted",
+        supported: true,
+        canRequest: false,
+      });
+      assert.deepEqual(await platform.requestPermission("camera"), {
+        kind: "camera",
+        status: "denied",
+        supported: true,
+        canRequest: false,
+      });
+      assert.equal(await platform.requestNotificationPermission(), "denied");
+      assert.equal(await platform.openAppSettings("notifications"), true);
+      assert.equal(await platform.openAppSettings("app"), false);
+    },
+  );
+  assert.deepEqual(
+    calls.map(({ cmd, args }) => [cmd, args]),
+    [
+      ["permission_get", { kind: "microphone" }],
+      ["permission_get", { kind: "photos" }],
+      ["permission_get", { kind: "notifications" }],
+      ["permission_request", { kind: "microphone" }],
+      ["permission_request", { kind: "camera" }],
+      ["permission_request", { kind: "notifications" }],
+      ["open_app_settings", { target: "notifications" }],
+      ["open_app_settings", { target: "app" }],
+    ],
+  );
+});
+
+test("permission bridge failures and malformed answers fail closed", async () => {
+  let mode: "throw" | "malformed" = "throw";
+  await withTauriInvoke(
+    (cmd) => {
+      if (mode === "throw") {
+        throw new Error("bridge unavailable");
+      }
+      return cmd === "open_app_settings" ? "not-a-boolean" : ["microphone", "granted"];
+    },
+    async () => {
+      const platform = createAndroidPlatform(createFakeEvents().events);
+      assert.deepEqual(
+        await platform.getPermission("microphone"),
+        permissionFallback("microphone"),
+      );
+      assert.deepEqual(
+        await platform.requestPermission("microphone"),
+        permissionFallback("microphone"),
+      );
+      assert.equal(await platform.getNotificationPermission(), "undetermined");
+      assert.equal(await platform.requestNotificationPermission(), "undetermined");
+      assert.equal(await platform.openAppSettings("notifications"), false);
+
+      mode = "malformed";
+      assert.deepEqual(
+        await platform.getPermission("microphone"),
+        permissionFallback("microphone"),
+      );
+      assert.deepEqual(
+        await platform.requestPermission("microphone"),
+        permissionFallback("microphone"),
+      );
+    },
+  );
 });

@@ -31,6 +31,7 @@ import type {
   MessageSendRequest,
   MessageSendResponse,
   MembershipStatus,
+  PendingMembershipContext,
   MnemonicPreviewResponse,
   NetworkProbeResponse,
   PasswordRequest,
@@ -248,6 +249,7 @@ export interface VaultCoreClient extends CoreClient {
   membershipAppAccountToken?(): Promise<AppAccountTokenResponse>;
   membershipSubmitAppstore?(
     request: AppStoreVerifyRequest,
+    context?: PendingMembershipContext,
   ): Promise<MembershipStatus>;
 
   /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */

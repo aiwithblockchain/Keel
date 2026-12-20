@@ -13,19 +13,25 @@ test("the change-password form returns to Lock & password", () => {
     type: "page",
     page: "security",
   });
-  // Security, blocked, permissions and notifications are direct children of
-  // the settings root.
-  for (const page of [
-    "security",
-    "blocked",
-    "permissions",
-    "notifications",
-  ] as const) {
+  // Security, blocked and permissions are direct children of the settings
+  // root; the old standalone notifications page no longer exists.
+  for (const page of ["security", "blocked", "permissions"] as const) {
     assert.deepEqual(settingsBackAction(page), {
       type: "page",
       page: "root",
     });
   }
+  // Face ID Manage opens Lock & password from App permissions; backing out
+  // returns to the page that opened it, while ordinary Security entry returns
+  // to the settings root.
+  assert.deepEqual(
+    settingsBackAction("security", { securityReturn: "permissions" }),
+    { type: "page", page: "permissions" },
+  );
+  assert.deepEqual(
+    settingsBackAction("security", { securityReturn: "root" }),
+    { type: "page", page: "root" },
+  );
   assert.deepEqual(settingsBackAction("storage"), {
     type: "page",
     page: "root",

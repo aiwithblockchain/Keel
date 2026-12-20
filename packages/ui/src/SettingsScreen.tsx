@@ -6,7 +6,6 @@ import {
   type AutoLockMinutes,
   type BiometryKind,
   type CommandError,
-  type PermissionKind,
   type PermissionState,
   type ProfileGetResponse,
   type PushState,
@@ -22,7 +21,7 @@ import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { shortAddress } from "./chats.ts";
 import { ExportSecretPage } from "./ExportSecretPage.tsx";
 import type { ExportKind } from "./exportSecret.ts";
-import { useMembership } from "./CoreProvider.tsx";
+import { useMembership, useMembershipController } from "./CoreProvider.tsx";
 import { DemoModePage } from "./demo/DemoModePage.tsx";
 import { demoSettingsEntry } from "./demo/demoSection.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
@@ -32,37 +31,41 @@ import {
   resetDemoData,
   subscribeDemo,
 } from "./demo/demoStore.ts";
-import { MembershipPage, type MembershipPlan } from "./MembershipPage.tsx";
+import { MembershipPage } from "./MembershipPage.tsx";
 import {
   formatMembershipDate,
-  membershipErrorStrings,
   membershipStrings,
 } from "./membershipI18n.ts";
 import {
   canPurchaseMembership,
-  indexMembershipProducts,
-  membershipErrorCode,
   membershipProductsView,
-  openMembershipManagement,
-  purchaseMembershipPlan,
-  restoreMembershipPurchases,
 } from "./membershipPurchase.ts";
-import { membershipPhase, refreshMembership } from "./membershipState.ts";
+import { membershipPhase, membershipTopState } from "./membershipState.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
-  effectivePushEnabled,
-  pushSwitchAction,
   reconcileWeakPromptKind,
+  supportsPushControls,
   weakPromptAllowsRetry,
   type PushPromptController,
   type WeakPromptKind,
 } from "./pushPrompt.ts";
 import {
-  PERMISSION_ROWS,
-  permissionRowAction,
-  visiblePermissionRows,
+  buildPermissionCenterRows,
+  notificationPreferenceView,
+  permissionContextKey,
+  permissionDisplayStatus,
+  permissionHintKey,
+  permissionNameKey,
+  permissionReadKinds,
+  permissionRowDecision,
+  withPushNotificationStatus,
+  type PermissionCenterRow,
+  type PermissionDisplayStatus,
+  type PermissionRowKind,
+  type PermissionRowAction,
 } from "./permissionCenter.ts";
 import {
+  settingsBackAction,
   subscribeSettingsBack,
   type SettingsPage,
 } from "./settingsBack.ts";
@@ -75,9 +78,6 @@ import {
   readBiometryKind,
   messageExpiryLabel,
   normalizeMessageExpirySetting,
-  notificationRootValue,
-  notificationRowKind,
-  pushRootValue,
   SETTINGS_SECTIONS,
   type MessageExpirySetting,
   type SettingsDocument,
@@ -99,6 +99,146 @@ import {
 
 // Host-injected demo-build flag; see AppTabs for the declaration rationale.
 declare const __KEEL_DEMO__: boolean;
+
+type GlyphName =
+  | "bell"
+  | "photo"
+  | "mic"
+  | "camera"
+  | "network"
+  | "face"
+  | "shield"
+  | "clock"
+  | "check"
+  | "x"
+  | "lock"
+  | "help"
+  | "chevron"
+  | "spinner";
+
+function PermissionGlyph({ name }: { name: GlyphName }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {name === "bell" ? (
+        <>
+          <path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+          <path d="M10 21h4" />
+        </>
+      ) : name === "photo" ? (
+        <>
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <circle cx="8.5" cy="10" r="1.5" />
+          <path d="M21 15l-4.5-4.5L7 20" />
+        </>
+      ) : name === "mic" ? (
+        <>
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 11a7 7 0 0 0 14 0" />
+          <path d="M12 18v3" />
+          <path d="M8 21h8" />
+        </>
+      ) : name === "camera" ? (
+        <>
+          <path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z" />
+          <circle cx="12" cy="13.5" r="3.5" />
+        </>
+      ) : name === "network" ? (
+        <>
+          <path d="M4 9a12 12 0 0 1 16 0" />
+          <path d="M7 12.5a7.5 7.5 0 0 1 10 0" />
+          <path d="M10 16a3 3 0 0 1 4 0" />
+          <circle cx="12" cy="19" r="1" fill="currentColor" stroke="none" />
+        </>
+      ) : name === "face" ? (
+        <>
+          <path d="M4 8V6a2 2 0 0 1 2-2h2" />
+          <path d="M16 4h2a2 2 0 0 1 2 2v2" />
+          <path d="M20 16v2a2 2 0 0 1-2 2h-2" />
+          <path d="M8 20H6a2 2 0 0 1-2-2v-2" />
+          <circle cx="9" cy="10" r="1" fill="currentColor" stroke="none" />
+          <circle cx="15" cy="10" r="1" fill="currentColor" stroke="none" />
+          <path d="M9 15c1.5 1.4 4.5 1.4 6 0" />
+        </>
+      ) : name === "shield" ? (
+        <>
+          <path d="M12 3l8 3v6c0 4.5-3.4 7.7-8 9-4.6-1.3-8-4.5-8-9V6l8-3z" />
+          <path d="M9 12l2 2 4-4" />
+        </>
+      ) : name === "clock" ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </>
+      ) : name === "check" ? (
+        <path d="M5 12.5l4.5 4.5L19 7.5" />
+      ) : name === "x" ? (
+        <>
+          <path d="M6 6l12 12" />
+          <path d="M18 6L6 18" />
+        </>
+      ) : name === "lock" ? (
+        <>
+          <rect x="5" y="11" width="14" height="9" rx="2" />
+          <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+        </>
+      ) : name === "help" ? (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M9.8 9.2a2.4 2.4 0 1 1 3.4 2.2c-.8.4-1.2.9-1.2 1.8" />
+          <circle cx="12" cy="16.8" r=".8" fill="currentColor" stroke="none" />
+        </>
+      ) : name === "chevron" ? (
+        <path d="M9 6l6 6-6 6" />
+      ) : (
+        <path d="M12 3a9 9 0 1 0 9 9" />
+      )}
+    </svg>
+  );
+}
+
+function permissionRowGlyph(kind: PermissionRowKind): GlyphName {
+  switch (kind) {
+    case "notifications":
+      return "bell";
+    case "photos":
+      return "photo";
+    case "microphone":
+      return "mic";
+    case "camera":
+      return "camera";
+    case "cellularData":
+    case "network":
+      return "network";
+    case "faceId":
+      return "face";
+  }
+}
+
+function permissionStatusGlyph(status: PermissionDisplayStatus): GlyphName {
+  switch (status) {
+    case "granted":
+      return "check";
+    case "notDetermined":
+      return "clock";
+    case "denied":
+      return "x";
+    case "restricted":
+      return "lock";
+    case "unknown":
+      return "help";
+    case "systemManaged":
+      return "shield";
+  }
+}
 
 /**
  * Minimal Settings surface for B1. The full account/notification/membership
@@ -313,6 +453,7 @@ export function SettingsScreen({
   useEffect(() => {
     pageRef.current = page;
   }, [page]);
+  const securityReturnRef = useRef<SettingsPage>("root");
 
   const accountFromShareRef = useRef(false);
   useEffect(() => {
@@ -335,24 +476,31 @@ export function SettingsScreen({
     null,
   );
   const [permissionError, setPermissionError] = useState("");
-  const [requestingNotifications, setRequestingNotifications] =
-    useState(false);
+  const [permissionBusyKind, setPermissionBusyKind] =
+    useState<PermissionRowKind | null>(null);
+  const [permissionBanner, setPermissionBanner] = useState<{
+    tone: "success" | "neutral" | "busy";
+    text: string;
+  } | null>(null);
+  const [permissionPulseKind, setPermissionPulseKind] =
+    useState<PermissionRowKind | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState("");
   const [pushWeakKind, setPushWeakKind] = useState<WeakPromptKind | null>(
     null,
   );
   const [pushWeakBusy, setPushWeakBusy] = useState(false);
-  const pushSupported = pushPrompt?.supported === true;
+  const pushSupported =
+    pushPrompt?.supported === true && supportsPushControls(core);
   const pushState: PushState | null = pushSupported
     ? (pushPrompt?.push ?? null)
     : null;
+  const pushStateRef = useRef<PushState | null>(pushState);
+  pushStateRef.current = pushState;
   const pushRefreshFailed = pushPrompt?.refreshFailed === true;
   const pushRefresh = pushPrompt?.refresh;
   const pushClaimWeakRef = useRef(pushPrompt?.claimWeakPrompt);
   pushClaimWeakRef.current = pushPrompt?.claimWeakPrompt;
-  const activeRef = useRef(active);
-  activeRef.current = active;
   // The blocked row shows a count; a failed read leaves the value blank
   // instead of surfacing an error on the root (§5.2).
   const [blockedCount, setBlockedCount] = useState<number | undefined>(
@@ -378,14 +526,18 @@ export function SettingsScreen({
   }, [restartOpen]);
   const { address } = useSessionView();
   const membershipStore = useMembership();
-  const membershipSnapshot = useSyncExternalStore(
+  const membershipController = useMembershipController();
+  // Re-render on overlay changes too (operation/pending/banner), while the
+  // snapshot read below remains the entitlement source.
+  useSyncExternalStore(
     membershipStore.subscribe,
-    membershipStore.getSnapshot,
-    membershipStore.getSnapshot,
+    membershipStore.getVersion,
+    membershipStore.getVersion,
   );
-  // The root row always names the feature; the value shows how long the
-  // membership lasts (or the starting price while it is free). No price is
-  // derived beyond the store-backed page copy below.
+  const membershipSnapshot = membershipStore.getSnapshot();
+  // The root row always names the feature; the value shows the effective
+  // entitlement/processing state and date+time (no timezone suffix) while
+  // free. Price never appears on the root row.
   const membershipLocale = resolveLocale(
     typeof document !== "undefined" ? document.documentElement.lang : "",
   );
@@ -393,172 +545,66 @@ export function SettingsScreen({
   const membershipPhaseNow = membershipPhase(membershipSnapshot, Date.now());
   const membershipChecking = membershipPhaseNow === "unknown";
   const membershipActive = membershipPhaseNow === "active";
+  const membershipTop = membershipTopState(membershipStore, Date.now());
+  const membershipProcessing = membershipTop === "PROCESSING";
+  // A cached expired snapshot must still display CHECKING while the first
+  // GET/pending hydrate settles or fails closed.
+  const membershipDisplayChecking =
+    membershipChecking ||
+    (!membershipActive &&
+      !membershipProcessing &&
+      (membershipTop === "CHECKING" || membershipTop === "CHECK_FAILED"));
+  const membershipAccountPhase = membershipActive
+    ? "active"
+    : membershipDisplayChecking
+      ? "unknown"
+      : membershipPhaseNow;
   const membershipDaysLeft =
     membershipSnapshot && membershipSnapshot.status.until > 0
       ? Math.ceil(
           (membershipSnapshot.status.until - Date.now()) / 86_400_000,
         )
       : 0;
-  const membershipValue = membershipChecking
-    ? membershipT.checkingValue
-    : membershipSnapshot &&
-        membershipActive &&
-        membershipSnapshot.status.until > 0
-      ? membershipDaysLeft > 0 && membershipDaysLeft <= 7
+  const membershipDateValue =
+    membershipSnapshot && membershipSnapshot.status.until > 0
+      ? membershipT.memberUntil(
+          formatMembershipDate(membershipSnapshot.status.until),
+        )
+      : membershipActive && membershipDaysLeft > 0 && membershipDaysLeft <= 7
         ? membershipT.endsInDays(membershipDaysLeft)
-        : membershipT.memberUntil(
-            formatMembershipDate(membershipSnapshot.status.until),
-          )
-      : t.settings.account.free;
+        : "";
+  const membershipValue = membershipDisplayChecking
+    ? membershipT.checkingValue
+    : membershipProcessing
+      ? membershipT.processingValue
+      : membershipActive && membershipDateValue
+        ? membershipDateValue
+        : t.settings.account.free;
   const membershipUntilLabel =
     membershipSnapshot && membershipSnapshot.status.until > 0
       ? formatMembershipDate(membershipSnapshot.status.until)
       : undefined;
   const membershipCanPurchase = canPurchaseMembership(platform, core);
-  const [membershipStoreProducts, setMembershipStoreProducts] = useState<
-    ReturnType<typeof indexMembershipProducts> | null
-  >(null);
-  const [membershipPurchasing, setMembershipPurchasing] = useState(false);
-  const [membershipRestoring, setMembershipRestoring] = useState(false);
-  const [membershipError, setMembershipError] = useState("");
-  const [membershipRestoreError, setMembershipRestoreError] = useState("");
-  const [membershipRestoreResult, setMembershipRestoreResult] = useState<
-    "restored" | "none" | null
-  >(null);
-  const [membershipNotice, setMembershipNotice] = useState("");
-  const membershipProductsRequested = useRef(false);
-  const membershipProducts = membershipProductsView(membershipStoreProducts);
-  const permissionReading = useRef(false);
+  const membershipProducts = membershipProductsView(
+    membershipController.products,
+  );
+  const accountMembershipT =
+    membershipProcessing && !membershipDisplayChecking && !membershipActive
+      ? { ...membershipT, badgeFree: membershipT.badgeProcessing }
+      : membershipT;
+  const permissionsRef = useRef<PermissionState[] | null>(null);
+  const permissionReadRef = useRef<Promise<PermissionState[] | null> | null>(
+    null,
+  );
+  const pendingReturnRef = useRef<{ kind: PermissionRowKind } | null>(null);
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (
-      page !== "membership" ||
-      !membershipCanPurchase ||
-      membershipProductsRequested.current
-    ) {
+    if (page !== "membership" || !membershipCanPurchase) {
       return;
     }
-    const purchases = platform.purchases;
-    if (!purchases || typeof purchases.products !== "function") {
-      return;
-    }
-    membershipProductsRequested.current = true;
-    void purchases
-      .products()
-      .then((list) => {
-        setMembershipStoreProducts(indexMembershipProducts(list));
-      })
-      .catch(() => {
-        membershipProductsRequested.current = false;
-      });
-  }, [page, membershipCanPurchase, platform]);
-
-  useEffect(() => {
-    if (page !== "membership") {
-      return;
-    }
-    setMembershipError("");
-    setMembershipRestoreError("");
-    setMembershipRestoreResult(null);
-    setMembershipNotice("");
-  }, [page]);
-
-  async function purchaseMembership(plan: MembershipPlan): Promise<void> {
-    if (membershipPurchasing || !membershipCanPurchase) {
-      return;
-    }
-    setMembershipPurchasing(true);
-    setMembershipError("");
-    setMembershipRestoreResult(null);
-    setMembershipNotice("");
-    const epoch = membershipStore.epoch;
-    try {
-      const outcome = await purchaseMembershipPlan(plan, {
-        core,
-        platform,
-        products: membershipStoreProducts,
-      });
-      if (outcome.result === "cancelled") {
-        return;
-      }
-      if (outcome.result === "pending") {
-        setMembershipNotice(membershipT.purchasePendingNotice);
-        return;
-      }
-      if (membershipStore.epoch !== epoch) {
-        return;
-      }
-      if (outcome.status) {
-        membershipStore.apply(outcome.status);
-      }
-      if (outcome.pendingConfirmation) {
-        setMembershipNotice(membershipT.purchaseStagedNotice);
-      } else if (!outcome.status) {
-        void refreshMembership(membershipStore, core);
-      }
-    } catch (failure) {
-      setMembershipError(
-        membershipErrorStrings(membershipErrorCode(failure), membershipLocale),
-      );
-    } finally {
-      setMembershipPurchasing(false);
-    }
-  }
-
-  async function restoreMembershipFromStore(): Promise<void> {
-    if (membershipRestoring || !membershipCanPurchase) {
-      return;
-    }
-    setMembershipRestoring(true);
-    setMembershipError("");
-    setMembershipRestoreError("");
-    setMembershipRestoreResult(null);
-    setMembershipNotice("");
-    const epoch = membershipStore.epoch;
-    try {
-      const outcome = await restoreMembershipPurchases({
-        core,
-        platform,
-        products: membershipStoreProducts,
-      });
-      if (membershipStore.epoch !== epoch) {
-        return;
-      }
-      if (outcome.status) {
-        membershipStore.apply(outcome.status);
-      }
-      if (
-        outcome.submitted > 0 ||
-        (outcome.status && outcome.status.until > Date.now())
-      ) {
-        setMembershipRestoreResult("restored");
-      } else if (outcome.pendingConfirmation) {
-        setMembershipNotice(membershipT.restoreStagedNotice);
-      } else {
-        setMembershipRestoreResult("none");
-      }
-    } catch (failure) {
-      setMembershipRestoreError(
-        membershipErrorStrings(membershipErrorCode(failure), membershipLocale),
-      );
-    } finally {
-      setMembershipRestoring(false);
-    }
-  }
-
-  async function openStoreMembershipManagement(): Promise<void> {
-    if (!membershipCanPurchase) {
-      return;
-    }
-    setMembershipError("");
-    try {
-      await openMembershipManagement(platform);
-    } catch (failure) {
-      setMembershipError(
-        membershipErrorStrings(membershipErrorCode(failure), membershipLocale),
-      );
-    }
-  }
+    void membershipController.loadProducts();
+  }, [page, membershipCanPurchase, membershipController]);
 
   // Own profile (§5): read on page open (and on the root, where the account
   // card shows the nickname and avatar); every save replaces it with the
@@ -649,72 +695,139 @@ export function SettingsScreen({
     setProfile(await core.profileSet({ avatarId }));
   }
 
+  const triggerPermissionPulse = useCallback((kind: PermissionRowKind) => {
+    if (pulseTimerRef.current !== null) {
+      clearTimeout(pulseTimerRef.current);
+    }
+    setPermissionPulseKind(kind);
+    pulseTimerRef.current = setTimeout(() => {
+      pulseTimerRef.current = null;
+      setPermissionPulseKind(null);
+    }, 1100);
+  }, []);
+
+  const permissionName = useCallback(
+    (kind: PermissionRowKind): string => {
+      switch (permissionNameKey(kind)) {
+        case "notifications":
+          return t.permission.notifications;
+        case "photos":
+          return t.permission.photos;
+        case "microphone":
+          return t.permission.microphone;
+        case "camera":
+          return t.permission.camera;
+        case "network":
+          return t.permission.network;
+        case "faceId":
+          return t.permission.faceId;
+        default:
+          return t.permission.network;
+      }
+    },
+    [t],
+  );
+
+  const finishPendingReturn = useCallback(
+    (states: readonly PermissionState[], push: PushState | null) => {
+      const pending = pendingReturnRef.current;
+      if (pending === null) {
+        return;
+      }
+      pendingReturnRef.current = null;
+      const effective = withPushNotificationStatus(states, push);
+      const state =
+        effective.find((item) => item.kind === pending.kind) ?? null;
+      const status =
+        state === null ? "unknown" : permissionDisplayStatus(state);
+      const name = permissionName(pending.kind);
+      if (status === "granted") {
+        setPermissionBanner({
+          tone: "success",
+          text: t.permission.banner.returnedAllowed(name),
+        });
+      } else if (pending.kind === "cellularData") {
+        setPermissionBanner({
+          tone: "neutral",
+          text: t.permission.banner.returnedStillRestricted(name),
+        });
+      } else {
+        setPermissionBanner({
+          tone: "neutral",
+          text: t.permission.banner.returnedStillOff(name),
+        });
+      }
+      triggerPermissionPulse(pending.kind);
+    },
+    [permissionName, t, triggerPermissionPulse],
+  );
+
   // Reading status never prompts; only an explicit row tap does.
-  const refreshPermissions = useCallback(async () => {
-    if (permissionReading.current) {
-      return;
+  const refreshPermissions = useCallback((): Promise<
+    PermissionState[] | null
+  > => {
+    if (permissionReadRef.current !== null) {
+      return permissionReadRef.current;
     }
-    permissionReading.current = true;
-    try {
-      const next = await Promise.all(
-        PERMISSION_ROWS.map((kind) => platform.getPermission(kind)),
-      );
-      setPermissions(next);
-      setPermissionError("");
-    } catch {
-      setPermissionError(t.settings.permissionReadFailed);
-    } finally {
-      permissionReading.current = false;
-    }
+    const pending = (async () => {
+      try {
+        const kinds = permissionReadKinds(platform.kind);
+        const next = await Promise.all(
+          kinds.map((kind) => platform.getPermission(kind)),
+        );
+        permissionsRef.current = next;
+        setPermissions(next);
+        setPermissionError("");
+        return next;
+      } catch {
+        setPermissionError(t.settings.permissionReadFailed);
+        return null;
+      }
+    })();
+    permissionReadRef.current = pending;
+    pending.then(() => {
+      if (permissionReadRef.current === pending) {
+        permissionReadRef.current = null;
+      }
+    });
+    return pending;
   }, [platform, t]);
 
   useEffect(() => {
-    if (
-      page !== "permissions" &&
-      page !== "notifications" &&
-      page !== "root"
-    ) {
-      return;
-    }
-    void refreshPermissions();
-    // System settings can change while the app is in the background; re-read
-    // on resume instead of trusting the settings page having opened.
-    return platform.subscribeAppState((state) => {
-      if (state === "active") {
-        void refreshPermissions();
-      }
-    });
-  }, [page, platform, refreshPermissions]);
-
-  // D31: entering the root/notifications reads push_status (never a system
-  // prompt) and re-reads on foreground resume. The notifications page may show
-  // its extra inline reminder once per foreground session, sharing the same
-  // persisted frequency state as Chat and the strong recommendation.
-  useEffect(() => {
-    if (!pushSupported || !pushRefresh || !active) {
-      return undefined;
-    }
-    if (page !== "root" && page !== "notifications") {
+    if (page !== "permissions" || !active) {
+      setPushWeakKind(null);
       return undefined;
     }
     let cancelled = false;
+    const isVisible = () =>
+      platform.getAppState() === "active" &&
+      (typeof document === "undefined" ||
+        document.visibilityState !== "hidden");
+    // Entering the page only reads; a foreground return re-reads every
+    // permission, the push state, and finishes the pending return banner.
     const read = async () => {
-      const next = await pushRefresh();
-      if (
-        cancelled ||
-        next === null ||
-        pageRef.current !== "notifications" ||
-        !activeRef.current ||
-        platform.getAppState() !== "active" ||
-        (typeof document !== "undefined" &&
-          document.visibilityState === "hidden")
-      ) {
+      const nextPermissions = await refreshPermissions();
+      let nextPush: PushState | null = null;
+      if (pushSupported && pushRefresh) {
+        try {
+          nextPush = await pushRefresh();
+        } catch {
+          nextPush = null;
+        }
+      }
+      if (cancelled) {
         return;
       }
-      const claimed = pushClaimWeakRef.current?.() ?? null;
-      setPushWeakKind((current) =>
-        reconcileWeakPromptKind(current, claimed, next),
-      );
+      if (nextPush !== null && isVisible()) {
+        const claimed = pushClaimWeakRef.current?.() ?? null;
+        setPushWeakKind((current) =>
+          reconcileWeakPromptKind(current, claimed, nextPush),
+        );
+      }
+      const latestPermissions = nextPermissions ?? permissionsRef.current;
+      if (latestPermissions !== null) {
+        finishPendingReturn(latestPermissions, nextPush);
+      }
     };
     void read();
     const stop = platform.subscribeAppState((state) => {
@@ -726,13 +839,34 @@ export function SettingsScreen({
       cancelled = true;
       stop();
     };
-  }, [active, page, platform, pushRefresh, pushSupported]);
+  }, [
+    active,
+    finishPendingReturn,
+    page,
+    platform,
+    pushRefresh,
+    pushSupported,
+    refreshPermissions,
+  ]);
 
   useEffect(() => {
-    if (page !== "notifications" || !active) {
-      setPushWeakKind(null);
+    return () => {
+      if (pulseTimerRef.current !== null) {
+        clearTimeout(pulseTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (page !== "permissions") {
+      pendingReturnRef.current = null;
+      setPermissionBanner(null);
+      setPermissionPulseKind(null);
+      setPermissionError("");
+      setPushError("");
+      setPermissionBusyKind(null);
     }
-  }, [active, page]);
+  }, [page]);
 
   // System back is always consumed here: falling through to the native
   // dispatcher would call finishAffinity() and tear down the whole Activity
@@ -813,15 +947,26 @@ export function SettingsScreen({
             leaveAccount();
             return true;
           }
+          securityReturnRef.current = "root";
           setPage("root");
           setAskingPassword(false);
           setPassword("");
           setError("");
-        } else {
+        } else if (action.page === "security") {
           backToSecurity();
+        } else {
+          if (action.page === "permissions") {
+            securityReturnRef.current = "root";
+            setPermissionError("");
+            setPushError("");
+            setPermissionBanner(null);
+            setPermissionPulseKind(null);
+          }
+          setPage(action.page);
         }
         return true;
       },
+      () => ({ securityReturn: securityReturnRef.current }),
     );
   }, [platform, onBack, onBackAtRoot, onAccountShareBack]);
 
@@ -1056,11 +1201,13 @@ export function SettingsScreen({
   }
 
   // Entering Lock & password starts clean: no notice or error from a page the
-  // user visited before.
+  // user visited before. Face ID Manage returns to App permissions on back.
   function openSettingsPage(next: SettingsPage) {
     if (next === "security") {
       resetForm();
       setNotice("");
+      securityReturnRef.current =
+        pageRef.current === "permissions" ? "permissions" : "root";
     }
     setPage(next);
   }
@@ -1207,76 +1354,85 @@ export function SettingsScreen({
     }
   }
 
-  async function openSystemSettings(target: AppSettingsTarget) {
-    const opened = await platform
-      .openAppSettings(target)
-      .catch(() => false);
+  async function openSystemSettings(
+    target: AppSettingsTarget,
+    returnKind?: PermissionRowKind,
+  ): Promise<boolean> {
+    const opened = await (target === "notifications"
+      ? platform.openAppSettings("notifications")
+      : platform.openAppSettings("app")
+    ).catch(() => false);
     if (!opened) {
       setPermissionError(t.settings.actionFailed);
+      return false;
     }
+    if (returnKind) {
+      pendingReturnRef.current = { kind: returnKind };
+    }
+    return true;
   }
 
-  // The only place a system prompt can appear from Settings; called by an
-  // explicit row tap, never on page entry.
-  async function requestNotifications() {
-    if (requestingNotifications) {
-      return;
-    }
-    setRequestingNotifications(true);
+  async function openPushSettings(): Promise<boolean> {
+    setPushError("");
     setPermissionError("");
-    try {
-      await platform.requestNotificationPermission();
-    } catch {
-      setPermissionError(t.settings.actionFailed);
-    } finally {
-      await refreshPermissions();
-      setRequestingNotifications(false);
+    const opened = await platform
+      .openAppSettings("notifications")
+      .catch(() => false);
+    if (!opened) {
+      setPushError(t.settings.actionFailed);
+      return false;
     }
+    pendingReturnRef.current = { kind: "notifications" };
+    return true;
   }
 
   async function togglePush(enabled: boolean) {
-    if (!pushPrompt || pushBusy) {
+    if (!pushPrompt || !pushSupported || pushBusy) {
       return;
     }
     setPushBusy(true);
     setPushError("");
+    setPermissionBanner(null);
     try {
       const outcome = await pushPrompt.setEnabled(enabled);
       if (!outcome.ok && !outcome.denied) {
         setPushError(t.settings.actionFailed);
       }
-    } finally {
-      setPushBusy(false);
-    }
-  }
-
-  function handlePushSwitch() {
-    if (pushState === null || pushBusy) {
-      return;
-    }
-    switch (pushSwitchAction(pushState)) {
-      case "open-settings":
-        void openPushSettings();
-        return;
-      case "enable":
-        void togglePush(true);
-        return;
-      case "disable":
-        void togglePush(false);
-    }
-  }
-
-  async function openPushSettings(): Promise<boolean> {
-    setPushError("");
-    try {
-      const opened = await platform.openAppSettings("notifications");
-      if (!opened) {
-        setPushError(t.settings.actionFailed);
-      }
-      return opened;
     } catch {
       setPushError(t.settings.actionFailed);
-      return false;
+    } finally {
+      setPushBusy(false);
+      void refreshPermissions();
+    }
+  }
+
+  async function handlePreferenceToggle(): Promise<void> {
+    if (!pushPrompt || !pushSupported || pushBusy || pushState === null) {
+      return;
+    }
+    const view = notificationPreferenceView(pushState);
+    if (!view.systemGranted) {
+      return;
+    }
+    await togglePush(!view.checked);
+  }
+
+  async function openPreferenceSettings(): Promise<void> {
+    if (pushBusy || permissionBusyKind !== null) {
+      return;
+    }
+    setPushBusy(true);
+    setPushError("");
+    setPermissionError("");
+    setPermissionBanner({
+      tone: "busy",
+      text: t.permission.banner.openingNotificationSettings,
+    });
+    try {
+      await openPushSettings();
+    } finally {
+      setPermissionBanner(null);
+      setPushBusy(false);
     }
   }
 
@@ -1302,6 +1458,7 @@ export function SettingsScreen({
       const outcome = await pushPrompt.setEnabled(true);
       if (outcome.ok || outcome.denied) {
         setPushWeakKind(null);
+        void refreshPermissions();
       } else {
         setPushError(t.pushPrompt.weakEnableFailed);
       }
@@ -1338,36 +1495,392 @@ export function SettingsScreen({
     }
   }
 
-  function permissionName(state: PermissionState): string {
-    switch (state.kind) {
-      case "notifications":
-        return t.settings.permissionNotifications;
-      case "camera":
-        return t.settings.permissionCamera;
-      case "faceId":
-        return t.settings.permissionFaceId;
-      case "cellularData":
-        return t.settings.permissionCellular;
-      default:
-        return state.kind;
+  function permissionStatusLabel(status: PermissionDisplayStatus): string {
+    switch (status) {
+      case "granted":
+        return t.permission.status.granted;
+      case "notDetermined":
+        return t.permission.status.notDetermined;
+      case "denied":
+        return t.permission.status.denied;
+      case "restricted":
+        return t.permission.status.restricted;
+      case "unknown":
+        return t.permission.status.unknown;
+      case "systemManaged":
+        return t.permission.status.systemManaged;
     }
   }
 
-  function permissionStatusLabel(state: PermissionState): string {
-    switch (state.status) {
-      case "granted":
-        return t.settings.permissionAllowed;
+  function permissionHintLabel(
+    state: PermissionState,
+    action: PermissionRowAction,
+  ): string {
+    switch (permissionHintKey(state, action, platform.kind)) {
+      case "notAskedRequest":
+        return t.permission.hint.notAskedRequest;
+      case "notAskedSettings":
+        return t.permission.hint.notAskedSettings;
+      case "allowed":
+        return t.permission.hint.allowed;
       case "denied":
-        return t.settings.permissionDenied;
+        return t.permission.hint.denied;
+      case "dontAskAgain":
+        return t.permission.hint.dontAskAgain;
       case "restricted":
-        return t.settings.permissionRestricted;
-      case "limited":
-        return t.settings.permissionLimited;
-      case "notDetermined":
-        return t.settings.permissionNotAsked;
-      default:
-        return t.settings.permissionUnknown;
+        return t.permission.hint.restricted;
+      case "unknown":
+        return t.permission.hint.unknown;
+      case "cellularAllowed":
+        return t.permission.hint.cellularAllowed;
+      case "cellularRestricted":
+        return t.permission.hint.cellularRestricted;
+      case "cellularUnknown":
+        return t.permission.hint.cellularUnknown;
+      case "faceId":
+        return t.permission.hint.faceId;
+      case "faceIdNotSetUp":
+        return t.permission.hint.faceIdNotSetUp;
+      case "faceIdRestricted":
+        return t.permission.hint.faceIdRestricted;
     }
+  }
+
+  function permissionContextLabel(kind: PermissionRowKind): string {
+    switch (permissionContextKey(kind)) {
+      case "notifications":
+        return t.permission.context.notifications;
+      case "photos":
+        return t.permission.context.photos;
+      case "microphone":
+        return t.permission.context.microphone;
+      case "camera":
+        return t.permission.context.camera;
+      case "cellularData":
+        return t.permission.context.cellularData;
+      case "androidNetwork":
+        return t.permission.context.androidNetwork;
+      case "faceId":
+        return t.permission.context.faceId;
+    }
+  }
+
+  async function handlePermissionRow(row: PermissionCenterRow): Promise<void> {
+    if (row.info || permissionBusyKind !== null || pushBusy) {
+      return;
+    }
+    const decision = permissionRowDecision(row);
+    if (decision.type === "none") {
+      return;
+    }
+    if (decision.type === "manage") {
+      setPermissionError("");
+      setPushError("");
+      setPermissionBanner(null);
+      securityReturnRef.current = "permissions";
+      openSettingsPage("security");
+      return;
+    }
+    const name = permissionName(row.kind);
+    if (decision.type === "d31-request") {
+      if (!pushPrompt || !pushSupported) {
+        return;
+      }
+      setPermissionBusyKind(row.kind);
+      setPermissionError("");
+      setPushError("");
+      setPermissionBanner({
+        tone: "busy",
+        text: t.permission.banner.d31Requesting,
+      });
+      try {
+        const outcome = await pushPrompt.setEnabled(true);
+        const next = await refreshPermissions();
+        const effectivePush = outcome.state ?? pushStateRef.current;
+        const effectiveStates = withPushNotificationStatus(
+          next ?? permissionsRef.current ?? [],
+          effectivePush,
+        );
+        const notification = effectiveStates.find(
+          (item) => item.kind === "notifications",
+        );
+        if (
+          outcome.state?.permission === "granted" ||
+          (notification !== undefined &&
+            permissionDisplayStatus(notification) === "granted" &&
+            !outcome.denied)
+        ) {
+          setPermissionBanner({
+            tone: "success",
+            text: t.permission.banner.updated(name),
+          });
+          triggerPermissionPulse(row.kind);
+        } else if (outcome.ok || outcome.denied) {
+          setPermissionBanner({
+            tone: "neutral",
+            text: t.permission.banner.notAllowed(name),
+          });
+          triggerPermissionPulse(row.kind);
+        } else {
+          setPermissionBanner(null);
+          setPermissionError(t.settings.actionFailed);
+        }
+      } catch {
+        setPermissionBanner(null);
+        setPermissionError(t.settings.actionFailed);
+      } finally {
+        setPermissionBusyKind(null);
+      }
+      return;
+    }
+    if (decision.type === "request") {
+      setPermissionBusyKind(row.kind);
+      setPermissionError("");
+      setPushError("");
+      setPermissionBanner({
+        tone: "busy",
+        text: t.permission.banner.requesting,
+      });
+      try {
+        // Only the capability-free fallback reaches this branch: with push
+        // controls present, notification permission requests go through the
+        // D31 gate above.
+        if (decision.kind === "notifications") {
+          await platform.requestPermission("notifications");
+        } else {
+          await platform.requestPermission(decision.kind);
+        }
+        const next = await refreshPermissions();
+        const nextStates = next ?? permissionsRef.current ?? [];
+        const after = nextStates.find((item) => item.kind === decision.kind);
+        const status =
+          after === undefined ? "unknown" : permissionDisplayStatus(after);
+        if (status === "granted") {
+          setPermissionBanner({
+            tone: "success",
+            text: t.permission.banner.updated(name),
+          });
+          triggerPermissionPulse(row.kind);
+        } else if (status === "notDetermined") {
+          setPermissionBanner({
+            tone: "neutral",
+            text: t.permission.banner.cancelled,
+          });
+        } else {
+          setPermissionBanner({
+            tone: "neutral",
+            text: t.permission.banner.notAllowed(name),
+          });
+          triggerPermissionPulse(row.kind);
+        }
+      } catch {
+        setPermissionBanner(null);
+        setPermissionError(t.settings.actionFailed);
+      } finally {
+        setPermissionBusyKind(null);
+      }
+      return;
+    }
+    if (decision.type === "open-settings") {
+      setPermissionBusyKind(row.kind);
+      setPermissionError("");
+      setPushError("");
+      setPermissionBanner({
+        tone: "busy",
+        text:
+          decision.target === "notifications"
+            ? t.permission.banner.openingNotificationSettings
+            : row.kind === "cellularData"
+              ? t.permission.banner.openingAppSettings
+              : t.permission.banner.openingSettings,
+      });
+      try {
+        await openSystemSettings(decision.target, row.kind);
+      } catch {
+        setPermissionError(t.settings.actionFailed);
+      } finally {
+        setPermissionBanner(null);
+        setPermissionBusyKind(null);
+      }
+    }
+  }
+
+  function renderPermissionRow(row: PermissionCenterRow) {
+    const decision = permissionRowDecision(row);
+    const clickable = decision.type !== "none" && !row.info;
+    const busy = permissionBusyKind === row.kind;
+    const pulse = permissionPulseKind === row.kind;
+    const hint =
+      row.info || row.state === null
+        ? null
+        : permissionHintLabel(row.state, row.action);
+    const body = (
+      <>
+        <span className="perm-icon" aria-hidden="true">
+          <PermissionGlyph name={permissionRowGlyph(row.kind)} />
+        </span>
+        <span className="perm-main">
+          <span className="perm-name">{permissionName(row.kind)}</span>
+          <span className="perm-sub">
+            {permissionContextLabel(row.kind)}
+            {hint !== null ? ` · ${hint}` : ""}
+          </span>
+        </span>
+        <span className="perm-right">
+          <span className={`perm-pill ${row.status}`}>
+            <PermissionGlyph name={permissionStatusGlyph(row.status)} />
+            <span>{permissionStatusLabel(row.status)}</span>
+          </span>
+          {decision.type === "manage" ? (
+            <span className="perm-manage">
+              {t.permission.action.manage}
+            </span>
+          ) : null}
+          {clickable ? (
+            <span className="perm-chevron" aria-hidden="true">
+              <PermissionGlyph name="chevron" />
+            </span>
+          ) : null}
+        </span>
+      </>
+    );
+    const className = `perm-row${row.info ? " info-row" : ""}${
+      clickable ? "" : " no-action"
+    }${pulse ? " pulse" : ""}`;
+    if (!clickable) {
+      return (
+        <div className={className} key={row.kind} aria-busy={busy}>
+          {body}
+        </div>
+      );
+    }
+    return (
+      <button
+        className={className}
+        type="button"
+        key={row.kind}
+        aria-busy={busy}
+        onClick={() => void handlePermissionRow(row)}
+      >
+        {body}
+      </button>
+    );
+  }
+
+  function renderNotificationPreference() {
+    if (!pushSupported) {
+      return null;
+    }
+    let content;
+    if (pushRefreshFailed || pushState === null) {
+      content = (
+        <div className="pref-card" aria-busy={!pushRefreshFailed}>
+          {pushRefreshFailed ? (
+            <>
+              <p className="hint lock-error" role="alert">
+                {t.permission.pref.loadFailed}
+              </p>
+              <button
+                className="secondary pref-retry"
+                type="button"
+                onClick={() => void pushPrompt?.refresh()}
+              >
+                {t.retry}
+              </button>
+            </>
+          ) : (
+            <p className="pref-loading">{t.permission.pref.loading}</p>
+          )}
+        </div>
+      );
+    } else {
+      const view = notificationPreferenceView(pushState);
+      const systemOff = !view.systemGranted;
+      const hint = t.permission.pref.hint[view.hint];
+      const body = (
+        <>
+          <span className="perm-icon" aria-hidden="true">
+            <PermissionGlyph name="bell" />
+          </span>
+          <span className="pref-main">
+            <span className="pref-name">
+              {t.permission.pref.title}
+              <span className="pref-tag">
+                {t.settings.appPermissions.inAppOnly}
+              </span>
+            </span>
+            <span className="pref-desc">
+              {t.permission.pref.description}
+            </span>
+          </span>
+          {systemOff ? (
+            <span className="switch pref-visual" aria-hidden="true">
+              <span className="switch-knob" />
+            </span>
+          ) : (
+            <button
+              className="pref-switch"
+              type="button"
+              role="switch"
+              aria-label={t.permission.pref.title}
+              aria-checked={view.checked}
+              aria-disabled={false}
+              disabled={pushBusy}
+              onClick={() => void handlePreferenceToggle()}
+            >
+              <span
+                className={`switch${view.checked ? " on" : ""}`}
+                aria-hidden="true"
+              >
+                <span className="switch-knob" />
+              </span>
+            </button>
+          )}
+        </>
+      );
+      content = (
+        <div className={`pref-card${systemOff ? " system-off" : ""}`}>
+          {systemOff ? (
+            <button
+              className="pref-row"
+              type="button"
+              aria-busy={pushBusy}
+              disabled={pushBusy}
+              onClick={() => void openPreferenceSettings()}
+            >
+              {body}
+            </button>
+          ) : (
+            <div className="pref-row">{body}</div>
+          )}
+          <div className="pref-warning">
+            <PermissionGlyph name={systemOff ? "lock" : "check"} />
+            <span>{hint}</span>
+          </div>
+          {pushError ? (
+            <p className="lock-error" role="alert">
+              {pushError}
+            </p>
+          ) : null}
+        </div>
+      );
+    }
+    return (
+      <section
+        className="pref-section"
+        aria-label={t.settings.appPermissions.inAppSection}
+      >
+        <div className="perm-section-head">
+          <h2 className="settings-group-head">
+            {t.settings.appPermissions.inAppSection}
+          </h2>
+          <span className="perm-section-tag">
+            {t.settings.appPermissions.inAppOnly}
+          </span>
+        </div>
+        {content}
+      </section>
+    );
   }
 
   function docContent(key: SettingsDocument): DocContent {
@@ -1458,8 +1971,6 @@ export function SettingsScreen({
         return t.settings.lockPassword;
       case "permissions":
         return t.settings.permissions;
-      case "notifications":
-        return t.settings.notificationsPage.title;
       case "appearance":
         return t.settings.appearance.title;
       case "password":
@@ -1490,120 +2001,12 @@ export function SettingsScreen({
       )
     : SETTINGS_SECTIONS;
 
-  // The permissions page renders only groups with implemented rows; the
-  // camera row arrives with E3, photos and microphone still with S6.
-  const permissionStates = visiblePermissionRows(permissions ?? []);
-  const mediaPermissionRows = permissionStates.filter(
-    (state) =>
-      state.kind === "camera" ||
-      state.kind === "photos" ||
-      state.kind === "microphone",
-  );
-  const notificationPermissionRows = permissionStates.filter(
-    (state) => state.kind === "notifications",
-  );
-
-  // Notifications (S4): one state row on the page and its value on the root.
-  // The read never prompts; until the first read lands both stay empty.
-  const notificationState =
-    permissions?.find((state) => state.kind === "notifications") ?? null;
-  const notificationKind =
-    permissions === null ? null : notificationRowKind(notificationState);
-  const notificationValue =
-    pushSupported && pushState !== null
-      ? pushRootValue(pushState, t)
-      : notificationKind === null
-        ? undefined
-        : notificationRootValue(notificationKind, t);
-  const pushPermissionValue =
-    pushState === null
-      ? undefined
-      : pushState.permission === "granted"
-        ? t.settings.notificationsPage.on
-        : pushState.permission === "undetermined"
-          ? t.settings.notificationsPage.notAsked
-          : t.settings.notificationsPage.systemOff;
-  const pushSwitchOn =
-    pushState !== null && effectivePushEnabled(pushState);
-  const pushHint =
-    pushState === null
-      ? ""
-      : pushState.permission === "denied"
-        ? t.settings.notificationsPage.deniedHint
-        : pushState.permission === "undetermined"
-          ? t.settings.notificationsPage.undeterminedHint
-          : pushState.enabled
-            ? t.settings.notificationsPage.grantedHint
-            : t.settings.notificationsPage.offHint;
-
-  // Only an explicit tap on an undecided row may show the one system prompt.
-  // With push controls the notification request is owned by push_set_enabled.
-  async function requestPermission(kind: PermissionKind): Promise<void> {
-    if (pushSupported && kind === "notifications") {
-      return;
-    }
-    try {
-      await platform.requestPermission(kind);
-    } catch {
-      setPermissionError(t.settings.permissionReadFailed);
-      return;
-    }
-    await refreshPermissions();
-  }
-
-  function permissionRow(state: PermissionState) {
-    const action = permissionRowAction(state, {
-      pushControlsSupported: pushSupported,
-    });
-    const body = (
-      <>
-        <span>{permissionName(state)}</span>
-        <span
-          className={`perm-status${state.status === "granted" ? " allowed" : ""}`}
-        >
-          {permissionStatusLabel(state)}
-        </span>
-        {action === "settings" ? (
-          <>
-            <span className="settings-value link">
-              {t.settings.permissionOpenSettings}
-            </span>
-            <span className="settings-chevron">›</span>
-          </>
-        ) : null}
-      </>
-    );
-    if (action === "request") {
-      return (
-        <button
-          className="settings-row"
-          type="button"
-          key={state.kind}
-          onClick={() => void requestPermission(state.kind)}
-        >
-          {body}
-        </button>
-      );
-    }
-    return action === "settings" ? (
-      <button
-        className="settings-row"
-        type="button"
-        key={state.kind}
-        onClick={() =>
-          void openSystemSettings(
-            state.kind === "notifications" ? "notifications" : "app",
-          )
-        }
-      >
-        {body}
-      </button>
-    ) : (
-      <div className="settings-row" key={state.kind}>
-        {body}
-      </div>
-    );
-  }
+  const permissionRows = buildPermissionCenterRows({
+    platformKind: platform.kind,
+    states: permissions ?? [],
+    push: pushRefreshFailed ? null : pushState,
+    pushControlsSupported: pushSupported,
+  });
 
   // Restart demo: the ordinary local-erase page, then the app-wide reset.
   if (__KEEL_DEMO__ === true && restartOpen) {
@@ -1652,10 +2055,21 @@ export function SettingsScreen({
                     leaveAccount();
                   }
                 } else if (page === "security") {
-                  setPage("root");
+                  const action = settingsBackAction("security", {
+                    securityReturn: securityReturnRef.current,
+                  });
+                  const target = action.type === "page" ? action.page : "root";
+                  securityReturnRef.current = "root";
+                  setPage(target);
                   setAskingPassword(false);
                   setPassword("");
                   setError("");
+                  if (target === "permissions") {
+                    setPermissionError("");
+                    setPushError("");
+                    setPermissionBanner(null);
+                    setPermissionPulseKind(null);
+                  }
                 } else if (page === "storage") {
                   // Same as system back: the page may hold the confirm
                   // dialog open (and block leaving while clearing).
@@ -1672,7 +2086,6 @@ export function SettingsScreen({
                 } else if (
                   page === "blocked" ||
                   page === "permissions" ||
-                  page === "notifications" ||
                   page === "appearance"
                 ) {
                   // Direct children of the root after the §5/S4 splits.
@@ -1729,13 +2142,15 @@ export function SettingsScreen({
                 <span className="settings-account-text">
                   <span className="settings-account-name">{accountName}</span>
                   <span
-                    className={`tier-badge ${membershipChecking ? "checking" : membershipActive ? "plus" : "free"}`}
+                    className={`tier-badge ${membershipChecking ? "checking" : membershipActive ? "plus" : "free"}${membershipProcessing ? " processing" : ""}${membershipDisplayChecking && !membershipChecking ? " checking" : ""}`}
                   >
-                    {membershipChecking
-                      ? membershipT.badgeChecking
-                      : membershipActive
-                        ? t.settings.account.plus
-                        : t.settings.account.free}
+                    {membershipProcessing
+                      ? membershipT.badgeProcessing
+                      : membershipDisplayChecking
+                        ? membershipT.badgeChecking
+                        : membershipActive
+                          ? t.settings.account.plus
+                          : t.settings.account.free}
                   </span>
                 </span>
                 <span className="settings-chevron">›</span>
@@ -1761,9 +2176,7 @@ export function SettingsScreen({
                               ? blockedCount === undefined
                                 ? undefined
                                 : String(blockedCount)
-                              : entry.value === "notifications"
-                                ? notificationValue
-                                : undefined;
+                              : undefined;
                       const label = entry.label(t);
                       return (
                         <button
@@ -1932,10 +2345,12 @@ export function SettingsScreen({
             onLocked={onLocked}
             onExport={(kind) => setExportKind(kind)}
             onDeletingChange={setAccountDeleting}
-            membershipT={membershipT}
-            membershipPhase={membershipPhaseNow}
+            membershipT={accountMembershipT}
+            membershipPhase={membershipAccountPhase}
             membershipUntilLabel={membershipUntilLabel}
-            membershipCanUpgrade={membershipCanPurchase}
+            membershipCanUpgrade={
+              membershipCanPurchase && membershipTop === "FREE"
+            }
             onOpenMembership={() => setPage("membership")}
           />
         ) : null}
@@ -2019,241 +2434,94 @@ export function SettingsScreen({
           </>
         ) : null}
 
-        {page === "notifications" ? (
-          pushSupported ? (
-            <>
-              {pushWeakKind !== null ? (
-                <div className="notice push-prompt-inline" role="status">
-                  <strong>{weakPushTitle(pushWeakKind)}</strong>
-                  <p className="hint">{weakPushBody(pushWeakKind)}</p>
-                  <div className="push-prompt-actions">
-                    {pushWeakKind === "denied" &&
-                    !weakPromptAllowsRetry(pushWeakKind, platform.kind) ? (
-                      <button
-                        className="primary"
-                        type="button"
-                        disabled={pushWeakBusy}
-                        onClick={() => void openWeakPushSettings(pushWeakKind)}
-                      >
-                        {t.pushPrompt.weakOpenSettings}
-                      </button>
-                    ) : (
-                      <button
-                        className="primary"
-                        type="button"
-                        disabled={pushWeakBusy}
-                        onClick={() => void actOnWeakPush(pushWeakKind)}
-                      >
-                        {pushWeakKind === "denied"
-                          ? t.pushPrompt.weakRetry
-                          : t.pushPrompt.weakEnable}
-                      </button>
-                    )}
-                    {pushWeakKind === "denied" &&
-                    weakPromptAllowsRetry(pushWeakKind, platform.kind) ? (
-                      <button
-                        className="secondary"
-                        type="button"
-                        disabled={pushWeakBusy}
-                        onClick={() => void openWeakPushSettings(pushWeakKind)}
-                      >
-                        {t.pushPrompt.weakOpenSettings}
-                      </button>
-                    ) : null}
-                    <button
-                      className="ghost"
-                      type="button"
-                      disabled={pushWeakBusy}
-                      onClick={() => dismissWeakPush(pushWeakKind)}
-                    >
-                      {t.pushPrompt.weakDismiss}
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              {pushState === null ? (
-                <>
-                  <div className="settings-card">
-                    <div className="settings-row">
-                      <span>{t.settings.notificationsPage.title}</span>
-                      <span className="settings-value">—</span>
-                    </div>
-                  </div>
-                  {pushRefreshFailed ? (
-                    <>
-                      <p className="hint lock-error" role="alert">
-                        {t.settings.notificationsPage.loadFailed}
-                      </p>
-                      <div className="settings-actions push-notifications-actions">
-                        <button
-                          className="secondary"
-                          type="button"
-                          onClick={() => void pushPrompt?.refresh()}
-                        >
-                          {t.retry}
-                        </button>
-                      </div>
-                    </>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  <div className="settings-card">
-                    <button
-                      className="settings-row"
-                      type="button"
-                      role="switch"
-                      aria-checked={pushSwitchOn}
-                      aria-label={t.settings.notificationsPage.appSwitch}
-                      disabled={pushBusy}
-                      onClick={() => void handlePushSwitch()}
-                    >
-                      <span>{t.settings.notificationsPage.appSwitch}</span>
-                      <span
-                        className={`switch${pushSwitchOn ? " on" : ""}`}
-                        aria-hidden="true"
-                      >
-                        <span className="switch-knob" />
-                      </span>
-                    </button>
-                    <div className="settings-row">
-                      <span>{t.settings.notificationsPage.permissionLabel}</span>
-                      <span className="settings-value">
-                        {pushPermissionValue}
-                      </span>
-                    </div>
-                    {pushState.permission === "denied" ? (
-                      <button
-                        className="settings-row"
-                        type="button"
-                        onClick={() => void openPushSettings()}
-                      >
-                        <span>{t.settings.notificationsPage.openSettings}</span>
-                        <span className="settings-chevron">›</span>
-                      </button>
-                    ) : null}
-                  </div>
-                  {pushState.permission === "undetermined" ? (
-                    <div className="settings-actions push-notifications-actions">
-                      <button
-                        className="primary"
-                        type="button"
-                        disabled={pushBusy}
-                        onClick={() => void togglePush(true)}
-                      >
-                        {t.settings.notificationsPage.enable}
-                      </button>
-                    </div>
-                  ) : null}
-                  <p className="hint">{pushHint}</p>
-                  <p className="hint">
-                    {t.settings.notificationsPage.appSwitchHint}
-                  </p>
-                </>
-              )}
-              {pushError ? (
-                <p className="lock-error" role="alert">
-                  {pushError}
-                </p>
-              ) : null}
-            </>
-          ) : (
-            <>
-              {notificationKind === null ? null : (
-                <>
-                  <div className="settings-card">
-                    {notificationKind === "on" ? (
-                      <div className="settings-row">
-                        <span>{t.settings.notificationsPage.title}</span>
-                        <span className="settings-value">
-                          {t.settings.notificationsPage.on}
-                        </span>
-                      </div>
-                    ) : notificationKind === "unavailable" ? (
-                      <div className="settings-row">
-                        <span>{t.settings.notificationsPage.title}</span>
-                        <span className="settings-value">
-                          {t.settings.notificationsPage.unavailableStatus}
-                        </span>
-                      </div>
-                    ) : notificationKind === "request" ? (
-                      <button
-                        className="settings-row"
-                        type="button"
-                        disabled={requestingNotifications}
-                        onClick={() => void requestNotifications()}
-                      >
-                        <span>{t.settings.notificationsPage.title}</span>
-                        <span className="settings-value">
-                          {t.settings.notificationsPage.notAsked}
-                        </span>
-                        <span className="settings-chevron">›</span>
-                      </button>
-                    ) : (
-                      <button
-                        className="settings-row"
-                        type="button"
-                        onClick={() => void openSystemSettings("notifications")}
-                      >
-                        <span>
-                          {notificationKind === "systemOff"
-                            ? t.settings.notificationsPage.systemOffTitle
-                            : t.settings.notificationsPage.title}
-                        </span>
-                        <span className="settings-value link">
-                          {t.settings.permissionOpenSettings}
-                        </span>
-                        <span className="settings-chevron">›</span>
-                      </button>
-                    )}
-                  </div>
-                  {notificationKind === "unavailable" ? (
-                    <p className="hint">
-                      {t.settings.notificationsPage.unavailable}
-                    </p>
-                  ) : notificationKind === "on" ? (
-                    <p className="hint">{t.settings.notificationsPage.onHint}</p>
-                  ) : (
-                    <p className="hint">{t.settings.notificationsPage.hint}</p>
-                  )}
-                </>
-              )}
-              {permissionError ? (
-                <p className="lock-error" role="alert">
-                  {permissionError}
-                </p>
-              ) : null}
-            </>
-          )
-        ) : null}
-
         {page === "permissions" ? (
           <div className="permissions">
-            {mediaPermissionRows.length > 0 ? (
-              <>
-                <div className="settings-group-head">
-                  {t.settings.permissionsMedia}
-                </div>
-                <div className="settings-card">
-                  {mediaPermissionRows.map((state) => permissionRow(state))}
-                </div>
-              </>
+            {permissionBanner ? (
+              <div
+                className={`permission-banner ${permissionBanner.tone}`}
+                role="status"
+                aria-live="polite"
+              >
+                <PermissionGlyph
+                  name={
+                    permissionBanner.tone === "success"
+                      ? "check"
+                      : permissionBanner.tone === "busy"
+                        ? "spinner"
+                        : "help"
+                  }
+                />
+                <span>{permissionBanner.text}</span>
+              </div>
             ) : null}
-            {notificationPermissionRows.length > 0 ? (
-              <>
-                <div className="settings-group-head">
-                  {t.settings.groups.notifications}
-                </div>
-                <div className="settings-card">
-                  {notificationPermissionRows.map((state) =>
-                    permissionRow(state),
+            {pushSupported && pushWeakKind !== null ? (
+              <div className="notice push-prompt-inline" role="status">
+                <strong>{weakPushTitle(pushWeakKind)}</strong>
+                <p className="hint">{weakPushBody(pushWeakKind)}</p>
+                <div className="push-prompt-actions">
+                  {pushWeakKind === "denied" &&
+                  !weakPromptAllowsRetry(pushWeakKind, platform.kind) ? (
+                    <button
+                      className="primary"
+                      type="button"
+                      disabled={pushWeakBusy}
+                      onClick={() => void openWeakPushSettings(pushWeakKind)}
+                    >
+                      {t.pushPrompt.weakOpenSettings}
+                    </button>
+                  ) : (
+                    <button
+                      className="primary"
+                      type="button"
+                      disabled={pushWeakBusy}
+                      onClick={() => void actOnWeakPush(pushWeakKind)}
+                    >
+                      {pushWeakKind === "denied"
+                        ? t.pushPrompt.weakRetry
+                        : t.pushPrompt.weakEnable}
+                    </button>
                   )}
+                  {pushWeakKind === "denied" &&
+                  weakPromptAllowsRetry(pushWeakKind, platform.kind) ? (
+                    <button
+                      className="secondary"
+                      type="button"
+                      disabled={pushWeakBusy}
+                      onClick={() => void openWeakPushSettings(pushWeakKind)}
+                    >
+                      {t.pushPrompt.weakOpenSettings}
+                    </button>
+                  ) : null}
+                  <button
+                    className="ghost"
+                    type="button"
+                    disabled={pushWeakBusy}
+                    onClick={() => dismissWeakPush(pushWeakKind)}
+                  >
+                    {t.pushPrompt.weakDismiss}
+                  </button>
                 </div>
-              </>
+              </div>
             ) : null}
+            <div className="perm-legend">
+              <PermissionGlyph name="shield" />
+              <span>{t.settings.appPermissions.systemControlled}</span>
+            </div>
+            <div className="perm-section-head">
+              <h2 className="settings-group-head">
+                {t.settings.appPermissions.systemSection}
+              </h2>
+            </div>
+            <div className="settings-card perm-card">
+              {permissionRows.map((row) => renderPermissionRow(row))}
+            </div>
             {permissionError ? (
-              <p className="lock-error">{permissionError}</p>
+              <p className="lock-error" role="alert">
+                {permissionError}
+              </p>
             ) : null}
+            {renderNotificationPreference()}
+            <p className="permission-footnote">{t.permission.footnote}</p>
           </div>
         ) : null}
 
@@ -2389,27 +2657,6 @@ export function SettingsScreen({
             platform={platform.kind}
             canPurchase={membershipCanPurchase}
             products={membershipProducts}
-            purchasing={membershipPurchasing}
-            restoring={membershipRestoring}
-            error={membershipError}
-            restoreError={membershipRestoreError}
-            restoreResult={membershipRestoreResult}
-            notice={membershipNotice}
-            onPurchase={
-              membershipCanPurchase
-                ? (plan) => void purchaseMembership(plan)
-                : undefined
-            }
-            onRestore={
-              membershipCanPurchase
-                ? () => void restoreMembershipFromStore()
-                : undefined
-            }
-            onOpenStoreSubscriptions={
-              membershipCanPurchase
-                ? () => void openStoreMembershipManagement()
-                : undefined
-            }
             onOpenDoc={openDoc}
             backRef={membershipBackRef}
           />

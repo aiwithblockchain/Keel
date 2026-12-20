@@ -11,7 +11,7 @@ import {
 } from "../src/chats.ts";
 import { createDevCoreClient } from "../src/devCoreClient.ts";
 import { STRINGS } from "../src/i18n.ts";
-import { pushRootValue } from "../src/settingsSections.ts";
+import { notificationPreferenceView } from "../src/permissionCenter.ts";
 import {
   PUSH_PROMPT_APP_OFF_REMINDER_MS,
   PUSH_PROMPT_COOLDOWN_MS,
@@ -659,34 +659,27 @@ test("D31 copy is localized and privacy policy reflects default-on push", () => 
   assert.equal(zh.pushPrompt.weakBodyDenied, "通知未开启，前往系统设置允许通知");
   assert.match(en.pushPrompt.weakOpenSettings, /Open Settings/);
   assert.match(zh.pushPrompt.weakOpenSettings, /前往设置/);
-  // Every pushPrompt / notificationsPage key exists and is non-empty in both
-  // locales with the same key set.
-  for (const prefix of [en.pushPrompt, en.settings.notificationsPage]) {
-    void prefix;
-  }
+  // Every pushPrompt key exists and is non-empty in both locales with the
+  // same key set. The old standalone notificationsPage keys are gone; the
+  // permission center carries the new banner/preference copy instead.
   assert.deepEqual(
     Object.keys(en.pushPrompt).sort(),
     Object.keys(zh.pushPrompt).sort(),
   );
-  assert.deepEqual(
-    Object.keys(en.settings.notificationsPage).sort(),
-    Object.keys(zh.settings.notificationsPage).sort(),
-  );
+  assert.ok(!("notificationsPage" in en.settings));
+  assert.ok(!("notificationsPage" in zh.settings));
   for (const locale of ["en", "zh-Hans"] as const) {
     for (const value of Object.values(STRINGS[locale].pushPrompt)) {
       assert.ok(value.length > 0);
     }
-    for (const value of Object.values(STRINGS[locale].settings.notificationsPage)) {
-      assert.ok(value.length > 0);
-    }
   }
   assert.equal(
-    en.settings.notificationsPage.loadFailed,
-    "Couldn’t load notification settings. Try again.",
+    en.permission.pref.loadFailed,
+    "Couldn’t load notification preference. Try again.",
   );
   assert.equal(
-    zh.settings.notificationsPage.loadFailed,
-    "无法加载通知设置，请重试。",
+    zh.permission.pref.loadFailed,
+    "无法加载通知偏好，请重试。",
   );
   const privacyEn = JSON.stringify(en.onboarding.docs.privacy);
   const privacyZh = JSON.stringify(zh.onboarding.docs.privacy);
@@ -782,24 +775,28 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
     keel,
     /strongOpen &&\s*\(vaultUi\.vault !== "unlocked" \|\|\s*vaultUi\.lock !== null \|\|\s*networkPermissionView\.dialogOpen \|\|\s*termsRecord === null \|\|\s*termsGateVisible\(termsRecord\)\)/,
   );
-  // Settings reads push_status on entry/resume, shows switch + permission
-  // actions, and keeps the legacy page under the capability branch.
+  // Settings reads push_status on the App permissions page entry/resume and
+  // renders the in-app preference only when both push commands exist.
   assert.match(settings, /pushPrompt\?\.refresh/);
-  assert.match(settings, /const next = await pushRefresh\(\);/);
+  assert.match(settings, /nextPush = await pushRefresh\(\)/);
   assert.match(settings, /platform\.subscribeAppState\(\(state\) => \{\s*if \(state === "active"\) \{\s*void read\(\);/);
   assert.match(
     settings,
-    /const pushSwitchOn =\s*pushState !== null && effectivePushEnabled\(pushState\);/,
+    /pushPrompt\?\.supported === true && supportsPushControls\(core\)/,
   );
-  assert.match(settings, /role="switch"[\s\S]*aria-checked=\{pushSwitchOn\}/);
+  assert.match(settings, /const view = notificationPreferenceView\(pushState\);/);
+  assert.match(settings, /role="switch"[\s\S]*?aria-checked=\{view\.checked\}/);
   assert.match(
     settings,
-    /className=\{`switch\$\{pushSwitchOn \? " on" : ""\}`\}/,
+    /className=\{`switch\$\{view\.checked \? " on" : ""\}`\}/,
   );
-  assert.match(settings, /onClick=\{\(\) => void handlePushSwitch\(\)\}/);
-  assert.match(settings, /togglePush\(true\)/);
+  assert.match(settings, /onClick=\{\(\) => void handlePreferenceToggle\(\)\}/);
+  assert.match(settings, /await togglePush\(!view\.checked\)/);
+  assert.match(settings, /outcome = await pushPrompt\.setEnabled\(true\)/);
+  assert.match(settings, /outcome = await pushPrompt\.setEnabled\(enabled\)/);
   assert.doesNotMatch(settings, /togglePush\(!pushState\.enabled\)/);
   assert.match(settings, /openAppSettings\("notifications"\)/);
+  assert.match(settings, /openAppSettings\("app"\)/);
   assert.match(settings, /useRef\(pushPrompt\?\.claimWeakPrompt\)/);
   assert.match(settings, /pushClaimWeakRef\.current\?\.\(\)/);
   assert.match(settings, /pushPrompt\?\.dismissWeakPrompt\(kind\)/);
@@ -812,8 +809,8 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
     settings,
     /onClick=\{\(\) => void openWeakPushSettings\(pushWeakKind\)\}/,
   );
-  // The persistent Notifications row keeps its plain Open Settings behavior
-  // (no weak-prompt acknowledgement/cooldown).
+  // The preference's plain Open Settings path never acknowledges a weak
+  // prompt/cooldown; only the weak-ribbon wrapper does.
   const settingsOpenStart = settings.indexOf(
     "async function openPushSettings(): Promise<boolean> {",
   );
@@ -825,30 +822,25 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
       .slice(settingsOpenStart, settingsOpenEnd)
       .includes("acknowledgeWeakPrompt"),
   );
-  assert.match(settings, /onClick=\{\(\) => void openPushSettings\(\)\}/);
-  assert.match(settings, /pushSupported \? \(/);
-  // App permissions' notification row is read-only when push controls exist;
-  // the legacy request path stays behind the capability-free default.
+  assert.match(settings, /onClick=\{\(\) => void openPreferenceSettings\(\)\}/);
+  // App permissions notification row: push capability -> D31 gate; only a
+  // shell without push controls falls back to platform.requestPermission.
   const settingsRowStart = settings.indexOf(
-    "function permissionRow(state: PermissionState) {",
+    "async function handlePermissionRow(row: PermissionCenterRow): Promise<void> {",
   );
-  const settingsRowEnd = settings.indexOf("// Restart demo:", settingsRowStart);
+  const settingsRowEnd = settings.indexOf(
+    "function renderPermissionRow(row: PermissionCenterRow)",
+    settingsRowStart,
+  );
   assert.ok(settingsRowStart > 0 && settingsRowEnd > settingsRowStart);
   const settingsRow = settings.slice(settingsRowStart, settingsRowEnd);
-  assert.match(
-    settingsRow,
-    /permissionRowAction\(state, \{\s*pushControlsSupported: pushSupported,\s*\}\)/,
-  );
-  assert.match(settingsRow, /if \(action === "request"\)/);
-  assert.match(settingsRow, /requestPermission\(state\.kind\)/);
-  const requestStart = settings.indexOf(
-    "async function requestPermission(kind: PermissionKind)",
-  );
-  assert.ok(requestStart > 0);
-  assert.match(
-    settings.slice(requestStart, requestStart + 400),
-    /if \(pushSupported && kind === "notifications"\) \{\s*return;\s*\}/,
-  );
+  assert.match(settingsRow, /if \(decision\.type === "d31-request"\)/);
+  assert.match(settingsRow, /pushPrompt\.setEnabled\(true\)/);
+  assert.match(settingsRow, /platform\.requestPermission\(decision\.kind\)/);
+  assert.ok(!settingsRow.includes("requestNotificationPermission"));
+  assert.ok(!settings.includes("requestNotificationPermission"));
+  assert.match(settings, /pushControlsSupported: pushSupported/);
+  assert.match(settings, /permissionRowDecision\(row\)/);
   // ChatScreen claims the weak prompt after accepted send and new inbound.
   assert.match(chat, /controller\.claimWeakPrompt\(\)/);
   assert.match(chat, /subscribeOutboxAccepted\(address, \(\) => \{[\s\S]*?requestWeakPush\(\);/);
@@ -1135,7 +1127,7 @@ test("NOTIFICATION_DENIED re-reads authoritative state and never flips intent/to
 });
 
 
-test("Settings notifications shows a retryable error when push refresh fails", () => {
+test("App permissions shows a retryable error when push refresh fails", () => {
   const settings = source("../src/SettingsScreen.tsx");
   assert.match(
     settings,
@@ -1143,7 +1135,7 @@ test("Settings notifications shows a retryable error when push refresh fails", (
   );
   assert.match(
     settings,
-    /\{pushRefreshFailed \? \(\s*<>\s*<p className="hint lock-error" role="alert">\s*\{t\.settings\.notificationsPage\.loadFailed\}\s*<\/p>[\s\S]*?onClick=\{\(\) => void pushPrompt\?\.refresh\(\)\}[\s\S]*?\{t\.retry\}/,
+    /\{pushRefreshFailed \? \(\s*<>\s*<p className="hint lock-error" role="alert">\s*\{t\.permission\.pref\.loadFailed\}\s*<\/p>[\s\S]*?onClick=\{\(\) => void pushPrompt\?\.refresh\(\)\}[\s\S]*?\{t\.retry\}/,
   );
 });
 
@@ -1231,7 +1223,7 @@ test("stale weak banner is cleared after a status refresh that no longer matches
   const settings = source("../src/SettingsScreen.tsx");
   assert.match(
     settings,
-    /const claimed = pushClaimWeakRef\.current\?\.\(\) \?\? null;\s*setPushWeakKind\(\(current\) =>\s*reconcileWeakPromptKind\(current, claimed, next\),?\s*\);/,
+    /const claimed = pushClaimWeakRef\.current\?\.\(\) \?\? null;\s*setPushWeakKind\(\(current\) =>\s*reconcileWeakPromptKind\(current, claimed, nextPush\),?\s*\);/,
   );
 });
 
@@ -1287,99 +1279,75 @@ test("effective push switch and switch action cover the full PushState matrix", 
   assert.equal(effectivePushEnabled(null), false);
 
   const settings = source("../src/SettingsScreen.tsx");
+  assert.match(settings, /const view = notificationPreferenceView\(pushState\);/);
+  assert.match(settings, /aria-checked=\{view\.checked\}/);
   assert.match(
     settings,
-    /const pushSwitchOn =\s*pushState !== null && effectivePushEnabled\(pushState\);/,
+    /className=\{`switch\$\{view\.checked \? " on" : ""\}`\}/,
   );
-  assert.match(settings, /aria-checked=\{pushSwitchOn\}/);
-  assert.match(
-    settings,
-    /className=\{`switch\$\{pushSwitchOn \? " on" : ""\}`\}/,
-  );
-  assert.match(settings, /onClick=\{\(\) => void handlePushSwitch\(\)\}/);
-  const switchStart = settings.indexOf("function handlePushSwitch()");
-  assert.ok(switchStart > 0);
-  const switchEnd = settings.indexOf("\n  }", switchStart);
-  assert.ok(switchEnd > switchStart);
-  const switchBlock = settings.slice(switchStart, switchEnd);
-  assert.match(switchBlock, /switch \(pushSwitchAction\(pushState\)\)/);
-  const openStart = switchBlock.indexOf('case "open-settings":');
-  const openEnd = switchBlock.indexOf('case "enable":', openStart);
-  assert.ok(openStart >= 0 && openEnd > openStart);
-  const openCase = switchBlock.slice(openStart, openEnd);
-  assert.match(openCase, /void openPushSettings\(\);/);
-  assert.doesNotMatch(openCase, /togglePush|setEnabled|pushPrompt/);
-  assert.match(switchBlock, /case "enable":\s*void togglePush\(true\);/);
-  assert.match(switchBlock, /case "disable":\s*void togglePush\(false\);/);
-  assert.match(settings, /onClick=\{\(\) => void togglePush\(true\)\}/);
-  assert.match(
-    settings,
-    /pushState\.permission === "denied"\s*\?\s*t\.settings\.notificationsPage\.deniedHint\s*:\s*pushState\.permission === "undetermined"\s*\?\s*t\.settings\.notificationsPage\.undeterminedHint\s*:\s*pushState\.enabled\s*\?\s*t\.settings\.notificationsPage\.grantedHint\s*:\s*t\.settings\.notificationsPage\.offHint/,
-  );
+  assert.match(settings, /onClick=\{\(\) => void handlePreferenceToggle\(\)\}/);
+  assert.ok(!settings.includes("handlePushSwitch"));
+  const prefStart = settings.indexOf("async function handlePreferenceToggle()");
+  assert.ok(prefStart > 0);
+  const prefEnd = settings.indexOf("async function openPreferenceSettings()", prefStart);
+  assert.ok(prefEnd > prefStart);
+  const prefBlock = settings.slice(prefStart, prefEnd);
+  assert.match(prefBlock, /notificationPreferenceView\(pushState\)/);
+  assert.match(prefBlock, /if \(!view\.systemGranted\) \{\s*return;\s*\}/);
+  assert.match(prefBlock, /await togglePush\(!view\.checked\)/);
+  const openPrefStart = settings.indexOf("async function openPreferenceSettings()");
+  const openPrefEnd = settings.indexOf("async function openWeakPushSettings", openPrefStart);
+  assert.ok(openPrefStart > 0 && openPrefEnd > openPrefStart);
+  const openPrefBlock = settings.slice(openPrefStart, openPrefEnd);
+  assert.match(openPrefBlock, /await openPushSettings\(\)/);
+  assert.doesNotMatch(openPrefBlock, /setEnabled|pushSetEnabled/);
+  const toggleStart = settings.indexOf("async function togglePush(enabled: boolean)");
+  assert.ok(toggleStart > 0);
+  const toggleEnd = settings.indexOf("async function handlePreferenceToggle", toggleStart);
+  assert.ok(toggleEnd > toggleStart);
+  const toggleBlock = settings.slice(toggleStart, toggleEnd);
+  assert.match(toggleBlock, /pushPrompt\.setEnabled\(enabled\)/);
+  assert.match(toggleBlock, /if \(!pushPrompt \|\| !pushSupported \|\| pushBusy\)/);
 });
 
-test("push root value prioritizes system denial over app intent", () => {
-  const t = STRINGS.en;
-  const cases: readonly [PushState | null, string | undefined][] = [
-    [null, undefined],
-    [
-      { enabled: true, permission: "denied", tokenAvailable: true },
-      t.settings.notificationsPage.systemOff,
-    ],
-    [
-      { enabled: false, permission: "denied", tokenAvailable: false },
-      t.settings.notificationsPage.systemOff,
-    ],
-    [
-      { enabled: true, permission: "granted", tokenAvailable: true },
-      t.settings.notificationsPage.on,
-    ],
-    [
-      { enabled: false, permission: "granted", tokenAvailable: true },
-      t.settings.notificationsPage.off,
-    ],
-    [
-      { enabled: true, permission: "undetermined", tokenAvailable: false },
-      t.settings.notificationsPage.notAsked,
-    ],
-    [
-      { enabled: false, permission: "undetermined", tokenAvailable: false },
-      t.settings.notificationsPage.off,
-    ],
+test("in-app preference view never shows ON while system permission is off", () => {
+  const cases: readonly [PushState | null, boolean, boolean, string][] = [
+    [null, false, false, "systemOff"],
+    [{ enabled: true, permission: "granted", tokenAvailable: true }, true, true, "on"],
+    [{ enabled: false, permission: "granted", tokenAvailable: true }, true, false, "off"],
+    [{ enabled: true, permission: "denied", tokenAvailable: true }, false, false, "systemOff"],
+    [{ enabled: true, permission: "undetermined", tokenAvailable: false }, false, false, "systemOff"],
   ];
-  for (const [push, expected] of cases) {
-    assert.equal(pushRootValue(push, t), expected);
+  for (const [push, systemGranted, checked, hint] of cases) {
+    assert.deepEqual(notificationPreferenceView(push), {
+      systemGranted,
+      checked,
+      hint,
+      rowAction: systemGranted ? "toggle" : "open-settings",
+    });
   }
 });
 
-test("notification hint copy reflects the effective state", () => {
-  const en = STRINGS.en.settings.notificationsPage;
-  const zh = STRINGS["zh-Hans"].settings.notificationsPage;
+test("permission center hint copy reflects the new design states", () => {
+  const en = STRINGS.en.permission.hint;
+  const zh = STRINGS["zh-Hans"].permission.hint;
+  assert.equal(en.allowed, "Allowed by system");
+  assert.equal(zh.allowed, "系统权限已开启");
+  assert.equal(en.notAskedRequest, "Not asked · Tap to allow");
+  assert.equal(zh.notAskedRequest, "尚未请求 · 点按授权");
+  assert.equal(en.denied, "Denied · Tap for system settings");
+  assert.equal(zh.restricted, "受系统限制 · 点按前往设置");
+  assert.equal(en.cellularAllowed, "Allowed · Tap to open app settings");
+  assert.equal(zh.cellularUnknown, "状态未知 · 点按打开应用设置");
+  assert.equal(en.faceIdNotSetUp, "Not set up · Manage in Lock & password");
+  assert.equal(zh.faceIdRestricted, "受系统限制 · 在锁定与密码中管理");
   assert.equal(
-    en.grantedHint,
-    "Notifications are on. You can turn them off in Keel anytime.",
-  );
-  assert.equal(zh.grantedHint, "通知已开启；你可以随时在应用内关闭。");
-  assert.equal(
-    en.offHint,
-    "Notifications are off. You can turn them back on anytime.",
-  );
-  assert.equal(zh.offHint, "通知已关闭，你可以随时重新开启。");
-  assert.equal(
-    en.deniedHint,
-    "System notifications are off, so Keel can’t alert you. Go to system settings to allow notifications.",
-  );
-  assert.equal(
-    zh.deniedHint,
-    "系统通知已关闭，Keel 无法提醒你。前往系统设置允许通知。",
+    STRINGS.en.permission.pref.hint.on,
+    "Controls in-app alert preference only. System permission stays on.",
   );
   assert.equal(
-    en.undeterminedHint,
-    "Notifications are off until you allow system permission. Turn on notifications to get alerts for new messages.",
-  );
-  assert.equal(
-    zh.undeterminedHint,
-    "尚未允许系统通知权限，开启后将请求权限，允许后即可收到新消息提醒。",
+    STRINGS["zh-Hans"].permission.pref.hint.off,
+    "应用内提醒已关闭；系统通知权限仍保持开启。",
   );
 });
 
@@ -1435,25 +1403,22 @@ test("decidePushEnable stays a pure helper while the Settings switch routes deni
     decidePushEnable(true, undetermined, state, "android", NOW),
     "allow",
   );
-  // decidePushEnable stays a pure helper; the Settings switch uses
-  // pushSwitchAction and never calls pushSetEnabled while permission=denied.
+  // decidePushEnable stays a pure helper; the permission center preference
+  // toggle only calls pushSetEnabled when the system permission is granted,
+  // and the non-granted preference row only opens system notification settings.
   const settings = source("../src/SettingsScreen.tsx");
   assert.doesNotMatch(settings, /decidePushEnable\(/);
   assert.doesNotMatch(settings, /togglePush\(!pushState\.enabled\)/);
-  const switchStart = settings.indexOf("function handlePushSwitch()");
-  assert.ok(switchStart > 0);
-  const switchEnd = settings.indexOf("\n  }", switchStart);
-  const switchBlock = settings.slice(switchStart, switchEnd);
-  const openStart = switchBlock.indexOf('case "open-settings":');
-  const openEnd = switchBlock.indexOf('case "enable":', openStart);
-  assert.ok(openStart >= 0 && openEnd > openStart);
-  const openCase = switchBlock.slice(openStart, openEnd);
-  assert.match(openCase, /void openPushSettings\(\);/);
-  assert.doesNotMatch(openCase, /setEnabled|togglePush|pushPrompt/);
+  const prefStart = settings.indexOf("async function handlePreferenceToggle()");
+  const prefEnd = settings.indexOf("async function openPreferenceSettings()", prefStart);
+  assert.ok(prefStart > 0 && prefEnd > prefStart);
+  const prefBlock = settings.slice(prefStart, prefEnd);
+  assert.match(prefBlock, /if \(!view\.systemGranted\) \{\s*return;\s*\}/);
+  assert.match(prefBlock, /await togglePush\(!view\.checked\)/);
   const toggleStart = settings.indexOf("async function togglePush(enabled: boolean)");
   assert.ok(toggleStart > 0);
-  const toggleEnd = settings.indexOf("function handlePushSwitch", toggleStart);
+  const toggleEnd = settings.indexOf("async function handlePreferenceToggle", toggleStart);
   const toggleBlock = settings.slice(toggleStart, toggleEnd);
   assert.match(toggleBlock, /pushPrompt\.setEnabled\(enabled\)/);
-  assert.match(toggleBlock, /if \(!pushPrompt \|\| pushBusy\)/);
+  assert.match(toggleBlock, /if \(!pushPrompt \|\| !pushSupported \|\| pushBusy\)/);
 });

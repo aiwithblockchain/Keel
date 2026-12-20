@@ -519,6 +519,32 @@ pub fn request_camera_permission() -> Result<String, PlatformError> {
     })
 }
 
+pub(crate) fn microphone_permission() -> Result<String, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_string(
+            env,
+            &class,
+            "microphonePermission",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(&context)],
+        )
+    })
+}
+
+pub fn request_microphone_permission() -> Result<String, PlatformError> {
+    with_env(|env, context| {
+        let class = platform_class(env, &context)?;
+        call_static_string(
+            env,
+            &class,
+            "requestMicrophonePermission",
+            "()Ljava/lang/String;",
+            &[],
+        )
+    })
+}
+
 pub fn scan_capabilities() -> Result<String, PlatformError> {
     with_env(|env, context| {
         let class = platform_class(env, &context)?;

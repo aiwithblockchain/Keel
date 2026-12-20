@@ -30,6 +30,16 @@ pub struct MembershipStatus {
     /// no local pre-gate, the server 403 stays the only authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enforced: Option<bool>,
+    /// Active iOS StoreKit product id; omitted unless active/known/iOS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    /// true=auto-renew on, false=off; omitted when unknown/non-iOS/inactive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_renew: Option<bool>,
+    /// Target product id scheduled for the next renewal; omitted unless
+    /// active, auto_renew != Some(false), known, and different from productId.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_product_id: Option<String>,
 }
 
 /// Server response for `POST /v1/membership/app-account-token`.
@@ -96,6 +106,22 @@ impl AppStoreVerifyRequest {
         }
         Ok((key, id))
     }
+}
+
+/// Canonical account tag for pending StoreKit entries: SHA-256 of the trimmed,
+/// ASCII-lowercased address as 64 lowercase hex characters. The address itself
+/// never leaves the device through this helper.
+pub fn account_tag(address: &str) -> String {
+    use std::fmt::Write as _;
+    use sha2::{Digest, Sha256};
+
+    let canonical = address.trim().to_ascii_lowercase();
+    let digest = Sha256::digest(canonical.as_bytes());
+    let mut tag = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut tag, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    tag
 }
 
 impl MessagingService {
@@ -228,8 +254,17 @@ mod tests {
         )
         .expect("deserialize");
         assert_eq!(status.enforced, None);
+        assert_eq!(status.product_id, None);
+        assert_eq!(status.auto_renew, None);
+        assert_eq!(status.pending_product_id, None);
         let value = serde_json::to_value(&status).expect("serialize");
         assert!(value.get("enforced").is_none(), "None stays off the wire");
+        assert!(value.get("productId").is_none(), "None stays off the wire");
+        assert!(value.get("autoRenew").is_none(), "None stays off the wire");
+        assert!(
+            value.get("pendingProductId").is_none(),
+            "None stays off the wire"
+        );
 
         let enforced: MembershipStatus = serde_json::from_str(
             r#"{"active":false,"until":0,"tier":"","source":"","enforced":true}"#,
@@ -238,5 +273,43 @@ mod tests {
         assert_eq!(enforced.enforced, Some(true));
         let value = serde_json::to_value(&enforced).expect("serialize");
         assert_eq!(value.get("enforced"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn account_tag_is_canonical_sha256_hex() {
+        assert_eq!(
+            account_tag("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(account_tag("0xAbCdEf"), account_tag("0xABCDEF"));
+        assert_eq!(account_tag("  AbC  "), account_tag("abc"));
+        assert_eq!(account_tag("abc").len(), 64);
+        assert!(account_tag("abc")
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn membership_status_round_trips_optional_plan_metadata() {
+        let status: MembershipStatus = serde_json::from_str(
+            r#"{"active":true,"until":1700000000000,"tier":"annual","source":"ios","productId":"keel.membership.annual","autoRenew":true,"pendingProductId":"keel.membership.quarterly"}"#,
+        )
+        .expect("deserialize");
+        assert_eq!(status.product_id.as_deref(), Some("keel.membership.annual"));
+        assert_eq!(status.auto_renew, Some(true));
+        assert_eq!(
+            status.pending_product_id.as_deref(),
+            Some("keel.membership.quarterly")
+        );
+        let value = serde_json::to_value(&status).expect("serialize");
+        assert_eq!(
+            value.get("productId"),
+            Some(&Value::String("keel.membership.annual".to_owned()))
+        );
+        assert_eq!(value.get("autoRenew"), Some(&Value::Bool(true)));
+        assert_eq!(
+            value.get("pendingProductId"),
+            Some(&Value::String("keel.membership.quarterly".to_owned()))
+        );
     }
 }

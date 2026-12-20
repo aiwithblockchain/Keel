@@ -8,32 +8,38 @@
 //! a compiling stub: `products` returns an empty list and the mutating calls
 //! fail closed with `INTERNAL`.
 //!
-//! It also owns the `pending-membership.json` store: a failed server
-//! submission (network/503/timeout) is staged there and replayed with
-//! 30s/60s/120s/300s backoff on startup, app foreground and after a restore.
-//! Every store operation (direct submission, replay loop, account erase) is
-//! serialized by a process-wide mutex; writes use a unique `create_new` temp
-//! file with mode 0600, `sync_all`, and an atomic rename. StoreKit transactions
-//! stay unfinished until their server outcome is recorded (success, permanent
-//! rejection, or a durably staged retryable failure), then `keel_storekit_finish`
-//! finishes them by transaction or original transaction id.
+//! It also owns the `pending-membership.json` v1 store: a failed server
+//! submission (network/503/timeout/429) is staged there with its local
+//! `context`, account hash and retry floor, then replayed with
+//! 5s/15s/30s/60s/120s/300s backoff (bounded below by `retryAfterMs`) on
+//! startup, app foreground, network-gate open, restore completion, new
+//! StoreKit updates and user queries. Every store operation (direct
+//! submission, replay loop, account erase) is serialized by a process-wide
+//! mutex; writes use a unique `create_new` temp file with mode 0600,
+//! `sync_all`, and an atomic rename. StoreKit transactions stay unfinished
+//! until their server outcome is recorded (success, permanent rejection, or a
+//! durably staged retryable failure), then `keel_storekit_finish` finishes
+//! them by transaction or original transaction id.
 //!
 //! Security notes: the app account token is wrapped in `Zeroizing<String>`,
 //! validated as a UUID before it crosses FFI, never logged, and redacted from
 //! `Debug` output (Swift's transient String copy is never logged or persisted).
 //! Transactions that StoreKit cannot verify never become a `purchased` result.
-//! Pending entries only contain server transaction ids (never tokens) and live
-//! under `secure/` with owner-only permissions and file protection.
+//! Pending entries hold transaction ids and a SHA-256 account tag (never a
+//! token or plaintext address) under `secure/` with owner-only permissions and
+//! file protection. Logs carry counts and error classes only.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use keel_contracts::error::{CommandError, ErrorCode};
-use keel_session::AppStoreVerifyRequest;
+use keel_session::messaging::clock::{Clock as _, SystemClock};
+use keel_session::{AppStoreVerifyRequest, MembershipStatus};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 use zeroize::Zeroizing;
@@ -51,17 +57,26 @@ pub const MANAGE_SUBSCRIPTIONS_URL: &str = "https://apps.apple.com/account/subsc
 /// Staged App Store submissions awaiting server verification.
 pub const PENDING_MEMBERSHIP_FILE: &str = "pending-membership.json";
 
+/// Quarantine target for an unreadable `pending-membership.json` (rebuilt as
+/// an empty v1 store after the bad file is renamed here).
+pub(crate) const PENDING_QUARANTINE_FILE: &str = "pending-membership.corrupt.json";
+
 /// Shell→WebView notification that pending StoreKit transactions may be
 /// drainable now (vault unlock / network gate open / new verified update).
 pub(crate) const PENDING_TRANSACTIONS_EVENT: &str = "keel:purchases-pending";
 
-/// Retry delays (ms): 30 s → 60 s → 120 s → 300 s cap.
-pub const PENDING_RETRY_DELAYS_MS: [u64; 4] = [30_000, 60_000, 120_000, 300_000];
+/// Retry delays (ms): 5 s → 15 s → 30 s → 60 s → 120 s → 300 s cap.
+pub const PENDING_RETRY_DELAYS_MS: [u64; 6] = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
 
+const PENDING_FILE_VERSION: u32 = 1;
 const MAX_PRODUCT_ID_CHARS: usize = 100;
 const MAX_PRODUCT_IDS: usize = 10;
 const MAX_TRANSACTION_ID_CHARS: usize = 64;
 const MAX_PENDING_SUBMISSIONS: usize = 32;
+const REPLAY_EVENT_MIN_INTERVAL_MS: u64 = 2_000;
+const SUBMISSION_MIN_INTERVAL_MS: u64 = 6_000;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS: u64 = 60_000;
+const COMPLETED_SUBMISSION_TTL: Duration = Duration::from_secs(600);
 
 /// Serializes every read-modify-write of the pending-membership store across
 /// the process (direct submissions, replay loops, account erase).
@@ -69,8 +84,18 @@ static PENDING_STORE_LOCK: Mutex<()> = Mutex::new(());
 /// Distinguishes atomic temp files so concurrent writers can never truncate
 /// or rename each other's staging file.
 static PENDING_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-static REPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Incremented under `PENDING_STORE_LOCK` by every full wipe for a data
+/// directory so an in-flight direct submission cannot recreate the store
+/// after erase/duress/residual cleanup. Keyed by data dir so unrelated test
+/// directories never interfere.
+static PENDING_WIPE_EPOCHS: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
 static PURCHASES_APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+static PURCHASES_STATE: OnceLock<crate::core::CoreState> = OnceLock::new();
+static REPLAY_WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+static SUBMISSION_FLIGHT: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static SUBMISSION_PACER: OnceLock<Mutex<HashMap<String, SubmissionPacerState>>> = OnceLock::new();
+static SUBMISSION_LAST: OnceLock<Mutex<HashMap<String, LastSubmission>>> = OnceLock::new();
+static PACER_ORIGIN: OnceLock<Instant> = OnceLock::new();
 
 const PENDING_TEMP_PREFIX: &str = ".pending-membership-";
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -122,12 +147,195 @@ pub enum PurchaseResult {
     Pending,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Verified transactions returned by a restore.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseRestoreResult {
     pub transaction_ids: Vec<String>,
     pub original_transaction_ids: Vec<String>,
+    /// True when the user cancelled the App Store authentication/sync sheet.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cancelled: bool,
+}
+
+/// What initiated a pending membership submission (local-only metadata).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingMembershipKind {
+    Purchase,
+    Restore,
+    Switch,
+}
+
+/// Entitlement the user had before this pending submission (local-only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FromEntitlement {
+    Free,
+    Plus,
+}
+
+/// Local-only metadata passed with `membership_submit_appstore`; it is
+/// persisted in the pending store and never forwarded to the server body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingMembershipContext {
+    pub kind: PendingMembershipKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_entitlement: Option<FromEntitlement>,
+}
+
+/// Non-sensitive permanent failure code retained per account after its
+/// pending entry is cleared. Only these two enum values are ever persisted or
+/// returned; no transaction ids, addresses, tokens or server messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PendingMembershipLastError {
+    #[serde(rename = "INVALID_INPUT")]
+    InvalidInput,
+    #[serde(rename = "MEMBERSHIP_CONFLICT")]
+    MembershipConflict,
+}
+
+/// Read-only summary for first-screen hydration; carries no transaction ids,
+/// address or token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingMembershipSummary {
+    pub pending: bool,
+    pub count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PendingMembershipKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_entitlement: Option<FromEntitlement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<PendingMembershipLastError>,
+}
+
+impl PendingMembershipSummary {
+    fn empty() -> Self {
+        Self {
+            pending: false,
+            count: 0,
+            kind: None,
+            product_id: None,
+            from_entitlement: None,
+            started_at: None,
+            retry_after_ms: None,
+            last_error: None,
+        }
+    }
+}
+
+/// One durable pending submission. `Debug` redacts transaction ids and the
+/// account tag so an accidental log never exposes them.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingMembershipEntry {
+    pub kind: PendingMembershipKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_transaction_id: Option<String>,
+    /// SHA-256 hex of the canonical account address. `None` marks a migrated
+    /// v0 entry with no owner: it is inert (never replayed or summarized).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_tag: Option<String>,
+    #[serde(default)]
+    pub started_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_entitlement: Option<FromEntitlement>,
+    #[serde(default)]
+    pub last_attempt_at: u64,
+    #[serde(default)]
+    pub retry_after_ms: u64,
+}
+
+impl fmt::Debug for PendingMembershipEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingMembershipEntry")
+            .field("kind", &self.kind)
+            .field(
+                "transaction_id",
+                &self.transaction_id.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "original_transaction_id",
+                &self.original_transaction_id.as_ref().map(|_| "<redacted>"),
+            )
+            .field("account_tag", &self.account_tag.as_ref().map(|_| "<redacted>"))
+            .field("started_at", &self.started_at)
+            .field("product_id", &self.product_id)
+            .field("from_entitlement", &self.from_entitlement)
+            .field("last_attempt_at", &self.last_attempt_at)
+            .field("retry_after_ms", &self.retry_after_ms)
+            .finish()
+    }
+}
+
+impl PendingMembershipEntry {
+    fn request(&self) -> AppStoreVerifyRequest {
+        AppStoreVerifyRequest {
+            transaction_id: self.transaction_id.clone(),
+            original_transaction_id: self.original_transaction_id.clone(),
+        }
+    }
+
+    fn matches_account(&self, tag: &str) -> bool {
+        self.account_tag.as_deref() == Some(tag)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingStoreFile {
+    version: u32,
+    entries: Vec<PendingMembershipEntry>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    last_errors: HashMap<String, PendingMembershipLastError>,
+}
+
+/// Captured-at-start metadata for recording one submission outcome.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PendingAttempt<'a> {
+    pub account_tag: Option<&'a str>,
+    pub context: Option<&'a PendingMembershipContext>,
+    pub now_ms: u64,
+    pub wipe_epoch: u64,
+}
+
+impl Default for PendingAttempt<'_> {
+    fn default() -> Self {
+        Self {
+            account_tag: None,
+            context: None,
+            now_ms: 0,
+            wipe_epoch: 0,
+        }
+    }
+}
+
+/// What a recorded server outcome did to the pending store. `Unchanged` means
+/// the store is consistent with the outcome (nothing to remove or already
+/// absent); `Staged` means a retryable failure is durably persisted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingStoreUpdate {
+    Staged,
+    Cleared,
+    Unchanged,
 }
 
 /// A verified transaction delivered by `Transaction.updates`.
@@ -306,37 +514,362 @@ pub(crate) fn pending_path(data_dir: &Path) -> PathBuf {
         .join(PENDING_MEMBERSHIP_FILE)
 }
 
+fn pending_quarantine_path(data_dir: &Path) -> PathBuf {
+    data_dir
+        .join(crate::storage::SECURE_DIR)
+        .join(PENDING_QUARANTINE_FILE)
+}
+
 fn pending_lock() -> MutexGuard<'static, ()> {
     PENDING_STORE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Loads staged submissions. A missing file is an empty store; a malformed
-/// file fails closed instead of silently dropping a paid transaction.
-fn pending_list_locked(
-    data_dir: &Path,
-) -> Result<Vec<AppStoreVerifyRequest>, CommandError> {
+/// Canonical account tag: 64 lowercase hex characters. Task U's helper
+/// produces this shape; the shell only normalizes/validates it.
+fn normalize_account_tag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+fn validate_product_id_allowed(raw: &str) -> Result<String, CommandError> {
+    let product_id = validate_product_id(raw)?;
+    let allowed = resolve_product_ids(None)?;
+    if allowed.iter().any(|id| id == &product_id) {
+        Ok(product_id)
+    } else {
+        Err(invalid_input())
+    }
+}
+
+/// Validates the local-only context supplied with a submit. The context never
+/// crosses into the server request body.
+pub(crate) fn validate_pending_context(
+    context: Option<PendingMembershipContext>,
+) -> Result<Option<PendingMembershipContext>, CommandError> {
+    let Some(mut context) = context else {
+        return Ok(None);
+    };
+    if let Some(product_id) = context.product_id.as_deref() {
+        context.product_id = Some(validate_product_id_allowed(product_id)?);
+    }
+    Ok(Some(context))
+}
+
+fn infer_pending_kind(request: &AppStoreVerifyRequest) -> PendingMembershipKind {
+    if request.original_transaction_id.is_some() {
+        PendingMembershipKind::Restore
+    } else {
+        PendingMembershipKind::Purchase
+    }
+}
+
+fn same_entry(left: &PendingMembershipEntry, right: &PendingMembershipEntry) -> bool {
+    left.transaction_id == right.transaction_id
+        && left.original_transaction_id == right.original_transaction_id
+        && left.account_tag == right.account_tag
+}
+
+fn entry_matches_request(entry: &PendingMembershipEntry, request: &AppStoreVerifyRequest) -> bool {
+    same_submission(&entry.request(), request)
+}
+
+fn merge_entry(existing: &mut PendingMembershipEntry, incoming: PendingMembershipEntry) {
+    if existing.started_at == 0
+        || (incoming.started_at != 0 && incoming.started_at < existing.started_at)
+    {
+        existing.started_at = incoming.started_at;
+    }
+    if incoming.last_attempt_at > existing.last_attempt_at {
+        existing.last_attempt_at = incoming.last_attempt_at;
+        existing.retry_after_ms = incoming.retry_after_ms;
+    } else if incoming.last_attempt_at == existing.last_attempt_at {
+        existing.retry_after_ms = existing.retry_after_ms.max(incoming.retry_after_ms);
+    }
+    if existing.product_id.is_none() {
+        existing.product_id = incoming.product_id;
+    }
+    if existing.from_entitlement.is_none() {
+        existing.from_entitlement = incoming.from_entitlement;
+    }
+    if existing.account_tag.is_none() {
+        existing.account_tag = incoming.account_tag;
+    }
+}
+
+/// Inserts an entry, merging a same-owner duplicate. Returns false when the
+/// entry's class (owned active entries vs inert migrated v0 entries) is
+/// already at its 32-entry cap, so full inert legacy data can never block new
+/// active submissions from staging.
+fn insert_entry(entries: &mut Vec<PendingMembershipEntry>, entry: PendingMembershipEntry) -> bool {
+    if let Some(existing) = entries.iter_mut().find(|item| same_entry(item, &entry)) {
+        merge_entry(existing, entry);
+        return true;
+    }
+    let owned = entry.account_tag.is_some();
+    let count = entries
+        .iter()
+        .filter(|item| item.account_tag.is_some() == owned)
+        .count();
+    if count >= MAX_PENDING_SUBMISSIONS {
+        return false;
+    }
+    entries.push(entry);
+    true
+}
+
+fn normalize_entry(mut entry: PendingMembershipEntry) -> Option<PendingMembershipEntry> {
+    let normalized = normalize_submission(&entry.request()).ok()?;
+    entry.transaction_id = normalized.transaction_id;
+    entry.original_transaction_id = normalized.original_transaction_id;
+    if let Some(tag) = entry.account_tag.take() {
+        entry.account_tag = Some(normalize_account_tag(&tag)?);
+    }
+    if let Some(product_id) = entry.product_id.take() {
+        entry.product_id = Some(validate_product_id_allowed(&product_id).ok()?);
+    }
+    Some(entry)
+}
+
+/// Parses one v0 array item. Unknown keys (including the two DAF legacy keys)
+/// or malformed ids drop the item; valid ids become inert, ownerless entries.
+fn parse_v0_item(item: &serde_json::Value, now_ms: u64) -> Option<PendingMembershipEntry> {
+    let object = item.as_object()?;
+    if object
+        .keys()
+        .any(|key| key != "transactionId" && key != "originalTransactionId")
+    {
+        return None;
+    }
+    let transaction_id = match object.get("transactionId") {
+        None => None,
+        Some(serde_json::Value::String(value)) => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let original_transaction_id = match object.get("originalTransactionId") {
+        None => None,
+        Some(serde_json::Value::String(value)) => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let request = normalize_submission(&AppStoreVerifyRequest {
+        transaction_id,
+        original_transaction_id,
+    })
+    .ok()?;
+    let kind = infer_pending_kind(&request);
+    Some(PendingMembershipEntry {
+        kind,
+        transaction_id: request.transaction_id,
+        original_transaction_id: request.original_transaction_id,
+        account_tag: None,
+        started_at: now_ms,
+        product_id: None,
+        from_entitlement: None,
+        last_attempt_at: 0,
+        retry_after_ms: 0,
+    })
+}
+
+enum PendingParse {
+    V1 {
+        entries: Vec<PendingMembershipEntry>,
+        last_errors: HashMap<String, PendingMembershipLastError>,
+        dropped: usize,
+    },
+    V0 {
+        entries: Vec<PendingMembershipEntry>,
+        dropped: usize,
+    },
+    Corrupt,
+}
+
+fn parse_pending_text(text: &str, now_ms: u64) -> Result<PendingParse, CommandError> {
+    use serde_json::Value;
+
+    let value: Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(_) => return Ok(PendingParse::Corrupt),
+    };
+    match value {
+        Value::Array(items) => {
+            let mut entries = Vec::new();
+            let mut dropped = 0usize;
+            for item in &items {
+                let Some(entry) = parse_v0_item(item, now_ms) else {
+                    dropped += 1;
+                    continue;
+                };
+                if !insert_entry(&mut entries, entry) {
+                    dropped += 1;
+                }
+            }
+            Ok(PendingParse::V0 { entries, dropped })
+        }
+        Value::Object(object) => {
+            let version = match object.get("version") {
+                Some(Value::Number(number)) => match number.as_u64() {
+                    Some(version) => version,
+                    None => return Ok(PendingParse::Corrupt),
+                },
+                _ => return Ok(PendingParse::Corrupt),
+            };
+            if version != u64::from(PENDING_FILE_VERSION) {
+                // A future/unknown schema must not be destroyed; fail closed.
+                return Err(internal());
+            }
+            let Some(items) = object.get("entries").and_then(Value::as_array) else {
+                return Ok(PendingParse::Corrupt);
+            };
+            let mut entries = Vec::new();
+            let mut last_errors = HashMap::new();
+            let mut dropped = 0usize;
+            for item in items {
+                let Ok(entry) = serde_json::from_value::<PendingMembershipEntry>(item.clone())
+                else {
+                    dropped += 1;
+                    continue;
+                };
+                let Some(entry) = normalize_entry(entry) else {
+                    dropped += 1;
+                    continue;
+                };
+                if !insert_entry(&mut entries, entry) {
+                    dropped += 1;
+                }
+            }
+            match object.get("lastErrors") {
+                None => {}
+                Some(Value::Object(map)) => {
+                    for (raw_tag, raw_code) in map {
+                        let Some(tag) = normalize_account_tag(raw_tag) else {
+                            dropped += 1;
+                            continue;
+                        };
+                        let Ok(code) =
+                            serde_json::from_value::<PendingMembershipLastError>(raw_code.clone())
+                        else {
+                            dropped += 1;
+                            continue;
+                        };
+                        last_errors.insert(tag, code);
+                    }
+                }
+                Some(_) => dropped += 1,
+            }
+            Ok(PendingParse::V1 {
+                entries,
+                last_errors,
+                dropped,
+            })
+        }
+        _ => Ok(PendingParse::Corrupt),
+    }
+}
+
+fn quarantine_corrupt_locked(data_dir: &Path) -> Result<(), CommandError> {
+    let path = pending_path(data_dir);
+    let quarantine = pending_quarantine_path(data_dir);
+    let parent = path.parent().ok_or_else(internal)?;
+    ensure_pending_parent(parent)?;
+    match std::fs::remove_file(&quarantine) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(internal()),
+    }
+    std::fs::rename(&path, &quarantine).map_err(|_| internal())?;
+    pending_write_locked(data_dir, &[], &HashMap::new())?;
+    Ok(())
+}
+
+/// Loads the pending store under the process mutex. A v0 array is migrated
+/// to v1 (valid ids stay inert and ownerless); a corrupt file is renamed to
+/// the quarantine path and rebuilt as an empty v1 store. Invalid v1 items or
+/// lastErrors entries are dropped with a count-only log and rewritten.
+fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, CommandError> {
+    let empty = || PendingStoreFile {
+        version: PENDING_FILE_VERSION,
+        entries: Vec::new(),
+        last_errors: HashMap::new(),
+    };
     let path = pending_path(data_dir);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(empty()),
         Err(_) => return Err(internal()),
     };
-    let raw: Vec<AppStoreVerifyRequest> = serde_json::from_str(&text).map_err(|_| internal())?;
-    let mut entries = Vec::with_capacity(raw.len());
-    for item in raw {
-        let normalized = normalize_submission(&item).map_err(|_| internal())?;
-        if !entries.contains(&normalized) && entries.len() < MAX_PENDING_SUBMISSIONS {
-            entries.push(normalized);
+    match parse_pending_text(&text, now_ms)? {
+        PendingParse::V1 {
+            entries,
+            last_errors,
+            dropped,
+        } => {
+            if dropped > 0 {
+                pending_write_locked(data_dir, &entries, &last_errors)?;
+                crate::core::log_warn(&format!(
+                    "membership pending store dropped {dropped} invalid entries"
+                ));
+            }
+            Ok(PendingStoreFile {
+                version: PENDING_FILE_VERSION,
+                entries,
+                last_errors,
+            })
+        }
+        PendingParse::V0 { entries, dropped } => {
+            pending_write_locked(data_dir, &entries, &HashMap::new())?;
+            if dropped > 0 {
+                crate::core::log_warn(&format!(
+                    "membership pending store v0 migration dropped {dropped} invalid entries"
+                ));
+            }
+            Ok(PendingStoreFile {
+                version: PENDING_FILE_VERSION,
+                entries,
+                last_errors: HashMap::new(),
+            })
+        }
+        PendingParse::Corrupt => {
+            quarantine_corrupt_locked(data_dir)?;
+            crate::core::log_warn("membership pending store corrupt; quarantined and rebuilt empty");
+            Ok(empty())
         }
     }
-    Ok(entries)
 }
 
-pub(crate) fn pending_list(data_dir: &Path) -> Result<Vec<AppStoreVerifyRequest>, CommandError> {
+fn load_entries_locked(
+    data_dir: &Path,
+    now_ms: u64,
+) -> Result<Vec<PendingMembershipEntry>, CommandError> {
+    Ok(load_store_locked(data_dir, now_ms)?.entries)
+}
+
+#[cfg(test)]
+fn pending_list_at(data_dir: &Path, now_ms: u64) -> Result<Vec<PendingMembershipEntry>, CommandError> {
     let _guard = pending_lock();
-    pending_list_locked(data_dir)
+    load_entries_locked(data_dir, now_ms)
+}
+
+#[cfg(test)]
+pub(crate) fn pending_list(data_dir: &Path) -> Result<Vec<PendingMembershipEntry>, CommandError> {
+    let now = SystemClock::new().now_ms();
+    pending_list_at(data_dir, now)
+}
+
+fn pending_list_for_account(
+    data_dir: &Path,
+    account_tag: &str,
+    now_ms: u64,
+) -> Result<Vec<PendingMembershipEntry>, CommandError> {
+    let _guard = pending_lock();
+    let entries = load_entries_locked(data_dir, now_ms)?;
+    Ok(entries
+        .into_iter()
+        .filter(|entry| entry.matches_account(account_tag))
+        .collect())
 }
 
 fn ensure_pending_parent(parent: &Path) -> Result<(), CommandError> {
@@ -356,12 +889,18 @@ fn ensure_pending_parent(parent: &Path) -> Result<(), CommandError> {
 
 fn pending_write_locked(
     data_dir: &Path,
-    entries: &[AppStoreVerifyRequest],
+    entries: &[PendingMembershipEntry],
+    last_errors: &HashMap<String, PendingMembershipLastError>,
 ) -> Result<(), CommandError> {
     let path = pending_path(data_dir);
     let parent = path.parent().ok_or_else(internal)?;
     ensure_pending_parent(parent)?;
-    let text = serde_json::to_vec(entries).map_err(|_| internal())?;
+    let file = PendingStoreFile {
+        version: PENDING_FILE_VERSION,
+        entries: entries.to_vec(),
+        last_errors: last_errors.clone(),
+    };
+    let text = serde_json::to_vec(&file).map_err(|_| internal())?;
     let sequence = PENDING_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(
         "{PENDING_TEMP_PREFIX}{}-{sequence}.tmp",
@@ -401,74 +940,126 @@ fn pending_write_locked(
     Ok(())
 }
 
-fn pending_add_locked(
+fn pending_kind_priority(kind: PendingMembershipKind) -> u8 {
+    match kind {
+        PendingMembershipKind::Switch => 0,
+        PendingMembershipKind::Restore => 1,
+        PendingMembershipKind::Purchase => 2,
+    }
+}
+
+/// Deterministic tie-break key used only internally for summary selection;
+/// never serialized or returned.
+fn pending_entry_tiebreak(entry: &PendingMembershipEntry) -> (&str, &str) {
+    (
+        entry.transaction_id.as_deref().unwrap_or(""),
+        entry.original_transaction_id.as_deref().unwrap_or(""),
+    )
+}
+
+/// Read-only summary for the currently logged-in account. A store read/parse
+/// failure is returned (fail closed) rather than reported as `pending:false`;
+/// when no account is available the file is left untouched and the summary is
+/// empty. The displayed fields come from the earliest `startedAt` matching
+/// entry (ties: switch > restore > purchase, then a deterministic key);
+/// `retryAfterMs` is the minimum remaining floor across all matching entries.
+/// No transaction ids, address or token ever leave this function.
+pub(crate) fn pending_membership_summary(
     data_dir: &Path,
-    request: &AppStoreVerifyRequest,
-) -> Result<(), CommandError> {
-    let normalized = normalize_submission(request)?;
-    let mut entries = pending_list_locked(data_dir)?;
-    if entries
+    account_tag: Option<&str>,
+) -> Result<PendingMembershipSummary, CommandError> {
+    let now_ms = SystemClock::new().now_ms();
+    let _guard = pending_lock();
+    let store = load_store_locked(data_dir, now_ms)?;
+    let Some(tag) = account_tag.and_then(normalize_account_tag) else {
+        return Ok(PendingMembershipSummary::empty());
+    };
+    let last_error = store.last_errors.get(&tag).copied();
+    let mut matching: Vec<&PendingMembershipEntry> = store
+        .entries
         .iter()
-        .any(|entry| same_submission(entry, &normalized))
-    {
+        .filter(|entry| entry.matches_account(&tag))
+        .collect();
+    if matching.is_empty() {
+        return Ok(PendingMembershipSummary {
+            last_error,
+            ..PendingMembershipSummary::empty()
+        });
+    }
+    matching.sort_by(|left, right| {
+        left.started_at
+            .cmp(&right.started_at)
+            .then_with(|| {
+                pending_kind_priority(left.kind).cmp(&pending_kind_priority(right.kind))
+            })
+            .then_with(|| pending_entry_tiebreak(left).cmp(&pending_entry_tiebreak(right)))
+    });
+    let first = matching[0];
+    let retry_after_ms = matching
+        .iter()
+        .map(|entry| pending_remaining_retry_ms(entry, now_ms))
+        .min()
+        .unwrap_or(0);
+    Ok(PendingMembershipSummary {
+        pending: true,
+        count: matching.len(),
+        kind: Some(first.kind),
+        product_id: first.product_id.clone(),
+        from_entitlement: first.from_entitlement,
+        started_at: Some(first.started_at),
+        retry_after_ms: Some(retry_after_ms),
+        last_error,
+    })
+}
+
+/// Clears the retained permanent failure code for one account (new purchase
+/// or restore initiation). Other accounts' codes stay untouched; a missing
+/// code is a no-op.
+pub(crate) fn clear_last_error(
+    data_dir: &Path,
+    account_tag: Option<&str>,
+) -> Result<(), CommandError> {
+    let Some(tag) = account_tag.and_then(normalize_account_tag) else {
         return Ok(());
-    }
-    if entries.len() >= MAX_PENDING_SUBMISSIONS {
-        return Err(internal());
-    }
-    entries.push(normalized);
-    pending_write_locked(data_dir, &entries)
-}
-
-#[cfg(test)]
-pub(crate) fn pending_add(
-    data_dir: &Path,
-    request: &AppStoreVerifyRequest,
-) -> Result<(), CommandError> {
+    };
+    let now_ms = SystemClock::new().now_ms();
     let _guard = pending_lock();
-    pending_add_locked(data_dir, request)
-}
-
-fn pending_remove_locked(
-    data_dir: &Path,
-    request: &AppStoreVerifyRequest,
-) -> Result<(), CommandError> {
-    let normalized = normalize_submission(request)?;
-    let mut entries = pending_list_locked(data_dir)?;
-    let before = entries.len();
-    entries.retain(|entry| !same_submission(entry, &normalized));
-    if entries.len() == before {
-        return Ok(());
+    let mut store = load_store_locked(data_dir, now_ms)?;
+    if store.last_errors.remove(&tag).is_some() {
+        pending_write_locked(data_dir, &store.entries, &store.last_errors)?;
+        emit_pending_event();
     }
-    pending_write_locked(data_dir, &entries)
+    Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn pending_remove(
-    data_dir: &Path,
-    request: &AppStoreVerifyRequest,
-) -> Result<(), CommandError> {
-    let _guard = pending_lock();
-    pending_remove_locked(data_dir, request)
-}
-
-/// Cancels any in-flight pending replay loop.
+/// Cancels any in-flight pending replay loop (background/logout/erase).
 pub(crate) fn cancel_replay() {
-    REPLAY_GENERATION.fetch_add(1, Ordering::SeqCst);
+    REPLAY_CONTROL.cancel();
 }
 
-/// Removes the pending store and all of its temp files under the process lock,
-/// cancelling any replay loop first. Missing files count as success. Used by
-/// account erase/duress wipe so a retired account can never replay a staged
-/// transaction under a later login or address.
+/// Removes the pending store, its quarantine file and all temp files under the
+/// process lock, cancelling any replay loop first. Missing files count as
+/// success. Used by account erase/duress wipe/startup residual cleanup so a
+/// retired account can never replay a staged transaction under a later login.
 pub(crate) fn clear_pending_store(data_dir: &Path) -> Result<(), CommandError> {
     cancel_replay();
     let _guard = pending_lock();
+    {
+        let mut epochs = PENDING_WIPE_EPOCHS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let epoch = epochs.entry(data_dir.to_path_buf()).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+    }
     let path = pending_path(data_dir);
-    match std::fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(internal()),
+    let quarantine = pending_quarantine_path(data_dir);
+    for target in [&path, &quarantine] {
+        match std::fs::remove_file(target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(internal()),
+        }
     }
     let Some(parent) = path.parent() else {
         return Err(internal());
@@ -511,6 +1102,19 @@ pub(crate) fn clear_pending_store(data_dir: &Path) -> Result<(), CommandError> {
     }
 }
 
+/// Snapshot of the wipe epoch captured when a submission starts. A full wipe
+/// increments it under the store lock, so an older in-flight submission can
+/// never write the store back after erase/duress/residual cleanup.
+pub(crate) fn pending_wipe_epoch(data_dir: &Path) -> u64 {
+    PENDING_WIPE_EPOCHS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(data_dir)
+        .copied()
+        .unwrap_or(0)
+}
+
 /// Only validation and binding conflicts are permanent; every other failure
 /// (network/503/timeout, locked vault, session not ready, rate limit) keeps
 /// the transaction staged for a later replay.
@@ -521,45 +1125,143 @@ pub(crate) fn submission_is_retryable(error: &CommandError) -> bool {
     )
 }
 
-/// Records a server submission outcome in the pending store under the process
-/// mutex. A success or a permanent rejection clears any matching entry; a
-/// retryable failure stages it. Returns `Ok(true)` only when the transaction
-/// is durably staged (and a replay should be scheduled). Any store failure is
-/// returned, never silently treated as staged.
+/// 429 responses always carry a cooldown even when the transport omitted
+/// `retryAfterMs`; other errors keep only the server-provided floor.
+pub(crate) fn effective_retry_after_ms(error: &CommandError) -> Option<u64> {
+    if error.code == ErrorCode::RateLimited {
+        Some(error.retry_after_ms.unwrap_or(DEFAULT_RATE_LIMIT_COOLDOWN_MS))
+    } else {
+        error.retry_after_ms
+    }
+}
+
+/// Records a server submission outcome under the process mutex. A success or
+/// permanent rejection removes matching entries for the captured account tag;
+/// a retryable failure stages/updates the entry with `lastAttemptAt` and the
+/// server's `retryAfterMs` (clearing a stale floor when the new error has
+/// none; 429 without a value uses the default cooldown). Emits
+/// `keel:purchases-pending` on every recorded outcome (staging, clear,
+/// permanent failure or retry-state update; no sensitive payload). Returns
+/// `Ok(Staged)` only when the transaction is durably staged; `Ok(Cleared)` or
+/// `Ok(Unchanged)` when the store is consistent with the outcome. Any store
+/// failure is returned, never silently treated as success.
 pub(crate) fn record_submission_outcome<T>(
     data_dir: &Path,
     request: &AppStoreVerifyRequest,
+    attempt: PendingAttempt<'_>,
     outcome: &Result<T, CommandError>,
-) -> Result<bool, CommandError> {
-    let _guard = pending_lock();
+) -> Result<PendingStoreUpdate, CommandError> {
     let normalized = normalize_submission(request)?;
-    match outcome {
+    let account_tag = match attempt.account_tag {
+        Some(raw) => Some(normalize_account_tag(raw).ok_or_else(invalid_input)?),
+        None => None,
+    };
+    let context = validate_pending_context(attempt.context.cloned())?;
+    let Some(account_tag) = account_tag else {
+        // No logged-in session identity: never create an unowned entry and
+        // never mutate or clear inert migrated v0 entries.
+        return Ok(PendingStoreUpdate::Unchanged);
+    };
+    let _guard = pending_lock();
+    if pending_wipe_epoch(data_dir) != attempt.wipe_epoch {
+        // A full wipe happened while the request was in flight; never
+        // resurrect the store for a retired account.
+        return Err(internal());
+    }
+    let mut store = load_store_locked(data_dir, attempt.now_ms)?;
+    let owner_matches = |entry: &PendingMembershipEntry| {
+        entry.account_tag.as_deref() == Some(account_tag.as_str())
+            && entry_matches_request(entry, &normalized)
+    };
+    let update = match outcome {
         Ok(_) => {
-            pending_remove_locked(data_dir, &normalized)?;
-            Ok(false)
+            let before = store.entries.len();
+            store.entries.retain(|entry| !owner_matches(entry));
+            let removed = store.entries.len() != before;
+            let cleared_error = store.last_errors.remove(&account_tag).is_some();
+            if removed || cleared_error {
+                pending_write_locked(data_dir, &store.entries, &store.last_errors)?;
+                PendingStoreUpdate::Cleared
+            } else {
+                PendingStoreUpdate::Unchanged
+            }
         }
         Err(error) if submission_is_retryable(error) => {
-            pending_add_locked(data_dir, &normalized)?;
-            Ok(true)
+            let retry_after_ms = effective_retry_after_ms(error).unwrap_or(0);
+            if let Some(existing) = store.entries.iter_mut().find(|entry| owner_matches(entry)) {
+                existing.last_attempt_at = attempt.now_ms;
+                existing.retry_after_ms = retry_after_ms;
+                if let Some(context) = &context {
+                    existing.kind = context.kind;
+                    existing.product_id = context.product_id.clone();
+                    existing.from_entitlement = context.from_entitlement;
+                }
+            } else {
+                let active_count = store
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.account_tag.is_some())
+                    .count();
+                if active_count >= MAX_PENDING_SUBMISSIONS {
+                    return Err(internal());
+                }
+                let kind = context
+                    .as_ref()
+                    .map(|context| context.kind)
+                    .unwrap_or_else(|| infer_pending_kind(&normalized));
+                store.entries.push(PendingMembershipEntry {
+                    kind,
+                    transaction_id: normalized.transaction_id.clone(),
+                    original_transaction_id: normalized.original_transaction_id.clone(),
+                    account_tag: Some(account_tag.clone()),
+                    started_at: attempt.now_ms,
+                    product_id: context.as_ref().and_then(|context| context.product_id.clone()),
+                    from_entitlement: context
+                        .as_ref()
+                        .and_then(|context| context.from_entitlement),
+                    last_attempt_at: attempt.now_ms,
+                    retry_after_ms,
+                });
+            }
+            pending_write_locked(data_dir, &store.entries, &store.last_errors)?;
+            PendingStoreUpdate::Staged
         }
-        Err(_) => {
-            pending_remove_locked(data_dir, &normalized)?;
-            Ok(false)
+        Err(error) => {
+            let before = store.entries.len();
+            store.entries.retain(|entry| !owner_matches(entry));
+            let removed = store.entries.len() != before;
+            let code = match error.code {
+                ErrorCode::InvalidInput => PendingMembershipLastError::InvalidInput,
+                ErrorCode::MembershipConflict => PendingMembershipLastError::MembershipConflict,
+                _ => return Err(internal()),
+            };
+            let previous = store.last_errors.insert(account_tag.clone(), code);
+            if removed || previous != Some(code) {
+                pending_write_locked(data_dir, &store.entries, &store.last_errors)?;
+                PendingStoreUpdate::Cleared
+            } else {
+                PendingStoreUpdate::Unchanged
+            }
         }
-    }
+    };
+    emit_pending_event();
+    Ok(update)
 }
 
 /// StoreKit `finish()` policy: finish after a server success, after a
 /// permanent rejection, or after a retryable failure has been durably staged.
-/// A retryable failure that could not be staged stays unfinished so StoreKit
-/// redelivers it through `Transaction.unfinished`/`Transaction.updates`.
+/// Any store failure (including clearing an existing entry after success or a
+/// permanent rejection) leaves the transaction unfinished so StoreKit
+/// redelivers it and the store converges; a retryable failure that could not
+/// be staged likewise stays unfinished.
 pub(crate) fn should_finish_submission<T>(
     outcome: &Result<T, CommandError>,
-    staged: bool,
+    record: &Result<PendingStoreUpdate, CommandError>,
 ) -> bool {
     match outcome {
-        Ok(_) => true,
-        Err(error) => !submission_is_retryable(error) || staged,
+        Ok(_) => record.is_ok(),
+        Err(error) if !submission_is_retryable(error) => record.is_ok(),
+        Err(_) => matches!(record, Ok(PendingStoreUpdate::Staged)),
     }
 }
 
@@ -589,6 +1291,62 @@ pub(crate) fn pending_retry_delay_ms(attempt: u32) -> u64 {
     PENDING_RETRY_DELAYS_MS[index]
 }
 
+/// Remaining floor from a persisted server `retryAfterMs`, relative to the
+/// persisted `lastAttemptAt` (cold-start safe).
+pub(crate) fn pending_remaining_retry_ms(entry: &PendingMembershipEntry, now_ms: u64) -> u64 {
+    if entry.retry_after_ms == 0 {
+        return 0;
+    }
+    let elapsed = now_ms.saturating_sub(entry.last_attempt_at);
+    entry.retry_after_ms.saturating_sub(elapsed)
+}
+
+/// Delay before the next replay pass. Strategy backoff is capped at 300 s;
+/// the server retry floor is never truncated. Event-triggered passes skip the
+/// strategy tier but keep the retry floor and a 2 s minimum interval.
+/// `apply_strategy` is false only for a floor re-wait after a pass deadline
+/// has already served the strategy tier for the current attempt.
+pub(crate) fn pending_replay_wait_ms(
+    attempt: u32,
+    retry_remaining_ms: u64,
+    event_trigger: bool,
+    since_last_pass_ms: Option<u64>,
+    apply_strategy: bool,
+) -> u64 {
+    let strategy = if event_trigger || !apply_strategy {
+        0
+    } else {
+        pending_retry_delay_ms(attempt)
+    };
+    let event_floor = if event_trigger {
+        REPLAY_EVENT_MIN_INTERVAL_MS.saturating_sub(since_last_pass_ms.unwrap_or(u64::MAX))
+    } else {
+        0
+    };
+    strategy.max(retry_remaining_ms).max(event_floor)
+}
+
+/// Minimum remaining server retry floor across pending entries (0 when any
+/// entry is due now or carries no floor).
+fn pending_min_remaining_retry_ms(entries: &[PendingMembershipEntry], now_ms: u64) -> u64 {
+    entries
+        .iter()
+        .map(|entry| pending_remaining_retry_ms(entry, now_ms))
+        .min()
+        .unwrap_or(0)
+}
+
+/// Entries whose own server retry floor has expired at `now_ms`.
+fn due_pending_entries(
+    entries: Vec<PendingMembershipEntry>,
+    now_ms: u64,
+) -> Vec<PendingMembershipEntry> {
+    entries
+        .into_iter()
+        .filter(|entry| pending_remaining_retry_ms(entry, now_ms) == 0)
+        .collect()
+}
+
 /// Cancels any in-flight pending replay loop (called when the app backgrounds).
 pub(crate) fn on_background() {
     cancel_replay();
@@ -605,88 +1363,505 @@ pub(crate) fn emit_pending_event() {
 
 #[cfg(target_os = "ios")]
 extern "C" fn storekit_updates_available() {
+    if let Some(state) = PURCHASES_STATE.get() {
+        request_replay(state.clone());
+    }
     emit_pending_event();
 }
 
-/// Starts (or restarts) the pending submission replay loop. Any earlier loop
-/// observes the bumped generation and exits after its current await without
-/// touching the store or finishing its transaction; the new loop replays.
+/// Single-flight replay coordinator. `generation` is bumped only by
+/// cancellation (background/logout/erase); event triggers coalesce through
+/// `request_seq` and wake the one worker instead of spawning a second loop.
+struct ReplayControl {
+    generation: AtomicU64,
+    request_seq: AtomicU64,
+    event_trigger: AtomicBool,
+    reset_strategy: AtomicBool,
+    running: AtomicBool,
+}
+
+impl ReplayControl {
+    const fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            request_seq: AtomicU64::new(0),
+            event_trigger: AtomicBool::new(false),
+            reset_strategy: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+        }
+    }
+
+    fn cancel(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        wake_replay();
+    }
+
+    fn request_event(&self) {
+        self.event_trigger.store(true, Ordering::SeqCst);
+        self.reset_strategy.store(true, Ordering::SeqCst);
+        self.request_seq.fetch_add(1, Ordering::SeqCst);
+        wake_replay();
+    }
+
+    fn schedule(&self) {
+        self.reset_strategy.store(true, Ordering::SeqCst);
+        self.request_seq.fetch_add(1, Ordering::SeqCst);
+        wake_replay();
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn request_seq(&self) -> u64 {
+        self.request_seq.load(Ordering::SeqCst)
+    }
+
+    fn has_pending_signal(&self) -> bool {
+        self.event_trigger.load(Ordering::SeqCst) || self.reset_strategy.load(Ordering::SeqCst)
+    }
+
+    fn take_event_trigger(&self) -> bool {
+        self.event_trigger.swap(false, Ordering::SeqCst)
+    }
+
+    fn take_reset_strategy(&self) -> bool {
+        self.reset_strategy.swap(false, Ordering::SeqCst)
+    }
+
+    fn begin_worker(&self) -> bool {
+        self.running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    fn finish_worker(&self) {
+        self.running.store(false, Ordering::SeqCst);
+    }
+}
+
+static REPLAY_CONTROL: ReplayControl = ReplayControl::new();
+
+fn wake_replay() {
+    REPLAY_WAKE
+        .get_or_init(tokio::sync::Notify::new)
+        .notify_one();
+}
+
+/// Current replay generation. Submissions capture it before waiting on the
+/// pacer and re-check before the HTTP call so a logout/switch/background
+/// cancellation cannot send an old account's transaction with new credentials.
+pub(crate) fn replay_generation() -> u64 {
+    REPLAY_CONTROL.generation()
+}
+
+fn start_replay_worker(state: crate::core::CoreState) {
+    let generation = REPLAY_CONTROL.generation();
+    if REPLAY_CONTROL.begin_worker() {
+        if REPLAY_CONTROL.generation() != generation {
+            REPLAY_CONTROL.finish_worker();
+            return;
+        }
+        tauri::async_runtime::spawn(run_pending_replay(state, generation));
+    }
+}
+
+#[cfg(test)]
+static REPLAY_EVENT_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn replay_event_requests_for_test() -> u64 {
+    REPLAY_EVENT_REQUESTS.load(Ordering::SeqCst)
+}
+
+/// Event-triggered replay: foreground, network-gate open, restore completion,
+/// new StoreKit update or user query. Coalesces with an in-flight worker,
+/// resets the strategy tier and wakes the loop without cancelling it.
 pub(crate) fn request_replay(state: crate::core::CoreState) {
-    let generation = REPLAY_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    tauri::async_runtime::spawn(run_pending_replay(state, generation));
+    #[cfg(test)]
+    REPLAY_EVENT_REQUESTS.fetch_add(1, Ordering::SeqCst);
+    REPLAY_CONTROL.request_event();
+    start_replay_worker(state);
+}
+
+/// Schedule replay after a direct submission staged a retryable failure. The
+/// first pass waits the 5 s strategy step (or the server retry floor), not an
+/// immediate event retry.
+pub(crate) fn schedule_replay(state: crate::core::CoreState) {
+    REPLAY_CONTROL.schedule();
+    start_replay_worker(state);
 }
 
 async fn run_pending_replay(state: crate::core::CoreState, generation: u64) {
+    let seen_seq = run_pending_replay_loop(&state, generation).await;
+    REPLAY_CONTROL.finish_worker();
+    if REPLAY_CONTROL.request_seq() != seen_seq {
+        start_replay_worker(state);
+    }
+}
+
+async fn run_pending_replay_loop(
+    state: &crate::core::CoreState,
+    generation: u64,
+) -> u64 {
     let mut attempt: u32 = 0;
+    let mut apply_strategy = true;
+    let mut last_pass_at: Option<Instant> = None;
+    let mut seen_seq = REPLAY_CONTROL.request_seq();
     loop {
-        if REPLAY_GENERATION.load(Ordering::SeqCst) != generation {
-            return;
+        if REPLAY_CONTROL.generation() != generation {
+            return seen_seq;
         }
+        let event = REPLAY_CONTROL.take_event_trigger();
+        let reset = REPLAY_CONTROL.take_reset_strategy();
+        if event || reset {
+            attempt = 0;
+            apply_strategy = true;
+        }
+        let seq = REPLAY_CONTROL.request_seq();
+        seen_seq = seq;
         let Ok(data_dir) = state.app_data_dir() else {
             crate::core::log_warn("membership pending replay skipped: data directory unavailable");
-            return;
+            return seen_seq;
         };
-        let pending = match pending_list(&data_dir) {
+        let Some(account_tag) = state.current_account_tag().await else {
+            // Locked/logged out: nonmatching entries stay untouched on disk.
+            return seen_seq;
+        };
+        if REPLAY_CONTROL.generation() != generation {
+            return seen_seq;
+        }
+        if REPLAY_CONTROL.request_seq() != seq || REPLAY_CONTROL.has_pending_signal() {
+            continue;
+        }
+        let now_wall = SystemClock::new().now_ms();
+        let pending = match pending_list_for_account(&data_dir, &account_tag, now_wall) {
             Ok(pending) => pending,
             Err(_) => {
                 crate::core::log_warn("membership pending replay stopped: store unreadable");
-                return;
+                return seen_seq;
             }
         };
         if pending.is_empty() {
-            return;
+            return seen_seq;
         }
-        // Strict 30/60/120/300 s schedule before every replay pass, including
-        // the first pass after a direct submission staged a retryable failure.
-        let delay = pending_retry_delay_ms(attempt);
-        tokio::time::sleep(Duration::from_millis(delay)).await;
-        if REPLAY_GENERATION.load(Ordering::SeqCst) != generation {
-            return;
+        let retry_remaining = pending_min_remaining_retry_ms(&pending, now_wall);
+        let since_last_pass = last_pass_at.map(|at| {
+            u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)
+        });
+        let wait_ms =
+            pending_replay_wait_ms(attempt, retry_remaining, event, since_last_pass, apply_strategy);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+        let mut recompute = false;
+        loop {
+            if REPLAY_CONTROL.generation() != generation {
+                return seen_seq;
+            }
+            if REPLAY_CONTROL.request_seq() != seq || REPLAY_CONTROL.has_pending_signal() {
+                recompute = true;
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline - now;
+            let _ = tokio::time::timeout(
+                remaining,
+                REPLAY_WAKE.get_or_init(tokio::sync::Notify::new).notified(),
+            )
+            .await;
         }
-        let pending = match pending_list(&data_dir) {
+        if REPLAY_CONTROL.generation() != generation {
+            return seen_seq;
+        }
+        if recompute {
+            apply_strategy = true;
+            continue;
+        }
+        if REPLAY_CONTROL.request_seq() != seq || REPLAY_CONTROL.has_pending_signal() {
+            apply_strategy = true;
+            continue;
+        }
+        // Refetch after the wait: the store or retry deadlines may have moved.
+        let now_wall = SystemClock::new().now_ms();
+        let pending = match pending_list_for_account(&data_dir, &account_tag, now_wall) {
             Ok(pending) => pending,
             Err(_) => {
                 crate::core::log_warn("membership pending replay stopped: store unreadable");
-                return;
+                return seen_seq;
             }
         };
         if pending.is_empty() {
-            return;
+            return seen_seq;
         }
-        for entry in pending {
-            if REPLAY_GENERATION.load(Ordering::SeqCst) != generation {
-                return;
+        let retry_remaining = pending_min_remaining_retry_ms(&pending, now_wall);
+        if retry_remaining > 0 {
+            // A newer entry or clock movement pushed the floor out; re-wait
+            // only for the remaining floor (the strategy tier for this pass
+            // was already served) without counting a failed pass.
+            apply_strategy = false;
+            continue;
+        }
+        apply_strategy = true;
+        let pass_started = Instant::now();
+        last_pass_at = Some(pass_started);
+        for entry in due_pending_entries(pending, now_wall) {
+            if REPLAY_CONTROL.generation() != generation {
+                return seen_seq;
             }
-            let outcome = state.membership_submit_appstore(entry.clone()).await;
+            let request = entry.request();
+            let wipe_epoch = pending_wipe_epoch(&data_dir);
+            let outcome = match submit_appstore_paced(
+                state,
+                request.clone(),
+                entry.account_tag.as_deref(),
+                generation,
+            )
+            .await
+            {
+                PacedSubmitOutcome::Done(outcome) => outcome,
+                PacedSubmitOutcome::Superseded => return seen_seq,
+            };
             // A superseded loop must not record a stale outcome (or finish the
             // transaction) after a newer replay generation took over.
-            if REPLAY_GENERATION.load(Ordering::SeqCst) != generation {
-                return;
+            if REPLAY_CONTROL.generation() != generation {
+                return seen_seq;
             }
-            let staged = match record_submission_outcome(&data_dir, &entry, &outcome) {
-                Ok(staged) => staged,
-                Err(_) => {
-                    crate::core::log_warn("membership pending store update failed");
-                    false
-                }
-            };
-            if should_finish_submission(&outcome, staged) {
-                finish_submission(&entry).await;
+            let now_wall = SystemClock::new().now_ms();
+            let record = record_submission_outcome(
+                &data_dir,
+                &request,
+                PendingAttempt {
+                    account_tag: entry.account_tag.as_deref(),
+                    context: None,
+                    now_ms: now_wall,
+                    wipe_epoch,
+                },
+                &outcome,
+            );
+            if record.is_err() {
+                crate::core::log_warn("membership pending store update failed");
             }
-            if REPLAY_GENERATION.load(Ordering::SeqCst) != generation {
-                return;
+            if should_finish_submission(&outcome, &record) {
+                finish_submission(&request).await;
             }
-        }
-        match pending_list(&data_dir) {
-            Ok(left) if left.is_empty() => return,
-            Ok(_) => {}
-            Err(_) => {
-                crate::core::log_warn("membership pending replay stopped: store unreadable");
-                return;
+            if REPLAY_CONTROL.generation() != generation {
+                return seen_seq;
             }
         }
         attempt = attempt.saturating_add(1);
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SubmissionPacerState {
+    last_post_at_ms: Option<u64>,
+    cooldown_until_ms: u64,
+}
+
+fn pacer_wait_ms(state: &SubmissionPacerState, now_ms: u64) -> u64 {
+    let interval_wait = state
+        .last_post_at_ms
+        .map(|last| {
+            last.saturating_add(SUBMISSION_MIN_INTERVAL_MS)
+                .saturating_sub(now_ms)
+        })
+        .unwrap_or(0);
+    let cooldown_wait = state.cooldown_until_ms.saturating_sub(now_ms);
+    interval_wait.max(cooldown_wait)
+}
+
+fn pacer_record_post(state: &mut SubmissionPacerState, now_ms: u64) {
+    state.last_post_at_ms = Some(now_ms);
+}
+
+fn pacer_record_rate_limit(state: &mut SubmissionPacerState, now_ms: u64, retry_after_ms: u64) {
+    state.cooldown_until_ms = state
+        .cooldown_until_ms
+        .max(now_ms.saturating_add(retry_after_ms));
+}
+
+fn pacer_now_ms() -> u64 {
+    let origin = PACER_ORIGIN.get_or_init(Instant::now);
+    u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Completed submission cached per account + transaction id for in-flight
+/// overlap dedupe (purchase result, restore and Transaction.updates drain all
+/// funnel here). A map keyed by the dedupe key prevents an interleaved
+/// submission for another transaction from evicting an overlapping waiter.
+struct LastSubmission {
+    outcome: Result<MembershipStatus, CommandError>,
+    completed_at: Instant,
+}
+
+#[derive(Debug)]
+pub(crate) enum PacedSubmitOutcome {
+    Done(Result<MembershipStatus, CommandError>),
+    /// A logout/switch/background/wipe cancelled this submission while it was
+    /// waiting on the pacer; no HTTP request was sent and the caller must not
+    /// record/finish it.
+    Superseded,
+}
+
+fn submission_dedupe_key(
+    account_tag: Option<&str>,
+    request: &AppStoreVerifyRequest,
+) -> Option<String> {
+    let normalized = normalize_submission(request).ok()?;
+    let (kind, id) = match (
+        normalized.transaction_id.as_deref(),
+        normalized.original_transaction_id.as_deref(),
+    ) {
+        (Some(id), None) => ("t", id),
+        (None, Some(id)) => ("o", id),
+        _ => return None,
+    };
+    Some(format!("{}|{kind}|{id}", account_tag.unwrap_or("")))
+}
+
+fn reuse_last_submission(
+    last: &HashMap<String, LastSubmission>,
+    key: &str,
+    requested_at: Instant,
+) -> Option<Result<MembershipStatus, CommandError>> {
+    let last = last.get(key)?;
+    if last.completed_at >= requested_at {
+        Some(last.outcome.clone())
+    } else {
+        None
+    }
+}
+
+fn store_last_submission(
+    last: &mut HashMap<String, LastSubmission>,
+    key: String,
+    outcome: Result<MembershipStatus, CommandError>,
+    completed_at: Instant,
+) {
+    last.insert(
+        key,
+        LastSubmission {
+            outcome,
+            completed_at,
+        },
+    );
+    last.retain(|_, item| {
+        completed_at.saturating_duration_since(item.completed_at) <= COMPLETED_SUBMISSION_TTL
+    });
+}
+
+async fn submission_is_live(
+    state: &crate::core::CoreState,
+    expected_generation: u64,
+    account_tag: Option<&str>,
+) -> bool {
+    if REPLAY_CONTROL.generation() != expected_generation {
+        return false;
+    }
+    state.current_account_tag().await.as_deref() == account_tag
+}
+
+#[cfg(test)]
+pub(crate) fn pacer_delay_next_for_test(account_tag: &str, wait_ms: u64) {
+    let now = pacer_now_ms();
+    let mut map = SUBMISSION_PACER
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = map.entry(account_tag.to_owned()).or_default();
+    entry.cooldown_until_ms = entry.cooldown_until_ms.max(now.saturating_add(wait_ms));
+}
+
+/// Shared per-account pacer for direct submissions and replay: at most one
+/// POST in flight, at least ~6 s between POSTs (≤10/min) and a global 429
+/// cooldown. Overlapping submissions for the same account + transaction id
+/// (purchase/restore vs Transaction.updates drain) reuse the in-flight result
+/// instead of posting twice. The account key is the SHA-256 account tag
+/// (non-sensitive). Before sending, after any pacer wait, the submission
+/// re-checks that the replay generation and logged-in account tag still match
+/// the values captured when it started; otherwise it returns `Superseded`
+/// without sending an HTTP request.
+pub(crate) async fn submit_appstore_paced(
+    state: &crate::core::CoreState,
+    request: AppStoreVerifyRequest,
+    account_tag: Option<&str>,
+    expected_generation: u64,
+) -> PacedSubmitOutcome {
+    let requested_at = Instant::now();
+    let dedupe_key = submission_dedupe_key(account_tag, &request);
+    let flight = SUBMISSION_FLIGHT
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+    if !submission_is_live(state, expected_generation, account_tag).await {
+        drop(flight);
+        return PacedSubmitOutcome::Superseded;
+    }
+    if let Some(dedupe_key) = dedupe_key.as_deref() {
+        let guard = SUBMISSION_LAST
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(outcome) = reuse_last_submission(&guard, dedupe_key, requested_at) {
+            drop(guard);
+            drop(flight);
+            return PacedSubmitOutcome::Done(outcome);
+        }
+    }
+    let key = account_tag.unwrap_or("").to_owned();
+    loop {
+        let now = pacer_now_ms();
+        let wait = {
+            let map = SUBMISSION_PACER
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            pacer_wait_ms(map.get(&key).unwrap_or(&SubmissionPacerState::default()), now)
+        };
+        if wait == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        if !submission_is_live(state, expected_generation, account_tag).await {
+            drop(flight);
+            return PacedSubmitOutcome::Superseded;
+        }
+    }
+    if !submission_is_live(state, expected_generation, account_tag).await {
+        drop(flight);
+        return PacedSubmitOutcome::Superseded;
+    }
+    {
+        let mut map = SUBMISSION_PACER
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pacer_record_post(map.entry(key.clone()).or_default(), pacer_now_ms());
+    }
+    let outcome = state.membership_submit_appstore(request).await;
+    if let Err(error) = &outcome {
+        if error.code == ErrorCode::RateLimited {
+            let retry_after_ms =
+                effective_retry_after_ms(error).unwrap_or(DEFAULT_RATE_LIMIT_COOLDOWN_MS);
+            let now = pacer_now_ms();
+            let mut map = SUBMISSION_PACER
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            pacer_record_rate_limit(map.entry(key).or_default(), now, retry_after_ms);
+        }
+    }
+    if let Some(dedupe_key) = dedupe_key {
+        let mut guard = SUBMISSION_LAST
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        store_last_submission(&mut guard, dedupe_key, outcome.clone(), Instant::now());
+    }
+    drop(flight);
+    PacedSubmitOutcome::Done(outcome)
 }
 
 #[cfg(any(target_os = "ios", test))]
@@ -833,9 +2008,15 @@ fn parse_transaction_id_list(
 
 #[cfg(any(target_os = "ios", test))]
 fn parse_restore(data: &serde_json::Value) -> Result<PurchaseRestoreResult, CommandError> {
+    let cancelled = match data.get("cancelled") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(_) => return Err(internal()),
+    };
     Ok(PurchaseRestoreResult {
         transaction_ids: parse_transaction_id_list(data, "transactionIds")?,
         original_transaction_ids: parse_transaction_id_list(data, "originalTransactionIds")?,
+        cancelled,
     })
 }
 
@@ -936,6 +2117,7 @@ pub fn install(state: crate::core::CoreState) {
     if let Some(app) = state.app_handle() {
         let _ = PURCHASES_APP.set(app);
     }
+    let _ = PURCHASES_STATE.set(state.clone());
     imp::set_update_callback();
     imp::ensure_listener();
     request_replay(state);
@@ -1146,6 +2328,7 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keel_session::messaging::membership::account_tag;
 
     #[test]
     fn default_product_ids_match_contract_constants() {
@@ -1326,7 +2509,42 @@ mod tests {
         .unwrap();
         assert_eq!(restore.transaction_ids, vec!["2", "1"]);
         assert_eq!(restore.original_transaction_ids, vec!["1"]);
+        assert!(!restore.cancelled);
+        assert_eq!(
+            serde_json::to_value(&restore).unwrap(),
+            serde_json::json!({
+                "transactionIds": ["2", "1"],
+                "originalTransactionIds": ["1"]
+            })
+        );
+        let cancelled = parse_restore(&serde_json::json!({
+            "transactionIds": [],
+            "originalTransactionIds": [],
+            "cancelled": true
+        }))
+        .unwrap();
+        assert!(cancelled.cancelled);
+        assert!(cancelled.transaction_ids.is_empty());
+        assert!(cancelled.original_transaction_ids.is_empty());
+        assert_eq!(
+            serde_json::to_value(&cancelled).unwrap(),
+            serde_json::json!({
+                "transactionIds": [],
+                "originalTransactionIds": [],
+                "cancelled": true
+            })
+        );
         assert!(parse_restore(&serde_json::json!({})).is_err());
+        assert_eq!(
+            parse_restore(&serde_json::json!({
+                "transactionIds": [],
+                "originalTransactionIds": [],
+                "cancelled": "yes"
+            }))
+            .unwrap_err()
+            .code,
+            ErrorCode::Internal
+        );
 
         let pending = parse_pending(&serde_json::json!([
             {"transactionId": "2", "originalTransactionId": "1"}
@@ -1465,6 +2683,90 @@ mod tests {
         }
     }
 
+    fn test_tag(hex_char: char) -> String {
+        hex_char.to_string().repeat(64)
+    }
+
+    fn write_file(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn retry_error(code: ErrorCode, retry_after_ms: Option<u64>) -> CommandError {
+        CommandError {
+            code,
+            message: None,
+            retry_after_ms,
+        }
+    }
+
+    fn record_retryable(
+        dir: &Path,
+        req: &AppStoreVerifyRequest,
+        tag: Option<&str>,
+        context: Option<&PendingMembershipContext>,
+        now_ms: u64,
+        error: CommandError,
+    ) -> Result<bool, CommandError> {
+        let outcome: Result<(), CommandError> = Err(error);
+        let update = record_submission_outcome(
+            dir,
+            req,
+            PendingAttempt {
+                account_tag: tag,
+                context,
+                now_ms,
+                wipe_epoch: pending_wipe_epoch(&dir),
+            },
+            &outcome,
+        )?;
+        Ok(matches!(update, PendingStoreUpdate::Staged))
+    }
+
+    fn record_success(
+        dir: &Path,
+        req: &AppStoreVerifyRequest,
+        tag: Option<&str>,
+        now_ms: u64,
+    ) -> Result<bool, CommandError> {
+        let outcome: Result<(), CommandError> = Ok(());
+        let update = record_submission_outcome(
+            dir,
+            req,
+            PendingAttempt {
+                account_tag: tag,
+                context: None,
+                now_ms,
+                wipe_epoch: pending_wipe_epoch(&dir),
+            },
+            &outcome,
+        )?;
+        Ok(matches!(update, PendingStoreUpdate::Staged))
+    }
+
+    fn record_permanent(
+        dir: &Path,
+        req: &AppStoreVerifyRequest,
+        tag: Option<&str>,
+        now_ms: u64,
+        code: ErrorCode,
+    ) -> Result<PendingStoreUpdate, CommandError> {
+        let outcome: Result<(), CommandError> = Err(CommandError::new(code));
+        record_submission_outcome(
+            dir,
+            req,
+            PendingAttempt {
+                account_tag: tag,
+                context: None,
+                now_ms,
+                wipe_epoch: pending_wipe_epoch(dir),
+            },
+            &outcome,
+        )
+    }
+
     #[test]
     fn pending_store_lives_under_secure_and_starts_empty() {
         let dir = temp_data_dir("empty");
@@ -1478,52 +2780,242 @@ mod tests {
     }
 
     #[test]
-    fn pending_add_persists_dedupes_and_removes() {
-        let dir = temp_data_dir("add");
-        let first = request(Some(" 200 "), None);
-        pending_add(&dir, &first).unwrap();
-        pending_add(&dir, &first).unwrap();
-        pending_add(&dir, &request(None, Some("100"))).unwrap();
-        let entries = pending_list(&dir).unwrap();
+    fn account_tag_is_canonical_sha256_hex() {
+        let lower = account_tag("0xAbCdEf");
+        let upper = account_tag("0xABCDEF");
+        assert_eq!(lower, upper);
+        assert_eq!(lower.len(), 64);
+        assert!(lower.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(
-            entries,
-            vec![request(Some("200"), None), request(None, Some("100"))]
+            account_tag("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
 
+    #[test]
+    fn v0_migration_keeps_valid_ids_inert_and_drops_old_or_invalid_keys() {
+        let dir = temp_data_dir("v0-migration");
         let path = pending_path(&dir);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
-            serde_json::json!([
-                {"transactionId": "200"},
-                {"originalTransactionId": "100"}
-            ])
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let file_mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(file_mode & 0o077, 0, "pending file is owner-only 0600");
-            let secure_mode = std::fs::metadata(path.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(secure_mode & 0o777, 0o700, "new secure dir is 0700");
+        let v0 = r#"[
+            {"transactionId":" 200 "},
+            {"originalTransactionId":"100"},
+            {"transactionId":"300","originalTransactionId":"400"},
+            {"transactionId":""},
+            {"transaction_id":"daf-old-1"},
+            {"original_transaction_id":"daf-old-2"},
+            {"transactionId":"500","extra":true},
+            "not-an-object"
+        ]"#;
+        write_file(&path, v0.as_bytes());
+        let parsed = parse_pending_text(v0, 777).unwrap();
+        match parsed {
+            PendingParse::V0 { entries, dropped } => {
+                assert_eq!(dropped, 6, "invalid/DAF/overflow items are counted");
+                assert_eq!(entries.len(), 2);
+                assert!(entries.iter().all(|entry| entry.account_tag.is_none()));
+                assert!(entries.iter().all(|entry| entry.started_at == 777));
+                assert_eq!(entries[0].kind, PendingMembershipKind::Purchase);
+                assert_eq!(entries[1].kind, PendingMembershipKind::Restore);
+            }
+            _ => panic!("expected v0 parse"),
         }
 
-        pending_remove(&dir, &request(Some("200"), None)).unwrap();
-        assert_eq!(
-            pending_list(&dir).unwrap(),
-            vec![request(None, Some("100"))]
-        );
-        // Removing an absent entry is a no-op.
-        pending_remove(&dir, &request(Some("200"), None)).unwrap();
+        let entries = pending_list_at(&dir, 777).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].transaction_id.as_deref(), Some("200"));
+        assert_eq!(entries[1].original_transaction_id.as_deref(), Some("100"));
+        assert!(entries.iter().all(|entry| entry.account_tag.is_none()));
+        let rewritten: PendingStoreFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(rewritten.version, 1);
+        assert_eq!(rewritten.entries.len(), 2);
+
+        // Ownerless v0 entries are inert: never summarized or removed by a
+        // different account's submission outcome.
+        let tag_a = test_tag('a');
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert!(!summary.pending);
+        assert_eq!(summary.count, 0);
+        assert!(pending_list_for_account(&dir, &tag_a, 1_000).unwrap().is_empty());
+        assert!(!record_success(&dir, &request(Some("200"), None), Some(&tag_a), 1_000).unwrap());
+        // A submission without a logged-in account neither stages an unowned
+        // entry nor touches the inert v0 entries.
+        assert!(!record_retryable(
+            &dir,
+            &request(Some("200"), None),
+            None,
+            None,
+            1_000,
+            retry_error(ErrorCode::Network, None),
+        )
+        .unwrap());
+        assert!(!record_success(&dir, &request(Some("200"), None), None, 1_000).unwrap());
+        let entries = pending_list_at(&dir, 1_000).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.account_tag.is_none()));
+        assert!(entries.iter().all(|entry| entry.last_attempt_at == 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn pending_store_fails_closed_on_invalid_input_or_corrupt_file() {
-        let dir = temp_data_dir("corrupt");
+    fn corrupt_store_is_quarantined_and_rebuilt_empty_v1() {
+        let dir = temp_data_dir("corrupt-quarantine");
+        let path = pending_path(&dir);
+        let quarantine = pending_quarantine_path(&dir);
+        write_file(&path, b"not json");
+        assert!(pending_list_at(&dir, 100).unwrap().is_empty());
+        assert_eq!(std::fs::read(&quarantine).unwrap(), b"not json");
+        let rebuilt: PendingStoreFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(rebuilt.version, 1);
+        assert!(rebuilt.entries.is_empty());
+
+        // A second corrupt file replaces the quarantine; valid v1 entries are
+        // preserved while malformed v1 items are dropped and counted.
+        write_file(&path, br#"{"version":1,"entries":"bad"}"#);
+        assert!(pending_list_at(&dir, 200).unwrap().is_empty());
+        assert_eq!(
+            std::fs::read(&quarantine).unwrap(),
+            br#"{"version":1,"entries":"bad"}"#
+        );
+
+        write_file(
+            &path,
+            br#"{"version":1,"entries":[
+                {"kind":"purchase","transactionId":"keep","accountTag":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","startedAt":1},
+                {"kind":"purchase","transactionId":"bad-product","productId":"other.product"},
+                {"kind":"purchase","transactionId":"bad-tag","accountTag":"short"},
+                {"kind":"restore","originalTransactionId":"keep-orig","accountTag":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+            ]}"#,
+        );
+        let entries = pending_list_at(&dir, 300).unwrap();
+        assert_eq!(entries.len(), 2);
+        let cleaned: PendingStoreFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(cleaned.entries.len(), 2);
+
+        // A future/unknown schema is not destroyed; loading fails closed.
+        write_file(&path, br#"{"version":2,"entries":[]}"#);
+        assert_eq!(
+            pending_list_at(&dir, 400).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"version\":2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_context_is_validated_and_persisted_without_server_fields() {
+        let dir = temp_data_dir("context");
+        let tag_a = test_tag('a');
+        let ctx = PendingMembershipContext {
+            kind: PendingMembershipKind::Switch,
+            product_id: Some(" keel.membership.annual ".to_owned()),
+            from_entitlement: Some(FromEntitlement::Plus),
+        };
+        let validated = validate_pending_context(Some(ctx.clone())).unwrap().unwrap();
+        assert_eq!(validated.product_id.as_deref(), Some("keel.membership.annual"));
+        for bad in [
+            PendingMembershipContext {
+                kind: PendingMembershipKind::Purchase,
+                product_id: Some("".to_owned()),
+                from_entitlement: None,
+            },
+            PendingMembershipContext {
+                kind: PendingMembershipKind::Purchase,
+                product_id: Some("other.product".to_owned()),
+                from_entitlement: None,
+            },
+        ] {
+            assert_eq!(
+                validate_pending_context(Some(bad)).unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+        }
+
+        let err = retry_error(ErrorCode::Network, None);
+        assert!(record_retryable(
+            &dir,
+            &request(Some("tx-secret-200"), None),
+            Some(&tag_a),
+            Some(&ctx),
+            1_000,
+            err.clone(),
+        )
+        .unwrap());
+        let entries = pending_list_at(&dir, 1_000).unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.kind, PendingMembershipKind::Switch);
+        assert_eq!(entry.product_id.as_deref(), Some("keel.membership.annual"));
+        assert_eq!(entry.from_entitlement, Some(FromEntitlement::Plus));
+        assert_eq!(entry.account_tag.as_deref(), Some(tag_a.as_str()));
+        assert_eq!(entry.started_at, 1_000);
+        assert_eq!(entry.last_attempt_at, 1_000);
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert_eq!(raw["version"], 1);
+        assert_eq!(raw["entries"][0]["kind"], "switch");
+        assert_eq!(raw["entries"][0]["productId"], "keel.membership.annual");
+        assert_eq!(raw["entries"][0]["fromEntitlement"], "plus");
+        assert_eq!(raw["entries"][0]["startedAt"], 1_000);
+        assert_eq!(raw["entries"][0]["lastAttemptAt"], 1_000);
+        assert_eq!(raw["entries"][0]["retryAfterMs"], 0);
+        assert_eq!(raw["entries"][0]["transactionId"], "tx-secret-200");
+        assert!(raw["entries"][0].get("originalTransactionId").is_none());
+
+        // Without context the kind is inferred from the id shape.
+        assert!(record_retryable(
+            &dir,
+            &request(None, Some("orig-300")),
+            Some(&tag_a),
+            None,
+            2_000,
+            err.clone(),
+        )
+        .unwrap());
+        let entries = pending_list_at(&dir, 2_000).unwrap();
+        let inferred = entries
+            .iter()
+            .find(|entry| entry.original_transaction_id.as_deref() == Some("orig-300"))
+            .unwrap();
+        assert_eq!(inferred.kind, PendingMembershipKind::Restore);
+        assert_eq!(inferred.product_id, None);
+        assert_eq!(inferred.from_entitlement, None);
+
+        // Context validation applies to record as well; bad tag/request fail.
+        let bad_ctx = PendingMembershipContext {
+            kind: PendingMembershipKind::Purchase,
+            product_id: Some("other.product".to_owned()),
+            from_entitlement: None,
+        };
+        assert_eq!(
+            record_retryable(
+                &dir,
+                &request(Some("tx-bad"), None),
+                Some(&tag_a),
+                Some(&bad_ctx),
+                3_000,
+                err.clone(),
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(
+            record_retryable(
+                &dir,
+                &request(Some("tx-bad"), None),
+                Some("short"),
+                None,
+                3_000,
+                err.clone(),
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidInput
+        );
         for bad in [
             request(None, None),
             request(Some(""), None),
@@ -1531,34 +3023,345 @@ mod tests {
             request(Some(&"a".repeat(MAX_TRANSACTION_ID_CHARS + 1)), None),
         ] {
             assert_eq!(
-                pending_add(&dir, &bad).unwrap_err().code,
-                ErrorCode::InvalidInput
-            );
-            assert_eq!(
-                pending_remove(&dir, &bad).unwrap_err().code,
+                record_retryable(&dir, &bad, Some(&tag_a), None, 3_000, err.clone())
+                    .unwrap_err()
+                    .code,
                 ErrorCode::InvalidInput
             );
         }
-        let path = pending_path(&dir);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "not json").unwrap();
-        assert_eq!(pending_list(&dir).unwrap_err().code, ErrorCode::Internal);
-        std::fs::write(&path, r#"[{"transactionId":""}]"#).unwrap();
-        assert_eq!(pending_list(&dir).unwrap_err().code, ErrorCode::Internal);
-        // A store failure must never be reported as a durable staging success.
-        let tx = request(Some("200"), None);
-        let transient: Result<(), CommandError> = Err(CommandError::new(ErrorCode::Network));
-        assert!(record_submission_outcome(&dir, &tx, &transient).is_err());
+
+        // A retryable retry with new context updates metadata but keeps the
+        // original startedAt.
+        let retry_ctx = PendingMembershipContext {
+            kind: PendingMembershipKind::Purchase,
+            product_id: Some("keel.membership.quarterly".to_owned()),
+            from_entitlement: Some(FromEntitlement::Free),
+        };
+        assert!(record_retryable(
+            &dir,
+            &request(Some("tx-secret-200"), None),
+            Some(&tag_a),
+            Some(&retry_ctx),
+            4_000,
+            err,
+        )
+        .unwrap());
+        let entries = pending_list_at(&dir, 4_000).unwrap();
+        let updated = entries
+            .iter()
+            .find(|entry| entry.transaction_id.as_deref() == Some("tx-secret-200"))
+            .unwrap();
+        assert_eq!(updated.kind, PendingMembershipKind::Purchase);
+        assert_eq!(updated.product_id.as_deref(), Some("keel.membership.quarterly"));
+        assert_eq!(updated.from_entitlement, Some(FromEntitlement::Free));
+        assert_eq!(updated.started_at, 1_000);
+        assert_eq!(updated.last_attempt_at, 4_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn submission_outcomes_stage_retryable_failures_and_clear_successes() {
+    fn retry_after_and_last_attempt_persist_and_stale_floor_clears() {
+        let dir = temp_data_dir("retry-persist");
+        let tag_a = test_tag('a');
+        let tx = request(Some("tx-retry"), None);
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag_a),
+            None,
+            1_000,
+            retry_error(ErrorCode::AppstoreUnavailable, Some(60_000)),
+        )
+        .unwrap());
+        let entry = pending_list_at(&dir, 1_000).unwrap().remove(0);
+        assert_eq!(entry.last_attempt_at, 1_000);
+        assert_eq!(entry.retry_after_ms, 60_000);
+
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag_a),
+            None,
+            2_000,
+            retry_error(ErrorCode::RateLimited, Some(90_000)),
+        )
+        .unwrap());
+        let entry = pending_list_at(&dir, 2_000).unwrap().remove(0);
+        assert_eq!(entry.last_attempt_at, 2_000);
+        assert_eq!(entry.retry_after_ms, 90_000);
+
+        // A later error without retryAfterMs clears the stale floor.
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag_a),
+            None,
+            3_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        let entry = pending_list_at(&dir, 3_000).unwrap().remove(0);
+        assert_eq!(entry.last_attempt_at, 3_000);
+        assert_eq!(entry.retry_after_ms, 0);
+
+        // A 429 without a transport retryAfterMs persists the default cooldown.
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag_a),
+            None,
+            4_000,
+            CommandError::new(ErrorCode::RateLimited),
+        )
+        .unwrap());
+        let entry = pending_list_at(&dir, 4_000).unwrap().remove(0);
+        assert_eq!(entry.last_attempt_at, 4_000);
+        assert_eq!(entry.retry_after_ms, DEFAULT_RATE_LIMIT_COOLDOWN_MS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_wait_is_max_of_strategy_and_retry_floor_with_cold_start_remaining() {
+        assert_eq!(pending_retry_delay_ms(0), 5_000);
+        assert_eq!(pending_retry_delay_ms(1), 15_000);
+        assert_eq!(pending_retry_delay_ms(2), 30_000);
+        assert_eq!(pending_retry_delay_ms(3), 60_000);
+        assert_eq!(pending_retry_delay_ms(4), 120_000);
+        assert_eq!(pending_retry_delay_ms(5), 300_000);
+        assert_eq!(pending_retry_delay_ms(6), 300_000);
+        assert_eq!(pending_retry_delay_ms(u32::MAX), 300_000);
+
+        let mut entry = PendingMembershipEntry {
+            kind: PendingMembershipKind::Purchase,
+            transaction_id: Some("tx".to_owned()),
+            original_transaction_id: None,
+            account_tag: Some(test_tag('a')),
+            started_at: 1_000,
+            product_id: None,
+            from_entitlement: None,
+            last_attempt_at: 1_000,
+            retry_after_ms: 60_000,
+        };
+        assert_eq!(pending_remaining_retry_ms(&entry, 1_000), 60_000);
+        assert_eq!(pending_remaining_retry_ms(&entry, 11_000), 50_000);
+        assert_eq!(pending_remaining_retry_ms(&entry, 61_000), 0);
+        assert_eq!(pending_remaining_retry_ms(&entry, 500), 60_000);
+        entry.retry_after_ms = 0;
+        assert_eq!(pending_remaining_retry_ms(&entry, 1_000), 0);
+
+        // Strategy rhythm and server floor (503 60s / 429 values, no cap).
+        assert_eq!(pending_replay_wait_ms(0, 0, false, None, true), 5_000);
+        assert_eq!(pending_replay_wait_ms(1, 0, false, None, true), 15_000);
+        assert_eq!(pending_replay_wait_ms(5, 0, false, None, true), 300_000);
+        assert_eq!(pending_replay_wait_ms(0, 60_000, false, None, true), 60_000);
+        assert_eq!(pending_replay_wait_ms(5, 700_000, false, None, true), 700_000);
+        // Cold start: remaining = 60000 - (11000 - 1000) = 50000.
+        let remaining = pending_remaining_retry_ms(
+            &PendingMembershipEntry {
+                last_attempt_at: 1_000,
+                retry_after_ms: 60_000,
+                ..entry.clone()
+            },
+            11_000,
+        );
+        assert_eq!(pending_replay_wait_ms(0, remaining, false, None, true), 50_000);
+        // A floor re-wait after the strategy tier was already served must not
+        // stack the 300 s strategy delay again.
+        assert_eq!(pending_replay_wait_ms(5, 1, false, None, false), 1);
+        assert_eq!(pending_replay_wait_ms(0, 10_000, false, None, false), 10_000);
+        // Event trigger skips the strategy tier, keeps the retry floor and a
+        // 2 s minimum interval since the last pass.
+        assert_eq!(pending_replay_wait_ms(5, 0, true, None, true), 0);
+        assert_eq!(pending_replay_wait_ms(5, 0, true, Some(0), true), 2_000);
+        assert_eq!(pending_replay_wait_ms(5, 0, true, Some(1_999), true), 1);
+        assert_eq!(pending_replay_wait_ms(5, 0, true, Some(2_000), true), 0);
+        assert_eq!(pending_replay_wait_ms(5, 60_000, true, Some(0), true), 60_000);
+
+        // Multiple entries with different floors: wait for the earliest due
+        // floor and submit only entries whose own floor has expired.
+        let mut second = entry.clone();
+        second.transaction_id = Some("tx-2".to_owned());
+        second.last_attempt_at = 1_000;
+        second.retry_after_ms = 60_000;
+        entry.last_attempt_at = 1_000;
+        entry.retry_after_ms = 10_000;
+        let entries = vec![entry.clone(), second];
+        assert_eq!(pending_min_remaining_retry_ms(&entries, 1_000), 10_000);
+        assert!(due_pending_entries(entries.clone(), 1_000).is_empty());
+        let at_ten = due_pending_entries(entries.clone(), 11_000);
+        assert_eq!(at_ten.len(), 1);
+        assert_eq!(at_ten[0].transaction_id.as_deref(), Some("tx"));
+        let at_sixty = due_pending_entries(entries, 61_000);
+        assert_eq!(at_sixty.len(), 2);
+    }
+
+    #[test]
+    fn pending_summary_filters_by_account_is_read_only_and_omits_ids() {
+        let dir = temp_data_dir("summary");
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let now_ms = SystemClock::new().now_ms();
+        let entry_a1 = PendingMembershipEntry {
+            kind: PendingMembershipKind::Purchase,
+            transaction_id: Some("tx-secret-200".to_owned()),
+            original_transaction_id: None,
+            account_tag: Some(tag_a.clone()),
+            started_at: 100,
+            product_id: Some("keel.membership.annual".to_owned()),
+            from_entitlement: Some(FromEntitlement::Free),
+            last_attempt_at: now_ms,
+            retry_after_ms: 60_000,
+        };
+        let entry_a2 = PendingMembershipEntry {
+            kind: PendingMembershipKind::Restore,
+            transaction_id: None,
+            original_transaction_id: Some("orig-secret-100".to_owned()),
+            account_tag: Some(tag_a.clone()),
+            started_at: 200,
+            product_id: None,
+            from_entitlement: None,
+            last_attempt_at: now_ms,
+            retry_after_ms: 90_000,
+        };
+        let entry_b = PendingMembershipEntry {
+            kind: PendingMembershipKind::Switch,
+            transaction_id: Some("tx-b-secret".to_owned()),
+            original_transaction_id: None,
+            account_tag: Some(tag_b.clone()),
+            started_at: 50,
+            product_id: Some("keel.membership.quarterly".to_owned()),
+            from_entitlement: Some(FromEntitlement::Plus),
+            last_attempt_at: now_ms,
+            retry_after_ms: 0,
+        };
+        write_file(
+            &pending_path(&dir),
+            &serde_json::to_vec(&PendingStoreFile {
+                version: 1,
+                entries: vec![entry_a1.clone(), entry_a2.clone(), entry_b.clone()],
+                last_errors: HashMap::new(),
+            })
+            .unwrap(),
+        );
+        let before = std::fs::read(pending_path(&dir)).unwrap();
+
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert!(summary.pending);
+        assert_eq!(summary.count, 2);
+        assert_eq!(summary.kind, Some(PendingMembershipKind::Purchase));
+        assert_eq!(summary.product_id.as_deref(), Some("keel.membership.annual"));
+        assert_eq!(summary.from_entitlement, Some(FromEntitlement::Free));
+        assert_eq!(summary.started_at, Some(100));
+        let retry = summary.retry_after_ms.unwrap();
+        assert!(retry > 50_000 && retry <= 60_000, "minimum remaining retry floor {retry}");
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(!json.contains("tx-secret-200"));
+        assert!(!json.contains("orig-secret-100"));
+        assert!(!json.contains("tx-b-secret"));
+        assert!(!json.contains(&tag_a));
+        assert!(!json.contains("tx-b-secret"));
+
+        // Read-only: repeated queries leave the file and all entries intact.
+        let _ = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert_eq!(std::fs::read(pending_path(&dir)).unwrap(), before);
+        assert_eq!(pending_list_at(&dir, now_ms).unwrap().len(), 3);
+
+        // No current account -> empty summary, file retained.
+        let anonymous = pending_membership_summary(&dir, None).unwrap();
+        assert!(!anonymous.pending);
+        assert_eq!(anonymous.count, 0);
+        assert_eq!(std::fs::read(pending_path(&dir)).unwrap(), before);
+        let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert!(summary_b.pending);
+        assert_eq!(summary_b.count, 1);
+        assert_eq!(summary_b.kind, Some(PendingMembershipKind::Switch));
+        assert_eq!(summary_b.retry_after_ms, Some(0));
+
+        // A store read failure fails closed instead of reporting false.
+        std::fs::remove_file(pending_path(&dir)).unwrap();
+        std::fs::create_dir(pending_path(&dir)).unwrap();
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summary_orders_by_started_at_then_switch_restore_purchase_and_min_retry() {
+        let dir = temp_data_dir("summary-order");
+        let tag_a = test_tag('a');
+        let entry = |kind: PendingMembershipKind,
+                     tx: &str,
+                     started_at: u64,
+                     last_attempt_at: u64,
+                     retry_after_ms: u64| PendingMembershipEntry {
+            kind,
+            transaction_id: Some(tx.to_owned()),
+            original_transaction_id: None,
+            account_tag: Some(tag_a.clone()),
+            started_at,
+            product_id: Some("keel.membership.annual".to_owned()),
+            from_entitlement: Some(FromEntitlement::Free),
+            last_attempt_at,
+            retry_after_ms,
+        };
+        let write = |entries: Vec<PendingMembershipEntry>| {
+            write_file(
+                &pending_path(&dir),
+                &serde_json::to_vec(&PendingStoreFile {
+                    version: 1,
+                    entries,
+                    last_errors: HashMap::new(),
+                })
+                .unwrap(),
+            );
+        };
+
+        // Same startedAt: switch beats restore beats purchase.
+        write(vec![
+            entry(PendingMembershipKind::Purchase, "tx-p", 10, 10, 60_000),
+            entry(PendingMembershipKind::Restore, "tx-r", 10, 10, 30_000),
+            entry(PendingMembershipKind::Switch, "tx-s", 10, 10, 0),
+        ]);
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert_eq!(summary.kind, Some(PendingMembershipKind::Switch));
+        assert_eq!(summary.count, 3);
+        assert_eq!(summary.retry_after_ms, Some(0), "min remaining wait is 0");
+
+        // Earliest startedAt wins over a later switch.
+        let now = SystemClock::new().now_ms();
+        write(vec![
+            entry(PendingMembershipKind::Switch, "tx-s", 20, now - 10, 120_000),
+            entry(PendingMembershipKind::Purchase, "tx-p", 10, now - 10, 60_000),
+        ]);
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert_eq!(summary.kind, Some(PendingMembershipKind::Purchase));
+        assert_eq!(summary.started_at, Some(10));
+        let retry = summary.retry_after_ms.unwrap();
+        assert!(retry > 50_000 && retry <= 60_000, "min floor {retry}");
+
+        // Expired floors count as 0 and are never returned raw.
+        write(vec![
+            entry(PendingMembershipKind::Purchase, "tx-p", 10, 1, 60_000),
+            entry(PendingMembershipKind::Restore, "tx-r", 20, 2, 90_000),
+        ]);
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert_eq!(summary.retry_after_ms, Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn submission_outcomes_clear_success_permanent_only_for_owner_and_stage_retryable() {
         let dir = temp_data_dir("outcomes");
-        let tx = request(Some("200"), None);
-        let ok: Result<(), CommandError> = Ok(());
-        assert_eq!(record_submission_outcome(&dir, &tx, &ok).unwrap(), false);
-        assert!(pending_list(&dir).unwrap().is_empty());
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let tx = request(Some("tx-1"), None);
+        let orig = request(None, Some("orig-1"));
+        assert!(!record_success(&dir, &tx, Some(&tag_a), 1_000).unwrap());
+        assert!(pending_list_at(&dir, 1_000).unwrap().is_empty());
 
         for (code, retryable) in [
             (ErrorCode::Network, true),
@@ -1569,68 +3372,449 @@ mod tests {
             (ErrorCode::MembershipConflict, false),
             (ErrorCode::InvalidInput, false),
         ] {
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
+            let clean = temp_data_dir(&format!("outcome-{code:?}"));
             let outcome: Result<(), CommandError> = Err(CommandError::new(code));
-            let staged = record_submission_outcome(&dir, &tx, &outcome).unwrap();
-            assert_eq!(staged, retryable, "{code:?}");
+            let update = record_submission_outcome(
+                &clean,
+                &tx,
+                PendingAttempt {
+                    account_tag: Some(&tag_a),
+                    context: None,
+                    now_ms: 1_000,
+                    wipe_epoch: pending_wipe_epoch(&clean),
+                },
+                &outcome,
+            )
+            .unwrap();
             assert_eq!(
-                pending_list(&dir).unwrap().len(),
+                update,
+                if retryable {
+                    PendingStoreUpdate::Staged
+                } else {
+                    PendingStoreUpdate::Cleared
+                },
+                "{code:?}"
+            );
+            assert_eq!(
+                pending_list_at(&clean, 1_000).unwrap().len(),
                 if retryable { 1 } else { 0 }
             );
+            let _ = std::fs::remove_dir_all(&clean);
         }
 
-        // A later success clears the staged entry.
+        // Stage three entries across two accounts.
+        let err = CommandError::new(ErrorCode::Network);
+        assert!(record_retryable(&dir, &tx, Some(&tag_a), None, 1_000, err.clone()).unwrap());
+        assert!(record_retryable(&dir, &orig, Some(&tag_a), None, 1_000, err.clone()).unwrap());
+        assert!(record_retryable(
+            &dir,
+            &request(Some("tx-b"), None),
+            Some(&tag_b),
+            None,
+            1_000,
+            err.clone(),
+        )
+        .unwrap());
+
+        // A success attributed to another account must not remove A's entry.
+        assert!(!record_success(&dir, &tx, Some(&tag_b), 2_000).unwrap());
+        assert_eq!(pending_list_at(&dir, 2_000).unwrap().len(), 3);
+
+        // Success for A's transaction removes only that entry.
+        assert!(!record_success(&dir, &tx, Some(&tag_a), 2_000).unwrap());
+        let left = pending_list_at(&dir, 2_000).unwrap();
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().any(|entry| entry.original_transaction_id.as_deref() == Some("orig-1")));
+        assert!(left.iter().any(|entry| entry.transaction_id.as_deref() == Some("tx-b")));
+
+        // Permanent rejection removes only the matching entry; others stay.
+        let permanent: Result<(), CommandError> =
+            Err(CommandError::new(ErrorCode::MembershipConflict));
+        assert_eq!(
+            record_submission_outcome(
+                &dir,
+                &orig,
+                PendingAttempt {
+                    account_tag: Some(&tag_a),
+                    context: None,
+                    now_ms: 3_000,
+                    wipe_epoch: pending_wipe_epoch(&dir),
+                },
+                &permanent,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        let left = pending_list_at(&dir, 3_000).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].transaction_id.as_deref(), Some("tx-b"));
+        assert!(!record_success(
+            &dir,
+            &request(Some("tx-b"), None),
+            Some(&tag_b),
+            4_000
+        )
+        .unwrap());
+        assert!(pending_list_at(&dir, 4_000).unwrap().is_empty());
+
+        // Store failure is an error, never a durable staging success.
+        let broken = temp_data_dir("outcome-store-broken");
+        std::fs::create_dir_all(pending_path(&broken)).unwrap();
+        let transient: Result<(), CommandError> = Err(CommandError::new(ErrorCode::Network));
+        assert!(record_submission_outcome(
+            &broken,
+            &tx,
+            PendingAttempt {
+                account_tag: Some(&tag_a),
+                context: None,
+                now_ms: 5_000,
+                wipe_epoch: pending_wipe_epoch(&broken),
+            },
+            &transient,
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&broken);
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let failed: Result<(), CommandError> = Err(CommandError::new(ErrorCode::Network));
-        assert!(record_submission_outcome(&dir, &tx, &failed).unwrap());
-        assert_eq!(pending_list(&dir).unwrap(), vec![tx.clone()]);
-        assert!(!record_submission_outcome(&dir, &tx, &ok).unwrap());
-        assert!(pending_list(&dir).unwrap().is_empty());
+    }
+
+    #[test]
+    fn permanent_failures_retain_non_sensitive_last_error_after_clearing_pending() {
+        let dir = temp_data_dir("last-error");
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let tx_a = request(Some("tx-secret-a"), None);
+        let tx_b = request(None, Some("orig-secret-b"));
+
+        // Stage A's entry, then reject it permanently: the entry is cleared
+        // but the summary still reports the non-sensitive failure code.
+        assert!(record_retryable(
+            &dir,
+            &tx_a,
+            Some(&tag_a),
+            None,
+            1_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        assert_eq!(
+            record_permanent(&dir, &tx_a, Some(&tag_a), 2_000, ErrorCode::InvalidInput).unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        assert!(pending_list_at(&dir, 2_000).unwrap().is_empty());
+        let summary_a = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert!(!summary_a.pending);
+        assert_eq!(summary_a.count, 0);
+        assert_eq!(
+            summary_a.last_error,
+            Some(PendingMembershipLastError::InvalidInput)
+        );
+        let json_a = serde_json::to_string(&summary_a).unwrap();
+        assert!(json_a.contains("\"lastError\":\"INVALID_INPUT\""));
+        assert!(!json_a.contains("tx-secret-a"));
+        assert!(!json_a.contains(&tag_a));
+        assert!(!json_a.contains("address"));
+        assert!(!json_a.contains("token"));
+
+        // Persisted file holds only the enum value keyed by account hash; no
+        // transaction id remains after the entry was cleared.
+        let raw = std::fs::read_to_string(pending_path(&dir)).unwrap();
+        assert!(raw.contains("\"lastErrors\""));
+        assert!(raw.contains("\"INVALID_INPUT\""));
+        assert!(!raw.contains("tx-secret-a"));
+        assert!(!raw.contains("address"));
+        assert!(!raw.contains("token"));
+
+        // Another account's 409 clears its own pending entry and retains only
+        // its own code; an unknown account gets no lastError field at all.
+        assert!(record_retryable(
+            &dir,
+            &tx_b,
+            Some(&tag_b),
+            None,
+            2_500,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        assert_eq!(
+            record_permanent(
+                &dir,
+                &tx_b,
+                Some(&tag_b),
+                3_000,
+                ErrorCode::MembershipConflict
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        assert!(pending_list_at(&dir, 3_000).unwrap().is_empty());
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap()
+                .last_error,
+            Some(PendingMembershipLastError::InvalidInput)
+        );
+        let summary_b = pending_membership_summary(&dir, Some(&tag_b)).unwrap();
+        assert!(!summary_b.pending);
+        assert_eq!(summary_b.count, 0);
+        assert_eq!(
+            summary_b.last_error,
+            Some(PendingMembershipLastError::MembershipConflict)
+        );
+        let json_b = serde_json::to_string(&summary_b).unwrap();
+        assert!(json_b.contains("\"lastError\":\"MEMBERSHIP_CONFLICT\""));
+        assert!(!json_b.contains("orig-secret-b"));
+        assert!(!json_b.contains(&tag_b));
+        assert!(!json_b.contains("address"));
+        assert!(!json_b.contains("token"));
+        let tag_c = test_tag('c');
+        let summary_c = pending_membership_summary(&dir, Some(&tag_c)).unwrap();
+        assert_eq!(summary_c.last_error, None);
+        let json_c = serde_json::to_string(&summary_c).unwrap();
+        assert!(!json_c.contains("lastError"));
+        assert!(!json_c.contains("INVALID_INPUT"));
+        assert!(!json_c.contains("MEMBERSHIP_CONFLICT"));
+        assert!(!json_c.contains("tx-secret-a"));
+        assert!(!json_c.contains(&tag_a));
+        assert!(!json_c.contains(&tag_b));
+        assert_eq!(
+            pending_membership_summary(&dir, None)
+                .unwrap()
+                .last_error,
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_error_clears_on_new_initiation_success_account_isolation_and_wipe() {
+        let dir = temp_data_dir("last-error-clear");
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let tx_a = request(Some("tx-a"), None);
+
+        let set_a = |now_ms| {
+            assert_eq!(
+                record_permanent(&dir, &tx_a, Some(&tag_a), now_ms, ErrorCode::InvalidInput)
+                    .unwrap(),
+                PendingStoreUpdate::Cleared
+            );
+        };
+
+        // New purchase initiation clears the current account's INVALID_INPUT
+        // code; clearing MEMBERSHIP_CONFLICT (restore) behaves the same, and
+        // neither touches another account's code.
+        set_a(1_000);
+        assert_eq!(
+            record_permanent(
+                &dir,
+                &request(Some("tx-b"), None),
+                Some(&tag_b),
+                1_500,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        clear_last_error(&dir, Some(&tag_b)).unwrap();
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap()
+                .last_error,
+            Some(PendingMembershipLastError::InvalidInput)
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_b))
+                .unwrap()
+                .last_error,
+            None
+        );
+        clear_last_error(&dir, None).unwrap();
+        clear_last_error(&dir, Some("not-a-tag")).unwrap();
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap()
+                .last_error,
+            Some(PendingMembershipLastError::InvalidInput)
+        );
+
+        clear_last_error(&dir, Some(&tag_a)).unwrap();
+        let cleared = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert_eq!(cleared.last_error, None);
+        let raw = std::fs::read_to_string(pending_path(&dir)).unwrap();
+        assert!(!raw.contains("lastErrors"));
+        assert!(!raw.contains("INVALID_INPUT"));
+
+        // A successful submission clears the retained code too.
+        set_a(2_000);
+        assert!(!record_success(&dir, &tx_a, Some(&tag_a), 2_500).unwrap());
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap()
+                .last_error,
+            None
+        );
+
+        // Full wipe (erase/delete/duress/startup residual) removes the code.
+        set_a(3_000);
+        clear_pending_store(&dir).unwrap();
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap()
+                .last_error,
+            None
+        );
+        assert!(!pending_path(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_last_error_entries_are_dropped_and_counted() {
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let text = format!(
+            r#"{{"version":1,"entries":[],"lastErrors":{{"{tag_a}":"INVALID_INPUT","bad":"INVALID_INPUT","{tag_b}":"OTHER"}}}}"#
+        );
+        match parse_pending_text(&text, 1).unwrap() {
+            PendingParse::V1 {
+                entries,
+                last_errors,
+                dropped,
+            } => {
+                assert!(entries.is_empty());
+                assert_eq!(dropped, 2);
+                assert_eq!(
+                    last_errors.get(&tag_a),
+                    Some(&PendingMembershipLastError::InvalidInput)
+                );
+                assert!(!last_errors.contains_key(&tag_b));
+            }
+            _ => panic!("expected v1 parse"),
+        }
+    }
+
+    #[test]
+    fn pending_store_caps_at_32_entries_and_keeps_old_entries_without_ttl() {
+        let dir = temp_data_dir("cap-ttl");
+        let tag_a = test_tag('a');
+        let err = CommandError::new(ErrorCode::Network);
+        for index in 0..MAX_PENDING_SUBMISSIONS {
+            let id = format!("tx-{index}");
+            assert!(record_retryable(
+                &dir,
+                &request(Some(&id), None),
+                Some(&tag_a),
+                None,
+                1_000,
+                err.clone(),
+            )
+            .unwrap());
+        }
+        let overflow = record_retryable(
+            &dir,
+            &request(Some("tx-overflow"), None),
+            Some(&tag_a),
+            None,
+            1_000,
+            err.clone(),
+        );
+        assert_eq!(overflow.unwrap_err().code, ErrorCode::Internal);
+        assert_eq!(pending_list_at(&dir, 1_000).unwrap().len(), 32);
+
+        // No 7-day TTL: very old entries survive and still summarize.
+        let now_ms = 10_000_000_000_u64;
+        assert_eq!(pending_list_at(&dir, now_ms).unwrap().len(), 32);
+        let summary = pending_membership_summary(&dir, Some(&tag_a)).unwrap();
+        assert!(summary.pending);
+        assert_eq!(summary.count, 32);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_output_and_summary_redact_transaction_ids_and_account_tag() {
+        let tag_a = test_tag('a');
+        let entry = PendingMembershipEntry {
+            kind: PendingMembershipKind::Purchase,
+            transaction_id: Some("tx-secret-200".to_owned()),
+            original_transaction_id: None,
+            account_tag: Some(tag_a.clone()),
+            started_at: 1,
+            product_id: None,
+            from_entitlement: None,
+            last_attempt_at: 2,
+            retry_after_ms: 3,
+        };
+        let debug = format!("{entry:?}");
+        assert!(!debug.contains("tx-secret-200"));
+        assert!(!debug.contains(&tag_a));
+        assert!(debug.contains("<redacted>"));
+        let summary = PendingMembershipSummary {
+            pending: true,
+            count: 1,
+            kind: Some(PendingMembershipKind::Purchase),
+            product_id: None,
+            from_entitlement: None,
+            started_at: Some(1),
+            retry_after_ms: None,
+            last_error: None,
+        };
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(!json.contains("tx-secret-200"));
+        assert!(!json.contains(&tag_a));
+        assert!(!json.contains("address"));
+        assert!(!json.contains("token"));
     }
 
     #[test]
     fn concurrent_pending_updates_serialize_without_losing_entries_or_temps() {
         let dir = temp_data_dir("concurrent");
+        let tag_a = test_tag('a');
         let mut adders = Vec::new();
         for worker in 0..4 {
             let dir = dir.clone();
+            let tag = tag_a.clone();
             adders.push(std::thread::spawn(move || {
                 for item in 0..4 {
                     let id = format!("tx-{worker}-{item}");
-                    pending_add(&dir, &request(Some(&id), None)).unwrap();
+                    assert!(record_retryable(
+                        &dir,
+                        &request(Some(&id), None),
+                        Some(&tag),
+                        None,
+                        1_000,
+                        CommandError::new(ErrorCode::Network),
+                    )
+                    .unwrap());
                 }
             }));
         }
         for adder in adders {
             adder.join().unwrap();
         }
-        let entries = pending_list(&dir).unwrap();
-        assert_eq!(entries.len(), 16, "no concurrent add may be lost");
+        assert_eq!(pending_list_at(&dir, 1_000).unwrap().len(), 16);
 
         let mut removers = Vec::new();
         for worker in 0..4 {
             let dir = dir.clone();
+            let tag = tag_a.clone();
             removers.push(std::thread::spawn(move || {
                 for item in 0..2 {
                     let id = format!("tx-{worker}-{item}");
-                    pending_remove(&dir, &request(Some(&id), None)).unwrap();
+                    assert!(!record_success(&dir, &request(Some(&id), None), Some(&tag), 2_000)
+                        .unwrap());
                 }
             }));
         }
         for remover in removers {
             remover.join().unwrap();
         }
-        let left = pending_list(&dir).unwrap();
+        let left = pending_list_at(&dir, 2_000).unwrap();
         assert_eq!(left.len(), 8, "no concurrent remove may be lost");
         for worker in 0..4 {
             for item in 0..4 {
                 let id = format!("tx-{worker}-{item}");
-                let present = left.iter().any(|entry| {
-                    entry.transaction_id.as_deref() == Some(id.as_str())
-                });
+                let present = left
+                    .iter()
+                    .any(|entry| entry.transaction_id.as_deref() == Some(id.as_str()));
                 assert_eq!(present, item >= 2, "{id}");
             }
         }
@@ -1651,20 +3835,34 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o077, 0);
+            let secure_mode = std::fs::metadata(&secure).unwrap().permissions().mode();
+            assert_eq!(secure_mode & 0o777, 0o700);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn clear_pending_store_removes_main_and_temp_files() {
+    fn clear_pending_store_removes_main_quarantine_and_temp_files() {
         let dir = temp_data_dir("clear");
-        pending_add(&dir, &request(Some("200"), None)).unwrap();
+        let tag_a = test_tag('a');
+        assert!(record_retryable(
+            &dir,
+            &request(Some("tx-200"), None),
+            Some(&tag_a),
+            None,
+            1_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
         let secure = pending_path(&dir).parent().unwrap().to_path_buf();
+        let quarantine = pending_quarantine_path(&dir);
         let temp = secure.join(format!("{PENDING_TEMP_PREFIX}123-0.tmp"));
-        std::fs::write(&temp, "{}").unwrap();
+        std::fs::write(&quarantine, b"corrupt").unwrap();
+        std::fs::write(&temp, b"{}").unwrap();
         clear_pending_store(&dir).unwrap();
         assert!(pending_list(&dir).unwrap().is_empty());
         assert!(!pending_path(&dir).exists());
+        assert!(!quarantine.exists());
         assert!(!temp.exists());
         // Missing store counts as success.
         let missing = temp_data_dir("clear-missing");
@@ -1674,12 +3872,112 @@ mod tests {
     }
 
     #[test]
+    fn wipe_epoch_blocks_in_flight_record_after_clear() {
+        let dir = temp_data_dir("wipe-epoch");
+        let tag_a = test_tag('a');
+        let tx = request(Some("tx-wipe-race"), None);
+        let epoch = pending_wipe_epoch(&dir);
+        clear_pending_store(&dir).unwrap();
+        let outcome: Result<(), CommandError> = Err(CommandError::new(ErrorCode::Network));
+        let record = record_submission_outcome(
+            &dir,
+            &tx,
+            PendingAttempt {
+                account_tag: Some(&tag_a),
+                context: None,
+                now_ms: 1_000,
+                wipe_epoch: epoch,
+            },
+            &outcome,
+        );
+        assert!(record.is_err(), "stale wipe epoch must reject the write");
+        assert!(
+            !pending_path(&dir).exists(),
+            "a wiped store must not be recreated by an in-flight submission"
+        );
+        assert!(!should_finish_submission(&outcome, &record));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_v0_inert_entries_do_not_block_new_active_staging() {
+        let dir = temp_data_dir("v0-full");
+        let items: Vec<serde_json::Value> = (0..MAX_PENDING_SUBMISSIONS)
+            .map(|index| serde_json::json!({"transactionId": format!("old-{index}")}))
+            .collect();
+        write_file(
+            &pending_path(&dir),
+            serde_json::to_vec(&items).unwrap().as_slice(),
+        );
+        let migrated = pending_list_at(&dir, 1_000).unwrap();
+        assert_eq!(migrated.len(), MAX_PENDING_SUBMISSIONS);
+        assert!(migrated.iter().all(|entry| entry.account_tag.is_none()));
+
+        let tag_a = test_tag('a');
+        assert!(record_retryable(
+            &dir,
+            &request(Some("new-active"), None),
+            Some(&tag_a),
+            None,
+            2_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        let entries = pending_list_at(&dir, 2_000).unwrap();
+        assert_eq!(entries.len(), MAX_PENDING_SUBMISSIONS + 1);
+        assert_eq!(
+            entries.iter().filter(|entry| entry.account_tag.is_some()).count(),
+            1
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap()
+                .count,
+            1
+        );
+
+        // The active quota is still 32; a 33rd active entry is rejected.
+        for index in 0..(MAX_PENDING_SUBMISSIONS - 1) {
+            assert!(record_retryable(
+                &dir,
+                &request(Some(&format!("active-{index}")), None),
+                Some(&tag_a),
+                None,
+                2_000,
+                CommandError::new(ErrorCode::Network),
+            )
+            .unwrap());
+        }
+        let overflow = record_retryable(
+            &dir,
+            &request(Some("active-overflow"), None),
+            Some(&tag_a),
+            None,
+            2_000,
+            CommandError::new(ErrorCode::Network),
+        );
+        assert_eq!(overflow.unwrap_err().code, ErrorCode::Internal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn finish_policy_waits_for_server_outcome_or_durable_staging() {
         let ok: Result<(), CommandError> = Ok(());
-        assert!(should_finish_submission(&ok, false));
+        let clean: Result<PendingStoreUpdate, CommandError> = Ok(PendingStoreUpdate::Unchanged);
+        let store_failure: Result<PendingStoreUpdate, CommandError> =
+            Err(CommandError::new(ErrorCode::Internal));
+        assert!(should_finish_submission(&ok, &clean));
+        assert!(
+            !should_finish_submission(&ok, &store_failure),
+            "a success whose entry could not be cleared must stay unfinished"
+        );
         for code in [ErrorCode::MembershipConflict, ErrorCode::InvalidInput] {
             let permanent: Result<(), CommandError> = Err(CommandError::new(code));
-            assert!(should_finish_submission(&permanent, false), "{code:?}");
+            assert!(should_finish_submission(&permanent, &clean), "{code:?}");
+            assert!(
+                !should_finish_submission(&permanent, &store_failure),
+                "{code:?}: a permanent failure whose entry could not be cleared must stay unfinished"
+            );
         }
         for code in [
             ErrorCode::Network,
@@ -1689,18 +3987,193 @@ mod tests {
             ErrorCode::VaultLocked,
         ] {
             let retryable: Result<(), CommandError> = Err(CommandError::new(code));
-            assert!(!should_finish_submission(&retryable, false), "{code:?}");
-            assert!(should_finish_submission(&retryable, true), "{code:?}");
+            for record in [
+                Ok(PendingStoreUpdate::Unchanged),
+                Ok(PendingStoreUpdate::Cleared),
+            ] {
+                assert!(!should_finish_submission(&retryable, &record), "{code:?}");
+            }
+            assert!(should_finish_submission(
+                &retryable,
+                &Ok(PendingStoreUpdate::Staged)
+            ));
+            assert!(!should_finish_submission(&retryable, &store_failure));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_failure_while_clearing_existing_entry_keeps_transaction_unfinished() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for outcome in [
+            Ok::<(), CommandError>(()),
+            Err::<(), CommandError>(CommandError::new(ErrorCode::MembershipConflict)),
+        ] {
+            let dir = temp_data_dir("clear-store-failure");
+            let tag_a = test_tag('a');
+            let tx = request(Some("tx-clear-fail"), None);
+            assert!(record_retryable(
+                &dir,
+                &tx,
+                Some(&tag_a),
+                None,
+                1_000,
+                CommandError::new(ErrorCode::Network),
+            )
+            .unwrap());
+            let secure = pending_path(&dir).parent().unwrap().to_path_buf();
+            std::fs::set_permissions(&secure, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let record = record_submission_outcome(
+                &dir,
+                &tx,
+                PendingAttempt {
+                    account_tag: Some(&tag_a),
+                    context: None,
+                    now_ms: 2_000,
+                    wipe_epoch: pending_wipe_epoch(&dir),
+                },
+                &outcome,
+            );
+            assert!(record.is_err(), "write failure must be reported");
+            assert!(
+                !should_finish_submission(&outcome, &record),
+                "store failure must leave the transaction unfinished"
+            );
+            std::fs::set_permissions(&secure, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(pending_list_at(&dir, 2_000).unwrap().len(), 1);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     #[test]
-    fn pending_retry_delays_follow_the_30_60_120_300_schedule() {
-        assert_eq!(pending_retry_delay_ms(0), 30_000);
-        assert_eq!(pending_retry_delay_ms(1), 60_000);
-        assert_eq!(pending_retry_delay_ms(2), 120_000);
-        assert_eq!(pending_retry_delay_ms(3), 300_000);
-        assert_eq!(pending_retry_delay_ms(4), 300_000);
-        assert_eq!(pending_retry_delay_ms(u32::MAX), 300_000);
+    fn replay_control_is_single_flight_coalesces_events_and_cancels_by_generation() {
+        let control = ReplayControl::new();
+        assert_eq!(control.generation(), 0);
+        assert_eq!(control.request_seq(), 0);
+        assert!(control.begin_worker());
+        assert!(!control.begin_worker(), "only one worker may run");
+
+        control.request_event();
+        assert_eq!(control.request_seq(), 1);
+        assert!(control.has_pending_signal());
+        control.request_event();
+        assert_eq!(control.request_seq(), 2, "events coalesce into one seq");
+        assert!(control.take_event_trigger());
+        assert!(control.take_reset_strategy());
+        assert!(!control.has_pending_signal());
+
+        control.schedule();
+        assert_eq!(control.request_seq(), 3);
+        assert!(!control.take_event_trigger());
+        assert!(control.take_reset_strategy());
+
+        control.cancel();
+        assert_eq!(control.generation(), 1);
+        control.finish_worker();
+        assert!(control.begin_worker(), "worker restarts after cancellation");
+        control.finish_worker();
+    }
+
+    #[test]
+    fn submission_pacer_enforces_ten_per_minute_and_429_cooldown() {
+        let mut state = SubmissionPacerState::default();
+        assert_eq!(pacer_wait_ms(&state, 0), 0);
+        let mut posts = Vec::new();
+        for index in 0..10u64 {
+            let now = index * 6_000;
+            assert_eq!(pacer_wait_ms(&state, now), 0, "slot {index}");
+            pacer_record_post(&mut state, now);
+            posts.push(now);
+        }
+        assert_eq!(posts.len(), 10);
+        assert_eq!(pacer_wait_ms(&state, 54_000), 6_000);
+        assert_eq!(pacer_wait_ms(&state, 59_999), 1);
+        assert_eq!(pacer_wait_ms(&state, 60_000), 0);
+
+        let mut limited = SubmissionPacerState::default();
+        pacer_record_post(&mut limited, 1_000);
+        pacer_record_rate_limit(&mut limited, 1_000, 60_000);
+        assert_eq!(pacer_wait_ms(&limited, 1_000), 60_000);
+        assert_eq!(pacer_wait_ms(&limited, 30_000), 31_000);
+        assert_eq!(pacer_wait_ms(&limited, 61_000), 0);
+
+        // retryAfterMs is never truncated by the 300 s strategy cap.
+        let mut long = SubmissionPacerState::default();
+        pacer_record_post(&mut long, 1_000);
+        pacer_record_rate_limit(&mut long, 1_000, 700_000);
+        assert_eq!(pacer_wait_ms(&long, 200_000), 501_000);
+
+        // A 429 without a transport retryAfterMs still gets a default cooldown.
+        assert_eq!(
+            effective_retry_after_ms(&CommandError::new(ErrorCode::RateLimited)),
+            Some(DEFAULT_RATE_LIMIT_COOLDOWN_MS)
+        );
+        assert_eq!(
+            effective_retry_after_ms(&CommandError::new(ErrorCode::AppstoreUnavailable)),
+            None
+        );
+    }
+
+    #[test]
+    fn overlapping_submissions_with_same_transaction_id_reuse_inflight_result() {
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let req = request(Some(" tx-200 "), None);
+        let key = submission_dedupe_key(Some(&tag_a), &req).unwrap();
+        assert_eq!(
+            key,
+            submission_dedupe_key(Some(&tag_a), &request(Some("tx-200"), None)).unwrap()
+        );
+        assert_ne!(
+            key,
+            submission_dedupe_key(Some(&tag_b), &request(Some("tx-200"), None)).unwrap()
+        );
+        assert_ne!(
+            key,
+            submission_dedupe_key(Some(&tag_a), &request(None, Some("tx-200"))).unwrap()
+        );
+        assert!(submission_dedupe_key(Some(&tag_a), &request(None, None)).is_none());
+
+        let completed_at = Instant::now();
+        let status = MembershipStatus {
+            active: true,
+            until: 123,
+            tier: "annual".to_owned(),
+            source: "ios".to_owned(),
+            enforced: None,
+            product_id: None,
+            auto_renew: None,
+            pending_product_id: None,
+        };
+        // Interleaved queue: A(K1) completes, B(K2) completes, then C(K1)
+        // (which arrived while A was in flight) must still reuse A's result
+        // instead of re-posting K1; the per-key map prevents B evicting K1.
+        let mut last = HashMap::new();
+        store_last_submission(&mut last, key.clone(), Ok(status.clone()), completed_at);
+        let key_b = format!("{tag_b}|t|tx-200");
+        let completed_b = completed_at + Duration::from_millis(5);
+        store_last_submission(&mut last, key_b.clone(), Ok(status.clone()), completed_b);
+        // A request that arrived while the POST was in flight reuses its result.
+        let reused = reuse_last_submission(&last, &key, completed_at - Duration::from_millis(1))
+            .expect("overlap reuse");
+        assert_eq!(reused.unwrap(), status);
+        assert!(reuse_last_submission(&last, &key, completed_at).is_some());
+        // A different account/key never reuses K1.
+        assert!(reuse_last_submission(
+            &last,
+            &format!("{tag_b}|t|tx-200-other"),
+            completed_at
+        )
+        .is_none());
+        // K2 remains reusable for its own overlapping waiter too.
+        assert!(reuse_last_submission(&last, &key_b, completed_at).is_some());
+        // A request that starts after completion posts again.
+        assert!(reuse_last_submission(
+            &last,
+            &key,
+            completed_at + Duration::from_millis(1)
+        )
+        .is_none());
     }
 }

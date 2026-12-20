@@ -508,7 +508,6 @@ test("Settings groups stay in fixed order with Help & legal direct entries", () 
   assert.deepEqual(rowIds("membership"), ["membership"]);
   assert.deepEqual(rowIds("general"), [
     "appearance",
-    "notifications",
     "storage",
     "permissions",
   ]);
@@ -551,7 +550,7 @@ test("Settings groups stay in fixed order with Help & legal direct entries", () 
   assert.ok(!settings.includes("language"));
 });
 
-test("Settings root values and truthful notification page stay narrow", () => {
+test("Settings root values and the permission center stay narrow", () => {
   assert.match(settings, /membershipT\.memberUntil\(/);
   assert.match(settings, /membershipT\.endsInDays\(membershipDaysLeft\)/);
   assert.match(settings, /membershipT\.checkingValue/);
@@ -561,17 +560,17 @@ test("Settings root values and truthful notification page stay narrow", () => {
     settings,
     /entry\.value === "membership" && membershipActive \? " brass" : ""/,
   );
-  // Notifications root row follows PushState when the core exposes both push
-  // commands; the legacy row-only page stays for shells without them.
-  assert.match(settings, /pushSupported \? \(/);
-  assert.match(settings, /pushRootValue\(pushState, t\)/);
-  assert.match(settings, /notificationKind === "on" \? \(/);
-  assert.match(settings, /t\.settings\.notificationsPage\.onHint/);
-  assert.match(settings, /t\.settings\.notificationsPage\.hint/);
-  assert.match(settings, /t\.settings\.notificationsPage\.appSwitch/);
-  assert.match(settings, /platform\.requestNotificationPermission\(\)/);
-  assert.match(settings, /openSystemSettings\("notifications"\)/);
-  assert.match(settings, /openPushSettings\(\)/);
+  // The root has no Notifications row/page; App permissions is the single
+  // permission center and owns D31, system requests and settings handoffs.
+  assert.ok(!settings.includes("page === \"notifications\""));
+  assert.ok(!settings.includes("notificationsPage"));
+  assert.ok(!settings.includes("requestNotificationPermission"));
+  assert.match(settings, /buildPermissionCenterRows\(/);
+  assert.match(settings, /pushPrompt\.setEnabled\(true\)/);
+  assert.match(settings, /platform\.openAppSettings\("notifications"\)/);
+  assert.match(settings, /platform\.openAppSettings\("app"\)/);
+  assert.match(settings, /openSystemSettings\(decision\.target, row\.kind\)/);
+  assert.match(settings, /renderNotificationPreference\(\)/);
   assert.ok(!settings.includes("previewHint"));
   assert.ok(!settings.includes("notificationSound"));
   // App permissions label matches page title and lives in General.

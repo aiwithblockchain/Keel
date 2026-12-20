@@ -1,6 +1,8 @@
 # 权限中心与首次联网 · 设计提案（只读分析）
 
 > 2026-12-09　依据：`docs/tech/messaging-mvp-plan.md` P0 节（:31-47，da234f6 用户拍板）、`docs/design/ui.md` §6.4（:534-554）、`docs/contract/v3-draft.md` 2.10（:221-250）、`docs/contract/ipc-matrix.md` 3.10/5.1（:245-271, :313）。**2026-12-09 按用户补充口径修订：一律按需请求、Face ID 不预取、首批只做文字/语音/图片相关权限的框架、范围收窄。** 同日用户拍板：接受 iOS 系统键盘弹窗为 OS 例外，首批约 3–4 人天。本轮未改任何实现代码。
+>
+> **2026-12-20 口径更新**：权限中心设计与系统真实权限对齐以 [`docs/design/ui.md`](../design/ui.md) §2.17 / §6.4 及 [`docs/design/permissions-hifi-20261220.md`](../design/permissions-hifi-20261220.md) 为准；设置根页移除独立 Notifications 入口，`App permissions` 集中展示通知、相册、录音与麦克风、相机、网络（iOS 无线数据）、Face ID（仅 iOS 只读 + Manage）；未请求且可请求时整行触发系统权限请求，其余未允许/不可请求状态整行自动跳系统设置对应页并返回重检；应用内通知偏好独立分区。本文早期关于“权限页未允许只跳设置/不触发请求”“不能深链单个开关”等描述已被上述最新设计覆盖；面向用户术语改为「自毁密码 / Self-destruct password」（内部 duress 不改）。
 
 ## 0. 结论摘要
 

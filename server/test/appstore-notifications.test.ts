@@ -33,6 +33,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM rate_counters"),
     env.DB.prepare("DELETE FROM memberships"),
     env.DB.prepare("DELETE FROM app_store_transactions"),
+    env.DB.prepare("DELETE FROM app_store_renewal_state"),
     env.DB.prepare("DELETE FROM app_account_tokens"),
     env.DB.prepare("DELETE FROM app_store_notifications"),
     env.DB.prepare("DELETE FROM accounts"),
@@ -84,7 +85,9 @@ function transaction(overrides: TxOverrides = {}): Record<string, unknown> {
 
 interface NotificationOptions {
   type?: string;
+  subtype?: string;
   tx?: Record<string, unknown> | null;
+  renewal?: Record<string, unknown> | null;
   signedDate?: number;
   notificationId?: string;
   environment?: string;
@@ -100,14 +103,28 @@ function notificationPayload(options: NotificationOptions = {}): Record<string, 
     environment,
     ...(environment === "Production" ? { appAppleId: Number(APP_APPLE_ID) } : {}),
     ...(tx === null ? {} : { signedTransactionInfo: fakeJws(tx) }),
+    ...(options.renewal === undefined || options.renewal === null
+      ? {}
+      : { signedRenewalInfo: fakeJws(options.renewal) }),
     ...options.dataOverrides,
   };
   return {
     notificationType: options.type ?? "SUBSCRIBED",
+    ...(options.subtype === undefined ? {} : { subtype: options.subtype }),
     notificationUUID: options.notificationId ?? crypto.randomUUID(),
     signedDate: options.signedDate ?? Date.now(),
     version: "2.0",
     data,
+  };
+}
+
+function renewalInfo(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    autoRenewStatus: 1,
+    autoRenewProductId: "keel.membership.annual",
+    originalTransactionId: "orig-1",
+    signedDate: Date.now() - 1_000,
+    ...overrides,
   };
 }
 
@@ -153,6 +170,36 @@ async function notificationStatus(notificationId: string): Promise<string | null
     .bind(notificationId)
     .first<{ status: string }>();
   return row?.status ?? null;
+}
+
+async function notificationResult(
+  notificationId: string,
+): Promise<{ status: string; error: string | null } | null> {
+  return env.DB.prepare(
+    "SELECT status, error FROM app_store_notifications WHERE notification_id = ?",
+  )
+    .bind(notificationId)
+    .first<{ status: string; error: string | null }>();
+}
+
+interface RenewalStateRecord {
+  address: string;
+  auto_renew: number | null;
+  auto_renew_signed_date: number | null;
+  auto_renew_product_id: string | null;
+  auto_renew_product_signed_date: number | null;
+}
+
+async function renewalStateRow(
+  originalTransactionId: string,
+): Promise<RenewalStateRecord | null> {
+  return env.DB.prepare(
+    `SELECT address, auto_renew, auto_renew_signed_date,
+            auto_renew_product_id, auto_renew_product_signed_date
+       FROM app_store_renewal_state WHERE original_transaction_id = ?`,
+  )
+    .bind(originalTransactionId)
+    .first<RenewalStateRecord>();
 }
 
 describe("POST /v1/webhooks/appstore", () => {
@@ -737,6 +784,851 @@ describe("POST /v1/webhooks/appstore", () => {
       "SELECT COUNT(*) AS count FROM app_store_transactions",
     ).first<{ count: number }>();
     expect(ledger?.count).toBe(0);
+    expect((await readMembership(env, ADDRESS)).active).toBe(false);
+  });
+
+  it("writes signedRenewalInfo metadata together with a transaction apply", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const signed = Date.now() - 1_000;
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        renewal: renewalInfo({
+          autoRenewStatus: 1,
+          autoRenewProductId: "keel.membership.quarterly",
+          signedDate: signed,
+        }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await readMembership(env, ADDRESS)).toMatchObject({
+      active: true,
+      tier: "annual",
+      productId: "keel.membership.annual",
+      autoRenew: true,
+      pendingProductId: "keel.membership.quarterly",
+    });
+    expect(await renewalStateRow("orig-1")).toEqual({
+      address: ADDRESS,
+      auto_renew: 1,
+      auto_renew_signed_date: signed,
+      auto_renew_product_id: "keel.membership.quarterly",
+      auto_renew_product_signed_date: signed,
+    });
+  });
+
+  it("resolves a transaction-less metadata event via the ledger and persists originalTransactionId", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    expect((await postWebhook(testEnv(), notificationPayload(), chain)).status).toBe(200);
+
+    const notificationId = crypto.randomUUID();
+    const signed = Date.now() - 100;
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        type: "DID_CHANGE_RENEWAL_STATUS",
+        notificationId,
+        tx: null,
+        renewal: renewalInfo({ autoRenewStatus: 0, signedDate: signed }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await notificationResult(notificationId)).toEqual({
+      status: "processed",
+      error: null,
+    });
+    const row = await env.DB.prepare(
+      "SELECT original_transaction_id FROM app_store_notifications WHERE notification_id = ?",
+    )
+      .bind(notificationId)
+      .first<{ original_transaction_id: string | null }>();
+    expect(row?.original_transaction_id).toBe("orig-1");
+    const state = await readMembership(env, ADDRESS);
+    expect(state.autoRenew).toBe(false);
+    expect(state).not.toHaveProperty("pendingProductId");
+    // 关闭续订仍保留最新目标商品。
+    expect((await renewalStateRow("orig-1"))?.auto_renew_product_id).toBe(
+      "keel.membership.annual",
+    );
+  });
+
+  it("writes metadata that arrives before any membership or ledger row", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const signed = Date.now() - 1_000;
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            type: "DID_CHANGE_RENEWAL_STATUS",
+            renewal: renewalInfo({
+              autoRenewStatus: 0,
+              autoRenewProductId: "keel.membership.quarterly",
+              signedDate: signed,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await readMembership(env, ADDRESS)).active).toBe(false);
+    expect(await renewalStateRow("orig-1")).toEqual({
+      address: ADDRESS,
+      auto_renew: 0,
+      auto_renew_signed_date: signed,
+      auto_renew_product_id: "keel.membership.quarterly",
+      auto_renew_product_signed_date: signed,
+    });
+
+    // 后续交易才落账：membership 关联后元数据立即生效。
+    expect((await postWebhook(testEnv(), notificationPayload(), chain)).status).toBe(200);
+    const state = await readMembership(env, ADDRESS);
+    expect(state).toMatchObject({
+      active: true,
+      productId: "keel.membership.annual",
+      autoRenew: false,
+    });
+    expect(state).not.toHaveProperty("pendingProductId");
+  });
+
+  it("restores pendingProductId when autoRenew is turned back on", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            renewal: renewalInfo({
+              autoRenewStatus: 1,
+              autoRenewProductId: "keel.membership.quarterly",
+              signedDate: now - 1_000,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await readMembership(env, ADDRESS)).pendingProductId).toBe(
+      "keel.membership.quarterly",
+    );
+
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            type: "DID_CHANGE_RENEWAL_STATUS",
+            tx: null,
+            signedDate: now - 500,
+            renewal: renewalInfo({
+              autoRenewStatus: 0,
+              autoRenewProductId: "keel.membership.quarterly",
+              signedDate: now - 500,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    let state = await readMembership(env, ADDRESS);
+    expect(state.autoRenew).toBe(false);
+    expect(state).not.toHaveProperty("pendingProductId");
+
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            type: "DID_CHANGE_RENEWAL_STATUS",
+            subtype: "AUTO_RENEW_ENABLED",
+            tx: null,
+            signedDate: now - 100,
+            renewal: renewalInfo({
+              autoRenewStatus: undefined,
+              autoRenewProductId: undefined,
+              signedDate: now - 100,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    state = await readMembership(env, ADDRESS);
+    expect(state.autoRenew).toBe(true);
+    expect(state.pendingProductId).toBe("keel.membership.quarterly");
+  });
+
+  it("applies PREF UPGRADE with a transaction immediately", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            signedDate: now - 10_000,
+            tx: transaction({
+              expiresDate: now + 30 * 86_400_000,
+            }),
+            renewal: renewalInfo({
+              autoRenewStatus: 1,
+              autoRenewProductId: "keel.membership.annual",
+              signedDate: now - 10_000,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await readMembership(env, ADDRESS)).tier).toBe("annual");
+
+    const upgradeExpiry = now + 120 * 86_400_000;
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        type: "DID_CHANGE_RENEWAL_PREF",
+        subtype: "UPGRADE",
+        signedDate: now - 100,
+        tx: transaction({
+          transactionId: "tx-upgrade",
+          productId: "keel.membership.quarterly",
+          purchaseDate: now - 50,
+          expiresDate: upgradeExpiry,
+        }),
+        renewal: renewalInfo({
+          autoRenewStatus: 1,
+          autoRenewProductId: "keel.membership.quarterly",
+          signedDate: now - 100,
+        }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    const state = await readMembership(env, ADDRESS, now);
+    expect(state).toMatchObject({
+      active: true,
+      tier: "quarterly",
+      productId: "keel.membership.quarterly",
+      until: upgradeExpiry,
+      autoRenew: true,
+    });
+    expect(state).not.toHaveProperty("pendingProductId");
+    const rows = await env.DB.prepare(
+      "SELECT transaction_id, is_upgraded FROM app_store_transactions ORDER BY transaction_id",
+    ).all<{ transaction_id: string; is_upgraded: number }>();
+    expect(rows.results).toEqual([
+      { transaction_id: "tx-1", is_upgraded: 1 },
+      { transaction_id: "tx-upgrade", is_upgraded: 0 },
+    ]);
+  });
+
+  it("marks the old row upgraded on ASSN PREF UPGRADE and never revives it after REFUND", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    const quarterlyExpiry = now + 200 * 86_400_000;
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            signedDate: now - 10_000,
+            tx: transaction({
+              transactionId: "tx-q-old",
+              productId: "keel.membership.quarterly",
+              purchaseDate: now - 2 * 86_400_000,
+              expiresDate: quarterlyExpiry,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      active: true,
+      tier: "quarterly",
+      until: quarterlyExpiry,
+    });
+
+    // 管理订阅升级到年度：无客户端 POST，仅 ASSN PREF UPGRADE 带新交易。
+    const annualExpiry = now + 100 * 86_400_000;
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            type: "DID_CHANGE_RENEWAL_PREF",
+            subtype: "UPGRADE",
+            signedDate: now - 1_000,
+            tx: transaction({
+              transactionId: "tx-a-new",
+              productId: "keel.membership.annual",
+              purchaseDate: now - 500,
+              expiresDate: annualExpiry,
+            }),
+            renewal: renewalInfo({
+              autoRenewStatus: 1,
+              autoRenewProductId: "keel.membership.annual",
+              signedDate: now - 1_000,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      active: true,
+      tier: "annual",
+      productId: "keel.membership.annual",
+      until: annualExpiry,
+    });
+    const oldRow = await env.DB.prepare(
+      "SELECT is_upgraded FROM app_store_transactions WHERE transaction_id = 'tx-q-old'",
+    ).first<{ is_upgraded: number }>();
+    expect(oldRow?.is_upgraded).toBe(1);
+
+    // 新年度交易退款后不得回退到旧季度权益。
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            type: "REFUND",
+            signedDate: now - 10,
+            tx: transaction({
+              transactionId: "tx-a-new",
+              productId: "keel.membership.annual",
+              purchaseDate: now - 500,
+              expiresDate: annualExpiry,
+              revocationDate: now - 20,
+              revocationReason: 0,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      active: false,
+      until: 0,
+    });
+    const oldRowAfter = await env.DB.prepare(
+      "SELECT is_upgraded FROM app_store_transactions WHERE transaction_id = 'tx-q-old'",
+    ).first<{ is_upgraded: number }>();
+    expect(oldRowAfter?.is_upgraded).toBe(1);
+  });
+
+  it("stores a future PREF UPGRADE transaction as effective=0 without switching plan", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            signedDate: now - 10_000,
+            tx: transaction({ expiresDate: now + 30 * 86_400_000 }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        type: "DID_CHANGE_RENEWAL_PREF",
+        subtype: "UPGRADE",
+        signedDate: now - 100,
+        tx: transaction({
+          transactionId: "tx-upgrade-future",
+          productId: "keel.membership.quarterly",
+          purchaseDate: now + 60_000,
+          expiresDate: now + 120 * 86_400_000,
+        }),
+        renewal: renewalInfo({
+          autoRenewStatus: 1,
+          autoRenewProductId: "keel.membership.quarterly",
+          signedDate: now - 100,
+        }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      active: true,
+      tier: "annual",
+      productId: "keel.membership.annual",
+      until: now + 30 * 86_400_000,
+    });
+    const row = await env.DB.prepare(
+      "SELECT effective FROM app_store_transactions WHERE transaction_id = 'tx-upgrade-future'",
+    ).first<{ effective: number }>();
+    expect(row?.effective).toBe(0);
+  });
+
+  it("keeps PREF DOWNGRADE as pending metadata + effective=0 audit row until it takes effect", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    const annualExpiry = now + 30 * 86_400_000;
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            signedDate: now - 10_000,
+            tx: transaction({ expiresDate: annualExpiry }),
+            renewal: renewalInfo({
+              autoRenewStatus: 1,
+              autoRenewProductId: "keel.membership.annual",
+              signedDate: now - 10_000,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+
+    const quarterlyExpiry = now + 120 * 86_400_000;
+    const downgradeId = crypto.randomUUID();
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        type: "DID_CHANGE_RENEWAL_PREF",
+        subtype: "DOWNGRADE",
+        notificationId: downgradeId,
+        signedDate: now - 100,
+        tx: transaction({
+          transactionId: "tx-downgrade",
+          productId: "keel.membership.quarterly",
+          purchaseDate: now,
+          expiresDate: quarterlyExpiry,
+        }),
+        renewal: renewalInfo({
+          autoRenewStatus: 1,
+          autoRenewProductId: "keel.membership.quarterly",
+          signedDate: now - 100,
+        }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await notificationResult(downgradeId)).toEqual({
+      status: "processed",
+      error: null,
+    });
+    // 降级预交易即使 expiresDate 更长也不能提前切当前方案。
+    expect(await readMembership(env, ADDRESS, now)).toEqual({
+      active: true,
+      until: annualExpiry,
+      tier: "annual",
+      source: "ios",
+      productId: "keel.membership.annual",
+      autoRenew: true,
+      pendingProductId: "keel.membership.quarterly",
+    });
+    const preRow = await env.DB.prepare(
+      "SELECT effective FROM app_store_transactions WHERE transaction_id = 'tx-downgrade'",
+    ).first<{ effective: number }>();
+    expect(preRow?.effective).toBe(0);
+
+    // 后续生效事件（DID_RENEW 同交易）才提升 effective 并切换方案。
+    const renewResponse = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        type: "DID_RENEW",
+        signedDate: now - 50,
+        tx: transaction({
+          transactionId: "tx-downgrade",
+          productId: "keel.membership.quarterly",
+          purchaseDate: now,
+          expiresDate: quarterlyExpiry,
+        }),
+        renewal: renewalInfo({
+          autoRenewStatus: 1,
+          autoRenewProductId: "keel.membership.quarterly",
+          signedDate: now - 50,
+        }),
+      }),
+      chain,
+    );
+    expect(renewResponse.status).toBe(200);
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      active: true,
+      tier: "quarterly",
+      productId: "keel.membership.quarterly",
+      until: quarterlyExpiry,
+    });
+  });
+
+  it("isolates an old chain's late metadata event from the current chain", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            renewal: renewalInfo({
+              autoRenewStatus: 1,
+              autoRenewProductId: "keel.membership.quarterly",
+              signedDate: now - 1_000,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    // 旧链历史行与元数据（同地址）。
+    await env.DB.prepare(
+      `INSERT INTO app_store_transactions
+         (transaction_id, original_transaction_id, address, product_id, environment,
+          purchase_date, expires_date, raw_sha256, updated_at)
+       VALUES ('old-tx', 'orig-old', ?, 'keel.membership.annual', 'Production',
+               ?, ?, ?, ?)`,
+    )
+      .bind(ADDRESS, now - 200_000_000, now - 100_000_000, "e".repeat(64), now)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO app_store_renewal_state
+         (original_transaction_id, address, auto_renew, auto_renew_signed_date,
+          auto_renew_product_id, auto_renew_product_signed_date, updated_at)
+       VALUES ('orig-old', ?, 1, ?, 'keel.membership.quarterly', ?, ?)`,
+    )
+      .bind(ADDRESS, now - 500, now - 500, now)
+      .run();
+
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        type: "DID_CHANGE_RENEWAL_STATUS",
+        tx: null,
+        signedDate: now - 100,
+        renewal: renewalInfo({
+          autoRenewStatus: 0,
+          autoRenewProductId: "keel.membership.annual",
+          originalTransactionId: "orig-old",
+          signedDate: now - 100,
+        }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    // 旧链行更新；当前链 orig-1 的元数据与读取结果不受影响。
+    expect(await renewalStateRow("orig-old")).toEqual({
+      address: ADDRESS,
+      auto_renew: 0,
+      auto_renew_signed_date: now - 100,
+      auto_renew_product_id: "keel.membership.annual",
+      auto_renew_product_signed_date: now - 100,
+    });
+    expect(await renewalStateRow("orig-1")).toEqual({
+      address: ADDRESS,
+      auto_renew: 1,
+      auto_renew_signed_date: now - 1_000,
+      auto_renew_product_id: "keel.membership.quarterly",
+      auto_renew_product_signed_date: now - 1_000,
+    });
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      productId: "keel.membership.annual",
+      autoRenew: true,
+      pendingProductId: "keel.membership.quarterly",
+    });
+  });
+
+  it("records stale-renewal and keeps newer metadata on field-level signedDate guard", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            renewal: renewalInfo({
+              autoRenewStatus: 1,
+              autoRenewProductId: "keel.membership.quarterly",
+              signedDate: now - 1_000,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+
+    // STATUS 的签名为更旧时间：两个被请求字段都落后 → stale-renewal。
+    const staleStatusId = crypto.randomUUID();
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            type: "DID_CHANGE_RENEWAL_STATUS",
+            notificationId: staleStatusId,
+            tx: null,
+            signedDate: now - 2_000,
+            renewal: renewalInfo({
+              autoRenewStatus: 0,
+              autoRenewProductId: "keel.membership.annual",
+              signedDate: now - 2_000,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await notificationResult(staleStatusId)).toEqual({
+      status: "processed",
+      error: "stale-renewal",
+    });
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      autoRenew: true,
+      pendingProductId: "keel.membership.quarterly",
+    });
+
+    // PREF 更旧签名同样 stale-renewal。
+    const stalePrefId = crypto.randomUUID();
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            type: "DID_CHANGE_RENEWAL_PREF",
+            subtype: "DOWNGRADE",
+            notificationId: stalePrefId,
+            tx: null,
+            signedDate: now - 2_000,
+            renewal: renewalInfo({
+              autoRenewProductId: "keel.membership.annual",
+              signedDate: now - 2_000,
+            }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect(await notificationResult(stalePrefId)).toEqual({
+      status: "processed",
+      error: "stale-renewal",
+    });
+    expect((await renewalStateRow("orig-1"))?.auto_renew_product_id).toBe(
+      "keel.membership.quarterly",
+    );
+  });
+
+  it("marks the notification orphaned when token and ledger addresses conflict", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO app_store_transactions
+         (transaction_id, original_transaction_id, address, product_id, environment,
+          purchase_date, expires_date, raw_sha256, updated_at)
+       VALUES ('other-tx', 'orig-1', 'kl1other', 'keel.membership.annual', 'Production',
+               ?, ?, ?, ?)`,
+    )
+      .bind(now - 1_000, now + 86_400_000, "f".repeat(64), now)
+      .run();
+    const notificationId = crypto.randomUUID();
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        notificationId,
+        renewal: renewalInfo({ autoRenewStatus: 0, signedDate: now - 100 }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await notificationResult(notificationId)).toEqual({
+      status: "orphaned",
+      error: null,
+    });
+    const renewal = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM app_store_renewal_state",
+    ).first<{ n: number }>();
+    expect(renewal?.n).toBe(0);
+    const memberships = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM memberships",
+    ).first<{ n: number }>();
+    expect(memberships?.n).toBe(0);
+  });
+
+  it("rejects a malformed signedRenewalInfo with 400 and writes nothing", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    await expect(
+      postWebhook(
+        testEnv(),
+        notificationPayload({
+          dataOverrides: { signedRenewalInfo: "not-a-jws" },
+        }),
+        chain,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: "invalid_request" });
+    await expect(
+      postWebhook(
+        testEnv(),
+        notificationPayload({
+          dataOverrides: { signedRenewalInfo: 123 },
+        }),
+        chain,
+      ),
+    ).rejects.toMatchObject({ status: 400, code: "invalid_request" });
+    expect(await countNotifications()).toBe(0);
+    const renewal = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM app_store_renewal_state",
+    ).first<{ n: number }>();
+    expect(renewal?.n).toBe(0);
+  });
+
+  it("blocks a stale PREF UPGRADE transaction with the newer APPLY baseline", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    const annualExpiry = now + 30 * 86_400_000;
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            signedDate: now - 1_000,
+            tx: transaction({ expiresDate: annualExpiry }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await readMembership(env, ADDRESS, now)).tier).toBe("annual");
+
+    const notificationId = crypto.randomUUID();
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        type: "DID_CHANGE_RENEWAL_PREF",
+        subtype: "UPGRADE",
+        notificationId,
+        signedDate: now - 5_000,
+        tx: transaction({
+          transactionId: "tx-stale-upgrade",
+          productId: "keel.membership.quarterly",
+          purchaseDate: now - 6_000,
+          expiresDate: now + 120 * 86_400_000,
+        }),
+        renewal: renewalInfo({
+          autoRenewStatus: 1,
+          autoRenewProductId: "keel.membership.quarterly",
+          signedDate: now - 5_000,
+        }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await notificationResult(notificationId)).toEqual({
+      status: "processed",
+      error: "stale",
+    });
+    const ledger = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM app_store_transactions WHERE transaction_id = 'tx-stale-upgrade'",
+    ).first<{ n: number }>();
+    expect(ledger?.n).toBe(0);
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      active: true,
+      tier: "annual",
+      until: annualExpiry,
+    });
+  });
+
+  it("persists renewal metadata on an APPLY event without a transaction payload", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    const expiresAt = now + 86_400_000;
+    expect(
+      (
+        await postWebhook(
+          testEnv(),
+          notificationPayload({
+            signedDate: now - 2_000,
+            tx: transaction({ expiresDate: expiresAt }),
+          }),
+          chain,
+        )
+      ).status,
+    ).toBe(200);
+
+    const notificationId = crypto.randomUUID();
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        type: "DID_RENEW",
+        notificationId,
+        tx: null,
+        signedDate: now - 100,
+        renewal: renewalInfo({
+          autoRenewStatus: 0,
+          autoRenewProductId: "keel.membership.quarterly",
+          signedDate: now - 100,
+        }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await notificationResult(notificationId)).toEqual({
+      status: "processed",
+      error: null,
+    });
+    expect(await readMembership(env, ADDRESS, now)).toMatchObject({
+      active: true,
+      tier: "annual",
+      until: expiresAt,
+      autoRenew: false,
+    });
+    expect(await renewalStateRow("orig-1")).toEqual({
+      address: ADDRESS,
+      auto_renew: 0,
+      auto_renew_signed_date: now - 100,
+      auto_renew_product_id: "keel.membership.quarterly",
+      auto_renew_product_signed_date: now - 100,
+    });
+  });
+
+  it("ignores FAMILY_SHARED transactions even when renewal metadata is present", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const notificationId = crypto.randomUUID();
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        notificationId,
+        tx: transaction({ inAppOwnershipType: "FAMILY_SHARED" }),
+        renewal: renewalInfo({ autoRenewStatus: 1, signedDate: Date.now() - 100 }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await notificationResult(notificationId)).toEqual({
+      status: "processed",
+      error: null,
+    });
+    const ledger = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM app_store_transactions",
+    ).first<{ n: number }>();
+    expect(ledger?.n).toBe(0);
+    const renewalCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM app_store_renewal_state",
+    ).first<{ n: number }>();
+    expect(renewalCount?.n).toBe(0);
     expect((await readMembership(env, ADDRESS)).active).toBe(false);
   });
 });

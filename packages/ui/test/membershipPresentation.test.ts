@@ -1,0 +1,454 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import {
+  MEMBERSHIP_STRINGS,
+  formatMembershipDateWithZone,
+  membershipErrorStrings,
+  membershipNoticeText,
+  membershipPlatformNote,
+  membershipStrings,
+} from "../src/membershipI18n.ts";
+import {
+  MEMBERSHIP_CONFIRM_POLL_DELAYS_MS,
+  PENDING_DRAIN_RETRY_DELAYS_MS,
+} from "../src/membershipState.ts";
+
+const read = (path: string) =>
+  readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+const page = read("MembershipPage.tsx");
+const paywall = read("MembershipPaywall.tsx");
+const settings = read("SettingsScreen.tsx");
+const provider = read("CoreProvider.tsx");
+const i18n = read("membershipI18n.ts");
+const css = read("membership.css");
+const chat = read("ChatScreen.tsx");
+
+test("paywall renders state-first actions and always offers a close path", () => {
+  assert.match(paywall, /useMembership\(\)/);
+  assert.match(paywall, /useMembershipController\(\)/);
+  assert.match(paywall, /const top = membershipTopState\(store, now\);/);
+  assert.match(paywall, /void controller\.refreshNow\(\);/);
+  assert.match(paywall, /store\.expireIfDue\(next\)/);
+  assert.match(paywall, /const processing = top === "PROCESSING";/);
+  assert.match(paywall, /const active = top === "PLUS";/);
+  assert.match(paywall, /const free = top === "FREE";/);
+  // Upgrade only in FREE; restore only in FREE; Not now unconditional.
+  const actions = paywall.slice(
+    paywall.indexOf('<div className="dialog-actions">'),
+    paywall.indexOf('{free && typeof onRestore'),
+  );
+  assert.match(actions, /\{free && show\.upgrade \?/);
+  assert.match(actions, /\{free \? \(/);
+  assert.match(actions, /paywallRestore/);
+  assert.match(actions, /onClick=\{onClose\}[\s\S]*?paywallNotNow/);
+  assert.ok(
+    actions.lastIndexOf("paywallNotNow") > actions.indexOf("paywallRestore"),
+    "Not now follows the FREE-only actions outside their guard",
+  );
+  assert.match(
+    paywall,
+    /disabled=\{\s*busyNow \|\| offline \|\| !canPurchase \|\| store\.purchaseBlocked\s*\}/,
+  );
+  assert.match(paywall, /store\.purchaseBlocked && errorText/);
+  assert.match(paywall, /controller\s*\.purchase\("annual"\)/);
+  assert.match(paywall, /controller\s*\.restore\(\)/);
+  // Shared controller owns StoreKit/server flows; paywall never calls flows.
+  assert.doesNotMatch(paywall, /purchaseMembershipPlan\(/);
+  assert.doesNotMatch(paywall, /restoreMembershipPurchases\(/);
+  // Verified/confirmation closes on the next render; PLUS auto-closes after
+  // processing, while opening at PLUS just shows the status line.
+  assert.match(
+    paywall,
+    /operation\.phase === "CONFIRMING" \|\|[\s\S]*?operation\.phase === "AWAITING_APPROVAL"/,
+  );
+  assert.match(paywall, /sawProcessingRef\.current/);
+  assert.match(paywall, /!\(\(store\.getSnapshot\(\)\?\.status\.until \?\? 0\) > Date\.now\(\)\)/);
+  // Processing copy covers switch/restore/approval variants.
+  assert.match(paywall, /switchingConfirmQuarterly/);
+  assert.match(paywall, /restoreStagedNotice/);
+  assert.match(paywall, /awaitingTitle/);
+  assert.match(paywall, /checkingFailed/);
+  assert.match(paywall, /checkingRetry/);
+  // Processing branch renders no plan/upgrade buttons inside the notice path.
+  const processingBranch = paywall.slice(
+    paywall.indexOf("processing && operation ?"),
+    paywall.indexOf("<div className=\"dialog-actions\">"),
+  );
+  assert.match(processingBranch, /processingTitle/);
+  assert.doesNotMatch(processingBranch, /handleUpgrade|handleRestore|subscribeWithPrice/);
+});
+
+test("paywallActions keeps restore reachable when buying is unavailable", () => {
+  const fn = paywall.slice(
+    paywall.indexOf("export function paywallActions"),
+    paywall.indexOf("export function MembershipPaywall"),
+  );
+  assert.match(fn, /upgrade: input\.canPurchase && input\.hasUpgrade/);
+  assert.match(fn, /restore: true/);
+});
+
+test("membership page enforces two-layer state and B6 read-only gating", () => {
+  assert.match(page, /const top = membershipTopState\(store, now\);/);
+  assert.match(page, /membershipStoreKitManaged\(status, now, controller\.products\)/);
+  // FREE layer only: plans, subscribe, restore text-entry.
+  assert.match(page, /\{top === "FREE" \?/);
+  assert.match(page, /className="membership-restore-link"/);
+  assert.match(page, /t\.restoreHint/);
+  assert.match(page, /disabled=\{!purchaseReady\}/);
+  assert.match(page, /!store\.purchaseBlocked/);
+  assert.match(page, /selectedProductMissing/);
+  assert.match(page, /role="radiogroup"/);
+  assert.match(page, /tabIndex=\{selected \? 0 : -1\}/);
+  assert.match(page, /data-plan=\{id\}/);
+  // PROCESSING lightweight page has no plans/actions.
+  assert.match(page, /\{top === "PROCESSING" && processing \?/);
+  const processingCard = page.slice(
+    page.indexOf('top === "PROCESSING" && processing'),
+    page.indexOf('{top === "FREE" ?'),
+  );
+  assert.match(processingCard, /membership-sync-card/);
+  assert.doesNotMatch(processingCard, /plan-card|restore-link|subscribe/);
+  // PLUS: current card always; no subscribe button; at most one change entry.
+  assert.match(page, /\{top === "PLUS" && status \?/);
+  const plusBranch = page.slice(page.indexOf('{top === "PLUS" && status ?'));
+  assert.doesNotMatch(plusBranch, /\bt\.subscribe\b|subscribeWithPrice/);
+  assert.match(page, /\{managed && status\.autoRenew === true \?/);
+  assert.match(page, /managed && status\.autoRenew === false \?/);
+  assert.match(page, /t\.renewUnknownNote/);
+  assert.match(page, /remaining && managed/);
+  assert.match(page, /\{managed \? \([\s\S]*?membership-manage-button/);
+  assert.match(page, /disabled=\{!canPurchase\}[\s\S]*?openManage/);
+  // Pending server/local change: disabled change-pending card, no second CTA.
+  assert.match(page, /const pendingTarget =/);
+  assert.match(page, /serverPendingPlan\s*&&\s*serverPendingPlan !== currentPlan/);
+  assert.match(page, /localPending\.targetTier !== currentPlan/);
+  assert.match(page, /pendingPlanChangeText\(/);
+  assert.match(page, /pendingPlanChangeButton/);
+  assert.match(page, /disabled\s*\n\s*>\s*\n\s*\{t\.pendingPlanChangeButton\}/);
+  // Change card requires known current + other plan + price + no pending/op.
+  assert.match(page, /currentPlan &&\s*\n\s*otherPlan &&\s*\n\s*planPrice\(otherPlan\) &&\s*\n\s*!serverHasPending &&\s*\n\s*!localPending &&\s*\n\s*!operation/);
+  assert.match(page, /store\.purchaseBlocked/);
+  assert.match(page, /t\.switchToAnnualWithPrice/);
+  assert.match(page, /t\.switchToQuarterlyWithPrice/);
+  assert.match(page, /t\.switchRules/);
+  assert.match(page, /currentPlan === null[\s\S]*?currentPlanUnknownNote/);
+  // B6: non-managed entitlement is read-only (no operation/pending/change).
+  assert.match(page, /\{!managed \? null : operation \?/);
+  // Date formatting and expiry timers.
+  assert.match(page, /formatMembershipDateWithZone\(until, t\)/);
+  assert.match(page, /formatMembershipRemaining\(until - now, t\)/);
+  assert.match(page, /store\.expireIfDue\(next\)/);
+  assert.match(page, /t\.memberUntil\(fullUntil\)/);
+  // Manage dialog: autoRenew=false variant, store action, disabled by host.
+  assert.match(page, /status\?\.autoRenew === false[\s\S]*?manageNoteAutoRenewOff/);
+  assert.match(page, /controller\.openManagement\(\)/);
+  assert.match(page, /disabled=\{!canPurchase\}[\s\S]*?controller\.openManagement/);
+  assert.match(page, /controller\.dismissAwaitingApproval\(\)/);
+  // No hardcoded prices/URLs in the page.
+  assert.doesNotMatch(page, /\$\d|¥\d|https?:\/\//);
+});
+
+test("settings root and account block stay in sync with top state and date helper", () => {
+  assert.match(settings, /const membershipTop = membershipTopState\(membershipStore, Date\.now\(\)\);/);
+  assert.match(settings, /const membershipProcessing = membershipTop === "PROCESSING";/);
+  assert.match(settings, /membershipDisplayChecking/);
+  assert.match(settings, /membershipTop === "CHECKING" \|\| membershipTop === "CHECK_FAILED"/);
+  assert.match(settings, /membershipAccountPhase/);
+  assert.match(settings, /membershipCanUpgrade=\{\s*membershipCanPurchase && membershipTop === "FREE"\s*\}/);
+  assert.match(settings, /formatMembershipDate\(membershipSnapshot\.status\.until\)/);
+  assert.match(settings, /membershipT\.checkingValue/);
+  assert.match(settings, /membershipT\.processingValue/);
+  assert.match(settings, /membershipT\.memberUntil\(/);
+  assert.match(settings, /badgeProcessing/);
+  // PLUS switch/approval remains PLUS (membershipProcessing is false).
+  assert.match(settings, /membershipTop === "PROCESSING"/);
+  // Account block receives derived phase and processing string override.
+  assert.match(settings, /membershipT=\{accountMembershipT\}/);
+  assert.match(settings, /membershipPhase=\{membershipAccountPhase\}/);
+  assert.match(settings, /badgeFree: membershipT\.badgeProcessing/);
+  // Shared page receives store/controller products and canPurchase.
+  assert.match(settings, /<MembershipPage[\s\S]*?products=\{membershipProducts\}/);
+  assert.match(settings, /void membershipController\.loadProducts\(\);/);
+});
+
+test("provider shares one store/controller and pauses polling on locks", () => {
+  assert.match(provider, /createMembershipStore\(\)/);
+  assert.match(provider, /new MembershipController\(/);
+  assert.match(provider, /controller\.syncSession\(view\)/);
+  assert.match(provider, /controller\.setLocked\(true\)/);
+  assert.match(provider, /subscribeUiEvent\?\.\("app-locked"/);
+  assert.match(provider, /subscribeUiEvent\?\.\("soft-locked"/);
+  assert.match(provider, /controller\.handlePendingEvent\(\)/);
+  assert.match(provider, /controller\.handleDrainOutcome\(outcome\)/);
+  assert.match(provider, /startMembershipRefreshLoop\(/);
+});
+
+test("membership css adds semantic-token styling for new states", () => {
+  for (const cls of [
+    ".membership-badge.processing",
+    ".membership-banner",
+    ".membership-sync-card",
+    ".membership-sync-ring",
+    ".membership-sync-title",
+    ".membership-sync-sub",
+    ".membership-sync-hint",
+    ".membership-steps",
+    ".membership-dismiss",
+    ".membership-restore-link",
+    ".membership-restore-hint",
+    ".membership-current-card",
+    ".membership-current-head",
+    ".membership-current-label",
+    ".membership-current-plan",
+    ".membership-current-until",
+    ".membership-pill",
+    ".membership-pill.on",
+    ".membership-pill.off",
+    ".membership-remaining",
+    ".membership-manage-button",
+    ".change-card",
+    ".change-card-head",
+    ".change-tag",
+    ".change-tag.pending",
+    ".change-text",
+    ".change-rules",
+  ]) {
+    assert.ok(css.includes(cls), `missing CSS rule ${cls}`);
+  }
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?membership-sync-ring/);
+  assert.doesNotMatch(css, /(?:#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\()/);
+  assert.doesNotMatch(css, /var\(--navy/);
+});
+
+test("membership i18n has en/zh parity and high-fidelity copy", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
+  for (const key of Object.keys(en) as Array<keyof typeof en>) {
+    const a = en[key];
+    const b = zh[key];
+    if (typeof a === "function") {
+      assert.equal(typeof b, "function", `${key} parity`);
+    } else {
+      assert.equal(typeof a, typeof b, `${key} parity`);
+      assert.ok(String(a).length > 0 && String(b).length > 0, `${key} non-empty`);
+    }
+  }
+  assert.equal(membershipStrings("en").pageTitle, "Membership");
+  assert.equal(membershipStrings("zh-Hans").pageTitle, "会员");
+  assert.equal(en.badgeFree, "FREE");
+  assert.equal(en.badgePlus, "PLUS");
+  assert.equal(en.badgeProcessing, "PROCESSING");
+  assert.equal(en.badgeChecking, "CHECKING");
+  assert.equal(zh.badgeProcessing, "PROCESSING");
+  assert.equal(en.planAnnualLabel, "Annual");
+  assert.equal(en.planQuarterlyLabel, "Quarterly");
+  assert.equal(zh.planAnnualLabel, "年度订阅");
+  assert.equal(zh.planQuarterlyLabel, "季度订阅");
+  assert.equal(en.subscribeWithPrice("US$359.99"), "Subscribe — US$359.99");
+  assert.equal(en.switchToAnnualWithPrice("US$359.99"), "Switch to annual — US$359.99");
+  assert.equal(en.switchToQuarterlyWithPrice("US$105.99"), "Switch to quarterly — US$105.99");
+  assert.equal(zh.switchToAnnualWithPrice("US$359.99"), "切换到年度订阅 — US$359.99");
+  assert.equal(zh.switchToQuarterlyWithPrice("US$105.99"), "切换到季度订阅 — US$105.99");
+  assert.equal(en.purchaseFailed, "Purchase didn’t complete. Please try again.");
+  assert.equal(zh.purchaseFailed, "购买未完成，请重试。");
+  assert.equal(
+    en.offlineNote,
+    "Offline — purchases and Restore need a connection.",
+  );
+  assert.equal(zh.offlineNote, "离线：购买与恢复需要联网。");
+  assert.equal(en.confirmingTitle, "Membership activated. Syncing your access…");
+  assert.equal(zh.confirmingTitle, "会员开通成功，正在同步权益…");
+  assert.equal(en.awaitingTitle, "Purchase pending approval");
+  assert.equal(zh.awaitingTitle, "购买正在等待批准");
+  assert.equal(
+    en.awaitingNotApproved,
+    "The pending request wasn’t approved. You weren’t charged; you can subscribe again.",
+  );
+  assert.equal(
+    zh.awaitingNotApproved,
+    "待批准请求未完成，未扣款，可重新订阅。",
+  );
+  assert.equal(en.restoreStagedNotice, "Restore started. Confirmation will retry automatically.");
+  assert.equal(zh.restoreStagedNotice, "已开始恢复购买，确认将自动重试。");
+  assert.equal(en.restoreNone, "No purchases to restore.");
+  assert.equal(zh.restoreNone, "没有可恢复的购买。");
+  assert.equal(en.restoreActive, "Membership active.");
+  assert.equal(zh.restoreActive, "会员已生效。");
+  assert.equal(en.renewUnknownNote, "Renewal and cancellation are managed by the App Store.");
+  assert.equal(
+    zh.manageNoteAutoRenewOff,
+    "自动续订已关闭；如需重新开启，请在 App Store 中管理。更改方案与取消由 App Store 处理；当前已付费周期内仍可继续使用。",
+  );
+  assert.equal(
+    membershipErrorStrings("MEMBERSHIP_CONFLICT", "en"),
+    en.errorConflict,
+  );
+  assert.equal(membershipErrorStrings("INVALID_INPUT", "zh-Hans"), zh.errorValidation);
+  assert.equal(membershipErrorStrings("APPSTORE_UNAVAILABLE", "en"), en.errorUnavailable);
+  assert.equal(membershipErrorStrings("NETWORK", "en"), en.errorNetwork);
+  assert.equal(membershipErrorStrings("UNKNOWN_CODE", "en"), en.errorGeneric);
+  assert.equal(
+    membershipPlatformNote("ios", en),
+    null,
+  );
+  assert.equal(membershipPlatformNote("android", en), en.androidNote);
+  assert.equal(membershipPlatformNote("macos", zh), zh.desktopNote);
+  assert.equal(
+    formatMembershipDateWithZone(Date.parse("2026-12-20T11:03:05Z"), en, "Asia/Shanghai"),
+    "2026-12-20 19:03 (UTC+8)",
+  );
+  // Constants must stay aligned between state and product constants.
+  assert.equal(MEMBERSHIP_CONFIRM_POLL_DELAYS_MS[0], 0);
+  assert.equal(PENDING_DRAIN_RETRY_DELAYS_MS.at(-1), 300_000);
+  // i18n contains no hardcoded price or URL.
+  assert.doesNotMatch(i18n, /US\$\d|¥\d|https?:\/\//);
+});
+
+test("Android membership page hides App Store/Apple copy and shows Google Play read-only note", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  for (const t of [en, zh]) {
+    const note = membershipPlatformNote("android", t);
+    assert.ok(note && /Google Play/.test(note), "Android note names Google Play");
+    assert.doesNotMatch(note, /App Store|Apple ID/);
+  }
+  assert.match(page, /const iosStore = platform === "ios";/);
+  // FREE purchase/restore/Apple hints live only in the iOSStore branch.
+  const freeStart = page.indexOf('{top === "FREE" ?');
+  const plusStart = page.indexOf('{top === "PLUS" && status ?');
+  const freeBranch = page.slice(freeStart, plusStart);
+  assert.match(
+    freeBranch,
+    /iosStore \? \([\s\S]*?t\.restoreHint[\s\S]*?\) : \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
+  );
+  // PLUS: StoreKit manage/pill/change gating includes iOS host only.
+  assert.match(
+    page,
+    /const managed =\s*iosStore && active && status\s*\? membershipStoreKitManaged\(status, now, controller\.products\)\s*: false;/,
+  );
+  assert.match(page, /processing\.authNote && !iosStore/);
+  assert.match(
+    page,
+    /iosStore\s*\? t\.currentPlanUnknownNote\s*:\s*platformNote \|\| t\.desktopNote/,
+  );
+  // Footer on Android uses the Google Play note only in PROCESSING; FREE and
+  // PLUS already render platformNote in their body, so the footer must not
+  // duplicate it. The footer paragraph is conditional on a non-empty note.
+  const footerExpr = page.slice(
+    page.indexOf("const footerNote ="),
+    page.indexOf("const showFooter ="),
+  );
+  assert.match(
+    footerExpr,
+    /platform === "android"\s*\?\s*top === "PROCESSING"\s*\?\s*platformNote\s*:\s*""/,
+  );
+  assert.match(footerExpr, /t\.renewUnknownNote/);
+  assert.match(footerExpr, /t\.autoRenewNote/);
+  assert.match(
+    page,
+    /\{footerNote \? \(\s*<p className="membership-note">\{footerNote\}<\/p>\s*\) : null\}/,
+  );
+  // Android FREE body renders one platformNote; PLUS body renders one, and
+  // PROCESSING renders none in the body but one through the footer.
+  assert.match(
+    freeBranch,
+    /\) : \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
+  );
+  assert.match(
+    page,
+    /\{platformNote \? \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\) : null\}/,
+  );
+  // Footer note for FREE/PLUS on Android is empty, so only one note shows.
+  assert.doesNotMatch(
+    footerExpr,
+    /platform === "android"\s*\?\s*platformNote\s*:/,
+  );
+  // Android platform notes never mention the App Store or Apple account.
+  for (const t of [en, zh]) {
+    assert.doesNotMatch(t.androidNote, /App Store|Apple ID/);
+    assert.match(t.androidNote, /Google Play/);
+  }
+});
+
+test("P2-1 awaiting-not-approved copy: FREE offers subscribe again, PLUS switch stays short", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.match(en.awaitingNotApproved, /subscribe again/i);
+  assert.doesNotMatch(en.awaitingNotApprovedSwitch, /subscribe again/i);
+  assert.match(zh.awaitingNotApproved, /可重新订阅/);
+  assert.doesNotMatch(zh.awaitingNotApprovedSwitch, /可重新订阅/);
+  assert.match(
+    page,
+    /store\.notice === "awaitingNotApproved"[\s\S]*?active[\s\S]*?t\.awaitingNotApprovedSwitch[\s\S]*?: t\.awaitingNotApproved/,
+  );
+});
+
+test("P3-2 quarterly PLUS with unknown autoRenew shows no pill and generic App Store note", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(en.renewUnknownNote, "Renewal and cancellation are managed by the App Store.");
+  assert.equal(zh.renewUnknownNote, "续订与取消由 App Store 管理。");
+  const footerExpr = page.slice(
+    page.indexOf("const footerNote ="),
+    page.indexOf("const showFooter ="),
+  );
+  // The footer note keys off autoRenew/managed, never the plan branch.
+  assert.doesNotMatch(footerExpr, /quarterly|currentPlan|tier/);
+  assert.match(footerExpr, /status\?\.autoRenew !== true/);
+  // Strict comparisons mean undefined (unknown) matches neither pill.
+  assert.match(page, /managed && status\.autoRenew === true \?/);
+  assert.match(page, /managed && status\.autoRenew === false \?/);
+  // P3-1 exact 1440-minute carry is covered in membershipFlows; also assert
+  // the helper source has the one-day zero-hour branch.
+  assert.match(i18n, /days === 1 && remainingHours > 0/);
+  assert.match(i18n, /if \(days === 1\) \{\s*return t\.relativeOneDay;/);
+});
+
+test("P2-1 paywall shows store notices and ChatScreen surfaces shared flow results", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(membershipNoticeText("restoreNone", en), en.restoreNone);
+  assert.equal(membershipNoticeText("restoreNone", zh), zh.restoreNone);
+  assert.equal(membershipNoticeText("membershipEnded", en), en.membershipEnded);
+  assert.equal(
+    membershipNoticeText("awaitingNotApproved", en, false),
+    en.awaitingNotApproved,
+  );
+  assert.equal(
+    membershipNoticeText("awaitingNotApproved", en, true),
+    en.awaitingNotApprovedSwitch,
+  );
+  assert.equal(membershipNoticeText(null, en), "");
+  assert.match(
+    paywall,
+    /store\.notice === "restoreNone"[\s\S]*?\? t\.restoreNone[\s\S]*?: membershipNoticeText\(store\.notice, t, active\)/,
+  );
+  assert.match(
+    paywall,
+    /\{noticeText \? \(\s*<p className="membership-note" role="status">\s*\{noticeText\}\s*<\/p>\s*\) : null\}/,
+  );
+  // ChatScreen no longer contains the legacy StoreKit flow handlers and does
+  // surface the shared controller's banner/operation results as chat toasts.
+  assert.doesNotMatch(
+    chat,
+    /purchaseFromPaywall|restoreFromPaywall|retryPaywallMembership/,
+  );
+  assert.doesNotMatch(chat, /purchaseMembershipPlan\(|restoreMembershipPurchases\(/);
+  assert.match(chat, /const banner = membership\.banner;/);
+  assert.match(chat, /membershipT\.restored/);
+  assert.match(chat, /membershipT\.restoreActive/);
+  assert.match(chat, /membershipT\.welcomeBanner/);
+  assert.match(chat, /membershipT\.restoreStagedNotice/);
+  assert.match(chat, /membershipT\.purchaseStagedNotice/);
+  assert.match(chat, /membershipT\.purchasePendingNotice/);
+  assert.match(chat, /onUpgrade=\{membershipCanPurchase \? \(\) => undefined : undefined\}/);
+  assert.match(chat, /onRestore=\{/);
+  // Contracts carry the optional non-sensitive permanent failure signal.
+  assert.match(
+    i18n,
+    /restoreNone: "No purchases to restore\."/,
+  );
+});

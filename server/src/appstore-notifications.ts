@@ -16,11 +16,20 @@ import type { Env } from "./config";
 import { RATE_LIMIT_MINUTE_WINDOW_MS } from "./config";
 import { ApiError, appstoreUnavailable, invalidRequest } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
-import { applyAppStoreTransaction, membershipTierForProduct } from "./membership";
+import {
+  applyAppStoreTransaction,
+  membershipTierForProduct,
+  updateRenewalState,
+  type AppStoreRenewalMeta,
+} from "./membership";
+import {
+  normalizeRenewalInfo,
+  type AppStoreRenewalInfo,
+  type AppStoreTransaction,
+} from "./appstore-api";
 import { clientIp, enforceRateLimit } from "./ratelimit";
 import { sha256Hex } from "./tokens";
 import { X509Error, verifyX5cJws } from "./x509";
-import type { AppStoreTransaction } from "./appstore-api";
 
 export const NOTIFICATION_BODY_LIMIT_BYTES = 64 * 1024;
 export const SIGNED_PAYLOAD_LIMIT_BYTES = 48 * 1024;
@@ -45,6 +54,14 @@ const APPLY_TYPES = [
 
 const APPLY_TYPE_SET: ReadonlySet<string> = new Set(APPLY_TYPES);
 
+/** 只更新续订元数据（auto_renew / pending_product_id），不改 until/账本/当前方案。 */
+const RENEWAL_META_TYPES = [
+  "DID_CHANGE_RENEWAL_STATUS",
+  "DID_CHANGE_RENEWAL_PREF",
+] as const;
+
+const RENEWAL_META_TYPE_SET: ReadonlySet<string> = new Set(RENEWAL_META_TYPES);
+
 interface ParsedNotification {
   notificationId: string;
   notificationType: string;
@@ -55,6 +72,10 @@ interface ParsedNotification {
   originalTransactionId: string | null;
   /** 验签 payload 内的交易；仅权威事件会被应用。 */
   transaction: AppStoreTransaction | null;
+  /** 交易载荷被识别为家庭共享（合法但不在本产品权益范围）。 */
+  familyShared: boolean;
+  /** signedRenewalInfo 解码结果（STATUS 缺失时可按 subtype 推导 autoRenew）。 */
+  renewal: AppStoreRenewalInfo | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -123,6 +144,7 @@ async function parseNotification(
 
   const transactionInfo = asString(data.signedTransactionInfo);
   let transaction: AppStoreTransaction | null = null;
+  let familyShared = false;
   if (transactionInfo !== null) {
     const txPayload = decodeJwsPayload(transactionInfo);
     if (txPayload === null) throw invalidRequest("Invalid notification transaction");
@@ -135,6 +157,7 @@ async function parseNotification(
     if (txPayload.inAppOwnershipType === "FAMILY_SHARED") {
       // 合法通知，但家庭共享不在本产品权益范围：记录后忽略该交易（200 processed）。
       transaction = null;
+      familyShared = true;
     } else {
       const normalized = normalizeTransaction(env, txPayload);
       if (normalized === null) throw invalidRequest("Invalid notification transaction");
@@ -143,15 +166,59 @@ async function parseNotification(
     }
   }
 
+  const subtype = asString(payload.subtype);
+  let renewal: AppStoreRenewalInfo | null = null;
+  const renewalInfo = data.signedRenewalInfo;
+  if (renewalInfo !== undefined && renewalInfo !== null) {
+    if (typeof renewalInfo !== "string") {
+      throw invalidRequest("Invalid notification renewal");
+    }
+    const renewalPayload = decodeJwsPayload(renewalInfo);
+    if (renewalPayload === null) {
+      throw invalidRequest("Invalid notification renewal");
+    }
+    renewal = normalizeRenewalInfo(renewalPayload, signedDate).renewal;
+  }
+  if (notificationType === "DID_CHANGE_RENEWAL_STATUS") {
+    let autoRenew = renewal?.autoRenew ?? null;
+    if (autoRenew === null) {
+      if (subtype === "AUTO_RENEW_ENABLED") autoRenew = true;
+      else if (subtype === "AUTO_RENEW_DISABLED") autoRenew = false;
+    }
+    if (autoRenew !== null && renewal?.autoRenew !== autoRenew) {
+      renewal =
+        renewal === null
+          ? {
+              autoRenew,
+              autoRenewProductId: null,
+              originalTransactionId: null,
+              signedDate,
+            }
+          : { ...renewal, autoRenew };
+    }
+  }
+  if (
+    renewal !== null &&
+    transaction !== null &&
+    renewal.originalTransactionId !== null &&
+    renewal.originalTransactionId !== transaction.originalTransactionId
+  ) {
+    // 不跨链合并交易与续订信息。
+    renewal = null;
+  }
+
   return {
     notificationId,
     notificationType,
-    subtype: asString(payload.subtype),
+    subtype,
     signedDate,
     environment,
     transactionId: transaction?.transactionId ?? null,
-    originalTransactionId: transaction?.originalTransactionId ?? null,
+    originalTransactionId:
+      transaction?.originalTransactionId ?? renewal?.originalTransactionId ?? null,
     transaction,
+    familyShared,
+    renewal,
   };
 }
 
@@ -186,6 +253,7 @@ function normalizeTransaction(
     revocationReason: asNumber(payload.revocationReason),
     appAccountToken: asString(payload.appAccountToken),
     rawSha256: "",
+    isUpgraded: payload.isUpgraded === true,
   };
 }
 
@@ -193,44 +261,228 @@ function isMembershipConflict(error: unknown): boolean {
   return error instanceof ApiError && error.code === "membership_conflict";
 }
 
+type ApplyOutcome = "processed" | "orphaned" | "stale-renewal";
+
 /**
- * 应用通知里的交易。返回 `processed` 或 `orphaned`（无地址/账号已删/绑定冲突）。
- * 其它异常向上抛（D1 故障 → 500，Apple 重试）。
+ * 定位通知对应地址：交易载荷优先 appAccountToken → app_account_tokens，
+ * 并与 originalTransactionId 在账本中的归属（含 effective=0/历史行）交叉校验，
+ * 两处地址不一致视为 orphaned；无交易载荷（如纯续订元数据通知）走账本归属。
+ * 地址/账号已删除 → null（orphaned），绝不重建会员。
+ */
+async function resolveAddress(
+  env: Env,
+  notification: ParsedNotification,
+): Promise<string | null> {
+  let tokenAddress: string | null = null;
+  if (notification.transaction !== null) {
+    const token = notification.transaction.appAccountToken;
+    if (token === null) return null;
+    const mapping = await env.DB.prepare(
+      "SELECT address FROM app_account_tokens WHERE token = ?",
+    )
+      .bind(token)
+      .first<{ address: string }>();
+    if (mapping === null) return null;
+    tokenAddress = mapping.address;
+  }
+
+  let ledgerAddress: string | null = null;
+  if (notification.originalTransactionId !== null) {
+    const row = await env.DB.prepare(
+      "SELECT address FROM app_store_transactions WHERE original_transaction_id = ? LIMIT 1",
+    )
+      .bind(notification.originalTransactionId)
+      .first<{ address: string }>();
+    if (row !== null) ledgerAddress = row.address;
+  }
+
+  let address: string | null;
+  if (notification.transaction !== null) {
+    if (ledgerAddress !== null && ledgerAddress !== tokenAddress) return null;
+    address = tokenAddress;
+  } else {
+    address = ledgerAddress;
+  }
+  if (address === null) return null;
+
+  const account = await env.DB.prepare(
+    "SELECT address FROM accounts WHERE address = ?",
+  )
+    .bind(address)
+    .first<{ address: string }>();
+  if (account === null) return null;
+  return address;
+}
+
+/**
+ * 字段级单调写续订元数据并给出通知级结果：
+ * - 链已绑其他地址 → orphaned；
+ * - 请求字段全部因 signedDate 落后无法写入 → stale-renewal；
+ * - 其余（含部分字段写入/元数据先到）→ processed。
+ */
+async function applyRenewalMetadata(
+  env: Env,
+  address: string,
+  originalTransactionId: string,
+  meta: AppStoreRenewalMeta,
+  now: number,
+): Promise<ApplyOutcome> {
+  const signed = meta.renewalSignedDate ?? null;
+  if (signed === null) return "processed";
+  const existing = await env.DB.prepare(
+    `SELECT address, auto_renew_signed_date, auto_renew_product_signed_date
+       FROM app_store_renewal_state WHERE original_transaction_id = ?`,
+  )
+    .bind(originalTransactionId)
+    .first<{
+      address: string;
+      auto_renew_signed_date: number | null;
+      auto_renew_product_signed_date: number | null;
+    }>();
+  if (existing !== null && existing.address !== address) return "orphaned";
+
+  const wantsAuto = meta.autoRenew !== undefined;
+  const wantsProduct =
+    meta.autoRenewProductId !== undefined &&
+    meta.autoRenewProductId !== null &&
+    membershipTierForProduct(meta.autoRenewProductId) !== null;
+  const autoFresh =
+    wantsAuto &&
+    (existing === null ||
+      existing.auto_renew_signed_date === null ||
+      signed >= existing.auto_renew_signed_date);
+  const productFresh =
+    wantsProduct &&
+    (existing === null ||
+      existing.auto_renew_product_signed_date === null ||
+      signed >= existing.auto_renew_product_signed_date);
+  if ((wantsAuto || wantsProduct) && !autoFresh && !productFresh) {
+    return "stale-renewal";
+  }
+  await updateRenewalState(env, address, originalTransactionId, meta, now);
+  return "processed";
+}
+
+async function applyRenewalNotification(
+  env: Env,
+  address: string,
+  notification: ParsedNotification,
+  now: number,
+): Promise<ApplyOutcome> {
+  const type = notification.notificationType;
+  const renewal = notification.renewal;
+  const originalId = notification.originalTransactionId;
+  const transaction = notification.transaction;
+
+  // PREF 不一律当纯元数据：UPGRADE 且带合法交易载荷 → 立即生效（未来交易 effective=0）；
+  // DOWNGRADE 等 → 只写 effective=0 审计行，绝不提前切 tier/当前方案。
+  if (type === "DID_CHANGE_RENEWAL_PREF" && transaction !== null) {
+    const effective =
+      notification.subtype === "UPGRADE" && transaction.purchaseDate <= now;
+    try {
+      await applyAppStoreTransaction(env, address, transaction, now, {
+        effective,
+        isUpgraded: transaction.isUpgraded === true,
+      });
+    } catch (error) {
+      if (isMembershipConflict(error)) return "orphaned";
+      throw error;
+    }
+  }
+
+  if (renewal === null || originalId === null) return "processed";
+  const meta: AppStoreRenewalMeta = {
+    renewalSignedDate: renewal.signedDate ?? notification.signedDate,
+  };
+  if (type === "DID_CHANGE_RENEWAL_STATUS") {
+    if (renewal.autoRenew !== null) meta.autoRenew = renewal.autoRenew;
+    if (renewal.autoRenewProductId !== null) {
+      meta.autoRenewProductId = renewal.autoRenewProductId;
+    }
+  } else if (renewal.autoRenewProductId !== null) {
+    meta.autoRenewProductId = renewal.autoRenewProductId;
+  }
+  return applyRenewalMetadata(env, address, originalId, meta, now);
+}
+
+/**
+ * 应用通知：权威交易事件落账本并重算并同批写续订元数据；续订元数据事件只更新
+ * autoRenew/pending 字段（PREF UPGRADE 例外，见 applyRenewalNotification）。
+ * 返回 `processed` / `orphaned` / `stale-renewal`；其它异常向上抛（D1 故障 → 500）。
  */
 async function applyNotification(
   env: Env,
   notification: ParsedNotification,
   now: number,
-): Promise<"processed" | "orphaned"> {
-  const transaction = notification.transaction;
-  if (transaction === null || !APPLY_TYPE_SET.has(notification.notificationType)) {
-    return "processed";
+): Promise<ApplyOutcome> {
+  const isApply = APPLY_TYPE_SET.has(notification.notificationType);
+  const isRenewalMeta = RENEWAL_META_TYPE_SET.has(notification.notificationType);
+  if (!isApply && !isRenewalMeta) return "processed";
+  if (isRenewalMeta) {
+    const hasRenewalWork =
+      notification.renewal !== null && notification.originalTransactionId !== null;
+    const prefTransactionWork =
+      notification.notificationType === "DID_CHANGE_RENEWAL_PREF" &&
+      notification.transaction !== null;
+    if (!hasRenewalWork && !prefTransactionWork) return "processed";
+  } else if (notification.transaction === null) {
+    // 权益事件缺交易载荷：FAMILY_SHARED 明确忽略；其余仅当带合法 renewal 元数据
+    // 时按元数据事件处理，避免丢掉同事件有效续订信息。
+    const metadataOnly =
+      !notification.familyShared &&
+      notification.renewal !== null &&
+      notification.originalTransactionId !== null &&
+      notification.renewal.signedDate !== null;
+    if (!metadataOnly) return "processed";
   }
 
-  const token = transaction.appAccountToken;
-  if (token === null) return "orphaned";
-  const mapping = await env.DB.prepare(
-    "SELECT address FROM app_account_tokens WHERE token = ?",
-  )
-    .bind(token)
-    .first<{ address: string }>();
-  if (mapping === null) return "orphaned";
-  const account = await env.DB.prepare(
-    "SELECT address FROM accounts WHERE address = ?",
-  )
-    .bind(mapping.address)
-    .first<{ address: string }>();
-  if (account === null) return "orphaned";
+  const address = await resolveAddress(env, notification);
+  if (address === null) return "orphaned";
 
   try {
-    await applyAppStoreTransaction(env, mapping.address, transaction, now, {
-      clearRevocation: notification.notificationType === "REFUND_REVERSED",
-    });
+    if (isRenewalMeta) {
+      return await applyRenewalNotification(env, address, notification, now);
+    }
+    const renewal = notification.renewal;
+    const originalId = notification.originalTransactionId;
+    if (notification.transaction !== null) {
+      const transaction = notification.transaction;
+      // 交易与续订元数据顺序落库（未合并为单条 D1 batch）：任一步失败整单标记
+      // failed 并由 Apple 重试；交易 upsert 与元数据字段级写入均幂等，可补齐半写状态。
+      await applyAppStoreTransaction(env, address, transaction, now, {
+        clearRevocation: notification.notificationType === "REFUND_REVERSED",
+        effective: true,
+      });
+      if (renewal !== null && originalId !== null && renewal.signedDate !== null) {
+        await applyRenewalMetadata(
+          env,
+          address,
+          originalId,
+          {
+            autoRenew: renewal.autoRenew ?? undefined,
+            autoRenewProductId: renewal.autoRenewProductId ?? undefined,
+            renewalSignedDate: renewal.signedDate,
+          },
+          now,
+        );
+      }
+      return "processed";
+    }
+    return await applyRenewalMetadata(
+      env,
+      address,
+      originalId!,
+      {
+        autoRenew: renewal!.autoRenew ?? undefined,
+        autoRenewProductId: renewal!.autoRenewProductId ?? undefined,
+        renewalSignedDate: renewal!.signedDate,
+      },
+      now,
+    );
   } catch (error) {
     if (isMembershipConflict(error)) return "orphaned";
     throw error;
   }
-  return "processed";
 }
 
 /**
@@ -246,10 +498,24 @@ async function isStaleNotification(
   env: Env,
   notification: ParsedNotification,
 ): Promise<boolean> {
+  // 续订元数据事件按各自字段的 signed_date 单独守卫（见 applyRenewalNotification），
+  // 不能以 APPLY 类事件为基准，否则较旧的 STATUS/PREF 会被误判 stale；但带交易载荷
+  // 的 PREF（尤其 UPGRADE 会落账）仍按 APPLY 基准做通知级守卫。
+  const prefWithTransaction =
+    notification.notificationType === "DID_CHANGE_RENEWAL_PREF" &&
+    notification.transaction !== null;
+  if (
+    RENEWAL_META_TYPE_SET.has(notification.notificationType) &&
+    !prefWithTransaction
+  ) {
+    return false;
+  }
   if (notification.originalTransactionId === null) return false;
   const typePlaceholders = APPLY_TYPES.map(() => "?").join(", ");
-  const transactionFilter =
-    notification.transactionId === null ? "" : " AND transaction_id = ?";
+  // 带交易的 PREF 按链比较，避免新交易的 transaction_id 过滤掉较新的 APPLY 基准。
+  const compareByTransaction =
+    notification.transactionId !== null && !prefWithTransaction;
+  const transactionFilter = compareByTransaction ? " AND transaction_id = ?" : "";
   const row = await env.DB.prepare(
     `SELECT MAX(signed_date) AS latest
        FROM app_store_notifications
@@ -262,7 +528,9 @@ async function isStaleNotification(
       notification.originalTransactionId,
       ...APPLY_TYPES,
       notification.notificationId,
-      ...(notification.transactionId === null ? [] : [notification.transactionId]),
+      ...(compareByTransaction && notification.transactionId !== null
+        ? [notification.transactionId]
+        : []),
     )
     .first<{ latest: number | null }>();
   const latest = row?.latest ?? null;
@@ -360,9 +628,9 @@ export async function handleAppStoreWebhook(
     return okResponse();
   }
 
-  let status: "processed" | "orphaned";
+  let outcome: ApplyOutcome;
   try {
-    status = await applyNotification(env, notification, now);
+    outcome = await applyNotification(env, notification, now);
   } catch (error) {
     await env.DB.prepare(
       `UPDATE app_store_notifications
@@ -374,12 +642,23 @@ export async function handleAppStoreWebhook(
     throw error;
   }
 
+  if (outcome === "stale-renewal") {
+    await env.DB.prepare(
+      `UPDATE app_store_notifications
+          SET status = 'processed', processed_at = ?, error = 'stale-renewal'
+        WHERE notification_id = ?`,
+    )
+      .bind(now, notification.notificationId)
+      .run();
+    return okResponse();
+  }
+
   await env.DB.prepare(
     `UPDATE app_store_notifications
         SET status = ?, processed_at = ?, error = NULL
       WHERE notification_id = ?`,
   )
-    .bind(status, now, notification.notificationId)
+    .bind(outcome, now, notification.notificationId)
     .run();
   return okResponse();
 }

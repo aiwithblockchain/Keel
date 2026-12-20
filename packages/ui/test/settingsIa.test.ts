@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import type { PermissionState, PermissionStatus } from "@keel/contracts";
-
 import {
   APPEARANCE_OPTIONS,
   APPEARANCE_SETTING_ENABLED,
@@ -11,9 +9,6 @@ import {
   biometryLabel,
   buildSettingsSections,
   normalizeBiometryKind,
-  notificationRootValue,
-  notificationRowKind,
-  pushRootValue,
   readBiometryKind,
 } from "../src/settingsSections.ts";
 import { settingsBackAction } from "../src/settingsBack.ts";
@@ -44,7 +39,6 @@ test("the root keeps four blocks in the fixed order with their rows", () => {
   assert.deepEqual(rowIds("membership"), ["membership"]);
   assert.deepEqual(rowIds("general"), [
     "appearance",
-    "notifications",
     "storage",
     "permissions",
   ]);
@@ -340,178 +334,52 @@ test("the security group has lock, disappearing and blocked rows", () => {
   assert.ok(!settings.includes("{value ? ("));
 });
 
-test("notifications is one state row on General and in its own page", () => {
+test("General has three rows and no standalone notifications page", () => {
   const general = SETTINGS_SECTIONS.find(
     (section) => section.id === "general",
   )!;
-  const [appearance, notifications, storage, permissions] = general.entries;
+  const [appearance, storage, permissions] = general.entries;
   assert.equal(appearance.kind, "page");
-  assert.equal(notifications.kind, "page");
   assert.equal(storage.kind, "page");
   assert.equal(permissions.kind, "page");
   if (
     appearance.kind === "page" &&
-    notifications.kind === "page" &&
     storage.kind === "page" &&
     permissions.kind === "page"
   ) {
     assert.equal(appearance.page, "appearance");
     assert.equal(appearance.id, "appearance");
-    assert.equal(notifications.page, "notifications");
-    assert.equal(notifications.value, "notifications");
     assert.equal(storage.page, "storage");
     assert.equal(permissions.page, "permissions");
     assert.equal(permissions.value, undefined);
   }
-  // The root row resolves On / Not asked / System off from one read.
-  assert.match(settings, /t\.settings\.notificationsPage\.on/);
-  assert.match(settings, /t\.settings\.notificationsPage\.notAsked/);
-  assert.match(settings, /t\.settings\.notificationsPage\.systemOff/);
-  // The page asks only on an explicit tap, otherwise opens system settings.
-  assert.match(settings, /platform\.requestNotificationPermission\(\)/);
-  assert.match(settings, /openSystemSettings\("notifications"\)/);
-  assert.match(settings, /t\.settings\.notificationsPage\.hint/);
-  assert.match(settings, /t\.settings\.notificationsPage\.onHint/);
-  assert.match(
-    settings,
-    /notificationKind === "on" \? \(\s*<p className="hint">\{t\.settings\.notificationsPage\.onHint\}<\/p>\s*\) : \(\s*<p className="hint">\{t\.settings\.notificationsPage\.hint\}<\/p>\s*\)/,
-  );
-  // Capability-gated D31 UI: the new controls use the optional core bridge;
-  // the legacy single-row page remains when the shell lacks both commands.
-  assert.match(settings, /pushSupported \? \(/);
-  assert.match(settings, /pushPrompt\.setEnabled\(/);
-  assert.match(settings, /t\.settings\.notificationsPage\.appSwitch/);
-  assert.match(settings, /t\.settings\.notificationsPage\.permissionLabel/);
-  assert.match(settings, /t\.settings\.notificationsPage\.openSettings/);
-  assert.match(settings, /pushPrompt\?\.refresh/);
-  assert.match(settings, /const next = await pushRefresh\(\);/);
-  assert.ok(!settings.includes("Notification preview"));
+  assert.ok(!general.entries.some((entry) => entry.id === "notifications"));
+  assert.ok(!settings.includes('page === "notifications"'));
+  assert.ok(!settings.includes("notificationsPage"));
+  assert.ok(!settings.includes("requestNotificationPermission"));
+  assert.ok(!settings.includes("permissionNotifications"));
+  assert.ok(!settings.includes("permissionLimited"));
+  assert.ok(!sections.includes('id: "notifications"'));
+  // The single permission center row owns entry + outbound requests.
+  assert.match(settings, /buildPermissionCenterRows\(\{/);
+  assert.match(settings, /pushPrompt\.setEnabled\(true\)/);
+  assert.match(settings, /platform\.requestPermission\(decision\.kind\)/);
+  assert.match(settings, /platform\.openAppSettings\("notifications"\)/);
+  assert.match(settings, /platform\.openAppSettings\("app"\)/);
+  assert.match(settings, /openSystemSettings\(decision\.target, row\.kind\)/);
+  assert.match(settings, /permissionRowDecision\(row\)/);
+  assert.match(settings, /renderNotificationPreference\(\)/);
+  assert.match(settings, /role="status"\s+aria-live="polite"/);
   assert.ok(!settings.includes("previewHint"));
-  // Permission states map onto the one row (design ruling 2026-12-15).
-  const state = (
-    status: PermissionStatus,
-    supported = true,
-  ): PermissionState => ({
-    kind: "notifications",
-    status,
-    supported,
-    canRequest: true,
+  assert.equal(STRINGS.en.settings.permissions, "App permissions");
+  assert.equal(STRINGS["zh-Hans"].settings.permissions, "应用权限");
+  assert.match(settings, /case "permissions":\s*return t\.settings\.permissions;/);
+  assert.deepEqual(STRINGS.en.settings.appPermissions, {
+    systemControlled: "System-controlled; always matches system settings",
+    systemSection: "System permissions",
+    inAppSection: "In-app preference",
+    inAppOnly: "In-app only",
   });
-  assert.equal(notificationRowKind(state("granted")), "on");
-  assert.equal(notificationRowKind(state("limited")), "on");
-  assert.equal(notificationRowKind(state("notDetermined")), "request");
-  assert.equal(notificationRowKind(state("denied")), "systemOff");
-  assert.equal(notificationRowKind(state("restricted")), "systemOff");
-  assert.equal(notificationRowKind(state("unknown")), "open");
-  assert.equal(notificationRowKind(null), "unavailable");
-  assert.equal(notificationRowKind(state("granted", false)), "unavailable");
-  // Root row value: blank for unknown and unavailable.
-  const t = STRINGS.en;
-  assert.equal(notificationRootValue("on", t), t.settings.notificationsPage.on);
-  assert.equal(
-    notificationRootValue("request", t),
-    t.settings.notificationsPage.notAsked,
-  );
-  assert.equal(
-    notificationRootValue("systemOff", t),
-    t.settings.notificationsPage.systemOff,
-  );
-  assert.equal(notificationRootValue("open", t), undefined);
-  assert.equal(notificationRootValue("unavailable", t), undefined);
-  // D31 root value mirrors effective PushState: system denial outranks intent.
-  assert.equal(
-    pushRootValue(
-      { enabled: true, permission: "granted", tokenAvailable: true },
-      t,
-    ),
-    t.settings.notificationsPage.on,
-  );
-  assert.equal(
-    pushRootValue(
-      { enabled: false, permission: "granted", tokenAvailable: true },
-      t,
-    ),
-    t.settings.notificationsPage.off,
-  );
-  assert.equal(
-    pushRootValue(
-      { enabled: true, permission: "undetermined", tokenAvailable: false },
-      t,
-    ),
-    t.settings.notificationsPage.notAsked,
-  );
-  assert.equal(
-    pushRootValue(
-      { enabled: false, permission: "undetermined", tokenAvailable: false },
-      t,
-    ),
-    t.settings.notificationsPage.off,
-  );
-  assert.equal(
-    pushRootValue(
-      { enabled: true, permission: "denied", tokenAvailable: false },
-      t,
-    ),
-    t.settings.notificationsPage.systemOff,
-  );
-  assert.equal(
-    pushRootValue(
-      { enabled: false, permission: "denied", tokenAvailable: false },
-      t,
-    ),
-    t.settings.notificationsPage.systemOff,
-  );
-  assert.equal(pushRootValue(null, t), undefined);
-  // The unavailable page still renders one system-status row plus the sentence.
-  assert.match(
-    settings,
-    /notificationKind === "unavailable" \? \(\s*<div className="settings-row">\s*<span>\{t\.settings\.notificationsPage\.title\}<\/span>\s*<span className="settings-value">\s*\{t\.settings\.notificationsPage\.unavailableStatus\}\s*<\/span>\s*<\/div>\s*\)/,
-  );
-  assert.match(
-    settings,
-    /notificationKind === "unavailable" \? \(\s*<p className="hint">\s*\{t\.settings\.notificationsPage\.unavailable\}\s*<\/p>\s*\)/,
-  );
-  assert.match(settings, /notificationKind === "systemOff"/);
-  assert.equal(
-    STRINGS.en.settings.notificationsPage.unavailableStatus,
-    "Unavailable",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].settings.notificationsPage.unavailableStatus,
-    "不可用",
-  );
-  assert.equal(
-    STRINGS.en.settings.notificationsPage.onHint,
-    "System-controlled; Keel can’t turn it off from here.",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].settings.notificationsPage.onHint,
-    "由系统控制，Keel 无法在此关闭。",
-  );
-  assert.equal(
-    STRINGS.en.settings.notificationsPage.grantedHint,
-    "Notifications are on. You can turn them off in Keel anytime.",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].settings.notificationsPage.grantedHint,
-    "通知已开启；你可以随时在应用内关闭。",
-  );
-  assert.equal(
-    STRINGS.en.settings.notificationsPage.deniedHint,
-    "System notifications are off, so Keel can’t alert you. Go to system settings to allow notifications.",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].settings.notificationsPage.deniedHint,
-    "系统通知已关闭，Keel 无法提醒你。前往系统设置允许通知。",
-  );
-  assert.equal(
-    STRINGS.en.settings.notificationsPage.undeterminedHint,
-    "Notifications are off until you allow system permission. Turn on notifications to get alerts for new messages.",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].settings.notificationsPage.undeterminedHint,
-    "尚未允许系统通知权限，开启后将请求权限，允许后即可收到新消息提醒。",
-  );
 });
 
 test("Lock & password keeps one group and no explanatory copy", () => {
@@ -589,18 +457,21 @@ test("the duress row opens a confirmation dialog, not a third page", () => {
   assert.match(settings, /resetForm\(\);\s*setNotice\(""\);/);
 });
 
-test("App permissions drops the lede, badge and subtitles", () => {
+test("App permissions is the complete permission center", () => {
   assert.ok(!settings.includes("permissionsLede"));
-  assert.ok(!settings.includes("systemControlled"));
   assert.ok(!settings.includes("perm-note"));
-  assert.ok(!settings.includes("permissionTurnOn"));
-  assert.ok(!settings.includes("permissionManage"));
-  assert.match(settings, /t\.settings\.permissionsMedia/);
-  assert.match(settings, /t\.settings\.groups\.notifications/);
-  assert.match(settings, /t\.settings\.permissionOpenSettings/);
-  // Denied/restricted rows are buttons; the badge only carries status.
-  assert.match(settings, /className=\{`perm-status/);
-  // Row label and page title share the App permissions wording in both locales.
+  assert.match(settings, /t\.settings\.permissions/);
+  assert.match(settings, /t\.settings\.appPermissions\.systemControlled/);
+  assert.match(settings, /t\.settings\.appPermissions\.systemSection/);
+  assert.match(settings, /t\.settings\.appPermissions\.inAppSection/);
+  assert.match(settings, /t\.settings\.appPermissions\.inAppOnly/);
+  assert.match(settings, /t\.permission\.action\.manage/);
+  assert.match(settings, /t\.permission\.pref\.title/);
+  assert.match(settings, /t\.permission\.pref\.description/);
+  assert.match(settings, /perm-pill \$\{row\.status\}/);
+  assert.match(settings, /const className = `perm-row/);
+  assert.match(settings, /t\.permission\.banner\.updated\(name\)/);
+  assert.match(settings, /t\.permission\.banner\.returnedStillOff\(name\)/);
   assert.equal(STRINGS.en.settings.permissions, "App permissions");
   assert.equal(STRINGS["zh-Hans"].settings.permissions, "应用权限");
   assert.match(settings, /case "permissions":\s*return t\.settings\.permissions;/);
@@ -732,7 +603,25 @@ test("the four groups and their labels exist in both locales", () => {
       t.settings.autoLockValue(15),
       t.settings.autoLockValue(60),
       t.settings.autoLockValue(240),
-      t.settings.permissionsMedia,
+      t.settings.permissions,
+      t.settings.appPermissions.systemControlled,
+      t.settings.appPermissions.systemSection,
+      t.settings.appPermissions.inAppSection,
+      t.settings.appPermissions.inAppOnly,
+      t.permission.notifications,
+      t.permission.photos,
+      t.permission.microphone,
+      t.permission.camera,
+      t.permission.network,
+      t.permission.cellularData,
+      t.permission.faceId,
+      t.permission.banner.updated("Camera"),
+      t.permission.banner.returnedAllowed("Camera"),
+      t.permission.banner.returnedStillOff("Camera"),
+      t.permission.banner.returnedStillRestricted("Camera"),
+      t.permission.banner.cancelled,
+      t.permission.pref.title,
+      t.permission.pref.description,
       t.settings.biometry,
       t.settings.biometryIos,
       t.settings.biometryTouchId,
@@ -741,26 +630,6 @@ test("the four groups and their labels exist in both locales", () => {
       t.settings.biometryWindows,
       t.settings.biometryUnavailable,
       t.settings.biometryNotEnrolled,
-      t.settings.notificationsPage.title,
-      t.settings.notificationsPage.systemOffTitle,
-      t.settings.notificationsPage.on,
-      t.settings.notificationsPage.notAsked,
-      t.settings.notificationsPage.systemOff,
-      t.settings.notificationsPage.unavailable,
-      t.settings.notificationsPage.unavailableStatus,
-      t.settings.notificationsPage.hint,
-      t.settings.notificationsPage.onHint,
-      t.settings.notificationsPage.off,
-      t.settings.notificationsPage.appSwitch,
-      t.settings.notificationsPage.appSwitchHint,
-      t.settings.notificationsPage.permissionLabel,
-      t.settings.notificationsPage.enable,
-      t.settings.notificationsPage.openSettings,
-      t.settings.notificationsPage.undeterminedHint,
-      t.settings.notificationsPage.deniedHint,
-      t.settings.notificationsPage.grantedHint,
-      t.settings.notificationsPage.offHint,
-      t.settings.notificationsPage.loadFailed,
       t.pushPrompt.strongTitle,
       t.pushPrompt.strongBody,
       t.pushPrompt.strongPrimary,
@@ -1002,7 +871,6 @@ test("Appearance is enabled end-to-end with the switch on by default", () => {
   // Default registry: General leads with Appearance and keeps the existing order.
   assert.deepEqual(generalIds(SETTINGS_SECTIONS), [
     "appearance",
-    "notifications",
     "storage",
     "permissions",
   ]);
@@ -1016,7 +884,6 @@ test("Appearance is enabled end-to-end with the switch on by default", () => {
     "help",
   ]);
   assert.deepEqual(generalIds(hidden), [
-    "notifications",
     "storage",
     "permissions",
   ]);
@@ -1028,7 +895,6 @@ test("Appearance is enabled end-to-end with the switch on by default", () => {
   );
   assert.deepEqual(generalIds(enabled), [
     "appearance",
-    "notifications",
     "storage",
     "permissions",
   ]);

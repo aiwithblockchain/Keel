@@ -46,6 +46,17 @@ private struct BridgePurchaseResult: Encodable {
 private struct BridgeRestoreResult: Encodable {
     let transactionIds: [String]
     let originalTransactionIds: [String]
+    let cancelled: Bool?
+
+    init(
+        transactionIds: [String],
+        originalTransactionIds: [String],
+        cancelled: Bool? = nil
+    ) {
+        self.transactionIds = transactionIds
+        self.originalTransactionIds = originalTransactionIds
+        self.cancelled = cancelled
+    }
 }
 
 private struct BridgePendingTransaction: Encodable {
@@ -356,10 +367,36 @@ func keelStoreKitPurchase(
     }
 }
 
+/// Recognizes every cancellation shape StoreKit/App Store sync may throw:
+/// StoreKit 2's `StoreKitError.userCancelled`, Swift's `CancellationError`,
+/// StoreKit 1 `SKErrorDomain` cancellation codes, and `NSURLErrorCancelled`.
+private func isRestoreCancellation(_ error: Error) -> Bool {
+    if error is CancellationError {
+        return true
+    }
+    if let storeKitError = error as? StoreKitError {
+        if case .userCancelled = storeKitError {
+            return true
+        }
+    }
+    let nsError = error as NSError
+    if nsError.domain == SKErrorDomain {
+        if nsError.code == SKError.Code.paymentCancelled.rawValue
+            || nsError.code == SKError.Code.overlayCancelled.rawValue {
+            return true
+        }
+    }
+    if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+        return true
+    }
+    return false
+}
+
 /// Restores purchases: `AppStore.sync()` followed by every verified entry in
 /// `Transaction.currentEntitlements`. Transactions stay unfinished; returned
 /// ids are submitted by the UI and finished by `keel_storekit_finish` once
-/// Rust records each server outcome.
+/// Rust records each server outcome. User cancellation of the App Store sheet
+/// is a successful empty result with `cancelled: true`, never an error.
 @_cdecl("keel_storekit_restore")
 func keelStoreKitRestore(
     _ callback: RawCallback,
@@ -384,7 +421,16 @@ func keelStoreKitRestore(
             )
             sendSuccess(callback, context, payload)
         } catch {
-            sendFailure(callback, context, code: "restore_failed")
+            if isRestoreCancellation(error) {
+                let payload = BridgeRestoreResult(
+                    transactionIds: [],
+                    originalTransactionIds: [],
+                    cancelled: true
+                )
+                sendSuccess(callback, context, payload)
+            } else {
+                sendFailure(callback, context, code: "restore_failed")
+            }
         }
     }
 }

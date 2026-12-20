@@ -26,6 +26,22 @@ const REQUEST_TIMEOUT_MS = 10_000;
 
 export type AppStoreEnvironment = "Sandbox" | "Production";
 
+/** ASC 订阅商品 ID → `memberships.tier` 映射（2026-12-18 商品定稿，单一真源）。 */
+export const MEMBERSHIP_PRODUCTS = {
+  "keel.membership.quarterly": "quarterly",
+  "keel.membership.annual": "annual",
+} as const;
+
+export type MembershipTier =
+  (typeof MEMBERSHIP_PRODUCTS)[keyof typeof MEMBERSHIP_PRODUCTS];
+
+/** 未知商品 ID 返回 null（调用方按 invalid_transaction / 400 拒绝）。 */
+export function membershipTierForProduct(productId: string): MembershipTier | null {
+  return Object.prototype.hasOwnProperty.call(MEMBERSHIP_PRODUCTS, productId)
+    ? MEMBERSHIP_PRODUCTS[productId as keyof typeof MEMBERSHIP_PRODUCTS]
+    : null;
+}
+
 export interface AppStoreTransaction {
   transactionId: string;
   originalTransactionId: string;
@@ -37,6 +53,51 @@ export interface AppStoreTransaction {
   revocationReason: number | null;
   appAccountToken: string | null;
   rawSha256: string;
+  isUpgraded?: boolean;
+}
+
+export interface AppStoreRenewalInfo {
+  autoRenew: boolean | null;
+  autoRenewProductId: string | null;
+  originalTransactionId: string | null;
+  signedDate: number | null;
+}
+
+export interface AppStoreSubscriptionSnapshot {
+  originalTransactionId: string;
+  /** 同一链、归属通过、唯一当前有效交易；无/歧义时为 null。 */
+  activeTransaction: AppStoreTransaction | null;
+  /** 同链最新交易（按 expires_date DESC, purchase_date DESC, transaction_id DESC），
+   *  仅用于无 active 时的恢复/历史回退。 */
+  latestTransaction: AppStoreTransaction | null;
+  /** 多个有效候选/多链冲突时为 true：调用方失败关闭（503）。 */
+  ambiguous: boolean;
+  /** 同链、归属通过且 isUpgraded=true 的旧交易 id（内部通道，用于粘性标记账本）。 */
+  upgradedTransactionIds: string[];
+  renewal: AppStoreRenewalInfo | null;
+}
+
+/** 解码 signedRenewalInfo payload；字段缺失/未知商品容忍为 null，不伪造值。 */
+export function normalizeRenewalInfo(
+  payload: Record<string, unknown>,
+  fallbackSignedDate: number | null = null,
+): { renewal: AppStoreRenewalInfo; originalTransactionId: string | null } {
+  const status = payload.autoRenewStatus;
+  const autoRenew = status === 1 ? true : status === 0 ? false : null;
+  const productRaw = asString(payload.autoRenewProductId);
+  const autoRenewProductId =
+    productRaw !== null && membershipTierForProduct(productRaw) !== null
+      ? productRaw
+      : null;
+  return {
+    renewal: {
+      autoRenew,
+      autoRenewProductId,
+      originalTransactionId: asString(payload.originalTransactionId),
+      signedDate: asNumber(payload.signedDate) ?? fallbackSignedDate,
+    },
+    originalTransactionId: asString(payload.originalTransactionId),
+  };
 }
 
 /** Apple API 不可用/服务端配置缺失；对外映射 503 `appstore_unavailable`。 */
@@ -272,6 +333,7 @@ async function normalizeTransaction(
     revocationReason: asNumber(payload.revocationReason),
     appAccountToken: asString(payload.appAccountToken),
     rawSha256: await sha256Hex(jws),
+    isUpgraded: payload.isUpgraded === true,
   };
 }
 
@@ -297,19 +359,69 @@ export async function fetchTransaction(
   return normalizeTransaction(env, jws, payload);
 }
 
-interface SubscriptionCandidate {
-  jws: string;
-  payload: Record<string, unknown>;
-  purchaseDate: number;
+type AppStoreStatusEnv = AppStoreEnv & Pick<Env, "DB">;
+
+interface StatusEntry {
+  transaction: AppStoreTransaction;
+  renewalJws: string | null;
 }
 
-/** 按原交易 id 取订阅链里最新的一笔交易（恢复购买 / 换机）。 */
-export async function fetchLatestSubscriptionTransaction(
-  env: AppStoreEnv,
+/** 与 membership.assertOwnership 等价的只读归属校验（token→address + 账本绑定）。 */
+async function isOwnedCandidate(
+  env: AppStoreStatusEnv,
+  address: string,
+  transaction: AppStoreTransaction,
+): Promise<boolean> {
+  const token = transaction.appAccountToken;
+  if (token === null) return false;
+  const issued = await env.DB.prepare(
+    "SELECT token FROM app_account_tokens WHERE address = ?",
+  )
+    .bind(address)
+    .first<{ token: string }>();
+  if (issued === null || issued.token !== token) return false;
+  const tokenOwner = await env.DB.prepare(
+    "SELECT address FROM app_account_tokens WHERE token = ?",
+  )
+    .bind(token)
+    .first<{ address: string }>();
+  if (tokenOwner !== null && tokenOwner.address !== address) return false;
+  const byTransaction = await env.DB.prepare(
+    "SELECT address FROM app_store_transactions WHERE transaction_id = ?",
+  )
+    .bind(transaction.transactionId)
+    .first<{ address: string }>();
+  if (byTransaction !== null && byTransaction.address !== address) return false;
+  const byOriginal = await env.DB.prepare(
+    "SELECT address FROM app_store_transactions WHERE original_transaction_id = ? LIMIT 1",
+  )
+    .bind(transaction.originalTransactionId)
+    .first<{ address: string }>();
+  if (byOriginal !== null && byOriginal.address !== address) return false;
+  return true;
+}
+
+function compareLatest(a: AppStoreTransaction, b: AppStoreTransaction): number {
+  if (a.expiresDate !== b.expiresDate) {
+    if (a.expiresDate === null) return 1;
+    if (b.expiresDate === null) return -1;
+    return b.expiresDate - a.expiresDate;
+  }
+  if (a.purchaseDate !== b.purchaseDate) return b.purchaseDate - a.purchaseDate;
+  return b.transactionId.localeCompare(a.transactionId);
+}
+
+/**
+ * 读取订阅状态快照：同链过滤 + 归属校验 + 唯一有效交易（activeTransaction）。
+ * 多链/多有效候选 → ambiguous=true（调用方 503 失败关闭，不写半套）。
+ */
+export async function fetchSubscriptionStatus(
+  env: AppStoreStatusEnv,
   originalTransactionId: string,
+  address: string,
   now: number = Date.now(),
   fetchImpl: FetchLike = fetch,
-): Promise<AppStoreTransaction> {
+): Promise<AppStoreSubscriptionSnapshot> {
   const body = await getWithHostFallback(
     env,
     `/inApps/v1/subscriptions/${encodeURIComponent(originalTransactionId)}`,
@@ -319,7 +431,9 @@ export async function fetchLatestSubscriptionTransaction(
   if (!isRecord(body) || !Array.isArray(body.data)) {
     throw new AppStoreInvalidTransactionError();
   }
-  let best: SubscriptionCandidate | null = null;
+
+  const decodedOriginalIds = new Set<string>();
+  const entries: StatusEntry[] = [];
   for (const group of body.data) {
     if (!isRecord(group) || !Array.isArray(group.lastTransactions)) continue;
     for (const item of group.lastTransactions) {
@@ -327,12 +441,127 @@ export async function fetchLatestSubscriptionTransaction(
       const jws = item.signedTransactionInfo;
       const payload = decodeJwsPayload(jws);
       if (typeof jws !== "string" || payload === null) continue;
-      const purchaseDate = asNumber(payload.purchaseDate) ?? 0;
-      if (best === null || purchaseDate > best.purchaseDate) {
-        best = { jws, payload, purchaseDate };
+      const payloadOriginalId = asString(payload.originalTransactionId);
+      if (payloadOriginalId !== null) decodedOriginalIds.add(payloadOriginalId);
+      const itemOriginalId = asString(item.originalTransactionId);
+      if (itemOriginalId !== null) decodedOriginalIds.add(itemOriginalId);
+      if (payloadOriginalId !== originalTransactionId) continue;
+      let transaction: AppStoreTransaction;
+      try {
+        transaction = await normalizeTransaction(env, jws, payload);
+      } catch {
+        continue;
+      }
+      if (membershipTierForProduct(transaction.productId) === null) continue;
+      entries.push({
+        transaction,
+        renewalJws:
+          typeof item.signedRenewalInfo === "string" ? item.signedRenewalInfo : null,
+      });
+    }
+  }
+
+  const hasForeignChain = [...decodedOriginalIds].some(
+    (id) => id !== originalTransactionId,
+  );
+  if (hasForeignChain) {
+    return {
+      originalTransactionId,
+      activeTransaction: null,
+      latestTransaction: null,
+      ambiguous: true,
+      upgradedTransactionIds: [],
+      renewal: null,
+    };
+  }
+  if (entries.length === 0) throw new AppStoreInvalidTransactionError();
+
+  const owned: StatusEntry[] = [];
+  for (const entry of entries) {
+    if (await isOwnedCandidate(env, address, entry.transaction)) {
+      owned.push(entry);
+    }
+  }
+  if (owned.length === 0) {
+    return {
+      originalTransactionId,
+      activeTransaction: null,
+      latestTransaction: null,
+      ambiguous: false,
+      upgradedTransactionIds: [],
+      renewal: null,
+    };
+  }
+  const upgradedTransactionIds = owned
+    .filter(({ transaction }) => transaction.isUpgraded === true)
+    .map(({ transaction }) => transaction.transactionId);
+
+  const activeCandidates = owned.filter(({ transaction: t }) => {
+    return (
+      t.revocationDate === null &&
+      t.isUpgraded !== true &&
+      t.expiresDate !== null &&
+      t.expiresDate > now &&
+      t.purchaseDate <= now
+    );
+  });
+  if (activeCandidates.length > 1) {
+    return {
+      originalTransactionId,
+      activeTransaction: null,
+      latestTransaction: null,
+      ambiguous: true,
+      upgradedTransactionIds: [],
+      renewal: null,
+    };
+  }
+  const activeEntry = activeCandidates.length === 1 ? activeCandidates[0]! : null;
+  const latestEntry =
+    owned.slice().sort((a, b) => compareLatest(a.transaction, b.transaction))[0] ??
+    null;
+
+  let renewal: AppStoreRenewalInfo | null = null;
+  const renewalEntry = activeEntry ?? (owned.length === 1 ? owned[0]! : null);
+  if (renewalEntry !== null && renewalEntry.renewalJws !== null) {
+    const renewalPayload = decodeJwsPayload(renewalEntry.renewalJws);
+    if (renewalPayload !== null) {
+      const normalized = normalizeRenewalInfo(renewalPayload, null).renewal;
+      if (
+        normalized.signedDate !== null &&
+        normalized.originalTransactionId === originalTransactionId
+      ) {
+        renewal = normalized;
       }
     }
   }
-  if (best === null) throw new AppStoreInvalidTransactionError();
-  return normalizeTransaction(env, best.jws, best.payload);
+
+  return {
+    originalTransactionId,
+    activeTransaction: activeEntry?.transaction ?? null,
+    latestTransaction: latestEntry?.transaction ?? null,
+    ambiguous: false,
+    upgradedTransactionIds,
+    renewal,
+  };
+}
+
+/** 按原交易 id 取订阅链里当前/最新交易（兼容旧调用/测试）。 */
+export async function fetchLatestSubscriptionTransaction(
+  env: AppStoreStatusEnv,
+  originalTransactionId: string,
+  address: string,
+  now: number = Date.now(),
+  fetchImpl: FetchLike = fetch,
+): Promise<AppStoreTransaction> {
+  const snapshot = await fetchSubscriptionStatus(
+    env,
+    originalTransactionId,
+    address,
+    now,
+    fetchImpl,
+  );
+  if (snapshot.ambiguous) throw new AppStoreUnavailableError();
+  const transaction = snapshot.activeTransaction ?? snapshot.latestTransaction;
+  if (transaction === null) throw new AppStoreInvalidTransactionError();
+  return transaction;
 }

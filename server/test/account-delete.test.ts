@@ -48,6 +48,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM media_tombstones"),
     env.DB.prepare("DELETE FROM memberships"),
     env.DB.prepare("DELETE FROM app_store_transactions"),
+    env.DB.prepare("DELETE FROM app_store_renewal_state"),
     env.DB.prepare("DELETE FROM app_account_tokens"),
     env.DB.prepare("DELETE FROM app_store_notifications"),
     env.DB.prepare("DELETE FROM devices"),
@@ -731,6 +732,24 @@ describe("runAccountDeletionJobs", () => {
       .bind(target.address, now, now + 86_400_000, "d".repeat(64), now)
       .run();
     await env.DB.prepare(
+      `INSERT INTO app_store_renewal_state
+         (original_transaction_id, address, auto_renew, auto_renew_signed_date,
+          auto_renew_product_id, auto_renew_product_signed_date, updated_at)
+       VALUES ('orig-delete', ?, 1, ?, 'keel.membership.quarterly', ?, ?),
+              ('orig-keep', ?, 0, ?, 'keel.membership.annual', ?, ?)`,
+    )
+      .bind(
+        target.address,
+        now,
+        now,
+        now,
+        peer.address,
+        now,
+        now,
+        now,
+      )
+      .run();
+    await env.DB.prepare(
       `INSERT INTO app_store_notifications
          (notification_id, notification_type, signed_date, environment, received_at, status)
        VALUES ('notif-retained', 'DID_RENEW', ?, 'Production', ?, 'processed')`,
@@ -853,6 +872,15 @@ describe("runAccountDeletionJobs", () => {
     expect(
       await count("app_store_transactions WHERE address = ?", target.address),
     ).toBe(0);
+    expect(
+      await count("app_store_renewal_state WHERE address = ?", target.address),
+    ).toBe(0);
+    expect(
+      await count(
+        "app_store_renewal_state WHERE original_transaction_id = ?",
+        "orig-keep",
+      ),
+    ).toBe(1);
     expect(
       await count("app_account_tokens WHERE address = ?", target.address),
     ).toBe(0);

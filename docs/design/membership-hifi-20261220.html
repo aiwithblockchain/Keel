@@ -1,0 +1,1279 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 会员订阅 Hi-Fi 原型（2026-12-20）</title>
+<style>
+  /* D32 semantic tokens: keep in sync with packages/ui/src/styles.css. */
+  :root {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --border-control: var(--line-strong);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --accent-border-strong: rgba(94, 234, 212, 0.42);
+    --warn: #e8b86d;
+    --warn-ink: #e8b86d;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --danger-ink: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --scrim: rgba(11, 18, 32, 0.72);
+    --dialog-bg: #0b1220;
+    --shadow: rgba(0, 0, 0, 0.35);
+    --focus-ring: #5eead4;
+    --page-bg: #070c16;
+    --device-shell: #1b2434;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f8f7;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --border-control: #7a8791;
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --on-accent: #0b1220;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --accent-border-strong: rgba(11, 110, 102, 0.5);
+    --warn: #e8b86d;
+    --warn-ink: #8a5a0b;
+    --warn-dim: #f7ebd6;
+    --danger-ink: #b42318;
+    --danger-bg: #fdecea;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --scrim: rgba(11, 18, 32, 0.32);
+    --dialog-bg: #ffffff;
+    --shadow: rgba(11, 18, 32, 0.12);
+    --focus-ring: #0b6e66;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+
+  /* Language visibility */
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+
+  .toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; letter-spacing: 0.01em; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    gap: 2px;
+  }
+  .seg button {
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 7px 12px;
+    border-radius: 9px;
+    cursor: pointer;
+    min-height: 32px;
+  }
+  .seg button[aria-pressed="true"] {
+    background: var(--accent-dim);
+    color: var(--accent-ink);
+  }
+  .seg button:focus-visible,
+  .toggle-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+  .wrap { max-width: 1640px; margin: 0 auto; padding: 26px 24px 72px; }
+  .intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    gap: 18px;
+    margin-bottom: 30px;
+  }
+  .intro-card {
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--surface);
+    padding: 18px 20px;
+  }
+  .intro h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.25; letter-spacing: -0.01em; }
+  .intro p { margin: 0; font-size: 13px; color: var(--text-body); max-width: 72ch; }
+  .intro .meta { margin-top: 10px; font-size: 11px; color: var(--text-muted); line-height: 1.65; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .swatch {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--line); border-radius: 999px; padding: 4px 9px 4px 6px;
+    font-size: 11px; color: var(--text-muted); background: var(--surface-2);
+  }
+  .swatch i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; border: 1px solid var(--line-strong); }
+
+  .section { margin-top: 36px; scroll-margin-top: 80px; }
+  .section-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .section-head h2 { margin: 0; font-size: 17px; letter-spacing: 0.01em; }
+  .section-head p { margin: 0; font-size: 12px; color: var(--text-muted); }
+  .gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 26px 24px;
+    align-items: start;
+  }
+  .specimen { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .specimen-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .specimen-tag {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
+    padding: 2px 7px; border-radius: 999px;
+    border: 1px solid var(--line-strong); color: var(--text-muted);
+  }
+  .specimen-tag.plus { color: var(--warn-ink); border-color: var(--warn-ink); background: var(--warn-dim); }
+  .specimen-tag.proc { color: var(--accent-ink); border-color: var(--accent-border-strong); background: var(--accent-dim); }
+  .specimen-head h3 { margin: 0; font-size: 13px; font-weight: 650; }
+  .specimen-note { margin: 0; font-size: 11px; color: var(--text-muted); line-height: 1.55; }
+  .specimen-note strong { color: var(--text-body); font-weight: 600; }
+
+  .phone {
+    width: 100%;
+    max-width: 374px;
+    border-radius: 36px;
+    padding: 9px;
+    background: var(--device-shell);
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 22px 50px var(--shadow);
+  }
+  .screen {
+    border-radius: 28px;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 660px;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    border: 1px solid var(--line);
+  }
+  .statusbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 18px 5px;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--text);
+    letter-spacing: 0.01em;
+  }
+  .statusbar .island {
+    width: 74px; height: 20px; border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 16%, transparent);
+  }
+  .statusbar .sys { display: inline-flex; align-items: center; gap: 5px; opacity: 0.9; }
+  .sys svg { width: 15px; height: 15px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; }
+  .appbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 16px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .back {
+    width: 32px; height: 32px; border-radius: 10px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line); background: var(--surface); color: var(--text);
+  }
+  .back svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  .appbar h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: 0.01em; }
+
+  .membership-page {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 16px 24px;
+  }
+  .membership-card {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+    padding: 15px;
+  }
+  .membership-card.plus { border-color: color-mix(in srgb, var(--warn-ink) 42%, transparent); }
+  .membership-card.processing { border-color: var(--accent-border-strong); background: var(--accent-dim); }
+  .badge-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .badge-row-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+  .membership-badge {
+    padding: 2px 6px; border-radius: 999px;
+    border: 1px solid var(--line-strong); color: var(--text-muted);
+    font-size: 9px; font-weight: 650; letter-spacing: 0.06em; line-height: 1.6;
+  }
+  .membership-badge.plus { border-color: var(--warn-ink); background: var(--warn-dim); color: var(--warn-ink); font-weight: 700; letter-spacing: 0.08em; }
+  .membership-badge.processing { border-color: var(--accent-border-strong); background: var(--bg); color: var(--accent-ink); font-weight: 700; }
+  .header-hint { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+  .header-hint.warn { color: var(--warn-ink); }
+  .membership-title { margin: 10px 0 0; font-size: 21px; font-weight: 650; color: var(--text); letter-spacing: -0.01em; }
+  .membership-card.plus .membership-title { color: var(--warn-ink); }
+  .membership-lede { margin: 7px 0 0; font-size: 13px; line-height: 1.55; color: var(--text-body); }
+
+  .banner {
+    display: flex; align-items: flex-start; gap: 9px;
+    border: 1px solid var(--line); border-radius: 12px;
+    background: var(--surface); padding: 10px 12px;
+    font-size: 12px; line-height: 1.5; color: var(--text);
+  }
+  .banner svg { width: 16px; height: 16px; flex: 0 0 auto; margin-top: 1px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .banner.success { border-color: var(--accent-border-strong); background: var(--accent-dim); color: var(--accent-ink); }
+  .banner.error { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger-ink); }
+  .banner.warn { border-color: var(--warn-ink); background: var(--warn-dim); color: var(--warn-ink); }
+  .banner.neutral strong { font-weight: 650; }
+  .banner small { display: block; margin-top: 2px; font-size: 11px; opacity: 0.9; }
+
+  .plan-list { display: flex; flex-direction: column; gap: 10px; }
+  .plan-card {
+    display: flex; align-items: center; gap: 12px; width: 100%;
+    padding: 14px 14px 14px 13px;
+    border: 1px solid var(--line); border-radius: 14px;
+    background: var(--surface); text-align: left; color: var(--text);
+    position: relative;
+  }
+  .plan-card.selected { border-color: var(--warn-ink); background: var(--warn-dim); }
+  .radio {
+    width: 18px; height: 18px; border-radius: 50%; flex: 0 0 auto;
+    border: 1.5px solid var(--line-strong); display: inline-flex; align-items: center; justify-content: center;
+  }
+  .plan-card.selected .radio { border-color: var(--warn-ink); }
+  .plan-card.selected .radio::after { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--warn-ink); }
+  .plan-main { flex: 1; min-width: 0; }
+  .plan-name { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 14px; font-weight: 650; color: var(--text); }
+  .plan-tag {
+    font-size: 10px; font-weight: 650; color: var(--warn-ink);
+    border: 1px solid var(--warn-ink); border-radius: 999px; padding: 1px 7px; line-height: 1.5;
+  }
+  .plan-sub { display: block; margin-top: 2px; font-size: 11px; color: var(--text-muted); line-height: 1.45; }
+  .plan-price { flex: 0 0 auto; text-align: right; font-size: 15px; font-weight: 700; color: var(--warn-ink); font-variant-numeric: tabular-nums; line-height: 1.25; }
+  .plan-price small { display: block; font-size: 10px; font-weight: 500; color: var(--text-muted); margin-top: 1px; }
+
+  .btn-primary, .btn-secondary, .btn-link {
+    font: inherit; cursor: pointer; text-align: center;
+  }
+  .btn-primary {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; min-height: 46px; padding: 12px 16px;
+    border: 0; border-radius: 12px;
+    background: var(--accent); color: var(--on-accent);
+    font-size: 14px; font-weight: 700;
+  }
+  .btn-secondary {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; min-height: 44px; padding: 11px 16px;
+    border: 1px solid var(--border-control); border-radius: 12px;
+    background: transparent; color: var(--text); font-size: 13px; font-weight: 600;
+  }
+  .btn-secondary.danger { border-color: var(--danger-border); color: var(--danger-ink); }
+  .btn-primary[disabled], .btn-secondary[disabled] { opacity: 0.55; cursor: default; }
+  .btn-link {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 44px; padding: 8px 10px; border: 0; background: transparent;
+    color: var(--accent-ink); font-size: 13px; font-weight: 600;
+    text-decoration: underline; text-underline-offset: 3px;
+  }
+  .btn-link[disabled] { color: var(--text-muted); text-decoration: none; opacity: 0.8; }
+  .restore-row { display: flex; flex-direction: column; align-items: center; gap: 0; }
+  .restore-hint { margin: -2px 0 0; font-size: 10.5px; color: var(--text-muted); text-align: center; line-height: 1.5; padding: 0 10px; }
+  .membership-note { margin: 0; font-size: 10.5px; color: var(--text-muted); line-height: 1.6; }
+  .doc-links { display: flex; justify-content: center; align-items: center; gap: 6px; margin-top: 2px; }
+  .doc-links a {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 44px; color: var(--accent-ink); font-size: 11px;
+    text-decoration: underline; text-underline-offset: 2px; padding: 8px 6px;
+  }
+  [role="radio"]:focus-visible, .btn-link:focus-visible, .btn-primary:focus-visible, .btn-secondary:focus-visible {
+    outline: 2px solid var(--focus-ring); outline-offset: 2px;
+  }
+  .doc-links span { color: var(--text-faint); font-size: 11px; }
+
+  /* Current plan (PLUS) card */
+  .current-card {
+    display: flex; flex-direction: column; gap: 10px;
+    border: 1px solid var(--warn-ink); border-radius: 14px;
+    background: var(--warn-dim); padding: 15px;
+  }
+  .current-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .eyebrow { font-size: 11px; font-weight: 650; color: var(--warn-ink); letter-spacing: 0.01em; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; font-weight: 650; color: var(--warn-ink);
+    border: 1px solid color-mix(in srgb, var(--warn-ink) 45%, transparent);
+    border-radius: 999px; padding: 2px 7px; background: color-mix(in srgb, var(--bg) 45%, transparent);
+  }
+  .status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-ink) 18%, transparent); }
+  .status-pill.off { color: var(--text-muted); border-color: var(--line-strong); }
+  .status-pill.off .dot { background: var(--text-muted); box-shadow: none; }
+  .status-pill.unknown { color: var(--warn-ink); border-color: color-mix(in srgb, var(--warn-ink) 35%, transparent); }
+  .status-pill.unknown .dot { background: var(--warn-ink); box-shadow: none; }
+  .current-plan-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .current-plan-name { font-size: 20px; font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
+  .current-plan-sub { font-size: 11px; color: var(--text-muted); }
+  .expiry-block { display: flex; flex-direction: column; gap: 2px; padding-top: 9px; border-top: 1px solid color-mix(in srgb, var(--warn-ink) 28%, transparent); }
+  .expiry-label { font-size: 10.5px; color: var(--text-muted); }
+  .expiry-time { font-size: 15px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: 0.005em; line-height: 1.4; }
+  .expiry-aux { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .current-card .btn-secondary { border-color: color-mix(in srgb, var(--warn-ink) 55%, transparent); background: color-mix(in srgb, var(--bg) 40%, transparent); color: var(--warn-ink); }
+
+  .change-card { display: flex; flex-direction: column; gap: 9px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px; }
+  .change-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .change-title { font-size: 12px; font-weight: 650; color: var(--text); }
+  .change-tag { font-size: 10px; font-weight: 650; color: var(--accent-ink); background: var(--accent-dim); border: 1px solid var(--accent-border); border-radius: 999px; padding: 1px 7px; }
+  .rule-note { margin: 0; font-size: 10.5px; line-height: 1.55; color: var(--text-muted); }
+  .rule-note strong { color: var(--text-body); font-weight: 600; }
+
+  /* Processing / syncing light state */
+  .sync-card {
+    display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px;
+    border: 1px solid var(--accent-border-strong); border-radius: 14px;
+    background: var(--surface); padding: 26px 18px 24px;
+  }
+  .sync-ring {
+    width: 40px; height: 40px; border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--accent-ink) 22%, transparent);
+    border-top-color: var(--accent-ink);
+    position: relative;
+  }
+  .sync-ring::after {
+    content: ""; position: absolute; inset: 7px; border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--accent-ink) 18%, transparent);
+    border-bottom-color: var(--accent-ink);
+  }
+  .sync-title { margin: 2px 0 0; font-size: 15px; font-weight: 650; color: var(--text); line-height: 1.45; }
+  .sync-body { margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.55; max-width: 27ch; }
+  .processing-steps { display: flex; flex-direction: column; gap: 6px; width: 100%; margin-top: 4px; }
+  .p-step { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--text-muted); text-align: left; }
+  .p-step .p-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-ink); flex: 0 0 auto; }
+  .p-step.pending .p-dot { background: var(--line-strong); }
+  .p-step.done { color: var(--text-body); }
+
+  /* error/empty notices inside page */
+  .inline-notice { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 10px 12px; font-size: 12px; line-height: 1.5; color: var(--text); }
+  .inline-notice.error { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger-ink); }
+  .inline-notice.success { border-color: var(--accent-border-strong); background: var(--accent-dim); color: var(--accent-ink); }
+  .inline-notice.info { color: var(--text-body); }
+
+  /* Manage dialog frame */
+  .overlay {
+    position: absolute; inset: 0; z-index: 5;
+    background: var(--scrim);
+    display: flex; align-items: center; justify-content: center; padding: 18px;
+    border-radius: 27px;
+  }
+  .dialog {
+    width: 100%; border: 1px solid var(--line-strong); border-radius: 16px;
+    background: var(--dialog-bg); color: var(--text); padding: 17px 16px 15px;
+    box-shadow: 0 18px 44px var(--shadow);
+  }
+  .dialog h2 { margin: 0 0 10px; font-size: 16px; font-weight: 650; }
+  .dialog .manage-plan { margin: 0 0 2px; font-size: 14px; font-weight: 650; color: var(--warn-ink); }
+  .dialog p { margin: 0 0 9px; font-size: 12px; line-height: 1.55; color: var(--text-body); }
+  .dialog .dialog-date { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
+  .dialog .btn-primary { min-height: 44px; margin-top: 12px; }
+  .dialog .btn-secondary { min-height: 42px; margin-top: 8px; }
+
+  /* variants strip */
+  .variants { display: grid; gap: 10px; margin-top: 10px; }
+  .variant {
+    border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+    padding: 11px 12px; font-size: 11.5px; line-height: 1.5; color: var(--text-body);
+  }
+  .variant .v-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+  .variant .v-label { font-weight: 650; color: var(--text); }
+  .variant .v-copy { color: var(--text-muted); }
+  .variant .status-pill { margin-left: auto; }
+
+  /* captions/callouts outside phones */
+  .callout {
+    border-left: 2px solid var(--accent-border-strong);
+    padding: 2px 0 2px 10px;
+    font-size: 11px; color: var(--text-muted); line-height: 1.55;
+  }
+  .callout strong { color: var(--text-body); font-weight: 600; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .legend-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; color: var(--text-muted);
+    border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; background: var(--surface);
+  }
+  .legend-chip i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+  footer.foot { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-muted); line-height: 1.7; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+
+  @media (max-width: 860px) {
+    .intro { grid-template-columns: 1fr; }
+    .wrap { padding: 20px 14px 56px; }
+    .toolbar { padding: 12px 14px; }
+    .gallery { grid-template-columns: 1fr; justify-items: center; }
+    .specimen { width: 100%; max-width: 392px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 会员订阅 Hi-Fi<span class="zh">高保真原型 2026-12-20</span><span class="en">High-fidelity prototype 2026-12-20</span></div>
+  <div class="toolbar-spacer"></div>
+  <div class="seg" role="group" aria-label="主题 Theme">
+    <button type="button" id="themeDark" aria-pressed="true" onclick="setTheme('dark')">深色 Dark</button>
+    <button type="button" id="themeLight" aria-pressed="false" onclick="setTheme('light')">浅色 Light</button>
+  </div>
+  <div class="seg" role="group" aria-label="语言 Language">
+    <button type="button" id="langZh" aria-pressed="true" onclick="setLang('zh')">中文</button>
+    <button type="button" id="langEn" aria-pressed="false" onclick="setLang('en')">English</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="intro">
+    <div class="intro-card">
+      <h1><span class="zh">会员订阅：一屏完成，状态先行</span><span class="en">Membership: one screen, status first</span></h1>
+      <p class="zh">对齐主 PM 整体流程 v3（2026-12-20）。已对照 ChatGPT / Claude / Notion、Telegram Premium / Spotify / YouTube Premium、iCloud+ / Apple One 的已订阅页：当前方案是静态状态卡，管理订阅走系统，变更只指向另一方案，恢复购买仅在未订阅时出现。免费用户只看到权益、两档方案、一个订阅按钮与恢复购买；开通后进入轻量「正在同步权益…」或直接 PLUS，服务端确认后自动刷新，无需退出重进、无需再次购买。PLUS 不出现任何「订阅」按钮或同档切换；季度与年度各只有唯一的变更入口（季度 →「切换到年度订阅」，年度 →「切换到季度订阅」），立即或到期后生效按 Apple 订阅组规则。</p>
+      <p class="en">Aligned with the main PM end-to-end flow v3 (2026-12-20). Benchmarked against the subscribed views of ChatGPT / Claude / Notion, Telegram Premium / Spotify / YouTube Premium and iCloud+ / Apple One: the current plan is a static status card, management goes through the store, changes point only to the other plan, and Restore appears only while unsubscribed. Free users see benefits, two plans, one Subscribe button and Restore. After purchase, the app shows the lightweight “Syncing your access…” state or goes straight to PLUS and refreshes automatically once the server confirms — no re-entry, no second purchase. PLUS never shows a Subscribe button or same-plan switch; Quarterly and Annual each expose one change entry (Quarterly → “Switch to annual”, Annual → “Switch to quarterly”), with immediate or end-of-period timing per Apple subscription group rules.</p>
+      <div class="meta zh">只读设计稿，不接 StoreKit / 服务端；系统订阅确认页与 Apple ID 密码/认证弹窗由 iOS 系统呈现，本稿不仿绘。主题与语言可用顶部切换。<br>设计令牌：驱动自 <code>styles.css</code> D32 语义 token（深色 / 浅色）；会员身份/价格/选中态用 Brass（<code>--warn-*</code>），主操作/同步态用 Signal（<code>--accent-*</code>），错误用 Danger。</div>
+      <div class="meta en">Read-only design artifact; not wired to StoreKit or the server. The system subscription sheet and Apple ID password/authentication sheet are presented by iOS and are intentionally not mocked here. Use the toolbar to toggle theme and language.<br>Tokens mirror D32 semantic tokens in <code>styles.css</code> (dark/light); Brass (<code>--warn-*</code>) marks membership identity, price and selection; Signal (<code>--accent-*</code>) marks primary actions and syncing; Danger marks errors.</div>
+      <div class="swatches" aria-hidden="true">
+        <span class="swatch"><i style="background:#0b1220"></i>Navy #0B1220</span>
+        <span class="swatch"><i style="background:#e9f4f2"></i>Ice #E9F4F2</span>
+        <span class="swatch"><i style="background:#5eead4"></i>Signal #5EEAD4</span>
+        <span class="swatch"><i style="background:#e8b86d"></i>Brass #E8B86D</span>
+      </div>
+    </div>
+    <div class="intro-card">
+      <p class="zh" style="font-weight:650;color:var(--text);margin-bottom:8px">验收优先级</p>
+      <p class="en" style="font-weight:650;color:var(--text);margin-bottom:8px">Acceptance priority</p>
+      <p class="zh" style="line-height:1.85">① 首次订阅成功（买完立即 PLUS，此后无「订阅」按钮）<br>② 自动续约成功（到期自动续、有效期顺延）<br>③ 季度 ↔ 年度切换（双向）<br>随后：恢复购买、异常兜底、D49/D50 回归</p>
+      <p class="en" style="line-height:1.85">① First subscription succeeds (PLUS immediately; no Subscribe button afterwards)<br>② Auto-renewal succeeds (term extends)<br>③ Quarterly ↔ Annual switch (both directions)<br>Then: Restore, failure paths, D49/D50 regression</p>
+      <div class="callout zh" style="margin-top:12px"><strong>D49：</strong>服务端 503 重试期间只要服务端已生效（含 ASSN 先到），「正在同步权益…」自动变 PLUS，不退出重进。<br><strong>D50：</strong>同档不出现切换；到期一律显示具体日期时间，「还剩 N 天」仅辅助；沙盒 1 小时不再显示「还剩 1 天」。</div>
+      <div class="callout en" style="margin-top:12px"><strong>D49:</strong> If the server has already activated membership during 503 retries (including an ASSN arriving first), “Syncing your access…” updates to PLUS automatically without leaving the page.<br><strong>D50:</strong> No same-plan switch; expiry always shows a concrete date and time, with “N days left” only as auxiliary; a 1-hour sandbox term no longer reads “1 day left”.</div>
+    </div>
+  </section>
+
+  <!-- 1. FREE -->
+  <section class="section" id="free">
+    <div class="section-head">
+      <h2><span class="zh">1 · 免费页 FREE</span><span class="en">1 · Free page</span></h2>
+      <p class="zh">权益说明 + 两档方案 + 一个订阅按钮 + 恢复购买文字入口 + 自动续订小字</p>
+      <p class="en">Benefits, two plans, one Subscribe CTA, Restore text link, auto-renew fine print</p>
+    </div>
+    <div class="gallery">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">FREE</span><h3><span class="zh">免费 · 默认年度</span><span class="en">Free · Annual selected</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
+              <div class="plan-card selected" role="radio" aria-checked="true">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
+                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
+                </span>
+                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
+              </div>
+              <div class="plan-card" role="radio" aria-checked="false">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
+                </span>
+                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
+              </div>
+            </div>
+            <button class="btn-primary" type="button"><span class="zh">订阅 — US$359.99</span><span class="en">Subscribe — US$359.99</span></button>
+            <div class="restore-row">
+              <button class="btn-link" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+              <p class="restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh"><strong>默认年度：</strong>价格与周期取 StoreKit <code>displayPrice</code>；切到季度后主按钮同步为「订阅 — US$105.99」，标签随所选方案切换。恢复购买为文字入口（44px 可点区域），不占用主操作层级。</p>
+        <p class="specimen-note en"><strong>Annual by default:</strong> price and period come from StoreKit <code>displayPrice</code>; selecting Quarterly updates the CTA to “Subscribe — US$105.99”. Restore is a text link with a 44px hit target, kept below the primary action.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">FREE</span><h3><span class="zh">免费 · 选中季度</span><span class="en">Free · Quarterly selected</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
+              <div class="plan-card" role="radio" aria-checked="false">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
+                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
+                </span>
+                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
+              </div>
+              <div class="plan-card selected" role="radio" aria-checked="true">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
+                </span>
+                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
+              </div>
+            </div>
+            <button class="btn-primary" type="button"><span class="zh">订阅 — US$105.99</span><span class="en">Subscribe — US$105.99</span></button>
+            <div class="restore-row">
+              <button class="btn-link" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+              <p class="restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh"><strong>单一主操作：</strong>FREE 只有一个订阅 CTA；切换方案卡不改变布局，仅改变选中态与价格。</p>
+        <p class="specimen-note en"><strong>One primary action:</strong> FREE has only one Subscribe CTA; switching plans changes selection and price without changing layout.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- 2. Confirming / syncing -->
+  <section class="section" id="processing">
+    <div class="section-head">
+      <h2><span class="zh">2 · 购买中 / 确认中</span><span class="en">2 · Purchasing / Confirming</span></h2>
+      <p class="zh">系统订阅页返回后的轻量态；不出现购买/切换按钮，不阻塞，自动重试与自动刷新</p>
+      <p class="en">Lightweight state after returning from the system sheet; no purchase/switch CTA, non-blocking, auto retry and refresh</p>
+    </div>
+    <div class="gallery">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag proc">CONFIRMING</span><h3><span class="zh">购买成功 · 正在同步权益</span><span class="en">Purchase complete · Syncing</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card processing">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge processing">PROCESSING</span></span><span class="header-hint"><span class="zh">正在同步权益</span><span class="en">Syncing access</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="sync-card" role="status" aria-live="polite">
+              <div class="sync-ring" aria-hidden="true"></div>
+              <p class="sync-title"><span class="zh">会员开通成功，正在同步权益…</span><span class="en">Membership activated. Syncing your access…</span></p>
+              <p class="sync-body"><span class="zh">正在确认，将自动更新，无需重复购买。</span><span class="en">Confirming automatically. No need to purchase again.</span></p>
+              <div class="processing-steps" aria-hidden="true">
+                <div class="p-step done"><span class="p-dot"></span><span class="zh">App Store 已确认付款</span><span class="en">App Store confirmed payment</span></div>
+                <div class="p-step"><span class="p-dot"></span><span class="zh">正在同步会员权益</span><span class="en">Syncing membership access</span></div>
+                <div class="p-step pending"><span class="p-dot"></span><span class="zh">完成后自动显示会员页</span><span class="en">Opens the active membership page automatically</span></div>
+              </div>
+              <p class="sync-body"><span class="zh">可以离开此页，同步会在后台继续。</span><span class="en">You can leave this page; syncing continues in the background.</span></p>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh"><strong>D49 修复态：</strong>不再停在 FREE 或展示「购买已完成，暂时无法确认会员状态，将自动重试。」；没有订阅、方案卡、恢复购买或管理按钮。StoreKit verified 后立即启动后台提交重试 + 确认轮询 <code>GET /v1/membership</code>（不等待 POST 返回或超时）；服务端 active（含 ASSN 先到）即自动进入 PLUS。杀进程/冷启动必须从 shell pending store 恢复此确认中状态，不能显示 FREE 并允许再次下单。</p>
+        <p class="specimen-note en"><strong>D49 fix:</strong> No longer stuck on FREE or showing “Purchase complete. We couldn’t confirm membership yet…”. No subscribe, plan cards, restore or manage controls. Confirmation polling (<code>GET /v1/membership</code>) starts as soon as StoreKit verifies — not after the POST returns or times out — alongside submission retry; when the server reports active (including an ASSN arriving first), it switches to PLUS automatically. After a kill/relaunch the confirming state must be hydrated from the shell pending store, never shown as FREE with purchasing re-enabled.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag proc">CONFIRMING</span><h3><span class="zh">购买中 · 系统订阅页</span><span class="en">Purchasing · System sheet</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span><span class="header-hint"><span class="zh">等待 App Store</span><span class="en">Waiting for App Store</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
+              <div class="plan-card selected" role="radio" aria-checked="true" style="opacity:.62">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
+                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
+                </span>
+                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
+              </div>
+              <div class="plan-card" role="radio" aria-checked="false" style="opacity:.62">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
+                </span>
+                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
+              </div>
+            </div>
+            <button class="btn-primary" type="button" disabled><span class="zh">正在购买…</span><span class="en">Purchasing…</span></button>
+            <div>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh"><strong>系统订阅确认页由 StoreKit 呈现</strong>（年/季方案、价格、Sandbox 环境等），本稿不仿绘；用户确认前 App 侧禁用全部购买/恢复操作。<strong>取消系统订阅页：</strong>静默回到 FREE 原状态，不提交交易、不报错、不出现 toast。支付失败则回 FREE，在主按钮上方显示轻提示「购买未完成，请重试。」，可再次点击订阅。</p>
+        <p class="specimen-note en"><strong>The system subscription sheet is presented by StoreKit</strong> (plan, price, Sandbox environment) and is not mocked here; all purchase/restore controls stay disabled until it returns. <strong>Cancelling the system sheet:</strong> silently returns to FREE; no transaction submitted, no error, no toast. Payment failure returns to FREE with the inline notice “Purchase didn’t complete. Please try again.” above the CTA; the user can retry.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- 3. PLUS -->
+  <section class="section" id="plus">
+    <div class="section-head">
+      <h2><span class="zh">3 · 已订阅 PLUS</span><span class="en">3 · Active PLUS</span></h2>
+      <p class="zh">当前方案 + 具体到期日期时间（+ 可选还剩 N 天）+ 自动续订状态 + 管理订阅；同档无任何订阅/切换按钮</p>
+      <p class="en">Current plan, concrete expiry date/time (+ optional time left), auto-renew status and Manage; never a Subscribe or same-plan switch</p>
+    </div>
+    <div class="gallery">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag plus">PLUS</span><h3><span class="zh">年度会员 · 自动续订中</span><span class="en">Annual · Auto-renewing</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="banner success" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg><span><span class="zh">欢迎成为 Keel 会员</span><span class="en">Welcome to Keel Plus</span></span></div>
+            <div class="membership-card plus">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge plus">PLUS</span></span><span class="header-hint warn"><span class="zh">会员已生效</span><span class="en">Membership active</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="current-card">
+              <div class="current-top">
+                <span class="eyebrow"><span class="zh">当前订阅</span><span class="en">Current subscription</span></span>
+                <span class="status-pill"><span class="dot"></span><span class="zh">自动续订中</span><span class="en">Auto-renewing</span></span>
+              </div>
+              <div class="current-plan-row">
+                <span class="current-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span></span>
+                <span class="current-plan-sub"><span class="zh">12 个月</span><span class="en">12 months</span></span>
+              </div>
+              <div class="expiry-block">
+                <span class="expiry-label"><span class="zh">会员有效期至</span><span class="en">Member until</span></span>
+                <span class="expiry-time">2027-12-20 10:03 <span style="font-size:11px;font-weight:600;color:var(--text-muted)"><span class="zh">（UTC+8）</span><span class="en">(UTC+8)</span></span></span>
+                <span class="expiry-aux"><span class="zh">还剩 365 天</span><span class="en">365 days left</span></span>
+              </div>
+              <button class="btn-secondary" type="button"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></button>
+            </div>
+            <div class="change-card">
+              <div class="change-head"><span class="change-title"><span class="zh">变更方案</span><span class="en">Change plan</span></span><span class="change-tag"><span class="zh">切换到季度</span><span class="en">To Quarterly</span></span></div>
+              <button class="btn-primary" type="button"><span class="zh">切换到季度订阅 — US$105.99</span><span class="en">Switch to quarterly — US$105.99</span></button>
+              <p class="rule-note zh">按 App Store 订阅组规则：升级即时生效并按比例结算；降级在当前周期结束后生效；立即或到期后生效以 ASC 订阅组等级与 App Store 确认页为准。</p>
+              <p class="rule-note en">Per Apple subscription group rules: upgrades take effect immediately with proration; downgrades apply at the end of the current period. Immediate vs. end-of-period timing follows the ASC subscription group levels and App Store confirmation.</p>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh"><strong>同档不出现任何订阅/切换按钮</strong>；年度会员唯一变更入口是「切换到季度订阅 — US$105.99」，无「订阅」按钮、无「切换到年度订阅」、不重复展示「恢复购买」。PLUS 页到期时间固定为 <code>YYYY-MM-DD HH:mm</code>（本地时区 + 时区标注）；「还剩 N 天」仅为辅助。沙盒 1 小时使用同一格式，例如 <code>until=2026-12-20T11:03:05Z</code> 在 UTC+8 显示「会员有效期至 2026-12-20 19:03（UTC+8）· 还剩 59 分钟」。</p>
+        <p class="specimen-note en"><strong>No Subscribe or same-plan switch appears for an active plan</strong>; Annual’s single change entry is “Switch to quarterly — US$105.99”, with no Subscribe button, no “Switch to annual” and no repeated Restore. Expiry is always <code>YYYY-MM-DD HH:mm</code> in local time with a timezone label; “N days left” is auxiliary only. The same format covers shorter/sandbox terms, e.g. <code>until=2026-12-20T11:03:05Z</code> in UTC+8 shows “Member until 2026-12-20 19:03 (UTC+8) · 59 min left”.</p>
+        <div class="variants">
+          <div class="variant">
+            <div class="v-head"><span class="v-label"><span class="zh">状态变体 · 自动续订状态未知（接口未返回时）</span><span class="en">Variant · auto-renew status unavailable</span></span></div>
+            <div class="v-copy"><span class="zh">当前订阅卡<strong>不显示任何续订状态 pill</strong>，只显示具体到期日期时间；底部使用通用说明「续订与取消由 App Store 管理」。不虚构「自动续订中 / 已取消 / 到期后自动续订」。</span><span class="en">The current card shows <strong>no renewal-status pill</strong>, only the concrete expiry date/time, with the generic note “Renewal and cancellation are managed by the App Store.” Never claims auto-renewing, off, or renews-after-expiry without server data.</span></div>
+          </div>
+          <div class="variant">
+            <div class="v-head"><span class="v-label"><span class="zh">状态变体 · 已取消自动续订（服务端返回 autoRenew=false）</span><span class="en">Variant · auto-renew off (server returns autoRenew=false)</span></span><span class="status-pill off"><span class="dot"></span><span class="zh">已取消自动续订</span><span class="en">Auto-renew off</span></span></div>
+            <div class="v-copy"><span class="zh">权益保留至 <code>2027-12-20 10:03</code>，到期自动回 FREE；不提供站内重新开启按钮，管理订阅跳 App Store。</span><span class="en">Access remains until <code>2027-12-20 10:03</code>, then returns to FREE; no in-app re-enable button — Manage opens the App Store.</span></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag plus">PLUS</span><h3><span class="zh">季度会员 · 唯一变更入口</span><span class="en">Quarterly · Single change entry</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card plus">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge plus">PLUS</span></span><span class="header-hint warn"><span class="zh">会员已生效</span><span class="en">Membership active</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="current-card">
+              <div class="current-top">
+                <span class="eyebrow"><span class="zh">当前订阅</span><span class="en">Current subscription</span></span>
+                <span class="status-pill"><span class="dot"></span><span class="zh">自动续订中</span><span class="en">Auto-renewing</span></span>
+              </div>
+              <div class="current-plan-row">
+                <span class="current-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                <span class="current-plan-sub"><span class="zh">3 个月</span><span class="en">3 months</span></span>
+              </div>
+              <div class="expiry-block">
+                <span class="expiry-label"><span class="zh">会员有效期至</span><span class="en">Member until</span></span>
+                <span class="expiry-time">2027-03-20 10:03 <span style="font-size:11px;font-weight:600;color:var(--text-muted)"><span class="zh">（UTC+8）</span><span class="en">(UTC+8)</span></span></span>
+                <span class="expiry-aux"><span class="zh">还剩 90 天</span><span class="en">90 days left</span></span>
+              </div>
+              <button class="btn-secondary" type="button"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></button>
+            </div>
+            <div class="change-card">
+              <div class="change-head"><span class="change-title"><span class="zh">变更方案</span><span class="en">Change plan</span></span><span class="change-tag"><span class="zh">切换到年度</span><span class="en">To Annual</span></span></div>
+              <button class="btn-primary" type="button"><span class="zh">切换到年度订阅 — US$359.99</span><span class="en">Switch to annual — US$359.99</span></button>
+              <p class="rule-note zh">按 App Store 订阅组规则：升级即时生效并按比例结算；降级在当前周期结束后生效；立即或到期后生效以 ASC 订阅组等级与 App Store 确认页为准。</p>
+              <p class="rule-note en">Per Apple subscription group rules: upgrades take effect immediately with proration; downgrades apply at the end of the current period. Immediate vs. end-of-period timing follows the ASC subscription group levels and App Store confirmation.</p>
+            </div>
+            <div>
+              <p class="membership-note zh">变更方案由 App Store 处理；当前方案下不提供再次订阅或同档切换。</p>
+              <p class="membership-note en">Plan changes are handled by the App Store. There is no Subscribe or same-plan switch for the current plan.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh"><strong>唯一 CTA：</strong>季度会员只展示「切换到年度订阅 — US$359.99」，不出现「订阅」按钮、不出现「切换到季度订阅」；年度会员对称展示唯一「切换到季度订阅 — US$105.99」。点击后拉起系统订阅页（同一订阅组变更）；返回后保留原 PLUS 状态并显示同步中，服务端确认后自动更新为新方案与到期时间。</p>
+        <p class="specimen-note en"><strong>Single CTA:</strong> Quarterly shows only “Switch to annual — US$359.99”; no Subscribe button and no “Switch to quarterly”. Annual symmetrically shows only “Switch to quarterly — US$105.99”. Tapping presents the system sheet (same subscription group); on return the page keeps the current PLUS state with a syncing notice and updates to the new plan and expiry once the server confirms.</p>
+        <div class="variants">
+          <div class="variant">
+            <div class="v-head"><span class="v-label"><span class="zh">季度会员变体 · autoRenew=false</span><span class="en">Quarterly variant · autoRenew=false</span></span><span class="status-pill off"><span class="dot"></span><span class="zh">已取消自动续订</span><span class="en">Auto-renew off</span></span></div>
+            <div class="v-copy"><span class="zh">仍显示唯一「切换到年度订阅 — US$359.99」入口与规则说明；到期后回 FREE 才可重新订阅。</span><span class="en">Still shows the single “Switch to annual — US$359.99” entry and rules; once expired it returns to FREE before subscribing again.</span></div>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- 4. Manage dialog & switch confirming -->
+  <section class="section" id="manage">
+    <div class="section-head">
+      <h2><span class="zh">4 · 管理订阅 / 方案切换</span><span class="en">4 · Manage subscription / Plan change</span></h2>
+      <p class="zh">管理订阅弹层展示当前方案 + 具体到期时间；PLUS 切换期间保留当前权益状态卡，只叠加处理中说明；降级可显示到期后生效提示</p>
+      <p class="en">Manage dialog shows the current plan and expiry; during a PLUS plan switch the current entitlement card stays, with a processing notice; deferred downgrades show an end-of-period notice</p>
+    </div>
+    <div class="gallery">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag plus">PLUS</span><h3><span class="zh">管理订阅弹层</span><span class="en">Manage subscription dialog</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page" aria-hidden="true">
+            <div class="membership-card plus">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge plus">PLUS</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="current-card">
+              <div class="current-top"><span class="eyebrow"><span class="zh">当前订阅</span><span class="en">Current subscription</span></span><span class="status-pill"><span class="dot"></span><span class="zh">自动续订中</span><span class="en">Auto-renewing</span></span></div>
+              <div class="current-plan-row"><span class="current-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span></span><span class="current-plan-sub"><span class="zh">12 个月</span><span class="en">12 months</span></span></div>
+            </div>
+          </div>
+          <div class="overlay">
+            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="manage-title">
+              <h2 id="manage-title"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></h2>
+              <p class="manage-plan"><span class="zh">年度订阅 · 12 个月</span><span class="en">Annual · 12 months</span></p>
+              <p class="dialog-date"><span class="zh">会员有效期至 2027-12-20 10:03（UTC+8）</span><span class="en">Member until 2027-12-20 10:03 (UTC+8)</span></p>
+              <p><span class="zh">除非取消，否则 Keel Plus 会自动续订。更改方案与取消由 App Store 处理；当前已付费周期内仍可继续使用。</span><span class="en">Keel Plus renews automatically unless cancelled. Plan changes and cancellation are handled by the App Store; access continues until the end of the current paid period.</span></p>
+              <button class="btn-primary" type="button"><span class="zh">在 App Store 中管理</span><span class="en">Manage in App Store</span></button>
+              <button class="btn-secondary" type="button"><span class="zh">关闭</span><span class="en">Close</span></button>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">不提供 App 内取消/降级/重新开启按钮；弹层仅说明并跳转 Apple 管理页。当前方案变更走页面上的唯一「变更方案」入口。<strong>autoRenew=false 变体：</strong>方案下文案改为「自动续订已关闭；如需重新开启，请在 App Store 中管理。」</p>
+        <p class="specimen-note en">No in-app cancel/downgrade/re-enable button; the dialog explains and opens Apple’s management page. Changing plans uses the single “Change plan” entry on the page. <strong>autoRenew=false variant:</strong> the note changes to “Auto-renew is off. Re-enable it in the App Store.”</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag plus">PLUS + 同步中</span><h3><span class="zh">季度 → 年度 · 切换确认中</span><span class="en">Quarterly → Annual · Switch confirming</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card plus">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge plus">PLUS</span></span><span class="header-hint warn"><span class="zh">正在变更方案</span><span class="en">Changing plan</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="current-card">
+              <div class="current-top"><span class="eyebrow"><span class="zh">当前订阅</span><span class="en">Current subscription</span></span><span class="status-pill"><span class="dot"></span><span class="zh">自动续订中</span><span class="en">Auto-renewing</span></span></div>
+              <div class="current-plan-row"><span class="current-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span><span class="current-plan-sub"><span class="zh">3 个月</span><span class="en">3 months</span></span></div>
+              <div class="expiry-block">
+                <span class="expiry-label"><span class="zh">会员有效期至</span><span class="en">Member until</span></span>
+                <span class="expiry-time">2027-03-20 10:03 <span style="font-size:11px;font-weight:600;color:var(--text-muted)"><span class="zh">（UTC+8）</span><span class="en">(UTC+8)</span></span></span>
+                <span class="expiry-aux"><span class="zh">还剩 90 天</span><span class="en">90 days left</span></span>
+              </div>
+              <button class="btn-secondary" type="button"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></button>
+            </div>
+            <div class="sync-card" role="status" aria-live="polite">
+              <div class="sync-ring" aria-hidden="true"></div>
+              <p class="sync-title"><span class="zh">正在切换到年度订阅，正在同步权益…</span><span class="en">Switching to Annual. Syncing your access…</span></p>
+              <p class="sync-body"><span class="zh">App Store 已确认方案变更，会员权益将自动更新，无需重复操作。</span><span class="en">The App Store confirmed the plan change. Your membership updates automatically — no need to act again.</span></p>
+              <p class="sync-body"><span class="zh">可以离开此页，同步会在后台继续。</span><span class="en">You can leave this page; syncing continues in the background.</span></p>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh"><strong>两层状态：</strong>切换期间权益仍是 PLUS（保留 PLUS 徽标、当前方案、到期时间与管理入口），只叠加「正在同步权益…」说明；不显示方案卡、订阅/切换 CTA，并禁用新的购买/切换/恢复等冲突操作（管理订阅仍可用）。取消系统页、支付失败或最终校验失败应回到原方案（季度），不得掉成 FREE。服务端确认后自动更新为年度与新的到期时间；若 Apple 判定为延后生效，则进入右侧「到期后生效」态。</p>
+        <p class="specimen-note en"><strong>Two-layer state:</strong> during a switch the entitlement stays PLUS (PLUS badge, current plan, expiry and Manage remain), with a syncing notice overlaid; no plan cards or subscribe/switch CTA, and new purchases/switches/restores are disabled while Manage stays available. Cancelling the system sheet, payment failure or terminal validation error returns to the previous plan (Quarterly), never FREE. On server confirmation the card updates to Annual with the new expiry; if Apple defers activation, the page shows the end-of-period state on the right.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag plus">PLUS · 变更待生效</span><h3><span class="zh">年度 → 季度 · 到期后生效</span><span class="en">Annual → Quarterly · Effective after expiry</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card plus">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge plus">PLUS</span></span><span class="header-hint warn"><span class="zh">会员已生效</span><span class="en">Membership active</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="current-card">
+              <div class="current-top"><span class="eyebrow"><span class="zh">当前订阅</span><span class="en">Current subscription</span></span><span class="status-pill"><span class="dot"></span><span class="zh">自动续订中</span><span class="en">Auto-renewing</span></span></div>
+              <div class="current-plan-row"><span class="current-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span></span><span class="current-plan-sub"><span class="zh">12 个月</span><span class="en">12 months</span></span></div>
+              <div class="expiry-block">
+                <span class="expiry-label"><span class="zh">会员有效期至</span><span class="en">Member until</span></span>
+                <span class="expiry-time">2027-12-20 10:03 <span style="font-size:11px;font-weight:600;color:var(--text-muted)"><span class="zh">（UTC+8）</span><span class="en">(UTC+8)</span></span></span>
+                <span class="expiry-aux"><span class="zh">还剩 365 天</span><span class="en">365 days left</span></span>
+              </div>
+              <button class="btn-secondary" type="button"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></button>
+            </div>
+            <div class="change-card">
+              <div class="change-head"><span class="change-title"><span class="zh">已请求变更方案</span><span class="en">Plan change requested</span></span><span class="change-tag"><span class="zh">待生效</span><span class="en">Pending</span></span></div>
+              <p class="rule-note zh" style="font-size:11.5px;color:var(--text-body)">当前年度订阅到期后（<strong>2027-12-20 10:03（UTC+8）</strong>）将切换为季度订阅。期间保持年度权益；如需更改或取消，请在 App Store 中管理。</p>
+              <p class="rule-note en" style="font-size:11.5px;color:var(--text-body)">After the current Annual term ends (<strong>2027-12-20 10:03 (UTC+8)</strong>), your plan switches to Quarterly. Annual access stays active until then; manage or cancel in the App Store.</p>
+              <button class="btn-secondary" type="button" disabled><span class="zh">切换待生效</span><span class="en">Change pending</span></button>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">降级按 Apple 订阅组规则在当前周期结束后生效时：当前仍显示年度方案与权益，变更卡改为「已请求变更方案 · 待生效」，写明具体生效日期时间并禁用再次切换；到期续订后服务端 <code>tier</code> 变为季度，当前订阅卡自动更新。待生效标记按地址持久化并在方案变化/失效/取消或改为其他方案/TTL 到期/切号时清除；实际生效方向与时间以 ASC 与 Apple 返回为准。</p>
+        <p class="specimen-note en">When a downgrade applies after the current period per Apple group rules, the page keeps Annual and its benefits, shows a “Plan change requested · Pending” card with the exact effective date/time, and disables another switch; at renewal the server <code>tier</code> turns Quarterly and the current card updates. The pending marker is address-scoped and cleared when the plan changes/ends/is cancelled or redirected, on TTL expiry, or on account switch; Apple/ASC remains authoritative for timing.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- 5. Restore -->
+  <section class="section" id="restore">
+    <div class="section-head">
+      <h2><span class="zh">5 · 恢复购买</span><span class="en">5 · Restore purchases</span></h2>
+      <p class="zh">入口在 FREE；系统 Apple 账户密码/认证弹窗由 iOS 呈现（不仿绘）；覆盖成功 / 无购买 / 503 待确认 / 取消</p>
+      <p class="en">Entry on FREE; Apple ID password/authentication is presented by iOS (not mocked); success, none, 503 pending and cancel</p>
+    </div>
+    <div class="gallery">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">RESTORE</span><h3><span class="zh">正在恢复 · 系统认证预期</span><span class="en">Restoring · Auth expectation</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span><span class="header-hint"><span class="zh">正在恢复购买</span><span class="en">Restoring purchases</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
+              <div class="plan-card selected" role="radio" aria-checked="true" style="opacity:.62">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
+                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
+                </span>
+                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
+              </div>
+              <div class="plan-card" role="radio" aria-checked="false" style="opacity:.62">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
+                </span>
+                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
+              </div>
+            </div>
+            <button class="btn-primary" type="button" disabled><span class="zh">订阅 — US$359.99</span><span class="en">Subscribe — US$359.99</span></button>
+            <div class="restore-row">
+              <button class="btn-link" type="button" disabled><span class="zh">正在恢复…</span><span class="en">Restoring…</span></button>
+              <p class="restore-hint"><span class="zh">恢复购买使用你的 Apple 账户。App Store 可能会要求登录或验证（密码、面容 ID 或触控 ID）；Keel 不会看到你的密码。</span><span class="en">Restore purchases uses your Apple ID. The App Store may ask you to sign in or authenticate (password, Face ID, or Touch ID). Keel never sees your password.</span></p>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">恢复期间按钮禁用、方案卡不可选；单飞锁防止重复 <code>AppStore.sync()</code> 与重复提交。<strong>系统密码/认证弹窗由 iOS 系统呈现，本稿不仿绘</strong>；取消弹窗则静默回到 FREE，不报错、不变更状态，再次点击可重试。</p>
+        <p class="specimen-note en">While restoring, controls are disabled and plans are read-only; a single-flight lock prevents concurrent <code>AppStore.sync()</code> or duplicate submissions. <strong>The password/authentication sheet is presented by iOS and is not mocked here</strong>; cancelling returns silently to FREE with no error or state change, and tapping again retries.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">RESTORE</span><h3><span class="zh">恢复成功 · 自动 PLUS</span><span class="en">Restore success · Auto PLUS</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="banner success" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg><span><span class="zh">会员已恢复。</span><span class="en">Membership restored.</span></span></div>
+            <div class="membership-card plus">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge plus">PLUS</span></span><span class="header-hint warn"><span class="zh">会员已恢复</span><span class="en">Restored</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="current-card">
+              <div class="current-top"><span class="eyebrow"><span class="zh">当前订阅</span><span class="en">Current subscription</span></span><span class="status-pill"><span class="dot"></span><span class="zh">自动续订中</span><span class="en">Auto-renewing</span></span></div>
+              <div class="current-plan-row"><span class="current-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span></span><span class="current-plan-sub"><span class="zh">12 个月</span><span class="en">12 months</span></span></div>
+              <div class="expiry-block">
+                <span class="expiry-label"><span class="zh">会员有效期至</span><span class="en">Member until</span></span>
+                <span class="expiry-time">2027-12-20 10:03 <span style="font-size:11px;font-weight:600;color:var(--text-muted)"><span class="zh">（UTC+8）</span><span class="en">(UTC+8)</span></span></span>
+                <span class="expiry-aux"><span class="zh">还剩 365 天</span><span class="en">365 days left</span></span>
+              </div>
+              <button class="btn-secondary" type="button"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></button>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">恢复成功同样由服务端权威状态驱动；进入 PLUS 后不要求重进，设置根页/账号块/付费墙同步更新。重复恢复不重复授予、不延长。</p>
+        <p class="specimen-note en">Restore success is driven by authoritative server state; entering PLUS needs no re-entry and syncs Settings, Account and paywall. Repeated restores do not regrant or extend.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">RESTORE</span><h3><span class="zh">无可恢复购买</span><span class="en">No purchases to restore</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="inline-notice info" role="status"><span class="zh">没有可恢复的购买。</span><span class="en">No purchases to restore.</span></div>
+            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
+              <div class="plan-card selected" role="radio" aria-checked="true">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
+                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
+                </span>
+                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
+              </div>
+              <div class="plan-card" role="radio" aria-checked="false">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
+                </span>
+                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
+              </div>
+            </div>
+            <button class="btn-primary" type="button"><span class="zh">订阅 — US$359.99</span><span class="en">Subscribe — US$359.99</span></button>
+            <div class="restore-row">
+              <button class="btn-link" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+              <p class="restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">失败/无可恢复均不进入 PLUS、不新增交易；停留在 FREE 可继续订阅或重试恢复。503 场景进入下一屏。</p>
+        <p class="specimen-note en">Neither a failure nor an empty result enters PLUS or creates a transaction; stay on FREE to subscribe or retry Restore. A 503 enters the next screen.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag proc">RESTORE · 503</span><h3><span class="zh">已开始恢复 · 待确认</span><span class="en">Restore started · Pending</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card processing">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge processing">PROCESSING</span></span><span class="header-hint"><span class="zh">正在恢复购买</span><span class="en">Restoring purchases</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="sync-card" role="status" aria-live="polite">
+              <div class="sync-ring" aria-hidden="true"></div>
+              <p class="sync-title"><span class="zh">已开始恢复购买，确认将自动重试。</span><span class="en">Restore started. Confirmation will retry automatically.</span></p>
+              <p class="sync-body"><span class="zh">恢复确认后将自动显示会员页，无需再次点击恢复或重新购买。</span><span class="en">Once confirmed, the active membership page opens automatically — no need to restore or purchase again.</span></p>
+              <p class="sync-body"><span class="zh">可以离开此页，同步会在后台继续。</span><span class="en">You can leave this page; syncing continues in the background.</span></p>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">恢复 503 文案与主 PM v3 一致；后台复用提交重试 + 轮询 <code>GET /v1/membership</code>，服务端生效即自动 PLUS 并显示「会员已恢复。」。</p>
+        <p class="specimen-note en">Restore 503 copy matches v3; the background reuses submission retry plus <code>GET /v1/membership</code> polling, switching to PLUS with “Membership restored.” as soon as the server is active.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- 6. Exceptions / edge -->
+  <section class="section" id="exceptions">
+    <div class="section-head">
+      <h2><span class="zh">6 · 异常 / 失败 / 到期与撤销</span><span class="en">6 · Errors, expiry &amp; revocation</span></h2>
+      <p class="zh">后台静默处理优先；只在页面给出明确、可恢复的状态与文案，不吓人，不诱导重复购买</p>
+      <p class="en">Prefer quiet background handling; show clear, recoverable in-page copy without alarming or inducing duplicate purchase</p>
+    </div>
+    <div class="gallery">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">ERROR</span><h3><span class="zh">支付失败 · 停留 FREE</span><span class="en">Payment failed · Stay FREE</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="inline-notice error" role="alert"><span class="zh">购买未完成，请重试。</span><span class="en">Purchase didn’t complete. Please try again.</span></div>
+            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
+              <div class="plan-card selected" role="radio" aria-checked="true">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
+                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
+                </span>
+                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
+              </div>
+              <div class="plan-card" role="radio" aria-checked="false">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
+                </span>
+                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
+              </div>
+            </div>
+            <button class="btn-primary" type="button"><span class="zh">订阅 — US$359.99</span><span class="en">Subscribe — US$359.99</span></button>
+            <div class="restore-row"><button class="btn-link" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button></div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">支付失败不提交服务端、不进入 PROCESSING；错误文案轻提示在方案上方，主按钮保持可重试。取消系统订阅页则完全静默，不显示此提示。</p>
+        <p class="specimen-note en">A failed payment submits nothing to the server and does not enter PROCESSING; the inline error sits above the plans and the CTA remains retryable. Cancelling the system sheet is fully silent and shows no notice.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">ERROR</span><h3><span class="zh">校验失败 / 账号冲突</span><span class="en">Validation failed / Account conflict</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="inline-notice error" role="alert"><span class="zh">该订阅已绑定其他账号，请用原账号登录或恢复购买。</span><span class="en">This subscription is linked to another account. Sign in with that account or restore purchases.</span></div>
+            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
+              <div class="plan-card selected" role="radio" aria-checked="true" style="opacity:.62">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
+                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
+                </span>
+                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
+              </div>
+              <div class="plan-card" role="radio" aria-checked="false" style="opacity:.62">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
+                </span>
+                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
+              </div>
+            </div>
+            <button class="btn-primary" type="button" disabled><span class="zh">订阅 — US$359.99</span><span class="en">Subscribe — US$359.99</span></button>
+            <div class="restore-row"><button class="btn-link" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button></div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">仅在最终校验失败（400/409 等永久错误）时显示失败文案；停止重试该交易并允许重新订阅/恢复。其他 5xx/超时/离线走确认中自动重试，不显示失败。</p>
+        <p class="specimen-note en">Failure copy appears only on terminal validation errors (400/409, etc.); retries for that transaction stop and the user may subscribe or restore again. Other 5xx/timeout/offline cases stay in confirming with automatic retry, not failure.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">EDGE</span><h3><span class="zh">购买等待批准（Ask to Buy）</span><span class="en">Pending approval (Ask to Buy)</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card processing">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge processing">PROCESSING</span></span><span class="header-hint"><span class="zh">等待批准</span><span class="en">Pending approval</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="sync-card" role="status" aria-live="polite">
+              <div class="sync-ring" aria-hidden="true"></div>
+              <p class="sync-title"><span class="zh">购买正在等待批准</span><span class="en">Purchase pending approval</span></p>
+              <p class="sync-body"><span class="zh">App Store 批准后会员会自动更新，无需再次购买。</span><span class="en">Membership updates automatically after the App Store approves it — no need to purchase again.</span></p>
+            </div>
+            <div class="restore-row">
+              <button class="btn-link" type="button"><span class="zh">关闭提示</span><span class="en">Dismiss</span></button>
+              <p class="restore-hint"><span class="zh">关闭不会取消批准请求；如之后批准，会员仍会自动开通。等待期间请勿重复购买。</span><span class="en">Dismissing does not cancel the request; if it is approved later, membership still activates automatically. Don’t purchase again while waiting.</span></p>
+            </div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">待批准期间不出现购买/方案/恢复按钮；批准后通过 <code>Transaction.updates</code> 提交并自动进入 PLUS。StoreKit 没有拒绝回调、GET inactive 也无法区分「仍待批准」与「已拒绝」，因此待批准标记按地址持久化（含 productId / startedAt），只能由以下事件结束：批准并确认、服务端 active、用户点「关闭提示」、切号/擦除、或 TTL 7 天；「查询状态/回前台」在 GET inactive 时保持待批准，不擅自回 FREE 允许再买。TTL 到期/用户关闭后显示中性文案「待批准请求未完成，未扣款，可重新订阅。」（PLUS 用户切换时保留 PLUS 状态卡只叠加待批准说明）。</p>
+        <p class="specimen-note en">Pending approval hides purchase/plan/restore controls; approval arrives via <code>Transaction.updates</code>, submits and auto-enters PLUS. StoreKit gives no decline callback and an inactive GET cannot distinguish “still pending” from “declined”, so the waiting marker is persisted per address (productId / startedAt) and ends only on approval + confirmation, server active, user “Dismiss”, account switch/erase, or a 7-day TTL. “Check status” / foreground refresh with inactive GET keep waiting rather than reopening FREE. After TTL/dismiss show “The pending request wasn’t approved. You weren’t charged; you can subscribe again.” (A PLUS plan switch keeps the PLUS status card with only a pending notice.)</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">EXPIRY</span><h3><span class="zh">到期 / 退款撤销 · 自动回 FREE</span><span class="en">Expired / Revoked → FREE automatically</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="inline-notice info" role="status"><span class="zh">会员已到期，可重新订阅。</span><span class="en">Your membership has ended. You can subscribe again.</span></div>
+            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
+              <div class="plan-card selected" role="radio" aria-checked="true">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
+                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
+                </span>
+                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
+              </div>
+              <div class="plan-card" role="radio" aria-checked="false">
+                <span class="radio" aria-hidden="true"></span>
+                <span class="plan-main">
+                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
+                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
+                </span>
+                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
+              </div>
+            </div>
+            <button class="btn-primary" type="button"><span class="zh">订阅 — US$359.99</span><span class="en">Subscribe — US$359.99</span></button>
+            <div class="restore-row"><button class="btn-link" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button></div>
+            <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
+            </div>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">到期、退款或撤销后，下一次刷新（回前台/定时/进入页面/到期定时器）自动回 FREE，可重新订阅；已收消息与媒体保留，无推送。到期与撤销使用中性提示，不显示红色错误。</p>
+        <p class="specimen-note en">After expiry, refund or revocation, the next refresh (foreground, timer, page entry or expiry timer) returns to FREE and allows subscribing again; received messages/media stay and no push is sent. Expiry/revocation use a neutral notice, not a red error.</p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">CHECKING</span><h3><span class="zh">读取失败 · 无缓存可重试</span><span class="en">Status read failed · Retry</span></h3></div>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
+          <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
+          <div class="membership-page">
+            <div class="membership-card">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">CHECKING</span></span></div>
+              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            </div>
+            <div class="inline-notice error" role="alert"><span class="zh">无法检查会员状态，请检查网络后重试。</span><span class="en">Couldn’t check membership status. Check your connection and try again.</span></div>
+            <button class="btn-secondary" type="button"><span class="zh">重试</span><span class="en">Try again</span></button>
+          </div>
+        </div></div>
+        <p class="specimen-note zh">首次读取失败且无缓存时显示错误 + 重试；若已有缓存状态，则保留上次已知状态并显示轻提示，不清空为 FREE。</p>
+        <p class="specimen-note en">On first-read failure with no cache, show error + retry; if cached state exists, keep the last known state with a light notice rather than clearing to FREE.</p>
+      </article>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="zh">配套规格文档：<code>docs/design/membership-hifi-20261220.md</code> · 主 PM 流程基线：<code>_meta/storekit/subscription-flow-20261220.md</code>（v3） · 状态机补充：<code>docs/design/storekit-subscription-states.md</code>（以本高保真稿与 v3 的口径为准）。<br>本文件只读原型，不含代码改动；主题 token 与 D32 语义 token 同步；系统订阅页与 Apple 账户密码/认证弹窗不仿绘、不截图。</div>
+    <div class="en">Specification: <code>docs/design/membership-hifi-20261220.md</code> · Main PM flow baseline: <code>_meta/storekit/subscription-flow-20261220.md</code> (v3) · State-machine companion: <code>docs/design/storekit-subscription-states.md</code> (this Hi-Fi spec and v3 take precedence).<br>Read-only prototype; no code changes. Theme tokens mirror D32 semantic tokens; system subscription sheets and Apple ID password/authentication sheets are not mocked or screenshotted.</div>
+  </footer>
+</main>
+
+<script>
+  function setTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.getElementById('themeDark').setAttribute('aria-pressed', String(theme === 'dark'));
+    document.getElementById('themeLight').setAttribute('aria-pressed', String(theme === 'light'));
+  }
+  function setLang(lang) {
+    document.documentElement.setAttribute('data-lang', lang);
+    document.documentElement.setAttribute('lang', lang === 'zh' ? 'zh-Hans' : 'en');
+    document.getElementById('langZh').setAttribute('aria-pressed', String(lang === 'zh'));
+    document.getElementById('langEn').setAttribute('aria-pressed', String(lang === 'en'));
+  }
+  (function () {
+    var params = new URLSearchParams(window.location.search);
+    if (params.get('theme') === 'light') setTheme('light');
+    if (params.get('lang') === 'en') setLang('en');
+    document.querySelectorAll('.plan-card[role="radio"]').forEach(function (card) {
+      card.setAttribute('tabindex', card.classList.contains('selected') ? '0' : '-1');
+    });
+  })();
+</script>
+</body>
+</html>

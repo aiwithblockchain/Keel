@@ -12,7 +12,6 @@ export type SettingsPage =
   | "password"
   | "blocked"
   | "storage"
-  | "notifications"
   | "appearance"
   | "account"
   | "membership"
@@ -23,12 +22,23 @@ export type SettingsBackAction =
   | { type: "home" }
   | { type: "page"; page: SettingsPage };
 
-export function settingsBackAction(page: SettingsPage): SettingsBackAction {
+export interface SettingsBackOptions {
+  /**
+   * Lock & password opened from Face ID Manage on App permissions returns to
+   * that page; every other entry returns to the Settings root. The same
+   * options feed the header arrow and the system back button.
+   */
+  securityReturn?: SettingsPage | null;
+}
+
+export function settingsBackAction(
+  page: SettingsPage,
+  options: SettingsBackOptions = {},
+): SettingsBackAction {
   switch (page) {
     case "root":
       return { type: "home" };
     case "storage":
-    case "notifications":
     case "appearance":
       return { type: "page", page: "root" };
     case "account":
@@ -40,6 +50,10 @@ export function settingsBackAction(page: SettingsPage): SettingsBackAction {
     case "demo":
       return { type: "page", page: "root" };
     case "security":
+      return {
+        type: "page",
+        page: options.securityReturn === "permissions" ? "permissions" : "root",
+      };
     case "blocked":
     case "permissions":
       return { type: "page", page: "root" };
@@ -57,9 +71,12 @@ export function subscribeSettingsBack(
   subscribe: (handler: () => boolean) => () => void,
   getPage: () => SettingsPage,
   navigate: (action: SettingsBackAction) => boolean | void,
+  getOptions?: () => SettingsBackOptions,
 ): () => void {
   const unsubscribe = subscribe(() => {
-    return navigate(settingsBackAction(getPage())) !== false;
+    return (
+      navigate(settingsBackAction(getPage(), getOptions?.() ?? {})) !== false
+    );
   });
   return () => unsubscribe();
 }

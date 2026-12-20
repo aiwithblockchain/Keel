@@ -1,16 +1,94 @@
-import type { AppState, MembershipStatus, PlatformKind } from "@keel/contracts";
+import {
+  MEMBERSHIP_PRODUCT_IDS,
+  type AppState,
+  type MembershipStatus,
+  type PendingMembershipErrorCode,
+  type PendingMembershipSummary,
+  type PlatformKind,
+} from "@keel/contracts";
 
 /**
  * Client-side entitlement state for the StoreKit membership surface.
  *
- * The server owns the entitlement: this module never infers it. It caches the
- * last `GET /v1/membership` answer, derives the local phase from `until`, and
- * decides whether the iOS media gate should block. Media gating applies to iOS
- * only; Android and desktop have no purchase channel and never block.
+ * The server owns the entitlement: this module never infers PLUS from a
+ * local StoreKit result. It keeps the last authoritative `GET /v1/membership`
+ * snapshot alongside the local operation overlay (purchase/restore/switch
+ * confirmation), decides the top-level UI state, and owns the GET single-flight.
  */
+
+export type MembershipPlanName = "quarterly" | "annual";
 
 /** Local phase for UI and gating; `unknown` always passes. */
 export type MembershipPhase = "active" | "expired" | "unknown";
+
+/** Top-level state exposed to membership surfaces. */
+export type MembershipTopState =
+  | "CHECKING"
+  | "CHECK_FAILED"
+  | "FREE"
+  | "PROCESSING"
+  | "PLUS";
+
+export type MembershipOperationKind =
+  | "purchase"
+  | "restore"
+  | "switch"
+  | "approval";
+
+export type MembershipOperationPhase =
+  | "PURCHASING"
+  | "AWAITING_APPROVAL"
+  | "RESTORING"
+  | "CONFIRMING";
+
+export interface MembershipOperation {
+  kind: MembershipOperationKind;
+  phase: MembershipOperationPhase;
+  fromEntitlement: "free" | "plus";
+  targetPlan?: MembershipPlanName;
+  targetProductId?: string;
+  startedAt: number;
+  /** Retry-After / 429 floor preserved for the UI layer. */
+  retryAfterMs?: number;
+  /** Whether the operation came from a local UI flow or shell pending hydrate. */
+  origin?: "local" | "shell";
+}
+
+export interface PendingPlanChange {
+  targetTier: MembershipPlanName;
+  targetProductId?: string;
+  effectiveAt?: number;
+  requestedAt: number;
+}
+
+export interface AwaitingApprovalMarker {
+  productId?: string;
+  targetPlan?: MembershipPlanName;
+  fromEntitlement: "free" | "plus";
+  startedAt: number;
+}
+
+export type MembershipPendingHydration =
+  | "idle"
+  | "loading"
+  | "loaded"
+  | "failed";
+
+export type MembershipBanner = "welcome" | "restored" | "active";
+
+export type MembershipNotice =
+  | "membershipEnded"
+  | "awaitingNotApproved"
+  | "restoreNone";
+
+export interface MembershipUiError {
+  scope: "purchase" | "restore" | "management";
+  code: string;
+}
+
+export type MembershipProductPrices = Partial<
+  Record<MembershipPlanName, { displayPrice: string } | null>
+>;
 
 /** The subset of `VaultCoreClient` these helpers need. */
 export interface MembershipCore {
@@ -29,14 +107,42 @@ export const MEMBERSHIP_PRE_GATE_REFRESH_TIMEOUT_MS = 3_000;
 /** Offline grace is zero: the phase is a strict `until > now` comparison. */
 export const MEMBERSHIP_OFFLINE_GRACE_MS = 0;
 
-/** Consecutive refresh failures back off through these delays, last one caps. */
+/** Consecutive normal refresh failures back off through these delays. */
 export const MEMBERSHIP_REFRESH_BACKOFF_MS = [
   30_000, 60_000, 120_000, 300_000,
 ] as const;
 
+/** GET confirmation polling after StoreKit verified: 0s first, then these. */
+export const MEMBERSHIP_CONFIRM_POLL_DELAYS_MS = [
+  0, 2_000, 5_000, 10_000, 30_000, 60_000,
+] as const;
+
+/** UI's short retry for StoreKit pending-transaction drain failures only. */
+export const PENDING_DRAIN_RETRY_DELAYS_MS = [
+  5_000, 15_000, 30_000, 60_000, 120_000, 300_000,
+] as const;
+
+/** Local fallback marker lifetime; server `pendingProductId` wins. */
+export const PENDING_PLAN_CHANGE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Ask-to-Buy local marker lifetime. */
+export const AWAITING_APPROVAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+const PENDING_PLAN_CHANGE_PREFIX = "keel.membership.pendingPlanChange:";
+const AWAITING_APPROVAL_PREFIX = "keel.membership.awaitingApproval:";
+/** UI acknowledgment only; never an entitlement or pending marker. */
+const LAST_ERROR_ACK_PREFIX = "keel.membership.lastErrorAck:";
+
 export interface MembershipSnapshot {
   status: MembershipStatus;
   checkedAt: number;
+}
+
+/** Minimal sync storage needed by the local fallback markers. */
+export interface MembershipStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
 }
 
 /** Derives the phase from a cached answer; no cache means `unknown`. */
@@ -52,11 +158,40 @@ export function membershipPhase(
     : "expired";
 }
 
+/** Maps a server tier to one of the two known plans; unknown returns null. */
+export function membershipTierPlan(
+  tier: string | null | undefined,
+): MembershipPlanName | null {
+  return tier === "quarterly" || tier === "annual" ? tier : null;
+}
+
+export function membershipPlanForProductId(
+  productId: string | null | undefined,
+  products?: Partial<Record<MembershipPlanName, { id?: string }>> | null,
+): MembershipPlanName | null {
+  if (!productId) {
+    return null;
+  }
+  if (products?.quarterly?.id === productId) {
+    return "quarterly";
+  }
+  if (products?.annual?.id === productId) {
+    return "annual";
+  }
+  if (productId === MEMBERSHIP_PRODUCT_IDS.quarterly) {
+    return "quarterly";
+  }
+  if (productId === MEMBERSHIP_PRODUCT_IDS.annual) {
+    return "annual";
+  }
+  return null;
+}
+
 /** Plan selected by an arrow key in the two-option radiogroup (wraps). */
 export function membershipPlanForArrow(
   key: string,
-  current: "quarterly" | "annual",
-): "quarterly" | "annual" | null {
+  current: MembershipPlanName,
+): MembershipPlanName | null {
   switch (key) {
     case "ArrowLeft":
     case "ArrowUp":
@@ -77,6 +212,68 @@ export function membershipRefreshFailed(store: MembershipStore): boolean {
   return store.getSnapshot() === null && store.retryDelayMs() > 0;
 }
 
+/** Top-level state derived from the cached entitlement and overlay. */
+export function membershipTopState(
+  store: MembershipStore,
+  now = Date.now(),
+): MembershipTopState {
+  const snapshot = store.getSnapshot();
+  const operation = store.operation;
+  if (!snapshot) {
+    if (operation) {
+      return "PROCESSING";
+    }
+    if (store.pendingHydration === "failed") {
+      return "CHECK_FAILED";
+    }
+    if (!store.readSettled || store.pendingHydration === "loading") {
+      return "CHECKING";
+    }
+    return "CHECK_FAILED";
+  }
+  const phase = membershipPhase(snapshot, now);
+  if (phase === "active") {
+    return "PLUS";
+  }
+  if (operation) {
+    return "PROCESSING";
+  }
+  if (store.pendingHydration === "failed") {
+    return "CHECK_FAILED";
+  }
+  // Fail closed on the first render: a cached FREE answer must wait for the
+  // parallel pendingMembership hydrate before purchase entries appear.
+  if (store.pendingHydration === "loading") {
+    return "CHECKING";
+  }
+  return "FREE";
+}
+
+/**
+ * B6: only an active iOS entitlement with a known tier and product id may
+ * show StoreKit actions (switch/manage). Web/manual or incomplete rows stay
+ * read-only on every platform.
+ */
+export function membershipStoreKitManaged(
+  status: MembershipStatus,
+  now = Date.now(),
+  products?: Partial<Record<MembershipPlanName, { id?: string }>> | null,
+): boolean {
+  if (status.active !== true || status.until <= now) {
+    return false;
+  }
+  if (status.source !== "ios") {
+    return false;
+  }
+  if (typeof status.productId !== "string" || status.productId.length === 0) {
+    return false;
+  }
+  if (membershipTierPlan(status.tier) === null) {
+    return false;
+  }
+  return membershipPlanForProductId(status.productId, products) !== null;
+}
+
 /**
  * iOS blocks media only when the cached entitlement is definitively expired.
  * An unknown phase passes and lets the server make the call.
@@ -91,13 +288,26 @@ export function mediaGateDecision(
   return phase === "expired" ? "block" : "allow";
 }
 
-/** Holds the last authoritative answer; shared through the core provider. */
+/** Holds the last authoritative answer and the shared UI overlay. */
 export class MembershipStore {
   #snapshot: MembershipSnapshot | null = null;
   #failures = 0;
   #address = "";
   #epoch = 0;
   #listeners = new Set<() => void>();
+  #version = 0;
+  #operation: MembershipOperation | null = null;
+  #pendingSummary: PendingMembershipSummary | null = null;
+  #pendingHydration: MembershipPendingHydration = "idle";
+  #readSettled = false;
+  #pendingPlanChange: PendingPlanChange | null = null;
+  #banner: MembershipBanner | null = null;
+  #notice: MembershipNotice | null = null;
+  #error: MembershipUiError | null = null;
+  #products: MembershipProductPrices | null = null;
+  #requestSeq = 0;
+  #appliedSeq = 0;
+  #purchaseBlocked = false;
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -108,40 +318,184 @@ export class MembershipStore {
 
   getSnapshot = (): MembershipSnapshot | null => this.#snapshot;
 
+  /** Monotonic version for components that depend on overlay fields too. */
+  getVersion = (): number => this.#version;
+
   /** Bumped on every clear; an in-flight read compares it before writing. */
   get epoch(): number {
     return this.#epoch;
+  }
+
+  /** Address whose entitlement is tracked; empty when logged out/locked. */
+  get address(): string {
+    return this.#address;
+  }
+
+  get operation(): MembershipOperation | null {
+    return this.#operation;
+  }
+
+  get pendingSummary(): PendingMembershipSummary | null {
+    return this.#pendingSummary;
+  }
+
+  get pendingHydration(): MembershipPendingHydration {
+    return this.#pendingHydration;
+  }
+
+  get readSettled(): boolean {
+    return this.#readSettled;
+  }
+
+  get pendingPlanChange(): PendingPlanChange | null {
+    return this.#pendingPlanChange;
+  }
+
+  get banner(): MembershipBanner | null {
+    return this.#banner;
+  }
+
+  get notice(): MembershipNotice | null {
+    return this.#notice;
+  }
+
+  get error(): MembershipUiError | null {
+    return this.#error;
+  }
+
+  get products(): MembershipProductPrices | null {
+    return this.#products;
+  }
+
+  /** True when a pre-GET reconcile failed; purchase stays disabled. */
+  get purchaseBlocked(): boolean {
+    return this.#purchaseBlocked;
+  }
+
+  /** Allocates a monotonic request sequence shared by GET and POST. */
+  nextRequestSeq(): number {
+    this.#requestSeq += 1;
+    return this.#requestSeq;
+  }
+
+  markPurchaseBlocked(): void {
+    if (this.#purchaseBlocked) {
+      return;
+    }
+    this.#purchaseBlocked = true;
+    this.#emit();
   }
 
   phase(now = Date.now()): MembershipPhase {
     return membershipPhase(this.#snapshot, now);
   }
 
-  /** Stores a server answer and clears the failure streak. */
-  apply(status: MembershipStatus, now = Date.now()): void {
+  /**
+   * Stores a server answer and clears the failure streak. When `seq` is
+   * supplied, an answer older than the last applied GET/POST is dropped so a
+   * slow GET can never overwrite a newer POST result.
+   */
+  apply(status: MembershipStatus, now = Date.now(), seq?: number): boolean {
+    if (seq !== undefined) {
+      if (seq < this.#appliedSeq) {
+        return false;
+      }
+      this.#appliedSeq = seq;
+      if (this.#requestSeq < seq) {
+        this.#requestSeq = seq;
+      }
+    } else {
+      this.#requestSeq += 1;
+      this.#appliedSeq = this.#requestSeq;
+    }
+    const previous = this.#snapshot;
+    const wasActive =
+      previous !== null &&
+      (previous.status.active === true ||
+        previous.status.until > previous.checkedAt);
+    const isActive = status.until > now + MEMBERSHIP_OFFLINE_GRACE_MS;
+    const wasBlocked = this.#purchaseBlocked;
     this.#snapshot = { status, checkedAt: now };
     this.#failures = 0;
+    this.#readSettled = true;
+    this.#purchaseBlocked = false;
+    if (wasBlocked && this.#error) {
+      this.#error = null;
+    }
+    if (this.#pendingPlanChange) {
+      const reconciled = reconcilePendingPlanChange(
+        this.#pendingPlanChange,
+        status,
+        now,
+      );
+      this.#pendingPlanChange = reconciled;
+    }
+    if (!isActive && wasActive) {
+      this.#notice = "membershipEnded";
+      this.#banner = null;
+    } else if (isActive) {
+      if (this.#notice === "membershipEnded") {
+        this.#notice = null;
+      }
+      if (this.#notice === "awaitingNotApproved") {
+        this.#notice = null;
+      }
+    }
     this.#emit();
+    return true;
+  }
+
+  /** Local expiry tick: turning FREE at `until` shows the neutral notice. */
+  expireIfDue(now = Date.now()): boolean {
+    const snapshot = this.#snapshot;
+    if (!snapshot || snapshot.status.until > now) {
+      return false;
+    }
+    const hadMembership =
+      snapshot.status.active === true ||
+      snapshot.status.until > 0 ||
+      snapshot.status.tier !== "";
+    if (!hadMembership) {
+      return false;
+    }
+    if (
+      this.#notice === "membershipEnded" &&
+      this.#banner === null
+    ) {
+      return false;
+    }
+    this.#banner = null;
+    this.#notice = "membershipEnded";
+    this.#emit();
+    return true;
   }
 
   /**
-   * Drops the cached entitlement and the tracked address; the next read starts
-   * from `unknown`. Called when the session address changes or on logout, so
-   * account A's membership can never gate account B. Subscribers are kept.
+   * Drops the cached entitlement, overlay and tracked address; the next read
+   * starts from `unknown`. Subscribers are kept.
    */
   clear(): void {
     this.#epoch += 1;
     this.#address = "";
     this.#snapshot = null;
     this.#failures = 0;
+    this.#operation = null;
+    this.#pendingSummary = null;
+    this.#pendingHydration = "idle";
+    this.#readSettled = false;
+    this.#pendingPlanChange = null;
+    this.#banner = null;
+    this.#notice = null;
+    this.#error = null;
+    this.#requestSeq = 0;
+    this.#appliedSeq = 0;
+    this.#purchaseBlocked = false;
     this.#emit();
   }
 
   /**
    * Clears the cache only when the session moves to a different address.
-   * Re-selecting the same address keeps the cache; after a logged-out clear
-   * the tracker is `""`, so returning to the same address clears the
-   * lock-screen backoff again.
+   * Re-selecting the same address keeps the cache.
    */
   switchAccount(address: string): void {
     if (address === this.#address) {
@@ -168,7 +522,99 @@ export class MembershipStore {
     return MEMBERSHIP_REFRESH_BACKOFF_MS[this.#failures - 1];
   }
 
+  markReadSettled(): void {
+    if (this.#readSettled) {
+      return;
+    }
+    this.#readSettled = true;
+    this.#emit();
+  }
+
+  beginPendingHydration(): void {
+    if (this.#pendingHydration === "loading") {
+      return;
+    }
+    this.#pendingHydration = "loading";
+    this.#emit();
+  }
+
+  completePendingHydration(summary: PendingMembershipSummary | null): void {
+    this.#pendingSummary = summary;
+    this.#pendingHydration = "loaded";
+    this.#emit();
+  }
+
+  failPendingHydration(): void {
+    this.#pendingHydration = "failed";
+    this.#emit();
+  }
+
+  setPendingSummary(summary: PendingMembershipSummary | null): void {
+    this.#pendingSummary = summary;
+    if (this.#pendingHydration === "loaded") {
+      this.#emit();
+    }
+  }
+
+  setOperation(operation: MembershipOperation | null): void {
+    this.#operation = operation;
+    this.#emit();
+  }
+
+  updateOperation(patch: Partial<MembershipOperation>): void {
+    if (!this.#operation) {
+      return;
+    }
+    this.#operation = { ...this.#operation, ...patch };
+    this.#emit();
+  }
+
+  clearOperation(): void {
+    if (!this.#operation) {
+      return;
+    }
+    this.#operation = null;
+    this.#emit();
+  }
+
+  setPendingPlanChange(marker: PendingPlanChange | null): void {
+    this.#pendingPlanChange = marker;
+    this.#emit();
+  }
+
+  setBanner(banner: MembershipBanner | null): void {
+    if (this.#banner === banner) {
+      return;
+    }
+    this.#banner = banner;
+    this.#emit();
+  }
+
+  setNotice(notice: MembershipNotice | null): void {
+    if (this.#notice === notice) {
+      return;
+    }
+    this.#notice = notice;
+    this.#emit();
+  }
+
+  setError(error: MembershipUiError | null): void {
+    this.#error = error;
+    this.#emit();
+  }
+
+  setProducts(products: MembershipProductPrices | null): void {
+    this.#products = products;
+    this.#emit();
+  }
+
+  /** Emits without changing data (used by the expiry timer). */
+  notify(): void {
+    this.#emit();
+  }
+
   #emit(): void {
+    this.#version += 1;
     for (const listener of this.#listeners) {
       listener();
     }
@@ -185,48 +631,167 @@ export function shouldRefreshOnForeground(
   now = Date.now(),
 ): boolean {
   const snapshot = store.getSnapshot();
-  return (
-    snapshot === null ||
-    now - snapshot.checkedAt >= MEMBERSHIP_REFRESH_MIN_INTERVAL_MS
-  );
+  if (snapshot === null) {
+    return true;
+  }
+  // Within 60s of expiry (or already expired) the read is forced even inside
+  // the normal minimum interval; exactly 60s before expiry stays fresh.
+  if (snapshot.status.until - now < MEMBERSHIP_REFRESH_MIN_INTERVAL_MS) {
+    return true;
+  }
+  return now - snapshot.checkedAt >= MEMBERSHIP_REFRESH_MIN_INTERVAL_MS;
+}
+
+interface GetAttempt {
+  epoch: number;
+  promise: Promise<GetOutcome>;
+  normalFailureNoted: boolean;
+}
+
+interface GetOutcome {
+  ok: boolean;
+  stale: boolean;
+  status: MembershipStatus | null;
+  retryAfterMs?: number;
+}
+
+function errorRetryAfterMs(error: unknown): number | undefined {
+  if (!error || typeof error !== "object") {
+    return undefined;
+  }
+  const record = error as { retryAfterMs?: unknown; retry_after_ms?: unknown };
+  const value = record.retryAfterMs ?? record.retry_after_ms;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+const inFlightGets = new WeakMap<MembershipStore, GetAttempt>();
+
+function startGet(
+  store: MembershipStore,
+  core: MembershipCore,
+  now: number,
+): GetAttempt {
+  const epoch = store.epoch;
+  const seq = store.nextRequestSeq();
+  const promise = (async (): Promise<GetOutcome> => {
+    if (typeof core.membershipStatus !== "function") {
+      return { ok: false, stale: false, status: null };
+    }
+    try {
+      const status = await core.membershipStatus.call(core);
+      if (store.epoch !== epoch) {
+        return { ok: false, stale: true, status: null };
+      }
+      store.apply(status, now, seq);
+      return { ok: true, stale: false, status };
+    } catch (error) {
+      const retryAfterMs = errorRetryAfterMs(error);
+      return {
+        ok: false,
+        stale: false,
+        status: null,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      };
+    }
+  })();
+  const attempt: GetAttempt = { epoch, promise, normalFailureNoted: false };
+  inFlightGets.set(store, attempt);
+  void promise.finally(() => {
+    if (inFlightGets.get(store) === attempt) {
+      inFlightGets.delete(store);
+    }
+  });
+  return attempt;
+}
+
+async function runGet(
+  store: MembershipStore,
+  core: MembershipCore,
+  source: "normal" | "quick",
+  now: number,
+): Promise<GetOutcome> {
+  const epoch = store.epoch;
+  let attempt = inFlightGets.get(store);
+  if (!attempt || attempt.epoch !== epoch) {
+    attempt = startGet(store, core, now);
+  }
+  const outcome = await attempt.promise;
+  if (store.epoch !== epoch) {
+    return { ok: false, stale: true, status: null };
+  }
+  if (!outcome.ok) {
+    if (typeof core.membershipStatus !== "function") {
+      if (source === "normal") {
+        store.noteFailure();
+        store.markReadSettled();
+      }
+      return outcome;
+    }
+    if (source === "normal") {
+      if (!attempt.normalFailureNoted) {
+        attempt.normalFailureNoted = true;
+        store.noteFailure();
+      }
+      store.markReadSettled();
+    }
+  }
+  return outcome;
 }
 
 /**
- * Reads the entitlement once. A failed read keeps the previous snapshot (the
- * cache stays authoritative) and only records the backoff streak; it never
- * turns an active cache into `unknown`. A read that crosses a clear (account
- * switch, logout, hard lock) is discarded entirely — no apply, no backoff.
+ * Reads the entitlement once (shared single-flight per address/epoch). A
+ * failed read keeps the previous snapshot and records normal backoff.
  */
 export async function refreshMembership(
   store: MembershipStore,
   core: MembershipCore,
   now = Date.now(),
 ): Promise<MembershipPhase> {
-  if (typeof core.membershipStatus !== "function") {
-    // A missing adapter cannot answer the read; record the failure so the UI
-    // offers a retry instead of an endless CHECKING state.
-    store.noteFailure();
-    return store.phase(now);
-  }
-  const epoch = store.epoch;
-  try {
-    const status = await core.membershipStatus.call(core);
-    if (store.epoch !== epoch) {
-      return store.phase(now);
-    }
-    store.apply(status, now);
-  } catch {
-    if (store.epoch === epoch) {
-      store.noteFailure();
-    }
-  }
+  await runGet(store, core, "normal", now);
   return store.phase(now);
+}
+
+/** Fast confirmation poll; failures never touch the normal backoff. */
+export async function pollMembershipStatus(
+  store: MembershipStore,
+  core: MembershipCore,
+  now = Date.now(),
+): Promise<{
+  active: boolean;
+  failed: boolean;
+  stale: boolean;
+  status: MembershipStatus | null;
+  retryAfterMs?: number;
+}> {
+  const outcome = await runGet(store, core, "quick", now);
+  if (outcome.stale) {
+    return { active: false, failed: false, stale: true, status: null };
+  }
+  if (!outcome.ok || !outcome.status) {
+    return {
+      active: false,
+      failed: true,
+      stale: false,
+      status: null,
+      ...(outcome.retryAfterMs !== undefined
+        ? { retryAfterMs: outcome.retryAfterMs }
+        : {}),
+    };
+  }
+  return {
+    active: outcome.status.until > now,
+    failed: false,
+    stale: false,
+    status: outcome.status,
+  };
 }
 
 /**
  * Keeps the entitlement store in step with the session view. A logged-out
- * view (including hard lock with a stale address) clears the cache, epoch and
- * failure backoff; a signed-in view switches to its address.
+ * view clears the cache, epoch and failure backoff; a signed-in view switches
+ * to its address.
  */
 export function syncMembershipSession(
   store: MembershipStore,
@@ -253,11 +818,7 @@ export function shouldPokeMembershipSession(view: {
 /**
  * Keeps the cached entitlement fresh while the app is in the foreground: one
  * read on activation, then one per `MEMBERSHIP_REFRESH_TICK_MS` until the app
- * goes to the background. Every pass goes through
- * `shouldRefreshOnForeground` (minimum interval) and the failure backoff, so a
- * renewal bought in the App Store sheet lands without a restart and an offline
- * device is not retried eagerly. The cache alone cannot un-block a send: this
- * loop is what turns an expired, enforced cache back into `active`.
+ * goes to the background, plus an expiry timer that forces a read at `until`.
  */
 export function startMembershipRefreshLoop(input: {
   store: MembershipStore;
@@ -265,32 +826,84 @@ export function startMembershipRefreshLoop(input: {
   subscribeAppState: (listener: (state: AppState) => void) => () => void;
   getAppState?: () => AppState;
   now?: () => number;
-}): { poke(): void; stop(): void } {
+}): {
+  poke(): void;
+  refreshNow(): Promise<MembershipPhase>;
+  stop(): void;
+} {
   const { store, core, subscribeAppState } = input;
   const now = input.now ?? Date.now;
   let active = input.getAppState ? input.getAppState() === "active" : true;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let lastAttemptAt = Number.NEGATIVE_INFINITY;
   let stopped = false;
 
-  const pass = (): void => {
+  const clearExpiry = (): void => {
+    if (expiryTimer !== undefined) {
+      clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    }
+  };
+
+  const scheduleExpiry = (): void => {
+    clearExpiry();
+    if (stopped || !active) {
+      return;
+    }
+    const snapshot = store.getSnapshot();
+    if (!snapshot || snapshot.status.until <= now()) {
+      return;
+    }
+    // Wake once in the last minute to reconcile a renewal before expiry, then
+    // again at `until` to flip FREE and force an authoritative read.
+    const nearExpiryAt = snapshot.status.until - MEMBERSHIP_REFRESH_MIN_INTERVAL_MS;
+    const target = now() < nearExpiryAt ? nearExpiryAt : snapshot.status.until;
+    const delay = Math.min(Math.max(0, target - now()), 86_400_000);
+    expiryTimer = setTimeout(() => {
+      expiryTimer = undefined;
+      if (stopped || !active) {
+        return;
+      }
+      const current = store.getSnapshot();
+      if (!current || current.status.until !== snapshot.status.until) {
+        scheduleExpiry();
+        return;
+      }
+      const at = now();
+      if (at >= snapshot.status.until) {
+        store.expireIfDue(at);
+        lastAttemptAt = at;
+        void refreshMembership(store, core, at).finally(scheduleExpiry);
+        return;
+      }
+      if (at - lastAttemptAt >= store.retryDelayMs()) {
+        lastAttemptAt = at;
+        void refreshMembership(store, core, at).finally(scheduleExpiry);
+      } else {
+        scheduleExpiry();
+      }
+    }, delay);
+  };
+
+  const pass = (forceDue = false): void => {
     if (stopped || !active) {
       return;
     }
     const at = now();
-    if (!shouldRefreshOnForeground(store, at)) {
+    if (!forceDue && !shouldRefreshOnForeground(store, at)) {
       return;
     }
     if (at - lastAttemptAt < store.retryDelayMs()) {
       return;
     }
     lastAttemptAt = at;
-    void refreshMembership(store, core, at);
+    void refreshMembership(store, core, at).finally(scheduleExpiry);
   };
 
   const startTimer = (): void => {
     if (timer === undefined) {
-      timer = setInterval(pass, MEMBERSHIP_REFRESH_TICK_MS);
+      timer = setInterval(() => pass(), MEMBERSHIP_REFRESH_TICK_MS);
     }
   };
 
@@ -302,27 +915,37 @@ export function startMembershipRefreshLoop(input: {
   };
 
   const stopApp = subscribeAppState((state) => {
+    const wasActive = active;
     active = state === "active";
     if (active) {
       startTimer();
-      pass();
+      pass(!wasActive);
+      scheduleExpiry();
     } else {
       stopTimer();
+      clearExpiry();
     }
   });
-  // The host is normally already active when this mounts and will not replay
-  // an "active" event, so read once here; a background mount stays idle until
-  // the host enters the foreground.
   if (active) {
     startTimer();
     pass();
+    scheduleExpiry();
   }
 
   return {
-    poke: pass,
+    poke: () => pass(),
+    async refreshNow(): Promise<MembershipPhase> {
+      lastAttemptAt = now();
+      try {
+        return await refreshMembership(store, core, now());
+      } finally {
+        scheduleExpiry();
+      }
+    },
     stop(): void {
       stopped = true;
       stopTimer();
+      clearExpiry();
       stopApp();
     },
   };
@@ -335,13 +958,6 @@ export function membershipEnforced(store: MembershipStore): boolean {
 
 /**
  * Decides one media send before it reaches the queue.
- *
- * Non-iOS never gates. On iOS the local gate exists only while the server
- * says it is enforcing (`enforced` in the last entitlement read; absent means
- * false, exactly like a closed kill switch): an expired cache blocks without
- * a network round-trip, a fresh one decides directly, and only a stale or
- * missing one goes through the ≤3 s pre-gate refresh. Unknown always passes
- * and leaves the 403 to the server.
  */
 export async function gateMediaSend(input: {
   store: MembershipStore;
@@ -355,9 +971,6 @@ export async function gateMediaSend(input: {
   if (membershipEnforced(store) && store.phase() === "expired") {
     return "block";
   }
-  // The gate runs on every entry tap (mic, picker) and again before each
-  // enqueue; a cache fresher than the minimum interval answers it without a
-  // network round-trip, so only stale or missing reads pay the ≤3 s wait.
   const phase = shouldRefreshOnForeground(store)
     ? await preGateRefresh(store, core)
     : store.phase();
@@ -369,8 +982,7 @@ export async function gateMediaSend(input: {
 
 /**
  * Refresh before gating a user action, but never hold the action longer than
- * the pre-gate timeout. A timed-out read falls back to the cached phase; the
- * in-flight read still lands in the cache when it finishes.
+ * the pre-gate timeout.
  */
 export async function preGateRefresh(
   store: MembershipStore,
@@ -391,4 +1003,255 @@ export async function preGateRefresh(
     }
   }
   return store.phase();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Local fallback markers (never an entitlement source)                       */
+/* -------------------------------------------------------------------------- */
+
+function readJsonMarker<T>(
+  storage: MembershipStorage | null | undefined,
+  key: string,
+): T | null {
+  if (!storage) {
+    return null;
+  }
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reconciles a local pending-plan marker against the authoritative status.
+ * Clears when target reached, membership inactive/expired, auto-renew off,
+ * server pending metadata arrived, or the TTL elapsed.
+ */
+export function reconcilePendingPlanChange(
+  marker: PendingPlanChange | null,
+  status: MembershipStatus,
+  now = Date.now(),
+): PendingPlanChange | null {
+  if (!marker) {
+    return null;
+  }
+  if (now - marker.requestedAt > PENDING_PLAN_CHANGE_TTL_MS) {
+    return null;
+  }
+  if (!status.active || status.until <= now) {
+    return null;
+  }
+  if (status.autoRenew === false) {
+    return null;
+  }
+  if (status.pendingProductId) {
+    return null;
+  }
+  if (status.tier === marker.targetTier) {
+    return null;
+  }
+  if (marker.targetProductId && status.productId === marker.targetProductId) {
+    return null;
+  }
+  if (!membershipTierPlan(status.tier)) {
+    return null;
+  }
+  return marker;
+}
+
+export function readPendingPlanChange(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+  now = Date.now(),
+): PendingPlanChange | null {
+  if (!storage || !address) {
+    return null;
+  }
+  const key = `${PENDING_PLAN_CHANGE_PREFIX}${address}`;
+  const parsed = readJsonMarker<Partial<PendingPlanChange>>(storage, key);
+  if (!parsed) {
+    return null;
+  }
+  const targetTier = membershipTierPlan(parsed.targetTier);
+  if (
+    !targetTier ||
+    typeof parsed.requestedAt !== "number" ||
+    !Number.isFinite(parsed.requestedAt)
+  ) {
+    storage.removeItem(key);
+    return null;
+  }
+  const marker: PendingPlanChange = {
+    targetTier,
+    requestedAt: parsed.requestedAt,
+    ...(typeof parsed.targetProductId === "string" &&
+    parsed.targetProductId.length > 0
+      ? { targetProductId: parsed.targetProductId }
+      : {}),
+    ...(typeof parsed.effectiveAt === "number" &&
+    Number.isFinite(parsed.effectiveAt)
+      ? { effectiveAt: parsed.effectiveAt }
+      : {}),
+  };
+  if (now - marker.requestedAt > PENDING_PLAN_CHANGE_TTL_MS) {
+    storage.removeItem(key);
+    return null;
+  }
+  return marker;
+}
+
+export function writePendingPlanChange(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+  marker: PendingPlanChange,
+): void {
+  if (!storage || !address) {
+    return;
+  }
+  try {
+    storage.setItem(
+      `${PENDING_PLAN_CHANGE_PREFIX}${address}`,
+      JSON.stringify(marker),
+    );
+  } catch {
+    // Storage failure only loses the local fallback hint.
+  }
+}
+
+export function clearPendingPlanChange(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+): void {
+  if (!storage || !address) {
+    return;
+  }
+  try {
+    storage.removeItem(`${PENDING_PLAN_CHANGE_PREFIX}${address}`);
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+export function readAwaitingApproval(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+  now = Date.now(),
+): AwaitingApprovalMarker | null {
+  if (!storage || !address) {
+    return null;
+  }
+  const key = `${AWAITING_APPROVAL_PREFIX}${address}`;
+  const parsed = readJsonMarker<Partial<AwaitingApprovalMarker>>(storage, key);
+  if (!parsed) {
+    return null;
+  }
+  const fromEntitlement =
+    parsed.fromEntitlement === "plus" ? "plus" : "free";
+  const startedAt = parsed.startedAt;
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) {
+    storage.removeItem(key);
+    return null;
+  }
+  if (now - startedAt > AWAITING_APPROVAL_TTL_MS) {
+    storage.removeItem(key);
+    return null;
+  }
+  const targetPlan = membershipTierPlan(parsed.targetPlan);
+  return {
+    fromEntitlement,
+    startedAt,
+    ...(typeof parsed.productId === "string" && parsed.productId.length > 0
+      ? { productId: parsed.productId }
+      : {}),
+    ...(targetPlan ? { targetPlan } : {}),
+  };
+}
+
+export function writeAwaitingApproval(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+  marker: AwaitingApprovalMarker,
+): void {
+  if (!storage || !address) {
+    return;
+  }
+  try {
+    storage.setItem(
+      `${AWAITING_APPROVAL_PREFIX}${address}`,
+      JSON.stringify(marker),
+    );
+  } catch {
+    // Best-effort local marker.
+  }
+}
+
+export function clearAwaitingApproval(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+): void {
+  if (!storage || !address) {
+    return;
+  }
+  try {
+    storage.removeItem(`${AWAITING_APPROVAL_PREFIX}${address}`);
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+/**
+ * Reads the per-address acknowledgment of the shell's most recent permanent
+ * replay failure so cold starts do not repeat the same error prompt. This is
+ * UI bookkeeping only and never feeds entitlement or purchase gating.
+ */
+export function readLastErrorAck(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+): PendingMembershipErrorCode | null {
+  if (!storage || !address) {
+    return null;
+  }
+  try {
+    const raw = storage.getItem(`${LAST_ERROR_ACK_PREFIX}${address}`);
+    return raw === "INVALID_INPUT" || raw === "MEMBERSHIP_CONFLICT"
+      ? raw
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastErrorAck(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+  code: PendingMembershipErrorCode,
+): void {
+  if (!storage || !address) {
+    return;
+  }
+  try {
+    storage.setItem(`${LAST_ERROR_ACK_PREFIX}${address}`, code);
+  } catch {
+    // Best-effort local acknowledgment.
+  }
+}
+
+export function clearLastErrorAck(
+  storage: MembershipStorage | null | undefined,
+  address: string,
+): void {
+  if (!storage || !address) {
+    return;
+  }
+  try {
+    storage.removeItem(`${LAST_ERROR_ACK_PREFIX}${address}`);
+  } catch {
+    // Best-effort cleanup.
+  }
 }

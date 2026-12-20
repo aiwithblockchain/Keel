@@ -12,7 +12,7 @@
 | [`design/`](design/) | 交互基线、操作原型、品牌 | [交互设计](design/ui.md)、[操作原型](design/prototype.md)、[品牌](design/brand.md) |
 | [`acceptance/`](acceptance/) | 最终验收计划与执行范围 | [最终验收计划](acceptance/final-acceptance-plan.md) |
 
-可交互原型文件在 [`../prototype/`](../prototype/)，品牌资产在 [`../design/logo/`](../design/logo/)；APNs 可行性 POC 与说明在 [`../poc/apns-workers/`](../poc/apns-workers/)，仅作验证，不进入文档索引。
+旧操作原型 `prototype/` 已按用户指示删除（2026-12-20）；会员页 v3 高保真见 [`design/membership-hifi-20261220.html`](design/membership-hifi-20261220.html)，交互基线见 [`design/ui.md`](design/ui.md)。品牌资产在 [`../design/logo/`](../design/logo/)；APNs 可行性 POC 与说明在 [`../poc/apns-workers/`](../poc/apns-workers/)，仅作验证，不进入文档索引。
 
 ## 新增文档规则
 

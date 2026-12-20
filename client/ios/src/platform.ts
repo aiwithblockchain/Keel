@@ -107,7 +107,7 @@ const permissionFallback = (kind: PermissionKind): PermissionState => ({
 });
 
 /** Maps the permission-center status onto the push contract's three states. */
-function toNotificationPermission(
+export function toNotificationPermission(
   state: PermissionState,
 ): NotificationPermission {
   switch (state.status) {
@@ -120,6 +120,30 @@ function toNotificationPermission(
     default:
       return "undetermined";
   }
+}
+
+/**
+ * True only when the shell lacks the `push_set_enabled` command entirely, as
+ * on an older build without push controls. Any other failure (vault locked,
+ * network gate closed, denial) must stay on the gated path and never fall
+ * back to the raw permission bridge.
+ */
+export function isMissingPushCommandError(error: unknown): boolean {
+  const message =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : typeof error === "object" &&
+            error !== null &&
+            "message" in error &&
+            typeof (error as { message?: unknown }).message === "string"
+          ? (error as { message: string }).message
+          : "";
+  return (
+    /push_set_enabled/i.test(message) &&
+    /not found|unknown command|does not exist/i.test(message)
+  );
 }
 
 async function fetchPermission(
@@ -142,12 +166,17 @@ async function requestPermissionState(
     // Notifications have one gated prompt entry: core checks vault unlock and
     // the open network gate before the platform may ask the OS. Denial or a
     // gated refusal still returns the current read-only permission state.
+    let missingPushCommand = false;
     try {
       await invoke<PushState>("push_set_enabled", { enabled: true });
-    } catch {
-      // The read-back below reports whatever OS state remains.
+    } catch (error) {
+      missingPushCommand = isMissingPushCommandError(error);
     }
-    return fetchPermission("notifications");
+    // Only a shell without push controls falls through to the permission
+    // bridge's fallback prompt; every other outcome re-reads OS state.
+    if (!missingPushCommand) {
+      return fetchPermission("notifications");
+    }
   }
   try {
     const [stateKind, status, supported, canRequest] = await invoke<

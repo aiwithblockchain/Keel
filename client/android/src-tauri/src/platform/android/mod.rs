@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 mod push_intent;
 use push_intent::{parse_permission, PushBackend, PushIntentController};
 
+use crate::platform::{runtime_permission, RuntimePermission};
+
 const PUSH_PREFS: &str = "keel.push";
 
 pub(crate) mod bridge;
@@ -226,13 +228,15 @@ impl AndroidPlatform {
         self.push_ops.reset_intent()
     }
 
-    /// Reads OS permission state without prompting. Only notifications and the
-    /// camera are exposed today; every other kind is hidden from the UI.
+    /// Reads OS permission state without prompting. Only notifications, the
+    /// microphone, and the camera are exposed today; every other kind is hidden
+    /// from the UI.
     pub fn permission_state(&self, kind: &str) -> crate::platform::PermissionInfo {
-        let raw = match kind {
-            "notifications" => bridge::notification_permission(),
-            "camera" => bridge::camera_permission(),
-            _ => return crate::platform::PermissionInfo::unsupported(kind),
+        let raw = match runtime_permission(kind) {
+            Some(RuntimePermission::Notifications) => bridge::notification_permission(),
+            Some(RuntimePermission::Microphone) => bridge::microphone_permission(),
+            Some(RuntimePermission::Camera) => bridge::camera_permission(),
+            None => return crate::platform::PermissionInfo::unsupported(kind),
         };
         let (status, can_request) = raw
             .map(|raw| parse_permission(&raw))
@@ -251,10 +255,11 @@ impl AndroidPlatform {
         &self,
         kind: &str,
     ) -> Result<crate::platform::PermissionInfo, PlatformError> {
-        let raw = match kind {
-            "notifications" => bridge::request_notification_permission()?,
-            "camera" => bridge::request_camera_permission()?,
-            _ => return Ok(crate::platform::PermissionInfo::unsupported(kind)),
+        let raw = match runtime_permission(kind) {
+            Some(RuntimePermission::Notifications) => bridge::request_notification_permission()?,
+            Some(RuntimePermission::Microphone) => bridge::request_microphone_permission()?,
+            Some(RuntimePermission::Camera) => bridge::request_camera_permission()?,
+            None => return Ok(crate::platform::PermissionInfo::unsupported(kind)),
         };
         let (status, can_request) = parse_permission(&raw);
         // The log field is whitelisted: the Kotlin bridge is ours, but a

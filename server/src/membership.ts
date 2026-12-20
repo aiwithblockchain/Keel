@@ -1,5 +1,6 @@
 /**
- * 会员 entitlement（StoreKit P2）：交易落库、原交易/appAccountToken 绑定与读取。
+ * 会员 entitlement（StoreKit P2/Task S）：交易落库、生效门禁、原交易/appAccountToken
+ * 绑定、续订元数据与读取。
  *
  * - 会员资格只看 `memberships.until > now`；`source` 是审计字段（ios/web），
  *   读取 NULL 返回 `""`，不得据此判非会员。
@@ -7,18 +8,25 @@
  *   缺失/不等、同一 transactionId 或 originalTransactionId 已属其他地址 → 409。
  * - Sandbox 与 Production 交易都入账并授予会员（TestFlight/审核内购是 Sandbox），
  *   environment 落库可审计。
- * - `until` 取该地址所有「未撤销且有 expires_date」交易的最大值；退款/撤销后
- *   自然落回上一笔或 0（过去）。
- * - 既有来源不是 `ios`（web 或 NULL 的人工发放）视为受保护：更高的 until 不被
- *   iOS 账本下调。
+ * - 有效账本视图统一过滤 `effective = 1 AND is_upgraded = 0 AND revocation_date IS NULL`；
+ *   `until` 取该视图内 `expires_date` 最大值；退款/撤销后自然落回上一笔或 0。
+ *   未生效的降级预交易以 `effective = 0` 落账，不进入当前方案/until。
+ * - 既有来源不是 `ios`（web 或 NULL 的人工发放）视为受保护：更高的 until 与当前
+ *   方案字段不被 iOS 账本覆盖。
+ * - 续订元数据（autoRenew / pendingProductId）存于 `app_store_renewal_state`，
+ *   按 original_transaction_id 独立、字段级 signedDate 单调。
  */
 import type { AccessContext } from "./auth";
 import {
   AppStoreInvalidTransactionError,
   AppStoreUnavailableError,
-  fetchLatestSubscriptionTransaction,
+  MEMBERSHIP_PRODUCTS,
+  fetchSubscriptionStatus,
   fetchTransaction,
+  membershipTierForProduct,
+  type AppStoreSubscriptionSnapshot,
   type AppStoreTransaction,
+  type MembershipTier,
 } from "./appstore-api";
 import {
   MEMBERSHIP_TOKEN_RATE_LIMIT,
@@ -36,6 +44,8 @@ import {
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
 import { enforceRateLimit } from "./ratelimit";
 
+export { MEMBERSHIP_PRODUCTS, membershipTierForProduct, type MembershipTier };
+
 export interface MembershipState {
   active: boolean;
   until: number;
@@ -46,22 +56,12 @@ export interface MembershipState {
    * 仅在调用方提供平台时返回，供客户端做与服务端一致的「预判门禁」。
    */
   enforced?: boolean;
-}
-
-/** ASC 订阅商品 ID → `memberships.tier` 映射（2026-12-18 商品定稿）。 */
-export const MEMBERSHIP_PRODUCTS = {
-  "keel.membership.quarterly": "quarterly",
-  "keel.membership.annual": "annual",
-} as const;
-
-export type MembershipTier =
-  (typeof MEMBERSHIP_PRODUCTS)[keyof typeof MEMBERSHIP_PRODUCTS];
-
-/** 未知商品 ID 返回 null（调用方按 invalid_transaction / 400 拒绝）。 */
-export function membershipTierForProduct(productId: string): MembershipTier | null {
-  return Object.prototype.hasOwnProperty.call(MEMBERSHIP_PRODUCTS, productId)
-    ? MEMBERSHIP_PRODUCTS[productId as keyof typeof MEMBERSHIP_PRODUCTS]
-    : null;
+  /** 当前有效 iOS 方案商品 ID；仅 active && source === "ios" 且已知时出现。 */
+  productId?: string;
+  /** true=自动续订开，false=关；未知/非 iOS/非 active 时省略。 */
+  autoRenew?: boolean;
+  /** 下一续订周期生效的目标商品 ID；仅已知、未关闭续订且与当前方案不同时出现。 */
+  pendingProductId?: string;
 }
 
 export interface AppStoreLookup {
@@ -70,17 +70,32 @@ export interface AppStoreLookup {
     transactionId: string,
     now: number,
   ) => Promise<AppStoreTransaction>;
-  fetchLatestSubscriptionTransaction: (
+  fetchSubscriptionStatus: (
     env: Env,
     originalTransactionId: string,
+    address: string,
     now: number,
-  ) => Promise<AppStoreTransaction>;
+  ) => Promise<AppStoreSubscriptionSnapshot>;
 }
 
 const DEFAULT_LOOKUP: AppStoreLookup = {
   fetchTransaction,
-  fetchLatestSubscriptionTransaction,
+  fetchSubscriptionStatus,
 };
+
+export interface AppStoreRenewalMeta {
+  autoRenew?: boolean;
+  autoRenewProductId?: string | null;
+  renewalSignedDate?: number | null;
+}
+
+export interface AppStoreTransactionOptions {
+  clearRevocation?: boolean;
+  /** 缺省 true；false 表示降级预交易/未来交易，只落审计行，不改 memberships。 */
+  effective?: boolean;
+  /** 缺省取 transaction.isUpgraded；粘性只增。 */
+  isUpgraded?: boolean;
+}
 
 /**
  * 读取自己的会员状态；无行返回 `{active:false, until:0, tier:"", source:""}`。
@@ -93,10 +108,17 @@ export async function readMembership(
   platform?: ClientPlatform,
 ): Promise<MembershipState> {
   const row = await env.DB.prepare(
-    "SELECT until, tier, source FROM memberships WHERE address = ?",
+    `SELECT until, tier, source, product_id, subscription_original_id
+       FROM memberships WHERE address = ?`,
   )
     .bind(address)
-    .first<{ until: number; tier: string | null; source: string | null }>();
+    .first<{
+      until: number;
+      tier: string | null;
+      source: string | null;
+      product_id: string | null;
+      subscription_original_id: string | null;
+    }>();
   const state: MembershipState =
     row === null
       ? { active: false, until: 0, tier: "", source: "" }
@@ -106,6 +128,36 @@ export async function readMembership(
           tier: row.tier ?? "",
           source: row.source ?? "",
         };
+  if (row !== null && state.active && state.source === "ios") {
+    const productId =
+      row.product_id !== null && membershipTierForProduct(row.product_id) !== null
+        ? row.product_id
+        : null;
+    if (productId !== null) state.productId = productId;
+    if (row.subscription_original_id !== null) {
+      const renewal = await env.DB.prepare(
+        `SELECT auto_renew, auto_renew_product_id
+           FROM app_store_renewal_state
+          WHERE original_transaction_id = ? AND address = ?`,
+      )
+        .bind(row.subscription_original_id, address)
+        .first<{ auto_renew: number | null; auto_renew_product_id: string | null }>();
+      if (renewal !== null) {
+        if (renewal.auto_renew === 0 || renewal.auto_renew === 1) {
+          state.autoRenew = renewal.auto_renew === 1;
+        }
+        if (
+          productId !== null &&
+          renewal.auto_renew !== 0 &&
+          renewal.auto_renew_product_id !== null &&
+          renewal.auto_renew_product_id !== row.product_id &&
+          membershipTierForProduct(renewal.auto_renew_product_id) !== null
+        ) {
+          state.pendingProductId = renewal.auto_renew_product_id;
+        }
+      }
+    }
+  }
   if (platform === undefined) return state;
   return { ...state, enforced: mediaMembershipEnforcedFor(env, platform) };
 }
@@ -195,19 +247,131 @@ async function assertOwnership(
   }
 }
 
+interface RenewalStateRow {
+  address: string;
+  auto_renew: number | null;
+  auto_renew_signed_date: number | null;
+  auto_renew_product_id: string | null;
+  auto_renew_product_signed_date: number | null;
+}
+
+/**
+ * 更新指定原交易链的续订元数据（独立表 `app_store_renewal_state`）。
+ * - 该链已绑定其他 address → 不覆盖，返回 false；
+ * - signedDate 缺失/非数值 → 不写；
+ * - 字段级单调：auto_renew 用 auto_renew_signed_date、目标商品用
+ *   auto_renew_product_signed_date，`incoming >= 当前` 才写；
+ * - auto_renew=0 时仍保留最新目标商品（read 在 false 时省略 pendingProductId）。
+ */
+export async function updateRenewalState(
+  env: Env,
+  address: string,
+  originalTransactionId: string,
+  meta: AppStoreRenewalMeta,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const signed = meta.renewalSignedDate ?? null;
+  if (signed === null) return false;
+
+  const chainOwner = await env.DB.prepare(
+    "SELECT address FROM app_store_transactions WHERE original_transaction_id = ? LIMIT 1",
+  )
+    .bind(originalTransactionId)
+    .first<{ address: string }>();
+  if (chainOwner !== null && chainOwner.address !== address) return false;
+
+  const existing = await env.DB.prepare(
+    `SELECT address, auto_renew, auto_renew_signed_date,
+            auto_renew_product_id, auto_renew_product_signed_date
+       FROM app_store_renewal_state WHERE original_transaction_id = ?`,
+  )
+    .bind(originalTransactionId)
+    .first<RenewalStateRow>();
+  if (existing !== null && existing.address !== address) return false;
+
+  const metaAutoRenew =
+    meta.autoRenew === undefined ? null : meta.autoRenew ? 1 : 0;
+  const metaProduct =
+    meta.autoRenewProductId !== undefined &&
+    meta.autoRenewProductId !== null &&
+    membershipTierForProduct(meta.autoRenewProductId) !== null
+      ? meta.autoRenewProductId
+      : null;
+  const autoFresh =
+    metaAutoRenew !== null &&
+    (existing === null ||
+      existing.auto_renew_signed_date === null ||
+      signed >= existing.auto_renew_signed_date);
+  const productFresh =
+    metaProduct !== null &&
+    (existing === null ||
+      existing.auto_renew_product_signed_date === null ||
+      signed >= existing.auto_renew_product_signed_date);
+  if (!autoFresh && !productFresh) return false;
+
+  // 字段级单调比较直接放进 ON CONFLICT CASE：即使并发读到旧值，也不会用更旧
+  // signedDate 覆盖较新的列；address 绑定同样由 WHERE 兜底。
+  await env.DB.prepare(
+    `INSERT INTO app_store_renewal_state
+       (original_transaction_id, address, auto_renew, auto_renew_signed_date,
+        auto_renew_product_id, auto_renew_product_signed_date, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(original_transaction_id) DO UPDATE SET
+       auto_renew = CASE
+         WHEN excluded.auto_renew IS NOT NULL
+           AND (app_store_renewal_state.auto_renew_signed_date IS NULL
+                OR excluded.auto_renew_signed_date >= app_store_renewal_state.auto_renew_signed_date)
+         THEN excluded.auto_renew
+         ELSE app_store_renewal_state.auto_renew END,
+       auto_renew_signed_date = CASE
+         WHEN excluded.auto_renew IS NOT NULL
+           AND (app_store_renewal_state.auto_renew_signed_date IS NULL
+                OR excluded.auto_renew_signed_date >= app_store_renewal_state.auto_renew_signed_date)
+         THEN excluded.auto_renew_signed_date
+         ELSE app_store_renewal_state.auto_renew_signed_date END,
+       auto_renew_product_id = CASE
+         WHEN excluded.auto_renew_product_id IS NOT NULL
+           AND (app_store_renewal_state.auto_renew_product_signed_date IS NULL
+                OR excluded.auto_renew_product_signed_date >= app_store_renewal_state.auto_renew_product_signed_date)
+         THEN excluded.auto_renew_product_id
+         ELSE app_store_renewal_state.auto_renew_product_id END,
+       auto_renew_product_signed_date = CASE
+         WHEN excluded.auto_renew_product_id IS NOT NULL
+           AND (app_store_renewal_state.auto_renew_product_signed_date IS NULL
+                OR excluded.auto_renew_product_signed_date >= app_store_renewal_state.auto_renew_product_signed_date)
+         THEN excluded.auto_renew_product_signed_date
+         ELSE app_store_renewal_state.auto_renew_product_signed_date END,
+       updated_at = excluded.updated_at
+     WHERE app_store_renewal_state.address = excluded.address`,
+  )
+    .bind(
+      originalTransactionId,
+      address,
+      metaAutoRenew,
+      metaAutoRenew === null ? null : signed,
+      metaProduct,
+      metaProduct === null ? null : signed,
+      now,
+    )
+    .run();
+  return true;
+}
+
 /**
  * 落交易账本并重算 membership。校验顺序：绑定冲突检查 → 批量写账本与 token
- * 映射 → 计算 `MAX(expires_date)` → 更新 memberships。
+ * 映射 → 按有效账本视图（effective=1/is_upgraded=0/未撤销）计算 until/tier →
+ * 更新 memberships（effective=0 的预交易不更新 memberships）。
  *
  * 撤销位默认只增不减：普通事件（含重试的旧快照）不得清掉已有 `revocation_date`；
  * 只有明确撤销退款的事件（REFUND_REVERSED）才传 `clearRevocation` 置空。
+ * effective/is_upgraded 均为粘性只增，旧快照不会把有效行降回 0。
  */
 export async function applyAppStoreTransaction(
   env: Env,
   address: string,
   transaction: AppStoreTransaction,
   now: number = Date.now(),
-  options: { clearRevocation?: boolean } = {},
+  options: AppStoreTransactionOptions = {},
 ): Promise<void> {
   const tier = membershipTierForProduct(transaction.productId);
   if (tier === null) {
@@ -217,6 +381,10 @@ export async function applyAppStoreTransaction(
 
   const clearRevocation = options.clearRevocation === true;
   const clearFlag = clearRevocation ? 1 : 0;
+  const effectiveFlag = options.effective === false ? 0 : 1;
+  const isUpgradedFlag =
+    (options.isUpgraded ?? transaction.isUpgraded === true) ? 1 : 0;
+
   const statements: D1PreparedStatement[] = [];
   if (transaction.appAccountToken !== null) {
     statements.push(
@@ -232,8 +400,8 @@ export async function applyAppStoreTransaction(
       `INSERT INTO app_store_transactions
          (transaction_id, original_transaction_id, address, product_id, environment,
           purchase_date, expires_date, revocation_date, revocation_reason,
-          app_account_token, raw_sha256, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          app_account_token, raw_sha256, updated_at, effective, is_upgraded)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(transaction_id) DO UPDATE SET
          original_transaction_id = excluded.original_transaction_id,
          address = excluded.address,
@@ -251,7 +419,15 @@ export async function applyAppStoreTransaction(
          END,
          app_account_token = excluded.app_account_token,
          raw_sha256 = excluded.raw_sha256,
-         updated_at = excluded.updated_at
+         updated_at = excluded.updated_at,
+         effective = CASE
+           WHEN excluded.effective = 1 THEN 1
+           ELSE app_store_transactions.effective
+         END,
+         is_upgraded = CASE
+           WHEN excluded.is_upgraded = 1 THEN 1
+           ELSE app_store_transactions.is_upgraded
+         END
        WHERE app_store_transactions.address = excluded.address`,
     ).bind(
       transaction.transactionId,
@@ -266,6 +442,8 @@ export async function applyAppStoreTransaction(
       transaction.appAccountToken,
       transaction.rawSha256,
       now,
+      effectiveFlag,
+      isUpgradedFlag,
       clearFlag,
       clearFlag,
     ),
@@ -274,53 +452,157 @@ export async function applyAppStoreTransaction(
 
   // 并发窗口兜底：地址归属永不被改写（WHERE 不满足时更新跳过，这里读回校验）。
   const stored = await env.DB.prepare(
-    "SELECT address FROM app_store_transactions WHERE transaction_id = ?",
+    `SELECT address, effective, revocation_date, is_upgraded, purchase_date
+       FROM app_store_transactions WHERE transaction_id = ?`,
   )
     .bind(transaction.transactionId)
-    .first<{ address: string }>();
+    .first<{
+      address: string;
+      effective: number;
+      revocation_date: number | null;
+      is_upgraded: number;
+      purchase_date: number;
+    }>();
   if (stored === null || stored.address !== address) {
     throw membershipConflict();
   }
 
+  // 未生效/未来预交易只落审计行；但若该行此前已是有效行（或被本次 upsert 撤销/
+  // 标记升级），仍必须重算 memberships，避免 active 视图已剔除旧行而直到仍残留。
+  if (effectiveFlag === 0 && stored.effective === 0) return;
+
+  // 以 effective=true 落账的当前有效未撤销/未升级交易会替换同链旧权益（ASSN 升级
+  // 事件与 POST 共用）：重算前把同链更旧（purchase_date <= 本次）且仍生效的行
+  // 粘性置 is_upgraded=1。落库后的实际撤销位/升级位、isUpgradedFlag 与方向校验
+  // 防止旧行迟到回放反向标记当前新行，或历史/未来/退款预交易误触发。
+  if (
+    effectiveFlag === 1 &&
+    stored.effective === 1 &&
+    isUpgradedFlag === 0 &&
+    stored.revocation_date === null &&
+    stored.is_upgraded === 0 &&
+    transaction.expiresDate !== null &&
+    transaction.expiresDate > now &&
+    transaction.purchaseDate <= now
+  ) {
+    await env.DB.prepare(
+      `UPDATE app_store_transactions
+          SET is_upgraded = 1, updated_at = ?
+        WHERE address = ? AND original_transaction_id = ?
+          AND effective = 1 AND is_upgraded = 0
+          AND transaction_id <> ? AND purchase_date <= ?`,
+    )
+      .bind(
+        now,
+        address,
+        transaction.originalTransactionId,
+        transaction.transactionId,
+        transaction.purchaseDate,
+      )
+      .run();
+  }
+
+  await recomputeMembership(env, address, now);
+}
+
+/** 按有效账本视图重算 memberships（受保护来源不被 iOS 账本覆盖）。 */
+async function recomputeMembership(
+  env: Env,
+  address: string,
+  now: number,
+): Promise<void> {
   const active = await env.DB.prepare(
-    `SELECT product_id, expires_date AS until
+    `SELECT product_id, original_transaction_id, expires_date AS until
        FROM app_store_transactions
-      WHERE address = ? AND revocation_date IS NULL AND expires_date IS NOT NULL
+      WHERE address = ? AND effective = 1 AND is_upgraded = 0
+        AND revocation_date IS NULL AND expires_date IS NOT NULL
       ORDER BY expires_date DESC, purchase_date DESC, updated_at DESC, transaction_id DESC
       LIMIT 1`,
   )
     .bind(address)
-    .first<{ product_id: string; until: number }>();
-  const until = active?.until ?? 0;
-  const ledgerTier =
-    active === null ? "" : (membershipTierForProduct(active.product_id) ?? "");
+    .first<{ product_id: string; original_transaction_id: string; until: number }>();
+  const ledgerUntil = active?.until ?? 0;
+  const ledgerProductId = active?.product_id ?? null;
+  const ledgerChain = active?.original_transaction_id ?? null;
 
   const existing = await env.DB.prepare(
-    "SELECT until, tier, source FROM memberships WHERE address = ?",
+    "SELECT until, tier, source, product_id, subscription_original_id FROM memberships WHERE address = ?",
   )
     .bind(address)
-    .first<{ until: number; tier: string | null; source: string | null }>();
-  // NULL 来源（人工发放等）与 web 一样视为受保护来源：更高的 until 不被 iOS 下调。
-  let nextUntil = until;
+    .first<{
+      until: number;
+      tier: string | null;
+      source: string | null;
+      product_id: string | null;
+      subscription_original_id: string | null;
+    }>();
+
+  let nextUntil = ledgerUntil;
   let nextSource: string | null = "ios";
-  let nextTier = ledgerTier;
-  if (existing !== null && existing.source !== "ios" && until < existing.until) {
+  let nextTier =
+    ledgerProductId === null ? "" : (membershipTierForProduct(ledgerProductId) ?? "");
+  let nextProductId = ledgerProductId;
+  let nextChain = ledgerChain;
+
+  // NULL 来源（人工发放等）与 web 一样视为受保护来源：更高的 until 与当前方案
+  // 字段都不被 iOS 账本覆盖。
+  if (
+    existing !== null &&
+    existing.source !== "ios" &&
+    ledgerUntil < existing.until
+  ) {
     nextUntil = existing.until;
     nextSource = existing.source;
-    nextTier = existing.tier ?? ledgerTier;
+    nextTier = existing.tier ?? "";
+    nextProductId = existing.product_id;
+    nextChain = existing.subscription_original_id;
   }
 
   await env.DB.prepare(
-    `INSERT INTO memberships (address, until, tier, source, updated_at)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO memberships
+       (address, until, tier, source, updated_at, product_id, subscription_original_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(address) DO UPDATE SET
        until = excluded.until,
        tier = excluded.tier,
        source = excluded.source,
-       updated_at = excluded.updated_at`,
+       updated_at = excluded.updated_at,
+       product_id = excluded.product_id,
+       subscription_original_id = excluded.subscription_original_id`,
   )
-    .bind(address, nextUntil, nextTier, nextSource, now)
+    .bind(address, nextUntil, nextTier, nextSource, now, nextProductId, nextChain)
     .run();
+}
+
+/**
+ * 补充标记 snapshot 返回的同链旧升级交易（幂等）：applyAppStoreTransaction 已在
+ * 有效替换交易落账时自动标记同链旧行；这里兜底 snapshot 额外提供的 upgraded ids，
+ * 且只在同链、同地址、effective=1 行上粘性置 is_upgraded=1。
+ */
+export async function markUpgradedTransactions(
+  env: Env,
+  address: string,
+  originalTransactionId: string,
+  transactionIds: readonly string[],
+  now: number = Date.now(),
+): Promise<void> {
+  const ids = [
+    ...new Set(transactionIds.filter((id) => typeof id === "string" && id !== "")),
+  ];
+  if (ids.length === 0) return;
+  const placeholders = ids.map(() => "?").join(", ");
+  const result = await env.DB.prepare(
+    `UPDATE app_store_transactions
+        SET is_upgraded = 1, updated_at = ?
+      WHERE address = ? AND original_transaction_id = ?
+        AND effective = 1 AND is_upgraded = 0
+        AND transaction_id IN (${placeholders})`,
+  )
+    .bind(now, address, originalTransactionId, ...ids)
+    .run();
+  if ((result.meta.changes ?? 0) > 0) {
+    await recomputeMembership(env, address, now);
+  }
 }
 
 /** `GET /v1/membership`：读取自己的 entitlement（`cache-control: no-store`）。 */
@@ -348,8 +630,18 @@ export async function handleGetAppAccountToken(
 }
 
 /**
+ * 历史/已撤销行按非生效历史行（effective=1）落账，以便重算时把旧有效行剔除；
+ * 其余 expiry>now 且未撤销的非当前交易一律 effective=0。
+ */
+function isHistoricalTransaction(transaction: AppStoreTransaction, now: number): boolean {
+  if (transaction.purchaseDate > now) return false;
+  if (transaction.expiresDate !== null && transaction.expiresDate <= now) return true;
+  return transaction.revocationDate !== null;
+}
+
+/**
  * `POST /v1/membership/appstore`：提交 transactionId 或 originalTransactionId，
- * 服务端调 App Store Server API 权威校验后落库并返回最新状态。
+ * 服务端调 App Store Server API 权威校验订阅状态后落库并返回最新状态。
  */
 export async function handleSubmitAppStoreTransaction(
   request: Request,
@@ -391,16 +683,26 @@ export async function handleSubmitAppStoreTransaction(
   );
 
   const now = Date.now();
-  let transaction: AppStoreTransaction;
+  const isTransactionIdPath = transactionId !== "";
+  let submitted: AppStoreTransaction | null = null;
+  let snapshot: AppStoreSubscriptionSnapshot;
   try {
-    transaction =
-      transactionId === ""
-        ? await lookup.fetchLatestSubscriptionTransaction(
-            env,
-            originalTransactionId,
-            now,
-          )
-        : await lookup.fetchTransaction(env, transactionId, now);
+    if (!isTransactionIdPath) {
+      snapshot = await lookup.fetchSubscriptionStatus(
+        env,
+        originalTransactionId,
+        auth.address,
+        now,
+      );
+    } else {
+      submitted = await lookup.fetchTransaction(env, transactionId, now);
+      snapshot = await lookup.fetchSubscriptionStatus(
+        env,
+        submitted.originalTransactionId,
+        auth.address,
+        now,
+      );
+    }
   } catch (error) {
     if (error instanceof AppStoreInvalidTransactionError) {
       throw invalidTransaction();
@@ -411,6 +713,60 @@ export async function handleSubmitAppStoreTransaction(
     throw error;
   }
 
-  await applyAppStoreTransaction(env, auth.address, transaction, now);
+  if (snapshot.ambiguous) {
+    throw appstoreUnavailable();
+  }
+  if (submitted === null) {
+    const selected = snapshot.activeTransaction ?? snapshot.latestTransaction;
+    if (selected === null) {
+      // 链存在但没有任何属于当前地址的交易：归属冲突（不把他人链当权益）。
+      throw membershipConflict();
+    }
+    submitted = selected;
+  }
+
+  const active = snapshot.activeTransaction;
+  const isActiveSubmitted =
+    active !== null && active.transactionId === submitted.transactionId;
+  const effective = isActiveSubmitted || isHistoricalTransaction(submitted, now);
+
+  // transactionId 路径若提交的是历史旧交易（或未来/非当前预交易），快照当前有效
+  // activeTransaction 尚未入库：先按生效交易落库（统一规则标记同链更旧行并重算），
+  // 避免旧 id 恢复停留在旧/过期状态；originalTransactionId 路径的 submitted 已是
+  // active，且同 id 时不重复 apply。
+  if (
+    isTransactionIdPath &&
+    active !== null &&
+    active.transactionId !== submitted.transactionId
+  ) {
+    await applyAppStoreTransaction(env, auth.address, active, now, {
+      effective: true,
+    });
+  }
+  // 先落新有效交易（apply 内部按统一规则标记同链旧行并一次重算，避免旧行先失效
+  // 而新行未入账的空窗），再幂等补充 snapshot 额外返回的 upgraded ids。
+  await applyAppStoreTransaction(env, auth.address, submitted, now, { effective });
+  await markUpgradedTransactions(
+    env,
+    auth.address,
+    submitted.originalTransactionId,
+    snapshot.upgradedTransactionIds,
+    now,
+  );
+
+  const renewal = snapshot.renewal;
+  if (renewal !== null && renewal.signedDate !== null) {
+    await updateRenewalState(
+      env,
+      auth.address,
+      submitted.originalTransactionId,
+      {
+        autoRenew: renewal.autoRenew ?? undefined,
+        autoRenewProductId: renewal.autoRenewProductId ?? undefined,
+        renewalSignedDate: renewal.signedDate,
+      },
+      now,
+    );
+  }
   return jsonResponse(await readMembership(env, auth.address, now, auth.platform));
 }

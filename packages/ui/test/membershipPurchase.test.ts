@@ -261,7 +261,7 @@ test("permanent submission failures reject with their code (409/400)", async () 
       membershipErrorStrings(code),
       code === "MEMBERSHIP_CONFLICT"
         ? MEMBERSHIP_STRINGS.en.errorConflict
-        : MEMBERSHIP_STRINGS.en.errorGeneric,
+        : MEMBERSHIP_STRINGS.en.errorValidation,
     );
   }
   assert.equal(isPermanentMembershipError({ code: "MEMBERSHIP_CONFLICT" }), true);
@@ -423,6 +423,51 @@ test("restore does not throw when a conflict is paired with a transient staging"
     platform: fakePlatform(adapter),
   });
   assert.equal(calls, 2);
+  assert.equal(outcome.submitted, 0);
+  assert.equal(outcome.pendingConfirmation, true);
+});
+
+test("restore surfaces a permanent failure from drained pending updates", async () => {
+  const adapter = fakeAdapter({
+    restore: async () => ({ transactionIds: [], originalTransactionIds: [] }),
+    takePendingTransactions: async (): Promise<PendingPurchaseTransaction[]> => [
+      { transactionId: "tx-update-bad", originalTransactionId: "orig-update-bad" },
+    ],
+  });
+  const spy = coreSpy();
+  spy.core.membershipSubmitAppstore = async () => {
+    throw { code: "MEMBERSHIP_CONFLICT" };
+  };
+  await assert.rejects(
+    restoreMembershipPurchases({
+      core: spy.core,
+      platform: fakePlatform(adapter),
+    }),
+    (error: unknown) => membershipErrorCode(error) === "MEMBERSHIP_CONFLICT",
+  );
+
+  // A transient original staging alongside a rejected pending update keeps
+  // the staged confirmation outcome instead of throwing.
+  const staged = coreSpy();
+  staged.core.membershipSubmitAppstore = async (request) => {
+    if (request.originalTransactionId) {
+      throw { code: "NETWORK" };
+    }
+    throw { code: "INVALID_INPUT" };
+  };
+  const stagedAdapter = fakeAdapter({
+    restore: async () => ({
+      transactionIds: [],
+      originalTransactionIds: ["orig-net"],
+    }),
+    takePendingTransactions: async (): Promise<PendingPurchaseTransaction[]> => [
+      { transactionId: "tx-update-bad", originalTransactionId: "orig-update-bad" },
+    ],
+  });
+  const outcome = await restoreMembershipPurchases({
+    core: staged.core,
+    platform: fakePlatform(stagedAdapter),
+  });
   assert.equal(outcome.submitted, 0);
   assert.equal(outcome.pendingConfirmation, true);
 });
@@ -667,41 +712,31 @@ test("settings wires purchase, restore, management and staged notices", () => {
   assert.match(settings, /canPurchase=\{membershipCanPurchase\}/);
   assert.doesNotMatch(settings, /canPurchase=\{false\}/);
   assert.match(settings, /products=\{membershipProducts\}/);
-  assert.match(settings, /purchasing=\{membershipPurchasing\}/);
-  assert.match(settings, /restoring=\{membershipRestoring\}/);
+  assert.match(settings, /useMembershipController\(\)/);
+  assert.match(settings, /membershipProductsView\(/);
+  assert.match(settings, /<MembershipPage[\s\S]*?products=\{membershipProducts\}/);
   assert.match(
     settings,
-    /onPurchase=\{\s*membershipCanPurchase\s*\?\s*\(plan\) => void purchaseMembership\(plan\)\s*:\s*undefined\s*\}/,
+    /<AccountPage[\s\S]*?membershipT=\{accountMembershipT\}[\s\S]*?onOpenMembership=\{/,
   );
-  assert.match(
-    settings,
-    /onRestore=\{\s*membershipCanPurchase\s*\?\s*\(\) => void restoreMembershipFromStore\(\)\s*:\s*undefined\s*\}/,
-  );
-  assert.match(
-    settings,
-    /onOpenStoreSubscriptions=\{\s*membershipCanPurchase\s*\?\s*\(\) => void openStoreMembershipManagement\(\)\s*:\s*undefined\s*\}/,
-  );
-  assert.match(settings, /t\.purchasePendingNotice|membershipT\.purchasePendingNotice/);
-  assert.match(settings, /membershipT\.purchaseStagedNotice/);
-  assert.match(settings, /membershipT\.restoreStagedNotice/);
-  assert.match(settings, /membershipErrorStrings\(\s*membershipErrorCode\(failure\),\s*membershipLocale,?\s*\)/);
-  assert.match(settings, /<AccountPage[\s\S]*?membershipT=\{membershipT\}[\s\S]*?onOpenMembership=\{/);
+  assert.match(settings, /membershipT\.badgeProcessing/);
+  assert.match(settings, /membershipT\.processingValue/);
 });
 
-test("the paywall is wired to StoreKit products and the purchase flow", () => {
-  assert.match(chat, /purchaseMembershipPlan\("annual",\s*\{/);
-  assert.match(chat, /restoreMembershipPurchases\(\{/);
+test("the paywall uses the shared controller flow and ChatScreen keeps no dead handlers", () => {
+  assert.doesNotMatch(chat, /purchaseMembershipPlan\(/);
+  assert.doesNotMatch(chat, /restoreMembershipPurchases\(/);
+  assert.doesNotMatch(chat, /purchaseFromPaywall|restoreFromPaywall|retryPaywallMembership/);
+  assert.doesNotMatch(chat, /paywallBusy|paywallError|paywallCheck\w*Failed|paywallRetrying/);
   assert.match(chat, /product=\{paywallProducts\?\.annual \?\? null\}/);
   assert.match(chat, /canPurchase=\{membershipCanPurchase\}/);
-  assert.match(chat, /busy=\{paywallBusy\}/);
   assert.match(chat, /offline=\{!online\}/);
-  assert.match(chat, /checkingFailed=\{paywallCheckingFailed\}/);
-  assert.match(chat, /retrying=\{paywallRetrying\}/);
-  assert.match(chat, /onUpgrade=\{\(\) => void purchaseFromPaywall\(\)\}/);
-  assert.match(chat, /onRetry=\{\(\) => void retryPaywallMembership\(\)\}/);
+  assert.match(chat, /onUpgrade=\{membershipCanPurchase \? \(\) => undefined : undefined\}/);
   assert.match(chat, /onRestore=\{/);
-  assert.match(chat, /t\.purchasePendingNotice|membershipT\.purchasePendingNotice/);
-  assert.match(chat, /membershipErrorStrings\(\s*membershipErrorCode\(failure\),\s*locale,?\s*\)/);
+  assert.match(chat, /membershipT\.purchasePendingNotice/);
+  assert.match(chat, /membershipT\.purchaseStagedNotice/);
+  assert.match(chat, /membershipT\.restoreStagedNotice/);
+  assert.match(chat, /membership\.banner/);
 });
 
 test("account block shows tier/expiry and gates upgrade to purchasable hosts", () => {
@@ -712,15 +747,20 @@ test("account block shows tier/expiry and gates upgrade to purchasable hosts", (
   assert.match(account, /membershipT\.memberUntil\(membershipUntilLabel\)/);
   assert.match(account, /membershipCanUpgrade/);
   assert.match(account, /membershipT\.upgrade/);
-  assert.match(settings, /membershipCanUpgrade=\{membershipCanPurchase\}/);
+  assert.match(
+    settings,
+    /membershipCanUpgrade=\{\s*membershipCanPurchase && membershipTop === "FREE"\s*\}/,
+  );
   assert.doesNotMatch(account, /\$\d|¥\d/);
 });
 
 test("membership page exposes store management and pending notices", () => {
-  assert.match(page, /\{notice \? \(/);
+  assert.match(page, /controller\.openManagement\(\)/);
   assert.match(page, /t\.manageInStore/);
-  assert.match(page, /onOpenStoreSubscriptions/);
-  assert.match(page, /t\.restoreStagedNotice|notice/);
+  assert.match(page, /t\.manageSubscription/);
+  assert.match(page, /store\.notice === "restoreNone"/);
+  assert.match(page, /t\.restoreStagedNotice/);
+  assert.match(page, /t\.awaitingTitle/);
   assert.doesNotMatch(page, /\$\d|¥\d|https?:\/\//);
   assert.doesNotMatch(paywall, /https?:\/\//);
   assert.doesNotMatch(i18n, /https?:\/\//);
@@ -739,8 +779,16 @@ test("pending drain controller covers unlock events and failed-drain backoff", (
     "utf8",
   );
   assert.match(source, /subscribePendingTransactions\?\.\(/);
-  assert.match(source, /PENDING_DRAIN_RETRY_DELAYS_MS = \[30_000, 60_000, 120_000, 300_000\]/);
+  assert.match(source, /PENDING_DRAIN_RETRY_DELAYS_MS/);
   assert.match(source, /platform\.getAppState\(\) === "active"/);
+  const state = readFileSync(
+    new URL("../src/membershipState.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    state,
+    /PENDING_DRAIN_RETRY_DELAYS_MS = \[\s*5_000,\s*15_000,\s*30_000,\s*60_000,\s*120_000,\s*300_000,\s*\]/,
+  );
 });
 
 test("paywall product loading retries when connectivity returns", () => {

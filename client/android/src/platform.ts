@@ -69,6 +69,35 @@ function permissionState(
   };
 }
 
+/** Fail-closed result for an unsupported or malformed permission bridge answer. */
+export function permissionFallback(kind: PermissionKind): PermissionStateShape {
+  return { kind, status: "unknown", supported: false, canRequest: false };
+}
+
+/**
+ * Rebuilds the contract PermissionState from the shell's flat
+ * `[kind, status, supported, canRequest]` tuple. Any malformed, misaligned or
+ * mismatched-kind tuple fails closed to the unsupported/unknown shape.
+ */
+export function parsePermissionTuple(
+  kind: PermissionKind,
+  raw: unknown,
+): PermissionStateShape {
+  if (!Array.isArray(raw) || raw.length !== 4) {
+    return permissionFallback(kind);
+  }
+  const [stateKind, status, supported, canRequest] = raw;
+  if (
+    stateKind !== kind ||
+    typeof status !== "string" ||
+    typeof supported !== "boolean" ||
+    typeof canRequest !== "boolean"
+  ) {
+    return permissionFallback(kind);
+  }
+  return permissionState(stateKind, status, supported, canRequest);
+}
+
 /** Maps the permission-center status onto the push contract's three states. */
 function toNotificationPermission(
   state: PermissionStateShape,
@@ -357,12 +386,10 @@ export function createAndroidPlatform(
     kind: PermissionKind,
   ): Promise<PermissionStateShape> {
     try {
-      const [stateKind, status, supported, canRequest] = await invoke<
-        [string, string, boolean, boolean]
-      >("permission_get", { kind });
-      return permissionState(stateKind, status, supported, canRequest);
+      const raw = await invoke<unknown>("permission_get", { kind });
+      return parsePermissionTuple(kind, raw);
     } catch {
-      return { kind, status: "unknown", supported: false, canRequest: false };
+      return permissionFallback(kind);
     }
   }
 
@@ -370,12 +397,10 @@ export function createAndroidPlatform(
     kind: PermissionKind,
   ): Promise<PermissionStateShape> {
     try {
-      const [stateKind, status, supported, canRequest] = await invoke<
-        [string, string, boolean, boolean]
-      >("permission_request", { kind });
-      return permissionState(stateKind, status, supported, canRequest);
+      const raw = await invoke<unknown>("permission_request", { kind });
+      return parsePermissionTuple(kind, raw);
     } catch {
-      return { kind, status: "unknown", supported: false, canRequest: false };
+      return permissionFallback(kind);
     }
   }
 

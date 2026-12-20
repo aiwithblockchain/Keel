@@ -18,6 +18,15 @@ export interface MembershipStatus {
    * clients must not gate locally.
    */
   enforced?: boolean;
+  /** Active iOS StoreKit product id; omitted when inactive/unknown/non-iOS. */
+  productId?: string;
+  /** true=auto-renew on, false=off; omitted when unknown/non-iOS/inactive. */
+  autoRenew?: boolean;
+  /**
+   * Target product id scheduled for next renewal; omitted unless active,
+   * autoRenew !== false, known, and different from productId.
+   */
+  pendingProductId?: string;
 }
 
 export interface AppAccountTokenResponse {
@@ -74,6 +83,50 @@ export type PurchaseResult =
 export interface PurchaseRestoreResult {
   transactionIds: string[];
   originalTransactionIds: string[];
+  /** true when the user cancelled the App Store authentication/sync sheet. */
+  cancelled?: boolean;
+}
+
+export type PendingMembershipKind = "purchase" | "restore" | "switch";
+
+/** Non-sensitive permanent failure code exposed with a cleared pending summary. */
+export type PendingMembershipErrorCode =
+  | "INVALID_INPUT"
+  | "MEMBERSHIP_CONFLICT";
+
+/** Local-only metadata passed with submit; never forwarded to the server. */
+export interface PendingMembershipContext {
+  kind: PendingMembershipKind;
+  /** Target StoreKit product id for purchase/switch (allowlisted, non-sensitive). */
+  productId?: string;
+  fromEntitlement?: "free" | "plus";
+}
+
+/**
+ * Read-only summary of the shell's pending-membership file for the currently
+ * logged-in account; no ids/tokens. Representative fields come from the
+ * earliest `startedAt` entry (ties: switch > restore > purchase).
+ */
+export interface PendingMembershipSummary {
+  pending: boolean;
+  count: number;
+  kind?: PendingMembershipKind;
+  productId?: string;
+  fromEntitlement?: "free" | "plus";
+  startedAt?: number;
+  /**
+   * Minimum remaining replay floor across matching entries computed as
+   * `max(0, retryAfterMs - (now - lastAttemptAt))`, not the raw stored value.
+   */
+  retryAfterMs?: number;
+  /**
+   * Optional non-sensitive permanent failure code from the last replay
+   * attempt (400 `INVALID_INPUT` / 409 `MEMBERSHIP_CONFLICT`). Only returned
+   * for the currently logged-in account (filtered by the initiator's
+   * accountTag); retained after pending clears until the next purchase/restore
+   * or successful settlement, and omitted by older shells.
+   */
+  lastError?: PendingMembershipErrorCode;
 }
 
 /**
@@ -112,4 +165,11 @@ export interface PurchaseAdapter {
    * signal as well as on foreground activation and failed-drain retries.
    */
   subscribePendingTransactions?(listener: () => void): () => void;
+  /**
+   * Optional read-only summary of verified-but-unconfirmed transactions
+   * persisted by the shell. Missing methods are treated as no pending work
+   * (older shells); a production iOS shell implements this for cold-start
+   * hydration without flashing FREE.
+   */
+  pendingMembership?(): Promise<PendingMembershipSummary>;
 }

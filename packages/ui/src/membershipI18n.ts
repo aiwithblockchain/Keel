@@ -3,46 +3,100 @@ import type { PlatformKind } from "@keel/contracts";
 import { resolveLocale, type Locale } from "./i18n.ts";
 
 /**
- * Membership copy for the membership page and paywall. Plans are modeled as
- * auto-renewing subscriptions (3 months / 12 months); prices always arrive
- * from the store (`displayPrice`), never composed or hardcoded here.
+ * Membership copy for the membership page, paywall and settings root.
+ * Prices always arrive from StoreKit `displayPrice`; nothing here composes a
+ * price or hardcodes an amount. Dates use the shared local-time helper below.
  */
 export interface MembershipStrings {
+  locale: Locale;
   pageTitle: string;
   plusTitle: string;
   lede: string;
   badgeFree: string;
   badgePlus: string;
+  badgeProcessing: string;
   badgeChecking: string;
-  /** Shown while the entitlement has never been read (phase unknown). */
   checkingStatus: string;
-  /** Shown when the first read fails and no cached status exists. */
   checkingFailed: string;
   checkingRetry: string;
   checkingRetrying: string;
-  /** Settings root membership row while the phase is unknown. */
   checkingValue: string;
+  processingValue: string;
   planGroup: string;
   planQuarterlyLabel: string;
   planQuarterlySub: string;
+  planQuarterlyTerm: string;
   planAnnualLabel: string;
   planAnnualSub: string;
+  planAnnualTerm: string;
   bestValue: string;
   priceQuarterly: (price: string) => string;
   priceAnnual: (price: string) => string;
   memberUntil: (date: string) => string;
+  relativeDays: (days: number) => string;
+  relativeOneDay: string;
+  relativeOneDayHours: (hours: number) => string;
+  relativeHours: (hours: number) => string;
+  relativeHoursMinutes: (hours: number, minutes: number) => string;
+  relativeMinutes: (minutes: number) => string;
   endsInDays: (days: number) => string;
   endingSoon: (days: number) => string;
+  autoRenewing: string;
+  autoRenewOff: string;
+  activeStatus: string;
+  renewUnknownNote: string;
   subscribe: string;
   subscribeWithPrice: (price: string) => string;
   switchTo: (label: string) => string;
   switchWithPrice: (label: string, price: string) => string;
+  changePlan: string;
+  toAnnual: string;
+  toQuarterly: string;
+  switchToAnnual: string;
+  switchToQuarterly: string;
+  switchToAnnualWithPrice: (price: string) => string;
+  switchToQuarterlyWithPrice: (price: string) => string;
+  switchRules: string;
+  planChangeRequested: string;
+  pendingLabel: string;
+  pendingPlanChangeButton: string;
+  pendingPlanChangeText: (
+    oldPlan: string,
+    datetime: string,
+    newPlan: string,
+  ) => string;
   purchasing: string;
   restore: string;
+  restoreHint: string;
+  restoreAuthNote: string;
   restoring: string;
   restored: string;
+  restoreActive: string;
   restoreNone: string;
   restoreUnavailable: string;
+  restoreStagedNotice: string;
+  restoreStagedSub: string;
+  confirmingTitle: string;
+  confirmingSub: string;
+  confirmingLeave: string;
+  confirmingStep1: string;
+  confirmingStep2: string;
+  confirmingStep3: string;
+  awaitingTitle: string;
+  awaitingSub: string;
+  awaitingDismiss: string;
+  awaitingDismissHint: string;
+  awaitingNotApproved: string;
+  awaitingNotApprovedSwitch: string;
+  switchingConfirmAnnual: string;
+  switchingConfirmQuarterly: string;
+  switchingConfirmSub: string;
+  welcomeBanner: string;
+  currentSubscription: string;
+  currentPlanAnnual: string;
+  currentPlanQuarterly: string;
+  currentPlanUnknown: string;
+  currentPlanUnknownNote: string;
   autoRenewNote: string;
   offlineNote: string;
   retryPurchase: string;
@@ -56,12 +110,12 @@ export interface MembershipStrings {
   manageTitle: string;
   manageProduct: string;
   manageNote: string;
+  manageNoteAutoRenewOff: string;
   manageClose: string;
   manageInStore: string;
   purchaseUnavailable: string;
   purchasePendingNotice: string;
   purchaseStagedNotice: string;
-  restoreStagedNotice: string;
   upgrade: string;
   paywallTitle: string;
   paywallBody: string;
@@ -70,7 +124,10 @@ export interface MembershipStrings {
   voiceDraftPlay: string;
   voiceDraftDelete: string;
   voiceDraftNeedsMembership: string;
+  purchaseFailed: string;
+  membershipEnded: string;
   errorConflict: string;
+  errorValidation: string;
   errorUnavailable: string;
   errorNetwork: string;
   errorGeneric: string;
@@ -78,43 +135,108 @@ export interface MembershipStrings {
 
 export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
   en: {
+    locale: "en",
     pageTitle: "Membership",
     plusTitle: "Plus membership",
     lede: "Send photos and voice messages. Receiving is always free. Membership follows this address.",
     badgeFree: "FREE",
     badgePlus: "PLUS",
+    badgeProcessing: "PROCESSING",
     badgeChecking: "CHECKING",
-    checkingStatus:
-      "Checking membership status… Purchases and Restore are unavailable until this finishes.",
+    checkingStatus: "Checking membership status…",
     checkingFailed:
       "Couldn’t check membership status. Check your connection and try again.",
     checkingRetry: "Try again",
     checkingRetrying: "Checking…",
     checkingValue: "Checking…",
+    processingValue: "Processing…",
     planGroup: "Membership plan",
-    planQuarterlyLabel: "3 months",
-    planQuarterlySub: "Auto-renews every 3 months",
-    planAnnualLabel: "12 months",
-    planAnnualSub: "Auto-renews every 12 months",
-    bestValue: "Best value",
+    planQuarterlyLabel: "Quarterly",
+    planQuarterlySub: "3 months · Auto-renews every 3 months",
+    planQuarterlyTerm: "3 months",
+    planAnnualLabel: "Annual",
+    planAnnualSub: "12 months · Auto-renews yearly",
+    planAnnualTerm: "12 months",
+    bestValue: "Recommended",
     priceQuarterly: (price) => `${price} / 3 months`,
     priceAnnual: (price) => `${price} / year`,
     memberUntil: (date) => `Member until ${date}`,
-    endsInDays: (days) => `Ends in ${days} ${days === 1 ? "day" : "days"}`,
+    relativeDays: (days) => `${days} days left`,
+    relativeOneDay: "1 day left",
+    relativeOneDayHours: (hours) => `1 day ${hours} hr left`,
+    relativeHours: (hours) => `${hours} hr left`,
+    relativeHoursMinutes: (hours, minutes) =>
+      `${hours} hr ${minutes} min left`,
+    relativeMinutes: (minutes) => `${minutes} min left`,
+    endsInDays: (days) => `${days} ${days === 1 ? "day" : "days"} left`,
     endingSoon: (days) =>
       `Your membership ends in ${days} ${days === 1 ? "day" : "days"}. Manage your plan below.`,
+    autoRenewing: "Auto-renewing",
+    autoRenewOff: "Auto-renew off",
+    activeStatus: "Membership active",
+    renewUnknownNote:
+      "Renewal and cancellation are managed by the App Store.",
     subscribe: "Subscribe",
     subscribeWithPrice: (price) => `Subscribe — ${price}`,
     switchTo: (label) => `Switch to ${label}`,
     switchWithPrice: (label, price) => `Switch to ${label} — ${price}`,
+    changePlan: "Change plan",
+    toAnnual: "To Annual",
+    toQuarterly: "To Quarterly",
+    switchToAnnual: "Switch to annual",
+    switchToQuarterly: "Switch to quarterly",
+    switchToAnnualWithPrice: (price) => `Switch to annual — ${price}`,
+    switchToQuarterlyWithPrice: (price) => `Switch to quarterly — ${price}`,
+    switchRules:
+      "Per Apple subscription group rules: upgrades take effect immediately with proration; downgrades apply at the end of the current period. Immediate vs. end-of-period timing follows the ASC subscription group levels and App Store confirmation.",
+    planChangeRequested: "Plan change requested",
+    pendingLabel: "Pending",
+    pendingPlanChangeButton: "Change pending",
+    pendingPlanChangeText: (oldPlan, datetime, newPlan) =>
+      `After the current ${oldPlan} term ends (${datetime}), your plan switches to ${newPlan}. ${oldPlan} access stays active until then; manage or cancel in the App Store.`,
     purchasing: "Purchasing…",
     restore: "Restore purchases",
+    restoreHint: "Verified by the App Store with your Apple ID",
+    restoreAuthNote:
+      "Restore purchases uses your Apple ID. The App Store may ask you to sign in or authenticate (password, Face ID, or Touch ID). Keel never sees your password.",
     restoring: "Restoring…",
     restored: "Membership restored.",
+    restoreActive: "Membership active.",
     restoreNone: "No purchases to restore.",
     restoreUnavailable: "Restore purchases is unavailable on this device.",
+    restoreStagedNotice:
+      "Restore started. Confirmation will retry automatically.",
+    restoreStagedSub:
+      "Once confirmed, the active membership page opens automatically — no need to restore or purchase again.",
+    confirmingTitle: "Membership activated. Syncing your access…",
+    confirmingSub: "Confirming automatically. No need to purchase again.",
+    confirmingLeave:
+      "You can leave this page; syncing continues in the background.",
+    confirmingStep1: "App Store confirmed payment",
+    confirmingStep2: "Syncing membership access",
+    confirmingStep3: "Opens the active membership page automatically",
+    awaitingTitle: "Purchase pending approval",
+    awaitingSub:
+      "Membership updates automatically after the App Store approves it — no need to purchase again.",
+    awaitingDismiss: "Dismiss",
+    awaitingDismissHint:
+      "Dismissing does not cancel the request; if it is approved later, membership still activates automatically. Don’t purchase again while waiting.",
+    awaitingNotApproved:
+      "The pending request wasn’t approved. You weren’t charged; you can subscribe again.",
+    awaitingNotApprovedSwitch:
+      "The pending request wasn’t approved. You weren’t charged.",
+    switchingConfirmAnnual: "Switching to Annual. Syncing your access…",
+    switchingConfirmQuarterly: "Switching to Quarterly. Syncing your access…",
+    switchingConfirmSub:
+      "The App Store confirmed the plan change. Your membership updates automatically — no need to act again.",
+    welcomeBanner: "Welcome to Keel Plus",
+    currentSubscription: "Current subscription",
+    currentPlanAnnual: "Annual · 12 months",
+    currentPlanQuarterly: "Quarterly · 3 months",
+    currentPlanUnknown: "Keel Plus",
+    currentPlanUnknownNote: "Manage your current plan in the App Store.",
     autoRenewNote:
-      "Auto-renews each period unless cancelled in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
+      "Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.",
     offlineNote: "Offline — purchases and Restore need a connection.",
     retryPurchase: "Retry purchase",
     dismiss: "Dismiss",
@@ -129,16 +251,14 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     manageTitle: "Manage subscription",
     manageProduct: "Keel Plus",
     manageNote:
-      "Keel Plus renews automatically unless cancelled. Plan changes and cancellation are handled by App Store or Google Play; access continues until the end of the current paid period.",
+      "Keel Plus renews automatically unless cancelled. Plan changes and cancellation are handled by the App Store; access continues until the end of the current paid period.",
+    manageNoteAutoRenewOff:
+      "Auto-renew is off. Re-enable it in the App Store. Plan changes and cancellation are handled by the App Store; access continues until the end of the current paid period.",
     manageClose: "Close",
     manageInStore: "Manage in App Store",
     purchaseUnavailable: "Purchases aren’t available in this build yet.",
-    purchasePendingNotice:
-      "Purchase is pending approval. Membership updates after the App Store approves it.",
-    purchaseStagedNotice:
-      "Purchase complete. We couldn’t confirm membership yet; it will retry automatically.",
-    restoreStagedNotice:
-      "Restore started. Confirmation will retry automatically.",
+    purchasePendingNotice: "Purchase pending approval",
+    purchaseStagedNotice: "Membership activated. Syncing your access…",
     upgrade: "Upgrade to Plus",
     paywallTitle: "Membership required",
     paywallBody:
@@ -149,48 +269,117 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     voiceDraftDelete: "Delete draft",
     voiceDraftNeedsMembership:
       "Voice message saved. Membership is required to send it.",
+    purchaseFailed: "Purchase didn’t complete. Please try again.",
+    membershipEnded:
+      "Your membership has ended. You can subscribe again.",
     errorConflict:
       "This subscription is linked to another account. Sign in with that account or restore purchases.",
+    errorValidation:
+      "Purchase validation failed. Subscribe again or restore purchases.",
     errorUnavailable: "The App Store is unavailable right now. Try again later.",
     errorNetwork:
       "Couldn’t reach the server. Check your connection and try again.",
     errorGeneric: "Membership could not be updated. Try again.",
   },
   "zh-Hans": {
+    locale: "zh-Hans",
     pageTitle: "会员",
     plusTitle: "Plus 会员",
     lede: "可发送图片与语音消息。接收永远免费。会员跟随此地址。",
     badgeFree: "FREE",
     badgePlus: "PLUS",
+    badgeProcessing: "PROCESSING",
     badgeChecking: "CHECKING",
-    checkingStatus: "正在检查会员状态… 完成前无法购买或恢复购买。",
+    checkingStatus: "正在检查会员状态…",
     checkingFailed: "无法检查会员状态，请检查网络后重试。",
     checkingRetry: "重试",
     checkingRetrying: "正在检查…",
     checkingValue: "正在检查…",
+    processingValue: "处理中…",
     planGroup: "会员方案",
-    planQuarterlyLabel: "3 个月",
-    planQuarterlySub: "每 3 个月自动续订",
-    planAnnualLabel: "12 个月",
-    planAnnualSub: "每 12 个月自动续订",
-    bestValue: "最超值",
+    planQuarterlyLabel: "季度订阅",
+    planQuarterlySub: "3 个月 · 每 3 个月自动续订",
+    planQuarterlyTerm: "3 个月",
+    planAnnualLabel: "年度订阅",
+    planAnnualSub: "12 个月 · 每 12 个月自动续订",
+    planAnnualTerm: "12 个月",
+    bestValue: "推荐",
     priceQuarterly: (price) => `${price} / 3 个月`,
     priceAnnual: (price) => `${price} / 年`,
     memberUntil: (date) => `会员有效期至 ${date}`,
+    relativeDays: (days) => `还剩 ${days} 天`,
+    relativeOneDay: "还剩 1 天",
+    relativeOneDayHours: (hours) => `还剩 1 天 ${hours} 小时`,
+    relativeHours: (hours) => `还剩 ${hours} 小时`,
+    relativeHoursMinutes: (hours, minutes) =>
+      `还剩 ${hours} 小时 ${minutes} 分钟`,
+    relativeMinutes: (minutes) => `还剩 ${minutes} 分钟`,
     endsInDays: (days) => `还剩 ${days} 天`,
     endingSoon: (days) => `会员将在 ${days} 天后到期，请在下方管理方案。`,
+    autoRenewing: "自动续订中",
+    autoRenewOff: "已取消自动续订",
+    activeStatus: "会员已生效",
+    renewUnknownNote: "续订与取消由 App Store 管理。",
     subscribe: "订阅",
     subscribeWithPrice: (price) => `订阅 — ${price}`,
     switchTo: (label) => `切换到 ${label}`,
     switchWithPrice: (label, price) => `切换到 ${label} — ${price}`,
+    changePlan: "变更方案",
+    toAnnual: "切换到年度",
+    toQuarterly: "切换到季度",
+    switchToAnnual: "切换到年度订阅",
+    switchToQuarterly: "切换到季度订阅",
+    switchToAnnualWithPrice: (price) => `切换到年度订阅 — ${price}`,
+    switchToQuarterlyWithPrice: (price) => `切换到季度订阅 — ${price}`,
+    switchRules:
+      "按 Apple 订阅组规则：升级即时生效并按比例结算；降级在当前周期结束后生效；立即或到期后生效以 ASC 订阅组等级与 App Store 确认页为准。",
+    planChangeRequested: "已请求变更方案",
+    pendingLabel: "待生效",
+    pendingPlanChangeButton: "切换待生效",
+    pendingPlanChangeText: (oldPlan, datetime, newPlan) => {
+      const access = oldPlan.endsWith("订阅")
+        ? oldPlan.slice(0, -"订阅".length)
+        : oldPlan;
+      return `当前${oldPlan}到期后（${datetime}）将切换为${newPlan}。期间保持${access}权益；如需更改或取消，请在 App Store 中管理。`;
+    },
     purchasing: "正在购买…",
     restore: "恢复购买",
+    restoreHint: "通过 App Store 验证你的 Apple 账户",
+    restoreAuthNote:
+      "恢复购买使用你的 Apple 账户。App Store 可能会要求登录或验证（密码、面容 ID 或触控 ID）；Keel 不会看到你的密码。",
     restoring: "正在恢复…",
     restored: "会员已恢复。",
+    restoreActive: "会员已生效。",
     restoreNone: "没有可恢复的购买。",
     restoreUnavailable: "此设备暂时无法恢复购买。",
+    restoreStagedNotice: "已开始恢复购买，确认将自动重试。",
+    restoreStagedSub:
+      "恢复确认后将自动显示会员页，无需再次点击恢复或重新购买。",
+    confirmingTitle: "会员开通成功，正在同步权益…",
+    confirmingSub: "正在确认，将自动更新，无需重复购买。",
+    confirmingLeave: "可以离开此页，同步会在后台继续。",
+    confirmingStep1: "App Store 已确认付款",
+    confirmingStep2: "正在同步会员权益",
+    confirmingStep3: "完成后自动显示会员页",
+    awaitingTitle: "购买正在等待批准",
+    awaitingSub: "App Store 批准后会员会自动更新，无需再次购买。",
+    awaitingDismiss: "关闭提示",
+    awaitingDismissHint:
+      "关闭不会取消批准请求；如之后批准，会员仍会自动开通。等待期间请勿重复购买。",
+    awaitingNotApproved: "待批准请求未完成，未扣款，可重新订阅。",
+    awaitingNotApprovedSwitch: "待批准请求未完成，未扣款。",
+    switchingConfirmAnnual: "正在切换到年度订阅，正在同步权益…",
+    switchingConfirmQuarterly: "正在切换到季度订阅，正在同步权益…",
+    switchingConfirmSub:
+      "App Store 已确认方案变更，会员权益将自动更新，无需重复操作。",
+    welcomeBanner: "欢迎成为 Keel 会员",
+    currentSubscription: "当前订阅",
+    currentPlanAnnual: "年度订阅 · 12 个月",
+    currentPlanQuarterly: "季度订阅 · 3 个月",
+    currentPlanUnknown: "Keel Plus",
+    currentPlanUnknownNote: "当前方案请在 App Store 中管理。",
     autoRenewNote:
-      "除非在 App Store 或 Google Play 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
+      "除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
     offlineNote: "离线：购买与恢复需要联网。",
     retryPurchase: "重试购买",
     dismiss: "关闭",
@@ -203,15 +392,14 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     manageTitle: "管理订阅",
     manageProduct: "Keel Plus",
     manageNote:
-      "除非取消，否则 Keel Plus 会自动续订。更改方案与取消由 App Store 或 Google Play 处理；当前已付费周期内仍可继续使用。",
+      "除非取消，否则 Keel Plus 会自动续订。更改方案与取消由 App Store 处理；当前已付费周期内仍可继续使用。",
+    manageNoteAutoRenewOff:
+      "自动续订已关闭；如需重新开启，请在 App Store 中管理。更改方案与取消由 App Store 处理；当前已付费周期内仍可继续使用。",
     manageClose: "关闭",
     manageInStore: "在 App Store 中管理",
     purchaseUnavailable: "此版本暂不支持购买。",
-    purchasePendingNotice:
-      "购买正在等待批准，App Store 批准后会员会自动更新。",
-    purchaseStagedNotice:
-      "购买已完成，暂时无法确认会员状态，将自动重试。",
-    restoreStagedNotice: "已开始恢复购买，确认将自动重试。",
+    purchasePendingNotice: "购买正在等待批准",
+    purchaseStagedNotice: "会员开通成功，正在同步权益…",
     upgrade: "升级到 Plus",
     paywallTitle: "需要会员",
     paywallBody:
@@ -221,7 +409,10 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     voiceDraftPlay: "播放语音",
     voiceDraftDelete: "删除草稿",
     voiceDraftNeedsMembership: "语音已保留，发送需要会员。",
+    purchaseFailed: "购买未完成，请重试。",
+    membershipEnded: "会员已到期，可重新订阅。",
     errorConflict: "该订阅已绑定其他账号，请用原账号登录或恢复购买。",
+    errorValidation: "交易校验失败，请重新订阅或恢复购买。",
     errorUnavailable: "App Store 暂时不可用，请稍后重试。",
     errorNetwork: "无法连接服务器，请检查网络后重试。",
     errorGeneric: "会员状态更新失败，请重试。",
@@ -248,11 +439,30 @@ export function membershipPlatformNote(
   }
 }
 
-/**
- * Localized failure text for a membership command error. Only the two codes
- * the kernel maps distinctly get their own copy; anything else (unknown code,
- * missing code, network failure) falls back to the generic retry text.
- */
+/** Neutral page/paywall notice text (restore none/ended/pending not approved). */
+export function membershipNoticeText(
+  notice:
+    | "membershipEnded"
+    | "awaitingNotApproved"
+    | "restoreNone"
+    | null
+    | undefined,
+  t: MembershipStrings,
+  active = false,
+): string {
+  if (notice === "membershipEnded") {
+    return t.membershipEnded;
+  }
+  if (notice === "awaitingNotApproved") {
+    return active ? t.awaitingNotApprovedSwitch : t.awaitingNotApproved;
+  }
+  if (notice === "restoreNone") {
+    return t.restoreNone;
+  }
+  return "";
+}
+
+/** Localized failure text for a membership command error code. */
 export function membershipErrorStrings(
   code: string | null | undefined,
   locale?: string | null,
@@ -261,19 +471,155 @@ export function membershipErrorStrings(
   switch (code) {
     case "MEMBERSHIP_CONFLICT":
       return t.errorConflict;
+    case "INVALID_INPUT":
+      return t.errorValidation;
     case "APPSTORE_UNAVAILABLE":
       return t.errorUnavailable;
     case "NETWORK":
       return t.errorNetwork;
+    case "PURCHASE_FAILED":
+      return t.purchaseFailed;
     default:
       return t.errorGeneric;
   }
 }
 
-/** Shared date form used by the settings page and the paywall: ISO YYYY-MM-DD. */
-export function formatMembershipDate(untilMs: number): string {
+function resolvedTimeZone(timeZone?: string): string {
+  if (timeZone && timeZone.length > 0) {
+    return timeZone;
+  }
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+function zoneOffsetMinutes(untilMs: number, timeZone: string): number {
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      timeZoneName: "longOffset",
+    });
+    const zoneName =
+      formatter
+        .formatToParts(new Date(untilMs))
+        .find((part) => part.type === "timeZoneName")?.value ?? "GMT";
+    const match = /GMT([+-])(\d{1,2})(?::(\d{2}))?/.exec(zoneName);
+    if (!match) {
+      return 0;
+    }
+    const sign = match[1] === "-" ? -1 : 1;
+    return sign * (Number(match[2]) * 60 + Number(match[3] ?? "0"));
+  } catch {
+    return 0;
+  }
+}
+
+/** Formats a UTC offset in minutes as `UTC+8`, `UTC+5:30`, `UTC-5`. */
+export function formatMembershipUtcOffset(offsetMinutes: number): string {
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const absolute = Math.abs(offsetMinutes);
+  const hours = Math.floor(absolute / 60);
+  const minutes = absolute % 60;
+  return minutes === 0
+    ? `UTC${sign}${hours}`
+    : `UTC${sign}${hours}:${String(minutes).padStart(2, "0")}`;
+}
+
+export interface MembershipDateFormatOptions {
+  /** IANA time zone; defaults to the device local zone. */
+  timeZone?: string;
+  /** Include the `(UTC+8)` / `（UTC+8）` annotation. */
+  withZone?: boolean;
+  /** Controls only the zone parentheses; digits stay locale-independent. */
+  locale?: string | null;
+}
+
+/**
+ * Shared membership date/time helper: local `YYYY-MM-DD HH:mm`, optionally
+ * with the timezone annotation. All membership surfaces call this helper.
+ */
+export function formatMembershipDateTime(
+  untilMs: number,
+  options: MembershipDateFormatOptions = {},
+): string {
+  const timeZone = resolvedTimeZone(options.timeZone);
   const date = new Date(untilMs);
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((entry) => entry.type === type)?.value ?? "";
+  let hour = part("hour");
+  if (hour === "24") {
+    hour = "00";
+  }
+  const base = `${part("year")}-${part("month")}-${part("day")} ${hour}:${part("minute")}`;
+  if (!options.withZone) {
+    return base;
+  }
+  const zone = formatMembershipUtcOffset(zoneOffsetMinutes(untilMs, timeZone));
+  const zh = resolveLocale(options.locale) === "zh-Hans";
+  return zh ? `${base}（${zone}）` : `${base} (${zone})`;
+}
+
+/** Backwards-compatible no-zone date+time helper for root/account rows. */
+export function formatMembershipDate(
+  untilMs: number,
+  timeZone?: string,
+): string {
+  return formatMembershipDateTime(untilMs, { timeZone });
+}
+
+/** Formats the page/manage-dialog date with the localized timezone suffix. */
+export function formatMembershipDateWithZone(
+  untilMs: number,
+  t: MembershipStrings,
+  timeZone?: string,
+): string {
+  return formatMembershipDateTime(untilMs, {
+    timeZone,
+    withZone: true,
+    locale: t.locale,
+  });
+}
+
+/**
+ * Auxiliary relative duration with the high-fidelity carry rules:
+ * 59m59s → 1 hr; 1–2 days → 1 day H hr; ≥2 days → N days.
+ */
+export function formatMembershipRemaining(
+  remainingMs: number,
+  t: MembershipStrings,
+): string {
+  if (remainingMs <= 0) {
+    return "";
+  }
+  const totalMin = Math.max(0, Math.ceil(remainingMs / 60_000));
+  if (totalMin >= 1_440) {
+    const days = Math.floor(totalMin / 1_440);
+    const remainingHours = Math.floor((totalMin % 1_440) / 60);
+    if (days === 1 && remainingHours > 0) {
+      return t.relativeOneDayHours(remainingHours);
+    }
+    if (days === 1) {
+      return t.relativeOneDay;
+    }
+    return t.relativeDays(days);
+  }
+  if (totalMin >= 60) {
+    const hours = Math.floor(totalMin / 60);
+    const minutes = totalMin % 60;
+    return minutes === 0
+      ? t.relativeHours(hours)
+      : t.relativeHoursMinutes(hours, minutes);
+  }
+  return t.relativeMinutes(Math.max(1, totalMin));
 }

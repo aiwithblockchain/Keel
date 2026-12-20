@@ -36,6 +36,7 @@ import type {
   NetworkEnableResponse,
   NetworkProbeResponse,
   PasswordRequest,
+  PendingMembershipContext,
   PeerProfileGetRequest,
   PeerProfileGetResponse,
   ProfileGetResponse,
@@ -108,6 +109,7 @@ export interface IosCoreClient extends VaultCoreClient {
   /** Submits one App Store transaction id for server verification. */
   membershipSubmitAppstore(
     request: AppStoreVerifyRequest,
+    context?: PendingMembershipContext,
   ): Promise<MembershipStatus>;
   accountDelete(
     request: AccountDeleteRequest,
@@ -442,8 +444,11 @@ export function createIosCoreClient(): IosCoreClient {
       return invoke<AppAccountTokenResponse>("membership_app_account_token");
     },
 
-    membershipSubmitAppstore(request) {
-      return invoke<MembershipStatus>("membership_submit_appstore", { request });
+    membershipSubmitAppstore(request, context) {
+      return invoke<MembershipStatus>(
+        "membership_submit_appstore",
+        context === undefined ? { request } : { request, context },
+      );
     },
 
     accountDelete(request) {

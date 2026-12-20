@@ -273,7 +273,8 @@ export interface PlatformAdapter {
   /**
    * Store purchase surface. Only the iOS shell provides it; Android and
    * desktop leave it absent and the UI hides every purchase entry when
-   * missing.
+   * missing. Pending-membership summary/context are platform-only additions
+   * on PurchaseAdapter; submit context never enters the server request body.
    */
   purchases?: PurchaseAdapter;
 }

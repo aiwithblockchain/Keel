@@ -201,6 +201,9 @@ async function deleteAccountData(env: Env, address: string): Promise<void> {
   await env.DB.prepare("DELETE FROM app_store_transactions WHERE address = ?")
     .bind(address)
     .run();
+  await env.DB.prepare("DELETE FROM app_store_renewal_state WHERE address = ?")
+    .bind(address)
+    .run();
   await env.DB.prepare("DELETE FROM app_account_tokens WHERE address = ?")
     .bind(address)
     .run();
@@ -221,6 +224,9 @@ async function deleteAccountData(env: Env, address: string): Promise<void> {
     .bind(address)
     .run();
   await env.DB.prepare("DELETE FROM push_tokens WHERE address = ?")
+    .bind(address)
+    .run();
+  await env.DB.prepare("DELETE FROM app_store_renewal_state WHERE address = ?")
     .bind(address)
     .run();
 }

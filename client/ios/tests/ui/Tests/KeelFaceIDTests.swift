@@ -336,7 +336,7 @@ final class KeelFaceIDTests: XCTestCase {
 
     private func duressRow() -> XCUIElement {
         app.buttons.matching(
-            NSPredicate(format: "label CONTAINS %@", "Duress password")
+            NSPredicate(format: "label CONTAINS %@", "Self-destruct password")
         ).firstMatch
     }
 
@@ -464,7 +464,7 @@ final class KeelFaceIDTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "duress row missing\n\(app.debugDescription)")
         XCTAssertTrue(row.label.contains("Off"), "duress should start off: \(row.label)")
         row.tap()
-        waitForStaticText("Duress password", timeout: 10)
+        waitForStaticText("Self-destruct password", timeout: 10)
         let fields = app.secureTextFields.allElementsBoundByIndex
         XCTAssertEqual(fields.count, 3, "expected three duress fields, got \(fields.count)")
         typeText(fields[0], password)
@@ -480,7 +480,7 @@ final class KeelFaceIDTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10), "duress row missing\n\(app.debugDescription)")
         XCTAssertTrue(row.label.contains("On"), "duress should be on: \(row.label)")
         row.tap()
-        waitForStaticText("Once disabled, the duress password stops working.", timeout: 10)
+        waitForStaticText("Once disabled, the self-destruct password stops working.", timeout: 10)
         let fields = app.secureTextFields.allElementsBoundByIndex
         XCTAssertEqual(fields.count, 1, "expected one duress field, got \(fields.count)")
         typeText(fields[0], password)

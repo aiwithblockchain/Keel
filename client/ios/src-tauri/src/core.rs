@@ -1486,6 +1486,9 @@ impl CoreState {
     }
 
     pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
+        // A login (or account switch) invalidates any replay loop bound to the
+        // previous session generation.
+        crate::purchases::cancel_replay();
         let service = self.inner.messaging()?;
         let status = {
             // Kernel login syncs push registration internally; serialize it
@@ -1624,6 +1627,29 @@ impl CoreState {
     ) -> Result<MembershipStatus, CommandError> {
         let service = self.inner.messaging()?;
         service.membership_submit_appstore(request).await
+    }
+
+    /// SHA-256 account tag for the currently logged-in session, or `None`
+    /// while locked/logged out. Pending entries are filtered and replayed by
+    /// this tag; the plaintext address never leaves the kernel/session.
+    pub(crate) async fn current_account_tag(&self) -> Option<String> {
+        let status = self.session_status().await.ok()?;
+        if !status.logged_in {
+            return None;
+        }
+        let session = self.inner.session().ok()?;
+        let address = session.chat_address().ok()?;
+        Some(keel_session::messaging::membership::account_tag(&address))
+    }
+
+    /// Read-only pending-membership summary for the current account. Store
+    /// failures fail closed; no transaction id/address/token is returned.
+    pub async fn purchases_pending_membership(
+        &self,
+    ) -> Result<crate::purchases::PendingMembershipSummary, CommandError> {
+        let data_dir = self.app_data_dir()?;
+        let account_tag = self.current_account_tag().await;
+        crate::purchases::pending_membership_summary(&data_dir, account_tag.as_deref())
     }
 
     pub async fn request_list(&self) -> Result<RequestListResponse, CommandError> {
@@ -3206,14 +3232,17 @@ impl CoreInner {
     /// `messaging` lock (erase path). Only raises the generation and signals
     /// the WS supervisor's watch channel.
     fn on_session_invalidated(&self) {
+        crate::purchases::cancel_replay();
         self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         self.stop_messaging_ws();
     }
 
     /// Explicit logout success tail: stop the old supervisor, drop the cached
     /// service after closing its database (Drop cancels the expiry worker),
-    /// and mark a fresh pending login boundary.
+    /// and mark a fresh pending login boundary. The pending-membership file is
+    /// intentionally kept for the original account (never cleared on logout).
     fn finish_successful_logout(&self) {
+        crate::purchases::cancel_replay();
         self.stop_messaging_ws();
         let old = lock(&self.messaging).take();
         if let Some(service) = old {
@@ -6056,9 +6085,15 @@ mod tests {
         write_file(&journal, &[9; 4]);
         let temp = write_file(&secure.join(".settings-4242-1.tmp"), b"{}");
         write_file(&settings, b"{}");
-        let pending_membership =
-            write_file(&secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE), b"[]");
+        let pending_membership = write_file(
+            &secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE),
+            br#"{"version":1,"entries":[{"kind":"purchase","transactionId":"tx-1","accountTag":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","startedAt":1,"lastAttemptAt":1,"retryAfterMs":0}]}"#,
+        );
         let pending_temp = write_file(&secure.join(".pending-membership-4242-0.tmp"), b"[]");
+        let pending_quarantine = write_file(
+            &secure.join(crate::purchases::PENDING_QUARANTINE_FILE),
+            b"corrupt",
+        );
         assert!(keystore.exists());
         assert!(inner.session().expect("session").network_enable().expect("enable").enabled);
 
@@ -6080,6 +6115,7 @@ mod tests {
             &draft,
             &pending_membership,
             &pending_temp,
+            &pending_quarantine,
         ] {
             assert!(!path.exists(), "{} must be gone", path.display());
         }
@@ -6166,9 +6202,15 @@ mod tests {
         // directory with the same prefix is left alone.
         let temp = write_file(&secure.join(".settings-321-1.tmp"), b"{}");
         std::fs::create_dir(secure.join(".settings-dir.tmp")).unwrap();
-        let pending_membership =
-            write_file(&secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE), b"[]");
+        let pending_membership = write_file(
+            &secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE),
+            br#"{"version":1,"entries":[{"kind":"purchase","transactionId":"tx-1","accountTag":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","startedAt":1,"lastAttemptAt":1,"retryAfterMs":0}]}"#,
+        );
         let pending_temp = write_file(&secure.join(".pending-membership-321-0.tmp"), b"[]");
+        let pending_quarantine = write_file(
+            &secure.join(crate::purchases::PENDING_QUARANTINE_FILE),
+            b"corrupt",
+        );
         let sentinel = write_file(&dir.join("sentinel.bin"), b"keep");
         std::os::unix::fs::symlink(&sentinel, secure.join(".settings-link.tmp")).unwrap();
 
@@ -6183,6 +6225,10 @@ mod tests {
         assert!(!received.exists());
         assert!(!pending_membership.exists(), "pending membership store is swept");
         assert!(!pending_temp.exists(), "pending membership temp is swept");
+        assert!(
+            !pending_quarantine.exists(),
+            "pending membership quarantine is swept"
+        );
         assert!(!temp.exists(), "a stale settings temp is swept");
         assert!(
             secure.join(".settings-link.tmp").exists(),
@@ -6194,7 +6240,10 @@ mod tests {
         // A live keystore means a real account: nothing is touched.
         write_file(&db, &[6]);
         write_file(&settings, b"{}");
-        write_file(&pending_membership, b"[]");
+        write_file(
+            &pending_membership,
+            br#"{"version":1,"entries":[{"kind":"purchase","transactionId":"tx-1","accountTag":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","startedAt":1,"lastAttemptAt":1,"retryAfterMs":0}]}"#,
+        );
         let keystore = write_file(&secure.join(KEYSTORE_FILE), &[7]);
         inner.cleanup_residual_account_data();
         assert!(keystore.exists());
@@ -7234,14 +7283,24 @@ mod tests {
             })
             .expect("enable duress");
         let secure = dir.join(SECURE_DIR);
-        let pending =
-            write_file(&secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE), b"[]");
+        let pending = write_file(
+            &secure.join(crate::purchases::PENDING_MEMBERSHIP_FILE),
+            br#"{"version":1,"entries":[{"kind":"purchase","transactionId":"tx-1","accountTag":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","startedAt":1,"lastAttemptAt":1,"retryAfterMs":0}]}"#,
+        );
         let pending_temp = write_file(&secure.join(".pending-membership-99-0.tmp"), b"[]");
+        let pending_quarantine = write_file(
+            &secure.join(crate::purchases::PENDING_QUARANTINE_FILE),
+            b"corrupt",
+        );
 
         let error = inner.unlock(DURESS).unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthFailed);
         assert!(!pending.exists(), "duress wipe clears the pending store");
         assert!(!pending_temp.exists(), "duress wipe clears pending temps");
+        assert!(
+            !pending_quarantine.exists(),
+            "duress wipe clears the pending quarantine"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7272,6 +7331,306 @@ mod tests {
             "a locked vault blocks StoreKit calls"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn network_enable_requests_pending_replay() {
+        let (dir, state) = imported_shell_state("network-enable-replay");
+        let before = crate::purchases::replay_event_requests_for_test();
+        let response = state.network_enable().await.expect("network enable");
+        assert!(response.enabled);
+        assert!(
+            crate::purchases::replay_event_requests_for_test() > before,
+            "CoreState::network_enable must request an event replay"
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn pending_summary_filters_by_logged_in_account_and_logout_keeps_file() {
+        let (dir, state) = imported_shell_state("pending-summary-account");
+        let address = shell_address(&state);
+        let tag = keel_session::messaging::membership::account_tag(&address);
+        let other = "b".repeat(64);
+        let path = dir
+            .join(SECURE_DIR)
+            .join(crate::purchases::PENDING_MEMBERSHIP_FILE);
+        write_file(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "entries": [
+                    {
+                        "kind": "purchase",
+                        "transactionId": "tx-secret",
+                        "accountTag": tag.clone(),
+                        "startedAt": 10,
+                        "productId": "keel.membership.annual",
+                        "fromEntitlement": "free",
+                        "lastAttemptAt": 10,
+                        "retryAfterMs": 0
+                    },
+                    {
+                        "kind": "restore",
+                        "originalTransactionId": "orig-secret",
+                        "accountTag": other.clone(),
+                        "startedAt": 20,
+                        "lastAttemptAt": 20,
+                        "retryAfterMs": 0
+                    }
+                ],
+                "lastErrors": {
+                    (tag.clone()): "INVALID_INPUT",
+                    (other.clone()): "MEMBERSHIP_CONFLICT"
+                }
+            }))
+            .unwrap()
+            .as_slice(),
+        );
+
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+
+        // Unlocked but not logged in: no account tag -> empty summary, file kept.
+        let anonymous = state
+            .purchases_pending_membership()
+            .await
+            .expect("anonymous summary");
+        assert!(!anonymous.pending);
+        assert_eq!(anonymous.count, 0);
+        assert!(path.exists(), "pending file is retained without an account");
+
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        let summary = state
+            .purchases_pending_membership()
+            .await
+            .expect("logged-in summary");
+        assert!(summary.pending);
+        assert_eq!(summary.count, 1);
+        assert_eq!(
+            summary.kind,
+            Some(crate::purchases::PendingMembershipKind::Purchase)
+        );
+        assert_eq!(summary.product_id.as_deref(), Some("keel.membership.annual"));
+        assert_eq!(summary.started_at, Some(10));
+        assert_eq!(
+            summary.last_error,
+            Some(crate::purchases::PendingMembershipLastError::InvalidInput)
+        );
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(json.contains("\"lastError\":\"INVALID_INPUT\""));
+        assert!(!json.contains("MEMBERSHIP_CONFLICT"));
+        assert!(!json.contains("tx-secret"));
+        assert!(!json.contains("orig-secret"));
+        assert!(!json.contains(&tag));
+        assert!(!json.contains(&other));
+
+        // Logout cancels replay but must never clear the pending file; the
+        // other account's entry and both lastErrors stay untouched too.
+        state.session_logout().await.expect("logout");
+        assert!(path.exists(), "logout must not clear the pending store");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("tx-secret"));
+        assert!(raw.contains("orig-secret"));
+        assert!(raw.contains("\"lastErrors\""));
+        assert!(raw.contains("\"INVALID_INPUT\""));
+        assert!(raw.contains("\"MEMBERSHIP_CONFLICT\""));
+        let after = state
+            .purchases_pending_membership()
+            .await
+            .expect("logged-out summary");
+        assert!(!after.pending);
+        assert_eq!(after.count, 0);
+        assert_eq!(after.last_error, None);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn permanent_failures_surface_last_error_via_pending_summary() {
+        let (dir, state) = imported_shell_state("last-error-summary");
+        let address = shell_address(&state);
+        let tag = keel_session::messaging::membership::account_tag(&address);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        let data_dir = state.app_data_dir().expect("data dir");
+        let attempt = |now_ms| crate::purchases::PendingAttempt {
+            account_tag: Some(&tag),
+            context: None,
+            now_ms,
+            wipe_epoch: crate::purchases::pending_wipe_epoch(&data_dir),
+        };
+
+        // 400 INVALID_INPUT: staged entry cleared, summary reports the code.
+        let tx_400 = AppStoreVerifyRequest {
+            transaction_id: Some("tx-400-secret".to_owned()),
+            original_transaction_id: None,
+        };
+        let retryable: Result<(), CommandError> = Err(CommandError::new(ErrorCode::Network));
+        assert_eq!(
+            crate::purchases::record_submission_outcome(
+                &data_dir,
+                &tx_400,
+                attempt(1_000),
+                &retryable
+            )
+            .unwrap(),
+            crate::purchases::PendingStoreUpdate::Staged
+        );
+        let invalid: Result<(), CommandError> = Err(CommandError::new(ErrorCode::InvalidInput));
+        assert_eq!(
+            crate::purchases::record_submission_outcome(
+                &data_dir,
+                &tx_400,
+                attempt(2_000),
+                &invalid
+            )
+            .unwrap(),
+            crate::purchases::PendingStoreUpdate::Cleared
+        );
+        let summary = state
+            .purchases_pending_membership()
+            .await
+            .expect("summary after 400");
+        assert!(!summary.pending);
+        assert_eq!(summary.count, 0);
+        assert_eq!(
+            summary.last_error,
+            Some(crate::purchases::PendingMembershipLastError::InvalidInput)
+        );
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(json.contains("\"lastError\":\"INVALID_INPUT\""));
+        assert!(!json.contains("tx-400-secret"));
+        assert!(!json.contains(&tag));
+
+        // 409 MEMBERSHIP_CONFLICT: same pending=false + lastError shape.
+        let tx_409 = AppStoreVerifyRequest {
+            transaction_id: None,
+            original_transaction_id: Some("orig-409-secret".to_owned()),
+        };
+        let conflict: Result<(), CommandError> =
+            Err(CommandError::new(ErrorCode::MembershipConflict));
+        assert_eq!(
+            crate::purchases::record_submission_outcome(
+                &data_dir,
+                &tx_409,
+                attempt(3_000),
+                &conflict
+            )
+            .unwrap(),
+            crate::purchases::PendingStoreUpdate::Cleared
+        );
+        let summary = state
+            .purchases_pending_membership()
+            .await
+            .expect("summary after 409");
+        assert!(!summary.pending);
+        assert_eq!(summary.count, 0);
+        assert_eq!(
+            summary.last_error,
+            Some(crate::purchases::PendingMembershipLastError::MembershipConflict)
+        );
+
+        // Next purchase/restore initiation clears the current account's code.
+        crate::purchases::clear_last_error(&data_dir, Some(&tag)).unwrap();
+        assert_eq!(
+            state
+                .purchases_pending_membership()
+                .await
+                .expect("summary after clear")
+                .last_error,
+            None
+        );
+
+        // Logout keeps the persisted code for the original account but never
+        // returns it while logged out.
+        assert_eq!(
+            crate::purchases::record_submission_outcome(
+                &data_dir,
+                &tx_400,
+                attempt(4_000),
+                &invalid
+            )
+            .unwrap(),
+            crate::purchases::PendingStoreUpdate::Cleared
+        );
+        state.session_logout().await.expect("logout");
+        let raw =
+            std::fs::read_to_string(crate::purchases::pending_path(&data_dir)).unwrap();
+        assert!(raw.contains("\"lastErrors\""));
+        assert!(raw.contains("\"INVALID_INPUT\""));
+        let after = state
+            .purchases_pending_membership()
+            .await
+            .expect("logged-out summary");
+        assert!(!after.pending);
+        assert_eq!(after.count, 0);
+        assert_eq!(after.last_error, None);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn cancel_during_pacer_wait_prevents_post_for_old_session() {
+        let (dir, state) = imported_shell_state("pacer-cancel");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        let requests_before = http.requests().len();
+        let tag = keel_session::messaging::membership::account_tag(&address);
+        crate::purchases::pacer_delay_next_for_test(&tag, 250);
+        let generation = crate::purchases::replay_generation();
+        let task_state = state.clone();
+        let task_tag = tag.clone();
+        let task = tokio::spawn(async move {
+            crate::purchases::submit_appstore_paced(
+                &task_state,
+                AppStoreVerifyRequest {
+                    transaction_id: Some("tx-pacer-cancel".to_owned()),
+                    original_transaction_id: None,
+                },
+                Some(task_tag.as_str()),
+                generation,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        crate::purchases::cancel_replay();
+        let outcome = task.await.expect("join");
+        assert!(matches!(
+            outcome,
+            crate::purchases::PacedSubmitOutcome::Superseded
+        ));
+        assert_eq!(
+            http.requests().len(),
+            requests_before,
+            "no POST may be sent after cancellation during the pacer wait"
+        );
+        teardown_shell_state(&state, &dir);
     }
 
     fn download_response(media_id: &str, mime: &str, source: PathBuf) -> MediaDownloadResponse {

@@ -2,17 +2,31 @@
  * App Store Server API 客户端（P2）：JWT 形状与签名、交易解析、host 回退、失败关闭。
  * 全部用合成密钥与假 fetch，不依赖真实 Apple。
  */
-import { describe, expect, it } from "vitest";
+import { applyD1Migrations, env } from "cloudflare:test";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import {
   AppStoreInvalidTransactionError,
   AppStoreUnavailableError,
   buildAppStoreJwt,
   fetchLatestSubscriptionTransaction,
+  fetchSubscriptionStatus,
   fetchTransaction,
   type AppStoreEnv,
 } from "../src/appstore-api";
 import { base64UrlDecode, base64UrlEncode } from "../src/encoding";
+
+beforeAll(async () => {
+  if (env.TEST_MIGRATIONS === undefined) throw new Error("TEST_MIGRATIONS missing");
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+});
+
+beforeEach(async () => {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM app_account_tokens"),
+    env.DB.prepare("DELETE FROM app_store_transactions"),
+  ]);
+});
 
 const TEST_BUNDLE_ID = "com.huaxia.keel";
 
@@ -263,14 +277,448 @@ describe("fetchTransaction", () => {
   });
 });
 
+const STATUS_ADDRESS = "kl1statusaddr";
+const STATUS_TOKEN = "tok-status";
+const STATUS_NOW = 1_800_000_000_000;
+const STATUS_ORIGINAL_ID = "1000000000000001";
+
+async function issueStatusToken(address = STATUS_ADDRESS, token = STATUS_TOKEN) {
+  await env.DB.prepare(
+    "INSERT INTO app_account_tokens (token, address, created_at) VALUES (?, ?, ?)",
+  )
+    .bind(token, address, STATUS_NOW)
+    .run();
+}
+
+function statusEnv(key: { env: AppStoreEnv }): AppStoreEnv & { DB: typeof env.DB } {
+  return { ...key.env, DB: env.DB };
+}
+
+function renewalJws(overrides: Record<string, unknown> = {}): string {
+  return jwsWith({
+    autoRenewStatus: 1,
+    autoRenewProductId: "keel.membership.quarterly",
+    originalTransactionId: STATUS_ORIGINAL_ID,
+    signedDate: STATUS_NOW - 1_000,
+    ...overrides,
+  });
+}
+
+function subscriptionBody(
+  entries: Array<{
+    transaction: Record<string, unknown>;
+    renewal?: string;
+    itemOriginalId?: string;
+  }>,
+): Response {
+  return jsonResponse({
+    data: [
+      {
+        lastTransactions: entries.map((entry) => ({
+          originalTransactionId:
+            entry.itemOriginalId ??
+            (entry.transaction.originalTransactionId as string),
+          signedTransactionInfo: jwsWith(entry.transaction),
+          ...(entry.renewal === undefined ? {} : { signedRenewalInfo: entry.renewal }),
+        })),
+      },
+    ],
+  });
+}
+
+function activePayload(overrides: Record<string, unknown> = {}) {
+  return transactionPayload({
+    appAccountToken: STATUS_TOKEN,
+    originalTransactionId: STATUS_ORIGINAL_ID,
+    purchaseDate: STATUS_NOW - 10_000,
+    expiresDate: STATUS_NOW + 86_400_000,
+    ...overrides,
+  });
+}
+
+describe("fetchSubscriptionStatus", () => {
+  it("selects the unique active transaction, latest, and renewal on the requested chain", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
+    const fetchImpl = fakeFetch((url) => {
+      expect(url).toBe(
+        "https://api.storekit.apple.com/inApps/v1/subscriptions/1000000000000001",
+      );
+      return subscriptionBody([
+        {
+          // 过期历史交易（不是 active，可参与 latest 排名）
+          transaction: activePayload({
+            transactionId: "older",
+            purchaseDate: STATUS_NOW - 90_000_000,
+            expiresDate: STATUS_NOW - 1_000,
+          }),
+          renewal: renewalJws(),
+        },
+        {
+          // 唯一 active 交易，带合法 renewal
+          transaction: activePayload({ transactionId: "active" }),
+          renewal: renewalJws(),
+        },
+        {
+          // 未来预交易（purchaseDate > now，排除出 active）
+          transaction: activePayload({
+            transactionId: "future",
+            purchaseDate: STATUS_NOW + 10_000,
+            expiresDate: STATUS_NOW + 90 * 86_400_000,
+          }),
+          renewal: renewalJws(),
+        },
+        {
+          // 旧升级交易（isUpgraded=true，排除）
+          transaction: activePayload({
+            transactionId: "upgraded",
+            isUpgraded: true,
+            expiresDate: STATUS_NOW + 10 * 86_400_000,
+          }),
+          renewal: renewalJws(),
+        },
+        {
+          // 已撤销交易（排除）
+          transaction: activePayload({
+            transactionId: "revoked",
+            revocationDate: STATUS_NOW - 500,
+            expiresDate: STATUS_NOW + 20 * 86_400_000,
+          }),
+          renewal: renewalJws(),
+        },
+      ]);
+    });
+
+    const snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      fetchImpl,
+    );
+    expect(snapshot.ambiguous).toBe(false);
+    expect(snapshot.activeTransaction?.transactionId).toBe("active");
+    expect(snapshot.latestTransaction?.transactionId).toBe("future");
+    expect(snapshot.upgradedTransactionIds).toEqual(["upgraded"]);
+    expect(snapshot.renewal).toEqual({
+      autoRenew: true,
+      autoRenewProductId: "keel.membership.quarterly",
+      originalTransactionId: STATUS_ORIGINAL_ID,
+      signedDate: STATUS_NOW - 1_000,
+    });
+  });
+
+  it("returns ambiguous=true when multiple active candidates exist", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
+    const fetchImpl = fakeFetch(() =>
+      subscriptionBody([
+        { transaction: activePayload({ transactionId: "a1" }) },
+        { transaction: activePayload({ transactionId: "a2" }) },
+      ]),
+    );
+    const snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      fetchImpl,
+    );
+    expect(snapshot).toEqual({
+      originalTransactionId: STATUS_ORIGINAL_ID,
+      activeTransaction: null,
+      latestTransaction: null,
+      ambiguous: true,
+      upgradedTransactionIds: [],
+      renewal: null,
+    });
+  });
+
+  it("returns ambiguous=true when the response spans multiple chains", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
+    const fetchImpl = fakeFetch(() =>
+      subscriptionBody([
+        { transaction: activePayload({ transactionId: "a1" }) },
+        {
+          transaction: activePayload({
+            transactionId: "foreign",
+            originalTransactionId: "999",
+          }),
+        },
+      ]),
+    );
+    const snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      fetchImpl,
+    );
+    expect(snapshot.ambiguous).toBe(true);
+    expect(snapshot.activeTransaction).toBeNull();
+    expect(snapshot.latestTransaction).toBeNull();
+  });
+
+  it("filters out candidates that fail ownership for the caller address", async () => {
+    await issueStatusToken("kl1other", "tok-other");
+    await issueStatusToken(STATUS_ADDRESS, STATUS_TOKEN);
+    const { env: keyEnv } = await makeTestKey();
+    const fetchImpl = fakeFetch(() =>
+      subscriptionBody([
+        {
+          transaction: activePayload({
+            transactionId: "foreign-token",
+            appAccountToken: "tok-other",
+          }),
+        },
+        {
+          transaction: activePayload({
+            transactionId: "no-token",
+            appAccountToken: undefined,
+          }),
+        },
+      ]),
+    );
+    const snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      fetchImpl,
+    );
+    expect(snapshot).toEqual({
+      originalTransactionId: STATUS_ORIGINAL_ID,
+      activeTransaction: null,
+      latestTransaction: null,
+      ambiguous: false,
+      upgradedTransactionIds: [],
+      renewal: null,
+    });
+  });
+
+  it("falls back to the latest owned transaction when expired and sorts deterministically", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
+    const fetchImpl = fakeFetch(() =>
+      subscriptionBody([
+        {
+          transaction: activePayload({
+            transactionId: "a-expired",
+            purchaseDate: STATUS_NOW - 50_000,
+            expiresDate: STATUS_NOW - 1_000,
+          }),
+          renewal: renewalJws(),
+        },
+        {
+          transaction: activePayload({
+            transactionId: "b-expired",
+            purchaseDate: STATUS_NOW - 50_000,
+            expiresDate: STATUS_NOW - 1_000,
+          }),
+          renewal: renewalJws(),
+        },
+      ]),
+    );
+    const snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      fetchImpl,
+    );
+    expect(snapshot.activeTransaction).toBeNull();
+    expect(snapshot.latestTransaction?.transactionId).toBe("b-expired");
+    // 无 active 且 owned 多于 1 个：不猜 renewal。
+    expect(snapshot.renewal).toBeNull();
+  });
+
+  it("takes renewal from the unique owned transaction when none is active, with explicit signedDate", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
+    const fetchImpl = fakeFetch(() =>
+      subscriptionBody([
+        {
+          transaction: activePayload({
+            transactionId: "expired-only",
+            purchaseDate: STATUS_NOW - 50_000,
+            expiresDate: STATUS_NOW - 1_000,
+          }),
+          renewal: renewalJws({
+            autoRenewStatus: 0,
+            autoRenewProductId: "keel.membership.annual",
+            signedDate: STATUS_NOW - 500,
+          }),
+        },
+      ]),
+    );
+    const snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      fetchImpl,
+    );
+    expect(snapshot.activeTransaction).toBeNull();
+    expect(snapshot.latestTransaction?.transactionId).toBe("expired-only");
+    expect(snapshot.renewal).toEqual({
+      autoRenew: false,
+      autoRenewProductId: "keel.membership.annual",
+      originalTransactionId: STATUS_ORIGINAL_ID,
+      signedDate: STATUS_NOW - 500,
+    });
+  });
+
+  it("drops renewal when originalTransactionId differs or signedDate is missing", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
+
+    const mismatched = fakeFetch(() =>
+      subscriptionBody([
+        {
+          transaction: activePayload({ transactionId: "active" }),
+          renewal: renewalJws({ originalTransactionId: "999" }),
+        },
+      ]),
+    );
+    let snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      mismatched,
+    );
+    expect(snapshot.activeTransaction?.transactionId).toBe("active");
+    expect(snapshot.renewal).toBeNull();
+
+    const missingSigned = fakeFetch(() =>
+      subscriptionBody([
+        {
+          transaction: activePayload({ transactionId: "active" }),
+          renewal: renewalJws({ signedDate: undefined }),
+        },
+      ]),
+    );
+    snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      missingSigned,
+    );
+    expect(snapshot.activeTransaction?.transactionId).toBe("active");
+    expect(snapshot.renewal).toBeNull();
+  });
+
+  it("falls back to the sandbox host on production 404", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      if (url.startsWith("https://api.storekit.apple.com/")) {
+        return jsonResponse({}, 404);
+      }
+      return subscriptionBody([{ transaction: activePayload({ transactionId: "active" }) }]);
+    });
+    const snapshot = await fetchSubscriptionStatus(
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
+      fetchImpl,
+    );
+    expect(urls).toEqual([
+      "https://api.storekit.apple.com/inApps/v1/subscriptions/1000000000000001",
+      "https://api.storekit-sandbox.apple.com/inApps/v1/subscriptions/1000000000000001",
+    ]);
+    expect(snapshot.activeTransaction?.transactionId).toBe("active");
+  });
+
+  it("classifies missing/malformed responses as invalid and transient failures as unavailable", async () => {
+    const { env: keyEnv } = await makeTestKey();
+    const target = statusEnv({ env: keyEnv });
+
+    const missing = fakeFetch(() => jsonResponse({}, 404));
+    await expect(
+      fetchSubscriptionStatus(target, STATUS_ORIGINAL_ID, STATUS_ADDRESS, STATUS_NOW, missing),
+    ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
+
+    const malformed = fakeFetch(() => jsonResponse({ data: "nope" }));
+    await expect(
+      fetchSubscriptionStatus(target, STATUS_ORIGINAL_ID, STATUS_ADDRESS, STATUS_NOW, malformed),
+    ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
+
+    const empty = fakeFetch(() => jsonResponse({ data: [] }));
+    await expect(
+      fetchSubscriptionStatus(target, STATUS_ORIGINAL_ID, STATUS_ADDRESS, STATUS_NOW, empty),
+    ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
+
+    const broken = fakeFetch(() => jsonResponse({}, 500));
+    await expect(
+      fetchSubscriptionStatus(target, STATUS_ORIGINAL_ID, STATUS_ADDRESS, STATUS_NOW, broken),
+    ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+
+    const throttled = fakeFetch(() => jsonResponse({}, 429));
+    await expect(
+      fetchSubscriptionStatus(target, STATUS_ORIGINAL_ID, STATUS_ADDRESS, STATUS_NOW, throttled),
+    ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+  });
+
+  it("skips malformed entries and rejects when nothing valid remains", async () => {
+    const { env: keyEnv } = await makeTestKey();
+    const fetchImpl = fakeFetch(() =>
+      jsonResponse({
+        data: [
+          {
+            lastTransactions: [
+              { originalTransactionId: STATUS_ORIGINAL_ID, signedTransactionInfo: "not-a-jws" },
+              {
+                originalTransactionId: STATUS_ORIGINAL_ID,
+                signedTransactionInfo: jwsWith(
+                  activePayload({
+                    transactionId: "bad-product",
+                    productId: "keel.membership.unknown",
+                  }),
+                ),
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    await expect(
+      fetchSubscriptionStatus(
+        statusEnv({ env: keyEnv }),
+        STATUS_ORIGINAL_ID,
+        STATUS_ADDRESS,
+        STATUS_NOW,
+        fetchImpl,
+      ),
+    ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
+  });
+});
+
 describe("fetchLatestSubscriptionTransaction", () => {
-  it("picks the newest transaction in the chain", async () => {
-    const { env } = await makeTestKey();
+  it("picks the newest transaction in the chain (compat wrapper)", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
     const older = jwsWith(
-      transactionPayload({ transactionId: "10", purchaseDate: 1_700_000_000_000 }),
+      transactionPayload({
+        transactionId: "10",
+        appAccountToken: STATUS_TOKEN,
+        originalTransactionId: STATUS_ORIGINAL_ID,
+        purchaseDate: 1_700_000_000_000,
+        expiresDate: 1_750_000_000_000,
+      }),
     );
     const newer = jwsWith(
-      transactionPayload({ transactionId: "11", purchaseDate: 1_800_000_000_000 }),
+      transactionPayload({
+        transactionId: "11",
+        appAccountToken: STATUS_TOKEN,
+        originalTransactionId: STATUS_ORIGINAL_ID,
+        purchaseDate: 1_790_000_000_000,
+      }),
     );
     const fetchImpl = fakeFetch((url) => {
       expect(url).toBe(
@@ -289,19 +737,26 @@ describe("fetchLatestSubscriptionTransaction", () => {
     });
 
     const tx = await fetchLatestSubscriptionTransaction(
-      env,
-      "1000000000000001",
-      Date.now(),
+      statusEnv({ env: keyEnv }),
+      STATUS_ORIGINAL_ID,
+      STATUS_ADDRESS,
+      STATUS_NOW,
       fetchImpl,
     );
     expect(tx.transactionId).toBe("11");
   });
 
   it("rejects an empty subscription chain", async () => {
-    const { env } = await makeTestKey();
+    const { env: keyEnv } = await makeTestKey();
     const fetchImpl = fakeFetch(() => jsonResponse({ data: [] }));
     await expect(
-      fetchLatestSubscriptionTransaction(env, "x", Date.now(), fetchImpl),
+      fetchLatestSubscriptionTransaction(
+        statusEnv({ env: keyEnv }),
+        "x",
+        STATUS_ADDRESS,
+        STATUS_NOW,
+        fetchImpl,
+      ),
     ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
   });
 });

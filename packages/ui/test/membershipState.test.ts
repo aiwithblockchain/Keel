@@ -18,6 +18,7 @@ import {
   membershipPhase,
   membershipPlanForArrow,
   membershipRefreshFailed,
+  membershipTopState,
   preGateRefresh,
   refreshMembership,
   shouldPokeMembershipSession,
@@ -111,7 +112,7 @@ test("the gate falls back to the cache when the pre-gate read fails", async () =
 test("a fresh iOS cache answers the gate without a network read", async () => {
   const now = Date.now();
   const store = createMembershipStore();
-  store.apply(status({ until: now + 60_000, enforced: true }), now);
+  store.apply(status({ until: now + 600_000, enforced: true }), now);
   const core = spyCore([status({ until: now - 1, enforced: true })]);
   assert.equal(
     await gateMediaSend({ store, core, platform: "ios" }),
@@ -210,9 +211,19 @@ test("foreground refresh skips a read fresher than the minimum interval", () => 
   const store = createMembershipStore();
   assert.equal(shouldRefreshOnForeground(store, 1_000), true);
 
-  seeded(store, 99_999, 1_000);
+  const farUntil = 1_000 + 10 * MEMBERSHIP_REFRESH_MIN_INTERVAL_MS;
+  seeded(store, farUntil, 1_000);
   assert.equal(shouldRefreshOnForeground(store, 1_000 + 59_999), false);
   assert.equal(shouldRefreshOnForeground(store, 1_000 + 60_000), true);
+
+  // Within 60s of expiry the read is forced even inside the fresh interval;
+  // exactly 60s before expiry is still fresh (gate fast-path).
+  const near = createMembershipStore();
+  near.apply(status({ until: 1_000_000 + 60_000 }), 1_000_000);
+  assert.equal(shouldRefreshOnForeground(near, 1_000_000), false);
+  const closer = createMembershipStore();
+  closer.apply(status({ until: 1_000_000 + 59_999 }), 1_000_000);
+  assert.equal(shouldRefreshOnForeground(closer, 1_000_000), true);
 });
 
 test("a failed refresh keeps the cached answer and counts the failure", async () => {
@@ -695,7 +706,7 @@ test("switching accounts clears, pokes the loop and discards the old read", asyn
   t.mock.timers.reset();
 });
 
-test("only successful reads notify subscribers", async () => {
+test("a failed first read notifies once when it settles, cached failures do not", async () => {
   const store = createMembershipStore();
   let emitted = 0;
   store.subscribe(() => {
@@ -706,6 +717,14 @@ test("only successful reads notify subscribers", async () => {
     membershipStatus: () => Promise.reject(new Error("offline")),
   };
   await refreshMembership(store, offline, 1_000);
+  assert.equal(emitted, 1, "CHECKING -> CHECK_FAILED must re-render");
+  assert.equal(membershipTopState(store, 1_000), "CHECK_FAILED");
+
+  // A failed refresh with a cached answer keeps the snapshot and does not
+  // emit again.
+  seeded(store, 99_999, 1_000);
+  emitted = 0;
+  await refreshMembership(store, offline, 2_000);
   assert.equal(emitted, 0);
 
   const online = {
@@ -875,9 +894,10 @@ test("CoreProvider pokes the loop only for a logged-in non-empty session", () =>
   );
   assert.match(
     subscription,
-    /if \(shouldPokeMembershipSession\(next\)\) \{\s*loopRef\.current\?\.poke\(\);\s*\}/,
+    /if \(shouldPokeMembershipSession\(next\)\) \{\s*controller\.setLocked\(false\);\s*loopRef\.current\?\.poke\(\);\s*\}/,
     "the poke sits behind the loggedIn/non-empty-address guard",
   );
+  assert.match(subscription, /controller\.syncSession\(next\);/);
   assert.match(
     coreProvider,
     /const loopRef = useRef<\{ poke\(\): void \} \| null>\(null\);/,
@@ -1061,23 +1081,38 @@ test("the paywall gates only the purchase, never Restore", () => {
   );
   assert.doesNotMatch(
     paywallSource,
-    /showRestore = canPurchase/,
+    /showRestore = canPurchase|buyWithPrice|addWithPrice|paywallPrice|membership-price/,
     "the old one-gate shape is gone",
   );
   assert.match(
     paywallSource,
-    /disabled=\{\s*busy \|\|\s*checking \|\|\s*offline \|\|\s*typeof onRestore !== "function"\s*\}/,
+    /disabled=\{\s*busyNow\s*\|\|\s*offline\s*\|\|\s*!canPurchase\s*\|\|\s*typeof onRestore !== "function"\s*\}/,
     "a missing restore adapter renders disabled, not missing",
   );
   assert.match(
     paywallSource,
-    /\{!checking && typeof onRestore !== "function" \? \(\s*<p className="membership-note">\{t\.restoreUnavailable\}/,
+    /\{free && typeof onRestore !== "function" \? \(\s*<p className="membership-note">\{t\.restoreUnavailable\}/,
     "the disabled Restore button explains itself",
   );
   assert.match(
     paywallSource,
-    /\{checking \? \(\s*checkingFailed \? \([\s\S]*?\) : \(\s*<p className="membership-note" role="status">\s*\{t\.checkingStatus\}\s*<\/p>\s*\)\s*\) : \(/,
-    "CHECKING explains why purchase and Restore are disabled",
+    /const top = membershipTopState\(store, now\);/,
+    "the paywall derives entitlement from the shared store",
+  );
+  assert.match(
+    paywallSource,
+    /const processing = top === "PROCESSING";/,
+    "PROCESSING has its own closed branch without purchase CTAs",
+  );
+  assert.match(
+    paywallSource,
+    /void controller\.refreshNow\(\);/,
+    "opening the paywall forces a single-flight refresh",
+  );
+  assert.match(
+    paywallSource,
+    /\{free && show\.upgrade \? \(\s*<button\s+className="primary"\s+disabled=\{\s*busyNow \|\| offline \|\| !canPurchase \|\| store\.purchaseBlocked\s*\}/,
+    "Subscribe stays primary and fails closed when pre-GET is blocked",
   );
   assert.match(
     paywallSource,
@@ -1087,8 +1122,6 @@ test("the paywall gates only the purchase, never Restore", () => {
     paywallSource,
     /\{!canPurchase \? \(\s*<p className="membership-note" role="status">\s*\{t\.purchaseUnavailable\}\s*<\/p>\s*\) : null\}/,
   );
-  // Closing returns focus to the control that opened the paywall; the opener
-  // must be captured before useDialogFocus moves focus into the dialog.
   assert.match(paywallSource, /useLayoutEffect\(\(\) => \{/);
   assert.match(paywallSource, /const opener = document\.activeElement;/);
   assert.match(paywallSource, /opener !== document\.body/);
@@ -1115,43 +1148,49 @@ test("membership copy includes checking failure and retry copy", () => {
   assert.equal(zh.checkingRetrying, "正在检查…");
 });
 
-test("the membership copy covers both auto-renewing plans", () => {
+test("the membership copy matches the high-fidelity table in both locales", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(en.plusTitle, "Plus membership");
   assert.equal(en.badgeFree, "FREE");
   assert.equal(en.badgePlus, "PLUS");
+  assert.equal(en.badgeProcessing, "PROCESSING");
   assert.equal(en.badgeChecking, "CHECKING");
   assert.equal(en.checkingValue, "Checking…");
-  assert.equal(
-    en.checkingStatus,
-    "Checking membership status… Purchases and Restore are unavailable until this finishes.",
-  );
+  assert.equal(en.checkingStatus, "Checking membership status…");
+  assert.equal(en.processingValue, "Processing…");
   assert.equal(en.planGroup, "Membership plan");
-  assert.equal(en.planQuarterlyLabel, "3 months");
-  assert.equal(en.planAnnualLabel, "12 months");
-  assert.equal(en.planQuarterlySub, "Auto-renews every 3 months");
-  assert.equal(en.planAnnualSub, "Auto-renews every 12 months");
-  assert.equal(en.bestValue, "Best value");
-  assert.equal(en.priceQuarterly("$105.99"), "$105.99 / 3 months");
-  assert.equal(en.priceAnnual("$352.99"), "$352.99 / year");
-  assert.equal(en.memberUntil("2027-12-07"), "Member until 2027-12-07");
-  assert.equal(en.endsInDays(1), "Ends in 1 day");
-  assert.equal(en.endsInDays(3), "Ends in 3 days");
-  assert.equal(
-    en.endingSoon(3),
-    "Your membership ends in 3 days. Manage your plan below.",
-  );
+  assert.equal(en.planQuarterlyLabel, "Quarterly");
+  assert.equal(en.planAnnualLabel, "Annual");
+  assert.equal(en.planQuarterlySub, "3 months · Auto-renews every 3 months");
+  assert.equal(en.planAnnualSub, "12 months · Auto-renews yearly");
+  assert.equal(en.bestValue, "Recommended");
+  assert.equal(en.priceQuarterly("US$105.99"), "US$105.99 / 3 months");
+  assert.equal(en.priceAnnual("US$359.99"), "US$359.99 / year");
+  assert.equal(en.memberUntil("2027-12-07 10:03"), "Member until 2027-12-07 10:03");
+  assert.equal(en.endsInDays(1), "1 day left");
+  assert.equal(en.endsInDays(3), "3 days left");
   assert.equal(en.subscribe, "Subscribe");
-  assert.equal(en.subscribeWithPrice("$105.99"), "Subscribe — $105.99");
-  assert.equal(en.switchTo("3 months"), "Switch to 3 months");
+  assert.equal(en.subscribeWithPrice("US$105.99"), "Subscribe — US$105.99");
   assert.equal(
-    en.switchWithPrice("3 months", "$105.99"),
-    "Switch to 3 months — $105.99",
+    en.switchToAnnualWithPrice("US$359.99"),
+    "Switch to annual — US$359.99",
+  );
+  assert.equal(
+    en.switchToQuarterlyWithPrice("US$105.99"),
+    "Switch to quarterly — US$105.99",
+  );
+  assert.equal(
+    en.switchRules,
+    "Per Apple subscription group rules: upgrades take effect immediately with proration; downgrades apply at the end of the current period. Immediate vs. end-of-period timing follows the ASC subscription group levels and App Store confirmation.",
   );
   assert.equal(
     en.autoRenewNote,
-    "Auto-renews each period unless cancelled in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
+    "Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.",
+  );
+  assert.equal(
+    en.renewUnknownNote,
+    "Renewal and cancellation are managed by the App Store.",
   );
   assert.equal(
     en.offlineNote,
@@ -1172,7 +1211,44 @@ test("the membership copy covers both auto-renewing plans", () => {
   assert.equal(en.manageSubscription, "Manage subscription");
   assert.equal(en.manageProduct, "Keel Plus");
   assert.equal(en.manageClose, "Close");
-  assert.match(en.manageNote, /App Store or Google Play/);
+  assert.equal(en.manageInStore, "Manage in App Store");
+  assert.equal(
+    en.manageNote,
+    "Keel Plus renews automatically unless cancelled. Plan changes and cancellation are handled by the App Store; access continues until the end of the current paid period.",
+  );
+  assert.equal(
+    en.manageNoteAutoRenewOff,
+    "Auto-renew is off. Re-enable it in the App Store. Plan changes and cancellation are handled by the App Store; access continues until the end of the current paid period.",
+  );
+  assert.equal(en.autoRenewing, "Auto-renewing");
+  assert.equal(en.autoRenewOff, "Auto-renew off");
+  assert.equal(en.confirmingTitle, "Membership activated. Syncing your access…");
+  assert.equal(en.confirmingSub, "Confirming automatically. No need to purchase again.");
+  assert.equal(
+    en.confirmingLeave,
+    "You can leave this page; syncing continues in the background.",
+  );
+  assert.equal(en.restored, "Membership restored.");
+  assert.equal(en.restoreActive, "Membership active.");
+  assert.equal(en.restoreNone, "No purchases to restore.");
+  assert.equal(
+    en.restoreStagedNotice,
+    "Restore started. Confirmation will retry automatically.",
+  );
+  assert.equal(
+    en.restoreStagedSub,
+    "Once confirmed, the active membership page opens automatically — no need to restore or purchase again.",
+  );
+  assert.equal(en.awaitingTitle, "Purchase pending approval");
+  assert.equal(
+    en.awaitingDismissHint,
+    "Dismissing does not cancel the request; if it is approved later, membership still activates automatically. Don’t purchase again while waiting.",
+  );
+  assert.equal(
+    en.awaitingNotApproved,
+    "The pending request wasn’t approved. You weren’t charged; you can subscribe again.",
+  );
+  assert.equal(en.purchaseFailed, "Purchase didn’t complete. Please try again.");
   assert.equal(
     en.paywallBody,
     "Sending photos or voice messages requires membership. Membership is an auto-renewing subscription; manage or cancel it in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
@@ -1180,16 +1256,20 @@ test("the membership copy covers both auto-renewing plans", () => {
   assert.equal(zh.plusTitle, "Plus 会员");
   assert.equal(zh.badgeChecking, "CHECKING");
   assert.equal(zh.checkingValue, "正在检查…");
-  assert.equal(zh.checkingStatus, "正在检查会员状态… 完成前无法购买或恢复购买。");
-  assert.equal(zh.endingSoon(3), "会员将在 3 天后到期，请在下方管理方案。");
-  assert.equal(zh.planQuarterlySub, "每 3 个月自动续订");
-  assert.equal(zh.planAnnualSub, "每 12 个月自动续订");
+  assert.equal(zh.checkingStatus, "正在检查会员状态…");
+  assert.equal(zh.planQuarterlyLabel, "季度订阅");
+  assert.equal(zh.planAnnualLabel, "年度订阅");
+  assert.equal(zh.planQuarterlySub, "3 个月 · 每 3 个月自动续订");
+  assert.equal(zh.planAnnualSub, "12 个月 · 每 12 个月自动续订");
   assert.equal(zh.priceAnnual("¥198"), "¥198 / 年");
   assert.equal(zh.subscribeWithPrice("¥198"), "订阅 — ¥198");
-  assert.equal(zh.switchWithPrice("12 个月", "¥198"), "切换到 12 个月 — ¥198");
+  assert.equal(
+    zh.switchToQuarterlyWithPrice("US$105.99"),
+    "切换到季度订阅 — US$105.99",
+  );
   assert.equal(
     zh.autoRenewNote,
-    "除非在 App Store 或 Google Play 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
+    "除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
   );
   assert.equal(zh.manageSubscription, "管理订阅");
   assert.equal(zh.paywallTitle, "需要会员");
@@ -1209,69 +1289,51 @@ test("the membership page starts on the annual plan with two radio cards", () =>
     "utf8",
   );
   assert.match(page, /useState<MembershipPlan>\("annual"\)/);
+  assert.match(page, /const PLAN_ORDER: MembershipPlanName\[\] = \["annual", "quarterly"\];/);
   assert.match(page, /role="radiogroup"[\s\S]*?aria-label=\{t\.planGroup\}/);
   assert.match(page, /role="radio"/);
   assert.match(page, /aria-checked=\{selected\}/);
-  assert.doesNotMatch(page, /aria-pressed=\{selected\}/);
-  assert.match(
-    page,
-    /disabled=\{purchasing \|\| checking\}/,
-    "plan cards lock while a purchase runs or status is checking",
-  );
-  assert.match(
-    page,
-    /!restoring &&\s*!purchasing &&\s*!offline &&\s*!checking/,
-    "Restore waits for purchase, network and status",
-  );
-  assert.match(page, /id: "quarterly"/);
-  assert.match(page, /id: "annual"/);
+  assert.match(page, /tabIndex=\{selected \? 0 : -1\}/);
+  assert.match(page, /disabled=\{!purchaseReady\}/);
+  assert.match(page, /const purchaseReady =/);
+  assert.match(page, /!store\.purchaseBlocked/);
+  assert.match(page, /!selectedProductMissing/);
   assert.match(page, /t\.bestValue/);
   assert.match(page, /t\.subscribeWithPrice\(price\)/);
   assert.match(page, /t\.subscribe\b/);
-  assert.match(page, /t\.switchWithPrice\(planLabel, price\)/);
-  assert.match(page, /t\.switchTo\(planLabel\)/);
-  assert.match(page, /onPurchase\?\.\(plan\)/, "purchases carry the plan");
-  assert.doesNotMatch(page, /\$90|¥\d/, "the page never hardcodes a price");
-  // MembershipStatus has no plan field, so no fabricated Current plan/Renew.
-  assert.doesNotMatch(page, /t\.(currentPlan|renew)\b|"[^"\n]*Current plan[^"\n]*"/);
+  assert.match(page, /controller\.purchase\(plan\)/);
+  assert.doesNotMatch(page, /\$90|¥\d|\$300/, "the page never hardcodes a price");
 });
 
-test("the membership page shows CHECKING, Manage subscription and platform modes", () => {
+test("the membership page shows checking, processing, current plan and platform modes", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(page, /const checking = phase === "unknown";/);
-  assert.match(
-    page,
-    /checking \? t\.badgeChecking : active \? t\.badgePlus : t\.badgeFree/,
-  );
-  assert.match(
-    page,
-    /\{checking \? \(\s*checkFailed \? \([\s\S]*?role="alert">\s*\{t\.checkingFailed\}[\s\S]*?t\.checkingRetry[\s\S]*?\) : \(\s*<p className="membership-checking" role="status">\s*\{t\.checkingStatus\}\s*<\/p>\s*\)\s*\) : null\}/,
-  );
-  assert.match(page, /\{checking \? null : \(/);
-  assert.match(page, /await refreshMembership\(store, core\)/);
-  assert.match(page, /membershipRefreshFailed\(store\)/);
+  assert.match(page, /const top = membershipTopState\(store, now\);/);
+  assert.match(page, /top === "CHECKING" \|\| top === "CHECK_FAILED"/);
+  assert.match(page, /t\.checkingFailed/);
+  assert.match(page, /t\.checkingRetry/);
+  assert.match(page, /t\.checkingRetrying/);
+  assert.match(page, /void controller\.refreshNow\(\);/);
   assert.match(page, /const mobileStore = platform === "ios" \|\| platform === "android";/);
   assert.match(page, /t\.manageSubscription/);
   assert.match(page, /useDialogFocus\(manageOpen, manageDialogRef, closeManage\)/);
   assert.match(page, /t\.manageProduct/);
   assert.match(page, /t\.manageNote/);
-  assert.match(page, /t\.memberUntil\(untilLabel\)/);
+  assert.match(page, /t\.manageNoteAutoRenewOff/);
+  assert.match(page, /const fullUntil = until > 0 \? formatMembershipDateWithZone\(until, t\) : "";/);
+  assert.match(page, /t\.memberUntil\(fullUntil\)/);
   assert.match(page, /t\.manageClose/);
-  const manage = sliceBetween(
-    page,
-    "{manageOpen ? (",
-    "    </div>\n  );\n}",
-  );
-  assert.doesNotMatch(
-    manage,
-    /planAnnualLabel|planQuarterlyLabel|planPrice/,
-    "Manage dialog never invents the purchased plan",
-  );
+  assert.match(page, /formatMembershipRemaining\(until - now, t\)/);
+  const manage = sliceBetween(page, "{manageOpen ? (", "    </div>\n  );\n}");
+  assert.doesNotMatch(manage, /planAnnualLabel|planQuarterlyLabel/);
   assert.match(page, /t\.desktopNote/);
   assert.match(page, /t\.autoRenewNote/);
+  assert.match(page, /t\.renewUnknownNote/);
+  assert.match(page, /t\.processingValue/);
+  assert.match(page, /role="alert"/);
+  assert.match(page, /store\.notice === "membershipEnded"/);
 });
 
 test("membership styles keep warn tokens for values and 44/48 doc link targets", () => {
@@ -1282,11 +1344,6 @@ test("membership styles keep warn tokens for values and 44/48 doc link targets",
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
-  );
-  assert.equal(
-    css.match(/--accent-ink/g)?.length,
-    1,
-    "Accent ink appears only on the footer doc links",
   );
   assert.match(
     css,
@@ -1313,15 +1370,19 @@ test("membership styles keep warn tokens for values and 44/48 doc link targets",
     /\.plan-card\.selected\s*\{\s*border-color:\s*var\(--warn-ink\);/,
     "the selected plan takes the warn border",
   );
-  assert.doesNotMatch(
-    page,
-    /\$300|¥\d/,
-    "the page never hardcodes a price",
+  assert.match(css, /\.change-card\s*\{/);
+  assert.match(css, /\.membership-current-card\s*\{/);
+  assert.match(css, /\.membership-sync-card\s*\{/);
+  assert.match(
+    css,
+    /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.membership-sync-ring\s*\{\s*animation:\s*none;/,
+    "the sync ring respects reduced motion",
   );
+  assert.doesNotMatch(page, /\$300|¥\d/, "the page never hardcodes a price");
   assert.doesNotMatch(page, /membershipManageUrl|onManage/);
 });
 
-test("the membership footer renders the auto-renew note and doc links", () => {
+test("the membership footer renders the footer note and doc links", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
@@ -1330,10 +1391,13 @@ test("the membership footer renders the auto-renew note and doc links", () => {
     new URL("../src/SettingsScreen.tsx", import.meta.url),
     "utf8",
   );
+  assert.match(page, /const footerNote =/);
+  assert.match(page, /t\.renewUnknownNote/);
+  assert.match(page, /t\.autoRenewNote/);
   const footerAt = page.indexOf('<div className="membership-footer">');
   assert.ok(footerAt > 0, "membership footer exists");
   const footer = page.slice(footerAt);
-  assert.match(footer, /t\.autoRenewNote/);
+  assert.match(footer, /\{footerNote\}/);
   assert.match(footer, /\{onOpenDoc \? \(/);
   assert.match(footer, /onOpenDoc\("terms"\)/);
   assert.match(footer, /onOpenDoc\("privacy"\)/);
@@ -1379,7 +1443,7 @@ test("S5 About renders version (build) and the page opens in-app docs", () => {
 test("S6 paywall Subscribe is the primary button", () => {
   const upgradeButton = sliceBetween(
     paywallSource,
-    "{show.upgrade ? (",
+    "{free && show.upgrade ? (",
     ") : null}",
   );
   assert.match(upgradeButton, /className="primary"/);
@@ -1388,29 +1452,42 @@ test("S6 paywall Subscribe is the primary button", () => {
   assert.doesNotMatch(paywallSource, /buyWithPrice|addWithPrice|paywallPrice|membership-price/);
 });
 
-test("S6 Dismiss hides only the failure on screen", () => {
+test("S6 failures render as alerts from the shared store", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(page, /const lastErrorRef = useRef\(error\)/);
-  assert.match(page, /if \(error !== lastErrorRef\.current\)/);
-  assert.match(
-    page,
-    /if \(error !== lastErrorRef\.current\) \{\s*lastErrorRef\.current = error;\s*setDismissedError\(""\);/,
-    "a new failure clears the previous dismissal",
-  );
+  assert.match(page, /const errorText = store\.error/);
+  assert.match(page, /membershipErrorStrings\(store\.error\.code, t\.locale\)/);
+  assert.match(page, /role="alert"/);
+  const store = createMembershipStore();
+  store.setError({ scope: "purchase", code: "PURCHASE_FAILED" });
+  assert.equal(store.error?.code, "PURCHASE_FAILED");
+  assert.equal(store.purchaseBlocked, false);
 });
 
-test("S6 unknown entitlement shows CHECKING and blocks purchase and Restore", () => {
+test("unknown entitlement is CHECKING and blocks purchase and Restore", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(page, /const phase = membershipPhase\(snapshot, Date\.now\(\)\)/);
-  assert.match(page, /const checking = phase === "unknown";/);
-  assert.match(page, /const active = phase === "active";/);
-  assert.match(page, /!checking/);
+  assert.match(page, /const top = membershipTopState\(store, now\);/);
+  assert.match(page, /top === "CHECKING" \|\| top === "CHECK_FAILED"/);
+  assert.match(page, /top === "FREE" \?/);
+  assert.match(page, /top === "PLUS" && status \?/);
+  const store = createMembershipStore();
+  assert.equal(membershipTopState(store, 10), "CHECKING");
+  store.beginPendingHydration();
+  store.apply(status({ active: false, until: 0, tier: "", source: "" }), 1_000);
+  assert.equal(
+    membershipTopState(store, 1_000),
+    "CHECKING",
+    "a cached FREE answer waits for the pending hydrate",
+  );
+  store.completePendingHydration({ pending: false, count: 0 });
+  assert.equal(membershipTopState(store, 1_000), "FREE");
+  store.failPendingHydration();
+  assert.equal(membershipTopState(store, 1_000), "CHECK_FAILED");
   const settings = readFileSync(
     new URL("../src/SettingsScreen.tsx", import.meta.url),
     "utf8",
@@ -1420,13 +1497,12 @@ test("S6 unknown entitlement shows CHECKING and blocks purchase and Restore", ()
   assert.match(settings, /membershipT\.checkingValue/);
 });
 
-
 test("the paywall captures the opener before useDialogFocus and ignores body", () => {
   const paywall = readFileSync(
     new URL("../src/MembershipPaywall.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(paywall, /import \{ useLayoutEffect, useRef \} from "react";/);
+  assert.match(paywall, /useLayoutEffect/);
   assert.match(paywall, /const openerRef = useRef<HTMLElement \| null>\(null\);/);
   assert.match(paywall, /const openerCapturedRef = useRef\(false\);/);
   assert.match(paywall, /if \(!openerCapturedRef\.current\) \{\s*openerCapturedRef\.current = true;/);
@@ -1477,7 +1553,7 @@ test("the plan radiogroup uses roving tabindex and arrow keys", () => {
   assert.match(page, /tabIndex=\{selected \? 0 : -1\}/);
   assert.match(page, /data-plan=\{id\}/);
   assert.match(page, /membershipPlanForArrow\(event\.key, plan\)/);
-  assert.match(page, /function pickPlanFromKey\(event: KeyboardEvent<HTMLDivElement>\) \{\s*if \(purchasing \|\| checking\) \{\s*return;\s*\}/);
+  assert.match(page, /function pickPlanFromKey\(event: KeyboardEvent<HTMLDivElement>\) \{\s*if \(!purchaseReady \|\| top !== "FREE"\) \{\s*return;\s*\}/);
   assert.match(page, /event\.preventDefault\(\);/);
   assert.match(page, /group\.querySelector<HTMLButtonElement>\(`\[data-plan="\$\{next\}"\]`\)\?\.focus\(\);/);
 });
@@ -1510,7 +1586,6 @@ test("a failed first membership read offers retry instead of endless CHECKING", 
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(page, /membershipRefreshFailed/);
   assert.match(page, /t\.checkingFailed/);
   assert.match(page, /t\.checkingRetry/);
   assert.match(page, /t\.checkingRetrying/);
@@ -1521,7 +1596,7 @@ test("a failed first membership read offers retry instead of endless CHECKING", 
   );
   assert.match(paywall, /checkingFailed = false/);
   assert.match(paywall, /onRetry\?/);
-  assert.match(paywall, /onRetry \? \(/);
+  assert.match(paywall, /if \(onRetry\) \{/);
   assert.match(paywall, /t\.checkingFailed/);
 });
 
@@ -1542,13 +1617,13 @@ test("checking hides purchase wiring notes and touch targets cover 44/48", () =>
     new URL("../src/styles.css", import.meta.url),
     "utf8",
   );
-  assert.match(page, /\{!canPurchase && !checking \?/);
-  assert.match(page, /\{!checking && typeof onRestore !== "function" \?/);
-  assert.match(paywall, /\{!checking && typeof onRestore !== "function" \?/);
+  assert.match(page, /\{!canPurchase \? \(\s*<p className="membership-note">\{t\.purchaseUnavailable\}/);
+  assert.match(page, /t\.restoreHint/);
+  assert.match(paywall, /\{free && typeof onRestore !== "function" \? \(/);
   assert.match(
     paywall,
-    /\{checking \? \([\s\S]*?\) : \(\s*<>\s*\{offline \?/,
-    "checking branch owns the only status note; wiring notes stay in non-checking",
+    /\{checking \? \(\s*checkFailed \? \([\s\S]*?\) : \(/,
+    "checking branch owns the check copy",
   );
   assert.match(
     membershipCss,

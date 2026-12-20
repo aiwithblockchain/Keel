@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  PendingMembershipSummary,
   PendingPurchaseTransaction,
   PurchaseAdapter,
   PurchaseProduct,
@@ -25,6 +26,13 @@ import { membershipProductIdList } from "./membershipConfig.ts";
 
 /** Shell event emitted after unlock/network-enable or a new verified update. */
 export const PURCHASES_PENDING_EVENT = "keel:purchases-pending";
+
+type PendingMembershipLastError = "INVALID_INPUT" | "MEMBERSHIP_CONFLICT";
+
+/** Narrow local view until the shared contract adds `lastError`. */
+type PendingMembershipSummaryWithError = PendingMembershipSummary & {
+  lastError?: PendingMembershipLastError;
+};
 
 /** The Tauri call the purchases layer needs; injectable so tests can fake IPC. */
 export interface PurchasesRuntime {
@@ -60,6 +68,35 @@ export function createIosPurchases(
     },
     restore() {
       return runtime.invoke<PurchaseRestoreResult>("purchases_restore");
+    },
+    async pendingMembership() {
+      const summary = await runtime.invoke<PendingMembershipSummaryWithError>(
+        "purchases_pending_membership",
+      );
+      const lastError =
+        summary.lastError === "INVALID_INPUT" ||
+        summary.lastError === "MEMBERSHIP_CONFLICT"
+          ? summary.lastError
+          : undefined;
+      const mapped: PendingMembershipSummaryWithError = {
+        pending: summary.pending === true,
+        count: summary.count,
+        ...(summary.kind !== undefined ? { kind: summary.kind } : {}),
+        ...(summary.productId !== undefined
+          ? { productId: summary.productId }
+          : {}),
+        ...(summary.fromEntitlement !== undefined
+          ? { fromEntitlement: summary.fromEntitlement }
+          : {}),
+        ...(summary.startedAt !== undefined
+          ? { startedAt: summary.startedAt }
+          : {}),
+        ...(summary.retryAfterMs !== undefined
+          ? { retryAfterMs: summary.retryAfterMs }
+          : {}),
+        ...(lastError !== undefined ? { lastError } : {}),
+      };
+      return mapped;
     },
     async manageSubscriptions() {
       await runtime.invoke("purchases_manage");

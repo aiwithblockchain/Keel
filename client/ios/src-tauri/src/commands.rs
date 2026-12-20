@@ -2,7 +2,7 @@ use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
 use keel_contracts::address::{AddressValidateRequest, AddressValidateResponse};
 use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
-use keel_contracts::error::CommandError;
+use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::media::{
     MediaAckRequest, MediaAckResponse, MediaCancelRequest, MediaCancelResponse,
     MediaDownloadRequest, MediaDownloadResponse, MediaUploadRequest, MediaUploadResponse,
@@ -28,6 +28,7 @@ use keel_contracts::vault::{
     VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
     VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
+use keel_session::messaging::clock::Clock as _;
 use keel_session::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 use tauri::State;
 use zeroize::Zeroizing;
@@ -35,7 +36,9 @@ use zeroize::Zeroizing;
 use crate::core::CoreState;
 use crate::permissions;
 use crate::purchases::{
-    PendingPurchaseTransaction, PurchaseProduct, PurchaseRestoreResult, PurchaseResult,
+    PacedSubmitOutcome, PendingAttempt, PendingMembershipContext, PendingMembershipSummary,
+    PendingPurchaseTransaction, PendingStoreUpdate, PurchaseProduct, PurchaseRestoreResult,
+    PurchaseResult,
 };
 
 /// Bridge payload for `media_pick_image`: path, preview path, mime, width,
@@ -113,27 +116,71 @@ pub async fn membership_app_account_token(
     state.membership_app_account_token().await
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "camelCase")]
 pub async fn membership_submit_appstore(
     state: State<'_, CoreState>,
     request: AppStoreVerifyRequest,
+    context: Option<PendingMembershipContext>,
 ) -> Result<MembershipStatus, CommandError> {
-    let outcome = state.membership_submit_appstore(request.clone()).await;
-    let mut staged = false;
-    if let Ok(data_dir) = state.app_data_dir() {
-        match crate::purchases::record_submission_outcome(&data_dir, &request, &outcome) {
-            Ok(value) => staged = value,
-            Err(_) => crate::core::log_warn("membership pending store update failed"),
+    // `context` is shell-local pending metadata only; it is never added to the
+    // request body forwarded to the kernel/server.
+    let context = crate::purchases::validate_pending_context(context)?;
+    // Capture the account tag, replay generation and wipe epoch when the
+    // submission starts so a logout/switch/wipe during the await can never
+    // attribute the outcome to a new account or resurrect a wiped store.
+    let account_tag = state.current_account_tag().await;
+    let expected_generation = crate::purchases::replay_generation();
+    let data_dir = state.app_data_dir().ok();
+    let wipe_epoch = data_dir
+        .as_deref()
+        .map(crate::purchases::pending_wipe_epoch)
+        .unwrap_or(0);
+    if let Some(data_dir) = data_dir.as_deref() {
+        if crate::purchases::clear_last_error(data_dir, account_tag.as_deref()).is_err() {
+            crate::core::log_warn("membership pending last error clear failed");
         }
     }
-    // Finish only after the server outcome is known or the retryable failure
-    // is durably staged; a store failure leaves the transaction unfinished for
-    // StoreKit redelivery.
-    if crate::purchases::should_finish_submission(&outcome, staged) {
+    let outcome = match crate::purchases::submit_appstore_paced(
+        state.inner(),
+        request.clone(),
+        account_tag.as_deref(),
+        expected_generation,
+    )
+    .await
+    {
+        PacedSubmitOutcome::Done(outcome) => outcome,
+        PacedSubmitOutcome::Superseded => {
+            return Err(CommandError::new(ErrorCode::VaultLocked));
+        }
+    };
+    let record = match data_dir.as_deref() {
+        Some(data_dir) => {
+            let now_ms = keel_session::messaging::clock::SystemClock::new().now_ms();
+            crate::purchases::record_submission_outcome(
+                data_dir,
+                &request,
+                PendingAttempt {
+                    account_tag: account_tag.as_deref(),
+                    context: context.as_ref(),
+                    now_ms,
+                    wipe_epoch,
+                },
+                &outcome,
+            )
+        }
+        None => Err(crate::error::internal()),
+    };
+    if record.is_err() {
+        crate::core::log_warn("membership pending store update failed");
+    }
+    // Finish only after the server outcome is known and the pending store is
+    // consistent (entry cleared, or retryable failure durably staged); any
+    // store failure leaves the transaction unfinished for StoreKit redelivery.
+    if crate::purchases::should_finish_submission(&outcome, &record) {
         crate::purchases::finish_submission(&request).await;
     }
-    if staged {
-        crate::purchases::request_replay(state.inner().clone());
+    if matches!(record, Ok(PendingStoreUpdate::Staged)) {
+        crate::purchases::schedule_replay(state.inner().clone());
     }
     outcome
 }
@@ -149,6 +196,19 @@ pub async fn purchases_products(
     crate::purchases::products(product_ids).await
 }
 
+/// Clears the retained permanent failure code for the current account when a
+/// new purchase/restore flow starts. Best effort: a store failure never blocks
+/// the StoreKit flow, and no sensitive data is logged.
+async fn clear_pending_last_error(state: &CoreState) {
+    let Ok(data_dir) = state.app_data_dir() else {
+        return;
+    };
+    let account_tag = state.current_account_tag().await;
+    if crate::purchases::clear_last_error(&data_dir, account_tag.as_deref()).is_err() {
+        crate::core::log_warn("membership pending last error clear failed");
+    }
+}
+
 /// StoreKit purchase with the server-issued app account token. The token is
 /// wrapped in `Zeroizing` after IPC, validated before crossing FFI, and never
 /// logged; vault lock and the closed network gate fail closed.
@@ -159,6 +219,7 @@ pub async fn purchases_purchase(
     app_account_token: String,
 ) -> Result<PurchaseResult, CommandError> {
     state.ensure_purchases_available()?;
+    clear_pending_last_error(state.inner()).await;
     crate::purchases::purchase(product_id, Zeroizing::new(app_account_token)).await
 }
 
@@ -170,6 +231,7 @@ pub async fn purchases_restore(
     state: State<'_, CoreState>,
 ) -> Result<PurchaseRestoreResult, CommandError> {
     state.ensure_purchases_available()?;
+    clear_pending_last_error(state.inner()).await;
     let result = crate::purchases::restore().await?;
     crate::purchases::request_replay(state.inner().clone());
     Ok(result)
@@ -190,6 +252,20 @@ pub async fn purchases_pending_transactions(
 ) -> Result<Vec<PendingPurchaseTransaction>, CommandError> {
     state.ensure_purchases_available()?;
     crate::purchases::pending_transactions().await
+}
+
+/// Read-only pending-membership summary for first-screen hydration. Does not
+/// consume/delete entries and never exposes transaction ids/address/token.
+/// A pending answer also pokes the replay loop (user-query trigger).
+#[tauri::command]
+pub async fn purchases_pending_membership(
+    state: State<'_, CoreState>,
+) -> Result<PendingMembershipSummary, CommandError> {
+    let summary = state.purchases_pending_membership().await?;
+    if summary.pending {
+        crate::purchases::request_replay(state.inner().clone());
+    }
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -574,18 +650,21 @@ pub async fn permission_get(
     .map_err(|_| crate::error::internal())
 }
 
-/// Prompts only for the camera here; notifications have one gated prompt
+/// Prompts for camera and microphone. Notifications have one gated prompt
 /// entry through `push_set_enabled(true)` (the TS adapter calls that directly),
-/// so this command never duplicates or swallows that path. Every other kind
-/// returns its read-only state.
+/// so this command passes `push_capability_available = true` and only re-reads
+/// notification state; `faceId` is read-only and never prompted.
 #[tauri::command]
 pub async fn permission_request(
     state: State<'_, CoreState>,
     kind: String,
 ) -> Result<(String, String, bool, bool), CommandError> {
     let biometric = state.permission_biometric();
+    // This shell registers `push_set_enabled` in both handler lists, so the
+    // D31-gated push command is always the sole notification prompt entry.
+    let push_capability_available = true;
     tauri::async_runtime::spawn_blocking(move || {
-        permissions::request_permission(&kind, biometric).into_tuple()
+        permissions::request_permission(&kind, biometric, push_capability_available).into_tuple()
     })
     .await
     .map_err(|_| crate::error::internal())
@@ -624,8 +703,10 @@ pub async fn biometry_kind() -> Result<String, CommandError> {
     Ok(kind.to_owned())
 }
 
-/// Opens the app's page in system Settings. `true` means the page opened, not
-/// that the permission changed.
+/// Opens the target's page in system Settings (`notifications` uses the
+/// official iOS 16+ notification-settings URL with app-settings fallback;
+/// everything else uses the app settings page). `true` means the page opened,
+/// not that the permission changed.
 #[tauri::command]
 pub async fn open_app_settings(target: Option<String>) -> Result<bool, CommandError> {
     tauri::async_runtime::spawn_blocking(move || permissions::open_settings(target.as_deref()))

@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { PermissionState } from "@keel/contracts";
+
 import {
+  isMissingPushCommandError,
   permissionState,
   toBiometryKind,
+  toNotificationPermission,
   toPermissionKind,
   toPermissionStatus,
 } from "./platform.ts";
@@ -69,5 +73,81 @@ test("biometry kind passes only the contract literals", () => {
     {},
   ]) {
     assert.equal(toBiometryKind(raw), "none");
+  }
+});
+
+test("notification permission maps contract statuses onto three push states", () => {
+  const state = (status: PermissionState["status"]): PermissionState => ({
+    kind: "notifications",
+    status,
+    supported: true,
+    canRequest: status === "notDetermined",
+  });
+  assert.equal(toNotificationPermission(state("granted")), "granted");
+  assert.equal(toNotificationPermission(state("limited")), "granted");
+  assert.equal(toNotificationPermission(state("denied")), "denied");
+  assert.equal(toNotificationPermission(state("restricted")), "denied");
+  assert.equal(toNotificationPermission(state("notDetermined")), "undetermined");
+  assert.equal(toNotificationPermission(state("unknown")), "undetermined");
+});
+
+test("microphone, faceId and cellularData rebuild supported contract rows", () => {
+  assert.deepEqual(
+    permissionState("microphone", "notDetermined", true, true, "microphone"),
+    {
+      kind: "microphone",
+      status: "notDetermined",
+      supported: true,
+      canRequest: true,
+    },
+  );
+  // Face ID hidden on non-Face-ID hardware.
+  assert.deepEqual(
+    permissionState("faceId", "unknown", false, false, "faceId"),
+    {
+      kind: "faceId",
+      status: "unknown",
+      supported: false,
+      canRequest: false,
+    },
+  );
+  // Cellular data is informational only; the shell still reports supported.
+  assert.deepEqual(
+    permissionState("cellularData", "restricted", true, false, "cellularData"),
+    {
+      kind: "cellularData",
+      status: "restricted",
+      supported: true,
+      canRequest: false,
+    },
+  );
+  // Photos stays unsupported so its row is hidden.
+  assert.equal(
+    permissionState("photos", "unknown", false, false, "photos").supported,
+    false,
+  );
+});
+
+test("only a missing push command may fall back to the permission bridge", () => {
+  for (const error of [
+    "Command push_set_enabled not found",
+    "unknown command push_set_enabled",
+    new Error("Command push_set_enabled does not exist"),
+    { message: "push_set_enabled: not found" },
+  ]) {
+    assert.equal(isMissingPushCommandError(error), true, String(error));
+  }
+  for (const error of [
+    "VAULT_LOCKED",
+    "NETWORK_GATE_CLOSED",
+    "permission denied",
+    "Command permission_get not found",
+    "",
+    null,
+    undefined,
+    {},
+    new Error("push_set_enabled failed"),
+  ]) {
+    assert.equal(isMissingPushCommandError(error), false, String(error));
   }
 });

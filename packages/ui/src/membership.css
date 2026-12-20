@@ -273,3 +273,264 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   gap: 8px;
   margin-left: auto;
 }
+
+/* High-fidelity membership states: waiting/processing, current plan, pending
+   change, and restore entry. All colors come from semantic tokens. */
+
+.membership-badge.processing {
+  border-color: var(--accent-border-strong);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+}
+
+.membership-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--accent-border);
+  border-radius: 12px;
+  background: var(--accent-dim);
+  padding: 10px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.membership-sync-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 16px;
+}
+
+.membership-sync-ring {
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent-ink);
+  border-radius: 999px;
+  animation: membership-sync-spin 1s linear infinite;
+}
+
+@keyframes membership-sync-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .membership-sync-ring {
+    animation: none;
+    border-top-color: var(--accent-ink);
+  }
+}
+
+.membership-sync-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.membership-sync-sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-body);
+}
+
+.membership-sync-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.membership-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+.membership-dismiss {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.membership-restore-link {
+  align-self: center;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.membership-restore-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.membership-current-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--warn-ink);
+  border-radius: 14px;
+  background: var(--warn-dim);
+  padding: 15px;
+}
+
+.membership-current-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.membership-current-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.membership-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.membership-pill.on {
+  border-color: var(--accent-border-strong);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+}
+
+.membership-pill.off {
+  border-color: var(--warn-ink);
+  background: var(--warn-dim);
+  color: var(--warn-ink);
+}
+
+.membership-current-plan {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--warn-ink);
+}
+
+.membership-current-until {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.membership-remaining {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.membership-manage-button {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 14px;
+}
+
+.change-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 15px;
+}
+
+.change-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.change-card-head strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.change-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-ink);
+  color: var(--warn-ink);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.change-tag.pending {
+  border-color: var(--accent-border-strong);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+}
+
+.change-card > button {
+  min-height: 44px;
+}
+
+html.keel-platform-android .membership-dismiss,
+html.keel-platform-android .membership-manage-button,
+html.keel-platform-android .change-card > button {
+  min-height: 48px;
+}
+
+.change-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-body);
+}
+
+.change-rules {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}

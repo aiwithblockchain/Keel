@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type {
+  PendingMembershipSummary,
   PendingPurchaseTransaction,
   PurchaseProduct,
   PurchaseRestoreResult,
@@ -98,6 +99,136 @@ test("iOS purchase adapter invokes the shell purchase commands", async () => {
     { command: "purchases_pending_transactions", args: undefined },
     { command: "purchases_manage", args: undefined },
   ]);
+});
+
+test("iOS purchase adapter passes through restore cancellation and pending summaries", async () => {
+  const { runtime, calls } = fakeRuntime(async (command) => {
+    switch (command) {
+      case "purchases_restore":
+        return {
+          transactionIds: [],
+          originalTransactionIds: [],
+          cancelled: true,
+        } satisfies PurchaseRestoreResult;
+      case "purchases_pending_membership":
+        return {
+          pending: true,
+          count: 2,
+          kind: "switch",
+          productId: "keel.membership.annual",
+          fromEntitlement: "plus",
+          startedAt: 1730000000000,
+          retryAfterMs: 60000,
+        } satisfies PendingMembershipSummary;
+      default:
+        return null;
+    }
+  });
+  const purchases = createIosPurchases(runtime);
+  assert.deepEqual(await purchases.restore(), {
+    transactionIds: [],
+    originalTransactionIds: [],
+    cancelled: true,
+  });
+  assert.deepEqual(await purchases.pendingMembership?.(), {
+    pending: true,
+    count: 2,
+    kind: "switch",
+    productId: "keel.membership.annual",
+    fromEntitlement: "plus",
+    startedAt: 1730000000000,
+    retryAfterMs: 60000,
+  });
+  assert.deepEqual(calls, [
+    { command: "purchases_restore", args: undefined },
+    { command: "purchases_pending_membership", args: undefined },
+  ]);
+
+  const empty = fakeRuntime(async (command) => {
+    assert.equal(command, "purchases_pending_membership");
+    return { pending: false, count: 0 } satisfies PendingMembershipSummary;
+  });
+  assert.deepEqual(await createIosPurchases(empty.runtime).pendingMembership?.(), {
+    pending: false,
+    count: 0,
+  });
+
+  type PendingSummaryWithError = PendingMembershipSummary & {
+    lastError?: "INVALID_INPUT" | "MEMBERSHIP_CONFLICT";
+  };
+  const withError = fakeRuntime(async (command) => {
+    assert.equal(command, "purchases_pending_membership");
+    return {
+      pending: false,
+      count: 0,
+      lastError: "MEMBERSHIP_CONFLICT",
+    } satisfies PendingSummaryWithError;
+  });
+  assert.deepEqual(
+    await createIosPurchases(withError.runtime).pendingMembership?.(),
+    { pending: false, count: 0, lastError: "MEMBERSHIP_CONFLICT" },
+  );
+  const unknownError = fakeRuntime(async (command) => {
+    assert.equal(command, "purchases_pending_membership");
+    return {
+      pending: false,
+      count: 0,
+      lastError: "SOMETHING_ELSE",
+    } as unknown as PendingSummaryWithError;
+  });
+  assert.deepEqual(
+    await createIosPurchases(unknownError.runtime).pendingMembership?.(),
+    { pending: false, count: 0 },
+  );
+});
+
+test("iOS core client forwards local submit context only when provided", async () => {
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const previous = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        if (command === "plugin:event|listen") {
+          return 1;
+        }
+        if (command === "membership_submit_appstore") {
+          return { active: false, until: 0, tier: "", source: "" };
+        }
+        return null;
+      },
+      transformCallback: () => 1,
+      unregisterCallback: () => undefined,
+      convertFileSrc: (path: string) => path,
+    },
+  };
+  try {
+    const { createIosCoreClient } = await import("./core.ts");
+    const client = createIosCoreClient();
+    const context = {
+      kind: "purchase" as const,
+      productId: "keel.membership.annual",
+      fromEntitlement: "free" as const,
+    };
+    await client.membershipSubmitAppstore({ transactionId: "200" }, context);
+    await client.membershipSubmitAppstore({ originalTransactionId: "100" });
+    const submits = calls.filter(
+      (call) => call.command === "membership_submit_appstore",
+    );
+    assert.deepEqual(submits[0]?.args, {
+      request: { transactionId: "200" },
+      context,
+    });
+    assert.deepEqual(submits[1]?.args, {
+      request: { originalTransactionId: "100" },
+    });
+  } finally {
+    if (previous === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = previous;
+    }
+  }
 });
 
 test("iOS purchase adapter forwards pending notifications and cleans up listeners", async () => {

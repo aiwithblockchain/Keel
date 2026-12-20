@@ -9,96 +9,215 @@ import {
 
 import type { PlatformKind } from "@keel/contracts";
 
-import { useMembership } from "./CoreProvider.tsx";
+import { useMembership, useMembershipController } from "./CoreProvider.tsx";
 import { useDialogFocus } from "./dialogFocus.ts";
 import "./membership.css";
 import {
-  formatMembershipDate,
+  formatMembershipDateWithZone,
+  formatMembershipRemaining,
+  membershipErrorStrings,
   type MembershipStrings,
 } from "./membershipI18n.ts";
 import {
   membershipPhase,
   membershipPlanForArrow,
-  membershipRefreshFailed,
-  refreshMembership,
+  membershipPlanForProductId,
+  membershipStoreKitManaged,
+  membershipTierPlan,
+  membershipTopState,
+  type MembershipOperationPhase,
+  type MembershipPlanName,
+  type MembershipProductPrices,
+  type MembershipStore,
 } from "./membershipState.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /** The two auto-renewing plans; both grant access until the period ends. */
-export type MembershipPlan = "quarterly" | "annual";
+export type MembershipPlan = MembershipPlanName;
 
 /** Store display prices, one per plan; absent means "do not show a price". */
-export type MembershipProducts = Partial<
-  Record<MembershipPlan, { displayPrice: string } | null>
->;
+export type MembershipProducts = MembershipProductPrices;
 
-const DAY_MS = 86_400_000;
+const PLAN_ORDER: MembershipPlanName[] = ["annual", "quarterly"];
+
+function planName(t: MembershipStrings, plan: MembershipPlanName): string {
+  return plan === "annual" ? t.planAnnualLabel : t.planQuarterlyLabel;
+}
+
+function processingCopy(
+  t: MembershipStrings,
+  operation: MembershipStore["operation"],
+): {
+  title: string;
+  sub: string;
+  leave: string;
+  steps: boolean;
+  authNote: boolean;
+  dismiss: boolean;
+} {
+  if (!operation) {
+    return {
+      title: t.processingValue,
+      sub: "",
+      leave: "",
+      steps: false,
+      authNote: false,
+      dismiss: false,
+    };
+  }
+  const phase: MembershipOperationPhase = operation.phase;
+  if (phase === "AWAITING_APPROVAL") {
+    return {
+      title: t.awaitingTitle,
+      sub: t.awaitingSub,
+      leave: t.awaitingDismissHint,
+      steps: false,
+      authNote: false,
+      dismiss: true,
+    };
+  }
+  if (phase === "RESTORING") {
+    return {
+      title: t.restoring,
+      sub: t.restoreAuthNote,
+      leave: "",
+      steps: false,
+      authNote: true,
+      dismiss: false,
+    };
+  }
+  if (phase === "PURCHASING") {
+    return {
+      title: t.purchasing,
+      sub: "",
+      leave: "",
+      steps: false,
+      authNote: false,
+      dismiss: false,
+    };
+  }
+  if (operation.kind === "restore") {
+    return {
+      title: t.restoreStagedNotice,
+      sub: t.restoreStagedSub,
+      leave: t.confirmingLeave,
+      steps: false,
+      authNote: false,
+      dismiss: false,
+    };
+  }
+  if (operation.kind === "switch" || operation.fromEntitlement === "plus") {
+    const target = operation.targetPlan;
+    return {
+      title:
+        target === "quarterly"
+          ? t.switchingConfirmQuarterly
+          : t.switchingConfirmAnnual,
+      sub: t.switchingConfirmSub,
+      leave: t.confirmingLeave,
+      steps: false,
+      authNote: false,
+      dismiss: false,
+    };
+  }
+  return {
+    title: t.confirmingTitle,
+    sub: t.confirmingSub,
+    leave: t.confirmingLeave,
+    steps: true,
+    authNote: false,
+    dismiss: false,
+  };
+}
 
 /**
- * Settings › Membership. Auto-renewing plan cards, status and manage dialog
- * render from the cached entitlement plus props; price and purchase wiring
- * stay with the host (the page never composes a price). It refreshes on open
- * and offers a retry when the first read fails without a cached answer.
+ * Settings › Membership. State-first page: FREE offers the two plans and the
+ * restore text entry; FREE-layer operations use a lightweight PROCESSING page
+ * with no purchase CTA; PLUS keeps the current plan card during switches and
+ * offers at most one plan-change entry.
  */
 export function MembershipPage({
-  core,
+  core: _core,
   t,
   platform,
   canPurchase,
   products = null,
   offline = false,
-  purchasing = false,
-  restoring = false,
-  error = "",
-  restoreError = "",
-  restoreResult = null,
-  notice = "",
-  onPurchase,
-  onRestore,
-  onOpenStoreSubscriptions,
   onOpenDoc,
   backRef,
 }: {
-  core: VaultCoreClient;
+  core?: VaultCoreClient;
   t: MembershipStrings;
   platform: PlatformKind;
   canPurchase: boolean;
   /** Store products keyed by plan; only `displayPrice` is read. */
   products?: MembershipProducts | null;
   offline?: boolean;
-  purchasing?: boolean;
-  restoring?: boolean;
-  /** Localized purchase failure text; empty when nothing failed. */
-  error?: string;
-  /** Localized restore failure text; empty when nothing failed. */
-  restoreError?: string;
-  restoreResult?: "restored" | "none" | null;
-  /** Localized pending/staged purchase or restore notice; empty hides it. */
-  notice?: string;
-  onPurchase?: (plan: MembershipPlan) => void;
-  onRestore?: () => void;
-  onOpenStoreSubscriptions?: () => void;
   onOpenDoc?: (doc: "terms" | "privacy") => void;
   /** Settings owns system back; an open Manage dialog closes before the page. */
   backRef?: { current: (() => boolean) | null };
 }) {
   const store = useMembership();
-  const snapshot = useSyncExternalStore(
-    store.subscribe,
-    store.getSnapshot,
-    store.getSnapshot,
-  );
+  const controller = useMembershipController();
+  useSyncExternalStore(store.subscribe, store.getVersion, store.getVersion);
+  const snapshot = store.getSnapshot();
+  const operation = store.operation;
   const [plan, setPlan] = useState<MembershipPlan>("annual");
-  const [dismissedError, setDismissedError] = useState("");
-  const [checkFailed, setCheckFailed] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [checkingRetry, setCheckingRetry] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const manageDialogRef = useRef<HTMLDivElement | null>(null);
   const manageReturnRef = useRef<HTMLElement | null>(null);
-  const lastErrorRef = useRef(error);
-  const refreshSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useDialogFocus(manageOpen, manageDialogRef, closeManage);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void controller.refreshNow();
+    if (canPurchase) {
+      void controller.loadProducts();
+    }
+    return () => {
+      mountedRef.current = false;
+      controller.dismissBanner();
+    };
+  }, [canPurchase, controller]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const next = Date.now();
+      setNow(next);
+      store.expireIfDue(next);
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [store]);
+
+  // Local expiry tick keeps the date/remaining text and FREE transition exact
+  // even before the confirmation/refresh request returns.
+  const untilMs = snapshot?.status.until ?? 0;
+  useEffect(() => {
+    if (untilMs <= Date.now()) {
+      return;
+    }
+    const delay = Math.min(
+      Math.max(0, untilMs - Date.now()),
+      86_400_000,
+    );
+    const timer = setTimeout(() => {
+      const next = Date.now();
+      setNow(next);
+      store.expireIfDue(next);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [store, untilMs, now]);
+
+  useEffect(() => {
+    if (!store.banner) {
+      return;
+    }
+    const timer = setTimeout(() => controller.dismissBanner(), 4_000);
+    return () => clearTimeout(timer);
+  }, [controller, store.banner]);
 
   useEffect(() => {
     if (!backRef) {
@@ -123,54 +242,97 @@ export function MembershipPage({
     [],
   );
 
-  // Dismiss hides only the failure that was on screen. A new failure (even
-  // with the same text, once the host clears and re-sets the prop) resets the
-  // dismissal so it is shown again.
-  useEffect(() => {
-    if (error !== lastErrorRef.current) {
-      lastErrorRef.current = error;
-      setDismissedError("");
-    }
-  }, [error]);
-
-  const phase = membershipPhase(snapshot, Date.now());
-  const checking = phase === "unknown";
-  const active = phase === "active";
-  const mobileStore = platform === "ios" || platform === "android";
-  const untilMs = snapshot && snapshot.status.until > 0
-    ? snapshot.status.until
-    : 0;
-  const untilLabel = untilMs > 0 ? formatMembershipDate(untilMs) : undefined;
-  const daysLeft = untilMs > 0 ? Math.ceil((untilMs - Date.now()) / DAY_MS) : 0;
-  const endingSoon = active && daysLeft > 0 && daysLeft <= 7;
-
   const runRefresh = useCallback(async () => {
-    const seq = ++refreshSeqRef.current;
     setCheckingRetry(true);
     try {
-      await refreshMembership(store, core);
-    } catch {
-      // refreshMembership records its failure streak; show the retry state.
+      await controller.retryStatus();
+    } finally {
+      if (mountedRef.current) {
+        setCheckingRetry(false);
+      }
     }
-    if (!mountedRef.current || refreshSeqRef.current !== seq) {
-      return;
-    }
-    setCheckFailed(membershipRefreshFailed(store));
-    setCheckingRetry(false);
-  }, [store, core]);
+  }, [controller]);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    void runRefresh();
-    return () => {
-      mountedRef.current = false;
-    };
-  }, [runRefresh]);
-
-  const planPrice = (id: MembershipPlan): string | null =>
+  const phase = membershipPhase(snapshot, now);
+  const top = membershipTopState(store, now);
+  const active = phase === "active";
+  const mobileStore = platform === "ios" || platform === "android";
+  const iosStore = platform === "ios";
+  const status = snapshot?.status;
+  const until = status && status.until > 0 ? status.until : 0;
+  const fullUntil = until > 0 ? formatMembershipDateWithZone(until, t) : "";
+  const remaining =
+    until > now ? formatMembershipRemaining(until - now, t) : "";
+  const currentPlan = membershipTierPlan(status?.tier);
+  const managed =
+    iosStore && active && status
+      ? membershipStoreKitManaged(status, now, controller.products)
+      : false;
+  const otherPlan: MembershipPlanName | null =
+    currentPlan === "annual"
+      ? "quarterly"
+      : currentPlan === "quarterly"
+        ? "annual"
+        : null;
+  const serverHasPending =
+    typeof status?.pendingProductId === "string" &&
+    status.pendingProductId.length > 0;
+  const serverPendingPlan = membershipPlanForProductId(
+    status?.pendingProductId,
+    controller.products,
+  );
+  const localPending = store.pendingPlanChange;
+  const pendingTarget = !currentPlan
+    ? null
+    : ((serverPendingPlan && serverPendingPlan !== currentPlan
+        ? serverPendingPlan
+        : null) ??
+      (localPending && localPending.targetTier !== currentPlan
+        ? localPending.targetTier
+        : null));
+  const planPrice = (id: MembershipPlanName): string | null =>
     products?.[id]?.displayPrice ?? null;
   const price = planPrice(plan);
-  const failure = error && error !== dismissedError ? error : "";
+  const selectedProductMissing =
+    controller.products !== null && !controller.products[plan];
+  const errorText = store.error
+    ? membershipErrorStrings(store.error.code, t.locale)
+    : "";
+  const noticeText =
+    store.notice === "membershipEnded"
+      ? t.membershipEnded
+      : store.notice === "awaitingNotApproved"
+        ? active
+          ? t.awaitingNotApprovedSwitch
+          : t.awaitingNotApproved
+        : store.notice === "restoreNone"
+          ? t.restoreNone
+          : "";
+  const bannerText =
+    store.banner === "welcome"
+      ? t.welcomeBanner
+      : store.banner === "restored"
+        ? t.restored
+        : store.banner === "active"
+          ? t.restoreActive
+          : "";
+  const purchaseReady =
+    mobileStore &&
+    canPurchase &&
+    top === "FREE" &&
+    !offline &&
+    !operation &&
+    !checkingRetry &&
+    !store.purchaseBlocked &&
+    !selectedProductMissing;
+  const restoreReady =
+    mobileStore &&
+    canPurchase &&
+    top === "FREE" &&
+    !offline &&
+    !operation &&
+    !checkingRetry;
+  const processing = operation ? processingCopy(t, operation) : null;
 
   function restoreManageFocus() {
     const returnTo = manageReturnRef.current;
@@ -193,10 +355,11 @@ export function MembershipPage({
   function closeManage() {
     setManageOpen(false);
     restoreManageFocus();
+    void controller.refreshNow();
   }
 
   function pickPlanFromKey(event: KeyboardEvent<HTMLDivElement>) {
-    if (purchasing || checking) {
+    if (!purchaseReady || top !== "FREE") {
       return;
     }
     const next = membershipPlanForArrow(event.key, plan);
@@ -209,106 +372,131 @@ export function MembershipPage({
     group.querySelector<HTMLButtonElement>(`[data-plan="${next}"]`)?.focus();
   }
 
-  const purchaseReady =
-    mobileStore &&
-    canPurchase &&
-    typeof onPurchase === "function" &&
-    !offline &&
-    !purchasing &&
-    !checking;
-  const restoreReady =
-    mobileStore &&
-    typeof onRestore === "function" &&
-    !restoring &&
-    !purchasing &&
-    !offline &&
-    !checking;
+  const badgeClass =
+    top === "PLUS"
+      ? " plus"
+      : top === "FREE"
+        ? ""
+        : top === "PROCESSING"
+          ? " processing"
+          : "";
+  const badgeText =
+    top === "PLUS"
+      ? t.badgePlus
+      : top === "FREE"
+        ? t.badgeFree
+        : top === "PROCESSING"
+          ? t.badgeProcessing
+          : t.badgeChecking;
+  const headerValue =
+    top === "PLUS"
+      ? operation
+        ? operation.phase === "AWAITING_APPROVAL"
+          ? t.awaitingTitle
+          : operation.kind === "switch" || operation.fromEntitlement === "plus"
+            ? t.changePlan
+            : t.processingValue
+        : t.activeStatus
+      : top === "PROCESSING"
+        ? t.processingValue
+        : null;
 
-  const planLabel =
-    plan === "quarterly" ? t.planQuarterlyLabel : t.planAnnualLabel;
-  // `MembershipStatus` has no plan field, so an active member's current plan
-  // cannot be known reliably. Keep the neutral Switch copy instead of guessing
-  // a Current plan / Renew label until a contract-backed plan exists.
-  const cta = purchasing
-    ? t.purchasing
-    : active
-      ? price
-        ? t.switchWithPrice(planLabel, price)
-        : t.switchTo(planLabel)
-      : price
-        ? t.subscribeWithPrice(price)
-        : t.subscribe;
+  const platformNote =
+    platform === "android"
+      ? t.androidNote
+      : platform !== "ios"
+        ? t.desktopNote
+        : "";
+  const footerNote =
+    platform === "android"
+      ? top === "PROCESSING"
+        ? platformNote
+        : ""
+      : top === "PLUS" && (status?.autoRenew !== true || !managed)
+        ? t.renewUnknownNote
+        : t.autoRenewNote;
+  const showFooter = top === "FREE" || top === "PLUS" || top === "PROCESSING";
 
-  const headerValue = checking
-    ? null
-    : active
-      ? endingSoon
-        ? t.endsInDays(daysLeft)
-        : untilLabel
-          ? t.memberUntil(untilLabel)
-          : null
-      : (() => {
-          const quarterly = planPrice("quarterly");
-          const annual = planPrice("annual");
-          const parts = [
-            quarterly ? t.priceQuarterly(quarterly) : "",
-            annual ? t.priceAnnual(annual) : "",
-          ].filter((part) => part !== "");
-          return parts.length > 0 ? parts.join(" · ") : null;
-        })();
-
-  const plans: Array<{
-    id: MembershipPlan;
-    label: string;
-    sub: string;
-    best: boolean;
-  }> = [
-    {
-      id: "quarterly",
-      label: t.planQuarterlyLabel,
-      sub: t.planQuarterlySub,
-      best: false,
-    },
-    {
-      id: "annual",
-      label: t.planAnnualLabel,
-      sub: t.planAnnualSub,
-      best: true,
-    },
-  ];
+  const planCards = PLAN_ORDER.map((id) => {
+    const selected = plan === id;
+    const displayPrice = planPrice(id);
+    return (
+      <button
+        className={`plan-card${selected ? " selected" : ""}`}
+        key={id}
+        type="button"
+        role="radio"
+        aria-checked={selected}
+        tabIndex={selected ? 0 : -1}
+        data-plan={id}
+        disabled={!purchaseReady}
+        onClick={() => setPlan(id)}
+      >
+        <span>
+          <strong>
+            {planName(t, id)}
+            {id === "annual" ? (
+              <span className="plan-tag">{t.bestValue}</span>
+            ) : null}
+          </strong>
+          <span className="plan-sub">
+            {id === "annual" ? t.planAnnualSub : t.planQuarterlySub}
+          </span>
+        </span>
+        {displayPrice ? (
+          <span className="plan-price">
+            {id === "annual"
+              ? t.priceAnnual(displayPrice)
+              : t.priceQuarterly(displayPrice)}
+          </span>
+        ) : null}
+      </button>
+    );
+  });
 
   return (
     <div className="membership-page">
-      <div className={`membership-card${active && !checking ? " plus" : ""}`}>
+      {bannerText ? (
+        <div className="membership-banner" role="status">
+          <span aria-hidden="true">✓</span>
+          <span>{bannerText}</span>
+        </div>
+      ) : null}
+
+      <div className={`membership-card${top === "PLUS" ? " plus" : ""}`}>
         <div className="membership-badge-row">
-          <span
-            className={`membership-badge${!checking && active ? " plus" : ""}`}
-          >
-            {checking ? t.badgeChecking : active ? t.badgePlus : t.badgeFree}
+          <span className={`membership-badge${badgeClass}`}>
+            {badgeText}
           </span>
-          {!checking && headerValue ? (
+          {headerValue ? (
             <span className="membership-renew">{headerValue}</span>
           ) : null}
         </div>
         <h2 className="membership-title">{t.plusTitle}</h2>
         <p className="membership-lede">{t.lede}</p>
-        {checking ? (
-          checkFailed ? (
-            <>
-              <p className="membership-checking" role="alert">
-                {t.checkingFailed}
+        {top === "CHECKING" || top === "CHECK_FAILED" ? (
+          top === "CHECK_FAILED" || checkingRetry ? (
+            top === "CHECK_FAILED" ? (
+              <>
+                <p className="membership-checking" role="alert">
+                  {t.checkingFailed}
+                </p>
+                <div className="membership-notice-actions">
+                  <button
+                    className="secondary"
+                    type="button"
+                    disabled={checkingRetry}
+                    onClick={() => void runRefresh()}
+                  >
+                    {checkingRetry ? t.checkingRetrying : t.checkingRetry}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="membership-checking" role="status">
+                {t.checkingStatus}
               </p>
-              <div className="membership-notice-actions">
-                <button
-                  className="secondary"
-                  type="button"
-                  disabled={checkingRetry}
-                  onClick={() => void runRefresh()}
-                >
-                  {checkingRetry ? t.checkingRetrying : t.checkingRetry}
-                </button>
-              </div>
-            </>
+            )
           ) : (
             <p className="membership-checking" role="status">
               {t.checkingStatus}
@@ -317,173 +505,295 @@ export function MembershipPage({
         ) : null}
       </div>
 
-      {checking ? null : (
-        <>
-
-      {endingSoon ? (
-        <div className="membership-notice">
-          <p>{t.endingSoon(daysLeft)}</p>
-        </div>
-      ) : null}
-
-      {failure ? (
+      {errorText ? (
         <div className="membership-notice" role="alert">
-          <p>{failure}</p>
-          <div className="membership-notice-actions">
-            <button
-              className="primary"
-              type="button"
-              disabled={!purchaseReady}
-              onClick={() => onPurchase?.(plan)}
-            >
-              {t.retryPurchase}
-            </button>
-            <button
-              className="ghost"
-              type="button"
-              onClick={() => setDismissedError(error)}
-            >
-              {t.dismiss}
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {restoreError ? (
-        <div className="membership-notice" role="alert">
-          <p>{restoreError}</p>
-        </div>
-      ) : null}
-      {restoreResult === "restored" ? (
-        <p className="membership-note" role="status">
-          {t.restored}
-        </p>
-      ) : null}
-      {restoreResult === "none" ? (
-        <p className="membership-note" role="status">
-          {t.restoreNone}
-        </p>
-      ) : null}
-      {offline ? (
-        <p className="membership-note" role="status">
-          {t.offlineNote}
-        </p>
-      ) : null}
-      {notice ? (
-        <p className="membership-note" role="status">
-          {notice}
-        </p>
-      ) : null}
-
-      {mobileStore ? (
-        <>
-          {failure ? null : (
-            <div
-              className="plan-wrap"
-              role="radiogroup"
-              aria-label={t.planGroup}
-              onKeyDown={pickPlanFromKey}
-            >
-              {plans.map(({ id, label, sub, best }) => {
-                const selected = plan === id;
-                const displayPrice = planPrice(id);
-                return (
-                  <button
-                    className={`plan-card${selected ? " selected" : ""}`}
-                    key={id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    tabIndex={selected ? 0 : -1}
-                    data-plan={id}
-                    disabled={purchasing || checking}
-                    onClick={() => setPlan(id)}
-                  >
-                    <span>
-                      <strong>
-                        {label}
-                        {best ? (
-                          <span className="plan-tag">{t.bestValue}</span>
-                        ) : null}
-                      </strong>
-                      <span className="plan-sub">{sub}</span>
-                    </span>
-                    {displayPrice ? (
-                      <span className="plan-price">{displayPrice}</span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="membership-actions">
-            {failure ? null : (
-              <button
-                className="primary"
-                type="button"
-                disabled={!purchaseReady}
-                onClick={() => onPurchase?.(plan)}
-              >
-                {cta}
-              </button>
-            )}
-            <button
-              className="secondary"
-              type="button"
-              disabled={!restoreReady}
-              onClick={onRestore}
-            >
-              {restoring ? t.restoring : t.restore}
-            </button>
-            {active ? (
+          <p>{errorText}</p>
+          {store.purchaseBlocked ? (
+            <div className="membership-notice-actions">
               <button
                 className="secondary"
                 type="button"
-                disabled={purchasing || checking}
+                disabled={checkingRetry}
+                onClick={() => void runRefresh()}
+              >
+                {checkingRetry ? t.checkingRetrying : t.checkingRetry}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {noticeText ? (
+        <p className="membership-note" role="status">
+          {noticeText}
+        </p>
+      ) : null}
+
+      {top === "FREE" || top === "PLUS" ? (
+        offline ? (
+          <p className="membership-note" role="status">
+            {t.offlineNote}
+          </p>
+        ) : null
+      ) : null}
+
+      {top === "PROCESSING" && processing ? (
+        <div className="membership-sync-card" role="status">
+          <div className="membership-sync-ring" aria-hidden="true" />
+          <h3 className="membership-sync-title">{processing.title}</h3>
+          {processing.sub ? (
+            <p className="membership-sync-sub">
+              {processing.authNote && !iosStore
+                ? platformNote || t.desktopNote
+                : processing.sub}
+            </p>
+          ) : null}
+          {processing.steps ? (
+            <ul className="membership-steps">
+              <li>{t.confirmingStep1}</li>
+              <li>{t.confirmingStep2}</li>
+              <li>{t.confirmingStep3}</li>
+            </ul>
+          ) : null}
+          {processing.dismiss ? (
+            <>
+              <p className="membership-sync-hint">{processing.leave}</p>
+              <button
+                className="membership-dismiss"
+                type="button"
+                onClick={() => controller.dismissAwaitingApproval()}
+              >
+                {t.awaitingDismiss}
+              </button>
+            </>
+          ) : processing.leave ? (
+            <p className="membership-sync-hint">{processing.leave}</p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {top === "FREE" ? (
+        <>
+          {mobileStore ? (
+            iosStore ? (
+              <>
+              <div
+                className="plan-wrap"
+                role="radiogroup"
+                aria-label={t.planGroup}
+                onKeyDown={pickPlanFromKey}
+              >
+                {planCards}
+              </div>
+
+              <div className="membership-actions">
+                <button
+                  className="primary"
+                  type="button"
+                  disabled={!purchaseReady}
+                  onClick={() => void controller.purchase(plan)}
+                >
+                  {price ? t.subscribeWithPrice(price) : t.subscribe}
+                </button>
+                <button
+                  className="membership-restore-link"
+                  type="button"
+                  disabled={!restoreReady}
+                  onClick={() => void controller.restore()}
+                >
+                  {t.restore}
+                </button>
+                <p className="membership-restore-hint">{t.restoreHint}</p>
+              </div>
+              {!canPurchase ? (
+                <p className="membership-note">{t.purchaseUnavailable}</p>
+              ) : null}
+              {platformNote ? (
+                <p className="membership-note">{platformNote}</p>
+              ) : null}
+              </>
+            ) : (
+              <p className="membership-note">{platformNote}</p>
+            )
+          ) : (
+            <p className="membership-note">{t.desktopNote}</p>
+          )}
+        </>
+      ) : null}
+
+      {top === "PLUS" && status ? (
+        <>
+          <div className="membership-current-card">
+            <div className="membership-current-head">
+              <span className="membership-current-label">
+                {t.currentSubscription}
+              </span>
+              {managed && status.autoRenew === true ? (
+                <span className="membership-pill on">
+                  <span aria-hidden="true">●</span>
+                  {t.autoRenewing}
+                </span>
+              ) : managed && status.autoRenew === false ? (
+                <span className="membership-pill off">
+                  <span aria-hidden="true">●</span>
+                  {t.autoRenewOff}
+                </span>
+              ) : null}
+            </div>
+            <p className="membership-current-plan">
+              {currentPlan === "annual"
+                ? t.currentPlanAnnual
+                : currentPlan === "quarterly"
+                  ? t.currentPlanQuarterly
+                  : t.currentPlanUnknown}
+            </p>
+            {currentPlan === null ? (
+              <p className="membership-note">
+                {iosStore
+                  ? t.currentPlanUnknownNote
+                  : platformNote || t.desktopNote}
+              </p>
+            ) : null}
+            {fullUntil ? (
+              <p className="membership-current-until">
+                {t.memberUntil(fullUntil)}
+              </p>
+            ) : null}
+            {remaining && managed ? (
+              <p className="membership-remaining">{remaining}</p>
+            ) : null}
+            {managed ? (
+              <button
+                className="secondary membership-manage-button"
+                type="button"
+                disabled={!canPurchase}
                 onClick={(event) => openManage(event.currentTarget)}
               >
                 {t.manageSubscription}
               </button>
             ) : null}
           </div>
-          {!canPurchase && !checking ? (
-            <p className="membership-note">{t.purchaseUnavailable}</p>
-          ) : null}
-          {!checking && typeof onRestore !== "function" ? (
-            <p className="membership-note">{t.restoreUnavailable}</p>
-          ) : null}
-        </>
-      ) : (
-        <p className="membership-note">{t.desktopNote}</p>
-      )}
-        </>
-      )}
 
-      <div className="membership-footer">
-        {!checking ? (
-          <p className="membership-note">{t.autoRenewNote}</p>
-        ) : null}
-        {onOpenDoc ? (
-          <p className="membership-links">
-            <button
-              className="membership-link"
-              type="button"
-              onClick={() => onOpenDoc("terms")}
-            >
-              {t.termsLink}
-            </button>
-            <span aria-hidden="true">·</span>
-            <button
-              className="membership-link"
-              type="button"
-              onClick={() => onOpenDoc("privacy")}
-            >
-              {t.privacyLink}
-            </button>
-          </p>
-        ) : null}
-      </div>
+          {!managed ? null : operation ? (
+            operation.phase === "AWAITING_APPROVAL" ? (
+              <div className="membership-sync-card" role="status">
+                <h3 className="membership-sync-title">{t.awaitingTitle}</h3>
+                <p className="membership-sync-sub">{t.awaitingSub}</p>
+                <p className="membership-sync-hint">
+                  {t.awaitingDismissHint}
+                </p>
+                <button
+                  className="membership-dismiss"
+                  type="button"
+                  onClick={() => controller.dismissAwaitingApproval()}
+                >
+                  {t.awaitingDismiss}
+                </button>
+              </div>
+            ) : (
+              <div className="membership-sync-card" role="status">
+                <div className="membership-sync-ring" aria-hidden="true" />
+                <h3 className="membership-sync-title">
+                  {operation.kind === "switch" ||
+                  operation.fromEntitlement === "plus"
+                    ? operation.targetPlan === "quarterly"
+                      ? t.switchingConfirmQuarterly
+                      : t.switchingConfirmAnnual
+                    : t.confirmingTitle}
+                </h3>
+                <p className="membership-sync-sub">
+                  {operation.kind === "switch" ||
+                  operation.fromEntitlement === "plus"
+                    ? t.switchingConfirmSub
+                    : t.confirmingSub}
+                </p>
+                <p className="membership-sync-hint">{t.confirmingLeave}</p>
+              </div>
+            )
+          ) : pendingTarget ? (
+            <div className="change-card">
+              <div className="change-card-head">
+                <strong>{t.planChangeRequested}</strong>
+                <span className="change-tag pending">{t.pendingLabel}</span>
+              </div>
+              <p className="change-text">
+                {t.pendingPlanChangeText(
+                  planName(t, currentPlan ?? "annual"),
+                  fullUntil,
+                  planName(t, pendingTarget),
+                )}
+              </p>
+              <button
+                className="secondary"
+                type="button"
+                disabled
+              >
+                {t.pendingPlanChangeButton}
+              </button>
+            </div>
+          ) : currentPlan &&
+            otherPlan &&
+            planPrice(otherPlan) &&
+            !serverHasPending &&
+            !localPending &&
+            !operation ? (
+            <div className="change-card">
+              <div className="change-card-head">
+                <strong>{t.changePlan}</strong>
+                <span className="change-tag">
+                  {otherPlan === "annual" ? t.toAnnual : t.toQuarterly}
+                </span>
+              </div>
+              <button
+                className="primary"
+                type="button"
+                disabled={
+                  !canPurchase || offline || !mobileStore || store.purchaseBlocked
+                }
+                onClick={() => void controller.purchase(otherPlan)}
+              >
+                {otherPlan === "annual"
+                  ? t.switchToAnnualWithPrice(planPrice(otherPlan) ?? "")
+                  : t.switchToQuarterlyWithPrice(
+                      planPrice(otherPlan) ?? "",
+                    )}
+              </button>
+              <p className="change-rules">{t.switchRules}</p>
+            </div>
+          ) : null}
+
+          {platformNote ? (
+            <p className="membership-note">{platformNote}</p>
+          ) : null}
+        </>
+      ) : null}
+
+      {showFooter ? (
+        <div className="membership-footer">
+          {footerNote ? (
+            <p className="membership-note">{footerNote}</p>
+          ) : null}
+          {onOpenDoc ? (
+            <p className="membership-links">
+              <button
+                className="membership-link"
+                type="button"
+                onClick={() => onOpenDoc("terms")}
+              >
+                {t.termsLink}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                className="membership-link"
+                type="button"
+                onClick={() => onOpenDoc("privacy")}
+              >
+                {t.privacyLink}
+              </button>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {manageOpen ? (
         <div className="dialog-wrap show">
@@ -496,23 +806,36 @@ export function MembershipPage({
           >
             <h2 id="membership-manage-title">{t.manageTitle}</h2>
             <p className="membership-manage-plan">
-              <strong>{t.manageProduct}</strong>
+              <strong>
+                {currentPlan === "annual"
+                  ? t.currentPlanAnnual
+                  : currentPlan === "quarterly"
+                    ? t.currentPlanQuarterly
+                    : t.manageProduct}
+              </strong>
             </p>
-            {untilLabel ? <p>{t.memberUntil(untilLabel)}</p> : null}
-            <p>{t.manageNote}</p>
+            {fullUntil ? (
+              <p className="membership-manage-until">
+                {t.memberUntil(fullUntil)}
+              </p>
+            ) : null}
+            <p>
+              {status?.autoRenew === false
+                ? t.manageNoteAutoRenewOff
+                : t.manageNote}
+            </p>
             <div className="dialog-actions">
-              {onOpenStoreSubscriptions ? (
-                <button
-                  className="primary"
-                  type="button"
-                  onClick={() => {
-                    closeManage();
-                    onOpenStoreSubscriptions();
-                  }}
-                >
-                  {t.manageInStore}
-                </button>
-              ) : null}
+              <button
+                className="primary"
+                type="button"
+                disabled={!canPurchase}
+                onClick={() => {
+                  closeManage();
+                  void controller.openManagement();
+                }}
+              >
+                {t.manageInStore}
+              </button>
               <button
                 className="secondary"
                 type="button"

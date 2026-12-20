@@ -1,0 +1,1157 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-platform="ios" data-size="375">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 应用权限中心 Hi-Fi 原型（2026-12-20）</title><style>
+  /* D32 semantic tokens: keep in sync with packages/ui/src/styles.css. */
+  :root {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.86);
+    --text-muted: rgba(233, 244, 242, 0.66);
+    --text-faint: rgba(233, 244, 242, 0.5);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --border-control: var(--line-strong);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --accent-border-strong: rgba(94, 234, 212, 0.42);
+    --warn: #e8b86d;
+    --warn-ink: #e8b86d;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --danger-ink: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --scrim: rgba(11, 18, 32, 0.72);
+    --dialog-bg: #0b1220;
+    --shadow: rgba(0, 0, 0, 0.35);
+    --focus-ring: #5eead4;
+    --page-bg: #070c16;
+    --device-shell: #1b2434;
+    --phone-w: 375px;
+    --phone-h: 812px;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f8f7;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --border-control: #7a8791;
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --on-accent: #0b1220;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --accent-border-strong: rgba(11, 110, 102, 0.5);
+    --warn: #e8b86d;
+    --warn-ink: #8a5a0b;
+    --warn-dim: #f7ebd6;
+    --danger-ink: #b42318;
+    --danger-bg: #fdecea;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --scrim: rgba(11, 18, 32, 0.32);
+    --dialog-bg: #ffffff;
+    --shadow: rgba(11, 18, 32, 0.12);
+    --focus-ring: #0b6e66;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    color-scheme: light;
+  }
+  :root[data-size="390"] { --phone-w: 390px; --phone-h: 844px; }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+
+  .icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+  .ic > svg { width: 100%; height: 100%; display: block; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+  .ic.sm { width: 16px; height: 16px; }
+  .ic.lg { width: 24px; height: 24px; }
+
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; letter-spacing: 0.01em; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-muted); font: inherit;
+    font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px;
+    cursor: pointer; min-height: 36px;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible, .btn:focus-visible, .perm-row:focus-visible, .pref-row:focus-visible, .back-btn:focus-visible, .switch:focus-visible {
+    outline: 2px solid var(--focus-ring); outline-offset: 2px;
+  }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.08em; }
+
+  main { max-width: 1320px; margin: 0 auto; padding: 0 24px 64px; }
+  .hero { padding: 38px 0 14px; max-width: 980px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.5vw, 40px); line-height: 1.15; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 12px; color: var(--text-body); font-size: 15px; line-height: 1.75; max-width: 76ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .meta-chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 11px; font-size: 12px; color: var(--text-muted); }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .section { padding: 32px 0 8px; }
+  .section > h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 20px; color: var(--text-muted); font-size: 14px; max-width: 82ch; line-height: 1.65; }
+
+  .demo-layout { display: grid; grid-template-columns: auto minmax(280px, 1fr); gap: 28px; align-items: start; }
+  .phone {
+    width: var(--phone-w); height: var(--phone-h);
+    border-radius: 46px; border: 1px solid var(--line-strong);
+    background: var(--device-shell); padding: 10px;
+    box-shadow: 0 26px 70px var(--shadow); flex: 0 0 auto;
+    transition: width 220ms ease, height 220ms ease;
+  }
+  .screen {
+    width: 100%; height: 100%; border-radius: 36px; overflow: hidden;
+    background: var(--bg); display: flex; flex-direction: column; position: relative;
+    border: 1px solid var(--line);
+  }
+  .statusbar {
+    height: 44px; flex: 0 0 auto; display: grid; grid-template-columns: 1fr auto 1fr;
+    align-items: center; padding: 0 20px; font-size: 12px; font-weight: 650;
+    color: var(--text); position: relative; padding-top: 4px;
+  }
+  .statusbar .island { width: 92px; height: 25px; border-radius: 16px; background: #05080f; }
+  :root[data-theme="light"] .statusbar .island { background: #0b1220; }
+  .statusbar .sys { justify-self: end; display: flex; align-items: center; gap: 5px; color: var(--text); }
+  .statusbar .sys svg { width: 15px; height: 15px; fill: currentColor; }
+  .phone.android .island { visibility: hidden; }
+  .appbar {
+    flex: 0 0 auto; display: grid; grid-template-columns: 44px 1fr 44px;
+    align-items: center; padding: 4px 8px 10px; min-height: 52px;
+    border-bottom: 1px solid var(--line);
+  }
+  .appbar h1 { margin: 0; text-align: center; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  .back-btn {
+    width: 44px; height: 44px; border-radius: 12px; border: 0; background: transparent;
+    color: var(--text); display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .back-btn:hover { background: var(--surface); }
+  .appbar .spacer { width: 44px; }
+
+  .phone-banner {
+    flex: 0 0 auto; margin: 10px 14px 0; padding: 10px 12px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--surface);
+    display: flex; align-items: flex-start; gap: 9px; font-size: 12.5px;
+    line-height: 1.45; color: var(--text-body);
+  }
+  .phone-banner.success { background: var(--accent-dim); border-color: var(--accent-border); color: var(--text); }
+  .phone-banner .ic { width: 16px; height: 16px; margin-top: 1px; color: var(--accent-ink); }
+  .phone-banner.neutral .ic { color: var(--text-muted); }
+
+  .scroll { flex: 1 1 auto; overflow-y: auto; padding: 12px 14px 24px; overscroll-behavior: contain; }
+  .scroll::-webkit-scrollbar { width: 4px; }
+  .scroll::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+
+  .settings-head { padding: 4px 4px 12px; }
+  .settings-head h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .account-mini {
+    display: flex; align-items: center; gap: 12px; padding: 12px; margin-bottom: 14px;
+    border: 1px solid var(--line); border-radius: 16px; background: var(--surface);
+  }
+  .avatar-mini { width: 42px; height: 42px; border-radius: 50%; background: var(--accent-dim); color: var(--accent-ink); display: grid; place-items: center; font-weight: 700; font-size: 14px; border: 1px solid var(--accent-border); }
+  .account-mini strong { display: block; font-size: 14px; }
+  .account-mini span { display: block; color: var(--text-muted); font-size: 12px; margin-top: 1px; }
+  .settings-group-label { margin: 16px 4px 7px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-faint); }
+  .settings-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+  .settings-row {
+    display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 10px 14px;
+    color: var(--text); font-size: 14px; border-top: 1px solid var(--line);
+    width: 100%; background: transparent; border-left: 0; border-right: 0; border-bottom: 0; text-align: left;
+    font-family: inherit;
+  }
+  .settings-row:first-child { border-top: 0; }
+  button.settings-row { cursor: pointer; }
+  button.settings-row:hover { background: var(--surface-2); }
+  button.settings-row:active { background: var(--surface-2); }
+  .settings-row .row-label { flex: 1 1 auto; min-width: 0; }
+  .settings-row .row-value { color: var(--text-muted); font-size: 12.5px; }
+  .settings-row .chev { color: var(--text-faint); margin-left: auto; }
+  .settings-row.highlight { background: var(--accent-dim); }
+
+  .perm-legend { display: flex; align-items: center; gap: 7px; color: var(--text-muted); font-size: 12px; padding: 2px 2px 10px; }
+  .perm-legend .ic { width: 15px; height: 15px; }
+  .perm-section-title { display: flex; align-items: center; justify-content: space-between; margin: 14px 4px 7px; }
+  .perm-section-title h2 { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-faint); }
+  .section-tag { font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 7px; }
+  .perm-card { border: 1px solid var(--line); border-radius: 15px; background: var(--surface); overflow: hidden; }
+  .perm-row {
+    display: flex; align-items: center; gap: 11px; width: 100%; min-height: 64px;
+    padding: 10px 12px; border: 0; border-top: 1px solid var(--line);
+    background: transparent; color: var(--text); font-family: inherit; text-align: left;
+    border-radius: 0;
+  }
+  .perm-row:first-child { border-top: 0; }
+  button.perm-row { cursor: pointer; transition: background 120ms ease; }
+  button.perm-row:hover { background: var(--surface-2); }
+  button.perm-row:active { background: var(--surface-2); }
+  .perm-row.no-action { cursor: default; }
+  .perm-icon {
+    width: 36px; height: 36px; flex: 0 0 auto; border-radius: 11px;
+    display: grid; place-items: center; color: var(--text-body);
+    background: var(--surface-2); border: 1px solid var(--line);
+  }
+  .perm-icon .ic { width: 19px; height: 19px; }
+  .perm-main { flex: 1 1 auto; min-width: 0; }
+  .perm-name { display: block; font-size: 14px; font-weight: 650; line-height: 1.3; }
+  .perm-sub { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); line-height: 1.4; }
+  .perm-right { flex: 0 0 auto; display: flex; align-items: center; gap: 5px; }
+  .perm-right .chev { color: var(--text-faint); }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 4px; border-radius: 999px;
+    padding: 4px 8px; font-size: 11.5px; font-weight: 650; line-height: 1.2; white-space: nowrap;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--text-body);
+  }
+  .status-pill .ic { width: 13px; height: 13px; stroke-width: 2; }
+  .status-pill.allowed { background: var(--accent-dim); border-color: var(--accent-border); color: var(--accent-ink); }
+  .perm-row.pulse { animation: recheck-pulse 1100ms ease; }
+  @keyframes recheck-pulse {
+    0% { background: transparent; }
+    25% { background: var(--accent-dim); }
+    100% { background: transparent; }
+  }
+
+  .pref-section { margin-top: 22px; }
+  .pref-card { border: 1px dashed var(--line-strong); border-radius: 15px; background: var(--surface); padding: 12px; }
+  .pref-row { display: flex; align-items: flex-start; gap: 11px; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; font-family: inherit; border-radius: 12px; }
+  button.pref-row { cursor: pointer; }
+  button.pref-row:active { opacity: 0.84; }
+  .pref-main { flex: 1 1 auto; min-width: 0; }
+  .pref-name { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 14px; font-weight: 650; }
+  .pref-tag { font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 6px; }
+  .pref-desc { display: block; margin-top: 5px; font-size: 12px; line-height: 1.55; color: var(--text-muted); }
+  .pref-warning { display: flex; align-items: flex-start; gap: 7px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.5; color: var(--text-body); }
+  .pref-warning .ic { width: 15px; height: 15px; margin-top: 1px; color: var(--text-muted); }
+  .switch {
+    width: 48px; height: 30px; flex: 0 0 auto; border-radius: 999px; border: 1px solid var(--line-strong);
+    background: var(--surface-2); position: relative; padding: 0; margin-top: 2px; cursor: pointer;
+    transition: background 150ms ease, border-color 150ms ease;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%;
+    background: var(--text-muted); transition: transform 150ms ease, background 150ms ease;
+  }
+  .switch[aria-checked="true"] { background: var(--accent-dim); border-color: var(--accent-border-strong); }
+  .switch[aria-checked="true"]::after { transform: translateX(18px); background: var(--accent-ink); }
+  .switch[aria-disabled="true"] { opacity: 0.55; cursor: pointer; }
+  .pref-card.system-off .switch { opacity: 0.55; }
+  .pref-status-line { display: flex; align-items: center; gap: 5px; margin-top: 3px; font-size: 11.5px; color: var(--text-muted); }
+
+  .phone-footnote { padding: 10px 4px 0; font-size: 12px; line-height: 1.55; color: var(--text-faint); }
+
+  .demo-panel { border: 1px solid var(--line); border-radius: 18px; background: var(--surface); padding: 18px; position: sticky; top: 74px; }
+  .demo-panel h3 { margin: 0 0 8px; font-size: 15px; }
+  .demo-panel p { margin: 0 0 12px; font-size: 13px; line-height: 1.65; color: var(--text-muted); }
+  .demo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .btn {
+    border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--text);
+    border-radius: 11px; min-height: 44px; padding: 0 14px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .btn:hover { filter: brightness(1.04); }
+  .btn:active { opacity: 0.86; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .demo-state {
+    margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px;
+    font-size: 12px; line-height: 1.6; color: var(--text-muted);
+  }
+  .demo-state code { color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+  .hint-box { border: 1px solid var(--line); background: var(--surface-2); border-radius: 12px; padding: 11px 12px; font-size: 12.5px; line-height: 1.55; color: var(--text-body); }
+
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr)); gap: 30px 26px; align-items: start; }
+  .specimen { min-width: 0; }
+  .specimen-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; min-height: 28px; }
+  .specimen-head h3 { margin: 0; font-size: 15px; }
+  .specimen-tag { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; color: var(--text-muted); }
+  .specimen-tag.signal { color: var(--accent-ink); background: var(--accent-dim); border-color: var(--accent-border); }
+  .specimen-note { margin: 10px 0 0; font-size: 12.5px; line-height: 1.65; color: var(--text-muted); }
+  .specimen-note strong { color: var(--text-body); font-weight: 650; }
+  .single-phone-wrap { display: flex; justify-content: center; }
+
+  .state-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+  .state-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 12px; }
+  .state-card .status-pill { margin-bottom: 8px; }
+  .state-card strong { display: block; font-size: 13px; margin-bottom: 3px; }
+  .state-card span { display: block; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+
+  .flow-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .flow-card { border: 1px solid var(--line); border-radius: 15px; background: var(--surface); padding: 14px; position: relative; }
+  .flow-step { display: inline-flex; width: 26px; height: 26px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--line); align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: var(--text-muted); margin-bottom: 9px; }
+  .flow-card h4 { margin: 0 0 5px; font-size: 13.5px; }
+  .flow-card p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
+  .flow-arrow { display: none; }
+
+  .pref-spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .pref-spec-card { border: 1px solid var(--line); border-radius: 15px; background: var(--surface); padding: 14px; }
+  .pref-spec-card h4 { margin: 0 0 10px; font-size: 13px; color: var(--text-body); }
+  .mini-card { border: 1px dashed var(--line-strong); border-radius: 13px; padding: 11px; background: var(--bg); }
+  .mini-card .pref-row { pointer-events: none; }
+  .mini-hint { margin: 9px 0 0; font-size: 11.5px; color: var(--text-muted); line-height: 1.5; }
+
+  .copy-card { border: 1px solid var(--line); border-radius: 15px; background: var(--surface); padding: 14px; }
+  .copy-card .row-demo { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .copy-card .row-demo:first-of-type { border-top: 0; }
+  .copy-card .row-demo .label { flex: 1; color: var(--text); }
+  .copy-card .row-demo .value { color: var(--text-muted); font-size: 12px; }
+  .selfdestruct-note { font-size: 12.5px; line-height: 1.65; color: var(--text-muted); margin: 10px 0 0; }
+
+  .status-pill.info { background: transparent; border-style: dashed; color: var(--text-muted); }
+  .perm-row.info-row { cursor: default; }
+  .perm-row.info-row .perm-name { font-weight: 600; }
+  .perm-row.info-row .perm-sub { color: var(--text-muted); }
+
+  /* D31 strong bottom sheet & weak inline prompt specimens. */
+  .d31-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 22px; align-items: start; }
+  .d31-phone-screen { position: relative; display: flex; flex-direction: column; }
+  .d31-chat { flex: 1 1 auto; padding: 8px 14px; display: flex; flex-direction: column; gap: 10px; filter: saturate(0.8); }
+  .d31-chat-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 2px 8px; }
+  .d31-chat-head strong { font-size: 22px; letter-spacing: -0.02em; }
+  .d31-chat-row { display: flex; align-items: center; gap: 11px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+  .d31-chat-avatar { width: 38px; height: 38px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--line); display: grid; place-items: center; color: var(--text-muted); font-size: 12px; font-weight: 700; }
+  .d31-chat-row .lines { flex: 1; min-width: 0; }
+  .d31-chat-row .lines strong { display: block; font-size: 13.5px; }
+  .d31-chat-row .lines span { display: block; font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  .d31-scrim { position: absolute; inset: 0; background: var(--scrim); display: flex; align-items: flex-end; z-index: 3; }
+  .d31-sheet { width: 100%; background: var(--dialog-bg); border-top: 1px solid var(--line-strong); border-radius: 22px 22px 0 0; padding: 10px 18px 26px; box-shadow: 0 -18px 50px var(--shadow); }
+  .d31-sheet .sheet-handle { width: 36px; height: 4px; border-radius: 999px; background: var(--line-strong); margin: 0 auto 14px; }
+  .d31-sheet h2 { margin: 0 0 8px; font-size: 17px; letter-spacing: -0.01em; }
+  .d31-sheet p { margin: 0 0 16px; font-size: 13px; line-height: 1.6; color: var(--text-muted); }
+  .d31-actions { display: flex; flex-direction: column; gap: 8px; }
+  .d31-btn { min-height: 44px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; padding: 0 14px; font-size: 13.5px; font-weight: 650; border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--text); }
+  .d31-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .d31-btn.ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
+  .d31-btn.small { min-height: 38px; font-size: 12.5px; padding: 0 11px; }
+  .d31-inline-notice { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 12px; }
+  .d31-inline-notice strong { display: block; font-size: 13px; margin-bottom: 4px; }
+  .d31-inline-notice p { margin: 0 0 10px; font-size: 12px; line-height: 1.55; color: var(--text-muted); }
+  .d31-inline-actions { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .d31-note { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
+  .d31-note strong { color: var(--text-body); }
+  .d31-pill { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; color: var(--text-muted); margin-bottom: 8px; }
+
+  .foot { border-top: 1px solid var(--line); margin-top: 44px; padding: 22px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+  .foot code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  @media (max-width: 860px) {
+    main { padding: 0 14px 44px; }
+    .toolbar { padding: 10px 14px; }
+    .demo-layout { grid-template-columns: 1fr; }
+    .demo-panel { position: static; }
+    .phone { margin: 0 auto; }
+  }
+  @media (max-width: 430px) {
+    .phone { transform-origin: top center; transform: scale(calc((100vw - 28px) / var(--phone-w))); margin-bottom: calc(-1 * (var(--phone-h) * (1 - (100vw - 28px) / var(--phone-w))) + 10px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  }
+</style>
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 7 3 7 3 9H3c0-2 3-2 3-9Z"/><path d="M10 21h4"/></symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 2-2 5 5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.3"/></symbol>
+  <symbol id="i-network" viewBox="0 0 24 24"><path d="M4 17c4.5-4.6 11.5-4.6 16 0M7 13.5c3-3 7-3 10 0M10 10c1.3-1.2 2.7-1.2 4 0"/><circle cx="12" cy="19" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-face" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9.5v1M15 9.5v1M9.5 15c1.5 1.3 3.5 1.3 5 0"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-half" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.5 9a2.6 2.6 0 1 1 4.1 2.1c-.9.6-1.6 1.1-1.6 2.4M12 17h.01"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.8 7.9 7 10 4.2-2.1 7-5.4 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="i-spinner" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3.9a7 7 0 0 0-2-1.2L14.2 3h-4.4l-.4 2.6a7 7 0 0 0-2 1.2l-2.3-.9-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-.9a7 7 0 0 0 2 1.2l.4 2.6h4.4l.4-2.6a7 7 0 0 0 2-1.2l2.3.9 2-3.4-2-1.5c.1-.4.1-.8.1-1.2Z"/></symbol>
+  <symbol id="i-storage" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 应用权限中心 Hi-Fi<span class="zh">高保真原型 2026-12-20</span><span class="en">High-fidelity prototype 2026-12-20</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+    <button id="themeLight" type="button" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button id="langZh" type="button" aria-pressed="true">中文</button>
+    <button id="langEn" type="button" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Demo OS</span>
+  <div class="seg" role="group" aria-label="Demo platform">
+    <button id="platIos" type="button" aria-pressed="true">iOS</button>
+    <button id="platAndroid" type="button" aria-pressed="false">Android</button>
+  </div>
+  <span class="seg-label">Size</span>
+  <div class="seg" role="group" aria-label="Phone size">
+    <button id="size375" type="button" aria-pressed="true">375×812</button>
+    <button id="size390" type="button" aria-pressed="false">390×844</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">一个入口，看清所有系统权限。</span><span class="en">One place to see every system permission.</span></h1>
+    <p class="zh">应用权限页只展示系统真实状态：通知、录音与麦克风、相机、网络与 Face ID。相册使用系统照片选择器（PHPicker / Android Photo Picker），两端都无需相册权限，以只读说明行呈现，不伪造状态；Android 网络无应用权限，以只读事实行呈现；iOS 无线数据由 CoreTelephony 只读状态 + 本应用设置页引导。未允许时整行触发动作：系统权限请求（通知经 D31 门控，不绕过）或自动跳转系统设置对应页，返回 App 自动重检。应用内「通知偏好」在独立分区，不伪装成系统权限开关；下方含 D31 强/弱提示变体。</p>
+    <p class="en">App permissions shows the real OS state for Notifications, Recording &amp; microphone, Camera, Network and Face ID. Photos uses the system photo picker (PHPicker / Android Photo Picker) and needs no permission on either platform, so it appears as a read-only info row — never a fake switch or status. Android Network has no app permission and is a factual info row; iOS Cellular data is read-only via CoreTelephony and guides to this app’s settings page. Each unallowed row is a full-row target: request the OS permission (Notifications go through the D31 gate — never bypassed) or open the matching system settings page directly, then recheck on return. The in-app notification preference lives in its own section, and D31 strong/weak prompt variants are included below.</p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>375×812</strong> / <strong>390×844</strong></span>
+      <span class="meta-chip"><span class="zh">中文 / English</span><span class="en">English / 中文</span></span>
+      <span class="meta-chip">Light / Dark</span>
+      <span class="meta-chip"><span class="zh">触控 ≥44pt · Android ≥48dp · 状态不只靠颜色</span><span class="en">Touch ≥44pt · Android ≥48dp · status never color-only</span></span>
+      <span class="meta-chip"><span class="zh">D31 强/弱提示 · 相册/Android 网络只读说明行</span><span class="en">D31 prompts · Photos/Android Network info rows</span></span>
+      <span class="meta-chip"><span class="zh">系统弹窗与系统设置页由系统呈现，本稿不仿绘</span><span class="en">OS prompts and system settings pages are never mocked</span></span>
+    </div>
+  </section>
+
+  <section class="section" id="demo">
+    <h2><span class="zh">1 · 可交互演示：从设置进入应用权限</span><span class="en">1 · Interactive demo: Settings → App permissions</span></h2>
+    <p class="lede"><span class="zh">在左侧手机里点 App permissions 进入权限中心；点整行体验「通知 Not asked → D31 门控请求」「相机/录音 Not asked → 系统请求」「已拒绝/受限 → 整行自动跳系统设置（仅官方入口）」「返回自动重检」、独立的「应用内通知偏好」以及 iOS 无线数据只读状态。相册（系统照片选择器）与 Android 网络为只读 Info 行，不伪造状态。右侧模拟系统结果，不仿绘系统弹窗。</span><span class="en">Inside the phone, tap App permissions. Tap whole rows to experience Notifications Not asked → D31-gated request; Camera/Microphone Not asked → OS prompt; denied/restricted → full-row official system-settings handoff; automatic recheck on return; the separate in-app notification preference; and iOS Cellular data read-only state. Photos (system photo picker) and Android Network are read-only info rows with no fake status. Use the panel to simulate OS results; no OS UI is mocked.</span></p>
+    <div class="demo-layout">
+      <div>
+        <div class="phone" id="demoPhone"><div class="screen" id="demoScreen"></div></div>
+      </div>
+      <aside class="demo-panel" id="demoPanel" aria-live="polite"></aside>
+    </div>
+  </section>
+
+  <section class="section" id="frames">
+    <h2><span class="zh">2 · 关键页面</span><span class="en">2 · Key screens</span></h2>
+    <p class="lede"><span class="zh">设置根页只保留一个 App permissions 入口；iOS 与 Android 按实际平台能力显示行，未实现的能力不占位。</span><span class="en">Settings keeps exactly one App permissions entry. iOS and Android only render rows their platform actually supports; unimplemented permissions do not take up space.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">Settings</span><h3><span class="zh">设置根页（General 仅 3 项）</span><span class="en">Settings root (General has 3 rows)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone" data-screen="settings-root"></div></div>
+        <p class="specimen-note"><span class="zh"><strong>不再有独立 Notifications 行。</strong>通知只在「应用权限」页内呈现；根页不提供第二处通知入口。</span><span class="en"><strong>No standalone Notifications row.</strong> Notifications live only inside App permissions; there is no second Settings entry.</span></p>
+      </article>
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">iOS</span><h3><span class="zh">应用权限 · 混合状态</span><span class="en">App permissions · mixed states</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone" data-screen="permissions-ios"></div></div>
+        <p class="specimen-note"><span class="zh">系统权限行整行可点，状态胶囊带图标与文字；相册使用系统照片选择器选择照片，只读 Info 行 `System-managed / 无需授权`，不画开关/不弹权限；通知在 push 能力可用时经 D31 受控路径请求，其余未允许状态整行按官方入口跳系统设置页。iOS 相机/麦克风/无线数据只跳本应用设置页。Face ID 行只读状态 + 管理入口，不预取、不弹认证。</span><span class="en">Each system permission row is a full-row target with icon + text status pills. Photos is a read-only info row (`System-managed`, no permission needed) using the system photo picker — no switch, no prompt. Notifications request through the controlled D31 path when push capability exists; other unallowed rows open the official system settings page. iOS Camera / Microphone / Cellular data open this app’s settings page only. Face ID stays read-only with a Manage action — no prefetch or authentication prompt.</span></p>
+      </article>
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Android</span><h3><span class="zh">应用权限 · Android 能力</span><span class="en">App permissions · Android surface</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone android" data-screen="permissions-android"></div></div>
+        <p class="specimen-note"><span class="zh">Android 不显示 Face ID / 无线数据；相册（系统 Photo Picker）与网络（无应用权限）以只读说明行呈现，不伪造状态/开关。录音 Not asked、通知 Denied 等系统权限行整行可点：请求系统权限或跳通知设置/应用详情页。</span><span class="en">Android hides Face ID / Cellular data. Photos (system Photo Picker) and Network (no app permission) are factual info rows — never fake statuses or switches. Notifications Denied and Microphone Not asked remain full-row targets that request permission or open notification settings / app details.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="states">
+    <h2><span class="zh">3 · 权限状态与点击行为</span><span class="en">3 · Permission states &amp; tap behavior</span></h2>
+    <p class="lede"><span class="zh">状态词统一、图标与文字并存，不只依赖颜色；系统权限行内没有 switch；相册与 Android 网络为只读 Info 行（`System-managed / 无需授权`），iOS 无线数据为只读状态 + 本应用设置页引导；不展示 Limited。</span><span class="en">Consistent labels with both icon and text, never color alone; system-permission rows never contain a switch; Photos and Android Network are read-only info rows (`System-managed`, no permission needed), iOS Cellular data is read-only with an app-settings-page guide; Limited is not shown.</span></p>
+    <div class="state-grid" id="stateGrid"></div>
+    <div class="subsection" style="margin-top:22px">
+      <h2 style="font-size:18px;margin:0 0 12px"><span class="zh">Face ID 只读状态样张（仅 iOS）</span><span class="en">Face ID read-only status specimens (iOS only)</span></h2>
+      <div class="pref-spec-grid" id="faceIdStates"></div>
+    </div>
+    <div class="subsection" style="margin-top:26px">
+      <h2 style="font-size:18px;margin:0 0 12px"><span class="zh">直接跳系统设置 / 自动重检</span><span class="en">Direct system settings handoff / automatic recheck</span></h2>
+      <div class="flow-grid">
+        <div class="flow-card"><span class="flow-step">1</span><h4><span class="zh">点击未允许的行</span><span class="en">Tap an unallowed row</span></h4><p><span class="zh">未请求且可请求 → 触发系统权限请求（通知在 push 能力可用时必须经现有 D31 受控路径 `pushSetEnabled(true)`/`push_set_enabled`，不直接绕过门控；能力缺失才回退系统请求）；已拒绝 / 受限 / Unknown / 不可请求 → 立即跳对应系统设置页。相册（两端系统照片选择器）与 Android 网络无需授权，只读 Info 行 `System-managed / 无需授权` 无动作；iOS 无线数据只读状态，整行只打开本应用设置页。</span><span class="en">Not asked + requestable → trigger the OS permission request (when push capability exists, Notifications must go through the existing controlled D31 path `pushSetEnabled(true)` / `push_set_enabled`, never a direct bypass; only fall back to the OS request when push capability is absent). Denied / Restricted / Unknown / not requestable → open the matching system settings page. Photos (system photo picker on both platforms) and Android Network need no permission and are read-only info rows (`System-managed`, no permission needed); iOS Cellular data is read-only and opens only this app’s settings page.</span></p></div>
+        <div class="flow-card"><span class="flow-step">2</span><h4><span class="zh">系统设置页（由系统呈现）</span><span class="en">System settings page (OS-owned)</span></h4><p><span class="zh">仅使用官方深链：iOS 通知 → 系统通知设置页（iOS 16+），iOS 相机/麦克风/无线数据 → 本应用设置页；Android 通知 → 系统通知设置，Android 相机/麦克风 → 应用详情页。不承诺直达相机/麦克风开关，不使用私有 App-Prefs URL。iOS 无线数据无直达开关深链，只引导到本应用设置页。</span><span class="en">Official deep links only: iOS Notifications → notification settings (iOS 16+); iOS Camera / Microphone / Cellular data → this app’s settings page; Android Notifications → notification settings; Android Camera / Microphone → app details. Never promise direct camera/microphone toggles and never use private App-Prefs URLs. iOS Cellular data has no deep link to its toggle — guide to this app’s settings page only.</span></p></div>
+        <div class="flow-card"><span class="flow-step">3</span><h4><span class="zh">返回 App 自动重检</span><span class="en">Return → automatic recheck</span></h4><p><span class="zh">App 回到 active / 页面可见时重新读取全部系统权限、CoreTelephony 无线数据状态与推送状态；行状态就地刷新并给出简短中性反馈，不要求手动刷新。功能入口发起的跳转在已允许后继续原待办动作（语音不自动开始录音）。</span><span class="en">When the app becomes active/visible again, re-read every system permission, CoreTelephony cellular state and push state. Rows refresh in place with a brief neutral confirmation — no manual refresh. A handoff started from a feature entry continues its pending action once allowed (voice never starts recording automatically).</span></p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="preference">
+    <h2><span class="zh">4 · 应用内通知偏好（与系统权限明确分区）</span><span class="en">4 · In-app notification preference (clearly separated)</span></h2>
+    <p class="lede"><span class="zh">仅在 core 提供推送命令时渲染在权限页底部的独立分区；它只表示应用意图，不替代、不覆盖系统权限，也不会出现与系统状态矛盾的第二套开关。</span><span class="en">Only rendered as its own section at the bottom of App permissions when the core exposes push commands. It reflects app intent only; it never replaces or overrides system permission and never contradicts it with a second switch.</span></p>
+    <div class="pref-spec-grid" id="prefSpecGrid"></div>
+  </section>
+
+  <section class="section" id="d31">
+    <h2><span class="zh">5 · D31 强/弱通知提示变体</span><span class="en">5 · D31 strong &amp; weak notification prompt variants</span></h2>
+    <p class="lede"><span class="zh">D31 门控与提示沿用既有 §2.17 口径：强提示为 App 自绘底部弹层（非系统弹窗、不冒充系统权限框），每安装最多 1 次；弱提示为非阻塞 inline 条，出现在首次发/收消息后的 Chats 内或 App permissions 页。所有「开启通知 / 重试」动作走现有 D31 门控（`push_set_enabled` / `pushSetEnabled(true)`），不绕过门控直接调系统弹窗；系统未允许时按语境跳系统通知设置页。</span><span class="en">D31 gating and prompts follow existing §2.17 behavior: the strong prompt is an app-drawn bottom sheet (never an OS dialog and never impersonating one), at most once per install; weak prompts are non-blocking inline banners shown in Chats after the first send/receive or on App permissions. Every “turn on notifications / try again” action goes through the existing D31 gate (`push_set_enabled` / `pushSetEnabled(true)`), never bypassing it with a direct OS prompt; when system permission is off, the relevant action opens system notification settings.</span></p>
+
+    <div class="d31-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">D31 · Strong</span><h3><span class="zh">强提示底部弹层</span><span class="en">Strong prompt bottom sheet</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone" data-d31="strong"></div></div>
+        <p class="d31-note"><span class="zh"><strong>触发：</strong>§2.17 环境门满足且 permit undetermined、未展示过强提示（每安装最多 1 次）。<strong>主按钮</strong>走 D31 门控（`push_set_enabled` / `pushSetEnabled(true)`），失败在弹层内显示 <code>enableFailed</code>；<strong>次按钮 / 遮罩 / Android 返回</strong>只关闭，不改 enabled/权限，记录忽略与 7 天冷却。</span><span class="en"><strong>Trigger:</strong> §2.17 environment gates pass, permission is undetermined, and the strong prompt has never shown (max once per install). <strong>Primary</strong> uses the D31 gate (`push_set_enabled` / `pushSetEnabled(true)`); failures show <code>enableFailed</code> inside the sheet. <strong>Secondary / scrim / Android back</strong> only dismiss — never change enabled or permission — and record an ignore plus 7-day cooldown.</span></p>
+      </article>
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">D31 · Weak inline</span><h3><span class="zh">弱提示三种变体</span><span class="en">Three weak inline variants</span></h3></div>
+        <div id="d31WeakGrid" style="display:grid;gap:14px"></div>
+        <p class="d31-note"><span class="zh">弱提示不阻断输入/滚动，共用忽略次数、冷却与会话额度；<strong>undetermined</strong> 主按钮走 D31 门控；<strong>denied</strong> iOS 只给「前往设置」（关闭并记 7 天冷却），Android 冷却结束可给「重试」+「前往设置」；<strong>appOff</strong> 仅恢复应用内偏好（系统权限 granted 时），不改系统权限。</span><span class="en">Weak prompts never block input or scrolling and share ignore count, cooldown and session allowance. <strong>undetermined</strong> primary uses the D31 gate; <strong>denied</strong> iOS offers only Open Settings (acknowledges with 7-day cooldown), Android may offer Try again + Open Settings after cooldown; <strong>appOff</strong> only restores in-app preference when system permission is granted and never changes system permission.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="terms">
+    <h2><span class="zh">6 · 术语更正：自毁密码</span><span class="en">6 · Terminology: Self-destruct password</span></h2>
+    <p class="lede"><span class="zh">内部代码仍使用 duress 命名；所有面向用户的设置项、弹层、说明与错误提示统一改为「自毁密码 / Self-destruct password」。</span><span class="en">Internal code keeps the duress naming; every user-facing setting item, dialog, note and error uses “Self-destruct password / 自毁密码”.</span></p>
+    <div class="pref-spec-grid">
+      <div class="copy-card">
+        <div class="row-demo"><span class="ic"><svg><use href="#i-lock"/></svg></span><span class="label"><span class="zh">自毁密码</span><span class="en">Self-destruct password</span></span><span class="value"><span class="zh">已关闭</span><span class="en">Off</span></span><span class="ic sm" style="color:var(--text-faint)"><svg><use href="#i-chev"/></svg></span></div>
+        <p class="selfdestruct-note"><span class="zh">开启后：在解锁界面输入自毁密码会静默擦除本机保险库，不可恢复，只能用助记词重建。</span><span class="en">When on: entering the self-destruct password on the unlock screen silently erases this device’s vault. It can’t be undone — you can only rebuild it from your recovery phrase.</span></p>
+      </div>
+      <div class="copy-card">
+        <div class="row-demo"><span class="label"><span class="zh">开启自毁密码？ / 确认自毁密码</span><span class="en">Turn on self-destruct password? / Confirm self-destruct password</span></span></div>
+        <p class="selfdestruct-note"><span class="zh">关闭后，自毁密码不再生效。 · 自毁密码必须与正常密码不同。</span><span class="en">Once disabled, the self-destruct password stops working. · The self-destruct password must be different from your password.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="zh">配套规格文档：<code>docs/design/permissions-hifi-20261220.md</code> · 交互基线：<code>docs/design/ui.md</code> §2.17 / §6.4 · 设计遵循 ui-ux-pro-max 移动端规范（44pt/48dp 触控、状态不只靠颜色、整行可点、浅深色对比、Dynamic Type、reduced-motion）。<br>本文件为只读高保真原型，不含代码改动；系统权限弹窗与系统设置页由 OS 提供，不在本稿中仿绘或截图。</div>
+    <div class="en">Specification: <code>docs/design/permissions-hifi-20261220.md</code> · Interaction baseline: <code>docs/design/ui.md</code> §2.17 / §6.4 · Designed with ui-ux-pro-max mobile guidance (44pt/48dp touch, never color-only status, full-row targets, light/dark contrast, Dynamic Type, reduced motion).<br>Read-only high-fidelity prototype; no code changes. OS permission prompts and system settings pages are presented by the platform and are not mocked or screenshotted.</div>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  let demo = createDemoState();
+
+  function lang() { return html.getAttribute('data-lang') === 'en' ? 'en' : 'zh'; }
+  function L(zh, en) { return lang() === 'en' ? en : zh; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function icon(name, cls) { return '<svg class="ic ' + (cls || '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>'; }
+
+  const STATUS_META = {
+    granted: { zh: '已允许', en: 'Allowed', icon: 'check', tone: 'allowed' },
+    notDetermined: { zh: '未请求', en: 'Not asked', icon: 'clock', tone: 'neutral' },
+    denied: { zh: '已拒绝', en: 'Denied', icon: 'x', tone: 'neutral' },
+    restricted: { zh: '受限', en: 'Restricted', icon: 'lock', tone: 'neutral' },
+    unknown: { zh: '未知', en: 'Unknown', icon: 'help', tone: 'neutral' },
+    systemManaged: { zh: '无需授权', en: 'System-managed', icon: 'shield', tone: 'info' },
+  };
+
+  function statusPill(status) {
+    const m = STATUS_META[status] || STATUS_META.unknown;
+    return '<span class="status-pill ' + m.tone + '">' + icon(m.icon) + '<span>' + L(m.zh, m.en) + '</span></span>';
+  }
+
+  const PLATFORM_KINDS = {
+    ios: [
+      { kind: 'notifications', icon: 'bell', name: ['通知', 'Notifications'], context: ['新消息提醒', 'Alerts for new messages'] },
+      { kind: 'photos', icon: 'photo', name: ['相册', 'Photos'], context: ['使用系统照片选择器选择照片', 'Pick photos with the system photo picker'], info: true },
+      { kind: 'microphone', icon: 'mic', name: ['录音与麦克风', 'Recording & microphone'], context: ['录制语音消息', 'Record voice messages'] },
+      { kind: 'camera', icon: 'camera', name: ['相机', 'Camera'], context: ['扫码与拍照', 'Scan QR and take photos'] },
+      { kind: 'cellularData', icon: 'network', name: ['网络', 'Network'], context: ['无线数据（只读状态）', 'Cellular data (read-only)'] },
+      { kind: 'faceId', icon: 'face', name: ['Face ID', 'Face ID'], context: ['用于解锁应用', 'Used for app unlock'] },
+    ],
+    android: [
+      { kind: 'notifications', icon: 'bell', name: ['通知', 'Notifications'], context: ['新消息提醒', 'Alerts for new messages'] },
+      { kind: 'photos', icon: 'photo', name: ['相册', 'Photos'], context: ['使用系统照片选择器选择照片', 'Pick photos with the system photo picker'], info: true },
+      { kind: 'microphone', icon: 'mic', name: ['录音与麦克风', 'Recording & microphone'], context: ['录制语音消息', 'Record voice messages'] },
+      { kind: 'camera', icon: 'camera', name: ['相机', 'Camera'], context: ['扫码与拍照', 'Scan QR and take photos'] },
+      { kind: 'network', icon: 'network', name: ['网络', 'Network'], context: ['无应用权限，由系统管理', 'No app permission needed · Managed by the system'], info: true },
+    ],
+  };
+
+  function initialStatuses(platform) {
+    if (platform === 'android') {
+      return {
+        notifications: { status: 'denied', canRequest: false },
+        photos: { status: 'systemManaged', canRequest: false, info: true },
+        microphone: { status: 'notDetermined', canRequest: true },
+        camera: { status: 'granted', canRequest: true },
+        network: { status: 'systemManaged', canRequest: false, info: true },
+      };
+    }
+    return {
+      notifications: { status: 'notDetermined', canRequest: true },
+      photos: { status: 'systemManaged', canRequest: false, info: true },
+      microphone: { status: 'denied', canRequest: false },
+      camera: { status: 'notDetermined', canRequest: true },
+      cellularData: { status: 'restricted', canRequest: false },
+      faceId: { status: 'granted', canRequest: false },
+    };
+  }
+
+  function createDemoState() {
+    return {
+      screen: 'root',
+      platform: 'ios',
+      statuses: initialStatuses('ios'),
+      prefEnabled: true,
+      pending: null,
+      inFlight: null,
+      banner: null,
+      pulse: null,
+    };
+  }
+
+  function actionFor(def, st) {
+    if (def.info || def.kind === 'photos' || def.kind === 'network') return 'none';
+    if (def.kind === 'faceId') return 'manage';
+    if (def.kind === 'cellularData') return 'settings';
+    if (st.status === 'granted' || st.status === 'systemManaged') return 'none';
+    if (st.status === 'notDetermined' && st.canRequest) {
+      return def.kind === 'notifications' ? 'd31-request' : 'request';
+    }
+    return 'settings';
+  }
+
+  function rowSub(def, st, action, platform) {
+    if (def.kind === 'cellularData') {
+      if (st.status === 'granted') return L('已允许 · 点按打开应用设置', 'Allowed · Tap to open app settings');
+      if (st.status === 'restricted') return L('受系统限制 · 点按打开应用设置', 'Restricted · Tap to open app settings');
+      return L('状态未知 · 点按打开应用设置', 'Unknown · Tap to open app settings');
+    }
+    if (action === 'manage') {
+      if (st.status === 'notDetermined') return L('未设置 · 在锁定与密码中管理', 'Not set up · Manage in Lock & password');
+      if (st.status === 'restricted') return L('受系统限制 · 在锁定与密码中管理', 'Restricted · Manage in Lock & password');
+      return L('已设置 · 在锁定与密码中管理', 'Set up · Manage in Lock & password');
+    }
+    if (st.status === 'granted') return L('系统权限已开启', 'Allowed by system');
+    if (st.status === 'notDetermined' && (action === 'request' || action === 'd31-request')) return L('尚未请求 · 点按授权', 'Not asked · Tap to allow');
+    if (st.status === 'notDetermined') return L('点按前往系统设置', 'Tap to open system settings');
+    if (st.status === 'denied') {
+      if (platform === 'android' && !st.canRequest) return L('不再询问 · 点按前往系统设置', 'Don’t ask again · Tap for system settings');
+      return L('已拒绝 · 点按前往系统设置', 'Denied · Tap for system settings');
+    }
+    if (st.status === 'restricted') return L('受系统限制 · 点按前往设置', 'Restricted · Tap for settings');
+    if (st.status === 'unknown') return L('由系统管理 · 点按查看设置引导', 'System-controlled · Tap for guidance');
+    if (st.status === 'systemManaged') return L('无需授权', 'System-managed');
+    return '';
+  }
+
+  function permissionRowsHTML(opts) {
+    const defs = PLATFORM_KINDS[opts.platform].filter((def) => !opts.only || def.kind === opts.only);
+    return defs.map((def) => {
+      const st = opts.statuses[def.kind];
+      const action = actionFor(def, st);
+      const isInfo = !!def.info;
+      const sub = rowSub(def, st, action, opts.platform);
+      const canTap = opts.interactive && action !== 'none' && !isInfo;
+      const tag = canTap ? 'button' : 'div';
+      const attrs = canTap ? ' type="button" data-action="row" data-kind="' + def.kind + '"' : '';
+      const chev = action === 'none' ? '' : icon('chev', 'sm chev');
+      const pulse = opts.pulse === def.kind ? ' pulse' : '';
+      const busy = opts.inFlight === def.kind ? ' aria-busy="true"' : '';
+      const infoClass = isInfo ? ' info-row' : '';
+      const right = statusPill(isInfo ? 'systemManaged' : st.status) +
+        (action === 'manage' ? '<span class="status-pill" style="background:transparent">' + L('管理', 'Manage') + '</span>' : '') + chev;
+      const subLine = isInfo ? esc(L(def.context[0], def.context[1])) : esc(L(def.context[0], def.context[1])) + ' · ' + esc(sub);
+      return '<' + tag + ' class="perm-row' + (canTap ? '' : ' no-action') + infoClass + pulse + '"' + attrs + busy + '>' +
+        '<span class="perm-icon">' + icon(def.icon) + '</span>' +
+        '<span class="perm-main"><span class="perm-name">' + esc(L(def.name[0], def.name[1])) + '</span>' +
+        '<span class="perm-sub">' + subLine + '</span></span>' +
+        '<span class="perm-right">' + right + '</span></' + tag + '>';
+    }).join('');
+  }
+
+  function preferenceHTML(opts) {
+    const notif = opts.statuses.notifications || { status: 'denied' };
+    const sysGranted = notif.status === 'granted';
+    const checked = sysGranted && opts.prefEnabled;
+    const rowIsButton = opts.interactive && !sysGranted;
+    const rowTag = rowIsButton ? 'button' : 'div';
+    const rowAttrs = rowIsButton ? ' type="button" data-action="pref"' : '';
+    const switchIsButton = opts.interactive && sysGranted;
+    const switchTag = switchIsButton ? 'button' : 'span';
+    const switchAttrs = switchIsButton
+      ? ' type="button" role="switch" data-action="pref-toggle" aria-label="' + esc(L('新消息提醒', 'New message alerts')) + '" aria-checked="' + String(checked) + '" aria-disabled="false"'
+      : (rowIsButton ? ' aria-hidden="true"' : ' role="switch" aria-checked="' + String(checked) + '" aria-disabled="' + String(!sysGranted) + '"');
+    const desc = L('这是 Keel 应用内偏好，不是系统权限；系统通知需先在上方允许，提醒才会送达。', 'This is a Keel in-app preference, not a system permission. System notifications must be allowed above before alerts can arrive.');
+    const hint = sysGranted
+      ? (opts.prefEnabled
+          ? L('仅控制应用内提醒偏好，不会改变系统权限。', 'Controls in-app alert preference only. System permission stays on.')
+          : L('应用内提醒已关闭；系统通知权限仍保持开启。', 'In-app alerts are off; system notification permission stays on.'))
+      : L('系统通知权限未允许，请先允许系统通知。', 'System notifications are not allowed. Allow them in system settings first.');
+    return '<div class="pref-card' + (sysGranted ? '' : ' system-off') + '">' +
+      '<' + rowTag + ' class="pref-row"' + rowAttrs + '>' +
+        '<span class="perm-icon">' + icon('bell') + '</span>' +
+        '<span class="pref-main"><span class="pref-name">' + esc(L('新消息提醒', 'New message alerts')) + '<span class="pref-tag">' + esc(L('仅应用内', 'In-app only')) + '</span></span>' +
+        '<span class="pref-desc">' + esc(desc) + '</span></span>' +
+        '<' + switchTag + ' class="switch" ' + switchAttrs + '></' + switchTag + '>' +
+      '</' + rowTag + '>' +
+      '<div class="pref-warning">' + icon(sysGranted ? 'check' : 'lock') + '<span>' + esc(hint) + '</span></div>' +
+    '</div>';
+  }
+
+  function appbarHTML(title, showBack) {
+    return '<div class="appbar">' +
+      (showBack ? '<button class="back-btn" type="button" data-action="back" aria-label="' + esc(L('返回', 'Back')) + '">' + icon('back', 'lg') + '</button>' : '<span class="spacer"></span>') +
+      '<h1>' + esc(title) + '</h1><span class="spacer"></span></div>';
+  }
+
+  function bannerHTML(banner) {
+    if (!banner) return '';
+    const iconName = banner.kind === 'success' ? 'check' : banner.kind === 'busy' ? 'spinner' : 'help';
+    return '<div class="phone-banner ' + banner.kind + '" role="status" aria-live="polite">' + icon(iconName) + '<span>' + esc(banner.text) + '</span></div>';
+  }
+
+  function settingsRootHTML(opts) {
+    const interactive = !!opts.interactive;
+    return '<div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">' + icon('shield') + '</span></div>' +
+      '<div class="appbar"><span class="spacer"></span><h1>' + esc(L('设置', 'Settings')) + '</h1><span class="spacer"></span></div>' +
+      '<div class="scroll">' +
+        '<div class="settings-head"></div>' +
+        '<div class="account-mini"><span class="avatar-mini">KA</span><span><strong>' + esc(L('Keel 账号', 'Keel account')) + '</strong><span>kl1••••••••••••</span></span></div>' +
+        '<div class="settings-group-label">Membership</div><div class="settings-card"><div class="settings-row"><span class="row-label">Membership</span><span class="row-value">Free</span>' + icon('chev', 'sm chev') + '</div></div>' +
+        '<div class="settings-group-label">General</div><div class="settings-card">' +
+          '<div class="settings-row"><span class="row-label">' + esc(L('外观', 'Appearance')) + '</span><span class="row-value">' + esc(L('跟随系统', 'System')) + '</span>' + icon('chev', 'sm chev') + '</div>' +
+          '<div class="settings-row"><span class="row-label">' + esc(L('存储与数据', 'Storage & data')) + '</span>' + icon('chev', 'sm chev') + '</div>' +
+          (interactive
+            ? '<button class="settings-row highlight" type="button" data-action="open-permissions"><span class="row-label">' + esc(L('应用权限', 'App permissions')) + '</span>' + icon('chev', 'sm chev') + '</button>'
+            : '<div class="settings-row highlight"><span class="row-label">' + esc(L('应用权限', 'App permissions')) + '</span>' + icon('chev', 'sm chev') + '</div>') +
+        '</div>' +
+        '<div class="settings-group-label">Security</div><div class="settings-card">' +
+          '<div class="settings-row"><span class="row-label">' + esc(L('锁定与密码', 'Lock & password')) + '</span>' + icon('chev', 'sm chev') + '</div>' +
+          '<div class="settings-row"><span class="row-label">' + esc(L('已拉黑账号', 'Blocked accounts')) + '</span><span class="row-value">0</span>' + icon('chev', 'sm chev') + '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function permissionsScreenHTML(opts) {
+    const platform = opts.platform;
+    const defs = PLATFORM_KINDS[platform];
+    const notif = opts.statuses.notifications || { status: 'denied' };
+    const attention = Object.values(opts.statuses).filter((s) => s.status !== 'granted' && s.status !== 'systemManaged').length;
+    return '<div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">' + icon('shield') + '</span></div>' +
+      appbarHTML(L('应用权限', 'App permissions'), opts.showBack) +
+      bannerHTML(opts.banner) +
+      '<div class="scroll">' +
+        '<div class="perm-legend">' + icon('shield') + '<span>' + esc(L('由系统管理；状态与系统设置实时一致', 'System-controlled; always matches system settings')) + '</span></div>' +
+        '<div class="perm-section-title"><h2>' + esc(L('系统权限', 'System permissions')) + '</h2><span class="section-tag">' + defs.length + ' ' + esc(L('项', 'items')) + '</span></div>' +
+        '<div class="perm-card">' + permissionRowsHTML(opts) + '</div>' +
+        (opts.showPref === false ? '' :
+          '<div class="pref-section">' +
+            '<div class="perm-section-title"><h2>' + esc(L('应用内偏好', 'In-app preference')) + '</h2><span class="section-tag">' + esc(L('仅应用内', 'In-app only')) + '</span></div>' +
+            preferenceHTML(opts) +
+          '</div>') +
+        '<p class="phone-footnote">' + esc(L('系统权限弹窗与系统设置页由系统提供，本稿不仿绘。', 'OS permission prompts and system settings pages are provided by the system and are not mocked here.')) + '</p>' +
+      '</div>';
+  }
+
+  function renderDemo() {
+    const screen = document.getElementById('demoScreen');
+    const phone = document.getElementById('demoPhone');
+    phone.classList.toggle('android', demo.platform === 'android');
+    if (demo.screen === 'root') {
+      screen.innerHTML = settingsRootHTML({ interactive: true });
+    } else {
+      screen.innerHTML = permissionsScreenHTML({
+        platform: demo.platform,
+        statuses: demo.statuses,
+        prefEnabled: demo.prefEnabled,
+        inFlight: demo.inFlight,
+        pulse: demo.pulse,
+        banner: demo.banner,
+        interactive: true,
+        showBack: true,
+        showPref: true,
+      });
+    }
+    renderPanel();
+  }
+
+  function renderPanel() {
+    const panel = document.getElementById('demoPanel');
+    const defLabel = (kind) => {
+      for (const p of Object.keys(PLATFORM_KINDS)) {
+        const d = PLATFORM_KINDS[p].find((x) => x.kind === kind);
+        if (d) return L(d.name[0], d.name[1]);
+      }
+      return kind;
+    };
+    let controls = '';
+    if (demo.pending && demo.pending.type === 'prompt') {
+      const viaD31 = demo.pending.via === 'd31';
+      controls = '<div class="hint-box"><strong>' + esc(viaD31
+        ? L('模拟 D31 门控通知权限请求结果', 'Simulate the D31-gated notification prompt result')
+        : L('模拟系统权限请求结果', 'Simulate the OS permission prompt result')) + '</strong><br>' + esc(viaD31
+        ? L('通知申请走 D31 门控 push_set_enabled（未请求时开启），不绕过门控直接调系统弹窗；系统弹窗由 OS 提供，这里只模拟结果。', 'Notification requests go through the D31 gate push_set_enabled (enable when not asked) and never bypass it with a direct OS prompt. The OS presents the prompt; this only simulates its result.')
+        : L('系统弹窗由 OS 提供，这里只模拟结果。', 'The OS presents the prompt; this only simulates its result.')) + '</div>' +
+        '<div class="demo-actions">' +
+        '<button class="btn primary" type="button" data-demo="prompt-allow">' + esc(L('允许', 'Allow')) + '</button>' +
+        '<button class="btn" type="button" data-demo="prompt-deny">' + esc(L('拒绝', 'Deny')) + '</button>' +
+        '<button class="btn" type="button" data-demo="prompt-cancel">' + esc(L('取消', 'Cancel')) + '</button></div>';
+    } else if (demo.pending && demo.pending.type === 'settings') {
+      const cellular = demo.pending.kind === 'cellularData';
+      controls = '<div class="hint-box"><strong>' + esc(L('已整行跳转系统设置：', 'Full-row handoff opened system settings: ')) + esc(defLabel(demo.pending.kind)) + '</strong><br>' + esc(cellular
+        ? L('仅打开本应用设置页（无直达无线数据开关深链）；返回 App 自动重检 CoreTelephony 只读状态。', 'Opens this app’s settings page only (no deep link to the Cellular data toggle); CoreTelephony read-only state is rechecked on return.')
+        : L('返回 App 时自动重检；选择模拟的返回结果：', 'The app rechecks automatically on return. Simulate the return result:')) + '</div>' +
+        '<div class="demo-actions">' +
+        '<button class="btn primary" type="button" data-demo="settings-allow">' + esc(cellular ? L('返回：已允许', 'Return: Allowed') : L('返回：已允许', 'Return: Allowed')) + '</button>' +
+        '<button class="btn" type="button" data-demo="settings-off">' + esc(cellular ? L('返回：仍受限', 'Return: Still restricted') : L('返回：仍未允许', 'Return: Still off')) + '</button></div>';
+    } else {
+      controls = '<div class="hint-box">' + esc(L('在手机里点任意可操作的系统权限行，或点击底部应用内通知偏好。通知 Not asked 经 D31 门控请求权限；相机/麦克风 Not asked 触发系统请求；已拒绝/受限/不可请求整行跳系统设置；iOS 无线数据点按只打开本应用设置页；相册与 Android 网络为只读说明行。', 'Tap any actionable system-permission row in the phone, or the in-app notification preference at the bottom. Notifications Not asked requests through the D31 gate; Camera/Microphone Not asked show the OS prompt; denied/restricted/not-requestable rows open system settings; iOS Cellular data only opens this app’s settings page; Photos and Android Network are read-only info rows.')) + '</div>';
+    }
+    const notif = demo.statuses.notifications || { status: 'denied' };
+    panel.innerHTML = '<h3>' + esc(L('演示控制台', 'Demo controls')) + '</h3>' +
+      '<p>' + esc(L('点击手机里的行；系统弹窗 / 系统设置页由 OS 呈现，本页只模拟返回结果并展示自动重检。', 'Tap rows inside the phone. OS prompts and settings pages are OS-owned; this panel only simulates their result and shows the automatic recheck.')) + '</p>' +
+      controls +
+      '<div class="demo-actions">' +
+      (demo.screen === 'root'
+        ? '<button class="btn primary" type="button" data-demo="open-permissions">' + esc(L('打开应用权限页', 'Open App permissions')) + '</button>'
+        : '<button class="btn" type="button" data-demo="back">' + esc(L('返回设置根页', 'Back to Settings')) + '</button>') +
+      '<button class="btn" type="button" data-demo="reset">' + esc(L('重置演示', 'Reset demo')) + '</button></div>' +
+      '<div class="demo-state">' +
+        '<div><strong>' + esc(L('当前系统通知权限', 'System notifications')) + '</strong>: <code>' + esc(notif.status) + '</code></div>' +
+        '<div><strong>' + esc(L('应用内通知偏好', 'In-app preference')) + '</strong>: <code>' + (notif.status === 'granted' ? (demo.prefEnabled ? 'on' : 'off') : 'disabled (system off)') + '</code></div>' +
+        '<div><strong>' + esc(L('通知申请路径', 'Notification request path')) + '</strong>: <code>D31 gate · push_set_enabled</code></div>' +
+        '<div><strong>' + esc(L('演示平台', 'Demo platform')) + '</strong>: <code>' + demo.platform + '</code> · <strong>' + esc(L('尺寸', 'Size')) + '</strong>: <code>' + html.getAttribute('data-size') + '</code></div>' +
+      '</div>';
+  }
+
+  function renderD31Specimens() {
+    const strongPhone = document.querySelector('[data-d31="strong"]');
+    if (strongPhone) {
+      strongPhone.innerHTML = '<div class="screen d31-phone-screen">' +
+        '<div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">' + icon('shield') + '</span></div>' +
+        '<div class="d31-chat">' +
+          '<div class="d31-chat-head"><strong>' + esc(L('消息', 'Chats')) + '</strong><span class="ic" style="color:var(--text-muted)">' + icon('bell') + '</span></div>' +
+          '<div class="d31-chat-row"><span class="d31-chat-avatar">K</span><span class="lines"><strong>' + esc(L('Keel 通知', 'Keel alerts')) + '</strong><span>' + esc(L('新消息到达时提醒，不显示内容或发送者。', 'Alerts on new messages; content and sender stay hidden.')) + '</span></span></div>' +
+          '<div class="d31-chat-row"><span class="d31-chat-avatar">M</span><span class="lines"><strong>KL2…9F4K</strong><span>' + esc(L('示例会话（背景仅为情境示意）', 'Sample conversation (backdrop context only)')) + '</span></span></div>' +
+        '</div>' +
+        '<div class="d31-scrim"><div class="d31-sheet" role="dialog" aria-modal="true" aria-labelledby="d31-strong-title">' +
+          '<div class="sheet-handle"></div>' +
+          '<h2 id="d31-strong-title">' + esc(L('开启通知，第一时间知道有新消息', 'Get notified of new messages')) + '</h2>' +
+          '<p>' + esc(L('Keel 只提示你收到新消息，不会显示消息内容或发送者；你可以随时在设置里关闭通知', 'Keel only alerts you when a new message arrives. It never shows the message content or who sent it. You can turn notifications off anytime in Settings.')) + '</p>' +
+          '<div class="d31-actions"><span class="d31-btn primary">' + esc(L('开启通知', 'Turn on notifications')) + '</span><span class="d31-btn ghost">' + esc(L('暂不开启', 'Not now')) + '</span></div>' +
+        '</div></div>' +
+      '</div>';
+    }
+    const weakGrid = document.getElementById('d31WeakGrid');
+    if (weakGrid) {
+      const notice = (tag, title, body, actions) =>
+        '<div class="d31-inline-notice"><span class="d31-pill">' + esc(tag) + '</span>' +
+        '<strong>' + esc(title) + '</strong><p>' + esc(body) + '</p>' +
+        '<div class="d31-inline-actions">' + actions.map(([label, cls]) => '<span class="d31-btn small ' + cls + '">' + esc(label) + '</span>').join('') + '</div></div>';
+      const ignore = [L('忽略', 'Ignore'), 'ghost'];
+      weakGrid.innerHTML =
+        notice(
+          L('undetermined · iOS / Android', 'undetermined · iOS / Android'),
+          L('开启通知，第一时间知道有新消息', 'Get notified of new messages'),
+          L('收到新消息时提醒你，不显示消息内容或发送者。', 'Get notified when a new message arrives. Message content and sender stay hidden.'),
+          [[L('开启通知', 'Turn on notifications'), 'primary'], ignore]
+        ) +
+        notice(
+          L('denied · iOS', 'denied · iOS'),
+          L('通知未开启', 'Notifications are off'),
+          L('通知未开启，前往系统设置允许通知', 'Notifications are off. Go to system settings to allow notifications.'),
+          [[L('前往设置', 'Open Settings'), 'primary'], ignore]
+        ) +
+        notice(
+          L('denied · Android · 冷却结束', 'denied · Android · cooldown elapsed'),
+          L('通知未开启', 'Notifications are off'),
+          L('通知未开启，前往系统设置允许通知', 'Notifications are off. Go to system settings to allow notifications.'),
+          [[L('重试', 'Try again'), 'primary'], [L('前往设置', 'Open Settings'), ''], ignore]
+        ) +
+        notice(
+          L('appOff · 系统已允许 + 应用内偏好关闭', 'appOff · system allowed + in-app preference off'),
+          L('通知已关闭', 'Notifications are off'),
+          L('你已关闭通知，可以随时在设置里重新开启。', 'You turned notifications off. You can turn them back on anytime in Settings.'),
+          [[L('开启通知', 'Turn on notifications'), 'primary'], ignore]
+        );
+    }
+  }
+
+  function renderStaticSpecimens() {
+    const root = document.querySelector('[data-screen="settings-root"]');
+    if (root) root.innerHTML = settingsRootHTML({ interactive: false });
+
+    const ios = document.querySelector('[data-screen="permissions-ios"]');
+    if (ios) {
+      const states = {
+        notifications: { status: 'granted', canRequest: true },
+        photos: { status: 'systemManaged', canRequest: false, info: true },
+        microphone: { status: 'denied', canRequest: false },
+        camera: { status: 'notDetermined', canRequest: true },
+        cellularData: { status: 'restricted', canRequest: false },
+        faceId: { status: 'granted', canRequest: false },
+      };
+      ios.innerHTML = permissionsScreenHTML({ platform: 'ios', statuses: states, prefEnabled: true, interactive: false, showBack: true, showPref: true });
+    }
+    const android = document.querySelector('[data-screen="permissions-android"]');
+    if (android) {
+      const states = {
+        notifications: { status: 'denied', canRequest: false },
+        photos: { status: 'systemManaged', canRequest: false, info: true },
+        microphone: { status: 'notDetermined', canRequest: true },
+        camera: { status: 'granted', canRequest: true },
+        network: { status: 'systemManaged', canRequest: false, info: true },
+      };
+      android.innerHTML = permissionsScreenHTML({ platform: 'android', statuses: states, prefEnabled: false, interactive: false, showBack: true, showPref: true });
+    }
+
+    const grid = document.getElementById('stateGrid');
+    if (grid) {
+      const rows = [
+        ['granted', 'Allowed / 已允许', '系统已授权；行只读展示，不弹请求。', 'Granted by the OS; row shows state only, no prompt.'],
+        ['notDetermined', 'Not asked / 未请求', '可请求时点按触发系统请求（通知经 D31 门控）；不可请求时跳系统设置。', 'Requestable: tap shows the OS prompt (Notifications go through the D31 gate). Not requestable: tap opens system settings.'],
+        ['denied', 'Denied / 已拒绝', '整行可点，直接跳对应系统设置页；返回自动重检。', 'Full-row target opens the matching system settings page; returning rechecks automatically.'],
+        ['restricted', 'Restricted / 受限', '受系统策略限制；整行跳系统设置说明原因（iOS 无线数据只跳本应用设置页）。', 'Blocked by system policy; full row opens system settings with an explanation (iOS Cellular data opens this app’s settings page only).'],
+        ['unknown', 'Unknown / 未知', '平台无法读取状态时使用；iOS 无线数据读取 CoreTelephony 只读状态，无法读取时显示 Unknown 并引导到本应用设置页。', 'Used when status cannot be read; iOS Cellular data reads CoreTelephony read-only state, falling back to Unknown with this app’s settings page guidance.'],
+        ['systemManaged', 'System-managed / 无需授权', '仅用于 Info 只读说明行：相册「使用系统照片选择器选择照片」（PHPicker / Android Photo Picker 无需权限）与 Android 网络「无应用权限，由系统管理」；无请求/开关/跳转/Limited，不伪造系统权限状态。', 'Info-row derived only: Photos “Pick photos with the system photo picker” (PHPicker / Android Photo Picker need no permission) and Android Network “No app permission needed · Managed by the system”; no request/switch/jump/Limited and never a fake system permission status.'],
+      ];
+      grid.innerHTML = rows.map(([key, title, zh, en]) =>
+        '<div class="state-card">' + statusPill(key) + '<strong>' + esc(title) + '</strong><span>' + esc(L(zh, en)) + '</span></div>'
+      ).join('');
+    }
+
+    const faceGrid = document.getElementById('faceIdStates');
+    if (faceGrid) {
+      const rows = [
+        ['granted', 'Allowed / 已允许', '已设置；Manage 进入 Lock & password。', 'Set up; Manage opens Lock & password.'],
+        ['notDetermined', 'Not asked / 未请求', '未设置（NotEnrolled）；仍显示 Manage，进入 Lock & password 设置，不弹 Face ID 认证框。', 'Not set up (NotEnrolled); Manage stays visible and opens Lock & password — no Face ID authentication prompt.'],
+        ['restricted', 'Restricted / 受限', '受系统限制；仍显示 Manage，进入 Lock & password 查看与管理。', 'Restricted by system policy; Manage stays visible and opens Lock & password.'],
+      ];
+      faceGrid.innerHTML = rows.map(([status, title, zh, en]) => {
+        const states = Object.assign({}, initialStatuses('ios'), { faceId: { status, canRequest: false } });
+        return '<div class="pref-spec-card"><h4>' + esc(title) + '</h4><div class="mini-card">' +
+          permissionRowsHTML({ platform: 'ios', statuses: states, interactive: false, only: 'faceId' }) +
+          '</div><p class="mini-hint">' + esc(L(zh, en)) + '</p></div>';
+      }).join('');
+    }
+
+    const prefGrid = document.getElementById('prefSpecGrid');
+    if (prefGrid) {
+      const granted = Object.assign({}, initialStatuses('ios'), { notifications: { status: 'granted', canRequest: true } });
+      const notGranted = Object.assign({}, granted, { notifications: { status: 'denied', canRequest: false } });
+      prefGrid.innerHTML = [
+        { key: 'on', title: L('系统已允许 · 偏好开', 'System allowed · preference on'), states: granted, pref: true, note: L('开关反映 push.enabled 应用意图；关闭只影响应用偏好，不改系统权限。', 'The switch reflects the push.enabled app intent; turning it off affects the app preference only, never system permission.') },
+        { key: 'off', title: L('系统已允许 · 偏好关', 'System allowed · preference off'), states: granted, pref: false, note: L('系统通知仍为 Allowed；应用内偏好关闭，说明不冒充系统权限状态。', 'System notifications remain Allowed; only the in-app preference is off — the copy never impersonates system state.') },
+        { key: 'blocked', title: L('系统未允许 · 偏好有效关', 'System not allowed · preference effectively off'), states: notGranted, pref: true, note: L('不显示为独立 ON 开关：置禁用/有效关闭，点击行只打开系统通知设置，返回后自动重检。', 'Never shown as an independent ON switch: disabled/effectively off, and tapping the row only opens system notification settings; rechecks automatically on return.') },
+      ].map((item) =>
+        '<div class="pref-spec-card"><h4>' + esc(item.title) + '</h4><div class="mini-card">' + preferenceHTML({ statuses: item.states, prefEnabled: item.pref, interactive: false }) + '</div><p class="mini-hint">' + esc(item.note) + '</p></div>'
+      ).join('');
+    }
+    renderD31Specimens();
+  }
+
+  function renderAll() {
+    renderDemo();
+    renderStaticSpecimens();
+  }
+
+  function clearPulseLater() {
+    if (demo.pulse) {
+      window.setTimeout(() => {
+        const kind = demo.pulse;
+        demo.pulse = null;
+        if (demo.pulse === null) renderDemo();
+        void kind;
+      }, 1100);
+    }
+  }
+
+  function finishAction(result) {
+    const p = demo.pending;
+    if (!p) return;
+    const kind = p.kind;
+    const labels = {
+      notifications: L('通知', 'Notifications'),
+      photos: L('相册', 'Photos'),
+      microphone: L('录音与麦克风', 'Recording & microphone'),
+      camera: L('相机', 'Camera'),
+      cellularData: L('网络', 'Network'),
+      network: L('网络', 'Network'),
+      faceId: 'Face ID',
+    };
+    const label = labels[kind] || kind;
+    if (p.type === 'prompt') {
+      if (result === 'allow') {
+        demo.statuses[kind] = Object.assign({}, demo.statuses[kind], { status: 'granted' });
+        if (kind === 'notifications') demo.prefEnabled = true;
+        demo.banner = { kind: 'success', text: L('权限已更新：' + label + '已允许。', 'Permission updated: ' + label + ' is now allowed.') };
+        demo.pulse = kind;
+      } else if (result === 'deny') {
+        demo.statuses[kind] = Object.assign({}, demo.statuses[kind], { status: 'denied', canRequest: false });
+        demo.banner = { kind: 'neutral', text: L('未允许 ' + label + '。可再点整行前往系统设置。', label + ' was not allowed. Tap the row again to open system settings.') };
+        demo.pulse = kind;
+      } else {
+        demo.banner = { kind: 'neutral', text: L('已取消，权限状态未变化。', 'Cancelled; permission state did not change.') };
+      }
+    } else {
+      if (result === 'allow') {
+        demo.statuses[kind] = Object.assign({}, demo.statuses[kind], { status: 'granted' });
+        demo.banner = { kind: 'success', text: L('已从系统设置返回并重检：' + label + '已允许。', 'Returned from system settings and rechecked: ' + label + ' is now allowed.') };
+        demo.pulse = kind;
+      } else {
+        const offStatus = kind === 'cellularData' ? 'restricted' : demo.statuses[kind].status;
+        demo.statuses[kind] = Object.assign({}, demo.statuses[kind], { status: offStatus });
+        demo.banner = { kind: 'neutral', text: kind === 'cellularData'
+          ? L('已从系统设置返回并重检：' + label + '仍受限。', 'Returned from system settings and rechecked: ' + label + ' is still restricted.')
+          : L('已从系统设置返回并重检：' + label + '仍未允许。', 'Returned from system settings and rechecked: ' + label + ' is still off.') };
+        demo.pulse = kind;
+      }
+    }
+    demo.pending = null;
+    demo.inFlight = null;
+    renderDemo();
+    clearPulseLater();
+  }
+
+  function startRowAction(kind) {
+    if (demo.pending) return;
+    const defs = PLATFORM_KINDS[demo.platform];
+    const def = defs.find((d) => d.kind === kind);
+    if (!def) return;
+    const st = demo.statuses[kind];
+    const action = actionFor(def, st);
+    if (action === 'manage') {
+      demo.banner = { kind: 'neutral', text: L('在 设置 › 锁定与密码 中管理 Face ID。', 'Manage Face ID in Settings › Lock & password.') };
+      renderDemo();
+      return;
+    }
+    if (action === 'request') {
+      demo.pending = { type: 'prompt', kind };
+      demo.inFlight = kind;
+      demo.banner = { kind: 'busy', text: L('正在请求系统权限…', 'Requesting system permission…') };
+      renderDemo();
+      return;
+    }
+    if (action === 'd31-request') {
+      demo.pending = { type: 'prompt', kind, via: 'd31' };
+      demo.inFlight = kind;
+      demo.banner = { kind: 'busy', text: L('正在通过 D31 门控请求通知权限…', 'Requesting notifications through the D31 gate…') };
+      renderDemo();
+      return;
+    }
+    if (action === 'settings') {
+      demo.pending = { type: 'settings', kind };
+      demo.inFlight = kind;
+      demo.banner = { kind: 'busy', text: kind === 'cellularData'
+        ? L('正在打开本应用设置页…', 'Opening this app’s settings page…')
+        : L('正在打开系统设置对应页面…', 'Opening the matching system settings page…') };
+      renderDemo();
+    }
+  }
+
+  function startPrefAction() {
+    if (demo.pending) return;
+    const notif = demo.statuses.notifications || { status: 'denied' };
+    if (notif.status !== 'granted') {
+      demo.pending = { type: 'settings', kind: 'notifications' };
+      demo.inFlight = 'notifications';
+      demo.banner = { kind: 'busy', text: L('正在打开系统通知设置页…', 'Opening system notification settings…') };
+      renderDemo();
+    }
+  }
+
+  document.addEventListener('click', (event) => {
+    const target = event.target.closest('[data-action], [data-demo]');
+    if (!target) return;
+    if (target.closest('#demoScreen')) {
+      event.preventDefault();
+      const action = target.getAttribute('data-action');
+      if (action === 'back' || action === 'open-permissions') {
+        demo.screen = action === 'back' ? 'root' : 'permissions';
+        demo.banner = null;
+        renderDemo();
+      } else if (action === 'row') {
+        startRowAction(target.getAttribute('data-kind'));
+      } else if (action === 'pref' || action === 'pref-toggle') {
+        const notif = demo.statuses.notifications || { status: 'denied' };
+        if (notif.status === 'granted' && action === 'pref-toggle') {
+          demo.prefEnabled = !demo.prefEnabled;
+          demo.banner = null;
+          renderDemo();
+        } else if (notif.status !== 'granted') {
+          startPrefAction();
+        }
+      }
+      return;
+    }
+    const demoAction = target.getAttribute('data-demo');
+    if (!demoAction) return;
+    if (demoAction === 'open-permissions') { demo.screen = 'permissions'; demo.banner = null; renderDemo(); }
+    else if (demoAction === 'back') { demo.screen = 'root'; demo.banner = null; renderDemo(); }
+    else if (demoAction === 'reset') { demo = createDemoState(); demo.platform = html.getAttribute('data-platform'); demo.statuses = initialStatuses(demo.platform); if (demo.platform === 'android') demo.prefEnabled = false; renderDemo(); }
+    else if (demoAction === 'prompt-allow') finishAction('allow');
+    else if (demoAction === 'prompt-deny') finishAction('deny');
+    else if (demoAction === 'prompt-cancel') finishAction('cancel');
+    else if (demoAction === 'settings-allow') finishAction('allow');
+    else if (demoAction === 'settings-off') finishAction('off');
+  });
+
+  function setTheme(theme) {
+    html.setAttribute('data-theme', theme);
+    document.getElementById('themeDark').setAttribute('aria-pressed', String(theme === 'dark'));
+    document.getElementById('themeLight').setAttribute('aria-pressed', String(theme === 'light'));
+  }
+  function setLang(langCode) {
+    html.setAttribute('data-lang', langCode);
+    html.setAttribute('lang', langCode === 'zh' ? 'zh-Hans' : 'en');
+    document.getElementById('langZh').setAttribute('aria-pressed', String(langCode === 'zh'));
+    document.getElementById('langEn').setAttribute('aria-pressed', String(langCode === 'en'));
+    renderAll();
+  }
+  function setPlatform(platform) {
+    html.setAttribute('data-platform', platform);
+    document.getElementById('platIos').setAttribute('aria-pressed', String(platform === 'ios'));
+    document.getElementById('platAndroid').setAttribute('aria-pressed', String(platform === 'android'));
+    demo.platform = platform;
+    demo.statuses = initialStatuses(platform);
+    demo.prefEnabled = platform !== 'android';
+    demo.pending = null;
+    demo.inFlight = null;
+    demo.banner = null;
+    demo.pulse = null;
+    renderDemo();
+  }
+  function setSize(size) {
+    html.setAttribute('data-size', size);
+    document.getElementById('size375').setAttribute('aria-pressed', String(size === '375'));
+    document.getElementById('size390').setAttribute('aria-pressed', String(size === '390'));
+    renderPanel();
+  }
+
+  document.getElementById('themeDark').addEventListener('click', () => setTheme('dark'));
+  document.getElementById('themeLight').addEventListener('click', () => setTheme('light'));
+  document.getElementById('langZh').addEventListener('click', () => setLang('zh'));
+  document.getElementById('langEn').addEventListener('click', () => setLang('en'));
+  document.getElementById('platIos').addEventListener('click', () => setPlatform('ios'));
+  document.getElementById('platAndroid').addEventListener('click', () => setPlatform('android'));
+  document.getElementById('size375').addEventListener('click', () => setSize('375'));
+  document.getElementById('size390').addEventListener('click', () => setSize('390'));
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('theme') === 'light') setTheme('light');
+  if (params.get('lang') === 'en') { html.setAttribute('data-lang', 'en'); html.setAttribute('lang', 'en'); document.getElementById('langZh').setAttribute('aria-pressed', 'false'); document.getElementById('langEn').setAttribute('aria-pressed', 'true'); }
+  if (params.get('platform') === 'android') { html.setAttribute('data-platform', 'android'); document.getElementById('platIos').setAttribute('aria-pressed', 'false'); document.getElementById('platAndroid').setAttribute('aria-pressed', 'true'); demo.platform = 'android'; demo.statuses = initialStatuses('android'); demo.prefEnabled = false; }
+  if (params.get('size') === '390') setSize('390');
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

@@ -100,11 +100,13 @@
 
 | # | 命令 | 请求 | 响应 | 状态 |
 |---|---|---|---|---|
-| 22 | `membership_status` | `{}` | `MembershipStatus { active, until, tier, source, enforced? }` | 已进契约；`GET /v1/membership` 是唯一读取路径；`until` 为 Unix 毫秒，无会员行时 `active:false`、`until:0`、`tier`/`source` 为空串；`enforced`（可选）为该请求平台的实时门禁状态（总闸 × 平台策略），缺省时客户端不得本地拦截 |
+| 22 | `membership_status` | `{}` | `MembershipStatus { active, until, tier, source, enforced?, productId?, autoRenew?, pendingProductId? }` | 已进契约；`GET /v1/membership` 是唯一读取路径；`until` 为 Unix 毫秒，无会员行时 `active:false`、`until:0`、`tier`/`source` 为空串；`enforced`（可选）为该请求平台的实时门禁状态（总闸 × 平台策略），缺省时客户端不得本地拦截；`productId?`/`autoRenew?`/`pendingProductId?` 为加性只读字段，仅 active 且 `source=ios` 且已知时返回，省略即未知（不得虚构方案/续订状态），`CONTRACT_VERSION` 保持 9 |
 | 23 | `membership_app_account_token` | `{}` | `AppAccountTokenResponse { token }` | 已进契约；服务端按地址幂等签发 `appAccountToken`（限流 10 次/分钟），购买时随 StoreKit 交易带上 |
-| 24 | `membership_submit_appstore` | `{ transactionId? \| originalTransactionId? }`（二选一、trim、≤64 字符） | `MembershipStatus` | 已进契约；服务端调 App Store Server API 校验后返回最新 entitlement；`MEMBERSHIP_CONFLICT`（绑定冲突）、`APPSTORE_UNAVAILABLE`（Apple 暂不可用，带 `retryAfterMs`）；恢复购买提交 `originalTransactionId` |
+| 24 | `membership_submit_appstore` | `{ transactionId? \| originalTransactionId? }`（二选一、trim、≤64 字符） | `MembershipStatus` | 已进契约；服务端调 App Store Server API 校验后返回最新 entitlement；`MEMBERSHIP_CONFLICT`（绑定冲突）、`APPSTORE_UNAVAILABLE`（Apple 暂不可用，带 `retryAfterMs`）；恢复购买提交 `originalTransactionId`；响应包含上述 3 个可选只读字段；iOS 壳命令另收本地 `context?`（`PendingMembershipContext { kind, productId?, fromEntitlement? }`，仅写 pending 摘要，不进入服务端请求体） |
 
 > 内核只转发、不本地判会员；`invalid_transaction` 映射 `INVALID_INPUT`。`membership_manage`（打开系统订阅页）仍归 `PlatformAdapter`，见 3.6。
+>
+> 平台适配器（`PurchaseAdapter`，非 core IPC）：`pendingMembership?(): Promise<PendingMembershipSummary>` 只读返回当前已登录账号（`logged_in`，非仅 vault 解锁）pending 摘要（`pending/count/kind?/productId?/fromEntitlement?/startedAt?/retryAfterMs?/lastError?`，不含交易号/地址/token）；代表字段取最早 `startedAt` 条目（同时间 `switch > restore > purchase`），`retryAfterMs` 为各条目按 `max(0, stored - (now - lastAttemptAt))` 计算的剩余等待最小值；`lastError?` 为壳重放永久失败的非敏感码（仅 `INVALID_INPUT`/`MEMBERSHIP_CONFLICT`，仅当前 `logged_in` 账号返回，清 pending 后保留到下次购买/恢复或成功结算/wipe，旧壳缺省）；可与 `pending:false` 并存，UI 校验当前 session address/epoch 后按 `(epoch, accountTag, lastError)` 每次失败只消费一次（本地仅存 UI 确认标记，非权益或 pending marker），展示前后各触发一次权威 GET 对账，用于 400/409 文案；未登录返回 `pending:false,count:0`；`PurchaseRestoreResult.cancelled?` 标识系统认证取消。
 
 ### 1.4 安全预览命令（v5，2026-12-16）
 
@@ -183,7 +185,7 @@
 | ST-00 修改昵称/头像 | `profile_set` | 已进契约（2026-12-14） | `{ nickname?, avatarId? }` → `ProfileGetResponse` | 缺省键=不改，显式 `null`=清除；头像仅预置池 |
 | CH-00/CH-02 显示对方资料 | `peer_profile_get` | 已进契约（2026-12-14） | `{ peer }` → `{ nickname?, avatarId?, effectiveAvatarId, avatarSource, note? }` | 对端收到消息后才可见；备注仅本机 |
 | ST-00 推送状态 | `push_status` | 已有 | `{}` → `PushState` | |
-| ST-00 会员状态 | `membership_status` | 已进契约（2026-12-15） | `{}` → `MembershipStatus` | 服务端 entitlement 为准；`account_get` 聚合仍待确认，会员读取走本命令（见 1.3、3.6） |
+| ST-00 会员状态 | `membership_status` | 已进契约（2026-12-15） | `{}` → `MembershipStatus`（含可选 `productId?`/`autoRenew?`/`pendingProductId?`） | 服务端 entitlement 为准；`account_get` 聚合仍待确认，会员读取走本命令（见 1.3、3.6） |
 | ST-01 导出助记词 | `vault_export_mnemonic` | 已有 | `{ password }` → `{ words }` | 导出前再次验证密码 |
 | ST-01 导出主私钥 | `vault_export_wallet_key` | 已有 | `{ password }` → `{ privateKey }` | 不导出通信私钥 |
 | ST-01 删除账号入口 | `account_delete` | 已进契约（2026-12-12） | 见 3.7 | 入口本身不需要 IPC |
@@ -195,7 +197,7 @@
 | ST-04 图案设置/清除（已移除） | `vault_set_pattern` / `vault_clear_pattern` | 已有·待删除 | — | 图案已从产品移除（2026-12-07）；v3 直接删除命令与 DTO（D11） |
 | ST-04 黑名单入口 | `blocks_list` | 缺失 | `{}` → `{ blocks }` | |
 | ST-05 解除拉黑 | `block_remove` | 缺失 | `{ address }` → `BlockRemoveResponse`（`unblockedAt?`、`cooldownUntil?`；未拉黑过则省略） | 24 小时冷却 |
-| ST-06 恢复购买 | `membership_submit_appstore` | 已进契约（2026-12-15） | `{ originalTransactionId }` → `MembershipStatus` | StoreKit 恢复时逐笔提交原始交易号，服务端校验为准；与购买共用命令，错误需可区分 |
+| ST-06 恢复购买 | `membership_submit_appstore` | 已进契约（2026-12-15） | `{ originalTransactionId }` → `MembershipStatus` | StoreKit 恢复时逐笔提交原始交易号，服务端校验为准；与购买共用命令，错误需可区分；系统认证取消经平台适配器 `PurchaseRestoreResult.cancelled?` 透传（静默、不提交服务端） |
 | ST-06 管理订阅 | `membership_manage` | 待确认 | `{}` → `{ opened: boolean }` | 仍属平台适配器（`PlatformAdapter`），不是 core IPC |
 | ST-07 帮助与举报 | 无（系统邮件/浏览器） | — | — | 邮箱/URL 待运营配置 |
 | ST-08 关于 | `core_init` 已带版本 | 已有 | — | 产品边界文案本地内置 |
@@ -283,8 +285,8 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `membership_status` | `{}` | `{ active, until, tier, source, enforced? }` | 已进契约（2026-12-15） | 服务端 entitlement 为准；`enforced` 可选，为该平台实时门禁状态；见 1.3 |
-| `membership_submit_appstore` | `{ transactionId? \| originalTransactionId? }` | 同上 | 已进契约（2026-12-15） | 购买与恢复共用；需区分绑定冲突（409）与 Apple 暂不可用（503，可重试） |
+| `membership_status` | `{}` | `{ active, until, tier, source, enforced?, productId?, autoRenew?, pendingProductId? }` | 已进契约（2026-12-15） | 服务端 entitlement 为准；`enforced` 可选，为该平台实时门禁状态；`productId?`/`autoRenew?`/`pendingProductId?` 可选只读字段，省略即未知；见 1.3 |
+| `membership_submit_appstore` | `{ transactionId? \| originalTransactionId? }` | 同上 | 已进契约（2026-12-15） | 购买与恢复共用；需区分绑定冲突（409）与 Apple 暂不可用（503，可重试）；iOS 壳 submit 可选本地 `context?` 只写 pending，不转发服务端 |
 | `membership_app_account_token` | `{}` | `{ token }` | 已进契约（2026-12-15） | 购买前取 `appAccountToken`，服务端按地址幂等签发 |
 | `membership_purchase` | `{ productId }` | `{ state: "purchasing" \| "active" \| "failed" }` | 待确认 | StoreKit / Google Play Billing；平台层，非 core IPC |
 | `membership_manage` | `{}` | `{ opened: boolean }` | 待确认 | 打开系统订阅页/网页，归 PlatformAdapter |

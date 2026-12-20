@@ -39,6 +39,28 @@ impl PermissionInfo {
     }
 }
 
+/// Runtime permissions the Android shell can read and request. Photos and
+/// network stay UI-only info rows; faceId/cellularData do not exist here.
+#[cfg(any(target_os = "android", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimePermission {
+    Notifications,
+    Microphone,
+    Camera,
+}
+
+/// Maps a contract permission kind onto a shell-supported runtime permission.
+/// Unknown kinds stay unsupported instead of being guessed.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn runtime_permission(kind: &str) -> Option<RuntimePermission> {
+    match kind {
+        "notifications" => Some(RuntimePermission::Notifications),
+        "microphone" => Some(RuntimePermission::Microphone),
+        "camera" => Some(RuntimePermission::Camera),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "android")]
 pub fn refresh_token_load(
 ) -> Result<Option<zeroize::Zeroizing<String>>, keel_platform::PlatformError> {
@@ -70,7 +92,34 @@ pub(crate) fn parse_capabilities(raw: &str) -> (bool, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clipboard_mark_of, parse_capabilities};
+    use super::{clipboard_mark_of, parse_capabilities, runtime_permission, RuntimePermission};
+
+    #[test]
+    fn runtime_permission_maps_supported_kinds_and_rejects_others() {
+        assert_eq!(
+            runtime_permission("notifications"),
+            Some(RuntimePermission::Notifications)
+        );
+        assert_eq!(
+            runtime_permission("microphone"),
+            Some(RuntimePermission::Microphone)
+        );
+        assert_eq!(
+            runtime_permission("camera"),
+            Some(RuntimePermission::Camera)
+        );
+        for kind in [
+            "photos",
+            "network",
+            "faceId",
+            "cellularData",
+            "",
+            "microphone ",
+            "Microphone",
+        ] {
+            assert_eq!(runtime_permission(kind), None, "kind {kind:?} must stay unsupported");
+        }
+    }
 
     #[test]
     fn clipboard_mark_is_stable_and_distinguishes_text() {

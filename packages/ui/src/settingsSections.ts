@@ -2,10 +2,8 @@ import {
   MESSAGE_EXPIRY_3D_SECS as CONTRACT_MESSAGE_EXPIRY_3D_SECS,
   MESSAGE_EXPIRY_NEXT_LOGIN,
   type BiometryKind,
-  type PermissionState,
   type PlatformAdapter,
   type PlatformKind,
-  type PushState,
 } from "@keel/contracts";
 
 import type { Strings } from "./i18n.ts";
@@ -36,8 +34,8 @@ export type SettingsEntry =
       id: string;
       label: (t: Strings) => string;
       page: SettingsPage;
-      /** A right-aligned value the screen resolves (version, membership, counts, permission state). */
-      value?: "version" | "membership" | "blocked" | "notifications";
+      /** A right-aligned value the screen resolves (version, membership, counts). */
+      value?: "version" | "membership" | "blocked";
     }
   | {
       /** Opened by the shell (`openExternal`); the page falls back to copying. */
@@ -119,13 +117,6 @@ const BASE_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     id: "general",
     title: (t) => t.settings.groups.general,
     entries: [
-      {
-        kind: "page",
-        id: "notifications",
-        label: (t) => t.settings.groups.notifications,
-        page: "notifications",
-        value: "notifications",
-      },
       {
         kind: "page",
         id: "storage",
@@ -337,80 +328,5 @@ export function biometryLabel(
       return t.settings.biometryWindows;
     default:
       return t.settings.biometry;
-  }
-}
-
-/**
- * The notifications page shows one row, so the state maps to a single row
- * kind (S4). `limited` counts as on (iOS provisional delivery), `unknown`
- * opens system settings, and a missing or unsupported state is unavailable.
- */
-export type NotificationRowKind =
-  | "on"
-  | "request"
-  | "open"
-  | "systemOff"
-  | "unavailable";
-
-export function notificationRowKind(
-  state: PermissionState | null,
-): NotificationRowKind {
-  if (state === null || !state.supported) {
-    return "unavailable";
-  }
-  switch (state.status) {
-    case "granted":
-    case "limited":
-      return "on";
-    case "notDetermined":
-      return "request";
-    case "unknown":
-      return "open";
-    default:
-      return "systemOff";
-  }
-}
-
-/** The root row's value; `open` (unknown) and `unavailable` stay blank. */
-export function notificationRootValue(
-  kind: NotificationRowKind,
-  t: Strings,
-): string | undefined {
-  switch (kind) {
-    case "on":
-      return t.settings.notificationsPage.on;
-    case "request":
-      return t.settings.notificationsPage.notAsked;
-    case "systemOff":
-      return t.settings.notificationsPage.systemOff;
-    case "open":
-    case "unavailable":
-      return undefined;
-  }
-}
-
-/**
- * Root row value when the optional push commands are available. System denial
- * outranks app-level intent because no alert can arrive while OS permission is
- * denied.
- */
-export function pushRootValue(
-  push: PushState | null,
-  t: Strings,
-): string | undefined {
-  if (push === null) {
-    return undefined;
-  }
-  switch (push.permission) {
-    case "denied":
-      return t.settings.notificationsPage.systemOff;
-    case "granted":
-      return push.enabled
-        ? t.settings.notificationsPage.on
-        : t.settings.notificationsPage.off;
-    case "undetermined":
-      return push.enabled
-        ? t.settings.notificationsPage.notAsked
-        : t.settings.notificationsPage.off;
   }
 }
