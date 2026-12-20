@@ -1695,11 +1695,11 @@ const en: Strings = {
       enable: "Turn on notifications",
       openSettings: "Open Settings",
       undeterminedHint:
-        "System permission hasn’t been asked yet. Turn on notifications to get alerts for new messages.",
+        "Notifications are off until you allow system permission. Turn on notifications to get alerts for new messages.",
       deniedHint:
-        "Notifications are off. Go to system settings to allow notifications.",
+        "System notifications are off, so Keel can’t alert you. Go to system settings to allow notifications.",
       grantedHint:
-        "System permission is on. You can turn app notifications off anytime.",
+        "Notifications are on. You can turn them off in Keel anytime.",
       offHint:
         "Notifications are off. You can turn them back on anytime.",
       loadFailed: "Couldn’t load notification settings. Try again.",
@@ -2602,9 +2602,9 @@ const zhHans: Strings = {
       permissionLabel: "系统权限",
       enable: "开启通知",
       openSettings: "前往设置",
-      undeterminedHint: "尚未请求系统通知权限，开启后即可收到新消息提醒。",
-      deniedHint: "通知未开启，前往系统设置允许通知",
-      grantedHint: "系统权限已开启；你可以随时关闭应用内通知。",
+      undeterminedHint: "尚未允许系统通知权限，开启后将请求权限，允许后即可收到新消息提醒。",
+      deniedHint: "系统通知已关闭，Keel 无法提醒你。前往系统设置允许通知。",
+      grantedHint: "通知已开启；你可以随时在应用内关闭。",
       offHint: "通知已关闭，你可以随时重新开启。",
       loadFailed: "无法加载通知设置，请重试。",
     },

@@ -390,8 +390,9 @@ export function notificationRootValue(
 }
 
 /**
- * Root row value when the optional push commands are available. App-level
- * off outranks permission because the user explicitly turned Keel alerts off.
+ * Root row value when the optional push commands are available. System denial
+ * outranks app-level intent because no alert can arrive while OS permission is
+ * denied.
  */
 export function pushRootValue(
   push: PushState | null,
@@ -400,15 +401,16 @@ export function pushRootValue(
   if (push === null) {
     return undefined;
   }
-  if (!push.enabled) {
-    return t.settings.notificationsPage.off;
-  }
   switch (push.permission) {
-    case "granted":
-      return t.settings.notificationsPage.on;
-    case "undetermined":
-      return t.settings.notificationsPage.notAsked;
     case "denied":
       return t.settings.notificationsPage.systemOff;
+    case "granted":
+      return push.enabled
+        ? t.settings.notificationsPage.on
+        : t.settings.notificationsPage.off;
+    case "undetermined":
+      return push.enabled
+        ? t.settings.notificationsPage.notAsked
+        : t.settings.notificationsPage.off;
   }
 }

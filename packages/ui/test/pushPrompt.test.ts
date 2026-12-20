@@ -11,6 +11,7 @@ import {
 } from "../src/chats.ts";
 import { createDevCoreClient } from "../src/devCoreClient.ts";
 import { STRINGS } from "../src/i18n.ts";
+import { pushRootValue } from "../src/settingsSections.ts";
 import {
   PUSH_PROMPT_APP_OFF_REMINDER_MS,
   PUSH_PROMPT_COOLDOWN_MS,
@@ -22,6 +23,7 @@ import {
   defaultPushPromptState,
   dismissStrongPrompt,
   dismissWeakPrompt,
+  effectivePushEnabled,
   markWeakPromptShown,
   observePushEnabled,
   readPushPrompt,
@@ -33,6 +35,7 @@ import {
   resetPushPromptState,
   resolveDeniedPushState,
   shouldShowStrongPrompt,
+  pushSwitchAction,
   shouldShowWeakPrompt,
   supportsPushControls,
   weakPromptAllowsRetry,
@@ -784,9 +787,18 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   assert.match(settings, /pushPrompt\?\.refresh/);
   assert.match(settings, /const next = await pushRefresh\(\);/);
   assert.match(settings, /platform\.subscribeAppState\(\(state\) => \{\s*if \(state === "active"\) \{\s*void read\(\);/);
-  assert.match(settings, /role="switch"[\s\S]*aria-checked=\{pushState\.enabled\}/);
-  assert.match(settings, /togglePush\(!pushState\.enabled\)/);
+  assert.match(
+    settings,
+    /const pushSwitchOn =\s*pushState !== null && effectivePushEnabled\(pushState\);/,
+  );
+  assert.match(settings, /role="switch"[\s\S]*aria-checked=\{pushSwitchOn\}/);
+  assert.match(
+    settings,
+    /className=\{`switch\$\{pushSwitchOn \? " on" : ""\}`\}/,
+  );
+  assert.match(settings, /onClick=\{\(\) => void handlePushSwitch\(\)\}/);
   assert.match(settings, /togglePush\(true\)/);
+  assert.doesNotMatch(settings, /togglePush\(!pushState\.enabled\)/);
   assert.match(settings, /openAppSettings\("notifications"\)/);
   assert.match(settings, /useRef\(pushPrompt\?\.claimWeakPrompt\)/);
   assert.match(settings, /pushClaimWeakRef\.current\?\.\(\)/);
@@ -1223,7 +1235,155 @@ test("stale weak banner is cleared after a status refresh that no longer matches
   );
 });
 
-test("denied app-level switch enable respects the 7-day cooldown and guides settings otherwise", () => {
+test("effective push switch and switch action cover the full PushState matrix", () => {
+  const cases: readonly [
+    PushState,
+    boolean,
+    "enable" | "disable" | "open-settings",
+  ][] = [
+    [
+      { enabled: true, permission: "granted", tokenAvailable: true },
+      true,
+      "disable",
+    ],
+    [
+      { enabled: false, permission: "granted", tokenAvailable: true },
+      false,
+      "enable",
+    ],
+    [
+      { enabled: true, permission: "denied", tokenAvailable: true },
+      false,
+      "open-settings",
+    ],
+    [
+      { enabled: false, permission: "denied", tokenAvailable: false },
+      false,
+      "open-settings",
+    ],
+    [
+      { enabled: true, permission: "undetermined", tokenAvailable: false },
+      false,
+      "enable",
+    ],
+    [
+      { enabled: false, permission: "undetermined", tokenAvailable: false },
+      false,
+      "enable",
+    ],
+  ];
+  for (const [push, enabled, action] of cases) {
+    assert.equal(
+      effectivePushEnabled(push),
+      enabled,
+      `${push.permission}/${push.enabled}`,
+    );
+    assert.equal(
+      pushSwitchAction(push),
+      action,
+      `${push.permission}/${push.enabled}`,
+    );
+  }
+  assert.equal(effectivePushEnabled(null), false);
+
+  const settings = source("../src/SettingsScreen.tsx");
+  assert.match(
+    settings,
+    /const pushSwitchOn =\s*pushState !== null && effectivePushEnabled\(pushState\);/,
+  );
+  assert.match(settings, /aria-checked=\{pushSwitchOn\}/);
+  assert.match(
+    settings,
+    /className=\{`switch\$\{pushSwitchOn \? " on" : ""\}`\}/,
+  );
+  assert.match(settings, /onClick=\{\(\) => void handlePushSwitch\(\)\}/);
+  const switchStart = settings.indexOf("function handlePushSwitch()");
+  assert.ok(switchStart > 0);
+  const switchEnd = settings.indexOf("\n  }", switchStart);
+  assert.ok(switchEnd > switchStart);
+  const switchBlock = settings.slice(switchStart, switchEnd);
+  assert.match(switchBlock, /switch \(pushSwitchAction\(pushState\)\)/);
+  const openStart = switchBlock.indexOf('case "open-settings":');
+  const openEnd = switchBlock.indexOf('case "enable":', openStart);
+  assert.ok(openStart >= 0 && openEnd > openStart);
+  const openCase = switchBlock.slice(openStart, openEnd);
+  assert.match(openCase, /void openPushSettings\(\);/);
+  assert.doesNotMatch(openCase, /togglePush|setEnabled|pushPrompt/);
+  assert.match(switchBlock, /case "enable":\s*void togglePush\(true\);/);
+  assert.match(switchBlock, /case "disable":\s*void togglePush\(false\);/);
+  assert.match(settings, /onClick=\{\(\) => void togglePush\(true\)\}/);
+  assert.match(
+    settings,
+    /pushState\.permission === "denied"\s*\?\s*t\.settings\.notificationsPage\.deniedHint\s*:\s*pushState\.permission === "undetermined"\s*\?\s*t\.settings\.notificationsPage\.undeterminedHint\s*:\s*pushState\.enabled\s*\?\s*t\.settings\.notificationsPage\.grantedHint\s*:\s*t\.settings\.notificationsPage\.offHint/,
+  );
+});
+
+test("push root value prioritizes system denial over app intent", () => {
+  const t = STRINGS.en;
+  const cases: readonly [PushState | null, string | undefined][] = [
+    [null, undefined],
+    [
+      { enabled: true, permission: "denied", tokenAvailable: true },
+      t.settings.notificationsPage.systemOff,
+    ],
+    [
+      { enabled: false, permission: "denied", tokenAvailable: false },
+      t.settings.notificationsPage.systemOff,
+    ],
+    [
+      { enabled: true, permission: "granted", tokenAvailable: true },
+      t.settings.notificationsPage.on,
+    ],
+    [
+      { enabled: false, permission: "granted", tokenAvailable: true },
+      t.settings.notificationsPage.off,
+    ],
+    [
+      { enabled: true, permission: "undetermined", tokenAvailable: false },
+      t.settings.notificationsPage.notAsked,
+    ],
+    [
+      { enabled: false, permission: "undetermined", tokenAvailable: false },
+      t.settings.notificationsPage.off,
+    ],
+  ];
+  for (const [push, expected] of cases) {
+    assert.equal(pushRootValue(push, t), expected);
+  }
+});
+
+test("notification hint copy reflects the effective state", () => {
+  const en = STRINGS.en.settings.notificationsPage;
+  const zh = STRINGS["zh-Hans"].settings.notificationsPage;
+  assert.equal(
+    en.grantedHint,
+    "Notifications are on. You can turn them off in Keel anytime.",
+  );
+  assert.equal(zh.grantedHint, "通知已开启；你可以随时在应用内关闭。");
+  assert.equal(
+    en.offHint,
+    "Notifications are off. You can turn them back on anytime.",
+  );
+  assert.equal(zh.offHint, "通知已关闭，你可以随时重新开启。");
+  assert.equal(
+    en.deniedHint,
+    "System notifications are off, so Keel can’t alert you. Go to system settings to allow notifications.",
+  );
+  assert.equal(
+    zh.deniedHint,
+    "系统通知已关闭，Keel 无法提醒你。前往系统设置允许通知。",
+  );
+  assert.equal(
+    en.undeterminedHint,
+    "Notifications are off until you allow system permission. Turn on notifications to get alerts for new messages.",
+  );
+  assert.equal(
+    zh.undeterminedHint,
+    "尚未允许系统通知权限，开启后将请求权限，允许后即可收到新消息提醒。",
+  );
+});
+
+test("decidePushEnable stays a pure helper while the Settings switch routes denied to system settings", () => {
   const state: PushPromptState = {
     ...defaultPushPromptState(),
     strongShown: true,
@@ -1275,16 +1435,25 @@ test("denied app-level switch enable respects the 7-day cooldown and guides sett
     decidePushEnable(true, undetermined, state, "android", NOW),
     "allow",
   );
+  // decidePushEnable stays a pure helper; the Settings switch uses
+  // pushSwitchAction and never calls pushSetEnabled while permission=denied.
   const settings = source("../src/SettingsScreen.tsx");
+  assert.doesNotMatch(settings, /decidePushEnable\(/);
+  assert.doesNotMatch(settings, /togglePush\(!pushState\.enabled\)/);
+  const switchStart = settings.indexOf("function handlePushSwitch()");
+  assert.ok(switchStart > 0);
+  const switchEnd = settings.indexOf("\n  }", switchStart);
+  const switchBlock = settings.slice(switchStart, switchEnd);
+  const openStart = switchBlock.indexOf('case "open-settings":');
+  const openEnd = switchBlock.indexOf('case "enable":', openStart);
+  assert.ok(openStart >= 0 && openEnd > openStart);
+  const openCase = switchBlock.slice(openStart, openEnd);
+  assert.match(openCase, /void openPushSettings\(\);/);
+  assert.doesNotMatch(openCase, /setEnabled|togglePush|pushPrompt/);
   const toggleStart = settings.indexOf("async function togglePush(enabled: boolean)");
   assert.ok(toggleStart > 0);
-  const toggleEnd = settings.indexOf("async function openPushSettings", toggleStart);
+  const toggleEnd = settings.indexOf("function handlePushSwitch", toggleStart);
   const toggleBlock = settings.slice(toggleStart, toggleEnd);
-  assert.match(toggleBlock, /decidePushEnable\(/);
-  assert.match(toggleBlock, /await openPushSettings\(\);/);
-  assert.ok(
-    toggleBlock.indexOf("decidePushEnable(") <
-      toggleBlock.indexOf("pushPrompt.setEnabled(enabled)"),
-    "cooldown gate runs before pushSetEnabled",
-  );
+  assert.match(toggleBlock, /pushPrompt\.setEnabled\(enabled\)/);
+  assert.match(toggleBlock, /if \(!pushPrompt \|\| pushBusy\)/);
 });

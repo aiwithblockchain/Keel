@@ -86,6 +86,24 @@ export function supportsPushControls(core: unknown): boolean {
   );
 }
 
+export type PushSwitchAction = "enable" | "disable" | "open-settings";
+
+/** Effective alert state: OS permission must be granted and app intent on. */
+export function effectivePushEnabled(push: PushState | null): boolean {
+  return push !== null && push.enabled && push.permission === "granted";
+}
+
+/** What the Notifications switch does for the current PushState. */
+export function pushSwitchAction(push: PushState): PushSwitchAction {
+  if (push.permission === "denied") {
+    return "open-settings";
+  }
+  if (push.permission === "undetermined") {
+    return "enable";
+  }
+  return push.enabled ? "disable" : "enable";
+}
+
 function defaultStorage(): PushPromptStorage | null {
   try {
     if (typeof localStorage === "undefined") {

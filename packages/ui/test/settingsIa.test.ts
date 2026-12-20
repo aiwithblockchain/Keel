@@ -418,13 +418,20 @@ test("notifications is one state row on General and in its own page", () => {
   );
   assert.equal(notificationRootValue("open", t), undefined);
   assert.equal(notificationRootValue("unavailable", t), undefined);
-  // D31 root value mirrors PushState: explicit off outranks permission.
+  // D31 root value mirrors effective PushState: system denial outranks intent.
   assert.equal(
     pushRootValue(
       { enabled: true, permission: "granted", tokenAvailable: true },
       t,
     ),
     t.settings.notificationsPage.on,
+  );
+  assert.equal(
+    pushRootValue(
+      { enabled: false, permission: "granted", tokenAvailable: true },
+      t,
+    ),
+    t.settings.notificationsPage.off,
   );
   assert.equal(
     pushRootValue(
@@ -435,6 +442,13 @@ test("notifications is one state row on General and in its own page", () => {
   );
   assert.equal(
     pushRootValue(
+      { enabled: false, permission: "undetermined", tokenAvailable: false },
+      t,
+    ),
+    t.settings.notificationsPage.off,
+  );
+  assert.equal(
+    pushRootValue(
       { enabled: true, permission: "denied", tokenAvailable: false },
       t,
     ),
@@ -442,10 +456,10 @@ test("notifications is one state row on General and in its own page", () => {
   );
   assert.equal(
     pushRootValue(
-      { enabled: false, permission: "granted", tokenAvailable: true },
+      { enabled: false, permission: "denied", tokenAvailable: false },
       t,
     ),
-    t.settings.notificationsPage.off,
+    t.settings.notificationsPage.systemOff,
   );
   assert.equal(pushRootValue(null, t), undefined);
   // The unavailable page still renders one system-status row plus the sentence.
@@ -473,6 +487,30 @@ test("notifications is one state row on General and in its own page", () => {
   assert.equal(
     STRINGS["zh-Hans"].settings.notificationsPage.onHint,
     "由系统控制，Keel 无法在此关闭。",
+  );
+  assert.equal(
+    STRINGS.en.settings.notificationsPage.grantedHint,
+    "Notifications are on. You can turn them off in Keel anytime.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].settings.notificationsPage.grantedHint,
+    "通知已开启；你可以随时在应用内关闭。",
+  );
+  assert.equal(
+    STRINGS.en.settings.notificationsPage.deniedHint,
+    "System notifications are off, so Keel can’t alert you. Go to system settings to allow notifications.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].settings.notificationsPage.deniedHint,
+    "系统通知已关闭，Keel 无法提醒你。前往系统设置允许通知。",
+  );
+  assert.equal(
+    STRINGS.en.settings.notificationsPage.undeterminedHint,
+    "Notifications are off until you allow system permission. Turn on notifications to get alerts for new messages.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].settings.notificationsPage.undeterminedHint,
+    "尚未允许系统通知权限，开启后将请求权限，允许后即可收到新消息提醒。",
   );
 });
 

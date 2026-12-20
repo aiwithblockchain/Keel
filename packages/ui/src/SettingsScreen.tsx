@@ -50,7 +50,8 @@ import {
 import { membershipPhase, refreshMembership } from "./membershipState.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
-  decidePushEnable,
+  effectivePushEnabled,
+  pushSwitchAction,
   reconcileWeakPromptKind,
   weakPromptAllowsRetry,
   type PushPromptController,
@@ -1237,17 +1238,6 @@ export function SettingsScreen({
     if (!pushPrompt || pushBusy) {
       return;
     }
-    if (
-      decidePushEnable(
-        enabled,
-        pushState,
-        pushPrompt.promptState,
-        platform.kind,
-      ) !== "allow"
-    ) {
-      await openPushSettings();
-      return;
-    }
     setPushBusy(true);
     setPushError("");
     try {
@@ -1257,6 +1247,22 @@ export function SettingsScreen({
       }
     } finally {
       setPushBusy(false);
+    }
+  }
+
+  function handlePushSwitch() {
+    if (pushState === null || pushBusy) {
+      return;
+    }
+    switch (pushSwitchAction(pushState)) {
+      case "open-settings":
+        void openPushSettings();
+        return;
+      case "enable":
+        void togglePush(true);
+        return;
+      case "disable":
+        void togglePush(false);
     }
   }
 
@@ -1517,16 +1523,18 @@ export function SettingsScreen({
         : pushState.permission === "undetermined"
           ? t.settings.notificationsPage.notAsked
           : t.settings.notificationsPage.systemOff;
+  const pushSwitchOn =
+    pushState !== null && effectivePushEnabled(pushState);
   const pushHint =
     pushState === null
       ? ""
-      : !pushState.enabled
-        ? t.settings.notificationsPage.offHint
-        : pushState.permission === "granted"
-          ? t.settings.notificationsPage.grantedHint
-          : pushState.permission === "denied"
-            ? t.settings.notificationsPage.deniedHint
-            : t.settings.notificationsPage.undeterminedHint;
+      : pushState.permission === "denied"
+        ? t.settings.notificationsPage.deniedHint
+        : pushState.permission === "undetermined"
+          ? t.settings.notificationsPage.undeterminedHint
+          : pushState.enabled
+            ? t.settings.notificationsPage.grantedHint
+            : t.settings.notificationsPage.offHint;
 
   // Only an explicit tap on an undecided row may show the one system prompt.
   // With push controls the notification request is owned by push_set_enabled.
@@ -2095,14 +2103,14 @@ export function SettingsScreen({
                       className="settings-row"
                       type="button"
                       role="switch"
-                      aria-checked={pushState.enabled}
+                      aria-checked={pushSwitchOn}
                       aria-label={t.settings.notificationsPage.appSwitch}
                       disabled={pushBusy}
-                      onClick={() => void togglePush(!pushState.enabled)}
+                      onClick={() => void handlePushSwitch()}
                     >
                       <span>{t.settings.notificationsPage.appSwitch}</span>
                       <span
-                        className={`switch${pushState.enabled ? " on" : ""}`}
+                        className={`switch${pushSwitchOn ? " on" : ""}`}
                         aria-hidden="true"
                       >
                         <span className="switch-knob" />
