@@ -1404,7 +1404,7 @@ export function SettingsScreen({
       case "noPermission":
         return t.permission.status.noPermission;
       case "noAppPermission":
-        return t.permission.status.noAppPermission;
+        return t.permission.info.androidNetwork;
     }
   }
 

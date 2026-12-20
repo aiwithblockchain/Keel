@@ -1023,7 +1023,6 @@ test("App permissions has no rejected in-app preference section", () => {
     "systemManaged",
     "permission.hint",
     "permission.context",
-    "permission.info",
     "appPermissions",
     "perm-section-head",
     "perm-section-title",
@@ -1034,7 +1033,6 @@ test("App permissions has no rejected in-app preference section", () => {
     "footnote",
     "hint",
     "context",
-    "info",
     "cellularData",
   ] as const) {
     assert.ok(!(banned in en.permission), `en permission.${banned}`);

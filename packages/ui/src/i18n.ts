@@ -74,6 +74,9 @@ export interface Strings {
     camera: string;
     network: string;
     faceId: string;
+    info: {
+      androidNetwork: string;
+    };
     status: {
       granted: string;
       notDetermined: string;
@@ -81,7 +84,6 @@ export interface Strings {
       restricted: string;
       unknown: string;
       noPermission: string;
-      noAppPermission: string;
     };
     action: {
       manage: string;
@@ -846,6 +848,9 @@ const en: Strings = {
     camera: "Camera",
     network: "Network",
     faceId: "Face ID",
+    info: {
+      androidNetwork: "No app permission",
+    },
     status: {
       granted: "Allowed",
       notDetermined: "Not asked",
@@ -853,7 +858,6 @@ const en: Strings = {
       restricted: "Restricted",
       unknown: "Unknown",
       noPermission: "No permission needed",
-      noAppPermission: "No app permission",
     },
     action: {
       manage: "Manage",
@@ -1787,6 +1791,9 @@ const zhHans: Strings = {
     camera: "相机",
     network: "网络",
     faceId: "Face ID",
+    info: {
+      androidNetwork: "无应用权限",
+    },
     status: {
       granted: "已允许",
       notDetermined: "未询问",
@@ -1794,7 +1801,6 @@ const zhHans: Strings = {
       restricted: "受限",
       unknown: "未知",
       noPermission: "无需授权",
-      noAppPermission: "无应用权限",
     },
     action: {
       manage: "管理",

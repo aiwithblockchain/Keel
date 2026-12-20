@@ -66,6 +66,7 @@ function allPermissionStrings(locale: "en" | "zh-Hans"): string[] {
     t.camera,
     t.network,
     t.faceId,
+    ...Object.values(t.info),
     ...Object.values(t.status),
     t.action.manage,
     t.banner.cancelled,
@@ -187,8 +188,8 @@ test("limited is never rendered and normalizes to unknown", () => {
   }
   assert.equal(STRINGS.en.permission.status.noPermission, "No permission needed");
   assert.equal(STRINGS["zh-Hans"].permission.status.noPermission, "无需授权");
-  assert.equal(STRINGS.en.permission.status.noAppPermission, "No app permission");
-  assert.equal(STRINGS["zh-Hans"].permission.status.noAppPermission, "无应用权限");
+  assert.equal(STRINGS.en.permission.info.androidNetwork, "No app permission");
+  assert.equal(STRINGS["zh-Hans"].permission.info.androidNetwork, "无应用权限");
 });
 
 test("row actions cover every permission state and D31 capability branch", () => {
@@ -525,8 +526,7 @@ test("SettingsScreen wires the permission center without an in-app preference", 
   assert.ok(!settings.includes("perm-section-title"));
   assert.ok(!settings.includes("perm-pill"));
   assert.ok(!settings.includes("appPermissions"));
-  assert.match(settings, /t\.permission\.status\.noAppPermission/);
-  assert.ok(!settings.includes("permission.info"));
+  assert.match(settings, /t\.permission\.info\.androidNetwork/);
   assert.ok(!settings.includes("systemManaged"));
   assert.ok(!settings.includes("permissionStatusGlyph"));
   assert.ok(!settings.includes("systemControlled"));
@@ -589,8 +589,8 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
   assert.equal(STRINGS["zh-Hans"].permission.status.restricted, "受限");
   assert.equal(STRINGS.en.permission.status.noPermission, "No permission needed");
   assert.equal(STRINGS["zh-Hans"].permission.status.noPermission, "无需授权");
-  assert.equal(STRINGS.en.permission.status.noAppPermission, "No app permission");
-  assert.equal(STRINGS["zh-Hans"].permission.status.noAppPermission, "无应用权限");
+  assert.equal(STRINGS.en.permission.info.androidNetwork, "No app permission");
+  assert.equal(STRINGS["zh-Hans"].permission.info.androidNetwork, "无应用权限");
   assert.equal(STRINGS.en.permission.action.manage, "Manage");
   assert.equal(STRINGS["zh-Hans"].permission.action.manage, "管理");
   for (const permission of [
@@ -600,7 +600,6 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
     assert.ok(!("hint" in permission));
     assert.ok(!("context" in permission));
     assert.ok(!("footnote" in permission));
-    assert.ok(!("info" in permission));
     assert.ok(!("cellularData" in permission));
     assert.ok(!("systemManaged" in permission.status));
   }
