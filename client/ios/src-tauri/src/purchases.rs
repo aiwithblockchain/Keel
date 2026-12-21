@@ -29,7 +29,7 @@
 //! token or plaintext address) under `secure/` with owner-only permissions and
 //! file protection. Logs carry counts and error classes only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -179,8 +179,19 @@ pub enum FromEntitlement {
     Plus,
 }
 
-/// Local-only metadata passed with `membership_submit_appstore`; it is
-/// persisted in the pending store and never forwarded to the server body.
+/// Who initiated a pending membership submission (local-only; never forwarded
+/// to the server). Absent/legacy contexts behave as `Manual`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PendingSubmissionOrigin {
+    Auto,
+    #[default]
+    Manual,
+}
+
+/// Local-only metadata passed with `membership_submit_appstore`; never
+/// forwarded to the server body. `origin` is persisted only in the store's
+/// top-level `origins` map, not inside each entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingMembershipContext {
@@ -189,6 +200,23 @@ pub struct PendingMembershipContext {
     pub product_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_entitlement: Option<FromEntitlement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PendingSubmissionOrigin>,
+}
+
+/// Stable key for one owned pending submission in the top-level `origins`
+/// map. The account tag has a fixed 64-char shape, so the delimited key cannot
+/// collide even when an id contains `:`.
+fn submission_origin_key(account_tag: &str, request: &AppStoreVerifyRequest) -> Option<String> {
+    let (kind, id) = match (
+        request.transaction_id.as_deref(),
+        request.original_transaction_id.as_deref(),
+    ) {
+        (Some(id), None) => ("tx", id),
+        (None, Some(id)) => ("orig", id),
+        _ => return None,
+    };
+    Some(format!("{account_tag}:{kind}:{id}"))
 }
 
 /// Non-sensitive permanent failure code retained per account after its
@@ -299,6 +327,39 @@ impl PendingMembershipEntry {
     }
 }
 
+fn entry_origin_key(entry: &PendingMembershipEntry) -> Option<String> {
+    let account_tag = entry.account_tag.as_deref()?;
+    let normalized = normalize_submission(&entry.request()).ok()?;
+    submission_origin_key(account_tag, &normalized)
+}
+
+/// Minimal context restored for replay from the snapshot taken with the
+/// pending list. `auto` keeps its origin; manual/missing stays `None`
+/// (legacy manual semantics).
+fn replay_context_for_origin(
+    entry: &PendingMembershipEntry,
+    origin: Option<PendingSubmissionOrigin>,
+) -> Option<PendingMembershipContext> {
+    if origin != Some(PendingSubmissionOrigin::Auto) {
+        return None;
+    }
+    Some(PendingMembershipContext {
+        kind: entry.kind,
+        product_id: entry.product_id.clone(),
+        from_entitlement: entry.from_entitlement,
+        origin: Some(PendingSubmissionOrigin::Auto),
+    })
+}
+
+/// A pending entry paired with its persisted origin, snapshotted under the
+/// same store lock as the entry list so replay never depends on state read
+/// after an await.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingReplayItem {
+    entry: PendingMembershipEntry,
+    origin: Option<PendingSubmissionOrigin>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PendingStoreFile {
@@ -306,6 +367,11 @@ struct PendingStoreFile {
     entries: Vec<PendingMembershipEntry>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     last_errors: HashMap<String, PendingMembershipLastError>,
+    /// Optional top-level origin map keyed by [`submission_origin_key`].
+    /// Version stays 1; old parsers ignore unknown top-level keys and old
+    /// stores without this map default to manual.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    origins: HashMap<String, PendingSubmissionOrigin>,
 }
 
 /// Captured-at-start metadata for recording one submission outcome.
@@ -678,6 +744,7 @@ enum PendingParse {
     V1 {
         entries: Vec<PendingMembershipEntry>,
         last_errors: HashMap<String, PendingMembershipLastError>,
+        origins: HashMap<String, PendingSubmissionOrigin>,
         dropped: usize,
     },
     V0 {
@@ -726,6 +793,7 @@ fn parse_pending_text(text: &str, now_ms: u64) -> Result<PendingParse, CommandEr
             };
             let mut entries = Vec::new();
             let mut last_errors = HashMap::new();
+            let mut origins = HashMap::new();
             let mut dropped = 0usize;
             for item in items {
                 let Ok(entry) = serde_json::from_value::<PendingMembershipEntry>(item.clone())
@@ -760,9 +828,29 @@ fn parse_pending_text(text: &str, now_ms: u64) -> Result<PendingParse, CommandEr
                 }
                 Some(_) => dropped += 1,
             }
+            match object.get("origins") {
+                None => {}
+                Some(Value::Object(map)) => {
+                    for (key, raw_origin) in map {
+                        if key.is_empty() {
+                            dropped += 1;
+                            continue;
+                        }
+                        let Ok(origin) =
+                            serde_json::from_value::<PendingSubmissionOrigin>(raw_origin.clone())
+                        else {
+                            dropped += 1;
+                            continue;
+                        };
+                        origins.insert(key.clone(), origin);
+                    }
+                }
+                Some(_) => dropped += 1,
+            }
             Ok(PendingParse::V1 {
                 entries,
                 last_errors,
+                origins,
                 dropped,
             })
         }
@@ -781,19 +869,26 @@ fn quarantine_corrupt_locked(data_dir: &Path) -> Result<(), CommandError> {
         Err(_) => return Err(internal()),
     }
     std::fs::rename(&path, &quarantine).map_err(|_| internal())?;
-    pending_write_locked(data_dir, &[], &HashMap::new())?;
+    pending_write_locked(
+        data_dir,
+        &[],
+        &HashMap::new(),
+        &HashMap::new(),
+    )?;
     Ok(())
 }
 
 /// Loads the pending store under the process mutex. A v0 array is migrated
 /// to v1 (valid ids stay inert and ownerless); a corrupt file is renamed to
-/// the quarantine path and rebuilt as an empty v1 store. Invalid v1 items or
-/// lastErrors entries are dropped with a count-only log and rewritten.
+/// the quarantine path and rebuilt as an empty v1 store. Invalid v1 items,
+/// lastErrors or origins entries are dropped and orphan origins are removed,
+/// with a count-only log and rewrite.
 fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, CommandError> {
     let empty = || PendingStoreFile {
         version: PENDING_FILE_VERSION,
         entries: Vec::new(),
         last_errors: HashMap::new(),
+        origins: HashMap::new(),
     };
     let path = pending_path(data_dir);
     let text = match std::fs::read_to_string(&path) {
@@ -805,22 +900,35 @@ fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, C
         PendingParse::V1 {
             entries,
             last_errors,
+            mut origins,
             dropped,
         } => {
-            if dropped > 0 {
-                pending_write_locked(data_dir, &entries, &last_errors)?;
+            let valid_origins: HashSet<String> =
+                entries.iter().filter_map(entry_origin_key).collect();
+            let before_origins = origins.len();
+            origins.retain(|key, _| valid_origins.contains(key));
+            let orphan_origins = before_origins.saturating_sub(origins.len());
+            let total_dropped = dropped.saturating_add(orphan_origins);
+            if total_dropped > 0 {
+                pending_write_locked(data_dir, &entries, &last_errors, &origins)?;
                 crate::core::log_warn(&format!(
-                    "membership pending store dropped {dropped} invalid entries"
+                    "membership pending store dropped {total_dropped} invalid entries"
                 ));
             }
             Ok(PendingStoreFile {
                 version: PENDING_FILE_VERSION,
                 entries,
                 last_errors,
+                origins,
             })
         }
         PendingParse::V0 { entries, dropped } => {
-            pending_write_locked(data_dir, &entries, &HashMap::new())?;
+            pending_write_locked(
+                data_dir,
+                &entries,
+                &HashMap::new(),
+                &HashMap::new(),
+            )?;
             if dropped > 0 {
                 crate::core::log_warn(&format!(
                     "membership pending store v0 migration dropped {dropped} invalid entries"
@@ -830,6 +938,7 @@ fn load_store_locked(data_dir: &Path, now_ms: u64) -> Result<PendingStoreFile, C
                 version: PENDING_FILE_VERSION,
                 entries,
                 last_errors: HashMap::new(),
+                origins: HashMap::new(),
             })
         }
         PendingParse::Corrupt => {
@@ -863,12 +972,19 @@ fn pending_list_for_account(
     data_dir: &Path,
     account_tag: &str,
     now_ms: u64,
-) -> Result<Vec<PendingMembershipEntry>, CommandError> {
+) -> Result<Vec<PendingReplayItem>, CommandError> {
     let _guard = pending_lock();
-    let entries = load_entries_locked(data_dir, now_ms)?;
+    let PendingStoreFile {
+        entries, origins, ..
+    } = load_store_locked(data_dir, now_ms)?;
     Ok(entries
         .into_iter()
         .filter(|entry| entry.matches_account(account_tag))
+        .map(|entry| {
+            let origin = entry_origin_key(&entry)
+                .and_then(|key| origins.get(&key).copied());
+            PendingReplayItem { entry, origin }
+        })
         .collect())
 }
 
@@ -891,6 +1007,7 @@ fn pending_write_locked(
     data_dir: &Path,
     entries: &[PendingMembershipEntry],
     last_errors: &HashMap<String, PendingMembershipLastError>,
+    origins: &HashMap<String, PendingSubmissionOrigin>,
 ) -> Result<(), CommandError> {
     let path = pending_path(data_dir);
     let parent = path.parent().ok_or_else(internal)?;
@@ -899,6 +1016,7 @@ fn pending_write_locked(
         version: PENDING_FILE_VERSION,
         entries: entries.to_vec(),
         last_errors: last_errors.clone(),
+        origins: origins.clone(),
     };
     let text = serde_json::to_vec(&file).map_err(|_| internal())?;
     let sequence = PENDING_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -1026,7 +1144,12 @@ pub(crate) fn clear_last_error(
     let _guard = pending_lock();
     let mut store = load_store_locked(data_dir, now_ms)?;
     if store.last_errors.remove(&tag).is_some() {
-        pending_write_locked(data_dir, &store.entries, &store.last_errors)?;
+        pending_write_locked(
+            data_dir,
+            &store.entries,
+            &store.last_errors,
+            &store.origins,
+        )?;
         emit_pending_event();
     }
     Ok(())
@@ -1157,11 +1280,16 @@ pub(crate) fn record_submission_outcome<T>(
         None => None,
     };
     let context = validate_pending_context(attempt.context.cloned())?;
+    let origin = context
+        .as_ref()
+        .and_then(|context| context.origin)
+        .unwrap_or_default();
     let Some(account_tag) = account_tag else {
         // No logged-in session identity: never create an unowned entry and
         // never mutate or clear inert migrated v0 entries.
         return Ok(PendingStoreUpdate::Unchanged);
     };
+    let origin_key = submission_origin_key(&account_tag, &normalized).ok_or_else(internal)?;
     let _guard = pending_lock();
     if pending_wipe_epoch(data_dir) != attempt.wipe_epoch {
         // A full wipe happened while the request was in flight; never
@@ -1179,12 +1307,19 @@ pub(crate) fn record_submission_outcome<T>(
             store.entries.retain(|entry| !owner_matches(entry));
             let removed = store.entries.len() != before;
             let cleared_error = store.last_errors.remove(&account_tag).is_some();
-            if removed || cleared_error {
-                pending_write_locked(data_dir, &store.entries, &store.last_errors)?;
+            let cleared_origin = store.origins.remove(&origin_key).is_some();
+            let update = if removed || cleared_error || cleared_origin {
+                pending_write_locked(
+                    data_dir,
+                    &store.entries,
+                    &store.last_errors,
+                    &store.origins,
+                )?;
                 PendingStoreUpdate::Cleared
             } else {
                 PendingStoreUpdate::Unchanged
-            }
+            };
+            update
         }
         Err(error) if submission_is_retryable(error) => {
             let retry_after_ms = effective_retry_after_ms(error).unwrap_or(0);
@@ -1223,25 +1358,54 @@ pub(crate) fn record_submission_outcome<T>(
                     retry_after_ms,
                 });
             }
-            pending_write_locked(data_dir, &store.entries, &store.last_errors)?;
+            store.origins.insert(origin_key, origin);
+            pending_write_locked(
+                data_dir,
+                &store.entries,
+                &store.last_errors,
+                &store.origins,
+            )?;
             PendingStoreUpdate::Staged
         }
         Err(error) => {
             let before = store.entries.len();
             store.entries.retain(|entry| !owner_matches(entry));
             let removed = store.entries.len() != before;
+            let cleared_origin = store.origins.remove(&origin_key).is_some();
             let code = match error.code {
                 ErrorCode::InvalidInput => PendingMembershipLastError::InvalidInput,
                 ErrorCode::MembershipConflict => PendingMembershipLastError::MembershipConflict,
                 _ => return Err(internal()),
             };
-            let previous = store.last_errors.insert(account_tag.clone(), code);
-            if removed || previous != Some(code) {
-                pending_write_locked(data_dir, &store.entries, &store.last_errors)?;
-                PendingStoreUpdate::Cleared
+            let update = if origin == PendingSubmissionOrigin::Auto {
+                // Background auto-drain failures must never become a
+                // user-visible retained error; still clear the pending entry.
+                if removed || cleared_origin {
+                    pending_write_locked(
+                        data_dir,
+                        &store.entries,
+                        &store.last_errors,
+                        &store.origins,
+                    )?;
+                    PendingStoreUpdate::Cleared
+                } else {
+                    PendingStoreUpdate::Unchanged
+                }
             } else {
-                PendingStoreUpdate::Unchanged
-            }
+                let previous = store.last_errors.insert(account_tag.clone(), code);
+                if removed || previous != Some(code) || cleared_origin {
+                    pending_write_locked(
+                        data_dir,
+                        &store.entries,
+                        &store.last_errors,
+                        &store.origins,
+                    )?;
+                    PendingStoreUpdate::Cleared
+                } else {
+                    PendingStoreUpdate::Unchanged
+                }
+            };
+            update
         }
     };
     emit_pending_event();
@@ -1328,6 +1492,7 @@ pub(crate) fn pending_replay_wait_ms(
 
 /// Minimum remaining server retry floor across pending entries (0 when any
 /// entry is due now or carries no floor).
+#[cfg(test)]
 fn pending_min_remaining_retry_ms(entries: &[PendingMembershipEntry], now_ms: u64) -> u64 {
     entries
         .iter()
@@ -1337,6 +1502,7 @@ fn pending_min_remaining_retry_ms(entries: &[PendingMembershipEntry], now_ms: u6
 }
 
 /// Entries whose own server retry floor has expired at `now_ms`.
+#[cfg(test)]
 fn due_pending_entries(
     entries: Vec<PendingMembershipEntry>,
     now_ms: u64,
@@ -1344,6 +1510,27 @@ fn due_pending_entries(
     entries
         .into_iter()
         .filter(|entry| pending_remaining_retry_ms(entry, now_ms) == 0)
+        .collect()
+}
+
+fn pending_replay_items_min_remaining_retry_ms(
+    items: &[PendingReplayItem],
+    now_ms: u64,
+) -> u64 {
+    items
+        .iter()
+        .map(|item| pending_remaining_retry_ms(&item.entry, now_ms))
+        .min()
+        .unwrap_or(0)
+}
+
+fn due_pending_replay_items(
+    items: Vec<PendingReplayItem>,
+    now_ms: u64,
+) -> Vec<PendingReplayItem> {
+    items
+        .into_iter()
+        .filter(|item| pending_remaining_retry_ms(&item.entry, now_ms) == 0)
         .collect()
 }
 
@@ -1545,7 +1732,7 @@ async fn run_pending_replay_loop(
         if pending.is_empty() {
             return seen_seq;
         }
-        let retry_remaining = pending_min_remaining_retry_ms(&pending, now_wall);
+        let retry_remaining = pending_replay_items_min_remaining_retry_ms(&pending, now_wall);
         let since_last_pass = last_pass_at.map(|at| {
             u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
@@ -1595,7 +1782,7 @@ async fn run_pending_replay_loop(
         if pending.is_empty() {
             return seen_seq;
         }
-        let retry_remaining = pending_min_remaining_retry_ms(&pending, now_wall);
+        let retry_remaining = pending_replay_items_min_remaining_retry_ms(&pending, now_wall);
         if retry_remaining > 0 {
             // A newer entry or clock movement pushed the floor out; re-wait
             // only for the remaining floor (the strategy tier for this pass
@@ -1606,12 +1793,17 @@ async fn run_pending_replay_loop(
         apply_strategy = true;
         let pass_started = Instant::now();
         last_pass_at = Some(pass_started);
-        for entry in due_pending_entries(pending, now_wall) {
+        for item in due_pending_replay_items(pending, now_wall) {
             if REPLAY_CONTROL.generation() != generation {
                 return seen_seq;
             }
+            let PendingReplayItem { entry, origin } = item;
             let request = entry.request();
             let wipe_epoch = pending_wipe_epoch(&data_dir);
+            // Snapshot the origin with the pending list and build the replay
+            // context before any await; never consult store/marker state after
+            // a concurrent direct submission may have cleared the entry.
+            let replay_context = replay_context_for_origin(&entry, origin);
             let outcome = match submit_appstore_paced(
                 state,
                 request.clone(),
@@ -1634,7 +1826,7 @@ async fn run_pending_replay_loop(
                 &request,
                 PendingAttempt {
                     account_tag: entry.account_tag.as_deref(),
-                    context: None,
+                    context: replay_context.as_ref(),
                     now_ms: now_wall,
                     wipe_epoch,
                 },
@@ -2753,18 +2945,714 @@ mod tests {
         now_ms: u64,
         code: ErrorCode,
     ) -> Result<PendingStoreUpdate, CommandError> {
+        record_permanent_with_context(dir, req, tag, None, now_ms, code)
+    }
+
+    fn record_permanent_with_context(
+        dir: &Path,
+        req: &AppStoreVerifyRequest,
+        tag: Option<&str>,
+        context: Option<&PendingMembershipContext>,
+        now_ms: u64,
+        code: ErrorCode,
+    ) -> Result<PendingStoreUpdate, CommandError> {
         let outcome: Result<(), CommandError> = Err(CommandError::new(code));
         record_submission_outcome(
             dir,
             req,
             PendingAttempt {
                 account_tag: tag,
-                context: None,
+                context,
                 now_ms,
                 wipe_epoch: pending_wipe_epoch(dir),
             },
             &outcome,
         )
+    }
+
+    fn pending_context(origin: Option<PendingSubmissionOrigin>) -> PendingMembershipContext {
+        PendingMembershipContext {
+            kind: PendingMembershipKind::Restore,
+            product_id: None,
+            from_entitlement: None,
+            origin,
+        }
+    }
+
+    #[test]
+    fn origin_contract_defaults_to_manual_and_is_not_persisted() {
+        // Older union builds omit `origin`; missing/manual are equivalent.
+        let legacy: PendingMembershipContext =
+            serde_json::from_str(r#"{"kind":"restore"}"#).unwrap();
+        assert_eq!(legacy.origin, None);
+        assert_eq!(
+            legacy.origin.unwrap_or_default(),
+            PendingSubmissionOrigin::Manual
+        );
+        let auto: PendingMembershipContext =
+            serde_json::from_str(r#"{"kind":"restore","origin":"auto"}"#).unwrap();
+        assert_eq!(auto.origin, Some(PendingSubmissionOrigin::Auto));
+        let manual: PendingMembershipContext =
+            serde_json::from_str(r#"{"kind":"restore","origin":"manual"}"#).unwrap();
+        assert_eq!(manual.origin, Some(PendingSubmissionOrigin::Manual));
+        assert!(serde_json::from_str::<PendingMembershipContext>(
+            r#"{"kind":"restore","origin":"other"}"#
+        )
+        .is_err());
+
+        let omitted = serde_json::to_string(&legacy).unwrap();
+        assert!(!omitted.contains("origin"));
+        let with_origin = serde_json::to_string(&auto).unwrap();
+        assert!(with_origin.contains("\"origin\":\"auto\""));
+
+        let validated =
+            validate_pending_context(Some(auto.clone())).unwrap().unwrap();
+        assert_eq!(validated.origin, Some(PendingSubmissionOrigin::Auto));
+    }
+
+    #[test]
+    fn auto_permanent_failure_clears_pending_without_retaining_last_error() {
+        for code in [ErrorCode::InvalidInput, ErrorCode::MembershipConflict] {
+            let dir = temp_data_dir(&format!("auto-permanent-{code:?}"));
+            let tag = test_tag('a');
+            let tx = request(Some("tx-auto-409"), None);
+            let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
+
+            // Auto failure with no staged entry: nothing to clear, no error.
+            assert_eq!(
+                record_permanent_with_context(
+                    &dir,
+                    &tx,
+                    Some(&tag),
+                    Some(&auto_ctx),
+                    1_000,
+                    code
+                )
+                .unwrap(),
+                PendingStoreUpdate::Unchanged
+            );
+            let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+            assert!(!summary.pending);
+            assert_eq!(summary.last_error, None);
+
+            // Auto retryable staging followed by a permanent failure clears
+            // the entry and still finishes the transaction, with no retained
+            // lastError.
+            assert!(record_retryable(
+                &dir,
+                &tx,
+                Some(&tag),
+                Some(&auto_ctx),
+                2_000,
+                CommandError::new(ErrorCode::Network),
+            )
+            .unwrap());
+            assert_eq!(pending_list_at(&dir, 2_000).unwrap().len(), 1);
+            let record = record_permanent_with_context(
+                &dir,
+                &tx,
+                Some(&tag),
+                Some(&auto_ctx),
+                3_000,
+                code,
+            )
+            .unwrap();
+            assert_eq!(record, PendingStoreUpdate::Cleared);
+            assert!(pending_list_at(&dir, 3_000).unwrap().is_empty());
+            let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+            assert!(!summary.pending);
+            assert_eq!(summary.count, 0);
+            assert_eq!(summary.last_error, None);
+            let raw = std::fs::read_to_string(pending_path(&dir)).unwrap();
+            assert!(!raw.contains("lastErrors"));
+            assert!(!raw.contains("MEMBERSHIP_CONFLICT"));
+            assert!(!raw.contains("INVALID_INPUT"));
+            let outcome: Result<(), CommandError> = Err(CommandError::new(code));
+            assert!(should_finish_submission(&outcome, &Ok(record)));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn auto_failure_leaves_other_account_last_error_and_clears_legacy_residual() {
+        let dir = temp_data_dir("auto-error-isolation");
+        let tag_a = test_tag('a');
+        let tag_b = test_tag('b');
+        let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
+
+        // Another account's manual lastError is untouched by A's auto 409.
+        assert_eq!(
+            record_permanent(
+                &dir,
+                &request(Some("tx-b"), None),
+                Some(&tag_b),
+                1_000,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &request(Some("tx-a"), None),
+                Some(&tag_a),
+                Some(&auto_ctx),
+                1_500,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Unchanged
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_b))
+                .unwrap()
+                .last_error,
+            Some(PendingMembershipLastError::MembershipConflict)
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_a))
+                .unwrap()
+                .last_error,
+            None
+        );
+
+        // A legacy residual error cleared at auto submission start stays gone
+        // after the auto failure (the command clears before submitting).
+        clear_last_error(&dir, Some(&tag_b)).unwrap();
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_b))
+                .unwrap()
+                .last_error,
+            None
+        );
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &request(Some("tx-b"), None),
+                Some(&tag_b),
+                Some(&auto_ctx),
+                2_000,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Unchanged
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag_b))
+                .unwrap()
+                .last_error,
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_and_legacy_permanent_failures_still_retain_last_error() {
+        for (origin, label) in [
+            (Some(PendingSubmissionOrigin::Manual), "manual"),
+            (None, "legacy-omitted"),
+        ] {
+            let dir = temp_data_dir(&format!("manual-last-error-{label}"));
+            let tag = test_tag('a');
+            let tx = request(Some("tx-manual-409"), None);
+            let ctx = pending_context(origin);
+            assert!(record_retryable(
+                &dir,
+                &tx,
+                Some(&tag),
+                Some(&ctx),
+                1_000,
+                CommandError::new(ErrorCode::Network),
+            )
+            .unwrap());
+            assert_eq!(
+                record_permanent_with_context(
+                    &dir,
+                    &tx,
+                    Some(&tag),
+                    Some(&ctx),
+                    2_000,
+                    ErrorCode::MembershipConflict,
+                )
+                .unwrap(),
+                PendingStoreUpdate::Cleared
+            );
+            assert!(pending_list_at(&dir, 2_000).unwrap().is_empty());
+            let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+            assert!(!summary.pending);
+            assert_eq!(
+                summary.last_error,
+                Some(PendingMembershipLastError::MembershipConflict)
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn auto_success_and_retryable_paths_do_not_regress() {
+        let dir = temp_data_dir("auto-success-retry");
+        let tag = test_tag('a');
+        let tx = request(Some("tx-auto"), None);
+        let origin_key = submission_origin_key(&tag, &tx).unwrap();
+        let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag),
+            Some(&auto_ctx),
+            1_000,
+            retry_error(ErrorCode::RateLimited, Some(60_000)),
+        )
+        .unwrap());
+        let items = pending_list_for_account(&dir, &tag, 1_000).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].entry.retry_after_ms, 60_000);
+        assert_eq!(items[0].origin, Some(PendingSubmissionOrigin::Auto));
+        let replay_ctx =
+            replay_context_for_origin(&items[0].entry, items[0].origin).unwrap();
+        assert_eq!(replay_ctx.origin, Some(PendingSubmissionOrigin::Auto));
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert_eq!(raw["origins"][&origin_key], "auto");
+        assert!(raw["entries"][0].get("origin").is_none());
+
+        // A later retryable auto replay updates the floor without adding an
+        // error and keeps the persisted auto origin.
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag),
+            Some(&replay_ctx),
+            2_000,
+            retry_error(ErrorCode::RateLimited, Some(90_000)),
+        )
+        .unwrap());
+        let items = pending_list_for_account(&dir, &tag, 2_000).unwrap();
+        assert_eq!(items[0].entry.retry_after_ms, 90_000);
+        assert_eq!(items[0].origin, Some(PendingSubmissionOrigin::Auto));
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag))
+                .unwrap()
+                .last_error,
+            None
+        );
+
+        // Success clears both the entry and its persisted origin.
+        assert_eq!(
+            record_success(&dir, &tx, Some(&tag), 3_000).unwrap(),
+            false
+        );
+        assert!(pending_list_at(&dir, 3_000).unwrap().is_empty());
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw.get("origins").is_none());
+        assert!(pending_list_for_account(&dir, &tag, 3_000).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_context_preserves_auto_origin_only_for_auto_staged_entries() {
+        let dir = temp_data_dir("replay-origin");
+        let tag = test_tag('a');
+        let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
+        let manual_ctx = pending_context(Some(PendingSubmissionOrigin::Manual));
+        let auto_tx = request(Some("tx-auto"), None);
+        let manual_tx = request(Some("tx-manual"), None);
+        assert!(record_retryable(
+            &dir,
+            &auto_tx,
+            Some(&tag),
+            Some(&auto_ctx),
+            1_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        assert!(record_retryable(
+            &dir,
+            &manual_tx,
+            Some(&tag),
+            Some(&manual_ctx),
+            1_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        let items = pending_list_for_account(&dir, &tag, 1_000).unwrap();
+        let auto_item = items
+            .iter()
+            .find(|item| item.entry.transaction_id.as_deref() == Some("tx-auto"))
+            .unwrap();
+        let manual_item = items
+            .iter()
+            .find(|item| item.entry.transaction_id.as_deref() == Some("tx-manual"))
+            .unwrap();
+        assert_eq!(auto_item.origin, Some(PendingSubmissionOrigin::Auto));
+        assert_eq!(manual_item.origin, Some(PendingSubmissionOrigin::Manual));
+        let replay_ctx =
+            replay_context_for_origin(&auto_item.entry, auto_item.origin).unwrap();
+        assert_eq!(replay_ctx.origin, Some(PendingSubmissionOrigin::Auto));
+        assert!(replay_context_for_origin(&manual_item.entry, manual_item.origin).is_none());
+
+        // Replaying the auto entry into a permanent failure writes no
+        // lastError and removes its persisted origin.
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &auto_tx,
+                Some(&tag),
+                Some(&replay_ctx),
+                2_000,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag))
+                .unwrap()
+                .last_error,
+            None
+        );
+        let raw = std::fs::read_to_string(pending_path(&dir)).unwrap();
+        assert!(!raw.contains(&submission_origin_key(&tag, &auto_tx).unwrap()));
+        assert!(raw.contains(&submission_origin_key(&tag, &manual_tx).unwrap()));
+
+        // A manual replay still retains the error, and its origin is removed.
+        let manual_replay =
+            replay_context_for_origin(&manual_item.entry, manual_item.origin);
+        assert!(manual_replay.is_none());
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &manual_tx,
+                Some(&tag),
+                manual_replay.as_ref(),
+                3_000,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag))
+                .unwrap()
+                .last_error,
+            Some(PendingMembershipLastError::MembershipConflict)
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw.get("origins").is_none());
+        clear_pending_store(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persisted_auto_origin_survives_restart_for_replay_permanent_failures() {
+        for code in [ErrorCode::InvalidInput, ErrorCode::MembershipConflict] {
+            let dir = temp_data_dir(&format!("restart-origin-{code:?}"));
+            let tag = test_tag('a');
+            let tx = request(Some("tx-restart"), None);
+            let key = submission_origin_key(&tag, &tx).unwrap();
+            let entry = PendingMembershipEntry {
+                kind: PendingMembershipKind::Restore,
+                transaction_id: Some("tx-restart".to_owned()),
+                original_transaction_id: None,
+                account_tag: Some(tag.clone()),
+                started_at: 1_000,
+                product_id: None,
+                from_entitlement: None,
+                last_attempt_at: 1_000,
+                retry_after_ms: 0,
+            };
+            let mut origins = HashMap::new();
+            origins.insert(key.clone(), PendingSubmissionOrigin::Auto);
+            write_file(
+                &pending_path(&dir),
+                &serde_json::to_vec(&PendingStoreFile {
+                    version: 1,
+                    entries: vec![entry],
+                    last_errors: HashMap::new(),
+                    origins,
+                })
+                .unwrap(),
+            );
+
+            // Fresh load (no in-memory marker) snapshots auto from the store.
+            let items = pending_list_for_account(&dir, &tag, 2_000).unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].origin, Some(PendingSubmissionOrigin::Auto));
+            let replay_ctx =
+                replay_context_for_origin(&items[0].entry, items[0].origin).unwrap();
+            assert_eq!(replay_ctx.origin, Some(PendingSubmissionOrigin::Auto));
+
+            assert_eq!(
+                record_permanent_with_context(
+                    &dir,
+                    &tx,
+                    Some(&tag),
+                    Some(&replay_ctx),
+                    2_000,
+                    code,
+                )
+                .unwrap(),
+                PendingStoreUpdate::Cleared
+            );
+            assert!(pending_list_at(&dir, 2_000).unwrap().is_empty());
+            let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+            assert!(!summary.pending);
+            assert_eq!(summary.last_error, None);
+            let raw: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap())
+                    .unwrap();
+            assert!(raw.get("lastErrors").is_none());
+            assert!(raw.get("origins").is_none());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn legacy_store_without_origins_keeps_manual_replay_last_error() {
+        let dir = temp_data_dir("legacy-origin");
+        let tag = test_tag('a');
+        // 0.3.37-shaped v1 JSON: no origins map, no entry origin field.
+        let legacy = format!(
+            r#"{{"version":1,"entries":[{{"kind":"restore","transactionId":"tx-old","accountTag":"{tag}","startedAt":1000}}]}}"#
+        );
+        write_file(&pending_path(&dir), legacy.as_bytes());
+        let tx = request(Some("tx-old"), None);
+        let items = pending_list_for_account(&dir, &tag, 2_000).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].origin, None);
+        let replay_ctx = replay_context_for_origin(&items[0].entry, items[0].origin);
+        assert!(replay_ctx.is_none());
+
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &tx,
+                Some(&tag),
+                replay_ctx.as_ref(),
+                2_000,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        assert!(pending_list_at(&dir, 2_000).unwrap().is_empty());
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert_eq!(
+            summary.last_error,
+            Some(PendingMembershipLastError::MembershipConflict)
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert_eq!(raw["lastErrors"][&tag], "MEMBERSHIP_CONFLICT");
+        assert!(raw.get("origins").is_none());
+
+        // Unknown top-level keys are ignored by both old and new parsers.
+        let unknown = format!(
+            r#"{{"version":1,"entries":[],"origins":{{}},"futureTopLevel":true}}"#
+        );
+        assert!(matches!(
+            parse_pending_text(&unknown, 1).unwrap(),
+            PendingParse::V1 { .. }
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_replay_after_direct_auto_clear_uses_snapshot_origin_without_last_error() {
+        let dir = temp_data_dir("auto-race");
+        let tag = test_tag('a');
+        let tx = request(Some("tx-race"), None);
+        let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag),
+            Some(&auto_ctx),
+            1_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        // Replay snapshots the item+origin before its await.
+        let items = pending_list_for_account(&dir, &tag, 1_500).unwrap();
+        assert_eq!(items.len(), 1);
+        let replay_ctx =
+            replay_context_for_origin(&items[0].entry, items[0].origin).unwrap();
+        assert_eq!(replay_ctx.origin, Some(PendingSubmissionOrigin::Auto));
+
+        // Direct auto submission records the same 409 first and clears the
+        // entry/origin; the replay then gets the cached 409 and records it.
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &tx,
+                Some(&tag),
+                Some(&auto_ctx),
+                2_000,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        assert!(pending_list_at(&dir, 2_000).unwrap().is_empty());
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &tx,
+                Some(&tag),
+                Some(&replay_ctx),
+                2_001,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Unchanged
+        );
+        assert_eq!(
+            pending_membership_summary(&dir, Some(&tag))
+                .unwrap()
+                .last_error,
+            None
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw.get("lastErrors").is_none());
+        assert!(raw.get("origins").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn origins_are_cleaned_on_terminal_paths_quarantine_and_orphan_load() {
+        let dir = temp_data_dir("origin-cleanup");
+        let tag = test_tag('a');
+        let tx = request(Some("tx-clean"), None);
+        let key = submission_origin_key(&tag, &tx).unwrap();
+        let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
+
+        // Success removes the origin map.
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag),
+            Some(&auto_ctx),
+            1_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        assert!(std::fs::read_to_string(pending_path(&dir)).unwrap().contains("\"origins\""));
+        assert!(!record_success(&dir, &tx, Some(&tag), 2_000).unwrap());
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw.get("origins").is_none());
+
+        // Manual permanent failure removes the origin map too.
+        let manual_ctx = pending_context(Some(PendingSubmissionOrigin::Manual));
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag),
+            Some(&manual_ctx),
+            2_500,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &tx,
+                Some(&tag),
+                Some(&manual_ctx),
+                3_000,
+                ErrorCode::MembershipConflict,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw.get("origins").is_none());
+
+        // Full wipe removes the file (and origins).
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag),
+            Some(&auto_ctx),
+            3_500,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        clear_pending_store(&dir).unwrap();
+        assert!(!pending_path(&dir).exists());
+
+        // Corrupt quarantine rebuilds an empty store with no origins.
+        assert!(record_retryable(
+            &dir,
+            &tx,
+            Some(&tag),
+            Some(&auto_ctx),
+            4_000,
+            CommandError::new(ErrorCode::Network),
+        )
+        .unwrap());
+        write_file(&pending_path(&dir), b"not json");
+        assert!(pending_list_at(&dir, 4_500).unwrap().is_empty());
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        assert!(raw.get("origins").is_none());
+        assert!(raw.get("lastErrors").is_none());
+
+        // Orphan origins (and invalid values) are removed on load while the
+        // valid entry's origin survives; the rewritten store drops orphans.
+        let entry = PendingMembershipEntry {
+            kind: PendingMembershipKind::Purchase,
+            transaction_id: Some("tx-clean".to_owned()),
+            original_transaction_id: None,
+            account_tag: Some(tag.clone()),
+            started_at: 5_000,
+            product_id: None,
+            from_entitlement: None,
+            last_attempt_at: 5_000,
+            retry_after_ms: 0,
+        };
+        let mut origins = HashMap::new();
+        origins.insert(key.clone(), PendingSubmissionOrigin::Auto);
+        origins.insert("orphan-key".to_owned(), PendingSubmissionOrigin::Auto);
+        origins.insert(format!("{tag}:tx:missing"), PendingSubmissionOrigin::Manual);
+        write_file(
+            &pending_path(&dir),
+            &serde_json::to_vec(&PendingStoreFile {
+                version: 1,
+                entries: vec![entry],
+                last_errors: HashMap::new(),
+                origins,
+            })
+            .unwrap(),
+        );
+        let items = pending_list_for_account(&dir, &tag, 5_000).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].origin, Some(PendingSubmissionOrigin::Auto));
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(pending_path(&dir)).unwrap()).unwrap();
+        let raw_origins = raw["origins"].as_object().unwrap();
+        assert_eq!(raw_origins.len(), 1);
+        assert_eq!(raw_origins.get(&key).and_then(|v| v.as_str()), Some("auto"));
+
+        // Invalid origin values are dropped and counted by the parser.
+        let invalid = format!(
+            r#"{{"version":1,"entries":[],"origins":{{"{key}":"bogus","":"auto"}}}}"#
+        );
+        match parse_pending_text(&invalid, 1).unwrap() {
+            PendingParse::V1 {
+                origins, dropped, ..
+            } => {
+                assert!(origins.is_empty());
+                assert_eq!(dropped, 2);
+            }
+            _ => panic!("expected v1 parse"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2912,6 +3800,7 @@ mod tests {
             kind: PendingMembershipKind::Switch,
             product_id: Some(" keel.membership.annual ".to_owned()),
             from_entitlement: Some(FromEntitlement::Plus),
+            origin: None,
         };
         let validated = validate_pending_context(Some(ctx.clone())).unwrap().unwrap();
         assert_eq!(validated.product_id.as_deref(), Some("keel.membership.annual"));
@@ -2920,11 +3809,13 @@ mod tests {
                 kind: PendingMembershipKind::Purchase,
                 product_id: Some("".to_owned()),
                 from_entitlement: None,
+                origin: None,
             },
             PendingMembershipContext {
                 kind: PendingMembershipKind::Purchase,
                 product_id: Some("other.product".to_owned()),
                 from_entitlement: None,
+                origin: None,
             },
         ] {
             assert_eq!(
@@ -2964,6 +3855,8 @@ mod tests {
         assert_eq!(raw["entries"][0]["retryAfterMs"], 0);
         assert_eq!(raw["entries"][0]["transactionId"], "tx-secret-200");
         assert!(raw["entries"][0].get("originalTransactionId").is_none());
+        // Origin is local metadata only and is never persisted in the entry.
+        assert!(raw["entries"][0].get("origin").is_none());
 
         // Without context the kind is inferred from the id shape.
         assert!(record_retryable(
@@ -2989,6 +3882,7 @@ mod tests {
             kind: PendingMembershipKind::Purchase,
             product_id: Some("other.product".to_owned()),
             from_entitlement: None,
+            origin: None,
         };
         assert_eq!(
             record_retryable(
@@ -3036,6 +3930,7 @@ mod tests {
             kind: PendingMembershipKind::Purchase,
             product_id: Some("keel.membership.quarterly".to_owned()),
             from_entitlement: Some(FromEntitlement::Free),
+            origin: None,
         };
         assert!(record_retryable(
             &dir,
@@ -3240,6 +4135,7 @@ mod tests {
                 version: 1,
                 entries: vec![entry_a1.clone(), entry_a2.clone(), entry_b.clone()],
                 last_errors: HashMap::new(),
+                origins: HashMap::new(),
             })
             .unwrap(),
         );
@@ -3315,6 +4211,7 @@ mod tests {
                     version: 1,
                     entries,
                     last_errors: HashMap::new(),
+                    origins: HashMap::new(),
                 })
                 .unwrap(),
             );
@@ -3678,10 +4575,12 @@ mod tests {
             PendingParse::V1 {
                 entries,
                 last_errors,
+                origins,
                 dropped,
             } => {
                 assert!(entries.is_empty());
                 assert_eq!(dropped, 2);
+                assert!(origins.is_empty());
                 assert_eq!(
                     last_errors.get(&tag_a),
                     Some(&PendingMembershipLastError::InvalidInput)

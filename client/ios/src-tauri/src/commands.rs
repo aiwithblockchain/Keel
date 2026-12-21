@@ -123,7 +123,8 @@ pub async fn membership_submit_appstore(
     context: Option<PendingMembershipContext>,
 ) -> Result<MembershipStatus, CommandError> {
     // `context` is shell-local pending metadata only; it is never added to the
-    // request body forwarded to the kernel/server.
+    // request body forwarded to the kernel/server. Its `origin` (auto/manual)
+    // is used only when recording the outcome below.
     let context = crate::purchases::validate_pending_context(context)?;
     // Capture the account tag, replay generation and wipe epoch when the
     // submission starts so a logout/switch/wipe during the await can never
@@ -136,6 +137,9 @@ pub async fn membership_submit_appstore(
         .map(crate::purchases::pending_wipe_epoch)
         .unwrap_or(0);
     if let Some(data_dir) = data_dir.as_deref() {
+        // Auto submissions may also clear a legacy residual error here; their
+        // own permanent failure never writes a new one in
+        // `record_submission_outcome`.
         if crate::purchases::clear_last_error(data_dir, account_tag.as_deref()).is_err() {
             crate::core::log_warn("membership pending last error clear failed");
         }
