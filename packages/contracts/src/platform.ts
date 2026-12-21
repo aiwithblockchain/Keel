@@ -124,6 +124,14 @@ export interface PlatformAdapter {
   setSystemBars?(style: SystemBarStyle): void;
 
   /**
+   * iOS-only best-effort toggle for the WKWebView left-edge back gesture.
+   * Optional so other shells and older iOS builds keep compiling; the UI
+   * treats a missing member as unsupported and ignores failures. Starts
+   * disabled after each page load; idempotent.
+   */
+  setEdgeSwipeBackEnabled?(enabled: boolean): Promise<void>;
+
+  /**
    * Best-effort clipboard wipe while the app is in the foreground. Not every
    * platform can honour it; failures are swallowed by the caller.
    */

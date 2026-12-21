@@ -10,6 +10,7 @@ mod log;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod media;
 mod messaging;
+mod navigation_gesture;
 mod permissions;
 mod purchases;
 mod push_bridge;
@@ -134,6 +135,9 @@ pub fn run() {
                 // A reload/new document has no "push-wake" subscriber yet:
                 // buffer wakes again until core_init reports JS listeners ready.
                 crate::push_bridge::on_page_unload();
+                // The SPA history is gone with the document: keep the system
+                // edge-swipe back gesture off until the page asks for it.
+                crate::navigation_gesture::reset_for_new_document(webview.app_handle());
                 // Install before the document's scripts run so the first
                 // setSystemBars post is not lost.
                 theme::install();
@@ -173,6 +177,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
         core::app_state_get,
+        navigation_gesture::edge_swipe_back_set,
         commands::address_validate,
         commands::network_enable,
         commands::network_probe,
@@ -270,6 +275,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::core_init,
         core::app_state_get,
+        navigation_gesture::edge_swipe_back_set,
         commands::address_validate,
         commands::network_enable,
         commands::network_probe,

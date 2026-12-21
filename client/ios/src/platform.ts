@@ -15,6 +15,7 @@ import {
   liveSafeAreaInsets,
   subscribeSafeAreaInsets as subscribeIosSafeAreaInsets,
 } from "./safeArea.ts";
+import { setEdgeSwipeBackEnabled as setNativeEdgeSwipeBackEnabled } from "./edgeSwipeBack.ts";
 import { createIosPurchases } from "./purchases.ts";
 import {
   scanSetTorch,
@@ -463,6 +464,12 @@ export function createIosPlatform(
       // no-op, and failures must never break the theme flow.
       lastSystemBarsStyle = { dark: style.dark === true };
       postSystemBarsStyle(lastSystemBarsStyle);
+    },
+    async setEdgeSwipeBackEnabled(enabled: boolean) {
+      // D36: the shared UI decides when the system left-edge back gesture is
+      // safe; the shell mirrors the flag onto the live WKWebView. Failures
+      // are swallowed inside the helper.
+      await setNativeEdgeSwipeBackEnabled(enabled);
     },
     async clearClipboard() {
       // Same native command as Android. WebKit refuses scripted clipboard
