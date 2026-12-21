@@ -5,7 +5,7 @@
  *   旧设备在旧 access 过期前重新登记推送。
  * - `enabled=true`：按 `(platform, token)` upsert（换账号改绑当前地址并置 1），
  *   同一 D1 batch 删除同 `address`+`platform` 的旧 token 行（MVP 单设备 token 轮换替换）。
- * - `enabled=false`：仅把 `address`+`platform`+`token` 行置 0（幂等，不存在也 200）。
+ * - `enabled=false`：把该 `address`+`platform` 全部行置 0（覆盖待注销期间 token 轮换，幂等）。
  * - 按地址 30 次/60 秒限流（含注册与关闭）；响应/错误不回显 token 或地址。
  */
 import type { AccessContext } from "./auth";
@@ -65,11 +65,14 @@ export async function handleRegisterPushDevice(
       ).bind(auth.address, platform, token),
     ]);
   } else {
+    // MVP 单设备：同地址同平台至多一行有效登记（注册时已删同地址同平台旧行）。
+    // 按 address+platform 停用而非精确匹配 token，覆盖 OS 轮换 token 后客户端
+    // 在 pending_unregister/权限丢失/登出重试时携带新 token 注销旧行的场景。
     await env.DB.prepare(
       `UPDATE push_tokens SET push_enabled = 0, updated_at = ?
-        WHERE address = ? AND platform = ? AND token = ?`,
+        WHERE address = ? AND platform = ?`,
     )
-      .bind(now, auth.address, platform, token)
+      .bind(now, auth.address, platform)
       .run();
   }
 

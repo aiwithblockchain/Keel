@@ -216,7 +216,7 @@
   - 同地址同平台轮换：upsert 后同一 batch 删除该 `address` 下同 `platform` 且 `token <> 新 token` 的旧行，防止 token 轮换后旧 token 继续收到重复通知（MVP 单设备口径；新登录已清空该地址全部 token，不会误删活跃设备）。
   - 单条语句/批处理保证原子性；失败整批不生效，返回 500 `internal`。
 - `enabled=false`（关闭 / 注销）：
-  - `UPDATE push_tokens SET push_enabled=0, updated_at=? WHERE address=? AND platform=? AND token=?`；不删除行、不改绑、不影响其他地址/其他 token。
+  - `UPDATE push_tokens SET push_enabled=0, updated_at=? WHERE address=? AND platform=?`：把同一 `(address, platform)` 全部行置 0（覆盖 OS token 轮换后 `pending_unregister` 重试携带新 token 注销旧行的场景；MVP 单设备下同地址同平台至多一行有效登记，注册时已删除同地址同平台旧行）；不删除行、不改绑、不影响其他地址/其他平台/其他 token。
   - 不存在或已为 0 时同样 200 `{ok:true}`（幂等，不泄露 token 是否存在）。
 - 服务端投递查询恒为 `WHERE address=? AND push_enabled=1`；`push_enabled=0` 的行不参与投递，仅保留至被清理生命周期删除。
 - 地址必须为服务端 canonical 形式（与 `AccessContext.address` 一致）；不接收请求体中的地址字段。
@@ -339,10 +339,10 @@ CREATE INDEX IF NOT EXISTS push_tokens_address_enabled_idx
 | 重复注册 / 网络重试 | 同上 | upsert 幂等，`updated_at` 刷新；无重复行 |
 | 换账号登录（同设备同 token） | 原地址行仍存在；新账号注册 | `(platform, token)` 行改绑新 `address` 并置 1；原地址不再推送此 token |
 | token 轮换 | 新 token 以 `enabled:true` 注册 | 新行 upsert；同 batch 删除该 `address` 同 `platform` 的其他 token 行，避免旧 token 重复推送 |
-| 用户关闭推送 | `enabled:false` | `push_enabled=0`（限定 address/platform/token）；幂等 200；行保留但不参与投递；客户端 `pending_unregister` 重试直到成功 |
+| 用户关闭推送 | `enabled:false` | `push_enabled=0`（限定 address/platform，覆盖轮换后新 token 注销旧行）；幂等 200；行保留但不参与投递；客户端 `pending_unregister` 重试直到成功 |
 | 用户重新开启 | 同 token `enabled:true` | 同主键 upsert，`push_enabled=1` |
 | 服务商判 token 失效 | APNs 410/对应 400 或 FCM 404/对应 400 | 投递路径按 `address` 限定删除该行 |
-| 新设备/同设备重新登录（verify） | `handleVerify` 成功 batch 内 `DELETE FROM push_tokens WHERE address=?`（仅该地址） | 旧设备推送登记全部清除；新设备登录后同步注册；同时 §2.1 拒绝旧 access token 注册，防顶号后旧设备在 access 过期前重新登记 |
+| 新设备/同设备重新登录（verify） | `handleVerify` 成功 batch 内 `DELETE FROM push_tokens WHERE address=?`（仅该地址；该地址全部平台 ios/android 的 push_tokens 同批删除） | 旧设备推送登记全部清除；新设备登录后同步注册；同时 §2.1 拒绝旧 access token 注册，防顶号后旧设备在 access 过期前重新登记 |
 | 账号删除（服务端） | `account-delete-worker.ts` `deleteAccountData`：随 `devices` 等主清理执行 `DELETE FROM push_tokens WHERE address=?`，并在函数**末尾补扫**（与现有 `access_tokens`/`challenges` 末尾补扫同处）再次 `DELETE FROM push_tokens WHERE address=?`，捕获删号期间并发新登录/注册写入的行；任一步失败不将 job 标 done，随 deletion job 重试/失败关闭 | 该地址全部 push token 清除，不残留可投递 token；不宣称已删除直到 job 完成 |
 | 本地擦除（含仅清本地删号、门关删号、duress/自毁、残留清理、其他清数据/重置入口） | 见 §1.3：擦除前门开+已登录+有 token 则 best-effort `{enabled:false}`（有界超时不阻塞擦除；duress/自毁不发起）；平台**清除 intent key 回 Unset（解析 `enabled=true`）**、清 `pending_unregister=false`，不写 Disabled、不撤销 OS 权限、不清 OS token | 无法发送时为已知残留（离线登出同类）；不自动清除服务端行，由服务商失效/改绑/后续同地址登录/服务端删号清理 |
 | 解除/拉黑关系 | 无独立操作 | 被阻断/拒绝消息不落 accepted 行，不触发推送；无跨消息残留 |
@@ -389,7 +389,7 @@ CREATE INDEX IF NOT EXISTS push_tokens_address_enabled_idx
 3. 门关闭时无任何平台推送注册调用、权限请求与 `/v1/devices/push` 请求（含重注册）；门打开且解锁/登录/权限 granted/token 条件满足后按 §1.4 幂等注册；权限未决定/被拒即使默认 `enabled=true` 也不自动调平台注册或请求权限；core token 刷新/同步路径不弹系统权限框；重复/并发触发幂等去重，显式关闭已落盘优先于在途权限回调。
 4. 关闭推送：调平台 `PushRegistrar::set_enabled(false)` 立即持久化 `enabled=false`（不撤销 OS 权限、不清 token，`current_token()` 仍可用）；在线时服务端 `push_enabled=0`；离线时保留 `pending_unregister`，门开重试至成功；服务端不向 `push_enabled=0` 推送；用户显式关闭后不自动翻回 `true`。
 5. 权限丢失与恢复：已授权后系统变 denied/undetermined 时 `enabled` 保持 `true`（`reconcile_push_foreground` 等不静默写 Disabled），不注册并 best-effort `{enabled:false}` 注销（离线/门关 pending）；恢复 granted 后自动重新注册 `{enabled:true}`。登出在线时先 best-effort 注销再清会话，注销失败不阻塞登出；离线/注销失败/**门关未发请求**残留按 §1.3 已知风险处理（不得宣称自动兜底）；新登录同一地址全部 token 被清且旧 access token 不能重新注册推送；本地擦除/duress/残留清理前 best-effort 注销（duress 不发起）、本地**清 intent key 回 Unset（解析 `enabled=true`，不是写 false）/`pending_unregister=false`**、不撤销 OS 权限/不清 token；账号删除 worker 含末尾补扫且失败重试/失败关闭。
-6. 端点：鉴权（含旧 access token 401）/字段校验/限流 30 次每 60 秒/幂等/换账号改绑/同平台轮换替换/关闭幂等/未知字段 400/响应不回显 token/错误体符合既有形状。
+6. 端点：鉴权（含旧 access token 401）/字段校验/限流 30 次每 60 秒/幂等/换账号改绑/同平台轮换替换/关闭幂等/关闭按 address+platform 停用（token 轮换后旧行也被停用）/未知字段 400/响应不回显 token/错误体符合既有形状。
 7. 触发：仅首次成功插入（含新建待接受请求 `requestPath`）且 D1 提交后触发一次，请求与普通消息同通用文案；幂等重试不重推；被拒/拉黑/插入失败不推；任何投递异常不影响 202。
 8. payload 快照：APNs 无 `badge`/`mutable-content`/`thread-id`/会话 `apns-collapse-id`/内容字段；FCM `data` 仅 `{"v":"1"}`、`notification` 仅通用本地化键与通用回退文案、无 badge/内容；请求消息与普通消息同文案。
 9. 失效清理：APNs 410/对应 400、FCM 404/结构化 `details[].errorCode` allowlist 对应 400 精确删除（限定 address，禁止按 message 子串/宽泛 `INVALID_ARGUMENT` 删除）；403/401 不删 token；429/503 有界重试且 `Retry-After` 超预算直接放弃、单次 fetch 超时 ≤5 秒；凭据缺失跳过投递且日志有脱敏告警。

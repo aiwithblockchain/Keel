@@ -553,6 +553,143 @@ describe("POST /v1/devices/push", () => {
     expect(job?.attempts).toBe(1);
   });
 
+  it("clears all platforms on verify and rejects stale access after a cross-platform switch", async () => {
+    const first = await loginFull(0xd0);
+    const ios = await register(first.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN,
+      enabled: true,
+    });
+    expect(ios.status).toBe(200);
+    expect(await pushRows()).toHaveLength(1);
+
+    // 换机顶号（另一平台重新登录同一把钥匙）：verify 同批清空该地址全部平台行。
+    const second = await loginFull(0xd0);
+    expect(second.address).toBe(first.address);
+    expect(await pushRows()).toEqual([]);
+
+    // 旧设备旧 access 不能重新登记。
+    const staleIos = await register(first.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN_2,
+      enabled: true,
+    });
+    expect(staleIos.status).toBe(401);
+
+    // 新设备（Android）注册自己的 token。
+    const freshAndroid = await register(second.accessToken, {
+      platform: "android",
+      token: ANDROID_TOKEN,
+      enabled: true,
+    });
+    expect(freshAndroid.status).toBe(200);
+    const rows = await pushRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      platform: "android",
+      token: ANDROID_TOKEN,
+      address: second.address,
+      push_enabled: 1,
+    });
+
+    // 旧设备旧 access 用 Android token 注册同样 401，且不改库。
+    const staleAndroid = await register(first.accessToken, {
+      platform: "android",
+      token: ANDROID_TOKEN,
+      enabled: true,
+    });
+    expect(staleAndroid.status).toBe(401);
+    expect(await pushRows()).toHaveLength(1);
+  });
+
+  it("verify clears the address's push tokens across platforms", async () => {
+    const first = await loginFull(0xd1);
+    const ios = await register(first.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN,
+      enabled: true,
+    });
+    expect(ios.status).toBe(200);
+    const android = await register(first.accessToken, {
+      platform: "android",
+      token: ANDROID_TOKEN,
+      enabled: true,
+    });
+    expect(android.status).toBe(200);
+    expect(await pushRows()).toHaveLength(2);
+
+    const second = await loginFull(0xd1);
+    expect(second.address).toBe(first.address);
+    expect(await pushRows()).toEqual([]);
+  });
+
+  it("disables the stored row when unregistering with a rotated token", async () => {
+    const account = await login(0xd2);
+    const initial = await register(account.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN,
+      enabled: true,
+    });
+    expect(initial.status).toBe(200);
+
+    // 待注销期间 OS 轮换 token：重试携带新 token 发 enabled=false，旧行仍须停用。
+    const rotated = await register(account.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN_2,
+      enabled: false,
+    });
+    expect(rotated.status).toBe(200);
+    const rows = await pushRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      platform: "ios",
+      token: IOS_TOKEN,
+      address: account.address,
+      push_enabled: 0,
+    });
+  });
+
+  it("scopes unregister to the caller's address and platform", async () => {
+    const account = await login(0xd3);
+    const other = await login(0xd4);
+    await register(account.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN,
+      enabled: true,
+    });
+    await register(account.accessToken, {
+      platform: "android",
+      token: ANDROID_TOKEN,
+      enabled: true,
+    });
+    await register(other.accessToken, {
+      platform: "ios",
+      token: OTHER_TOKEN,
+      enabled: true,
+    });
+
+    const disabled = await register(account.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN_2,
+      enabled: false,
+    });
+    expect(disabled.status).toBe(200);
+    let rows = await pushRows();
+    expect(rows.find((row) => row.token === IOS_TOKEN)?.push_enabled).toBe(0);
+    expect(rows.find((row) => row.token === ANDROID_TOKEN)?.push_enabled).toBe(1);
+    expect(rows.find((row) => row.token === OTHER_TOKEN)?.push_enabled).toBe(1);
+
+    // 用别人地址的 token 关闭不影响对方行。
+    const foreign = await register(account.accessToken, {
+      platform: "ios",
+      token: OTHER_TOKEN,
+      enabled: false,
+    });
+    expect(foreign.status).toBe(200);
+    rows = await pushRows();
+    expect(rows.find((row) => row.token === OTHER_TOKEN)?.push_enabled).toBe(1);
+  });
+
   it("rate limits registrations to 30 per 60 seconds per address", async () => {
     await alignToRateWindow();
     const account = await login(0xc9);
