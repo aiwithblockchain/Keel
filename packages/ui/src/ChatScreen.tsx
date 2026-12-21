@@ -258,6 +258,8 @@ export function ChatScreen({
   vaultInteractive = false,
   pushPrompt = null,
   surfaceActive = true,
+  edgeSwipeSourceKey,
+  onEdgeSwipeBlockChange,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -280,6 +282,13 @@ export function ChatScreen({
   pushPrompt?: PushPromptController | null;
   /** This chat page is the visible surface; hidden tabs never claim prompts. */
   surfaceActive?: boolean;
+  /** Stable identity of this mounted page for edge-swipe blocker reports. */
+  edgeSwipeSourceKey?: string;
+  /** Reports modal/horizontal-gesture surfaces that must disable edge swipe. */
+  onEdgeSwipeBlockChange?: (
+    sourceKey: string,
+    blocked: boolean,
+  ) => void;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [relation, setRelation] = useState<Relation>(
@@ -296,6 +305,8 @@ export function ChatScreen({
   pushPromptRef.current = pushPrompt;
   const surfaceActiveRef = useRef(surfaceActive);
   surfaceActiveRef.current = surfaceActive;
+  const onEdgeSwipeBlockChangeRef = useRef(onEdgeSwipeBlockChange);
+  onEdgeSwipeBlockChangeRef.current = onEdgeSwipeBlockChange;
   const weakPromptSessionShown = pushPrompt?.weakShownInSession === true;
   const weakPushState = pushPrompt?.push ?? null;
   const weakPushRefreshFailed = pushPrompt?.refreshFailed === true;
@@ -492,6 +503,8 @@ export function ChatScreen({
   const recordHeld = useRef(false);
   const recordLimitSent = useRef(false);
   const viewerRef = useRef(viewer);
+  const paywallOpenRef = useRef(paywallOpen);
+  paywallOpenRef.current = paywallOpen;
   const viewerReturnRef = useRef<HTMLElement | null>(null);
   const attachMenuRef = useRef(attachMenu);
   const messageMenuRef = useRef(messageMenu);
@@ -501,6 +514,40 @@ export function ChatScreen({
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const openedMenuAt = useRef(0);
+
+  // D36: every chat modal/overlay, the MediaViewer and active voice recording
+  // disable the native edge gesture. The back handler still closes overlays
+  // first if a stale popstate races with opening one.
+  const edgeSwipeBlocked =
+    contactOpen ||
+    reportTarget !== null ||
+    blockConfirm ||
+    messageMenu !== null ||
+    headerMenu ||
+    attachMenu ||
+    viewer !== null ||
+    paywallOpen ||
+    recording !== null ||
+    recordStarting ||
+    pickingImages ||
+    mediaFlow.phase !== "idle";
+  useEffect(() => {
+    if (!surfaceActive || edgeSwipeSourceKey === undefined) {
+      return;
+    }
+    onEdgeSwipeBlockChangeRef.current?.(
+      edgeSwipeSourceKey,
+      edgeSwipeBlocked,
+    );
+  }, [edgeSwipeBlocked, edgeSwipeSourceKey, surfaceActive]);
+  useEffect(() => {
+    if (!surfaceActive || edgeSwipeSourceKey === undefined) {
+      return undefined;
+    }
+    return () => {
+      onEdgeSwipeBlockChangeRef.current?.(edgeSwipeSourceKey, false);
+    };
+  }, [edgeSwipeSourceKey, surfaceActive]);
 
   // Voice routing: one controller per open chat; active playback itself is
   // global (only one message plays at a time across chat layers).
@@ -1925,6 +1972,10 @@ export function ChatScreen({
         }
         if (attachMenuRef.current) {
           closeAttachMenu();
+          return true;
+        }
+        if (paywallOpenRef.current) {
+          setPaywallOpen(false);
           return true;
         }
         onBackRef.current();

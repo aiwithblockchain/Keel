@@ -40,7 +40,15 @@ import {
   registerNetworkPermission,
   subscribeNetworkFailure,
 } from "./networkPermission.ts";
-import { usePlatform } from "./PlatformProvider.tsx";
+import { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
+import {
+  createEdgeSwipeBackController,
+  createEdgeSwipeRuntime,
+  deriveEdgeSwipeAllowed,
+  type EdgeSwipeBackController,
+  type EdgeSwipeRouteStatus,
+  type EdgeSwipeRuntime,
+} from "./edgeSwipeBack.ts";
 import { SystemBarsProvider } from "./SystemBarsProvider.tsx";
 import { useDialogFocus } from "./dialogFocus.ts";
 import {
@@ -187,6 +195,54 @@ async function waitForUiEvents(client: VaultCoreClient): Promise<void> {
   }
 }
 
+/**
+ * Owns the single history controller for iOS edge swipe. It is constructed
+ * only when the host exposes the iOS setter, and every allowed transition is
+ * applied through controller.sync so setEdgeSwipeBackEnabled has one caller.
+ */
+function useEdgeSwipeBack(
+  runtime: EdgeSwipeRuntime,
+  allowed: boolean,
+): void {
+  const [resyncTick, setResyncTick] = useState(0);
+  const allowedRef = useRef(allowed);
+  allowedRef.current = allowed;
+  const controllerRef = useRef<EdgeSwipeBackController | null>(null);
+
+  useEffect(() => {
+    const setEnabled = runtime.setEdgeSwipeBackEnabled;
+    if (
+      !runtime.supported ||
+      setEnabled === null ||
+      typeof window === "undefined" ||
+      typeof window.history?.pushState !== "function"
+    ) {
+      return undefined;
+    }
+    const controller = createEdgeSwipeBackController({
+      history: window.history,
+      target: window,
+      setEnabled,
+      onBack: () => {
+        runtime.router?.tryDispatch();
+      },
+      onGuardConsumed: () => {
+        setResyncTick((tick) => tick + 1);
+      },
+    });
+    controllerRef.current = controller;
+    controller.sync(allowedRef.current);
+    return () => {
+      controllerRef.current = null;
+      controller.dispose();
+    };
+  }, [runtime]);
+
+  useEffect(() => {
+    controllerRef.current?.sync(allowed);
+  }, [allowed, resyncTick]);
+}
+
 export interface KeelAppProps {
   appVersion?: string;
   /** Optional build number shown next to the version in About. */
@@ -201,7 +257,12 @@ export function KeelApp({
   locale,
 }: KeelAppProps) {
   const core = useCore();
-  const platform = usePlatform();
+  const hostPlatform = usePlatform();
+  const edgeSwipeRuntime = useMemo(
+    () => createEdgeSwipeRuntime(hostPlatform),
+    [hostPlatform],
+  );
+  const platform = edgeSwipeRuntime.platform;
   // Installation-level acceptance record; the gate lifts as soon as a write
   // lands, without waiting for a fresh read.
   const [termsRecord, setTermsRecord] = useState<TermsStatus | null>(null);
@@ -459,6 +520,20 @@ export function KeelApp({
     () => platform.getAppState() === "active",
   );
   const [mainSurfaceReady, setMainSurfaceReady] = useState(false);
+  const [edgeSwipeRoute, setEdgeSwipeRoute] = useState<EdgeSwipeRouteStatus>({
+    covered: false,
+    blocked: false,
+  });
+  const handleEdgeSwipeRouteChange = useCallback(
+    (next: EdgeSwipeRouteStatus) => {
+      setEdgeSwipeRoute((current) =>
+        current.covered === next.covered && current.blocked === next.blocked
+          ? current
+          : next,
+      );
+    },
+    [],
+  );
   const strongOpenRef = useRef(false);
   const [strongOpen, setStrongOpen] = useState(false);
   const strongBusyRef = useRef(false);
@@ -1529,6 +1604,25 @@ export function KeelApp({
     };
   }, []);
 
+  // D36 single owner of the iOS edge-swipe allowed flag. Fail closed on boot,
+  // lock, background/visibility, app-level overlays and excluded routes.
+  const edgeSwipeGlobalBlocked =
+    termsGateVisible(termsRecord ?? undefined) ||
+    termsDeleteOpen ||
+    scanVisible ||
+    strongOpen ||
+    networkPermissionView.dialogOpen;
+  const edgeSwipeAllowed = deriveEdgeSwipeAllowed({
+    supported: edgeSwipeRuntime.supported,
+    ready: boot === "ready",
+    unlocked: vault === "unlocked" && !locked,
+    foreground: appActiveState && pageVisible,
+    globalBlocked: edgeSwipeGlobalBlocked,
+    routeCovered: edgeSwipeRoute.covered,
+    surfaceBlocked: edgeSwipeRoute.blocked,
+  });
+  useEdgeSwipeBack(edgeSwipeRuntime, edgeSwipeAllowed);
+
   if (boot === "failed") {
     return (
       <SystemBarsProvider>
@@ -1594,6 +1688,7 @@ export function KeelApp({
 
   return (
     <SystemBarsProvider>
+      <PlatformProvider adapter={platform}>
       <div
       className="keel-app"
       ref={appRootRef}
@@ -1910,6 +2005,7 @@ export function KeelApp({
           pushPrompt={pushPromptController}
           modalOpen={strongOpen}
           onMainSurfaceChange={setMainSurfaceReady}
+          onEdgeSwipeRouteChange={handleEdgeSwipeRouteChange}
         />
       )}
       </div>
@@ -2004,6 +2100,7 @@ export function KeelApp({
         </div>
       ) : null}
       </div>
+      </PlatformProvider>
     </SystemBarsProvider>
   );
 }

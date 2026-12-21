@@ -206,6 +206,7 @@ export function SettingsScreen({
   onAccountShareBack,
   pushPrompt = null,
   active = true,
+  onEdgeSwipeSubpageChange,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -235,9 +236,22 @@ export function SettingsScreen({
   pushPrompt?: PushPromptController | null;
   /** Settings tab is the visible surface; hidden tabs never claim weak prompts. */
   active?: boolean;
+  /** Reports whether a Settings subpage (anything but root) is showing. */
+  onEdgeSwipeSubpageChange?: (subpage: boolean) => void;
 }) {
   const versionLabel = formatVersionLabel(appVersion, appBuild);
   const [page, setPage] = useState<SettingsPage>("root");
+  const onEdgeSwipeSubpageChangeRef = useRef(onEdgeSwipeSubpageChange);
+  onEdgeSwipeSubpageChangeRef.current = onEdgeSwipeSubpageChange;
+  useEffect(() => {
+    onEdgeSwipeSubpageChangeRef.current?.(page !== "root");
+  }, [page]);
+  useEffect(
+    () => () => {
+      onEdgeSwipeSubpageChangeRef.current?.(false);
+    },
+    [],
+  );
   const [themePreference, setThemePreferenceState] =
     useState<ThemePreference>(() => readThemePreference());
   const [exportKind, setExportKind] = useState<ExportKind | null>(null);

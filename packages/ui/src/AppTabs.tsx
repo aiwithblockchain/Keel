@@ -16,6 +16,7 @@ import {
   resetStack,
   returnedToChatsRoot,
   selectTab,
+  topPage,
   type TabId,
   type TabPage,
   type TabsState,
@@ -23,6 +24,10 @@ import {
 import { ChatScreen } from "./ChatScreen.tsx";
 import { ChatsScreen } from "./ChatsScreen.tsx";
 import { displayAddress } from "./chats.ts";
+import {
+  edgeSwipeRouteCovered,
+  type EdgeSwipeRouteStatus,
+} from "./edgeSwipeBack.ts";
 import { DemoChatScreen } from "./demo/DemoChatScreen.tsx";
 import { isDemoAddress } from "./demo/demoStore.ts";
 import { NewChatScreen } from "./NewChatScreen.tsx";
@@ -116,6 +121,7 @@ export function AppTabs({
   pushPrompt = null,
   modalOpen = false,
   onMainSurfaceChange,
+  onEdgeSwipeRouteChange,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -144,6 +150,8 @@ export function AppTabs({
   modalOpen?: boolean;
   /** Chats tab root is visible with no blocking page; strong prompt gate. */
   onMainSurfaceChange?: (ready: boolean) => void;
+  /** Reports route coverage and modal blockers to KeelApp's edge-swipe owner. */
+  onEdgeSwipeRouteChange?: (status: EdgeSwipeRouteStatus) => void;
 }) {
   const platform = usePlatform();
   const desktop = useDesktopTabs();
@@ -174,6 +182,12 @@ export function AppTabs({
   const accountToken = useRef(0);
   const [lockBusy, setLockBusy] = useState(false);
   const [lockFailed, setLockFailed] = useState(false);
+  const [settingsSubpage, setSettingsSubpage] = useState(false);
+  const [chatEdgeSwipeBlock, setChatEdgeSwipeBlock] = useState<{
+    sourceKey: string;
+    blocked: boolean;
+  } | null>(null);
+  const activeChatSourceRef = useRef<string | null>(null);
   const lockFailedRef = useRef(false);
   const lockRetryRef = useRef<HTMLButtonElement | null>(null);
   const lockFocusReturn = useRef<HTMLElement | null>(null);
@@ -217,6 +231,55 @@ export function AppTabs({
   // §1.1: a conversation or New chat page fills the screen; the mobile tab
   // bar returns with the list or root.
   const fullScreen = pageHidesTabs(tabs);
+  const activeChatTop = tabs.active === "chats" ? topPage(tabs, "chats") : null;
+  const activeChatTopIndex =
+    tabs.active === "chats" ? tabs.stacks.chats.length - 1 : -1;
+  const activeChatIsDemo =
+    activeChatTop?.kind === "chat" &&
+    __KEEL_DEMO__ === true &&
+    isDemoAddress(activeChatTop.address);
+  const activeChatSourceKey =
+    activeChatTop?.kind === "chat" && !activeChatIsDemo
+      ? `chats:${activeChatTopIndex}:${activeChatTop.address}`
+      : null;
+  activeChatSourceRef.current = activeChatSourceKey;
+  // Unknown blocker state for a newly active chat fails closed until its
+  // ChatScreen reports through the effect below.
+  const activeChatBlocked =
+    activeChatSourceKey !== null &&
+    (chatEdgeSwipeBlock?.sourceKey !== activeChatSourceKey ||
+      chatEdgeSwipeBlock.blocked);
+  const edgeSwipeCovered =
+    edgeSwipeRouteCovered(tabs, settingsSubpage) &&
+    !(tabs.active === "chats" && activeChatIsDemo);
+  const edgeSwipeBlocked = lockFailed || activeChatBlocked;
+  const onEdgeSwipeRouteChangeRef = useRef(onEdgeSwipeRouteChange);
+  onEdgeSwipeRouteChangeRef.current = onEdgeSwipeRouteChange;
+  useEffect(() => {
+    onEdgeSwipeRouteChangeRef.current?.({
+      covered: edgeSwipeCovered,
+      blocked: edgeSwipeBlocked,
+    });
+  }, [edgeSwipeBlocked, edgeSwipeCovered]);
+  useEffect(
+    () => () => {
+      onEdgeSwipeRouteChangeRef.current?.({ covered: false, blocked: false });
+    },
+    [],
+  );
+  function handleChatEdgeSwipeBlock(sourceKey: string, blocked: boolean) {
+    if (activeChatSourceRef.current !== sourceKey) {
+      return;
+    }
+    setChatEdgeSwipeBlock({ sourceKey, blocked });
+  }
+  // Leaving the Chats tab or its stack drops the cached blocker state so a
+  // return to the same chat starts from unknown/fail-closed until it reports.
+  useEffect(() => {
+    if (tabs.active !== "chats" || activeChatSourceKey === null) {
+      setChatEdgeSwipeBlock(null);
+    }
+  }, [activeChatSourceKey, tabs.active]);
   const [chatsSurfaceReady, setChatsSurfaceReady] = useState(false);
   const chatsRootActive =
     tabs.active === "chats" &&
@@ -428,7 +491,15 @@ export function AppTabs({
     }
   };
 
-  function pageFor(tab: TabId, page: TabPage, surfaceActive: boolean) {
+  function pageFor(
+    tab: TabId,
+    page: TabPage,
+    surfaceActive: boolean,
+    pageIndex: number,
+  ) {
+    const edgeSwipeSourceKey = `${tab}:${pageIndex}:${
+      page.kind === "chat" ? page.address : page.kind
+    }`;
     if (page.kind === "new") {
       return (
         <NewChatScreen
@@ -485,6 +556,8 @@ export function AppTabs({
         vaultInteractive={vaultInteractive}
         pushPrompt={pushPrompt}
         surfaceActive={surfaceActive}
+        edgeSwipeSourceKey={edgeSwipeSourceKey}
+        onEdgeSwipeBlockChange={handleChatEdgeSwipeBlock}
         onRead={() => setReadTick((tick) => tick + 1)}
         onPeerBlocked={(peer) => {
           setBlockedPeer((current) => ({
@@ -544,6 +617,7 @@ export function AppTabs({
               onAccountShareBack={returnFromShare}
               pushPrompt={pushPrompt}
               active={tabs.active === tab}
+              onEdgeSwipeSubpageChange={setSettingsSubpage}
             />
           ) : null}
         </div>
@@ -553,7 +627,7 @@ export function AppTabs({
             key={`${page.kind}-${index}`}
             inert={index < top}
           >
-            {pageFor(tab, page, tabs.active === tab && index === top)}
+            {pageFor(tab, page, tabs.active === tab && index === top, index)}
           </div>
         ))}
       </>
