@@ -9,14 +9,13 @@ import type {
 
 /**
  * System permission kinds the permission center reads from the platform, in
- * query order. Photos and Android Network are factual Info rows and are never
- * queried (`getPermission("photos")` stays unsupported by contract).
+ * query order. Photos is a factual Info row and is never queried
+ * (`getPermission("photos")` stays unsupported by contract).
  */
 export const PERMISSION_ROWS: readonly PermissionKind[] = [
   "notifications",
   "microphone",
   "camera",
-  "cellularData",
   "faceId",
 ];
 
@@ -47,8 +46,6 @@ export type PermissionRowKind =
   | "photos"
   | "microphone"
   | "camera"
-  | "network"
-  | "cellularData"
   | "faceId";
 
 /**
@@ -70,9 +67,7 @@ export type PermissionDisplayStatus =
   | "denied"
   | "restricted"
   | "unknown"
-  | "checkInSettings"
-  | "noPermission"
-  | "noAppPermission";
+  | "noPermission";
 
 export function permissionCenterRowKinds(
   platformKind: PlatformKind,
@@ -84,18 +79,17 @@ export function permissionCenterRowKinds(
         "photos",
         "microphone",
         "camera",
-        "cellularData",
         "faceId",
       ];
     case "android":
-      return ["notifications", "photos", "microphone", "camera", "network"];
+      return ["notifications", "photos", "microphone", "camera"];
     default:
       return ["notifications"];
   }
 }
 
 export function isInfoPermissionRow(kind: PermissionRowKind): boolean {
-  return kind === "photos" || kind === "network";
+  return kind === "photos";
 }
 
 export interface PermissionCenterRow {
@@ -129,25 +123,21 @@ export function permissionDisplayStatus(
   if (!state.supported) {
     return "unknown";
   }
-  const status = normalizePermissionStatus(state.status);
-  if (state.kind === "cellularData" && status === "unknown") {
-    return "checkInSettings";
-  }
-  return status;
+  return normalizePermissionStatus(state.status);
 }
 
 /**
- * The only kinds allowed to show a system prompt from the permission center.
- * Face ID, cellular data and photos are never requested here.
+ * Only notification, camera and microphone prompts can be requested from the
+ * permission center; every other kind stays read-only.
  */
 export function canRequestPermission(state: PermissionState): boolean {
   if (!state.supported || !state.canRequest) {
     return false;
   }
   if (
-    state.kind === "faceId" ||
-    state.kind === "cellularData" ||
-    state.kind === "photos"
+    state.kind !== "notifications" &&
+    state.kind !== "camera" &&
+    state.kind !== "microphone"
   ) {
     return false;
   }
@@ -177,9 +167,6 @@ export function permissionRowAction(
     case "faceId":
       // Read-only status; Manage is always available and opens Lock & password.
       return "manage";
-    case "cellularData":
-      // CoreTelephony is read-only; only this app's settings page can open.
-      return "settings";
     case "camera":
     case "microphone":
       if (canRequestPermission(state)) {
@@ -305,12 +292,12 @@ export function buildPermissionCenterRows(input: {
   );
   const rows: PermissionCenterRow[] = [];
   for (const kind of permissionCenterRowKinds(input.platformKind)) {
-    if (kind === "photos" || kind === "network") {
+    if (kind === "photos") {
       rows.push({
         kind,
         info: true,
         state: null,
-        status: kind === "photos" ? "noPermission" : "noAppPermission",
+        status: "noPermission",
         action: "none",
       });
       continue;
@@ -338,8 +325,6 @@ export type PermissionNameKey =
   | "photos"
   | "microphone"
   | "camera"
-  | "network"
-  | "cellularData"
   | "faceId";
 
 export function permissionNameKey(kind: PermissionRowKind): PermissionNameKey {

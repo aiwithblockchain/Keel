@@ -102,7 +102,6 @@ type GlyphName =
   | "photo"
   | "mic"
   | "camera"
-  | "network"
   | "face"
   | "check"
   | "help"
@@ -144,13 +143,6 @@ function PermissionGlyph({ name }: { name: GlyphName }) {
           <path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z" />
           <circle cx="12" cy="13.5" r="3.5" />
         </>
-      ) : name === "network" ? (
-        <>
-          <path d="M4 9a12 12 0 0 1 16 0" />
-          <path d="M7 12.5a7.5 7.5 0 0 1 10 0" />
-          <path d="M10 16a3 3 0 0 1 4 0" />
-          <circle cx="12" cy="19" r="1" fill="currentColor" stroke="none" />
-        </>
       ) : name === "face" ? (
         <>
           <path d="M4 8V6a2 2 0 0 1 2-2h2" />
@@ -188,9 +180,6 @@ function permissionRowGlyph(kind: PermissionRowKind): GlyphName {
       return "mic";
     case "camera":
       return "camera";
-    case "cellularData":
-    case "network":
-      return "network";
     case "faceId":
       return "face";
   }
@@ -672,14 +661,10 @@ export function SettingsScreen({
           return t.permission.microphone;
         case "camera":
           return t.permission.camera;
-        case "network":
-          return t.permission.network;
-        case "cellularData":
-          return t.permission.cellularData;
         case "faceId":
           return t.permission.faceId;
         default:
-          return t.permission.network;
+          return t.permission.faceId;
       }
     },
     [t],
@@ -702,11 +687,6 @@ export function SettingsScreen({
         setPermissionBanner({
           tone: "success",
           text: t.permission.banner.returnedAllowed(name),
-        });
-      } else if (pending.kind === "cellularData") {
-        setPermissionBanner({
-          tone: "neutral",
-          text: t.permission.banner.returnedCellularNeutral,
         });
       } else {
         setPermissionBanner({
@@ -1409,12 +1389,8 @@ export function SettingsScreen({
         return t.permission.status.restricted;
       case "unknown":
         return t.permission.status.unknown;
-      case "checkInSettings":
-        return t.permission.status.checkInSettings;
       case "noPermission":
         return t.permission.status.noPermission;
-      case "noAppPermission":
-        return t.permission.info.androidNetwork;
     }
   }
 
@@ -1555,9 +1531,7 @@ export function SettingsScreen({
         text:
           decision.target === "notifications"
             ? t.permission.banner.openingNotificationSettings
-            : row.kind === "cellularData"
-              ? t.permission.banner.openingAppSettings
-              : t.permission.banner.openingSettings,
+            : t.permission.banner.openingSettings,
       });
       try {
         await openSystemSettings(decision.target, row.kind);

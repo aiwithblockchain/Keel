@@ -463,7 +463,9 @@ test("App permissions is the complete permission center", () => {
   assert.match(settings, /t\.permission\.status\.noPermission/);
   assert.ok(!settings.includes("perm-section-head"));
   assert.ok(!settings.includes("perm-section-title"));
-  assert.match(settings, /t\.permission\.info\.androidNetwork/);
+  assert.ok(!settings.includes("t.permission.info"));
+  assert.ok(!settings.includes("permission.network"));
+  assert.ok(!settings.includes("permission.cellularData"));
   assert.ok(!settings.includes("systemManaged"));
   assert.ok(!settings.includes("perm-legend"));
   assert.ok(!settings.includes("permission-footnote"));
@@ -616,16 +618,11 @@ test("the four groups and their labels exist in both locales", () => {
       t.permission.photos.pickerNote,
       t.permission.microphone,
       t.permission.camera,
-      t.permission.network,
-      t.permission.cellularData,
       t.permission.faceId,
       t.permission.status.noPermission,
-      t.permission.status.checkInSettings,
-      t.permission.info.androidNetwork,
       t.permission.banner.updated("Camera"),
       t.permission.banner.returnedAllowed("Camera"),
       t.permission.banner.returnedStillOff("Camera"),
-      t.permission.banner.returnedCellularNeutral,
       t.permission.banner.cancelled,
       t.settings.biometry,
       t.settings.biometryIos,

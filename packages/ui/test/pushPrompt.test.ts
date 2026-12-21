@@ -1115,12 +1115,13 @@ test("App permissions has no rejected in-app preference section", () => {
     "footnote",
     "hint",
     "context",
+    "network",
+    "cellularData",
+    "info",
   ] as const) {
     assert.ok(!(banned in en.permission), `en permission.${banned}`);
     assert.ok(!(banned in zh.permission), `zh permission.${banned}`);
   }
-  assert.ok("cellularData" in en.permission);
-  assert.ok("cellularData" in zh.permission);
   for (const permission of [en.permission, zh.permission]) {
     assert.ok(!("systemManaged" in permission.status));
     assert.ok("noPermission" in permission.status);
@@ -1225,8 +1226,10 @@ test("permission center status copy stays short and plain", () => {
   assert.equal(zh.denied, "已拒绝");
   assert.equal(en.restricted, "Restricted");
   assert.equal(zh.restricted, "受限");
-  assert.equal(en.checkInSettings, "Check in Settings");
-  assert.equal(zh.checkInSettings, "以系统设置为准");
+  assert.ok(!("checkInSettings" in en));
+  assert.ok(!("checkInSettings" in zh));
+  assert.ok(!("noAppPermission" in en));
+  assert.ok(!("noAppPermission" in zh));
   assert.ok(!("hint" in STRINGS.en.permission));
   assert.ok(!("hint" in STRINGS["zh-Hans"].permission));
 });

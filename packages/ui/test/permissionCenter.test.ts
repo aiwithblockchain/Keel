@@ -12,6 +12,7 @@ import {
   normalizePermissionStatus,
   permissionCenterRowKinds,
   permissionDisplayStatus,
+  isInfoPermissionRow,
   permissionNameKey,
   permissionReadKinds,
   permissionRowAction,
@@ -67,35 +68,28 @@ function allPermissionStrings(locale: "en" | "zh-Hans"): string[] {
     t.photos.pickerNote,
     t.microphone,
     t.camera,
-    t.network,
-    t.cellularData,
     t.faceId,
-    ...Object.values(t.info),
     ...Object.values(t.status),
     t.action.manage,
     t.banner.cancelled,
     t.banner.requesting,
     t.banner.d31Requesting,
     t.banner.openingSettings,
-    t.banner.openingAppSettings,
     t.banner.openingNotificationSettings,
     t.banner.updated("X"),
     t.banner.returnedAllowed("X"),
     t.banner.returnedStillOff("X"),
-    t.banner.returnedStillRestricted("X"),
-    t.banner.returnedCellularNeutral,
     t.banner.notAllowed("X"),
   ];
   return values;
 }
 
-test("platform rows follow the fixed design order with Info rows added", () => {
+test("platform rows exclude network and cellularData on both platforms", () => {
   assert.deepEqual(permissionCenterRowKinds("ios"), [
     "notifications",
     "photos",
     "microphone",
     "camera",
-    "cellularData",
     "faceId",
   ]);
   assert.deepEqual(permissionCenterRowKinds("android"), [
@@ -103,36 +97,48 @@ test("platform rows follow the fixed design order with Info rows added", () => {
     "photos",
     "microphone",
     "camera",
-    "network",
   ]);
   assert.deepEqual(permissionReadKinds("ios"), PERMISSION_ROWS);
+  assert.deepEqual(PERMISSION_ROWS, [
+    "notifications",
+    "microphone",
+    "camera",
+    "faceId",
+  ]);
   assert.deepEqual(permissionReadKinds("android"), [
     "notifications",
     "microphone",
     "camera",
   ]);
-  // Photos is never read from the platform bridge (getPermission("photos")
-  // stays unsupported; the shared UI renders the factual Info row).
   assert.ok(!PERMISSION_ROWS.includes("photos"));
+  assert.ok(!PERMISSION_ROWS.includes("cellularData"));
   assert.ok(!permissionReadKinds("ios").includes("photos"));
   assert.ok(!permissionReadKinds("android").includes("photos"));
   assert.match(settings, /permissionReadKinds\(platform\.kind\)/);
   assert.ok(!settings.includes('getPermission("photos")'));
 });
 
-test("Photos and Android Network are read-only info rows with no action", () => {
+test("Photos is the only read-only info row with no action", () => {
   const iosRows = buildPermissionCenterRows({
     platformKind: "ios",
     states: [
       state({ kind: "notifications", status: "granted" }),
       state({ kind: "microphone", status: "notDetermined", canRequest: true }),
+      state({ kind: "cellularData", status: "unknown" }),
     ],
   });
+  assert.deepEqual(
+    iosRows.map((row) => row.kind),
+    ["notifications", "photos", "microphone"],
+  );
   const photos = iosRows.find((row) => row.kind === "photos")!;
   assert.ok(photos.info);
   assert.equal(photos.state, null);
   assert.equal(photos.status, "noPermission");
   assert.equal(photos.action, "none");
+  assert.equal(isInfoPermissionRow("photos"), true);
+  assert.equal(isInfoPermissionRow("notifications"), false);
+  assert.equal(isInfoPermissionRow("camera"), false);
   assert.deepEqual(permissionRowDecision(photos), { type: "none" });
 
   const androidRows = buildPermissionCenterRows({
@@ -140,21 +146,19 @@ test("Photos and Android Network are read-only info rows with no action", () => 
     states: [
       state({ kind: "camera", status: "granted" }),
       state({ kind: "notifications", status: "denied" }),
+      state({ kind: "cellularData", status: "unknown" }),
     ],
   });
   assert.deepEqual(
     androidRows.map((row) => row.kind),
-    ["notifications", "photos", "camera", "network"],
+    ["notifications", "photos", "camera"],
   );
-  const network = androidRows.find((row) => row.kind === "network")!;
-  assert.ok(network.info);
-  assert.equal(network.state, null);
-  assert.equal(network.status, "noAppPermission");
-  assert.equal(network.action, "none");
-  assert.deepEqual(permissionRowDecision(network), { type: "none" });
   assert.ok(androidRows.find((row) => row.kind === "photos")!.info);
   assert.ok(!androidRows.some((row) => row.kind === "faceId"));
-  assert.ok(!androidRows.some((row) => row.kind === "cellularData"));
+  for (const rows of [iosRows, androidRows]) {
+    assert.ok(!rows.some((row) => (row.kind as string) === "network"));
+    assert.ok(!rows.some((row) => (row.kind as string) === "cellularData"));
+  }
 });
 
 test("unsupported rows are hidden", () => {
@@ -193,24 +197,9 @@ test("limited is never rendered and normalizes to unknown", () => {
   }
   assert.equal(STRINGS.en.permission.status.noPermission, "No permission needed");
   assert.equal(STRINGS["zh-Hans"].permission.status.noPermission, "无需授权");
-  assert.equal(STRINGS.en.permission.info.androidNetwork, "No app permission");
-  assert.equal(STRINGS["zh-Hans"].permission.info.androidNetwork, "无应用权限");
 });
 
-test("iOS cellularData unknown shows Check in Settings while other rows keep Unknown", () => {
-  for (const status of ["granted", "restricted"] as PermissionStatus[]) {
-    assert.equal(
-      permissionDisplayStatus(state({ kind: "cellularData", status })),
-      status,
-    );
-  }
-  const unknownCellular = state({ kind: "cellularData", status: "unknown" });
-  assert.equal(permissionDisplayStatus(unknownCellular), "checkInSettings");
-  assert.equal(
-    permissionDisplayStatus(state({ kind: "cellularData", status: "limited" })),
-    "checkInSettings",
-  );
-  // Every other row, including Info rows, keeps its existing status mapping.
+test("permission display statuses stay generic; unknown is still Unknown for every remaining row", () => {
   for (const kind of [
     "notifications",
     "photos",
@@ -221,77 +210,89 @@ test("iOS cellularData unknown shows Check in Settings while other rows keep Unk
     assert.equal(
       permissionDisplayStatus(state({ kind, status: "unknown" })),
       "unknown",
-      `${kind} unknown must stay unknown`,
+      `${kind} unknown stays unknown`,
+    );
+  }
+  for (const status of ["granted", "restricted"] as PermissionStatus[]) {
+    assert.equal(
+      permissionDisplayStatus(state({ kind: "camera", status })),
+      status,
     );
   }
   const rows = buildPermissionCenterRows({
     platformKind: "ios",
     states: [
       state({ kind: "notifications", status: "unknown" }),
-      state({ kind: "cellularData", status: "unknown" }),
       state({ kind: "camera", status: "granted" }),
+      state({ kind: "faceId", status: "restricted" }),
     ],
   });
-  assert.equal(
-    rows.find((row) => row.kind === "notifications")!.status,
-    "unknown",
-  );
-  assert.equal(
-    rows.find((row) => row.kind === "cellularData")!.status,
-    "checkInSettings",
-  );
+  assert.equal(rows.find((row) => row.kind === "notifications")!.status, "unknown");
   assert.equal(rows.find((row) => row.kind === "camera")!.status, "granted");
-  const androidRows = buildPermissionCenterRows({
-    platformKind: "android",
-    states: [state({ kind: "notifications", status: "unknown" })],
-  });
-  assert.equal(
-    androidRows.find((row) => row.kind === "notifications")!.status,
-    "unknown",
-  );
-  assert.equal(
-    androidRows.find((row) => row.kind === "network")!.status,
-    "noAppPermission",
-  );
-  assert.equal(
-    androidRows.find((row) => row.kind === "photos")!.status,
-    "noPermission",
-  );
-  // cellularData remains settings-only (app settings), never requested.
-  assert.equal(permissionRowAction(unknownCellular), "settings");
-  assert.equal(canRequestPermission(unknownCellular), false);
-  assert.deepEqual(permissionRowDecision({ kind: "cellularData", action: "settings", info: false }), {
-    type: "open-settings",
-    target: "app",
-  });
+  assert.equal(rows.find((row) => row.kind === "faceId")!.status, "restricted");
+  assert.equal(rows.find((row) => row.kind === "photos")!.status, "noPermission");
 });
 
-test("cellularData return banner is success only when granted and neutral otherwise", () => {
-  const start = settings.indexOf("const finishPendingReturn");
-  const end = settings.indexOf("// Reading status never prompts", start);
-  assert.ok(start > 0 && end > start);
-  const finishBlock = settings.slice(start, end);
+test("permission center source and copy contain no removed network row remnants", () => {
+  const permissionSource = source("../src/permissionCenter.ts");
+  const removedCopy = [
+    "无线局域网与蜂窝网络",
+    "Wi-Fi & Cellular Data",
+    "以系统设置为准",
+    "Check in Settings",
+    "无应用权限",
+    "No app permission",
+    "returnedStillRestricted",
+    "returnedCellularNeutral",
+    "openingAppSettings",
+    "androidNetwork",
+  ];
+  for (const banned of removedCopy) {
+    assert.ok(!i18n.includes(banned), `i18n still contains ${banned}`);
+    assert.ok(!settings.includes(banned), `SettingsScreen still contains ${banned}`);
+  }
+  for (const banned of [
+    "cellularData",
+    "checkInSettings",
+    "noAppPermission",
+    "network",
+  ]) {
+    assert.ok(!permissionSource.includes(banned), `permissionCenter still contains ${banned}`);
+  }
+  assert.equal(
+    canRequestPermission(
+      state({
+        kind: "cellularData",
+        status: "notDetermined",
+        canRequest: true,
+      }),
+    ),
+    false,
+    "cellularData stays non-requestable even though its row is removed",
+  );
+  for (const banned of [
+    "cellularData",
+    "checkInSettings",
+    "noAppPermission",
+    "openingAppSettings",
+    "returnedStillRestricted",
+    "returnedCellularNeutral",
+    "network",
+  ]) {
+    assert.ok(!settings.includes(banned), `SettingsScreen still contains ${banned}`);
+  }
+  const finishStart = settings.indexOf("const finishPendingReturn");
+  const finishEnd = settings.indexOf("// Reading status never prompts", finishStart);
+  const finishBlock = settings.slice(finishStart, finishEnd);
   assert.match(
     finishBlock,
     /if \(status === "granted"\) \{\s*setPermissionBanner\(\{\s*tone: "success",\s*text: t\.permission\.banner\.returnedAllowed\(name\),/,
   );
   assert.match(
     finishBlock,
-    /\} else if \(pending\.kind === "cellularData"\) \{\s*setPermissionBanner\(\{\s*tone: "neutral",\s*text: t\.permission\.banner\.returnedCellularNeutral,/,
-  );
-  assert.ok(
-    !finishBlock.includes("returnedStillRestricted"),
-    "cellularData unknown/restricted must not use the still-restricted banner",
-  );
-  assert.match(
-    finishBlock,
     /\} else \{\s*setPermissionBanner\(\{\s*tone: "neutral",\s*text: t\.permission\.banner\.returnedStillOff\(name\),/,
   );
-  // Label mapping for the cellularData-only display status.
-  assert.match(
-    settings,
-    /case "checkInSettings":\s*return t\.permission\.status\.checkInSettings;/,
-  );
+  assert.ok(!finishBlock.includes("cellularData"));
 });
 
 test("only PUSH_UNAVAILABLE notification requests fall back to the system request", () => {
@@ -466,23 +467,6 @@ test("row actions cover every permission state and D31 capability branch", () =>
     assert.equal(canRequestPermission(faceId), false);
   }
 
-  // Cellular data is read-only CoreTelephony state; tapping only opens app
-  // settings even when the OS reports allowed.
-  for (const status of [
-    "granted",
-    "notDetermined",
-    "denied",
-    "restricted",
-    "unknown",
-  ] as PermissionStatus[]) {
-    const cellular = state({
-      kind: "cellularData",
-      status,
-      canRequest: true,
-    });
-    assert.equal(permissionRowAction(cellular), "settings");
-    assert.equal(canRequestPermission(cellular), false);
-  }
   assert.equal(
     permissionRowAction(state({ kind: "photos", status: "denied" })),
     "none",
@@ -525,10 +509,6 @@ test("row decisions select the official target and never bypass D31", () => {
     target: "app",
   });
   assert.deepEqual(permissionRowDecision(row("microphone", "settings")), {
-    type: "open-settings",
-    target: "app",
-  });
-  assert.deepEqual(permissionRowDecision(row("cellularData", "settings")), {
     type: "open-settings",
     target: "app",
   });
@@ -584,15 +564,24 @@ test("pushStatus permission is the notification row's authoritative status", () 
   );
 });
 
-test("iOS cellularData and Android network have separate name keys and copy", () => {
-  assert.equal(permissionNameKey("cellularData"), "cellularData");
-  assert.equal(permissionNameKey("network"), "network");
-  assert.equal(permissionNameKey("notifications"), "notifications");
-  assert.equal(permissionNameKey("faceId"), "faceId");
-  assert.equal(STRINGS.en.permission.cellularData, "Wi-Fi & Cellular Data");
-  assert.equal(STRINGS["zh-Hans"].permission.cellularData, "无线局域网与蜂窝网络");
-  assert.equal(STRINGS.en.permission.network, "Network");
-  assert.equal(STRINGS["zh-Hans"].permission.network, "网络");
+test("permission names cover only the remaining visible rows", () => {
+  for (const kind of [
+    "notifications",
+    "photos",
+    "microphone",
+    "camera",
+    "faceId",
+  ] as const) {
+    assert.equal(permissionNameKey(kind), kind);
+  }
+  for (const permission of [
+    STRINGS.en.permission,
+    STRINGS["zh-Hans"].permission,
+  ]) {
+    assert.ok(!("network" in permission));
+    assert.ok(!("cellularData" in permission));
+    assert.ok(!("info" in permission));
+  }
 });
 
 test("Settings General has three rows and notifications page is removed", () => {
@@ -679,11 +668,8 @@ test("SettingsScreen wires the permission center without an in-app preference", 
   assert.match(settings, /t\.permission\.banner\.updated\(name\)/);
   assert.match(settings, /t\.permission\.banner\.returnedAllowed\(name\)/);
   assert.match(settings, /t\.permission\.banner\.returnedStillOff\(name\)/);
-  assert.match(settings, /t\.permission\.banner\.returnedCellularNeutral/);
-  assert.ok(
-    !settings.includes("t.permission.banner.returnedStillRestricted"),
-    "cellularData return must not use the misleading still-restricted copy",
-  );
+  assert.ok(!settings.includes("t.permission.banner.returnedStillRestricted"));
+  assert.ok(!settings.includes("t.permission.banner.returnedCellularNeutral"));
 
   // Official settings targets only.
   assert.match(settings, /platform\.openAppSettings\("notifications"\)/);
@@ -738,7 +724,7 @@ test("SettingsScreen wires the permission center without an in-app preference", 
   assert.ok(!settings.includes("perm-section-title"));
   assert.ok(!settings.includes("perm-pill"));
   assert.ok(!settings.includes("appPermissions"));
-  assert.match(settings, /t\.permission\.info\.androidNetwork/);
+  assert.ok(!settings.includes("t.permission.info"));
   assert.ok(!settings.includes("systemManaged"));
   assert.ok(!settings.includes("permissionStatusGlyph"));
   assert.ok(!settings.includes("systemControlled"));
@@ -801,13 +787,6 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
   assert.equal(STRINGS["zh-Hans"].permission.status.restricted, "受限");
   assert.equal(STRINGS.en.permission.status.noPermission, "No permission needed");
   assert.equal(STRINGS["zh-Hans"].permission.status.noPermission, "无需授权");
-  assert.equal(STRINGS.en.permission.status.checkInSettings, "Check in Settings");
-  assert.equal(
-    STRINGS["zh-Hans"].permission.status.checkInSettings,
-    "以系统设置为准",
-  );
-  assert.equal(STRINGS.en.permission.info.androidNetwork, "No app permission");
-  assert.equal(STRINGS["zh-Hans"].permission.info.androidNetwork, "无应用权限");
   assert.equal(STRINGS.en.permission.action.manage, "Manage");
   assert.equal(STRINGS["zh-Hans"].permission.action.manage, "管理");
   for (const permission of [
@@ -817,17 +796,16 @@ test("i18n permission copy, terminology and preserved legacy keys", () => {
     assert.ok(!("hint" in permission));
     assert.ok(!("context" in permission));
     assert.ok(!("footnote" in permission));
-    assert.ok("cellularData" in permission);
+    assert.ok(!("network" in permission));
+    assert.ok(!("cellularData" in permission));
+    assert.ok(!("info" in permission));
+    assert.ok(!("checkInSettings" in permission.status));
+    assert.ok(!("noAppPermission" in permission.status));
     assert.ok(!("systemManaged" in permission.status));
+    assert.ok(!("returnedStillRestricted" in permission.banner));
+    assert.ok(!("returnedCellularNeutral" in permission.banner));
+    assert.ok(!("openingAppSettings" in permission.banner));
   }
-  assert.equal(
-    STRINGS.en.permission.banner.returnedCellularNeutral,
-    "Returned from system settings; check network permissions in Settings.",
-  );
-  assert.equal(
-    STRINGS["zh-Hans"].permission.banner.returnedCellularNeutral,
-    "已从系统设置返回；网络权限请以系统设置为准。",
-  );
   assert.equal(
     STRINGS.en.permission.banner.updated("Camera"),
     "Permission updated: Camera is now allowed.",
