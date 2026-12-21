@@ -273,7 +273,7 @@ int32_t keel_push_request_permission(void) {
                           dispatch_semaphore_signal(semaphore);
                       }];
     if (dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_SEC)) != 0) {
-        return -1;
+        return -2;
     }
     return outcome;
 }

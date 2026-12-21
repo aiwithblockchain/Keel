@@ -154,6 +154,10 @@ impl PushBackend for AndroidPushBackend {
     fn request_permission_raw(&self) -> Result<String, PlatformError> {
         bridge::request_notification_permission()
     }
+
+    fn register_remote(&self) -> Result<(), PlatformError> {
+        bridge::push_ensure_registered()
+    }
 }
 
 fn os_push_permission() -> PushPermission {
@@ -228,6 +232,19 @@ impl AndroidPlatform {
         self.push_ops.reset_intent()
     }
 
+    /// Applies a late OS grant to a timed-out Disabled->Enabled request when
+    /// it is still current; clears the pending marker on a late denial or a
+    /// superseded generation. Never prompts.
+    pub fn settle_late_push_enable(&self) -> Result<(), PlatformError> {
+        self.push_ops.settle_late_enable()
+    }
+
+    /// Clears the pending late-enable marker once OS permission is observed
+    /// denied, even while the shell is locked.
+    pub fn clear_late_push_enable_on_denial(&self) {
+        self.push_ops.clear_late_enable_on_denial();
+    }
+
     /// Reads OS permission state without prompting. Only notifications, the
     /// microphone, and the camera are exposed today; every other kind is hidden
     /// from the UI.
@@ -262,6 +279,8 @@ impl AndroidPlatform {
             None => return Ok(crate::platform::PermissionInfo::unsupported(kind)),
         };
         let (status, can_request) = parse_permission(&raw);
+        let (status, can_request) =
+            crate::platform::contract_permission_status(status, can_request);
         // The log field is whitelisted: the Kotlin bridge is ours, but a
         // free-form status must never reach logcat. The UI keeps the raw value
         // in `PermissionInfo.status`.

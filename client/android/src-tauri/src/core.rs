@@ -1131,8 +1131,10 @@ impl CoreState {
             // push HTTP; the push lock keeps it ordered with explicit commands.
             if let Ok(service) = self.inner.messaging() {
                 let push_lock = Arc::clone(&self.inner.push_lock);
+                let platform = Arc::clone(&self.inner.platform);
                 tauri::async_runtime::spawn(async move {
                     let _guard = push_lock.lock().await;
+                    settle_late_push_enable_on(&platform);
                     service.sync_push_registration().await;
                 });
             }
@@ -1168,6 +1170,7 @@ impl CoreState {
             // Kernel login syncs push registration internally; serialize it
             // with every other push command/sync.
             let _push_guard = self.inner.push_lock.lock().await;
+            self.inner.settle_late_push_enable();
             service.session_login(SessionLoginRequest {}).await?
         };
         // Tokens are in place: start the supervisor for this generation.
@@ -2211,6 +2214,7 @@ impl CoreState {
         }
         if let Ok(service) = self.inner.messaging() {
             let _push_guard = self.inner.push_lock.lock().await;
+            self.inner.settle_late_push_enable();
             service.on_push_token_refreshed().await;
         }
     }
@@ -2231,6 +2235,17 @@ impl CoreState {
     #[allow(dead_code)]
     pub(crate) fn on_native_push_wake(&self) {
         self.inner.on_push_wake();
+    }
+}
+
+/// Applies a late OS grant to a timed-out Disabled->Enabled request. Failures
+/// are logged by code only; the platform keeps the marker for a later retry.
+fn settle_late_push_enable_on(platform: &AndroidPlatform) {
+    if let Err(error) = platform.settle_late_push_enable() {
+        log_warn(&format!(
+            "late push permission grant could not be applied ({:?})",
+            error.code()
+        ));
     }
 }
 
@@ -3876,9 +3891,11 @@ impl CoreInner {
                 Ok(response) if response.enabled => {
                     let push_service = Arc::clone(&service);
                     let push_lock = Arc::clone(&self.push_lock);
+                    let platform = Arc::clone(&self.platform);
                     self.start_messaging_ws(service);
                     tauri::async_runtime::spawn(async move {
                         let _push_guard = push_lock.lock().await;
+                        settle_late_push_enable_on(&platform);
                         push_service.sync_push_registration().await;
                     });
                 }
@@ -4192,6 +4209,7 @@ impl CoreInner {
     }
 
     async fn reconcile_push_foreground(&self) {
+        self.platform.clear_late_push_enable_on_denial();
         if !self.vault_unlocked() {
             return;
         }
@@ -4203,7 +4221,12 @@ impl CoreInner {
         // platform's set_enabled: the kernel decides unregister/re-register
         // from the current gated state.
         let _push_guard = self.push_lock.lock().await;
+        self.settle_late_push_enable();
         service.sync_push_registration().await;
+    }
+
+    fn settle_late_push_enable(&self) {
+        settle_late_push_enable_on(&self.platform);
     }
 
     /// Registers the Tauri-channel resume decision atomically with elapsed

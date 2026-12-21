@@ -41,6 +41,27 @@ pub(crate) fn parse_permission(raw: &str) -> (String, bool) {
     (status, can_request)
 }
 
+/// Outcome of one explicit notification permission prompt. A timed-out wait
+/// leaves the Kotlin dialog alive to deliver a late answer, so the controller
+/// keeps a Disabled->Enabled request eligible to settle once that late grant
+/// is observed and the shell gates are open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushPromptOutcome {
+    Granted,
+    Denied,
+    TimedOut,
+    Unknown,
+}
+
+fn parse_prompt_outcome(raw: &str) -> PushPromptOutcome {
+    match parse_permission(raw).0.as_str() {
+        "granted" => PushPromptOutcome::Granted,
+        "denied" => PushPromptOutcome::Denied,
+        "timedOut" => PushPromptOutcome::TimedOut,
+        _ => PushPromptOutcome::Unknown,
+    }
+}
+
 fn internal_error() -> PlatformError {
     PlatformError::new(PlatformErrorCode::Internal)
 }
@@ -54,6 +75,7 @@ pub(crate) trait PushBackend: Send + Sync {
     fn apply(&self, removes: &[&str], puts: &[(&str, &str)]) -> Result<(), PlatformError>;
     fn permission_raw(&self) -> Result<String, PlatformError>;
     fn request_permission_raw(&self) -> Result<String, PlatformError>;
+    fn register_remote(&self) -> Result<(), PlatformError>;
 }
 
 fn load_intent(backend: &dyn PushBackend) -> Result<PushIntent, PlatformError> {
@@ -85,6 +107,10 @@ struct PushOps {
     generation: u64,
     next_prompt_id: u64,
     active_prompt: Option<ActivePushPrompt>,
+    /// Generation of a timed-out Disabled->Enabled prompt whose late OS grant
+    /// may still land. Cleared by disable/reset, a definitive prompt outcome,
+    /// a late denial, or after the late grant is applied.
+    late_enable_generation: Option<u64>,
 }
 
 struct ActivePushPrompt {
@@ -136,6 +162,7 @@ impl PushIntentController {
     pub(crate) fn reset_intent(&self) -> Result<(), PlatformError> {
         let mut ops = self.lock();
         ops.generation = ops.generation.wrapping_add(1);
+        ops.late_enable_generation = None;
         let result = store_intent(self.backend.as_ref(), PushIntent::Unset);
         drop(ops);
         result
@@ -147,6 +174,7 @@ impl PushIntentController {
         // Enabled.
         let mut ops = self.lock();
         ops.generation = ops.generation.wrapping_add(1);
+        ops.late_enable_generation = None;
         let result = store_intent(self.backend.as_ref(), PushIntent::Disabled);
         drop(ops);
         result
@@ -193,17 +221,24 @@ impl PushIntentController {
         match status.as_str() {
             "granted" => {
                 // Disabled -> Enabled only after OS permission is held.
-                return if matches!(intent, PushIntent::Disabled) {
+                let result = if matches!(intent, PushIntent::Disabled) {
                     store_intent(self.backend.as_ref(), PushIntent::Enabled)
                 } else {
                     Ok(())
                 };
+                if result.is_ok() {
+                    ops.late_enable_generation = None;
+                }
+                return result;
             }
             // Android 13+ user-initiated retry while the system still offers a
             // dialog (UI enforces the >=7-day cooldown); permanent denial never
             // prompts again.
             "notDetermined" | "denied" if can_request => {}
-            "denied" => return Err(notification_denied()),
+            "denied" => {
+                ops.late_enable_generation = None;
+                return Err(notification_denied());
+            }
             _ => return Err(internal_error()),
         }
 
@@ -217,23 +252,41 @@ impl PushIntentController {
         let was_disabled = matches!(intent, PushIntent::Disabled);
         drop(ops);
 
-        let prompt_result = (|| -> Result<(), PlatformError> {
-            let raw = self.backend.request_permission_raw()?;
-            let (status, _) = parse_permission(&raw);
-            match status.as_str() {
-                "granted" => Ok(()),
-                "denied" => Err(notification_denied()),
-                _ => Err(internal_error()),
-            }
-        })();
+        let outcome = self
+            .backend
+            .request_permission_raw()
+            .map(|raw| parse_prompt_outcome(&raw));
+        let timed_out = matches!(outcome, Ok(PushPromptOutcome::TimedOut));
+        let denied = matches!(outcome, Ok(PushPromptOutcome::Denied));
+        let mut final_result = match outcome {
+            Ok(PushPromptOutcome::Granted) => Ok(()),
+            Ok(PushPromptOutcome::Denied) => Err(notification_denied()),
+            Ok(PushPromptOutcome::TimedOut) => Err(internal_error()),
+            Ok(PushPromptOutcome::Unknown) => Err(internal_error()),
+            Err(error) => Err(error),
+        };
 
         let mut ops = self.lock();
         let explicit_change_won = ops.generation != generation;
-        let mut final_result = prompt_result;
-        if !explicit_change_won && final_result.is_ok() && was_disabled {
-            // The user explicitly re-enabled from Disabled: only a granted OS
-            // prompt writes Enabled. Denial keeps Disabled.
-            final_result = store_intent(self.backend.as_ref(), PushIntent::Enabled);
+        if !explicit_change_won {
+            if timed_out {
+                if was_disabled {
+                    // The dialog may still deliver a late answer after the
+                    // bounded wait returned. Keep only an explicit
+                    // Disabled->Enabled request eligible for a later settle;
+                    // never flip intent or register before a grant is observed.
+                    ops.late_enable_generation = Some(generation);
+                }
+            } else {
+                if final_result.is_ok() || denied {
+                    ops.late_enable_generation = None;
+                }
+                if final_result.is_ok() && was_disabled {
+                    // The user explicitly re-enabled from Disabled: only a
+                    // granted OS prompt writes Enabled. Denial keeps Disabled.
+                    final_result = store_intent(self.backend.as_ref(), PushIntent::Enabled);
+                }
+            }
         }
         if let Some(active) = ops.active_prompt.as_mut() {
             if active.id == prompt_id {
@@ -246,6 +299,69 @@ impl PushIntentController {
         self.wake.notify_all();
         drop(ops);
         final_result
+    }
+
+    /// Drops a pending late-enable marker once the OS permission is observed
+    /// denied or the stored generation moved, even while the shell is locked.
+    /// Never writes intent or registers.
+    pub(crate) fn clear_late_enable_on_denial(&self) {
+        let Some(generation) = self.lock().late_enable_generation else {
+            return;
+        };
+        let denied = self
+            .backend
+            .permission_raw()
+            .map(|raw| parse_permission(&raw).0 == "denied")
+            .unwrap_or(false);
+        let mut ops = self.lock();
+        let Some(current) = ops.late_enable_generation else {
+            return;
+        };
+        if ops.generation != current {
+            ops.late_enable_generation = None;
+        } else if current == generation && denied {
+            ops.late_enable_generation = None;
+        }
+    }
+
+    /// Applies a late OS grant for a timed-out Disabled->Enabled request that
+    /// is still current: writes Enabled and triggers OS registration. A late
+    /// denial or a superseded generation only clears the marker. Never
+    /// prompts; leaves the marker intact while permission is still unknown so
+    /// a later reconcile can retry.
+    pub(crate) fn settle_late_enable(&self) -> Result<(), PlatformError> {
+        let generation = match self.lock().late_enable_generation {
+            Some(generation) => generation,
+            None => return Ok(()),
+        };
+        let raw = match self.backend.permission_raw() {
+            Ok(raw) => raw,
+            Err(_) => return Ok(()),
+        };
+        let (status, _) = parse_permission(&raw);
+        let mut ops = self.lock();
+        if ops.late_enable_generation != Some(generation) {
+            return Ok(());
+        }
+        if ops.generation != generation {
+            ops.late_enable_generation = None;
+            return Ok(());
+        }
+        match status.as_str() {
+            "granted" => {
+                let intent = load_intent(self.backend.as_ref())?;
+                if matches!(intent, PushIntent::Disabled) {
+                    store_intent(self.backend.as_ref(), PushIntent::Enabled)?;
+                }
+                ops.late_enable_generation = None;
+                self.backend.register_remote()
+            }
+            "denied" => {
+                ops.late_enable_generation = None;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     #[cfg(test)]
@@ -275,6 +391,8 @@ mod tests {
         prompt_result: String,
         apply_attempts: usize,
         prompt_calls: usize,
+        register_calls: usize,
+        register_fail: bool,
         puts_history: Vec<(String, String)>,
     }
 
@@ -345,6 +463,10 @@ mod tests {
             self.inner.lock().unwrap().apply_fail = value;
         }
 
+        fn set_register_fail(&self, value: bool) {
+            self.inner.lock().unwrap().register_fail = value;
+        }
+
         fn block_prompt(&self) {
             self.gate.lock().unwrap().block = true;
         }
@@ -410,6 +532,10 @@ mod tests {
             self.inner.lock().unwrap().prompt_calls
         }
 
+        fn register_calls(&self) -> usize {
+            self.inner.lock().unwrap().register_calls
+        }
+
         fn puts_history(&self) -> Vec<(String, String)> {
             self.inner.lock().unwrap().puts_history.clone()
         }
@@ -467,6 +593,16 @@ mod tests {
             }
             drop(gate);
             Ok(result)
+        }
+
+        fn register_remote(&self) -> Result<(), PlatformError> {
+            let mut inner = self.inner.lock().unwrap();
+            inner.register_calls += 1;
+            if inner.register_fail {
+                Err(internal_error())
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -751,5 +887,312 @@ mod tests {
                 .any(|(key, value)| key == PUSH_INTENT_KEY && value == PUSH_INTENT_ENABLED),
             "late callback must not write Enabled after reset"
         );
+    }
+
+    #[test]
+    fn prompt_outcome_distinguishes_timeout_from_unknown() {
+        assert_eq!(parse_prompt_outcome("granted|0"), PushPromptOutcome::Granted);
+        assert_eq!(parse_prompt_outcome("denied|1"), PushPromptOutcome::Denied);
+        assert_eq!(
+            parse_prompt_outcome("timedOut|0"),
+            PushPromptOutcome::TimedOut
+        );
+        assert_eq!(parse_prompt_outcome("unknown|0"), PushPromptOutcome::Unknown);
+        assert_eq!(parse_prompt_outcome(""), PushPromptOutcome::Unknown);
+    }
+
+    #[test]
+    fn timed_out_disabled_enable_settles_late_grant_without_reprompting() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission_raw("notDetermined|1");
+        backend.set_prompt_result("timedOut|0");
+        let controller = controller_with(&backend);
+
+        let error = controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+        assert_eq!(error.code(), PlatformErrorCode::Internal);
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.prompt_calls(), 1);
+        assert_eq!(backend.register_calls(), 0);
+
+        backend.set_permission_raw("granted|0");
+        controller.settle_late_enable().expect("late grant settles");
+        assert_eq!(backend.raw_intent().as_deref(), Some("enabled"));
+        assert_eq!(backend.prompt_calls(), 1);
+        assert_eq!(backend.register_calls(), 1);
+
+        controller
+            .settle_late_enable()
+            .expect("settled marker is gone");
+        assert_eq!(backend.register_calls(), 1);
+    }
+
+    #[test]
+    fn timed_out_disabled_enable_late_denial_clears_marker_without_enabling() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission_raw("notDetermined|1");
+        backend.set_prompt_result("timedOut|0");
+        let controller = controller_with(&backend);
+
+        controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+
+        backend.set_permission_raw("denied|0");
+        controller.settle_late_enable().expect("late denial clears");
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.register_calls(), 0);
+
+        // A later Settings grant is not a late grant for this prompt: the
+        // explicit Disabled intent must stay untouched.
+        backend.set_permission_raw("granted|0");
+        controller
+            .settle_late_enable()
+            .expect("marker already cleared");
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.register_calls(), 0);
+    }
+
+    #[test]
+    fn clear_late_enable_on_denial_clears_marker_before_a_later_grant() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission_raw("notDetermined|1");
+        backend.set_prompt_result("timedOut|0");
+        let controller = controller_with(&backend);
+
+        controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+        backend.set_permission_raw("denied|0");
+        controller.clear_late_enable_on_denial();
+        backend.set_permission_raw("granted|0");
+        controller
+            .settle_late_enable()
+            .expect("marker was cleared on denial");
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.register_calls(), 0);
+    }
+
+    #[test]
+    fn timed_out_disabled_enable_ignores_late_grant_after_disable_or_reset() {
+        for action in ["disable", "reset"] {
+            let backend = Arc::new(FakeBackend::default());
+            backend.set_raw_intent(Some("disabled"));
+            backend.set_permission_raw("notDetermined|1");
+            backend.set_prompt_result("timedOut|0");
+            let controller = controller_with(&backend);
+            controller
+                .set_enabled(true)
+                .expect_err("bounded wait timeout");
+
+            match action {
+                "disable" => controller.set_enabled(false).expect("explicit close"),
+                _ => controller.reset_intent().expect("reset"),
+            }
+            backend.set_permission_raw("granted|0");
+            controller.settle_late_enable().expect("settle");
+            if action == "reset" {
+                assert_eq!(backend.raw_intent(), None);
+            } else {
+                assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+            }
+            assert_eq!(
+                backend.register_calls(),
+                0,
+                "{action} must win over a late grant"
+            );
+            assert!(
+                !backend
+                    .puts_history()
+                    .iter()
+                    .any(|(key, value)| key == PUSH_INTENT_KEY && value == PUSH_INTENT_ENABLED),
+                "{action} must not write Enabled after a late grant"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_disable_during_a_timed_out_prompt_does_not_arm_late_enable() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission_raw("notDetermined|1");
+        backend.set_prompt_result("timedOut|0");
+        backend.block_prompt();
+        let controller = controller_with(&backend);
+
+        let pending = {
+            let controller = Arc::clone(&controller);
+            thread::spawn(move || controller.set_enabled(true))
+        };
+        backend.wait_prompt_started();
+        controller.set_enabled(false).expect("explicit close");
+        backend.release_prompt();
+        let error = pending.join().unwrap().expect_err("timeout result");
+        assert_eq!(error.code(), PlatformErrorCode::Internal);
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+
+        backend.set_permission_raw("granted|0");
+        controller.settle_late_enable().expect("no late marker");
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.register_calls(), 0);
+    }
+
+    #[test]
+    fn timed_out_unset_or_enabled_enable_does_not_arm_late_enable_marker() {
+        for initial in [None, Some("enabled")] {
+            let backend = Arc::new(FakeBackend::default());
+            backend.set_raw_intent(initial);
+            backend.set_permission_raw("notDetermined|1");
+            backend.set_prompt_result("timedOut|0");
+            let controller = controller_with(&backend);
+
+            controller
+                .set_enabled(true)
+                .expect_err("bounded wait timeout");
+            backend.set_permission_raw("granted|0");
+            controller.settle_late_enable().expect("settle");
+            assert_eq!(backend.raw_intent().as_deref(), initial);
+            assert_eq!(backend.register_calls(), 0);
+        }
+    }
+
+    #[test]
+    fn timed_out_disabled_enable_retry_granted_path_clears_marker() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission_raw("notDetermined|1");
+        backend.set_prompt_result("timedOut|0");
+        let controller = controller_with(&backend);
+        controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+
+        backend.set_permission_raw("granted|0");
+        controller.set_enabled(true).expect("retry sees granted");
+        assert_eq!(backend.raw_intent().as_deref(), Some("enabled"));
+        assert_eq!(backend.prompt_calls(), 1);
+
+        controller
+            .settle_late_enable()
+            .expect("marker cleared by retry");
+        assert_eq!(backend.register_calls(), 0);
+    }
+
+    #[test]
+    fn settle_late_enable_waits_while_permission_is_still_unknown() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission_raw("notDetermined|1");
+        backend.set_prompt_result("timedOut|0");
+        let controller = controller_with(&backend);
+        controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+
+        controller.settle_late_enable().expect("still pending");
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.register_calls(), 0);
+
+        backend.set_permission_raw("granted|0");
+        controller
+            .settle_late_enable()
+            .expect("late grant settles");
+        assert_eq!(backend.raw_intent().as_deref(), Some("enabled"));
+        assert_eq!(backend.register_calls(), 1);
+    }
+
+    #[test]
+    fn concurrent_timed_out_enable_requests_coalesce_and_settle_once() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission_raw("notDetermined|1");
+        backend.set_prompt_result("timedOut|0");
+        backend.block_prompt();
+        let controller = controller_with(&backend);
+
+        let first = {
+            let controller = Arc::clone(&controller);
+            thread::spawn(move || controller.set_enabled(true))
+        };
+        backend.wait_prompt_started();
+        let second = {
+            let controller = Arc::clone(&controller);
+            thread::spawn(move || controller.set_enabled(true))
+        };
+        wait_for_waiters(&controller, 1);
+        assert_eq!(backend.prompt_calls(), 1);
+
+        backend.release_prompt();
+        assert_eq!(
+            first
+                .join()
+                .unwrap()
+                .expect_err("first timeout")
+                .code(),
+            PlatformErrorCode::Internal
+        );
+        assert_eq!(
+            second
+                .join()
+                .unwrap()
+                .expect_err("second timeout")
+                .code(),
+            PlatformErrorCode::Internal
+        );
+        assert_eq!(backend.prompt_calls(), 1);
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+
+        backend.set_permission_raw("granted|0");
+        controller
+            .settle_late_enable()
+            .expect("late grant settles once");
+        assert_eq!(backend.raw_intent().as_deref(), Some("enabled"));
+        assert_eq!(backend.register_calls(), 1);
+    }
+
+    #[test]
+    fn settle_late_enable_keeps_marker_on_commit_failure_and_clears_on_register_failure() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission_raw("notDetermined|1");
+        backend.set_prompt_result("timedOut|0");
+        let controller = controller_with(&backend);
+        controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+
+        backend.set_permission_raw("granted|0");
+        backend.set_apply_fail(true);
+        assert_eq!(
+            controller
+                .settle_late_enable()
+                .expect_err("commit failed")
+                .code(),
+            PlatformErrorCode::Internal
+        );
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.register_calls(), 0);
+
+        backend.set_apply_fail(false);
+        backend.set_register_fail(true);
+        assert_eq!(
+            controller
+                .settle_late_enable()
+                .expect_err("register failed")
+                .code(),
+            PlatformErrorCode::Internal
+        );
+        assert_eq!(backend.raw_intent().as_deref(), Some("enabled"));
+        assert_eq!(backend.register_calls(), 1);
+
+        // The marker is cleared once Enabled landed; a retry does not register
+        // again.
+        backend.set_register_fail(false);
+        controller.settle_late_enable().expect("settled");
+        assert_eq!(backend.register_calls(), 1);
     }
 }

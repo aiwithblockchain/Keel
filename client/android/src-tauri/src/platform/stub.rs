@@ -180,6 +180,12 @@ impl AndroidPlatform {
         Ok(())
     }
 
+    pub fn settle_late_push_enable(&self) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    pub fn clear_late_push_enable_on_denial(&self) {}
+
     pub async fn wrap_with_mode(
         &self,
         _mwk: &[u8],

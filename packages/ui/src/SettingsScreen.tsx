@@ -421,6 +421,11 @@ export function SettingsScreen({
     null,
   );
   const [permissionError, setPermissionError] = useState("");
+  const permissionErrorSourceRef = useRef<"none" | "read" | "action">("none");
+  const clearPermissionError = useCallback(() => {
+    permissionErrorSourceRef.current = "none";
+    setPermissionError("");
+  }, []);
   const [permissionBusyKind, setPermissionBusyKind] =
     useState<PermissionRowKind | null>(null);
   const [permissionBanner, setPermissionBanner] = useState<{
@@ -714,9 +719,12 @@ export function SettingsScreen({
         );
         permissionsRef.current = next;
         setPermissions(next);
-        setPermissionError("");
+        if (permissionErrorSourceRef.current === "read") {
+          clearPermissionError();
+        }
         return next;
       } catch {
+        permissionErrorSourceRef.current = "read";
         setPermissionError(t.settings.permissionReadFailed);
         return null;
       }
@@ -728,7 +736,7 @@ export function SettingsScreen({
       }
     });
     return pending;
-  }, [platform, t]);
+  }, [clearPermissionError, platform, t]);
 
   useEffect(() => {
     if (page !== "permissions" || !active) {
@@ -755,11 +763,17 @@ export function SettingsScreen({
       if (cancelled) {
         return;
       }
-      if (nextPush !== null && isVisible()) {
-        const claimed = pushClaimWeakRef.current?.() ?? null;
-        setPushWeakKind((current) =>
-          reconcileWeakPromptKind(current, claimed, nextPush),
-        );
+      if (nextPush !== null) {
+        setPushError("");
+        if (permissionErrorSourceRef.current === "action") {
+          clearPermissionError();
+        }
+        if (isVisible()) {
+          const claimed = pushClaimWeakRef.current?.() ?? null;
+          setPushWeakKind((current) =>
+            reconcileWeakPromptKind(current, claimed, nextPush),
+          );
+        }
       }
       const latestPermissions = nextPermissions ?? permissionsRef.current;
       if (latestPermissions !== null) {
@@ -778,6 +792,7 @@ export function SettingsScreen({
     };
   }, [
     active,
+    clearPermissionError,
     finishPendingReturn,
     page,
     platform,
@@ -785,6 +800,25 @@ export function SettingsScreen({
     pushSupported,
     refreshPermissions,
   ]);
+
+  // An authoritative push refresh resolves late system-prompt answers and
+  // clears errors left by the timed-out operation; a failed read keeps them.
+  useEffect(() => {
+    if (
+      page !== "permissions" ||
+      pushState === null ||
+      pushRefreshFailed
+    ) {
+      return;
+    }
+    setPushWeakKind((current) =>
+      reconcileWeakPromptKind(current, null, pushState),
+    );
+    setPushError("");
+    if (permissionErrorSourceRef.current === "action") {
+      clearPermissionError();
+    }
+  }, [clearPermissionError, page, pushRefreshFailed, pushState]);
 
   useEffect(() => {
     return () => {
@@ -799,7 +833,7 @@ export function SettingsScreen({
       pendingReturnRef.current = null;
       setPermissionBanner(null);
       setPermissionPulseKind(null);
-      setPermissionError("");
+      clearPermissionError();
       setPushError("");
       setPermissionBusyKind(null);
     }
@@ -894,7 +928,7 @@ export function SettingsScreen({
         } else {
           if (action.page === "permissions") {
             securityReturnRef.current = "root";
-            setPermissionError("");
+            clearPermissionError();
             setPushError("");
             setPermissionBanner(null);
             setPermissionPulseKind(null);
@@ -1300,6 +1334,7 @@ export function SettingsScreen({
       : platform.openAppSettings("app")
     ).catch(() => false);
     if (!opened) {
+      permissionErrorSourceRef.current = "action";
       setPermissionError(t.settings.actionFailed);
       return false;
     }
@@ -1311,7 +1346,7 @@ export function SettingsScreen({
 
   async function openPushSettings(): Promise<boolean> {
     setPushError("");
-    setPermissionError("");
+    clearPermissionError();
     const opened = await platform
       .openAppSettings("notifications")
       .catch(() => false);
@@ -1403,7 +1438,7 @@ export function SettingsScreen({
       return;
     }
     if (decision.type === "manage") {
-      setPermissionError("");
+      clearPermissionError();
       setPushError("");
       setPermissionBanner(null);
       securityReturnRef.current = "permissions";
@@ -1416,7 +1451,7 @@ export function SettingsScreen({
         return;
       }
       setPermissionBusyKind(row.kind);
-      setPermissionError("");
+      clearPermissionError();
       setPushError("");
       setPermissionBanner({
         tone: "busy",
@@ -1464,10 +1499,12 @@ export function SettingsScreen({
           });
         } else {
           setPermissionBanner(null);
+          permissionErrorSourceRef.current = "action";
           setPermissionError(t.settings.actionFailed);
         }
       } catch {
         setPermissionBanner(null);
+        permissionErrorSourceRef.current = "action";
         setPermissionError(t.settings.actionFailed);
       } finally {
         setPermissionBusyKind(null);
@@ -1476,7 +1513,7 @@ export function SettingsScreen({
     }
     if (decision.type === "request") {
       setPermissionBusyKind(row.kind);
-      setPermissionError("");
+      clearPermissionError();
       setPushError("");
       setPermissionBanner({
         tone: "busy",
@@ -1516,6 +1553,7 @@ export function SettingsScreen({
         }
       } catch {
         setPermissionBanner(null);
+        permissionErrorSourceRef.current = "action";
         setPermissionError(t.settings.actionFailed);
       } finally {
         setPermissionBusyKind(null);
@@ -1524,7 +1562,7 @@ export function SettingsScreen({
     }
     if (decision.type === "open-settings") {
       setPermissionBusyKind(row.kind);
-      setPermissionError("");
+      clearPermissionError();
       setPushError("");
       setPermissionBanner({
         tone: "busy",
@@ -1536,6 +1574,7 @@ export function SettingsScreen({
       try {
         await openSystemSettings(decision.target, row.kind);
       } catch {
+        permissionErrorSourceRef.current = "action";
         setPermissionError(t.settings.actionFailed);
       } finally {
         setPermissionBanner(null);
@@ -1782,7 +1821,7 @@ export function SettingsScreen({
                   setPassword("");
                   setError("");
                   if (target === "permissions") {
-                    setPermissionError("");
+                    clearPermissionError();
                     setPushError("");
                     setPermissionBanner(null);
                     setPermissionPulseKind(null);

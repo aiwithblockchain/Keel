@@ -135,13 +135,7 @@ object KeelMedia {
                     // CAMERA is declared, so ACTION_IMAGE_CAPTURE throws a
                     // SecurityException without the grant.
                     val state = KeelPlatform.requestCameraPermission()
-                    when {
-                        state.startsWith("granted") -> captureImage(context, activity)
-                        // Busy or unreadable is not a refusal: the shell maps
-                        // BUSY to CONFLICT instead of FORBIDDEN.
-                        state == "unknown|0" -> "BUSY"
-                        else -> "FORBIDDEN"
-                    }
+                    cameraPickResult(state) { captureImage(context, activity) }
                 }
                 "library" -> pickFromLibrary(activity)
                 else -> "ERROR"
@@ -806,4 +800,18 @@ internal fun multiPickPlan(sdkInt: Int): List<PickAttempt> {
     } else {
         documents
     }
+}
+
+/**
+ * Maps the raw camera permission state to the picker result. Busy, timed out,
+ * or unreadable is not a refusal: the shell maps BUSY to CONFLICT instead of
+ * FORBIDDEN. Only a granted state runs the capture.
+ */
+internal fun cameraPickResult(
+    state: String,
+    capture: () -> String,
+): String = when {
+    state.startsWith("granted") -> capture()
+    state == PERMISSION_PROMPT_TIMED_OUT_RAW || state == PERMISSION_PROMPT_UNKNOWN_RAW -> "BUSY"
+    else -> "FORBIDDEN"
 }

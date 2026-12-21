@@ -1311,8 +1311,10 @@ impl CoreState {
             // push HTTP; the push lock keeps it ordered with explicit commands.
             if let Ok(service) = self.inner.messaging() {
                 let push_lock = Arc::clone(&self.inner.push_lock);
+                let inner = Arc::clone(&self.inner);
                 tauri::async_runtime::spawn(async move {
                     let _guard = push_lock.lock().await;
+                    inner.settle_late_push_enable();
                     service.sync_push_registration().await;
                 });
             }
@@ -1494,6 +1496,7 @@ impl CoreState {
             // Kernel login syncs push registration internally; serialize it
             // with every other push command/sync.
             let _push_guard = self.inner.push_lock.lock().await;
+            self.inner.settle_late_push_enable();
             service.session_login(SessionLoginRequest {}).await?
         };
         // Tokens are in place: start the supervisor for this generation.
@@ -2145,6 +2148,7 @@ impl CoreState {
         }
         if let Ok(service) = self.inner.messaging() {
             let _push_guard = self.inner.push_lock.lock().await;
+            self.inner.settle_late_push_enable();
             service.on_push_token_refreshed().await;
         }
     }
@@ -2362,6 +2366,18 @@ impl CoreInner {
 
     fn push_state(&self) -> PushState {
         map_push_state(PushRegistrar::status(&*self.platform))
+    }
+
+    /// Applies a late OS grant to a timed-out Disabled->Enabled request once
+    /// the caller has confirmed the shell gates are open. Failures are logged
+    /// by code only; the platform keeps the marker for a later retry.
+    fn settle_late_push_enable(&self) {
+        if let Err(error) = self.platform.settle_late_push_enable() {
+            log_warn(&format!(
+                "late push permission grant could not be applied ({:?})",
+                error.code()
+            ));
+        }
     }
 
     /// Clears the pending-membership store and cancels replay when the
@@ -3346,9 +3362,11 @@ impl CoreInner {
         }
         let push_service = Arc::clone(&service);
         let push_lock = Arc::clone(&self.push_lock);
+        let inner = Arc::clone(self);
         self.start_messaging_ws(service);
         tauri::async_runtime::spawn(async move {
             let _push_guard = push_lock.lock().await;
+            inner.settle_late_push_enable();
             push_service.sync_push_registration().await;
         });
     }
@@ -3361,6 +3379,7 @@ impl CoreInner {
     }
 
     async fn reconcile_push_foreground(self: &Arc<Self>) {
+        self.platform.clear_late_push_enable_on_denial();
         if !self.is_unlocked() {
             return;
         }
@@ -3386,6 +3405,7 @@ impl CoreInner {
         // unregister/re-register from the current gated state; any platform
         // ensure only runs when permission is already granted and never prompts.
         let _push_guard = self.push_lock.lock().await;
+        self.settle_late_push_enable();
         service.sync_push_registration().await;
     }
 
@@ -9602,6 +9622,145 @@ mod tests {
         assert_eq!(body["platform"], "ios");
         assert_eq!(body["token"], "aabbcc");
         assert_eq!(body["enabled"], false);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn timed_out_disabled_enable_settles_late_permission_grant() {
+        let (dir, state) = imported_shell_state("push-late-grant");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        state.inner.platform.set_host_push_state(
+            PushPermission::Undetermined,
+            PushPermission::Undetermined,
+            None,
+        );
+        assert!(!state
+            .set_push_enabled(false)
+            .await
+            .expect("explicit off")
+            .enabled);
+        state.inner.platform.set_host_push_state(
+            PushPermission::Undetermined,
+            PushPermission::Undetermined,
+            Some("aabbcc"),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        let push_requests = || -> Vec<_> {
+            http.requests()
+                .into_iter()
+                .filter(|request| request.url.ends_with("/v1/devices/push"))
+                .collect()
+        };
+        assert!(push_requests().is_empty(), "explicit off stays off");
+
+        state.inner.platform.set_host_push_prompt_timeout(true);
+        let error = state
+            .set_push_enabled(true)
+            .await
+            .expect_err("bounded prompt wait times out");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(
+            !state.push_state().enabled,
+            "timeout must not flip the stored intent or register"
+        );
+
+        state.inner.platform.set_host_push_state(
+            PushPermission::Granted,
+            PushPermission::Granted,
+            Some("aabbcc"),
+        );
+        http.push(200, br#"{"ok":true}"#.to_vec());
+        state.on_push_permission_refreshed().await;
+
+        let after = state.push_state();
+        assert!(after.enabled, "late grant must settle the enable intent");
+        assert_eq!(
+            after.permission,
+            keel_contracts::push::NotificationPermission::Granted
+        );
+        let requests = push_requests();
+        assert_eq!(requests.len(), 1, "late grant must register once");
+        let body: serde_json::Value =
+            serde_json::from_slice(requests[0].body.as_deref().expect("json body")).expect("json");
+        assert_eq!(body["platform"], "ios");
+        assert_eq!(body["token"], "aabbcc");
+        assert_eq!(body["enabled"], true);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn timed_out_disabled_enable_late_denial_keeps_intent_disabled() {
+        let (dir, state) = imported_shell_state("push-late-denial");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        state.inner.platform.set_host_push_state(
+            PushPermission::Undetermined,
+            PushPermission::Undetermined,
+            None,
+        );
+        assert!(!state
+            .set_push_enabled(false)
+            .await
+            .expect("explicit off")
+            .enabled);
+        state.inner.platform.set_host_push_state(
+            PushPermission::Undetermined,
+            PushPermission::Undetermined,
+            Some("aabbcc"),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        let push_requests = || -> Vec<_> {
+            http.requests()
+                .into_iter()
+                .filter(|request| request.url.ends_with("/v1/devices/push"))
+                .collect()
+        };
+
+        state.inner.platform.set_host_push_prompt_timeout(true);
+        let error = state
+            .set_push_enabled(true)
+            .await
+            .expect_err("bounded prompt wait times out");
+        assert_eq!(error.code, ErrorCode::Internal);
+
+        state.inner.platform.set_host_push_state(
+            PushPermission::Denied,
+            PushPermission::Denied,
+            Some("aabbcc"),
+        );
+        state.on_push_permission_refreshed().await;
+        assert!(!state.push_state().enabled);
+        assert!(push_requests().is_empty());
+
+        // The denial settled the timed-out prompt: a later Settings grant must
+        // not auto-flip the explicit Disabled intent.
+        state.inner.platform.set_host_push_state(
+            PushPermission::Granted,
+            PushPermission::Granted,
+            Some("aabbcc"),
+        );
+        state.on_push_permission_refreshed().await;
+        assert!(!state.push_state().enabled);
+        assert!(push_requests().is_empty());
         teardown_shell_state(&state, &dir);
     }
 

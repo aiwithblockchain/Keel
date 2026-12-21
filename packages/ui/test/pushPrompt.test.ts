@@ -36,8 +36,11 @@ import {
   weakPromptEnvironmentOpen,
   weakPromptShownThisSession,
   writePushPrompt,
+  type PushPromptActionOutcome,
+  type PushPromptController,
   type PushPromptState,
   type PushPromptStorage,
+  type WeakPromptKind,
 } from "../src/pushPrompt.ts";
 
 function source(path: string): string {
@@ -1213,6 +1216,238 @@ test("stale weak banner is cleared after a status refresh that no longer matches
     settings,
     /const claimed = pushClaimWeakRef\.current\?\.\(\) \?\? null;\s*setPushWeakKind\(\(current\) =>\s*reconcileWeakPromptKind\(current, claimed, nextPush\),?\s*\);/,
   );
+});
+
+test("D44 late Allow/Deny converges weak prompt and clears stale operation error after refresh", async () => {
+  const timeoutOutcome: PushPromptActionOutcome = {
+    ok: false,
+    denied: false,
+    code: "INTERNAL",
+  };
+  let push: PushState = undetermined;
+  let refreshFailed = false;
+  const controller: PushPromptController = {
+    supported: true,
+    get push() {
+      return push;
+    },
+    promptState: recordStrongPromptShown(defaultPushPromptState(), NOW),
+    storageClosed: false,
+    get refreshFailed() {
+      return refreshFailed;
+    },
+    weakShownInSession: true,
+    async refresh() {
+      return refreshFailed ? null : push;
+    },
+    async setEnabled() {
+      return timeoutOutcome;
+    },
+    claimWeakPrompt: () => null,
+    dismissWeakPrompt() {},
+    acknowledgeWeakPrompt() {},
+  };
+  type WeakSurface = { kind: WeakPromptKind | null; error: string };
+  const converge = (
+    surface: WeakSurface,
+  ): WeakSurface => {
+    if (controller.push === null || controller.refreshFailed) {
+      return surface;
+    }
+    return {
+      kind: reconcileWeakPromptKind(surface.kind, null, controller.push),
+      error: "",
+    };
+  };
+  const staleError = STRINGS.en.pushPrompt.weakEnableFailed;
+
+  let surface: WeakSurface = { kind: "undetermined", error: "" };
+  assert.deepEqual(await controller.setEnabled(true), timeoutOutcome);
+  surface = { ...surface, error: staleError };
+  // An unrelated render leaves the error alone; only an authoritative refresh
+  // (a pushState/refreshFailed dependency change) converges the surface.
+  assert.deepEqual(surface, { kind: "undetermined", error: staleError });
+
+  // A failed refresh preserves the real current error.
+  refreshFailed = true;
+  assert.deepEqual(converge(surface), surface);
+  refreshFailed = false;
+
+  // Late Allow after the system prompt timed out: hide prompt, clear error.
+  push = granted;
+  assert.deepEqual(converge(surface), { kind: null, error: "" });
+
+  // Late Don't Allow from an undetermined prompt: hide prompt, clear error.
+  surface = { kind: "undetermined", error: staleError };
+  push = denied;
+  assert.deepEqual(converge(surface), { kind: null, error: "" });
+
+  // Late Don't Allow on a denied retry keeps the denied banner, clears error.
+  surface = { kind: "denied", error: staleError };
+  push = denied;
+  assert.deepEqual(converge(surface), { kind: "denied", error: "" });
+
+  // Late Allow after a denied banner hides it and clears the error.
+  surface = { kind: "denied", error: staleError };
+  push = granted;
+  assert.deepEqual(converge(surface), { kind: null, error: "" });
+});
+
+test("D44 prompt surfaces clear stale errors only on authoritative push refresh", () => {
+  const settings = source("../src/SettingsScreen.tsx");
+  const chat = source("../src/ChatScreen.tsx");
+  const keel = source("../src/KeelApp.tsx");
+
+  // ChatScreen: weak prompt state converges with pushState; failed refresh
+  // leaves the error and banner untouched. No unrelated render clears it.
+  assert.match(chat, /const weakPushState = pushPrompt\?\.push \?\? null;/);
+  assert.match(chat, /const weakPushRefreshFailed = pushPrompt\?\.refreshFailed === true;/);
+  assert.match(
+    chat,
+    /useEffect\(\(\) => \{\s*if \(weakPushState === null \|\| weakPushRefreshFailed\) \{\s*return;\s*\}\s*setWeakPushKind\(\(current\) =>\s*reconcileWeakPromptKind\(current, null, weakPushState\),?\s*\);\s*setWeakPushError\(""\);\s*\}, \[weakPushRefreshFailed, weakPushState\]\);/,
+  );
+  assert.match(
+    chat,
+    /if \(!weakPromptSessionShown\) \{\s*weakPushRequestedRef\.current = false;\s*setWeakPushKind\(null\);\s*setWeakPushError\(""\);\s*\}/,
+  );
+  assert.match(
+    chat,
+    /if \(!surfaceActive\) \{\s*setWeakPushKind\(null\);\s*setWeakPushError\(""\);\s*\}/,
+  );
+
+  // SettingsScreen: pushRefresh success clears pushError and stale action
+  // errors, but preserves a permission-read failure. The effect only observes
+  // authoritative push state changes, not arbitrary renders.
+  assert.match(
+    settings,
+    /const permissionErrorSourceRef = useRef<"none" \| "read" \| "action">\("none"\);/,
+  );
+  assert.match(
+    settings,
+    /const clearPermissionError = useCallback\(\(\) => \{\s*permissionErrorSourceRef\.current = "none";\s*setPermissionError\(""\);\s*\}, \[\]\);/,
+  );
+  assert.match(
+    settings,
+    /permissionsRef\.current = next;\s*setPermissions\(next\);\s*if \(permissionErrorSourceRef\.current === "read"\) \{\s*clearPermissionError\(\);\s*\}\s*return next;/,
+  );
+  assert.match(
+    settings,
+    /permissionErrorSourceRef\.current = "read";\s*setPermissionError\(t\.settings\.permissionReadFailed\);/,
+  );
+  assert.equal(
+    (
+      settings.match(
+        /permissionErrorSourceRef\.current = "action";\s*setPermissionError\(t\.settings\.actionFailed\);/g,
+      ) ?? []
+    ).length,
+    5,
+  );
+  assert.match(
+    settings,
+    /if \(nextPush !== null\) \{\s*setPushError\(""\);\s*if \(permissionErrorSourceRef\.current === "action"\) \{\s*clearPermissionError\(\);\s*\}\s*if \(isVisible\(\)\) \{\s*const claimed = pushClaimWeakRef\.current\?\.\(\) \?\? null;\s*setPushWeakKind\(\(current\) =>\s*reconcileWeakPromptKind\(current, claimed, nextPush\),?\s*\);\s*\}\s*\}/,
+  );
+  assert.match(
+    settings,
+    /useEffect\(\(\) => \{\s*if \(\s*page !== "permissions" \|\|\s*pushState === null \|\|\s*pushRefreshFailed\s*\) \{\s*return;\s*\}\s*setPushWeakKind\(\(current\) =>\s*reconcileWeakPromptKind\(current, null, pushState\),?\s*\);\s*setPushError\(""\);\s*if \(permissionErrorSourceRef\.current === "action"\) \{\s*clearPermissionError\(\);\s*\}\s*\}, \[clearPermissionError, page, pushRefreshFailed, pushState\]\);/,
+  );
+
+  // KeelApp: a successful push_status refresh clears strongError; late Allow
+  // or Deny closes the strong prompt; a late Deny starts the D31 cooldown.
+  const refreshStart = keel.indexOf("const refreshPushStatus = useCallback");
+  const refreshEnd = keel.indexOf("const setPushEnabled = useCallback", refreshStart);
+  assert.ok(refreshStart > 0 && refreshEnd > refreshStart);
+  const refreshBlock = keel.slice(refreshStart, refreshEnd);
+  const tryStart = refreshBlock.indexOf("try {");
+  const catchStart = refreshBlock.indexOf("} catch {", tryStart);
+  assert.ok(tryStart > 0 && catchStart > tryStart);
+  const refreshOk = refreshBlock.slice(tryStart, catchStart);
+  const refreshFail = refreshBlock.slice(catchStart);
+  assert.match(refreshOk, /const previous = pushStateRef\.current;/);
+  assert.match(refreshOk, /setStrongError\(""\);/);
+  assert.match(
+    refreshOk,
+    /!strongBusyRef\.current &&\s*previous\?\.permission === "undetermined" &&\s*next\.permission === "denied"/,
+  );
+  assert.match(
+    refreshOk,
+    /applyPromptState\(\s*recordStrongPromptDenied\(promptStateRef\.current, Date\.now\(\)\),?\s*\);/,
+  );
+  assert.match(
+    refreshOk,
+    /if \(!\(next\.enabled && next\.permission === "undetermined"\)\) \{\s*finishStrongPrompt\(\);\s*\}/,
+  );
+  assert.ok(!refreshFail.includes('setStrongError("")'));
+  assert.ok(!refreshFail.includes("finishStrongPrompt()"));
+
+  // Late-answer strong prompt states cannot keep the prompt eligible.
+  const shown = recordStrongPromptShown(defaultPushPromptState(), NOW);
+  assert.equal(shouldShowStrongPrompt(granted, shown, readyEnv), false);
+  assert.equal(shouldShowStrongPrompt(denied, shown, readyEnv), false);
+});
+
+test("D44 permission read success preserves action error when push refresh fails", () => {
+  const settings = source("../src/SettingsScreen.tsx");
+  const refreshStart = settings.indexOf(
+    "const refreshPermissions = useCallback",
+  );
+  const refreshEnd = settings.indexOf("useEffect(() => {", refreshStart);
+  assert.ok(refreshStart > 0 && refreshEnd > refreshStart);
+  const refreshBlock = settings.slice(refreshStart, refreshEnd);
+  const refreshOkStart = refreshBlock.indexOf("permissionsRef.current = next;");
+  const refreshOkEnd = refreshBlock.indexOf("} catch {", refreshOkStart);
+  assert.ok(refreshOkStart > 0 && refreshOkEnd > refreshOkStart);
+  const refreshOk = refreshBlock.slice(refreshOkStart, refreshOkEnd);
+  // A successful permission read only clears a prior read-failure error; an
+  // action error waits for the subsequent authoritative pushRefresh result.
+  assert.match(
+    refreshOk,
+    /setPermissions\(next\);\s*if \(permissionErrorSourceRef\.current === "read"\) \{\s*clearPermissionError\(\);\s*\}\s*return next;/,
+  );
+  assert.ok(!/setPermissions\(next\);\s*clearPermissionError\(\);/.test(refreshOk));
+
+  // In the permission-page read path, action errors clear only after
+  // pushRefresh succeeds; its catch leaves nextPush null so the action error
+  // and dead pushRefreshFailed guard both keep it visible.
+  const readStart = settings.indexOf("const read = async () => {");
+  const readEnd = settings.indexOf("void read();", readStart);
+  assert.ok(readStart > 0 && readEnd > readStart);
+  const readBlock = settings.slice(readStart, readEnd);
+  assert.match(
+    readBlock,
+    /try \{\s*nextPush = await pushRefresh\(\);\s*\} catch \{\s*nextPush = null;\s*\}/,
+  );
+  assert.match(
+    readBlock,
+    /if \(nextPush !== null\) \{\s*setPushError\(""\);\s*if \(permissionErrorSourceRef\.current === "action"\) \{\s*clearPermissionError\(\);\s*\}/,
+  );
+
+  // Model the combined outcome: permission read success leaves action error
+  // in place; push refresh failure keeps it, later success clears it.
+  let errorSource: string = "action";
+  let error: string = STRINGS.en.settings.actionFailed;
+  // refreshPermissions succeeds: only a read-source error clears here.
+  if (errorSource === "read") {
+    errorSource = "none";
+    error = "";
+  }
+  assert.equal(errorSource, "action");
+  assert.equal(error, STRINGS.en.settings.actionFailed);
+  // pushRefresh fails: nextPush is null, so the action error stays visible.
+  let pushRefreshed: PushState | null = null;
+  if (pushRefreshed !== null && errorSource === "action") {
+    errorSource = "none";
+    error = "";
+  }
+  assert.equal(errorSource, "action");
+  assert.equal(error, STRINGS.en.settings.actionFailed);
+  // A later successful pushRefresh clears the now-stale action error.
+  pushRefreshed = granted;
+  if (pushRefreshed !== null && errorSource === "action") {
+    errorSource = "none";
+    error = "";
+  }
+  assert.equal(errorSource, "none");
+  assert.equal(error, "");
 });
 
 test("permission center status copy stays short and plain", () => {

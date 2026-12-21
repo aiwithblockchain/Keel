@@ -90,9 +90,24 @@ pub(crate) fn parse_capabilities(raw: &str) -> (bool, bool) {
     (supported, torch)
 }
 
+/// Maps a raw runtime-permission status onto the TS-facing `PermissionState`.
+/// The shell's internal `timedOut` sentinel fails closed to `unknown` so the
+/// new status never crosses the contract boundary.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn contract_permission_status(status: String, can_request: bool) -> (String, bool) {
+    if status == "timedOut" {
+        ("unknown".to_string(), false)
+    } else {
+        (status, can_request)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{clipboard_mark_of, parse_capabilities, runtime_permission, RuntimePermission};
+    use super::{
+        clipboard_mark_of, contract_permission_status, parse_capabilities, runtime_permission,
+        RuntimePermission,
+    };
 
     #[test]
     fn runtime_permission_maps_supported_kinds_and_rejects_others() {
@@ -142,6 +157,26 @@ mod tests {
         // A malformed answer is never treated as support.
         assert_eq!(parse_capabilities(""), (false, false));
         assert_eq!(parse_capabilities("garbage"), (false, false));
+    }
+
+    #[test]
+    fn timed_out_permission_status_stays_unknown_in_the_contract() {
+        assert_eq!(
+            contract_permission_status("timedOut".to_string(), true),
+            ("unknown".to_string(), false)
+        );
+        assert_eq!(
+            contract_permission_status("denied".to_string(), true),
+            ("denied".to_string(), true)
+        );
+        assert_eq!(
+            contract_permission_status("granted".to_string(), false),
+            ("granted".to_string(), false)
+        );
+        assert_eq!(
+            contract_permission_status("unknown".to_string(), false),
+            ("unknown".to_string(), false)
+        );
     }
 }
 

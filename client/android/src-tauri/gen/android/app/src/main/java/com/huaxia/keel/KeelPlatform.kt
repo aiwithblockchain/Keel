@@ -105,14 +105,13 @@ object KeelPlatform {
      */
     private var permissionLauncher: ActivityResultLauncher<Array<String>>? = null
 
-    private data class PendingPermission(
-        val name: String,
-        val onResult: (Boolean) -> Unit,
-    )
-
-    /** The one prompt in flight; null after a timeout, so late answers drop. */
-    @Volatile
-    private var pendingPermission: PendingPermission? = null
+    /**
+     * Process-wide prompt bookkeeping: the active waiter plus any timed-out
+     * permission names whose system dialog may still deliver a late answer.
+     * Activity recreation keeps this state; the recreated launcher routes its
+     * callback here.
+     */
+    private val permissionPromptTracker = PermissionPromptTracker()
 
     /**
      * CSS variables the shell publishes for the shared UI's viewport math.
@@ -1040,9 +1039,11 @@ object KeelPlatform {
      * Asks for POST_NOTIFICATIONS through the Activity's launcher and blocks
      * this (worker) thread until the system dialog settles. The "asked" marker
      * is written from the permission result callback, so it only records a
-     * dialog that actually reached the user; a timeout, an exception, or a
-     * request that never ran leaves it unset and the next attempt may prompt
-     * again. Must never run on the UI thread; the Rust command calls it from a
+     * dialog that actually reached the user; a timeout keeps the prompt as a
+     * late-answer candidate and returns the distinct timeout status so Rust can
+     * arm its late-enable marker. A prompt that never ran or timed out before
+     * answering leaves the markers unset and the next attempt may prompt again.
+     * Must never run on the UI thread; the Rust command calls it from a
      * blocking task.
      */
     @JvmStatic
@@ -1060,8 +1061,9 @@ object KeelPlatform {
         ) {
             return notificationPermission(activity)
         }
-        promptPermission(activity, Manifest.permission.POST_NOTIFICATIONS) ?: return "unknown|0"
-        return notificationPermission(activity)
+        return permissionRequestRaw(
+            promptPermissionOutcome(activity, Manifest.permission.POST_NOTIFICATIONS),
+        ) { notificationPermission(activity) }
     }
 
     /**
@@ -1097,10 +1099,11 @@ object KeelPlatform {
      * Asks for CAMERA through the Activity's launcher and blocks this (worker)
      * thread until the system dialog settles. The "asked" marker is written
      * from the permission result callback, so it only records a dialog that
-     * actually reached the user; a timeout, an exception, or a request that
-     * never ran leaves it unset and the next attempt may prompt again. Must
-     * never run on the UI thread; the Rust command and the camera pick call it
-     * from blocking tasks.
+     * actually reached the user; a timeout keeps the prompt as a late-answer
+     * candidate and returns the distinct timeout status. A prompt that never
+     * ran or timed out before answering leaves the markers unset and the next
+     * attempt may prompt again. Must never run on the UI thread; the Rust
+     * command and the camera pick call it from blocking tasks.
      */
     @JvmStatic
     fun requestCameraPermission(): String {
@@ -1112,8 +1115,9 @@ object KeelPlatform {
         ) {
             return cameraPermission(activity)
         }
-        promptPermission(activity, Manifest.permission.CAMERA) ?: return "unknown|0"
-        return cameraPermission(activity)
+        return permissionRequestRaw(
+            promptPermissionOutcome(activity, Manifest.permission.CAMERA),
+        ) { cameraPermission(activity) }
     }
 
     /**
@@ -1149,10 +1153,11 @@ object KeelPlatform {
      * Asks for RECORD_AUDIO through the Activity's launcher and blocks this
      * (worker) thread until the system dialog settles. The "asked" marker is
      * written from the permission result callback, so it only records a dialog
-     * that actually reached the user; a timeout, an exception, or a request
-     * that never ran leaves it unset and the next attempt may prompt again.
-     * Must never run on the UI thread; the Rust command and KeelMedia's
-     * recorder call it from blocking tasks.
+     * that actually reached the user; a timeout keeps the prompt as a
+     * late-answer candidate and returns the distinct timeout status. A prompt
+     * that never ran or timed out before answering leaves the markers unset
+     * and the next attempt may prompt again. Must never run on the UI thread;
+     * the Rust command and KeelMedia's recorder call it from blocking tasks.
      */
     @JvmStatic
     fun requestMicrophonePermission(): String {
@@ -1164,46 +1169,73 @@ object KeelPlatform {
         ) {
             return microphonePermission(activity)
         }
-        promptPermission(activity, Manifest.permission.RECORD_AUDIO) ?: return "unknown|0"
-        return microphonePermission(activity)
+        return permissionRequestRaw(
+            promptPermissionOutcome(activity, Manifest.permission.RECORD_AUDIO),
+        ) { microphonePermission(activity) }
     }
 
     /**
      * Runs one system permission prompt through the shared launcher and blocks
-     * the calling worker thread until it settles. `null` means the prompt
-     * never ran (busy slot, missing launcher, launch failure) or timed out —
-     * never a denial. Waiting may only happen on a worker thread.
+     * the calling worker thread until it settles. `Unavailable` means the
+     * prompt never ran (busy slot, missing launcher, launch failure); `TimedOut`
+     * means the dialog may still answer later and is kept as a late candidate.
+     * Waiting may only happen on a worker thread.
      */
-    internal fun promptPermission(activity: Activity, name: String): Boolean? {
+    internal fun promptPermissionOutcome(
+        activity: Activity,
+        name: String,
+    ): PermissionPromptOutcome {
         if (!permissionRequestGate.tryEnter(PERMISSION_BUSY_WAIT_MS)) {
-            return null
+            return PermissionPromptOutcome.Unavailable
         }
         try {
-            val launcher = permissionLauncher ?: return null
-            var granted: Boolean? = null
+            val launcher = permissionLauncher ?: return PermissionPromptOutcome.Unavailable
             val latch = CountDownLatch(1)
-            pendingPermission = PendingPermission(name) { result ->
-                granted = result
-                latch.countDown()
-            }
-            activity.runOnUiThread {
-                try {
-                    launcher.launch(arrayOf(name))
-                } catch (_: Throwable) {
-                    pendingPermission = null
+            val pending = permissionPromptTracker.start(name) { latch.countDown() }
+            try {
+                activity.runOnUiThread {
+                    try {
+                        launcher.launch(arrayOf(name))
+                    } catch (_: Throwable) {
+                        if (permissionPromptTracker.fail(pending)) {
+                            latch.countDown()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                if (permissionPromptTracker.fail(pending)) {
                     latch.countDown()
                 }
             }
-            if (!latch.await(PERMISSION_TIMEOUT_S, TimeUnit.SECONDS)) {
-                // Timed out: clear the slot so a late answer has no caller.
-                pendingPermission = null
-                return null
+            if (latch.await(PERMISSION_TIMEOUT_S, TimeUnit.SECONDS)) {
+                return permissionPromptTracker.outcomeOf(pending)
             }
-            return granted
+            if (permissionPromptTracker.timeout(pending)) {
+                // The dialog may still answer; dispatchPermissionResult will
+                // match the late permission name and record its markers.
+                return PermissionPromptOutcome.TimedOut
+            }
+            // A result or launch failure claimed the slot just as the wait
+            // expired; its callback runs after marker effects, so wait briefly
+            // for it before reading the outcome.
+            latch.await(PERMISSION_RESULT_SETTLE_MS, TimeUnit.MILLISECONDS)
+            return permissionPromptTracker.outcomeOf(pending)
         } finally {
             permissionRequestGate.leave()
         }
     }
+
+    /**
+     * Boolean view used by the media recorder: `null` covers busy, launch
+     * failure, and timeout, all of which fail closed as BUSY rather than a
+     * denial.
+     */
+    internal fun promptPermission(activity: Activity, name: String): Boolean? =
+        when (val outcome = promptPermissionOutcome(activity, name)) {
+            is PermissionPromptOutcome.Answered -> outcome.granted
+            PermissionPromptOutcome.TimedOut,
+            PermissionPromptOutcome.Unavailable -> null
+        }
 
     private fun permissionRationale(activity: Activity, permissionName: String): Boolean =
         permissionRationaleOrFailClosed {
@@ -1211,32 +1243,22 @@ object KeelPlatform {
         }
 
     /**
-     * Delivers one system permission answer to the single waiting caller. The
-     * marker is written in the same segment as the delivery, and only for a
-     * dialog that actually reached a decision; a prompt dismissed without a
-     * choice (Back/outside) leaves the markers and the notification grant-seen
-     * hint untouched so the state stays notDetermined/requestable. Prior state
-     * is read before writing so a denial after an earlier denial or a revoked
-     * grant is never mistaken for a cancel.
+     * Writes the persisted markers for one permission answer using the same
+     * cancel/denial rules for active and late results. Prior state is read
+     * before writing so a denial after an earlier denial or a revoked grant is
+     * never mistaken for a cancel.
      */
-    private fun dispatchPermissionResult(grants: Map<String, Boolean>) {
-        val pending = pendingPermission ?: return
-        if (!grants.containsKey(pending.name)) {
-            Log.w("Keel", "ignoring a permission result for an unexpected name")
-            return
-        }
-        pendingPermission = null
-        val granted = grants[pending.name] == true
+    private fun applyPermissionResult(permissionName: String, granted: Boolean) {
         activityRef?.get()?.let { activity ->
-            val plan = planPermissionResult(pending.name)
+            val plan = planPermissionResult(permissionName)
             val requested =
                 plan.requestedMarkerKey?.let { permissionRequested(activity, it) } ?: false
             val grantedSeen =
                 plan.updatesNotificationGrantedSeen && notificationGrantedSeen(activity)
             val effects = permissionResultEffects(
-                permissionName = pending.name,
+                permissionName = permissionName,
                 granted = granted,
-                rationale = permissionRationale(activity, pending.name),
+                rationale = permissionRationale(activity, permissionName),
                 requested = requested,
                 grantedSeen = grantedSeen,
             )
@@ -1250,7 +1272,24 @@ object KeelPlatform {
                 setNotificationGrantedSeen(activity, seen)
             }
         }
-        pending.onResult(granted)
+    }
+
+    /**
+     * Delivers one system permission answer to the single waiting caller, or
+     * records it as a late answer for a prompt that timed out earlier. The
+     * marker is written in the same segment as the delivery, and only for a
+     * dialog that actually reached a decision; a prompt dismissed without a
+     * choice (Back/outside) leaves the markers and the notification grant-seen
+     * hint untouched so the state stays notDetermined/requestable.
+     */
+    private fun dispatchPermissionResult(grants: Map<String, Boolean>) {
+        val delivery = permissionPromptTracker.deliver(grants)
+        if (delivery == null) {
+            Log.w("Keel", "ignoring a permission result for an unexpected name")
+            return
+        }
+        applyPermissionResult(delivery.permissionName, delivery.granted)
+        delivery.pending?.let { pending -> pending.onResult(delivery.granted) }
     }
 
     /**

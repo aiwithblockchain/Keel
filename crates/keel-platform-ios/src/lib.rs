@@ -79,6 +79,8 @@ const PUSH_PERMISSION_GRANTED_RAW: i32 = 2;
 const PUSH_PERMISSION_DENIED_RAW: i32 = 1;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 const PUSH_PERMISSION_UNDETERMINED_RAW: i32 = 0;
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+const PUSH_PERMISSION_PROMPT_TIMED_OUT_RAW: i32 = -2;
 
 /// The only bytes the core persists for the iOS biometric wrap.
 ///
@@ -260,6 +262,15 @@ impl PushIntent {
     }
 }
 
+/// Outcome of an explicit notification permission prompt. A timed-out wait
+/// leaves the native completion handler alive to update the permission cache
+/// later, so the controller keeps a Disabled->Enabled request eligible to
+/// settle once that late grant is observed and the shell gates are open.
+enum PushPromptOutcome {
+    Resolved(PushPermission),
+    TimedOut,
+}
+
 /// OS-facing operations used by the push intent controller. Native iOS code
 /// uses `push_native`; tests inject a deterministic fake.
 trait PushBackend: Send + Sync {
@@ -271,7 +282,7 @@ trait PushBackend: Send + Sync {
     fn permission(&self) -> Result<PushPermission, PlatformError>;
     /// Requests an asynchronous cache refresh (startup/foreground/registration).
     fn refresh_permission(&self);
-    fn request_permission(&self) -> Result<PushPermission, PlatformError>;
+    fn request_permission(&self) -> Result<PushPromptOutcome, PlatformError>;
     fn register_remote(&self) -> Result<(), PlatformError>;
     fn current_token(&self) -> Option<PushToken>;
     /// Host-only test hook: sets fresh/cached permission and token in one step.
@@ -283,6 +294,9 @@ trait PushBackend: Send + Sync {
         _token: Option<&str>,
     ) {
     }
+    /// Host-only test hook: makes the next prompt return TimedOut.
+    #[cfg(not(target_os = "ios"))]
+    fn host_set_prompt_timeout(&self, _timeout: bool) {}
 }
 
 fn load_intent(backend: &dyn PushBackend) -> Result<PushIntent, PlatformError> {
@@ -328,6 +342,10 @@ struct PushOps {
     generation: u64,
     next_prompt_id: u64,
     active_prompt: Option<ActivePushPrompt>,
+    /// Generation of a timed-out Disabled->Enabled prompt whose late OS grant
+    /// may still land. Cleared by disable/reset, a definitive prompt outcome,
+    /// a late denial, or after the late grant is applied.
+    late_enable_generation: Option<u64>,
 }
 
 struct ActivePushPrompt {
@@ -430,6 +448,11 @@ impl PushIntentController {
         self.backend.host_set_test_state(fresh, cached, token);
     }
 
+    #[cfg(not(target_os = "ios"))]
+    fn host_set_prompt_timeout(&self, timeout: bool) {
+        self.backend.host_set_prompt_timeout(timeout);
+    }
+
     fn cancel_pending(&self) {
         let mut ops = self.lock();
         // Merged waiters still need the prompt outcome persisted and
@@ -440,6 +463,7 @@ impl PushIntentController {
             .is_none_or(|active| active.waiters == 0)
         {
             ops.generation = ops.generation.wrapping_add(1);
+            ops.late_enable_generation = None;
         }
         self.wake.notify_all();
         drop(ops);
@@ -451,6 +475,7 @@ impl PushIntentController {
     fn reset_intent(&self) -> Result<(), PlatformError> {
         let mut ops = self.lock();
         ops.generation = ops.generation.wrapping_add(1);
+        ops.late_enable_generation = None;
         let result = store_intent(self.backend.as_ref(), PushIntent::Unset);
         drop(ops);
         result
@@ -459,6 +484,7 @@ impl PushIntentController {
     fn disable(&self) -> Result<(), PlatformError> {
         let mut ops = self.lock();
         ops.generation = ops.generation.wrapping_add(1);
+        ops.late_enable_generation = None;
         let result = store_intent(self.backend.as_ref(), PushIntent::Disabled);
         drop(ops);
         result
@@ -580,7 +606,7 @@ impl PushIntentController {
             Err(error) => return self.finish_prompt(prompt_id, Err(error)),
         };
 
-        let ops = self.lock();
+        let mut ops = self.lock();
         if ops.generation != generation || owner_cancelled_locked(&ops, prompt_id, cancel) {
             return self.finish_prompt_locked(ops, prompt_id, Ok(()));
         }
@@ -595,6 +621,7 @@ impl PushIntentController {
                     result = store_intent(self.backend.as_ref(), PushIntent::Enabled);
                 }
                 if result.is_ok() {
+                    ops.late_enable_generation = None;
                     result = self.backend.register_remote();
                 }
                 return self.finish_prompt_locked(ops, prompt_id, result);
@@ -602,6 +629,7 @@ impl PushIntentController {
             PushPermission::Denied => {
                 // iOS denial is permanent for requestAuthorization: never ask
                 // again, never register, never flip the stored intent.
+                ops.late_enable_generation = None;
                 return self.finish_prompt_locked(ops, prompt_id, Err(push_notification_denied()));
             }
             // Undetermined is the only state allowed to present the system
@@ -612,34 +640,116 @@ impl PushIntentController {
         let was_disabled = matches!(intent, PushIntent::Disabled);
         drop(ops);
 
-        let prompt_result = self.backend.request_permission();
-        let mut final_result = match prompt_result {
-            Ok(PushPermission::Granted) => Ok(()),
-            Ok(PushPermission::Denied) => Err(push_notification_denied()),
-            Ok(_) => Err(push_internal()),
+        let prompt_outcome = self.backend.request_permission();
+        let timed_out = matches!(prompt_outcome, Ok(PushPromptOutcome::TimedOut));
+        let denied = matches!(
+            prompt_outcome,
+            Ok(PushPromptOutcome::Resolved(PushPermission::Denied))
+        );
+        let mut final_result = match prompt_outcome {
+            Ok(PushPromptOutcome::Resolved(PushPermission::Granted)) => Ok(()),
+            Ok(PushPromptOutcome::Resolved(PushPermission::Denied)) => {
+                Err(push_notification_denied())
+            }
+            Ok(PushPromptOutcome::Resolved(_)) => Err(push_internal()),
+            Ok(PushPromptOutcome::TimedOut) => Err(push_internal()),
             Err(error) => Err(error),
         };
 
-        let ops = self.lock();
+        let mut ops = self.lock();
         let explicit_change_won = ops.generation != generation;
         let cancelled = owner_cancelled_locked(&ops, prompt_id, cancel);
         if cancelled {
             final_result = Ok(());
         }
-        if !explicit_change_won && !cancelled && final_result.is_ok() {
-            if !self.enable_allowed() {
-                final_result = Err(push_internal());
+        if !explicit_change_won && !cancelled {
+            if timed_out {
+                if was_disabled && self.enable_allowed() {
+                    // The native completion handler may still land a grant
+                    // after the bounded wait returned. Keep the Disabled->
+                    // Enabled request eligible for a later settle without
+                    // flipping intent or registering before that grant.
+                    ops.late_enable_generation = Some(generation);
+                }
             } else {
-                if was_disabled {
-                    // Disabled -> Enabled only after the OS grant was observed.
-                    final_result = store_intent(self.backend.as_ref(), PushIntent::Enabled);
+                if final_result.is_ok() || denied {
+                    ops.late_enable_generation = None;
                 }
                 if final_result.is_ok() {
-                    final_result = self.backend.register_remote();
+                    if !self.enable_allowed() {
+                        final_result = Err(push_internal());
+                    } else {
+                        if was_disabled {
+                            // Disabled -> Enabled only after the OS grant was observed.
+                            final_result =
+                                store_intent(self.backend.as_ref(), PushIntent::Enabled);
+                        }
+                        if final_result.is_ok() {
+                            final_result = self.backend.register_remote();
+                        }
+                    }
                 }
             }
         }
         self.finish_prompt_locked(ops, prompt_id, final_result)
+    }
+
+    /// Drops a pending late-enable marker once the OS permission is observed
+    /// denied or the stored generation moved, even while the shell is locked.
+    /// Never writes intent or registers.
+    fn clear_late_enable_on_denial(&self) {
+        let mut ops = self.lock();
+        let Some(generation) = ops.late_enable_generation else {
+            return;
+        };
+        if ops.generation != generation {
+            ops.late_enable_generation = None;
+            return;
+        }
+        if matches!(
+            self.backend.cached_permission(),
+            Ok(PushPermission::Denied)
+        ) {
+            ops.late_enable_generation = None;
+        }
+    }
+
+    /// Applies a late OS grant for a timed-out Disabled->Enabled request that
+    /// is still current: writes Enabled and triggers OS registration. A late
+    /// denial or a superseded generation only clears the marker. Never
+    /// prompts; leaves the marker intact while permission is still unknown so
+    /// a later reconcile can retry.
+    fn settle_late_enable(&self) -> Result<(), PlatformError> {
+        let mut ops = self.lock();
+        let Some(generation) = ops.late_enable_generation else {
+            return Ok(());
+        };
+        if ops.generation != generation {
+            ops.late_enable_generation = None;
+            return Ok(());
+        }
+        let permission = match self.backend.cached_permission() {
+            Ok(permission) => permission,
+            Err(_) => return Ok(()),
+        };
+        match permission {
+            PushPermission::Granted => {
+                if !self.enable_allowed() {
+                    return Err(push_internal());
+                }
+                let intent = load_intent(self.backend.as_ref())?;
+                if matches!(intent, PushIntent::Disabled) {
+                    store_intent(self.backend.as_ref(), PushIntent::Enabled)?;
+                }
+                ops.late_enable_generation = None;
+                self.backend.register_remote()
+            }
+            PushPermission::Denied => {
+                ops.late_enable_generation = None;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     #[cfg(test)]
@@ -663,7 +773,10 @@ mod push_native {
     use objc2_foundation::{NSString, NSUserDefaults};
     use zeroize::Zeroizing;
 
-    use super::{PushBackend, map_push_permission_raw};
+    use super::{
+        PUSH_PERMISSION_PROMPT_TIMED_OUT_RAW, PushBackend, PushPromptOutcome,
+        map_push_permission_raw,
+    };
 
     unsafe extern "C" {
         fn keel_push_permission_status() -> i32;
@@ -731,12 +844,16 @@ mod push_native {
             unsafe { keel_push_refresh_permission() }
         }
 
-        fn request_permission(&self) -> Result<PushPermission, PlatformError> {
+        fn request_permission(&self) -> Result<PushPromptOutcome, PlatformError> {
             // SAFETY: the bridge function takes no pointers; it waits for the
             // system prompt completion off the main thread and returns granted
-            // (2), denied (1) or an error (-1).
+            // (2), denied (1), timed out (-2) or an error (-1).
             let raw = unsafe { keel_push_request_permission() };
-            map_push_permission_raw(raw)
+            if raw == PUSH_PERMISSION_PROMPT_TIMED_OUT_RAW {
+                Ok(PushPromptOutcome::TimedOut)
+            } else {
+                map_push_permission_raw(raw).map(PushPromptOutcome::Resolved)
+            }
         }
 
         fn register_remote(&self) -> Result<(), PlatformError> {
@@ -771,6 +888,7 @@ struct HostPushState {
     permission: PushPermission,
     cached_permission: PushPermission,
     token: Option<String>,
+    prompt_timeout: bool,
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -787,6 +905,7 @@ impl Default for HostPushBackend {
                 permission: PushPermission::Undetermined,
                 cached_permission: PushPermission::Undetermined,
                 token: None,
+                prompt_timeout: false,
             }),
         }
     }
@@ -842,16 +961,20 @@ impl PushBackend for HostPushBackend {
         state.cached_permission = state.permission;
     }
 
-    fn request_permission(&self) -> Result<PushPermission, PlatformError> {
+    fn request_permission(&self) -> Result<PushPromptOutcome, PlatformError> {
         // Host builds have no system dialog; model an accepted prompt so the
-        // shell's own unit tests can exercise the enabled path.
+        // shell's own unit tests can exercise the enabled path, unless a test
+        // asked for the bounded-wait timeout outcome.
         let mut state = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.prompt_timeout {
+            return Ok(PushPromptOutcome::TimedOut);
+        }
         state.permission = PushPermission::Granted;
         state.cached_permission = PushPermission::Granted;
-        Ok(PushPermission::Granted)
+        Ok(PushPromptOutcome::Resolved(PushPermission::Granted))
     }
 
     fn register_remote(&self) -> Result<(), PlatformError> {
@@ -880,6 +1003,13 @@ impl PushBackend for HostPushBackend {
         state.permission = fresh;
         state.cached_permission = cached;
         state.token = token.map(str::to_owned);
+    }
+
+    fn host_set_prompt_timeout(&self, timeout: bool) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .prompt_timeout = timeout;
     }
 }
 
@@ -1084,6 +1214,25 @@ impl IosPlatform {
         self.push_ops.host_set_test_state(fresh, cached, token);
     }
 
+    #[cfg(not(target_os = "ios"))]
+    #[doc(hidden)]
+    pub fn set_host_push_prompt_timeout(&self, timeout: bool) {
+        self.push_ops.host_set_prompt_timeout(timeout);
+    }
+
+    /// Applies a late OS grant to a timed-out Disabled->Enabled request when
+    /// it is still current; clears the pending marker on a late denial or a
+    /// superseded generation. Never prompts.
+    pub fn settle_late_push_enable(&self) -> Result<(), PlatformError> {
+        self.push_ops.settle_late_enable()
+    }
+
+    /// Clears the pending late-enable marker once OS permission is observed
+    /// denied, even while the shell is locked.
+    pub fn clear_late_push_enable_on_denial(&self) {
+        self.push_ops.clear_late_enable_on_denial();
+    }
+
     /// Wraps the MWK, telling the platform whether a wrap already exists.
     ///
     /// The returned flag says whether this call created the Keychain item; the
@@ -1256,8 +1405,8 @@ mod tests {
     use super::{
         BIOMETRIC_BLOB_MARKER, BIOMETRIC_KEYCHAIN_ACCOUNT, BIOMETRIC_KEYCHAIN_SERVICE, IosPlatform,
         MAX_KEYCHAIN_NAME_BYTES, PUSH_INTENT_KEY, PUSH_LEGACY_ENABLED_KEY, PushBackend,
-        PushIntentController, is_item_not_found, is_strong_biometry_type, is_valid_keychain_name,
-        map_la_error_code, map_push_permission_raw,
+        PushIntentController, PushPromptOutcome, is_item_not_found, is_strong_biometry_type,
+        is_valid_keychain_name, map_la_error_code, map_push_permission_raw,
     };
     use keel_platform::{
         AppLifecycle, BioStatus, BiometricVault, PlatformError, PlatformErrorCode, PushPermission,
@@ -1410,6 +1559,7 @@ mod tests {
         cached_permission: PushPermission,
         permission_error: bool,
         prompt_result: PushPermission,
+        prompt_timeout: bool,
         token: Option<String>,
         register_fail: bool,
         apply_attempts: usize,
@@ -1428,6 +1578,7 @@ mod tests {
                 cached_permission: PushPermission::Undetermined,
                 permission_error: false,
                 prompt_result: PushPermission::Denied,
+                prompt_timeout: false,
                 token: None,
                 register_fail: false,
                 apply_attempts: 0,
@@ -1519,6 +1670,10 @@ mod tests {
 
         fn set_prompt_result(&self, result: PushPermission) {
             self.lock().prompt_result = result;
+        }
+
+        fn set_prompt_timeout(&self, timeout: bool) {
+            self.lock().prompt_timeout = timeout;
         }
 
         fn set_token(&self, token: Option<&str>) {
@@ -1698,11 +1853,11 @@ mod tests {
             }
         }
 
-        fn request_permission(&self) -> Result<PushPermission, PlatformError> {
-            let result = {
+        fn request_permission(&self) -> Result<PushPromptOutcome, PlatformError> {
+            let (result, timed_out) = {
                 let mut inner = self.lock();
                 inner.prompt_calls += 1;
-                inner.prompt_result
+                (inner.prompt_result, inner.prompt_timeout)
             };
             let mut gate = self
                 .gate
@@ -1714,8 +1869,11 @@ mod tests {
                 gate = self.gate_wake.wait(gate).unwrap_or_else(|p| p.into_inner());
             }
             drop(gate);
+            if timed_out {
+                return Ok(PushPromptOutcome::TimedOut);
+            }
             self.lock().cached_permission = result;
-            Ok(result)
+            Ok(PushPromptOutcome::Resolved(result))
         }
 
         fn register_remote(&self) -> Result<(), PlatformError> {
@@ -1975,6 +2133,134 @@ mod tests {
                 Err(PlatformErrorCode::Internal)
             );
         }
+    }
+
+    #[test]
+    fn timed_out_disabled_enable_settles_late_grant_without_reprompting() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission(PushPermission::Undetermined);
+        backend.set_prompt_timeout(true);
+        let controller = controller_with(&backend);
+
+        let error = controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+        assert_eq!(error.code(), PlatformErrorCode::Internal);
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.prompt_calls(), 1);
+        assert_eq!(backend.register_calls(), 0);
+
+        backend.set_permission(PushPermission::Granted);
+        controller.settle_late_enable().expect("late grant settles");
+        assert_eq!(backend.raw_intent().as_deref(), Some("enabled"));
+        assert_eq!(backend.prompt_calls(), 1);
+        assert_eq!(backend.register_calls(), 1);
+
+        controller.settle_late_enable().expect("settled marker is gone");
+        assert_eq!(backend.register_calls(), 1);
+    }
+
+    #[test]
+    fn timed_out_disabled_enable_retry_granted_path_clears_marker() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission(PushPermission::Undetermined);
+        backend.set_prompt_timeout(true);
+        let controller = controller_with(&backend);
+
+        controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+        backend.set_permission(PushPermission::Granted);
+        controller.set_enabled(true).expect("retry sees granted");
+        assert_eq!(backend.raw_intent().as_deref(), Some("enabled"));
+        assert_eq!(backend.prompt_calls(), 1);
+        assert_eq!(backend.register_calls(), 1);
+
+        controller.settle_late_enable().expect("marker cleared");
+        assert_eq!(backend.register_calls(), 1);
+    }
+
+    #[test]
+    fn timed_out_disabled_enable_late_denial_clears_marker_without_enabling() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_raw_intent(Some("disabled"));
+        backend.set_permission(PushPermission::Undetermined);
+        backend.set_prompt_timeout(true);
+        let controller = controller_with(&backend);
+
+        let error = controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+        assert_eq!(error.code(), PlatformErrorCode::Internal);
+
+        backend.set_permission(PushPermission::Denied);
+        controller.settle_late_enable().expect("late denial clears");
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.register_calls(), 0);
+
+        // A later Settings grant is not a late grant for this prompt: the
+        // explicit Disabled intent must stay untouched.
+        backend.set_permission(PushPermission::Granted);
+        controller.settle_late_enable().expect("marker cleared");
+        assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+        assert_eq!(backend.register_calls(), 0);
+    }
+
+    #[test]
+    fn timed_out_disabled_enable_ignores_late_grant_after_disable_reset_or_cancel() {
+        for action in ["disable", "reset", "cancel"] {
+            let backend = Arc::new(FakeBackend::default());
+            backend.set_raw_intent(Some("disabled"));
+            backend.set_permission(PushPermission::Undetermined);
+            backend.set_prompt_timeout(true);
+            let controller = controller_with(&backend);
+            controller
+                .set_enabled(true)
+                .expect_err("bounded wait timeout");
+
+            match action {
+                "disable" => controller.set_enabled(false).expect("explicit close"),
+                "reset" => controller.reset_intent().expect("reset"),
+                _ => controller.cancel_pending(),
+            }
+            backend.set_permission(PushPermission::Granted);
+            controller.settle_late_enable().expect("settle");
+            if action == "reset" {
+                assert_eq!(backend.raw_intent(), None);
+            } else {
+                assert_eq!(backend.raw_intent().as_deref(), Some("disabled"));
+            }
+            assert_eq!(
+                backend.register_calls(),
+                0,
+                "{action} must win over a late grant"
+            );
+            assert!(
+                !backend
+                    .puts_history()
+                    .iter()
+                    .any(|(key, value)| key == PUSH_INTENT_KEY && value == "enabled"),
+                "{action} must not write Enabled after a late grant"
+            );
+        }
+    }
+
+    #[test]
+    fn timed_out_unset_enable_does_not_arm_late_enable_marker() {
+        let backend = Arc::new(FakeBackend::default());
+        backend.set_permission(PushPermission::Undetermined);
+        backend.set_prompt_timeout(true);
+        let controller = controller_with(&backend);
+
+        controller
+            .set_enabled(true)
+            .expect_err("bounded wait timeout");
+        backend.set_permission(PushPermission::Granted);
+        controller.settle_late_enable().expect("settle");
+        assert_eq!(backend.raw_intent(), None);
+        assert_eq!(backend.register_calls(), 0);
     }
 
     #[test]

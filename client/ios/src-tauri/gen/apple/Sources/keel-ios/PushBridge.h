@@ -48,9 +48,10 @@ void keel_push_refresh_permission(void);
 int32_t keel_push_permission_status_blocking(void);
 
 // Presents the system notification permission prompt and returns 2 when
-// granted, 1 when denied, or -1 on error/timeout, updating the permission
-// cache on completion. Only called from the explicit push_set_enabled(true)
-// path while permission is undetermined.
+// granted, 1 when denied, -2 when the bounded wait times out (the late
+// completion still updates the permission cache), or -1 on error. Only called
+// from the explicit push_set_enabled(true) path while permission is
+// undetermined.
 int32_t keel_push_request_permission(void);
 
 // Dispatches registerForRemoteNotifications to the main queue. Returns 0 when

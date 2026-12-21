@@ -105,6 +105,7 @@ import {
 import { usePlatform } from "./PlatformProvider.tsx";
 import { NOTIFICATION_PROMPT_DISMISSED } from "./permissionCenter.ts";
 import {
+  reconcileWeakPromptKind,
   weakPromptAllowsRetry,
   type PushPromptController,
   type WeakPromptKind,
@@ -296,17 +297,30 @@ export function ChatScreen({
   const surfaceActiveRef = useRef(surfaceActive);
   surfaceActiveRef.current = surfaceActive;
   const weakPromptSessionShown = pushPrompt?.weakShownInSession === true;
+  const weakPushState = pushPrompt?.push ?? null;
+  const weakPushRefreshFailed = pushPrompt?.refreshFailed === true;
   useEffect(() => {
     if (!weakPromptSessionShown) {
       weakPushRequestedRef.current = false;
       setWeakPushKind(null);
+      setWeakPushError("");
     }
   }, [weakPromptSessionShown]);
   useEffect(() => {
     if (!surfaceActive) {
       setWeakPushKind(null);
+      setWeakPushError("");
     }
   }, [surfaceActive]);
+  useEffect(() => {
+    if (weakPushState === null || weakPushRefreshFailed) {
+      return;
+    }
+    setWeakPushKind((current) =>
+      reconcileWeakPromptKind(current, null, weakPushState),
+    );
+    setWeakPushError("");
+  }, [weakPushRefreshFailed, weakPushState]);
   const [errorCode, setErrorCode] = useState("");
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");

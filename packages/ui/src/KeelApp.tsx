@@ -466,6 +466,14 @@ export function KeelApp({
   const [strongError, setStrongError] = useState("");
   const strongDialogRef = useRef<HTMLDivElement | null>(null);
 
+  const finishStrongPrompt = useCallback(() => {
+    strongOpenRef.current = false;
+    setStrongOpen(false);
+    strongBusyRef.current = false;
+    setStrongBusy(false);
+    setStrongError("");
+  }, []);
+
   const applyPromptState = useCallback((next: PushPromptState) => {
     if (next === promptStateRef.current) {
       return;
@@ -502,10 +510,26 @@ export function KeelApp({
     }
     try {
       const next = await read.call(core);
+      const previous = pushStateRef.current;
       pushStateRef.current = next;
       setPushState(next);
       pushRefreshFailedRef.current = false;
       setPushRefreshFailed(false);
+      setStrongError("");
+      if (strongOpenRef.current) {
+        if (
+          !strongBusyRef.current &&
+          previous?.permission === "undetermined" &&
+          next.permission === "denied"
+        ) {
+          applyPromptState(
+            recordStrongPromptDenied(promptStateRef.current, Date.now()),
+          );
+        }
+        if (!(next.enabled && next.permission === "undetermined")) {
+          finishStrongPrompt();
+        }
+      }
       return next;
     } catch {
       // Fail closed: a failed read keeps every prompt hidden.
@@ -513,7 +537,12 @@ export function KeelApp({
       setPushRefreshFailed(true);
       return null;
     }
-  }, [core, pushSupported]);
+  }, [
+    applyPromptState,
+    core,
+    finishStrongPrompt,
+    pushSupported,
+  ]);
 
   const setPushEnabled = useCallback(async (
     enabled: boolean,
@@ -679,14 +708,6 @@ export function KeelApp({
       weakShownInSession,
     ],
   );
-
-  const finishStrongPrompt = useCallback(() => {
-    strongOpenRef.current = false;
-    setStrongOpen(false);
-    strongBusyRef.current = false;
-    setStrongBusy(false);
-    setStrongError("");
-  }, []);
 
   const dismissStrongPrompt = useCallback(() => {
     if (strongBusyRef.current) {
@@ -1050,7 +1071,7 @@ export function KeelApp({
         outcome.code === NOTIFICATION_PROMPT_DISMISSED
       ) {
         finishStrongPrompt();
-      } else {
+      } else if (strongOpenRef.current) {
         setStrongError(t.pushPrompt.enableFailed);
       }
     } finally {

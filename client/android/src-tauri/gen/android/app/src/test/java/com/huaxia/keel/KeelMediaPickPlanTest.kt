@@ -34,4 +34,30 @@ class KeelMediaPickPlanTest {
             assertTrue(plan.all { it.allowMultiple })
         }
     }
+
+    @Test
+    fun cameraPermissionTimeoutAndUnknownAreBusyNotForbidden() {
+        var captures = 0
+        val capture = {
+            captures++
+            "OK"
+        }
+        assertEquals("BUSY", cameraPickResult("timedOut|0", capture))
+        assertEquals("BUSY", cameraPickResult("unknown|0", capture))
+        assertEquals(0, captures)
+    }
+
+    @Test
+    fun cameraPermissionGrantedCapturesAndDeniedIsForbidden() {
+        var captures = 0
+        val capture = {
+            captures++
+            "OK"
+        }
+        assertEquals("OK", cameraPickResult("granted|0", capture))
+        assertEquals(1, captures)
+        assertEquals("FORBIDDEN", cameraPickResult("denied|0", capture))
+        assertEquals("FORBIDDEN", cameraPickResult("denied|1", capture))
+        assertEquals(1, captures)
+    }
 }
