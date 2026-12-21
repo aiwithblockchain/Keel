@@ -75,9 +75,10 @@
       "vars": {
         "DEV_MESSAGE_TTL_SECONDS": "604800",
         "DEV_REQUEST_TTL_SECONDS": "604800",
-        // 预发放开会员校验，便于联调；生产为 true。
-        "MEDIA_MEMBERSHIP_ENFORCED": "false",
-        "MEDIA_MEMBERSHIP_PLATFORMS": "ios",
+        // 2026-12-21 起 staging 开启消息类型检查：非会员仅可发文字（iOS/Android 均门禁）。
+        // 生产顶层暂仍 false（C2 挂起，另行放行）。
+        "MEDIA_MEMBERSHIP_ENFORCED": "true",
+        "MEDIA_MEMBERSHIP_PLATFORMS": "ios,android",
         // D31 推送：staging 必须 sandbox（不得与 production 凭据/环境混用）。
         // APNs 测试凭据（Key Name keelpush；.p8 仅经 wrangler secret put APNS_P8 --env staging）。
         "APNS_ENVIRONMENT": "sandbox",
