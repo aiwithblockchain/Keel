@@ -42,22 +42,24 @@ function cssRule(selector: string): string {
   return bodies.join("\n");
 }
 
-test("ContactPage shows nickname plus short address, never the full address", () => {
-  assert.match(contact, /shortAddress\(address\)/);
+test("ContactPage plan A shows the full address card and copies the canonical value", () => {
+  // 2026-12-21 Contact plan A: full address in its own card; the short address
+  // only stands in as the name when no nickname is known.
+  assert.match(contact, /displayAddress\(address\)/);
   assert.match(contact, /peerDisplayName\(contact\.nickname, address\)/);
-  assert.match(contact, /profile-contact-addr mono/);
+  assert.match(contact, /nickname \?\? shortAddress\(address\)/);
+  assert.doesNotMatch(contact, /profile-contact-addr/);
   // Copy sends the canonical lowercase full address (same as menu/account).
   assert.match(contact, /copyAddressText\(address\)/);
   assert.ok(!contact.includes("copyAddressText(displayAddress"));
-  // The rendered page never prints the full address.
-  assert.doesNotMatch(contact, /settings-address-value/);
-  assert.doesNotMatch(contact, /\{displayAddress\(address\)\}/);
   // The page form stays; keyboard/safe-area padding and 44px targets apply.
   assert.match(contact, /className="profile-page contact-page"/);
   assert.match(contact, /noteSaveError \|\| hint/);
+  assert.match(contact, /className="settings-address-value contact-address-value mono"/);
   assert.match(cssRule(".contact-page"), /padding-bottom: 16px;/);
   assert.doesNotMatch(cssRule(".contact-page"), /--keel-(env|nav-safe|safe)-/);
   assert.match(cssRule(".profile-row > .secondary"), /min-height: 44px/);
+  assert.match(cssRule(".contact-card-head .secondary"), /min-height: 44px/);
   assert.match(cssRule(".profile-actions > button"), /min-height: 44px/);
 });
 

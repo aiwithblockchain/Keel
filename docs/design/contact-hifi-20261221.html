@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-size="375">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 联系人页重设计 Hi-Fi 定稿（2026-12-21）</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.86);
+    --text-muted: rgba(233, 244, 242, 0.66);
+    --text-faint: rgba(233, 244, 242, 0.5);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --card: rgba(233, 244, 242, 0.055);
+    --shadow: rgba(0, 0, 0, 0.35);
+    --focus-ring: #5eead4;
+    --page-bg: #070c16;
+    --device-shell: #1b2434;
+    --danger-ink: #f87171;
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --phone-w: 375px;
+    --phone-h: 812px;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f8f7;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --card: #ffffff;
+    --shadow: rgba(11, 18, 32, 0.12);
+    --focus-ring: #0b6e66;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    --danger-ink: #b42318;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    color-scheme: light;
+  }
+  :root[data-size="390"] { --phone-w: 390px; --phone-h: 844px; }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  .icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+  .ic.sm { width: 16px; height: 16px; }
+  .ic.lg { width: 22px; height: 22px; }
+
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-muted); font: inherit;
+    font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px;
+    cursor: pointer; min-height: 36px;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible, button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.08em; }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 0 24px 64px; }
+  .hero { padding: 36px 0 10px; max-width: 980px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.18; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 12px; color: var(--text-body); font-size: 15px; line-height: 1.75; max-width: 78ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .meta-chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 11px; font-size: 12px; color: var(--text-muted); }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .section { padding: 30px 0 8px; }
+  .section > h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 14px; max-width: 84ch; line-height: 1.65; }
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr)); gap: 26px; align-items: start; }
+  .specimen { min-width: 0; }
+  .specimen-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .specimen-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
+  .specimen-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--line); color: var(--text-muted); }
+  .specimen-tag.signal { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-dim); }
+  .specimen-tag.warn { color: var(--danger-ink); border-color: var(--danger-border); }
+  .specimen-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+  .single-phone-wrap { display: flex; justify-content: flex-start; }
+  .phone {
+    width: var(--phone-w); height: var(--phone-h);
+    border-radius: 46px; border: 1px solid var(--line-strong);
+    background: var(--device-shell); padding: 10px;
+    box-shadow: 0 26px 70px var(--shadow); flex: 0 0 auto;
+    transition: width 220ms ease, height 220ms ease;
+  }
+  .screen {
+    width: 100%; height: 100%; border-radius: 36px; overflow: hidden;
+    background: var(--bg); display: flex; flex-direction: column; position: relative;
+    border: 1px solid var(--line);
+  }
+  .statusbar {
+    height: 44px; flex: 0 0 auto; display: grid; grid-template-columns: 1fr auto 1fr;
+    align-items: center; padding: 0 20px; font-size: 12px; font-weight: 650;
+    color: var(--text); padding-top: 4px;
+  }
+  .statusbar .island { width: 92px; height: 25px; border-radius: 16px; background: #05080f; }
+  :root[data-theme="light"] .statusbar .island { background: #0b1220; }
+  .statusbar .sys { justify-self: end; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
+  .appbar {
+    flex: 0 0 auto; display: grid; grid-template-columns: 44px 1fr 44px;
+    align-items: center; padding: 4px 8px 10px; min-height: 52px;
+    border-bottom: 1px solid var(--line);
+  }
+  .appbar h1 { margin: 0; text-align: center; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  .back-btn { width: 44px; height: 44px; border-radius: 12px; border: 0; background: transparent; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
+  .scroll { flex: 1 1 auto; overflow-y: auto; padding: 10px 14px 24px; overscroll-behavior: contain; }
+
+  .contact-hero { text-align: center; padding: 14px 10px 18px; }
+  .avatar {
+    width: 96px; height: 96px; border-radius: 50%; margin: 0 auto 12px;
+    overflow: hidden; border: 1px solid var(--line); background: var(--surface-2);
+    display: block;
+  }
+  .avatar svg { width: 100%; height: 100%; display: block; }
+  .contact-name { margin: 0; font-size: 20px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 15px;
+    padding: 12px 14px; margin-bottom: 12px;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card-label { font-size: 13px; font-weight: 600; color: var(--text-muted); }
+  .secondary {
+    min-height: 44px; padding: 8px 13px; border-radius: 11px;
+    border: 1px solid var(--line-strong); background: transparent; color: var(--text);
+    font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap;
+  }
+  :root[data-platform="android"] .secondary { min-height: 48px; }
+  .secondary:active { background: var(--surface-2); }
+  .primary {
+    min-height: 44px; padding: 8px 15px; border-radius: 11px; border: 1px solid var(--accent);
+    background: var(--accent); color: #0b1220; font: inherit; font-size: 13px; font-weight: 700;
+  }
+  .primary:disabled { opacity: 0.45; }
+  .address-value {
+    margin: 10px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px; line-height: 1.65; letter-spacing: 0.01em; color: var(--text);
+    overflow-wrap: anywhere; word-break: break-all;
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
+  .inline-status { margin: 8px 0 0; font-size: 12px; color: var(--accent-ink); min-height: 0; }
+  .inline-status.error { color: var(--danger-ink); }
+
+  .note-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+  .note-label { flex: none; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+  .note-value { flex: 1 1 auto; min-width: 0; text-align: right; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+  .note-value.set { color: var(--text); }
+  .note-hint { margin: 0 4px 16px; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
+  .note-form { display: flex; flex-direction: column; gap: 8px; }
+  .note-input {
+    width: 100%; min-height: 44px; border-radius: 11px; border: 1px solid var(--line-strong);
+    background: var(--surface); color: var(--text); font: inherit; font-size: 16px; padding: 10px 12px;
+  }
+  .note-count { align-self: flex-end; font-size: 11px; color: var(--text-muted); }
+  .note-error { margin: 0; font-size: 12px; color: var(--danger-ink); }
+  .form-actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 2px; }
+  .toast {
+    position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%);
+    background: var(--text); color: var(--bg); font-size: 12px; font-weight: 600;
+    padding: 8px 14px; border-radius: 999px; box-shadow: 0 8px 24px var(--shadow);
+    white-space: nowrap;
+  }
+
+  /* Current (broken) prototype approximations */
+  .old-profile-row {
+    display: flex; align-items: center; gap: 15px; padding: 16px 14px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 15px; margin-bottom: 18px;
+  }
+  .old-avatar { width: 88px; height: 88px; border-radius: 50%; overflow: hidden; flex: none; border: 1px solid var(--line); }
+  .old-avatar svg { width: 100%; height: 100%; display: block; }
+  .old-name { font-size: 15px; font-weight: 500; color: var(--text); margin-bottom: 4px; }
+  .old-short { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--text-muted); }
+  .old-address {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 4px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+    margin-bottom: 18px;
+  }
+  .old-note-card {
+    display: flex; align-items: center; gap: 10px; padding: 14px 14px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 15px;
+  }
+  .old-hint { margin: 10px 4px 0; font-size: 12px; color: var(--text-muted); }
+
+  .issue-box { border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 14px 15px; margin-top: 14px; }
+  .issue-box h4 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+  .issue-box ol { margin: 0; padding-left: 18px; color: var(--text-body); font-size: 12.5px; line-height: 1.7; }
+  .issue-box li { margin-bottom: 4px; }
+  .callout { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 7px; font-size: 10px; font-weight: 700; color: var(--danger-ink); border: 1px solid var(--danger-border); margin-left: 6px; }
+
+  .decision-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+  .decision-card { border: 1px solid var(--line); background: var(--surface); border-radius: 15px; padding: 14px 15px; }
+  .decision-card .q { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--accent-ink); text-transform: uppercase; margin-bottom: 6px; }
+  .decision-card h4 { margin: 0 0 6px; font-size: 14px; }
+  .decision-card p { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text-body); }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--text-muted); font-weight: 600; background: var(--surface-2); }
+  tr:last-child td { border-bottom: 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+  .foot { padding: 28px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+  @media (max-width: 860px) {
+    .spec-grid { grid-template-columns: 1fr; justify-items: center; }
+    .specimen { width: 100%; max-width: 430px; }
+    .single-phone-wrap { justify-content: center; }
+    .specimen-head, .specimen-note, .issue-box { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M5 16V6a2 2 0 0 1 2-2h9"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+</svg>
+
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 联系人页重设计定稿<span>2026-12-21 · 已定稿（方案 A）</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+    <button id="themeLight" type="button" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button id="langZh" type="button" aria-pressed="true">中文</button>
+    <button id="langEn" type="button" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Size</span>
+  <div class="seg" role="group" aria-label="Size">
+    <button id="size375" type="button" aria-pressed="true">375×812</button>
+    <button id="size390" type="button" aria-pressed="false">390×844</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">联系人页：让身份、地址、备注各归其位。</span><span class="en">Contact page: identity, address and note each in their place.</span></h1>
+    <p class="zh">当前联系人页把头像、昵称与短地址放进同一张卡，下面的「地址」行却只有标签和「复制地址」按钮、没有地址本体。定稿方案 A 把居中身份头部、地址卡、备注卡拆开，让地址可见、可选中、可验证，也让复制按钮紧挨着它所复制的内容。</p>
+    <p class="en">The current Contact page packs avatar, nickname and short address into one card, then leaves an “Address” row with only a label and Copy button — no address body. Plan A separates the centered identity header, address card and note card so the address is visible, selectable and verifiable, with Copy right beside what it copies.</p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>375×812</strong> / <strong>390×844</strong></span>
+      <span class="meta-chip"><span class="zh">浅色 / 深色</span><span class="en">Light / Dark</span></span>
+      <span class="meta-chip"><span class="zh">中文 / English</span><span class="en">English / 中文</span></span>
+      <span class="meta-chip"><span class="zh">D32 语义 token · 触控 ≥44 / 48</span><span class="en">D32 semantic tokens · touch ≥44 / 48</span></span>
+    </div>
+  </section>
+
+  <section class="section" id="compare">
+    <h2><span class="zh">1 · 现状 vs 定稿方案 A</span><span class="en">1 · Current vs final Plan A</span></h2>
+    <p class="lede"><span class="zh">现状：地址行空壳、身份与地址混排、地址区无卡片容器。定稿 A：开放居中身份头部（仅头像 + 昵称）+ 独立地址卡（完整地址 + 复制按钮 + 状态反馈）+ 独立备注卡。</span><span class="en">Current: empty address row, identity and address mixed together, address block without a card container. Final A: open centered identity header (avatar + nickname only) + separate address card (full address + Copy + status feedback) + separate note card.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag warn">Current</span><h3><span class="zh">现状（问题示意）</span><span class="en">Current (problems)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">联系人</span><span class="en">Contact</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="old-profile-row">
+              <span class="old-avatar"><svg viewBox="0 0 96 96" aria-hidden="true"><defs><linearGradient id="av1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9cc9e8"/><stop offset="1" stop-color="#eaf4fb"/></linearGradient></defs><rect width="96" height="96" fill="url(#av1)"/><path d="M0 72l22-30 15 20 18-36 26 38 15-18v50H0z" fill="#55708c"/><path d="M30 62l25-48 20 31-13 17-9-9-9 11z" fill="#f4f8fb"/><path d="M0 80l26-22 18 16 18-12 34 22v12H0z" fill="#3d586f"/></svg></span>
+              <span><span class="old-name">OtisTest0337</span><br><span class="old-short">KL1QYPVVCRMM...7XEYV</span></span>
+            </div>
+            <div class="old-address">
+              <span class="card-label"><span class="zh">地址</span><span class="en">Address</span><span class="callout">P0</span></span>
+              <button class="secondary" type="button"><span class="zh">复制地址</span><span class="en">Copy address</span></button>
+            </div>
+            <div class="old-note-card">
+              <span class="card-label"><span class="zh">备注</span><span class="en">Note</span></span>
+              <span class="note-value"><span class="zh">暂无备注</span><span class="en">No note</span></span>
+              <button class="secondary" type="button"><span class="zh">编辑</span><span class="en">Edit</span></button>
+            </div>
+            <p class="old-hint"><span class="zh">最多 64 个字符，仅你可见；留空即删除。</span><span class="en">Up to 64 characters, only you can see it. Leave it empty to remove it.</span></p>
+          </div>
+        </div></div></div>
+        <div class="issue-box">
+          <h4><span class="zh">问题清单</span><span class="en">Issues</span></h4>
+          <ol>
+            <li><span class="zh"><strong>地址行没有地址本体</strong>（P0）：标签与复制按钮之间为空，无法验证复制内容，复制失败也无法手动选中。</span><span class="en"><strong>No address body</strong> (P0): the label and Copy button are separated by nothing; users cannot verify what they copy or select it manually on failure.</span></li>
+            <li><span class="zh"><strong>身份与地址混排 / 重复</strong>（P1）：头像卡里出现短地址，下方又有「地址」行。</span><span class="en"><strong>Identity and address mixed / duplicated</strong> (P1): the avatar card carries a short address while an Address row sits below.</span></li>
+            <li><span class="zh"><strong>容器语言不一致</strong>（P1）：首卡、裸地址行、备注卡三种层级。</span><span class="en"><strong>Inconsistent containers</strong> (P1): first card, bare address row and note card use three visual languages.</span></li>
+            <li><span class="zh"><strong>复制反馈语义弱</strong>（P2）：空 <code>role=alert</code> 常驻，成功/失败反馈不清晰。</span><span class="en"><strong>Weak copy feedback</strong> (P2): an empty <code>role=alert</code> is always mounted; success/failure is unclear.</span></li>
+          </ol>
+          <p class="specimen-note" style="margin-top:10px"><span class="zh">来源：`62e95b9` 初始曾显示完整地址；`2897bc4` 按 P1-2 移除 <code>settings-address-value</code> 并把短地址移入头部卡片，孤立「地址」标签是删值后遗留；历史原型只有身份卡 + Copy address 行，无独立 Address 标签。</span><span class="en">History: `62e95b9` first showed the full address; `2897bc4` removed <code>settings-address-value</code> per P1-2 and moved the short address into the header card, leaving the orphan Address label. The old prototype only had identity + Copy address, with no standalone Address label.</span></p>
+        </div>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Final · A</span><h3><span class="zh">定稿方案 A（可交互）</span><span class="en">Final Plan A (interactive)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen" id="phoneA">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">联系人</span><span class="en">Contact</span></h1><span></span></div>
+          <div class="scroll" id="screenA"></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">点「复制地址」看状态反馈；点「编辑」体验备注编辑。地址完整展示、可选中，复制仍写入规范小写 <code>kl1…</code>。</span><span class="en">Tap Copy address to see feedback; tap Edit to try note editing. The full address is visible and selectable; Copy still writes canonical lowercase <code>kl1…</code>.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="alternatives">
+    <h2><span class="zh">2 · 未采用的备选（留档）</span><span class="en">2 · Alternatives not adopted (archive)</span></h2>
+    <p class="lede"><span class="zh">用户已拍板方案 A：B 与 C 均未采用，以下仅留作对照。B 为「严格脱敏优先」：默认只显示短地址，点按展开完整地址；C 为「完整动作版」：把举报/屏蔽也放进联系人页底部。</span><span class="en">The user chose Plan A; B and C are not adopted and remain for reference only. B is privacy-first: short address by default, tap to reveal the full address. C is the full-actions variant: Report and Block also live at the bottom of the contact page.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">Not adopted · B</span><h3><span class="zh">B · 脱敏短地址 + 按需展开</span><span class="en">B · Masked short address + reveal</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen" id="phoneB">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">联系人</span><span class="en">Contact</span></h1><span></span></div>
+          <div class="scroll" id="screenB"></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">未采用：延续「仅账号页展示完整地址」的严格口径，但多一次点按才能验证；复制仍直接复制完整地址。</span><span class="en">Not adopted: keeps the strict “full address only on your own account page” rule, at the cost of one extra tap to verify; Copy still copies the full address.</span></p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">Not adopted · C</span><h3><span class="zh">C · 底部增加「安全」卡（可选）</span><span class="en">C · Bottom Safety card (optional)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">联系人</span><span class="en">Contact</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="contact-hero">
+              <span class="avatar"><svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" fill="url(#av1)"/><path d="M0 72l22-30 15 20 18-36 26 38 15-18v50H0z" fill="#55708c"/><path d="M30 62l25-48 20 31-13 17-9-9-9 11z" fill="#f4f8fb"/><path d="M0 80l26-22 18 16 18-12 34 22v12H0z" fill="#3d586f"/></svg></span>
+              <p class="contact-name">OtisTest0337</p>
+            </div>
+            <div class="card">
+              <div class="card-head"><span class="card-label"><span class="zh">地址</span><span class="en">Address</span></span><button class="secondary" type="button"><svg class="ic sm"><use href="#i-copy"/></svg><span class="zh">复制地址</span><span class="en">Copy address</span></button></div>
+              <p class="address-value">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYV</p>
+            </div>
+            <div class="card">
+              <div class="note-row"><span class="note-label"><span class="zh">备注</span><span class="en">Note</span></span><span class="note-value"><span class="zh">暂无备注</span><span class="en">No note</span></span><button class="secondary" type="button"><span class="zh">编辑</span><span class="en">Edit</span></button></div>
+            </div>
+            <p class="note-hint"><span class="zh">最多 64 个字符，仅你可见；留空即删除。</span><span class="en">Up to 64 characters, only you can see it. Leave it empty to remove it.</span></p>
+            <div class="card">
+              <div class="note-row" style="justify-content:space-between"><span class="card-label" style="color:var(--text)"><span class="zh">举报此会话</span><span class="en">Report conversation</span></span><span class="note-value">›</span></div>
+              <div class="note-row" style="justify-content:space-between;border-top:1px solid var(--line);margin-top:4px;padding-top:4px"><span class="card-label" style="color:var(--danger-ink)"><span class="zh">屏蔽</span><span class="en">Block</span></span><span class="note-value">›</span></div>
+            </div>
+          </div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">未采用：与 <code>⋯</code> 会话菜单重复，破坏性操作进入资料页。用户已拍板举报/屏蔽留在会话菜单。</span><span class="en">Not adopted: duplicates the <code>⋯</code> chat menu and puts destructive actions on a profile page; the user ruled that Report/Block stay in the chat menu.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="decisions">
+    <h2><span class="zh">3 · 已拍板定稿（2026-12-21）</span><span class="en">3 · Final decisions (2026-12-21)</span></h2>
+    <div class="decision-grid">
+      <div class="decision-card">
+        <div class="q">Q1</div>
+        <h4><span class="zh">Q1 地址展示：已拍板完整展示</span><span class="en">Q1 Address display: full address approved</span></h4>
+        <p><span class="zh"><strong>定稿 A</strong>：联系人页地址卡常驻完整地址（公开标识，可选中、可验证、可折行）；严格口径放宽为「账号页 + 首启 Done + 联系人页地址卡」。B（默认短地址 + 点按展开）未采用。</span><span class="en"><strong>Final A</strong>: the contact address card always shows the full address (public identifier, selectable, verifiable, wraps); the strict rule now covers “account page + onboarding Done + contact address card”. B (short by default + reveal) is not adopted.</span></p>
+      </div>
+      <div class="decision-card">
+        <div class="q">Q2</div>
+        <h4><span class="zh">Q2 举报 / 屏蔽：已拍板留在会话菜单</span><span class="en">Q2 Report / Block: stay in chat menu</span></h4>
+        <p><span class="zh"><strong>定稿</strong>：举报 / 屏蔽不进入联系人页，继续留在会话 <code>⋯</code> 菜单，避免重复与误触；C（底部「安全」卡）未采用。</span><span class="en"><strong>Final</strong>: Report / Block do not appear on the contact page and stay in the chat <code>⋯</code> menu to avoid duplication and accidental taps; C (bottom Safety card) is not adopted.</span></p>
+      </div>
+      <div class="decision-card">
+        <div class="q">Q3</div>
+        <h4><span class="zh">Q3 身份头部：已拍板居中开放头部</span><span class="en">Q3 Identity header: centered open header</span></h4>
+        <p><span class="zh"><strong>定稿</strong>：居中开放头部（头像 + 昵称，无卡片边框），不放短地址；长昵称折行允许、不截断。旧左对齐白卡未采用。</span><span class="en"><strong>Final</strong>: centered open header (avatar + nickname, no card border) with no short address; long nicknames may wrap and are not truncated. The old left-aligned card is not adopted.</span></p>
+      </div>
+    </div>
+
+    <div class="section" style="padding-top:22px">
+      <h2 style="font-size:18px;margin:0 0 12px"><span class="zh">方案 A 规范摘要</span><span class="en">Plan A spec summary</span></h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th><span class="zh">区域 / 项</span><span class="en">Area / item</span></th><th><span class="zh">规范</span><span class="en">Spec</span></th></tr></thead>
+          <tbody>
+            <tr><td><span class="zh">身份头部</span><span class="en">Identity header</span></td><td><span class="zh">居中头像 96 + 昵称 20/650；不放地址；无昵称时按既有规则以短地址作为名称回退；长昵称折行允许、不截断</span><span class="en">Centered 96 avatar + 20/650 nickname; no address; falls back to short address as name when no nickname exists; long nicknames wrap and are not truncated</span></td></tr>
+            <tr><td><span class="zh">地址卡 / 短地址</span><span class="en">Address card / short address</span></td><td><span class="zh">短地址与地址/复制行<strong>分离</strong>：删除孤立「地址」标签行，身份头部不再放短地址（仅无昵称时作名称回退）；地址卡完整展示大写等宽 13/1.65、<code>overflow-wrap:anywhere</code> 可折行、可长按选中；复制写入规范小写 <code>kl1…</code></span><span class="en">Short address and address/copy row are <strong>separated</strong>: orphan “Address” label removed, short address off the header (only a no-nickname name fallback); card shows the full uppercase monospace address 13/1.65 with <code>overflow-wrap:anywhere</code>, selectable; Copy writes canonical lowercase <code>kl1…</code></span></td></tr>
+            <tr><td><span class="zh">复制按钮 / 反馈</span><span class="en">Copy button / feedback</span></td><td><span class="zh">地址卡标题行右侧带复制图标的次按钮（≥44 / 48，不用原型整行 <code>dock-row</code>）；反馈统一为卡内内联 <code>role=status</code> 条件渲染（取代原型 toast / 实现 inline 不一致；非法/失败可复用 status），2400ms 清空</span><span class="en">Secondary button with copy icon at the address card header’s right (≥44 / 48, not the old full-row <code>dock-row</code>); feedback unified as inline <code>role=status</code> inside the card rendered only when present (replaces prototype toast / implementation inline mismatch), cleared after 2400ms</span></td></tr>
+            <tr><td><span class="zh">备注卡</span><span class="en">Note card</span></td><td><span class="zh">显示/编辑两态保持；64 标量校验、乐观保存失败回滚、成功 toast、焦点恢复与键盘避让不变；说明保留在卡片外</span><span class="en">View/edit states unchanged; 64-scalar validation, optimistic save with rollback, saved toast, focus restore and keyboard avoidance unchanged; hint stays outside the card</span></td></tr>
+            <tr><td><span class="zh">安全与隐私</span><span class="en">Security &amp; privacy</span></td><td><span class="zh">地址是公开标识，不是助记词/私钥；本页不新增 FLAG_SECURE 或二维码；备注仅本地存储不上传</span><span class="en">Address is a public identifier, not a mnemonic or key; no new FLAG_SECURE or QR here; notes stay local and are never uploaded</span></td></tr>
+            <tr><td><span class="zh">形态 / 平台</span><span class="en">Form / platforms</span></td><td><span class="zh">保留整页结构（不改底部 sheet，沿用既有裁定）；共享 UI 单实现，iOS/Android 同受影响同修复；触控热区 44pt / 48dp；浅/深色 D32 token；返回与备注键盘行为沿用现有实现</span><span class="en">Keep the full page (not a bottom sheet, per existing ruling); one shared UI implementation for both iOS and Android; 44pt / 48dp touch targets; D32 light/dark tokens; back and note keyboard behavior unchanged</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="zh">配套规格：<code>docs/design/contact-hifi-20261221.md</code> · 交互基线：<code>docs/design/ui.md</code> §2.12 / §2.15 · 本文件为只读高保真定稿（用户 2026-12-21 已拍板方案 A），不改实现代码；实现交共享 UI 并按定稿文档进行。</div>
+    <div class="en">Spec: <code>docs/design/contact-hifi-20261221.md</code> · Baseline: <code>docs/design/ui.md</code> §2.12 / §2.15 · Read-only high-fidelity final (Plan A approved 2026-12-21); no implementation code here; implementation follows the final spec.</div>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const SHORT = 'KL1QYPVVCRMM…7XEYV';
+  const FULL = 'KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYV';
+  const state = {
+    copied: '',
+    note: '',
+    editing: false,
+    draft: '',
+    noteError: '',
+    savedToast: '',
+    revealB: false,
+    bCopied: '',
+  };
+  let copyTimer = null;
+  let toastTimer = null;
+
+  function lang() { return html.getAttribute('data-lang') === 'en' ? 'en' : 'zh'; }
+  function L(zh, en) { return lang() === 'en' ? en : zh; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function icon(name, cls) { return '<svg class="ic ' + (cls || '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>'; }
+  const avatarSVG = '<svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" fill="url(#av1)"/><path d="M0 72l22-30 15 20 18-36 26 38 15-18v50H0z" fill="#55708c"/><path d="M30 62l25-48 20 31-13 17-9-9-9 11z" fill="#f4f8fb"/><path d="M0 80l26-22 18 16 18-12 34 22v12H0z" fill="#3d586f"/></svg>';
+
+  function statusHTML(text, cls) {
+    return text ? '<p class="inline-status ' + (cls || '') + '" role="status" aria-live="polite">' + esc(text) + '</p>' : '';
+  }
+
+  function renderA() {
+    const el = document.getElementById('screenA');
+    if (!el) return;
+    const noteText = state.note ? esc(state.note) : L('暂无备注', 'No note');
+    const noteHTML = state.editing
+      ? '<div class="card"><div class="note-form">' +
+          '<label class="card-label" for="noteA">' + esc(L('备注', 'Note')) + '</label>' +
+          '<input id="noteA" class="note-input" type="text" maxlength="128" autocomplete="off" spellcheck="false" value="' + esc(state.draft) + '" placeholder="' + esc(L('添加备注', 'Add a note')) + '">' +
+          '<div class="note-count">' + Array.from(state.draft.trim()).length + '/64</div>' +
+          (state.noteError ? '<p class="note-error" role="alert">' + esc(state.noteError) + '</p>' : '') +
+          '<div class="form-actions">' +
+            '<button class="secondary" type="button" data-act="note-cancel">' + esc(L('取消', 'Cancel')) + '</button>' +
+            '<button class="primary" type="button" data-act="note-save"' + (Array.from(state.draft.trim()).length > 64 ? ' disabled' : '') + '>' + esc(L('保存', 'Save')) + '</button>' +
+          '</div>' +
+        '</div></div>'
+      : '<div class="card"><div class="note-row">' +
+          '<span class="note-label">' + esc(L('备注', 'Note')) + '</span>' +
+          '<span class="note-value' + (state.note ? ' set' : '') + '">' + noteText + '</span>' +
+          '<button class="secondary" type="button" data-act="note-edit">' + esc(L('编辑', 'Edit')) + '</button>' +
+        '</div></div>';
+
+    el.innerHTML =
+      '<div class="contact-hero">' +
+        '<span class="avatar">' + avatarSVG + '</span>' +
+        '<p class="contact-name">OtisTest0337</p>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-head">' +
+          '<span class="card-label">' + esc(L('地址', 'Address')) + '</span>' +
+          '<button class="secondary" type="button" data-act="copy">' + icon('copy', 'sm') + '<span style="vertical-align:middle;margin-left:4px">' + esc(L('复制地址', 'Copy address')) + '</span></button>' +
+        '</div>' +
+        '<p class="address-value">' + FULL + '</p>' +
+        statusHTML(state.copied) +
+      '</div>' +
+      noteHTML +
+      '<p class="note-hint">' + esc(L('最多 64 个字符，仅你可见；留空即删除。', 'Up to 64 characters, only you can see it. Leave it empty to remove it.')) + '</p>' +
+      (state.savedToast ? '<div class="toast" role="status" aria-live="polite">' + esc(state.savedToast) + '</div>' : '');
+
+    const input = document.getElementById('noteA');
+    if (input) {
+      input.addEventListener('input', () => {
+        state.draft = input.value;
+        renderA();
+        const again = document.getElementById('noteA');
+        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+      });
+    }
+  }
+
+  function renderB() {
+    const el = document.getElementById('screenB');
+    if (!el) return;
+    const addr = state.revealB ? FULL : SHORT;
+    el.innerHTML =
+      '<div class="contact-hero">' +
+        '<span class="avatar">' + avatarSVG + '</span>' +
+        '<p class="contact-name">OtisTest0337</p>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-head">' +
+          '<span class="card-label">' + esc(L('地址', 'Address')) + '</span>' +
+          '<button class="secondary" type="button" data-act="copy-b">' + icon('copy', 'sm') + '<span style="vertical-align:middle;margin-left:4px">' + esc(L('复制地址', 'Copy address')) + '</span></button>' +
+        '</div>' +
+        '<p class="address-value">' + addr + '</p>' +
+        '<button class="secondary" type="button" data-act="reveal-b" style="margin-top:10px;width:100%">' + icon('eye', 'sm') + '<span style="vertical-align:middle;margin-left:5px">' + esc(state.revealB ? L('收起完整地址', 'Hide full address') : L('显示完整地址', 'Show full address')) + '</span></button>' +
+        statusHTML(state.bCopied) +
+      '</div>' +
+      '<div class="card"><div class="note-row">' +
+        '<span class="note-label">' + esc(L('备注', 'Note')) + '</span>' +
+        '<span class="note-value">' + esc(L('暂无备注', 'No note')) + '</span>' +
+        '<button class="secondary" type="button">' + esc(L('编辑', 'Edit')) + '</button>' +
+      '</div></div>' +
+      '<p class="note-hint">' + esc(L('最多 64 个字符，仅你可见；留空即删除。', 'Up to 64 characters, only you can see it. Leave it empty to remove it.')) + '</p>';
+  }
+
+  function render() { renderA(); renderB(); }
+
+  document.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-act]');
+    if (!btn) return;
+    const act = btn.getAttribute('data-act');
+    if (act === 'copy' || act === 'copy-b') {
+      if (act === 'copy') {
+        state.copied = L('地址已复制。', 'Address copied.');
+        if (copyTimer) clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => { state.copied = ''; renderA(); }, 2400);
+      } else {
+        state.bCopied = L('地址已复制。', 'Address copied.');
+        if (copyTimer) clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => { state.bCopied = ''; renderB(); }, 2400);
+      }
+      render();
+    } else if (act === 'reveal-b') {
+      state.revealB = !state.revealB;
+      renderB();
+    } else if (act === 'note-edit') {
+      state.editing = true;
+      state.draft = state.note;
+      state.noteError = '';
+      renderA();
+      const input = document.getElementById('noteA');
+      if (input) input.focus();
+    } else if (act === 'note-cancel') {
+      state.editing = false;
+      state.draft = state.note;
+      state.noteError = '';
+      renderA();
+    } else if (act === 'note-save') {
+      const trimmed = state.draft.trim();
+      const count = Array.from(trimmed).length;
+      if (count > 64) { state.noteError = L('备注不能超过 64 个字符。', 'Use 64 characters or fewer.'); renderA(); return; }
+      state.note = trimmed;
+      state.editing = false;
+      state.noteError = '';
+      state.savedToast = L('备注已保存。', 'Note saved.');
+      renderA();
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { state.savedToast = ''; renderA(); }, 2400);
+    }
+  });
+
+  function setTheme(theme) {
+    html.setAttribute('data-theme', theme);
+    document.getElementById('themeDark').setAttribute('aria-pressed', String(theme === 'dark'));
+    document.getElementById('themeLight').setAttribute('aria-pressed', String(theme === 'light'));
+  }
+  function setLang(code) {
+    html.setAttribute('data-lang', code);
+    html.setAttribute('lang', code === 'zh' ? 'zh-Hans' : 'en');
+    document.getElementById('langZh').setAttribute('aria-pressed', String(code === 'zh'));
+    document.getElementById('langEn').setAttribute('aria-pressed', String(code === 'en'));
+    render();
+  }
+  function setSize(size) {
+    html.setAttribute('data-size', size);
+    document.getElementById('size375').setAttribute('aria-pressed', String(size === '375'));
+    document.getElementById('size390').setAttribute('aria-pressed', String(size === '390'));
+  }
+
+  document.getElementById('themeDark').addEventListener('click', () => setTheme('dark'));
+  document.getElementById('themeLight').addEventListener('click', () => setTheme('light'));
+  document.getElementById('langZh').addEventListener('click', () => setLang('zh'));
+  document.getElementById('langEn').addEventListener('click', () => setLang('en'));
+  document.getElementById('size375').addEventListener('click', () => setSize('375'));
+  document.getElementById('size390').addEventListener('click', () => setSize('390'));
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('theme') === 'light') setTheme('light');
+  if (params.get('lang') === 'en') setLang('en');
+  if (params.get('size') === '390') setSize('390');
+  render();
+})();
+</script>
+</body>
+</html>

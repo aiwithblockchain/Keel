@@ -24,6 +24,7 @@ const DEFAULT_CAPS: VoiceRouteCapabilities = {
 };
 
 interface FakeOptions {
+  kind?: string;
   caps?: Partial<VoiceRouteCapabilities> | "missing" | "reject";
   capabilitiesImpl?: () => Promise<VoiceRouteCapabilities>;
   setRouteMissing?: boolean;
@@ -41,7 +42,7 @@ function createFake(options: FakeOptions = {}) {
   let releaseCalls = 0;
   let capabilitiesCalls = 0;
 
-  const platform: Record<string, unknown> = { kind: "ios" };
+  const platform: Record<string, unknown> = { kind: options.kind ?? "ios" };
   if (options.capabilitiesImpl) {
     const capabilitiesImpl = options.capabilitiesImpl;
     platform.getVoiceRouteCapabilities = async () => {
@@ -157,6 +158,36 @@ test("missing capabilities degrade to speaker-only without route calls", async (
     applied: false,
     hintKey: null,
   });
+});
+
+test("Android without voice routing plays on speaker with controls hidden", async () => {
+  const fake = createFake({ kind: "android", caps: { supported: false } });
+  const session = makeSession(fake);
+  await session.start();
+  let snap = session.getSnapshot();
+  assert.equal(snap.supported, false);
+  assert.equal(snap.route, null);
+  assert.equal(snap.toggleVisible, false);
+  assert.equal(snap.proximityEnabled, false);
+  assert.equal(snap.shieldVisible, false);
+  assert.deepEqual(await session.beginAttempt({ resume: false }), {
+    ok: true,
+    route: "speaker",
+  });
+  assert.equal(session.getSnapshot().route, "speaker");
+  assert.equal(fake.setCalls.length, 0);
+  assert.equal(fake.proximityCalls.length, 0);
+  session.markPlaying();
+  snap = session.getSnapshot();
+  assert.equal(snap.route, "speaker");
+  assert.equal(snap.toggleVisible, false);
+  assert.equal(snap.proximityEnabled, false);
+  assert.deepEqual(await session.toggleRoute(), {
+    applied: false,
+    hintKey: null,
+  });
+  assert.equal(fake.setCalls.length, 0);
+  assert.equal(fake.proximityCalls.length, 0);
 });
 
 test("capability failure falls back but still subscribes and unsubscribes", async () => {

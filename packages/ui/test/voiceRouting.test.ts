@@ -96,6 +96,17 @@ test("devices without an earpiece or route support play on speaker", () => {
   }
 });
 
+test("unsupported route control hides the toggle and proximity fallback", () => {
+  const unsupported = env({ supported: false, phase: "starting" });
+  assert.equal(effectiveRoute(unsupported), "speaker");
+  assert.equal(showRouteToggle(unsupported), false);
+  assert.equal(shouldEnableProximity(unsupported), false);
+  const plan = planRouteToggle(unsupported, { manualRoute: "default" });
+  assert.deepEqual(plan.state, { manualRoute: "default" });
+  assert.equal(plan.apply, null);
+  assert.equal(plan.hintKey, null);
+});
+
 test("no route is held outside starting and playing", () => {
   for (const phase of ["idle", "downloading", "paused", "ended", "failed"] as const) {
     assert.equal(isActivePhase(phase), false);

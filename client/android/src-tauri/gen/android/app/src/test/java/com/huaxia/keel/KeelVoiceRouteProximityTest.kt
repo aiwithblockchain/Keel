@@ -26,21 +26,40 @@ class KeelVoiceRouteProximityTest {
     }
 
     @Test
-    fun sensingConditionIgnoresActiveRouteSoSpeakerModeStillRegisters() {
+    fun proximityIsNeverEnabledWhileVoiceRoutingIsUnsupported() {
         val base = ProximityInputs(
+            supported = false,
             active = true,
             hasEarpiece = true,
             hasProximitySensor = true,
             external = "none",
             foreground = true,
             sessionActive = true,
-            activeRoute = "speaker",
+            activeRoute = "earpiece",
+        )
+        assertFalse(base.allowed())
+        assertFalse(base.copy(activeRoute = "speaker").allowed())
+        assertFalse(VOICE_ROUTE_SUPPORTED)
+    }
+
+    @Test
+    fun proximityRequiresSupportedEarpieceRouteAndAllOtherConditions() {
+        val base = ProximityInputs(
+            supported = true,
+            active = true,
+            hasEarpiece = true,
+            hasProximitySensor = true,
+            external = "none",
+            foreground = true,
+            sessionActive = true,
+            activeRoute = "earpiece",
         )
         assertTrue(base.allowed())
-        assertTrue(base.copy(activeRoute = "earpiece").allowed())
+        assertFalse(base.copy(activeRoute = "speaker").allowed())
 
+        assertFalse(base.copy(supported = false).allowed())
         assertFalse(base.copy(active = false).allowed())
-        assertFalse(base.copy(hasEarpiece = false, activeRoute = "speaker").allowed())
+        assertFalse(base.copy(hasEarpiece = false).allowed())
         assertFalse(base.copy(hasProximitySensor = false).allowed())
         assertFalse(base.copy(external = "wired").allowed())
         assertFalse(base.copy(external = "bluetooth").allowed())
@@ -148,6 +167,7 @@ class KeelVoiceRouteProximityTest {
 }
 
 private data class ProximityInputs(
+    val supported: Boolean,
     val active: Boolean,
     val hasEarpiece: Boolean,
     val hasProximitySensor: Boolean,
@@ -158,6 +178,7 @@ private data class ProximityInputs(
 ) {
     fun allowed(): Boolean =
         shouldEnableProximity(
+            supported = supported,
             active = active,
             hasEarpiece = hasEarpiece,
             hasProximitySensor = hasProximitySensor,

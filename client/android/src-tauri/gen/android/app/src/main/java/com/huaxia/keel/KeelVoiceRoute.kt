@@ -26,6 +26,13 @@ internal const val VOICE_ROUTE_FAILED_SESSION = "session"
 internal const val VOICE_ROUTE_FAILED_ROUTE = "route"
 internal const val VOICE_ROUTE_FAILED_OTHER = "other"
 
+/**
+ * Scheme A hotfix: Android voice playback uses the system media route
+ * (MODE_NORMAL / STREAM_MUSIC) instead of forcing communication routing.
+ * Route control and proximity are reported unsupported to the shared UI.
+ */
+internal const val VOICE_ROUTE_SUPPORTED = false
+
 internal fun hasBuiltInEarpiece(deviceTypes: List<Int>): Boolean =
     deviceTypes.contains(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
 
@@ -100,7 +107,7 @@ internal fun planVoiceRoute(
     route == "earpiece" && !hasEarpiece ->
         VoiceRoutePlan(VoiceRoutePlanKind.FAIL, "none", external, VOICE_ROUTE_FAILED_UNAVAILABLE)
     else ->
-        VoiceRoutePlan(VoiceRoutePlanKind.APPLY_LOCAL, route, "none")
+        VoiceRoutePlan(VoiceRoutePlanKind.APPLY_LOCAL, "speaker", "none")
 }
 
 internal fun encodeSetRouteReply(plan: VoiceRoutePlan): String =
@@ -220,10 +227,6 @@ internal fun planExternalDisconnect(
     }
 }
 
-/** setMode() can be silently rejected (missing permission); confirm by read-back. */
-internal fun communicationModeConfirmed(mode: Int): Boolean =
-    mode == AudioManager.MODE_IN_COMMUNICATION
-
 internal const val PROXIMITY_IGNORE_INITIAL_MS = 500L
 internal const val PROXIMITY_DEBOUNCE_MS = 120L
 internal const val PROXIMITY_MAX_WAIT_MS = 250L
@@ -247,12 +250,13 @@ internal fun isNearProximityEvent(values: FloatArray, maxRange: Float): Boolean 
 }
 
 /**
- * Proximity sensing registration rule. Deliberately independent of which local
- * route is active: with manual speaker output the UI still wants sensing (near
- * blanks the screen and the UI switches to earpiece). Requires an active voice
- * session, foreground handset with a proximity sensor, and no external device.
+ * Proximity sensing registration rule. Disabled while voice routing is
+ * unsupported and for the speaker-only media route; only an explicitly
+ * supported earpiece route on a foreground handset with no external device
+ * may enable sensing.
  */
 internal fun shouldEnableProximity(
+    supported: Boolean,
     active: Boolean,
     hasEarpiece: Boolean,
     hasProximitySensor: Boolean,
@@ -261,13 +265,14 @@ internal fun shouldEnableProximity(
     sessionActive: Boolean,
     activeRoute: String?,
 ): Boolean =
-    active &&
+    supported &&
+        activeRoute == "earpiece" &&
+        active &&
         hasEarpiece &&
         hasProximitySensor &&
         external == "none" &&
         foreground &&
-        sessionActive &&
-        activeRoute != null
+        sessionActive
 
 /**
  * Proximity edge gate with a fake-clock-friendly API: ignores samples during
@@ -409,7 +414,7 @@ object KeelVoiceRoute {
                         false
                     }
                 encodeVoiceCapabilities(
-                    supported = true,
+                    supported = VOICE_ROUTE_SUPPORTED,
                     formFactor = if (hasEarpiece) "handset" else "tablet",
                     hasEarpiece = hasEarpiece,
                     hasProximity = hasProximity,
@@ -507,9 +512,9 @@ object KeelVoiceRoute {
     @JvmStatic
     fun onAppBackgrounded() {
         if (isMainThread()) {
-            releaseOnMain(emitSuspended = true)
+            onAppBackgroundedOnMain()
         } else {
-            mainHandler.post { releaseOnMain(emitSuspended = true) }
+            mainHandler.post { onAppBackgroundedOnMain() }
         }
     }
 
@@ -523,7 +528,13 @@ object KeelVoiceRoute {
         }
     }
 
+    private fun onAppBackgroundedOnMain() {
+        stopForcedRouteOnMain()
+        releaseOnMain(emitSuspended = true)
+    }
+
     private fun onAppDetachedOnMain() {
+        stopForcedRouteOnMain()
         releaseOnMain(emitSuspended = false)
         stopProximityOnMain()
         unregisterDeviceCallback(audioManager)
@@ -536,6 +547,7 @@ object KeelVoiceRoute {
             KeelPlatform.activity()?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 ?: return
         audioManager = audio
+        stopForcedRoute(audio)
         if (sessionActive) {
             reevaluateAudibility(audio)
         }
@@ -589,14 +601,9 @@ object KeelVoiceRoute {
             startAudibilityMonitor(audio)
             return encodeSetRouteReply(plan)
         }
-        if (!applyLocalRoute(audio, plan.appliedRoute)) {
-            releaseOnMain(emitSuspended = false)
-            return encodeSetRouteReply(
-                VoiceRoutePlan(VoiceRoutePlanKind.FAIL, "none", external, VOICE_ROUTE_FAILED_ROUTE),
-            )
-        }
+        stopForcedRoute(audio)
         registerDeviceCallback(audio)
-        activeRoute = plan.appliedRoute
+        activeRoute = "speaker"
         sessionActive = true
         syncProximityOnMain()
         startAudibilityMonitor(audio)
@@ -724,6 +731,7 @@ object KeelVoiceRoute {
             }
         val allowed =
             shouldEnableProximity(
+                supported = VOICE_ROUTE_SUPPORTED,
                 active = true,
                 hasEarpiece = hasBuiltInEarpiece(types),
                 hasProximitySensor = true,
@@ -839,32 +847,17 @@ object KeelVoiceRoute {
         proximityPowerManager = null
     }
 
-    @Suppress("DEPRECATION")
-    private fun applyLocalRoute(audio: AudioManager, route: String): Boolean =
-        try {
-            audio.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (!communicationModeConfirmed(audio.mode)) {
-                false
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val targetType =
-                    if (route == "earpiece") {
-                        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                    } else {
-                        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    }
-                val device = audio.availableCommunicationDevices.firstOrNull { it.type == targetType }
-                if (device == null) {
-                    false
-                } else {
-                    audio.setCommunicationDevice(device)
-                }
-            } else {
-                audio.isSpeakerphoneOn = route == "speaker"
-                audio.isSpeakerphoneOn == (route == "speaker")
-            }
-        } catch (_: Throwable) {
-            false
+    /** Scheme A: playback uses the system media route; nothing to force. */
+    private fun applyLocalRoute(): Boolean = true
+
+    private fun stopForcedRouteOnMain() {
+        val audio =
+            audioManager
+                ?: (KeelPlatform.activity()?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+        if (audio != null) {
+            stopForcedRoute(audio)
         }
+    }
 
     @Suppress("DEPRECATION")
     private fun stopForcedRoute(audio: AudioManager) {
@@ -945,8 +938,7 @@ object KeelVoiceRoute {
             planExternalDisconnect(
                 hasEarpiece = hasEarpiece,
                 sessionActive = sessionActive,
-                localApplied =
-                    sessionActive && applyLocalRoute(audio, if (hasEarpiece) "earpiece" else "speaker"),
+                localApplied = sessionActive && applyLocalRoute(),
             )
         if (sessionActive) {
             activeRoute = if (plan.emitRouteApplied) plan.fallbackRoute else null
@@ -961,8 +953,7 @@ object KeelVoiceRoute {
 
     private fun releaseOnMain(emitSuspended: Boolean) {
         val wasActive = sessionActive
-        val audio = audioManager
-        audio?.let { stopForcedRoute(it) }
+        stopForcedRouteOnMain()
         activeRoute = null
         sessionActive = false
         proximityRequested = false

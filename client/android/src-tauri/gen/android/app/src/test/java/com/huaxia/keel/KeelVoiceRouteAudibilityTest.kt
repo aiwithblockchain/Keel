@@ -104,6 +104,14 @@ class KeelVoiceRouteAudibilityTest {
     }
 
     @Test
+    fun mediaAudibilityRemainsIndependentOfUnsupportedRouteControl() {
+        assertFalse(VOICE_ROUTE_SUPPORTED)
+        assertTrue(audibilityFrom(5, false))
+        assertFalse(audibilityFrom(5, true))
+        assertFalse(audibilityFrom(0, false))
+    }
+
+    @Test
     fun recordingReleaseHelperIsIdempotentAndSwallowsFailures() {
         var calls = 0
         releaseVoiceRouteForRecording { calls += 1 }

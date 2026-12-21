@@ -422,7 +422,7 @@ test("voice unread dot and persisted played state follow the bubble contract", (
     /const voicePlayed =\s*!isVoiceAttachment \|\| mine\s*\? true\s*:/,
   );
   // IncomingVoice marks played before starting the download.
-  const click = slice(incoming, "onClick={() => {", "disabled={downloading || blocked}");
+  const click = slice(incoming, "const hint =", "disabled={blocked}");
   const mark = click.indexOf("onPlayed();");
   const download = click.indexOf("onDownload();");
   assert.match(click, /if \(!isOwn && !played\) \{\s*onPlayed\(\);/);
@@ -441,11 +441,60 @@ test("voice unread dot and persisted played state follow the bubble contract", (
   assert.match(styles, /\.voice-unread \{[\s\S]*?top: 5px;[\s\S]*?right: 6px;/);
 });
 
+test("prefetch and retry clicks keep play intent and autoPlay consumes it once", () => {
+  const click = slice(incoming, "const hint =", "disabled={blocked}");
+  const blockedGate = click.indexOf("if (blocked)");
+  const wantPlayAt = click.indexOf("wantPlay.current = true;");
+  const downloadingAt = click.indexOf("if (downloading)");
+  const markAt = click.indexOf("onPlayed();");
+  const downloadAt = click.indexOf("onDownload();");
+  assert.ok(blockedGate >= 0 && wantPlayAt > blockedGate);
+  assert.ok(
+    downloadingAt > wantPlayAt,
+    "play intent is recorded even while a prefetch is downloading",
+  );
+  assert.ok(markAt > wantPlayAt && markAt < downloadingAt);
+  assert.ok(downloadingAt < downloadAt, "download is only requested when idle");
+  assert.match(click, /if \(downloading\) \{\s*return;\s*\}/);
+  assert.match(incoming, /aria-busy=\{downloading \? true : undefined\}/);
+  assert.match(incoming, /disabled=\{blocked\}/);
+  assert.doesNotMatch(incoming, /disabled=\{downloading \|\| blocked\}/);
+  const retry = slice(incoming, 'if (state?.phase === "failed")', "const downloading =");
+  assert.match(
+    retry,
+    /onClick=\{\(\) => \{\s*wantPlay\.current = true;[\s\S]*?onPlayed\(\);[\s\S]*?onRetry\(\);/,
+  );
+  const autoProp = slice(incoming, "<VoicePlayer", "onLoadError={onLoadError}");
+  assert.match(autoProp, /autoPlay=\{wantPlay\.current\}/);
+  assert.match(
+    autoProp,
+    /onAutoPlayConsumed=\{\(\) => \{\s*wantPlay\.current = false;\s*\}\}/,
+  );
+  const autoEffect = slice(voice, "useEffect(() => {\n    if (!autoPlay)", "function toggle()");
+  assert.match(autoEffect, /onAutoPlayConsumed\?\.\(\);/);
+  const pendingGate = autoEffect.indexOf("if (playPending.current)");
+  const startAt = autoEffect.indexOf("startPlayback(audio);");
+  assert.ok(pendingGate >= 0 && startAt > pendingGate);
+  assert.match(autoEffect, /if \(playPending\.current\) \{\s*return;\s*\}/);
+  // Double taps cannot open a second attempt: both entry paths gate on the
+  // synchronous pending flag, and beginAttempt has one call site.
+  assert.equal((voice.match(/beginAttempt\(\{ resume \}\)/g) ?? []).length, 1);
+  const start = slice(voice, "function startPlayback(", "useEffect(() => {\n    if (!autoPlay)");
+  const pendingSet = start.indexOf("playPending.current = true;");
+  const begin = start.indexOf("await voice.session.beginAttempt");
+  assert.ok(pendingSet >= 0 && pendingSet < begin);
+  const okFalse = slice(start, "if (!result.ok) {", "audio.play().then(");
+  assert.match(
+    okFalse,
+    /playPending\.current = false;[\s\S]*?setStatus\("idle"\);\s*voice\.clearActive\(messageId\);/,
+  );
+});
+
 test("recording passes blocked to voice bubbles and ignores taps", () => {
   assert.match(chatScreenComponent, /const voiceBlocked = recording !== null \|\| recordStarting;/);
   assert.match(chatScreenComponent, /blocked=\{voiceBlocked\}/);
-  assert.match(incoming, /if \(downloading \|\| blocked\) \{\s*return;/);
-  assert.match(incoming, /disabled=\{downloading \|\| blocked\}/);
+  assert.match(incoming, /if \(blocked\) \{\s*return;/);
+  assert.match(incoming, /disabled=\{blocked\}/);
   assert.match(voice, /if \(starting \|\| blockedRef\.current\) \{\s*return;/);
   assert.match(voice, /disabled=\{starting \|\| blocked\}/);
 });

@@ -426,7 +426,11 @@ export function ChatScreen({
   const heldVoiceRef = useRef<Recording | null>(null);
   heldVoiceRef.current = heldVoice;
   const [voicePreviewPlaying, setVoicePreviewPlaying] = useState(false);
+  const [voicePreviewPending, setVoicePreviewPending] = useState(false);
+  const voicePreviewPendingRef = useRef(false);
   const voicePreviewAudio = useRef<HTMLAudioElement | null>(null);
+  const [voiceSendPending, setVoiceSendPending] = useState(false);
+  const voiceSendPendingRef = useRef(false);
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [attachPermissions, setAttachPermissions] = useState<{
@@ -685,8 +689,15 @@ export function ChatScreen({
   // A held voice draft may still be playing when the chat unmounts.
   useEffect(
     () => () => {
-      voicePreviewAudio.current?.pause();
+      const audio = voicePreviewAudio.current;
+      if (audio) {
+        audio.onplaying = null;
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+      }
       voicePreviewAudio.current = null;
+      voicePreviewPendingRef.current = false;
     },
     [],
   );
@@ -1081,28 +1092,72 @@ export function ChatScreen({
   }
 
   function stopVoicePreview() {
-    voicePreviewAudio.current?.pause();
+    voicePreviewPendingRef.current = false;
+    setVoicePreviewPending(false);
     setVoicePreviewPlaying(false);
+    const audio = voicePreviewAudio.current;
+    voicePreviewAudio.current = null;
+    if (audio) {
+      audio.onplaying = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.currentTime = 0;
+    }
   }
 
   function toggleVoicePreview() {
     if (!heldVoice || !media) {
       return;
     }
-    const audio = voicePreviewAudio.current ?? new Audio();
-    voicePreviewAudio.current = audio;
+    if (voiceSendPendingRef.current || voicePreviewPendingRef.current) {
+      return;
+    }
     if (voicePreviewPlaying) {
       stopVoicePreview();
       return;
     }
-    audio.src = media.displayUrl(heldVoice.path);
-    audio.onended = () => setVoicePreviewPlaying(false);
-    audio.currentTime = 0;
-    void audio.play().catch(() => setVoicePreviewPlaying(false));
+    const audio = voicePreviewAudio.current ?? new Audio();
+    voicePreviewAudio.current = audio;
+    voicePreviewPendingRef.current = true;
+    setVoicePreviewPending(true);
     setVoicePreviewPlaying(true);
+    const confirmPlaying = () => {
+      if (voicePreviewAudio.current !== audio) {
+        return;
+      }
+      voicePreviewPendingRef.current = false;
+      setVoicePreviewPending(false);
+      setVoicePreviewPlaying(true);
+    };
+    const failPreview = () => {
+      if (voicePreviewAudio.current !== audio) {
+        return;
+      }
+      stopVoicePreview();
+      setSendError(t.chat.voicePlaybackFailed);
+    };
+    audio.onplaying = confirmPlaying;
+    audio.onended = () => {
+      if (voicePreviewAudio.current !== audio) {
+        return;
+      }
+      stopVoicePreview();
+    };
+    audio.onerror = failPreview;
+    audio.src = media.displayUrl(heldVoice.path);
+    audio.currentTime = 0;
+    try {
+      void audio.play().then(confirmPlaying, failPreview);
+    } catch {
+      failPreview();
+    }
   }
 
   async function discardHeldVoice() {
+    if (voiceSendPendingRef.current) {
+      return;
+    }
     stopVoicePreview();
     setHeldVoice(null);
     await sessionRef.current?.releaseVoiceDraft();
@@ -1112,32 +1167,44 @@ export function ChatScreen({
     if (!online) {
       return;
     }
+    if (voiceSendPendingRef.current) {
+      return;
+    }
     if (!heldVoice) {
       return;
     }
-    if (!(await mediaGateAllows())) {
-      return;
-    }
-    if (!onlineRef.current) {
-      return;
-    }
+    voiceSendPendingRef.current = true;
+    setVoiceSendPending(true);
     const clip = heldVoice;
-    stopVoicePreview();
-    setHeldVoice(null);
-    const item = outboxQueue.enqueueVoice({
-      to: addressRef.current,
-      path: clip.path,
-      mime: clip.mime,
-      durationMs: clip.durationMs,
-      sizeBytes: clip.sizeBytes,
-    });
-    if (item.state === "failed") {
-      outboxQueue.discard(item.id);
-      setSendError(t.chat.voiceSendFailed);
-      return;
+    try {
+      if (!(await mediaGateAllows())) {
+        return;
+      }
+      if (heldVoiceRef.current !== clip || !onlineRef.current) {
+        return;
+      }
+      stopVoicePreview();
+      setHeldVoice(null);
+      const item = outboxQueue.enqueueVoice({
+        to: addressRef.current,
+        path: clip.path,
+        mime: clip.mime,
+        durationMs: clip.durationMs,
+        sizeBytes: clip.sizeBytes,
+      });
+      if (item.state === "failed") {
+        outboxQueue.discard(item.id);
+        setSendError(t.chat.voiceSendFailed);
+        return;
+      }
+      stickToBottom.current = true;
+      outboxQueue.resumeProbe();
+    } finally {
+      voiceSendPendingRef.current = false;
+      if (mounted.current) {
+        setVoiceSendPending(false);
+      }
     }
-    stickToBottom.current = true;
-    outboxQueue.resumeProbe();
   }
 
   async function sendImageDraft() {
@@ -3848,9 +3915,17 @@ export function ChatScreen({
               type="button"
               aria-label={membershipT.voiceDraftPlay}
               aria-pressed={voicePreviewPlaying}
+              disabled={voiceSendPending || voicePreviewPending}
+              aria-busy={voicePreviewPending ? true : undefined}
               onClick={toggleVoicePreview}
             >
-              {voicePreviewPlaying ? "■" : "▶"}
+              {voicePreviewPending ? (
+                <span className="msg-voice-spin" aria-hidden="true" />
+              ) : voicePreviewPlaying ? (
+                "■"
+              ) : (
+                "▶"
+              )}
             </button>
             <span className="voice-time mono">
               {formatVoiceDuration(heldVoice.durationMs)}
@@ -3860,7 +3935,8 @@ export function ChatScreen({
               <button
                 className="secondary"
                 type="button"
-                disabled={locked || !online}
+                disabled={locked || !online || voiceSendPending}
+                aria-busy={voiceSendPending ? true : undefined}
                 onClick={() => void sendHeldVoice()}
               >
                 {t.chat.send}
@@ -3868,6 +3944,7 @@ export function ChatScreen({
               <button
                 className="ghost"
                 type="button"
+                disabled={voiceSendPending}
                 onClick={() => void discardHeldVoice()}
               >
                 {membershipT.voiceDraftDelete}
@@ -4804,6 +4881,9 @@ function IncomingVoice({
         onPlayed={onPlayed}
         t={t}
         autoPlay={wantPlay.current}
+        onAutoPlayConsumed={() => {
+          wantPlay.current = false;
+        }}
         onLoadError={onLoadError}
       />
     );
@@ -4823,6 +4903,7 @@ function IncomingVoice({
             className="ghost"
             type="button"
             onClick={() => {
+              wantPlay.current = true;
               if (!isOwn && !played) {
                 onPlayed();
               }
@@ -4859,17 +4940,20 @@ function IncomingVoice({
       className="msg-voice"
       type="button"
       onClick={() => {
-        if (downloading || blocked) {
+        if (blocked) {
           return;
         }
+        wantPlay.current = true;
         if (!isOwn && !played) {
           onPlayed();
         }
-        wantPlay.current = true;
+        if (downloading) {
+          return;
+        }
         setPending(true);
         onDownload();
       }}
-      disabled={downloading || blocked}
+      disabled={blocked}
       aria-busy={downloading ? true : undefined}
     >
       {downloading ? (
@@ -4900,6 +4984,7 @@ function VoicePlayer({
   onPlayed,
   t,
   autoPlay = false,
+  onAutoPlayConsumed,
   onLoadError,
 }: {
   url: string;
@@ -4911,6 +4996,7 @@ function VoicePlayer({
   onPlayed: () => void;
   t: Strings;
   autoPlay?: boolean;
+  onAutoPlayConsumed?: () => void;
   onLoadError?: () => void;
 }) {
   const voice = useVoiceUi();
@@ -5149,12 +5235,16 @@ function VoicePlayer({
     if (!autoPlay) {
       return;
     }
+    onAutoPlayConsumed?.();
     const audio = audioRef.current;
     if (!audio) {
       return;
     }
     if (blockedRef.current) {
       setStatus("idle");
+      return;
+    }
+    if (playPending.current) {
       return;
     }
     attempted.current = true;

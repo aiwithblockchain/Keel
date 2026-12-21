@@ -124,13 +124,12 @@ test("save alerts follow their nodes across the editor lifecycle", () => {
     account,
     /<p className="lock-error" role="alert">\s*\{nicknameSaveError \|\| hint\}\s*<\/p>/,
   );
-  // Copy feedback is a polite status line on the account page and a resident
-  // alert on the contact page.
+  // Copy feedback is a polite status line on the account page and a
+  // conditional status line inside the contact address card.
   assert.match(account, /<p className="hint" role="status" aria-live="polite">/);
-  assert.match(
-    contact,
-    /<p className="hint" role="alert">\s*\{copyNotice\}\s*<\/p>/,
-  );
+  assert.match(contact, /\{copyNotice \? \(/);
+  assert.match(contact, /role="status" aria-live="polite"/);
+  assert.doesNotMatch(contact, /role="alert">\s*\{copyNotice/);
   assert.ok(!account.includes("hint ? ("));
   assert.ok(!contact.includes("hint ? ("));
 });

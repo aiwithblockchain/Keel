@@ -535,23 +535,6 @@ html.keel-keyboard-open .content.new-chat {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-.settings-address {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.settings-address-head {
-  align-items: center;
-  justify-content: space-between;
-}
-
-.settings-address-head .secondary {
-  width: auto;
-  padding: 8px 14px;
-  font-size: 13px;
-}
-
 .settings-address-value {
   margin: 0;
   font-size: 13px;
@@ -4275,7 +4258,7 @@ button.msg-voice-play:disabled {
   gap: 12px;
   padding: 12px 14px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 15px;
   background: var(--surface);
 }
 
@@ -4302,28 +4285,113 @@ button.msg-voice-play:disabled {
   font-size: 13px;
 }
 
-.profile-contact-head .profile-row-label {
-  display: block;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.contact-page {
+  gap: 12px;
+  padding-bottom: 16px;
 }
 
-.profile-contact-text {
-  flex: 1;
-  min-width: 0;
+/* Contact plan A (2026-12-21): open centered identity header, then the
+   address card (full selectable address + copy) and the note card. */
+.contact-identity {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 10px 6px;
+  text-align: center;
 }
 
-.profile-contact-addr {
-  font-size: 11px;
-  color: var(--text-muted);
+.contact-identity .profile-avatar {
+  margin: 0 auto;
+  border: 1px solid var(--line);
+}
+
+.contact-name {
+  margin: 0;
+  max-width: 100%;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
-.contact-page {
-  padding-bottom: 16px;
+.contact-address-card {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 0;
+  padding: 12px 14px;
+  border-radius: 15px;
+}
+
+.contact-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.contact-card-label {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.contact-card-head .secondary {
+  width: auto;
+  flex: none;
+  gap: 5px;
+  min-height: 44px;
+  padding: 8px 13px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.contact-copy-button svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.contact-address-value {
+  margin: 10px 0 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.65;
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.contact-address-status {
+  margin: 8px 0 0;
+  color: var(--accent-ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.contact-address-status.failed {
+  color: var(--danger-ink);
+}
+
+.contact-page .profile-row-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.contact-page .profile-row-value {
+  font-size: 13px;
+}
+
+.profile-row-value.set {
+  color: var(--text);
+}
+
+.contact-page .profile-note {
+  margin: 0 4px;
 }
 
 .media-bubble-image:focus-visible {
@@ -4349,8 +4417,8 @@ button.msg-voice-play:disabled {
 }
 
 .profile-avatar.large {
-  width: 88px;
-  height: 88px;
+  width: 96px;
+  height: 96px;
 }
 
 .profile-nickname-form {
@@ -5390,7 +5458,7 @@ html.keel-platform-android .req-actions button {
 .primary,
 .secondary,
 .profile-row > .secondary,
-.settings-address-head .secondary,
+.contact-card-head .secondary,
 .profile-actions > button,
 .report-category,
 .report-check,

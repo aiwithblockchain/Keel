@@ -1,7 +1,7 @@
 package com.huaxia.keel
 
 import android.media.AudioDeviceInfo
-import android.media.AudioManager
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -83,29 +83,19 @@ class KeelVoiceRouteTest {
     }
 
     @Test
-    fun handsetAppliesRequestedLocalRoute() {
-        assertEquals(
-            "OK|earpiece|none",
-            encodeSetRouteReply(
+    fun handsetLocalRoutesReportSpeakerInsteadOfForcingCommunicationRoute() {
+        for (requested in listOf("earpiece", "speaker")) {
+            val plan =
                 planVoiceRoute(
-                    route = "earpiece",
+                    route = requested,
                     hasEarpiece = true,
                     external = "none",
                     foreground = true,
-                ),
-            ),
-        )
-        assertEquals(
-            "OK|speaker|none",
-            encodeSetRouteReply(
-                planVoiceRoute(
-                    route = "speaker",
-                    hasEarpiece = true,
-                    external = "none",
-                    foreground = true,
-                ),
-            ),
-        )
+                )
+            assertEquals(VoiceRoutePlanKind.APPLY_LOCAL, plan.kind)
+            assertEquals("speaker", plan.appliedRoute)
+            assertEquals("OK|speaker|none", encodeSetRouteReply(plan))
+        }
     }
 
     @Test
@@ -260,18 +250,12 @@ class KeelVoiceRouteTest {
     }
 
     @Test
-    fun communicationModeRequiresReadBackConfirmation() {
-        assertTrue(communicationModeConfirmed(AudioManager.MODE_IN_COMMUNICATION))
-        assertFalse(communicationModeConfirmed(AudioManager.MODE_NORMAL))
-        assertFalse(communicationModeConfirmed(AudioManager.MODE_RINGTONE))
-    }
-
-    @Test
-    fun capabilityTupleMatchesRustParserShape() {
+    fun capabilityTupleReportsRouteControlUnsupported() {
+        assertFalse(VOICE_ROUTE_SUPPORTED)
         assertEquals(
-            "1|handset|1|1|none|1",
+            "0|handset|1|1|none|1",
             encodeVoiceCapabilities(
-                supported = true,
+                supported = VOICE_ROUTE_SUPPORTED,
                 formFactor = "handset",
                 hasEarpiece = true,
                 hasProximity = true,
@@ -291,4 +275,39 @@ class KeelVoiceRouteTest {
             ),
         )
     }
+
+    @Test
+    fun androidVoicePlaybackNeverForcesCommunicationModeOrDevice() {
+        val source = voiceRouteSource()
+        assertFalse(source.contains("MODE_IN_COMMUNICATION"))
+        assertFalse(source.contains("setCommunicationDevice("))
+        assertFalse(source.contains("availableCommunicationDevices"))
+        assertFalse(source.contains("communicationModeConfirmed"))
+        assertFalse(source.contains("isSpeakerphoneOn = route"))
+        assertTrue(source.contains("clearCommunicationDevice()"))
+        assertTrue(source.contains("AudioManager.MODE_NORMAL"))
+        assertTrue(source.contains("internal const val VOICE_ROUTE_SUPPORTED = false"))
+        assertTrue(source.contains("activeRoute = \"speaker\""))
+        assertTrue(source.contains("private fun stopForcedRouteOnMain()"))
+    }
+}
+
+private fun voiceRouteSource(): String {
+    val relative = "src/main/java/com/huaxia/keel/KeelVoiceRoute.kt"
+    var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
+    while (dir != null) {
+        for (
+            candidate in
+                listOf(
+                    File(dir, relative),
+                    File(dir, "client/android/src-tauri/gen/android/app/$relative"),
+                )
+        ) {
+            if (candidate.isFile) {
+                return candidate.readText()
+            }
+        }
+        dir = dir.parentFile
+    }
+    error("KeelVoiceRoute.kt not found from ${System.getProperty("user.dir")}")
 }

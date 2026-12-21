@@ -439,7 +439,7 @@ test("offline disables media/voice entry points and guards every enqueue", () =>
   assert.match(cssRule(".composer-mic.disabled"), /opacity: 0\.4/);
   assert.match(cssRule(".composer-plus.disabled.members-only"), /opacity: 0\.4/);
   assert.match(chat, /disabled=\{!online\}\s*\n\s*onClick=\{\(\) => void sendImageDraft\(\)\}/);
-  assert.match(chat, /disabled=\{locked \|\| !online\}/);
+  assert.match(chat, /disabled=\{locked \|\| !online \|\| voiceSendPending\}/);
 
   const start = slice(chat, "async function startVoice()", "async function mediaGateAllows");
   assert.match(start, /^async function startVoice\(\) \{\s*if \(!online\) \{\s*return;\s*\}/);
@@ -499,7 +499,7 @@ test("touch targets and safe areas follow the P2 implementation notes", () => {
   for (const selector of [
     ".ghost",
     ".profile-row > .secondary",
-    ".settings-address-head .secondary",
+    ".contact-card-head .secondary",
     ".profile-actions > button",
     ".report-check",
     ".report-category",

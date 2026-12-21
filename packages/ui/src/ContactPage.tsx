@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 
 import { AvatarImage } from "./AvatarImage.tsx";
-import { peerDisplayName, shortAddress } from "./chats.ts";
+import {
+  displayAddress,
+  peerDisplayName,
+  shortAddress,
+} from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { validateNote, type NoteReason } from "./note.ts";
 import { copyAddressText } from "./settingsAddress.ts";
 
 /**
- * Contact profile: big avatar, nickname, address and a private note. The
- * conversation entry in ChatScreen supplies the profile values and the save
- * callback; an empty note is valid and deletes the stored row.
+ * Contact profile plan A (2026-12-21): an open centered identity header
+ * (avatar + nickname), a separate address card showing the full address with
+ * a copy button, and a private note card. The conversation entry supplies the
+ * profile values and the save callback; an empty note deletes the stored row.
  */
 export function ContactPage({
   t,
@@ -33,7 +38,11 @@ export function ContactPage({
   const [saving, setSaving] = useState(false);
   const [noteSaveError, setNoteSaveError] = useState("");
   const [savedToast, setSavedToast] = useState("");
-  const [copyNotice, setCopyNotice] = useState("");
+  // A fresh object per click restarts the 2400ms timer on repeated copies.
+  const [copyNotice, setCopyNotice] = useState<{
+    text: string;
+    failed: boolean;
+  } | null>(null);
   const noteReturnRef = useRef<HTMLButtonElement | null>(null);
 
   // Editing moves focus into the field; the field arrives after the re-render.
@@ -50,7 +59,7 @@ export function ContactPage({
     if (!copyNotice) {
       return;
     }
-    const timer = setTimeout(() => setCopyNotice(""), 2400);
+    const timer = setTimeout(() => setCopyNotice(null), 2400);
     return () => clearTimeout(timer);
   }, [copyNotice]);
 
@@ -65,9 +74,9 @@ export function ContactPage({
   const check = validateNote(draft);
   const count = Array.from(draft.trim()).length;
   const hint = !check.ok ? noteProblemText(t, check.reason) : "";
-  // Strict address rule (P1-2): the page shows the nickname plus the short
-  // address, or only the short address when no nickname is known. Copy uses
-  // the canonical lowercase address.
+  // The identity header shows the nickname only; when no nickname is known
+  // the short address stands in as the name (the full address lives in its
+  // card). Copy still uses the canonical lowercase address.
   const nickname = peerDisplayName(contact.nickname, address);
   const displayName = nickname ?? shortAddress(address);
 
@@ -117,41 +126,48 @@ export function ContactPage({
 
   async function copyAddress(): Promise<void> {
     const outcome = await copyAddressText(address);
-    setCopyNotice(
-      outcome === "copied" ? t.profile.addressCopied : t.profile.copyFailed,
-    );
+    setCopyNotice({
+      text: outcome === "copied" ? t.profile.addressCopied : t.profile.copyFailed,
+      failed: outcome !== "copied",
+    });
   }
 
   return (
     <section className="profile-page contact-page" aria-label={displayName}>
-      <div className="profile-row profile-contact-head">
+      <div className="contact-identity">
         <span className="profile-avatar large">
           <AvatarImage id={contact.avatarId} width={96} height={96} decoding="async" />
         </span>
-        <span className="profile-contact-text">
-          <span className="profile-row-label">{displayName}</span>
-          {nickname ? (
-            <span className="profile-contact-addr mono">
-              {shortAddress(address)}
-            </span>
-          ) : null}
-        </span>
+        <p className="contact-name">{displayName}</p>
       </div>
 
-      <section className="settings-address" aria-label={t.profile.addressLabel}>
-        <div className="settings-row settings-address-head">
-          <span>{t.profile.addressLabel}</span>
+      <section
+        className="settings-card contact-address-card"
+        aria-label={t.profile.addressLabel}
+      >
+        <div className="contact-card-head">
+          <span className="contact-card-label">{t.profile.addressLabel}</span>
           <button
-            className="secondary"
+            className="secondary contact-copy-button"
             type="button"
             onClick={() => void copyAddress()}
           >
-            {t.profile.copyAddress}
+            <CopyIcon />
+            <span>{t.profile.copyAddress}</span>
           </button>
         </div>
-        <p className="hint" role="alert">
-          {copyNotice}
+        <p className="settings-address-value contact-address-value mono">
+          {displayAddress(address)}
         </p>
+        {copyNotice ? (
+          <p
+            className={`contact-address-status${copyNotice.failed ? " failed" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
+            {copyNotice.text}
+          </p>
+        ) : null}
       </section>
 
       {editing ? (
@@ -197,9 +213,11 @@ export function ContactPage({
           </div>
         </div>
       ) : (
-        <div className="profile-row">
+        <div className="profile-row contact-note-card">
           <span className="profile-row-label">{t.profile.noteLabel}</span>
-          <span className="profile-row-value">
+          <span
+            className={`profile-row-value${note ? " set" : ""}`}
+          >
             {note || t.profile.noteUnset}
           </span>
           <button
@@ -220,6 +238,26 @@ export function ContactPage({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function CopyIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </svg>
   );
 }
 
