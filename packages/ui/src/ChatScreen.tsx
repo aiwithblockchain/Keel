@@ -999,7 +999,7 @@ export function ChatScreen({
     setRecording(state);
   }
 
-  /** Full pre-gate; a refusal surfaces the paywall and stops the action. */
+  /** Full pre-gate; a refusal opens iOS's paywall or Android's notice. */
   async function mediaGateAllows(): Promise<boolean> {
     const decision = await gateMediaSend({
       store: membership,
@@ -1007,7 +1007,11 @@ export function ChatScreen({
       platform: platform.kind,
     });
     if (decision === "block") {
-      setPaywallOpen(true);
+      if (platform.kind === "ios") {
+        setPaywallOpen(true);
+      } else {
+        setMembersOnly(true);
+      }
       return false;
     }
     return true;
@@ -1190,8 +1194,8 @@ export function ChatScreen({
     }
     setAttachMenu(false);
     setPermissionDenied(null);
-    // The gate runs before any system picker: a refused tap surfaces the
-    // paywall and never opens one. Non-iOS answers allow immediately.
+    // The gate runs before any system picker: a refused tap opens iOS's
+    // paywall or Android's notice and never opens one. Desktop/web allow.
     if (!(await mediaGateAllows())) {
       return;
     }
@@ -1618,7 +1622,7 @@ export function ChatScreen({
   }
 
   async function showMemberGate(): Promise<void> {
-    if (platform.kind === "ios") {
+    if (platform.kind === "ios" || platform.kind === "android") {
       if (!(await mediaGateAllows())) {
         return;
       }
@@ -2944,7 +2948,7 @@ export function ChatScreen({
   // the action itself stays available so it can reach the paywall/explanation.
   const memberLocked =
     membersOnly ||
-    (platform.kind === "ios" &&
+    ((platform.kind === "ios" || platform.kind === "android") &&
       membershipSnapshot !== null &&
       membershipEnforced(membership) &&
       membership.phase() === "expired");

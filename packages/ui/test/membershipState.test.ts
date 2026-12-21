@@ -56,93 +56,117 @@ function spyCore(answers: Array<MembershipStatus | "reject">) {
   };
 }
 
-test("the media gate never reads off iOS", async () => {
+test("the media gate never reads on desktop or web", async () => {
   const store = createMembershipStore();
   store.apply(status({ until: 1, enforced: true }), 0);
   const core = spyCore([status({ enforced: true })]);
 
-  for (const platform of ["android", "macos", "windows"] as const) {
+  for (const platform of ["macos", "windows"] as const) {
     assert.equal(await gateMediaSend({ store, core, platform }), "allow");
   }
   assert.equal(core.calls(), 0);
 });
 
-test("iOS blocks an expired cache only while the server enforces", async () => {
+test("iOS and Android block an expired cache only while the server enforces", async () => {
   const now = Date.now();
-  const enforced = createMembershipStore();
-  enforced.apply(status({ until: now - 1, enforced: true }), now);
-  const quiet = spyCore([]);
-  assert.equal(
-    await gateMediaSend({ store: enforced, core: quiet, platform: "ios" }),
-    "block",
-  );
-  assert.equal(quiet.calls(), 0, "an expired enforced cache skips the network");
+  for (const platform of ["ios", "android"] as const) {
+    const enforced = createMembershipStore();
+    enforced.apply(status({ until: now - 1, enforced: true }), now);
+    const quiet = spyCore([]);
+    assert.equal(
+      await gateMediaSend({ store: enforced, core: quiet, platform }),
+      "block",
+    );
+    assert.equal(quiet.calls(), 0, "an expired enforced cache skips the network");
 
-  // Without `enforced` (old server / kill switch closed) the same expired
-  // cache passes; a stale one refreshes and its result never blocks.
-  const relaxed = createMembershipStore();
-  relaxed.apply(
-    status({ until: now - 1 }),
-    now - MEMBERSHIP_REFRESH_MIN_INTERVAL_MS,
-  );
-  const relaxedCore = spyCore([status({ until: now - 1 })]);
-  assert.equal(
-    await gateMediaSend({ store: relaxed, core: relaxedCore, platform: "ios" }),
-    "allow",
-  );
-  assert.equal(relaxedCore.calls(), 1);
+    // Without `enforced` (old server / kill switch closed) the same expired
+    // cache passes; a stale one refreshes and its result never blocks.
+    const relaxed = createMembershipStore();
+    relaxed.apply(
+      status({ until: now - 1 }),
+      now - MEMBERSHIP_REFRESH_MIN_INTERVAL_MS,
+    );
+    const relaxedCore = spyCore([status({ until: now - 1 })]);
+    assert.equal(
+      await gateMediaSend({ store: relaxed, core: relaxedCore, platform }),
+      "allow",
+    );
+    assert.equal(relaxedCore.calls(), 1);
+  }
 });
 
 test("the gate falls back to the cache when the pre-gate read fails", async () => {
   const now = Date.now();
-  const store = createMembershipStore();
-  store.apply(
-    status({ until: now + 60_000, enforced: true }),
-    now - MEMBERSHIP_REFRESH_MIN_INTERVAL_MS,
-  );
-  const core = spyCore(["reject"]);
-  assert.equal(
-    await gateMediaSend({ store, core, platform: "ios" }),
-    "allow",
-    "an active cache survives a failed refresh",
-  );
-  assert.equal(core.calls(), 1, "a stale cache does refresh before deciding");
+  for (const platform of ["ios", "android"] as const) {
+    const store = createMembershipStore();
+    store.apply(
+      status({ until: now + 60_000, enforced: true }),
+      now - MEMBERSHIP_REFRESH_MIN_INTERVAL_MS,
+    );
+    const core = spyCore(["reject"]);
+    assert.equal(
+      await gateMediaSend({ store, core, platform }),
+      "allow",
+      "an active cache survives a failed refresh",
+    );
+    assert.equal(core.calls(), 1, "a stale cache does refresh before deciding");
+  }
 });
 
-test("a fresh iOS cache answers the gate without a network read", async () => {
+test("a fresh iOS or Android cache answers the gate without a network read", async () => {
   const now = Date.now();
-  const store = createMembershipStore();
-  store.apply(status({ until: now + 600_000, enforced: true }), now);
-  const core = spyCore([status({ until: now - 1, enforced: true })]);
-  assert.equal(
-    await gateMediaSend({ store, core, platform: "ios" }),
-    "allow",
-  );
-  assert.equal(
-    core.calls(),
-    0,
-    "the entry gate must not wait out a network read on a fresh cache",
-  );
+  for (const platform of ["ios", "android"] as const) {
+    const store = createMembershipStore();
+    store.apply(status({ until: now + 600_000, enforced: true }), now);
+    const core = spyCore([status({ until: now - 1, enforced: true })]);
+    assert.equal(
+      await gateMediaSend({ store, core, platform }),
+      "allow",
+    );
+    assert.equal(
+      core.calls(),
+      0,
+      "the entry gate must not wait out a network read on a fresh cache",
+    );
+  }
 });
 
-test("unknown passes, and the refreshed answer decides", async () => {
+test("unknown passes, and the refreshed answer decides on iOS and Android", async () => {
   const now = Date.now();
+  for (const platform of ["ios", "android"] as const) {
+    // Unknown refreshes into an expired enforced answer → block.
+    const blocked = createMembershipStore();
+    const expiredCore = spyCore([status({ until: now - 1, enforced: true })]);
+    assert.equal(
+      await gateMediaSend({ store: blocked, core: expiredCore, platform }),
+      "block",
+    );
 
-  // Unknown refreshes into an expired enforced answer → block.
-  const blocked = createMembershipStore();
-  const expiredCore = spyCore([status({ until: now - 1, enforced: true })]);
-  assert.equal(
-    await gateMediaSend({ store: blocked, core: expiredCore, platform: "ios" }),
-    "block",
-  );
+    // Unknown with a failed refresh stays unknown → pass, server decides.
+    const open = createMembershipStore();
+    const offline = spyCore(["reject"]);
+    assert.equal(
+      await gateMediaSend({ store: open, core: offline, platform }),
+      "allow",
+    );
+  }
+});
 
-  // Unknown with a failed refresh stays unknown → pass, server decides.
-  const open = createMembershipStore();
-  const offline = spyCore(["reject"]);
-  assert.equal(
-    await gateMediaSend({ store: open, core: offline, platform: "ios" }),
-    "allow",
-  );
+test("a stale active cache refreshes before answering on iOS and Android", async () => {
+  const now = Date.now();
+  for (const platform of ["ios", "android"] as const) {
+    const store = createMembershipStore();
+    store.apply(
+      status({ until: now + 600_000, enforced: true }),
+      now - MEMBERSHIP_REFRESH_MIN_INTERVAL_MS,
+    );
+    const core = spyCore([status({ until: now - 1, enforced: true })]);
+    assert.equal(
+      await gateMediaSend({ store, core, platform }),
+      "block",
+    );
+    assert.equal(core.calls(), 1, "the stale cache triggers pre-gate refresh");
+  }
 });
 
 test("switching accounts clears the enforced flag with the cache", () => {
@@ -183,12 +207,16 @@ test("offline grace stays zero and the refresh constants keep their values", () 
   ]);
 });
 
-test("only iOS blocks, and only on a definitively expired cache", () => {
-  assert.equal(mediaGateDecision("ios", "expired"), "block");
-  assert.equal(mediaGateDecision("ios", "active"), "allow");
-  assert.equal(mediaGateDecision("ios", "unknown"), "allow");
-  for (const platform of ["android", "macos", "windows"] as const) {
+test("only iOS and Android block, and only on a definitively expired cache", () => {
+  for (const platform of ["ios", "android"] as const) {
+    assert.equal(mediaGateDecision(platform, "expired"), "block");
+    assert.equal(mediaGateDecision(platform, "active"), "allow");
+    assert.equal(mediaGateDecision(platform, "unknown"), "allow");
+  }
+  for (const platform of ["macos", "windows"] as const) {
     assert.equal(mediaGateDecision(platform, "expired"), "allow");
+    assert.equal(mediaGateDecision(platform, "active"), "allow");
+    assert.equal(mediaGateDecision(platform, "unknown"), "allow");
   }
 });
 
@@ -1032,6 +1060,30 @@ test("a membership refusal branches by platform", () => {
   assert.notEqual(iosAt, -1, "the branch is on the platform");
   assert.ok(iosAt < paywallAt, "iOS opens the paywall");
   assert.ok(paywallAt < noticeAt, "everything else keeps the notice");
+});
+
+test("ChatScreen Android media gate uses the notice and pre-judges memberLocked", () => {
+  const gateAllows = sliceBetween(
+    chatScreen,
+    "async function mediaGateAllows",
+    "async function finishVoice",
+  );
+  const iosBranch = gateAllows.indexOf('if (platform.kind === "ios")');
+  const paywallAt = gateAllows.indexOf("setPaywallOpen(true)");
+  const noticeAt = gateAllows.indexOf("setMembersOnly(true)");
+  assert.notEqual(iosBranch, -1, "block branches on the platform");
+  assert.ok(iosBranch < paywallAt && paywallAt < noticeAt, "iOS pays, Android notices");
+
+  const locked = sliceBetween(chatScreen, "const memberLocked =", "const memberSuffix");
+  assert.match(locked, /\(platform\.kind === "ios" \|\| platform\.kind === "android"\)/);
+
+  const showGate = sliceBetween(
+    chatScreen,
+    "async function showMemberGate",
+    "function permissionHint",
+  );
+  assert.match(showGate, /platform\.kind === "ios" \|\| platform\.kind === "android"/);
+  assert.match(showGate, /await mediaGateAllows\(\)/);
 });
 
 test("the notice and the paywall keep their platform conditions", () => {

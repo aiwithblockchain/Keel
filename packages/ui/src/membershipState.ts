@@ -275,14 +275,16 @@ export function membershipStoreKitManaged(
 }
 
 /**
- * iOS blocks media only when the cached entitlement is definitively expired.
- * An unknown phase passes and lets the server make the call.
+ * iOS and Android block media only when the cached entitlement is definitively
+ * expired. Android has no purchase surface but shares the account entitlement,
+ * so the gate still applies there. An unknown phase passes and lets the server
+ * make the call; desktop and web always allow.
  */
 export function mediaGateDecision(
   platform: PlatformKind,
   phase: MembershipPhase,
 ): "allow" | "block" {
-  if (platform !== "ios") {
+  if (platform !== "ios" && platform !== "android") {
     return "allow";
   }
   return phase === "expired" ? "block" : "allow";
@@ -965,7 +967,7 @@ export async function gateMediaSend(input: {
   platform: PlatformKind;
 }): Promise<"allow" | "block"> {
   const { store, core, platform } = input;
-  if (platform !== "ios") {
+  if (platform !== "ios" && platform !== "android") {
     return "allow";
   }
   if (membershipEnforced(store) && store.phase() === "expired") {
@@ -977,7 +979,7 @@ export async function gateMediaSend(input: {
   if (!membershipEnforced(store)) {
     return "allow";
   }
-  return mediaGateDecision("ios", phase);
+  return mediaGateDecision(platform, phase);
 }
 
 /**
