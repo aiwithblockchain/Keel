@@ -1,15 +1,19 @@
-//! D36: switch for the iOS WKWebView left-edge back gesture.
+//! D36: switch for the iOS left-edge back gesture.
 //!
-//! `WKWebView.allowsBackForwardNavigationGestures` (default NO) lets the system
-//! edge-swipe walk the web view's back-forward list. Tauri does not surface
-//! the flag, so the shared UI — which owns the history sync and knows when a
-//! back entry exists and when a horizontal-gesture surface (the media viewer,
-//! etc.) is on screen — asks the shell to turn it on or off.
+//! The shared UI — which owns the history guard entry and knows when a back
+//! entry exists and when a horizontal-gesture surface (the media viewer, etc.)
+//! is on screen — asks the shell to turn the gesture on or off. The shell
+//! installs its own `UIScreenEdgePanGestureRecognizer` on the live WKWebView
+//! rather than relying on `allowsBackForwardNavigationGestures`: the built-in
+//! WKWebView gesture did not fire reliably (synthetic simulator edge swipes
+//! never triggered it, and the first swipe after arming could be ignored).
 //!
-//! The shell keeps no navigation policy of its own: it mirrors the requested
-//! boolean onto the live WKWebView, staying fail-closed (off) at boot and on
-//! every new document so a reload can never resurrect the gesture before the
-//! page re-syncs its history. Every call is best-effort and idempotent.
+//! The shell keeps no navigation policy of its own: the recognizer mirrors the
+//! requested boolean, starts disabled, and stays disabled on every new document
+//! so a reload can never resurrect the gesture before the page re-syncs its
+//! history. On a completed swipe it only pokes the page's guarded trigger,
+//! which consumes the history guard and dispatches the existing back router.
+//! Every call is best-effort and idempotent.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,6 +21,17 @@ use tauri::{AppHandle, Manager};
 
 /// Whether the shared UI last asked for the gesture. Starts disabled.
 static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// `UIGestureRecognizerStateEnded` (UIKit).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+const GESTURE_STATE_ENDED: isize = 3;
+
+/// Minimum rightward travel (points) for a slow edge swipe to count.
+const EDGE_SWIPE_MIN_TRANSLATION: f64 = 24.0;
+/// Minimum rightward velocity (points/second) for a quick flick.
+const EDGE_SWIPE_MIN_VELOCITY: f64 = 500.0;
+/// A quick flick needs less travel than a slow drag.
+const EDGE_SWIPE_FLICK_MIN_TRANSLATION: f64 = 8.0;
 
 /// Stores the requested state and mirrors it onto the live web view.
 ///
@@ -57,6 +72,21 @@ fn is_enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
 }
 
+/// Whether an ended edge-pan gesture should navigate back: rightward and
+/// horizontal-dominant, either dragged far enough or flicked fast enough.
+#[cfg_attr(all(not(target_os = "ios"), not(test)), allow(dead_code))]
+fn should_trigger_edge_swipe(translation_x: f64, translation_y: f64, velocity_x: f64) -> bool {
+    if !(translation_x.is_finite() && translation_y.is_finite() && velocity_x.is_finite()) {
+        return false;
+    }
+    if translation_x <= 0.0 || translation_x <= translation_y.abs() {
+        return false;
+    }
+    translation_x >= EDGE_SWIPE_MIN_TRANSLATION
+        || (velocity_x >= EDGE_SWIPE_MIN_VELOCITY
+            && translation_x >= EDGE_SWIPE_FLICK_MIN_TRANSLATION)
+}
+
 fn apply(app: &AppHandle, enabled: bool) {
     let Some(window) = app.get_webview_window("main") else {
         crate::log::log_line(
@@ -66,20 +96,11 @@ fn apply(app: &AppHandle, enabled: bool) {
     };
     let result = window.with_webview(move |platform| {
         #[cfg(target_os = "ios")]
-        // SAFETY: `with_webview` runs this closure on the main thread, where
-        // the platform handle is the window's live WKWebView. Although
-        // `objc2-web-kit` 0.3.2 only declares the macOS `WKWebView` class
-        // (wry vendors its own iOS bindings), the Objective-C selector is the
-        // same one wry itself uses to set this flag.
-        unsafe {
+        {
             let view = platform.inner().cast::<objc2::runtime::AnyObject>();
-            if !view.is_null() {
-                let view: &objc2::runtime::AnyObject = &*view;
-                let _: () = objc2::msg_send![
-                    view,
-                    setAllowsBackForwardNavigationGestures: enabled
-                ];
-            }
+            // SAFETY: `with_webview` runs this closure on the main thread, where
+            // the platform handle is the window's live WKWebView.
+            unsafe { ios::apply_to_webview(view, enabled) };
         }
         #[cfg(not(target_os = "ios"))]
         let _ = (platform, enabled);
@@ -88,6 +109,150 @@ fn apply(app: &AppHandle, enabled: bool) {
         crate::log::log_line(
             "keel-ios: warning edge-swipe-back webview hop failed",
         );
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod ios {
+    use std::ptr;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
+    use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+    use objc2_core_foundation::CGPoint;
+    use objc2_foundation::NSString;
+
+    use super::{should_trigger_edge_swipe, GESTURE_STATE_ENDED};
+
+    /// `UIRectEdgeLeft` (UIKit).
+    const RECT_EDGE_LEFT: usize = 2;
+
+    static TARGET: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
+    static RECOGNIZER: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
+    static ATTACHED_VIEW: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
+
+    struct EdgeSwipeTargetIvars;
+
+    define_class!(
+        // SAFETY: NSObject subclass; UIKit sends the action on the main thread
+        // and the object holds no state of its own.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "KeelEdgeSwipeTarget"]
+        #[ivars = EdgeSwipeTargetIvars]
+        struct EdgeSwipeTarget;
+
+        unsafe impl NSObjectProtocol for EdgeSwipeTarget {}
+
+        impl EdgeSwipeTarget {
+            #[unsafe(method(handleEdgePan:))]
+            fn handle_edge_pan(&self, sender: &AnyObject) {
+                // SAFETY: UIKit invokes this action on the main thread with the
+                // live recognizer as the sender.
+                unsafe {
+                    let state: isize = msg_send![sender, state];
+                    if state != GESTURE_STATE_ENDED {
+                        return;
+                    }
+                    let nil: *mut AnyObject = ptr::null_mut();
+                    let translation: CGPoint = msg_send![sender, translationInView: nil];
+                    let velocity: CGPoint = msg_send![sender, velocityInView: nil];
+                    if !should_trigger_edge_swipe(
+                        translation.x,
+                        translation.y,
+                        velocity.x,
+                    ) {
+                        return;
+                    }
+                    let view: *mut AnyObject = msg_send![sender, view];
+                    if view.is_null() {
+                        return;
+                    }
+                    let script = NSString::from_str(
+                        "window.__keelEdgeSwipeBack ? window.__keelEdgeSwipeBack() : false",
+                    );
+                    let completion: *mut AnyObject = ptr::null_mut();
+                    // Fire-and-forget: the page callback checks the guard state
+                    // and is a no-op when the UI is not armed.
+                    let _: () = msg_send![
+                        view,
+                        evaluateJavaScript: &*script,
+                        completionHandler: completion
+                    ];
+                }
+            }
+        }
+    );
+
+    impl EdgeSwipeTarget {
+        fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            let this = mtm.alloc::<Self>().set_ivars(EdgeSwipeTargetIvars);
+            // SAFETY: NSObject's init on a fully initialized allocation.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// Installs (once) or toggles the shell-side edge recognizer on the live
+    /// WKWebView. Must run on the main thread.
+    pub(super) unsafe fn apply_to_webview(view: *mut AnyObject, enabled: bool) {
+        if view.is_null() {
+            return;
+        }
+        // The built-in WKWebView gesture stays off: one swipe must only ever
+        // reach the page through this recognizer (never pop twice).
+        let _: () = msg_send![view, setAllowsBackForwardNavigationGestures: false];
+
+        let existing = RECOGNIZER.load(Ordering::Acquire);
+        if existing.is_null() {
+            let Some(mtm) = MainThreadMarker::new() else {
+                crate::log::log_line(
+                    "keel-ios: warning edge-swipe-back not on main thread",
+                );
+                return;
+            };
+            let target = EdgeSwipeTarget::new(mtm);
+            // SAFETY: UIKit's gesture recognizer does not retain its target;
+            // this single object lives for the process lifetime so the pointer
+            // passed to initWithTarget:action: can never dangle.
+            let target_ptr = Retained::as_ptr(&target).cast_mut().cast::<AnyObject>();
+            std::mem::forget(target);
+
+            let recognizer_class = objc2::class!(UIScreenEdgePanGestureRecognizer);
+            let allocated: *mut AnyObject = msg_send![recognizer_class, alloc];
+            if allocated.is_null() {
+                crate::log::log_line(
+                    "keel-ios: warning edge-swipe-back recognizer alloc failed",
+                );
+                return;
+            }
+            let recognizer: *mut AnyObject = msg_send![
+                allocated,
+                initWithTarget: target_ptr,
+                action: objc2::sel!(handleEdgePan:)
+            ];
+            if recognizer.is_null() {
+                return;
+            }
+            // Edge-only start, but page touches keep flowing (no cancels).
+            let _: () = msg_send![recognizer, setEdges: RECT_EDGE_LEFT];
+            let _: () = msg_send![recognizer, setCancelsTouchesInView: false];
+            let _: () = msg_send![recognizer, setEnabled: enabled];
+            let _: () = msg_send![view, addGestureRecognizer: recognizer];
+            // The alloc/init retain is intentionally kept for the process
+            // lifetime so the stored pointer stays valid for later apply()
+            // calls even if the view is ever rebuilt.
+            TARGET.store(target_ptr, Ordering::Release);
+            RECOGNIZER.store(recognizer, Ordering::Release);
+            ATTACHED_VIEW.store(view, Ordering::Release);
+            return;
+        }
+
+        let _: () = msg_send![existing, setEnabled: enabled];
+        if ATTACHED_VIEW.load(Ordering::Acquire) != view {
+            let _: () = msg_send![view, addGestureRecognizer: existing];
+            ATTACHED_VIEW.store(view, Ordering::Release);
+        }
     }
 }
 
@@ -112,5 +277,28 @@ mod tests {
         // Repeated requests are idempotent.
         assert!(!record_request(false));
         assert!(!is_enabled());
+    }
+
+    #[test]
+    fn edge_swipe_trigger_requires_rightward_horizontal_motion() {
+        // Slow but long enough drag.
+        assert!(should_trigger_edge_swipe(60.0, 12.0, 100.0));
+        // Short quick flick.
+        assert!(should_trigger_edge_swipe(10.0, 2.0, 800.0));
+        // Exactly at the slow threshold.
+        assert!(should_trigger_edge_swipe(24.0, 0.0, 0.0));
+        // Too short and too slow.
+        assert!(!should_trigger_edge_swipe(20.0, 0.0, 100.0));
+        // Short travel with a slow velocity stays below the flick bar.
+        assert!(!should_trigger_edge_swipe(12.0, 0.0, 450.0));
+        // Vertical-dominant drag.
+        assert!(!should_trigger_edge_swipe(30.0, 80.0, 200.0));
+        // Leftward swipe and leftward-only velocity.
+        assert!(!should_trigger_edge_swipe(-40.0, 0.0, -600.0));
+        assert!(!should_trigger_edge_swipe(10.0, 0.0, -800.0));
+        // Degenerate inputs fail closed.
+        assert!(!should_trigger_edge_swipe(f64::NAN, 0.0, 800.0));
+        assert!(!should_trigger_edge_swipe(30.0, f64::INFINITY, 800.0));
+        assert!(!should_trigger_edge_swipe(30.0, 0.0, f64::NAN));
     }
 }

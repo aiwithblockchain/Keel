@@ -9,7 +9,7 @@ import {
 /** Marker placed on the single history guard entry while edge swipe is armed. */
 export const EDGE_SWIPE_GUARD_STATE = { keelEdgeSwipeBack: true } as const;
 
-export type EdgeSwipeGuardState = "idle" | "armed" | "disarming";
+export type EdgeSwipeGuardState = "idle" | "armed" | "disarming" | "consuming";
 
 export interface EdgeSwipeHistoryLike {
   pushState(data: unknown, unused: string): void;
@@ -33,6 +33,8 @@ export interface EdgeSwipeBackControllerOptions {
 
 export interface EdgeSwipeBackController {
   sync(allowed: boolean): void;
+  /** Consumes the armed guard from a native-recognized edge swipe. */
+  trigger(): boolean;
   dispose(): void;
   readonly state: EdgeSwipeGuardState;
 }
@@ -45,7 +47,9 @@ export interface EdgeSwipeBackController {
  * guard and dispatches the existing backRouter (LIFO); the owner re-syncs after
  * the UI commits and arms a fresh guard if the page is still covered. When the
  * page stops being allowed, native is disabled first and the guard is removed
- * with a suppressed history.back(). Unexpected popstates fail closed.
+ * with a suppressed history.back(). A native-recognized swipe calls trigger()
+ * to consume the guard once; repeated or stray triggers return false without
+ * issuing any extra history traversal. Unexpected popstates fail closed.
  */
 export function createEdgeSwipeBackController({
   history,
@@ -111,7 +115,27 @@ export function createEdgeSwipeBackController({
       }
       return;
     }
+    if (state === "consuming") {
+      // The trigger's history.back() is in flight; wait for popstate.
+      return;
+    }
     // Disarming: wait for the cleanup popstate, then apply the latest desire.
+  }
+
+  function trigger(): boolean {
+    if (disposed || state !== "armed") {
+      return false;
+    }
+    state = "consuming";
+    try {
+      history.back();
+    } catch {
+      if (!disposed && state === "consuming") {
+        state = "armed";
+      }
+      return false;
+    }
+    return true;
   }
 
   function onPopState(): void {
@@ -127,8 +151,8 @@ export function createEdgeSwipeBackController({
       }
       return;
     }
-    if (state === "armed") {
-      // The guard was consumed by the user gesture (or browser back).
+    if (state === "armed" || state === "consuming") {
+      // The guard was consumed by a trigger or the browser's own back gesture.
       state = "idle";
       setNative(false);
       try {
@@ -148,6 +172,7 @@ export function createEdgeSwipeBackController({
 
   return {
     sync,
+    trigger,
     dispose(): void {
       if (disposed) {
         return;
@@ -168,6 +193,23 @@ export function createEdgeSwipeBackController({
     get state(): EdgeSwipeGuardState {
       return state;
     },
+  };
+}
+
+/** Window callback the iOS shell invokes after its edge-pan recognizer fires. */
+export const EDGE_SWIPE_TRIGGER_KEY = "__keelEdgeSwipeBack" as const;
+
+export function exposeEdgeSwipeTrigger(
+  target: object,
+  controller: EdgeSwipeBackController,
+): () => void {
+  const record = target as Record<string, unknown>;
+  const handler = () => controller.trigger();
+  record[EDGE_SWIPE_TRIGGER_KEY] = handler;
+  return () => {
+    if (record[EDGE_SWIPE_TRIGGER_KEY] === handler) {
+      delete record[EDGE_SWIPE_TRIGGER_KEY];
+    }
   };
 }
 

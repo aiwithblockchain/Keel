@@ -45,6 +45,7 @@ import {
   createEdgeSwipeBackController,
   createEdgeSwipeRuntime,
   deriveEdgeSwipeAllowed,
+  exposeEdgeSwipeTrigger,
   type EdgeSwipeBackController,
   type EdgeSwipeRouteStatus,
   type EdgeSwipeRuntime,
@@ -231,8 +232,10 @@ function useEdgeSwipeBack(
       },
     });
     controllerRef.current = controller;
+    const removeTrigger = exposeEdgeSwipeTrigger(window, controller);
     controller.sync(allowedRef.current);
     return () => {
+      removeTrigger();
       controllerRef.current = null;
       controller.dispose();
     };

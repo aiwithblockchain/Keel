@@ -15,10 +15,12 @@ import {
 } from "../src/backRouter.ts";
 import {
   EDGE_SWIPE_GUARD_STATE,
+  EDGE_SWIPE_TRIGGER_KEY,
   createEdgeSwipeBackController,
   createEdgeSwipeRuntime,
   deriveEdgeSwipeAllowed,
   edgeSwipeRouteCovered,
+  exposeEdgeSwipeTrigger,
   type EdgeSwipeBackController,
   type EdgeSwipeEventTarget,
   type EdgeSwipeHistoryLike,
@@ -450,6 +452,242 @@ test("D36 Android and dev are untouched even if a setter is present", () => {
   assert.equal(runtime.router, null);
 });
 
+test("D36 trigger: idle, disarming and disposed states reject without history.back", () => {
+  const idleEnv = createFakeEnvironment();
+  const idle = createController(idleEnv);
+  idle.sync(false);
+  assert.equal(idle.trigger(), false);
+  assert.equal(idleEnv.backs, 0);
+  assert.equal(idle.state, "idle");
+  idle.dispose();
+  assert.equal(idle.trigger(), false);
+  assert.equal(idleEnv.backs, 0);
+
+  const disarmingEnv = createFakeEnvironment();
+  let disarmingBacks = 0;
+  const disarming = createController(disarmingEnv, {
+    onBack: () => {
+      disarmingBacks += 1;
+    },
+  });
+  disarming.sync(true);
+  disarming.sync(false);
+  assert.equal(disarming.state, "disarming");
+  assert.equal(disarmingEnv.backs, 1);
+  assert.equal(disarming.trigger(), false);
+  assert.equal(disarmingEnv.backs, 1);
+  assert.equal(disarming.state, "disarming");
+  disarmingEnv.flushPopState();
+  assert.equal(disarming.state, "idle");
+  assert.equal(disarming.trigger(), false);
+  assert.equal(disarmingEnv.backs, 1);
+  assert.equal(disarmingBacks, 0);
+  disarming.dispose();
+
+  const disposedEnv = createFakeEnvironment();
+  const disposed = createController(disposedEnv);
+  disposed.sync(true);
+  disposed.dispose();
+  assert.equal(disposedEnv.backs, 1);
+  assert.equal(disposed.trigger(), false);
+  assert.equal(disposedEnv.backs, 1);
+  assert.equal(disposed.state, "idle");
+});
+
+test("D36 trigger: armed consumes the guard once and popstate routes the back", () => {
+  const env = createFakeEnvironment();
+  let backCalls = 0;
+  let consumed = 0;
+  const controller = createController(env, {
+    onBack: () => {
+      backCalls += 1;
+    },
+    onGuardConsumed: () => {
+      consumed += 1;
+    },
+  });
+
+  controller.sync(true);
+  assert.equal(controller.state, "armed");
+  assert.equal(env.backs, 0);
+
+  assert.equal(controller.trigger(), true);
+  assert.equal(controller.state, "consuming");
+  assert.equal(env.backs, 1);
+  assert.equal(backCalls, 0);
+  assert.equal(consumed, 0);
+
+  // Repeated triggers while consuming are rejected without another back().
+  assert.equal(controller.trigger(), false);
+  assert.equal(controller.trigger(), false);
+  assert.equal(env.backs, 1);
+  assert.equal(controller.state, "consuming");
+
+  env.flushPopState();
+  assert.equal(controller.state, "idle");
+  assert.equal(backCalls, 1);
+  assert.equal(consumed, 1);
+  assert.equal(env.enabledCalls.at(-1), false);
+  // No extra traversal: the guard popstate returned to the base entry.
+  assert.equal(env.index, 0);
+  assert.notDeepEqual(env.entries[env.index], EDGE_SWIPE_GUARD_STATE);
+  controller.dispose();
+});
+
+test("D36 trigger: a throwing history.back restores armed and can trigger again", () => {
+  const env = createFakeEnvironment();
+  let attempts = 0;
+  let backCalls = 0;
+  let consumed = 0;
+  const history: EdgeSwipeHistoryLike = {
+    pushState(state) {
+      env.history.pushState(state, "");
+    },
+    back() {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("history back failed");
+      }
+      env.history.back();
+    },
+  };
+  const controller = createEdgeSwipeBackController({
+    history,
+    target: env.target,
+    setEnabled(next) {
+      env.enabledCalls.push(next);
+    },
+    onBack: () => {
+      backCalls += 1;
+    },
+    onGuardConsumed: () => {
+      consumed += 1;
+    },
+  });
+
+  controller.sync(true);
+  assert.equal(controller.trigger(), false);
+  assert.equal(controller.state, "armed");
+  assert.equal(attempts, 1);
+  assert.equal(env.backs, 0);
+  assert.equal(backCalls, 0);
+
+  assert.equal(controller.trigger(), true);
+  assert.equal(controller.state, "consuming");
+  assert.equal(attempts, 2);
+  assert.equal(env.backs, 1);
+  env.flushPopState();
+  assert.equal(backCalls, 1);
+  assert.equal(consumed, 1);
+  assert.equal(controller.state, "idle");
+  controller.dispose();
+});
+
+test("D36 trigger: sync waits during consuming and popstate still completes the back", () => {
+  const env = createFakeEnvironment();
+  let backCalls = 0;
+  let consumed = 0;
+  const controller = createController(env, {
+    onBack: () => {
+      backCalls += 1;
+    },
+    onGuardConsumed: () => {
+      consumed += 1;
+    },
+  });
+
+  controller.sync(true);
+  assert.equal(controller.trigger(), true);
+  assert.equal(controller.state, "consuming");
+  assert.equal(env.backs, 1);
+  const enabledBefore = env.enabledCalls.length;
+
+  controller.sync(false);
+  controller.sync(true);
+  assert.equal(controller.state, "consuming");
+  assert.equal(env.backs, 1);
+  assert.equal(env.enabledCalls.length, enabledBefore);
+  assert.equal(backCalls, 0);
+
+  env.flushPopState();
+  assert.equal(controller.state, "idle");
+  assert.equal(backCalls, 1);
+  assert.equal(consumed, 1);
+  assert.equal(env.enabledCalls.at(-1), false);
+  controller.dispose();
+});
+
+test("D36 trigger: dispose only removes history for armed, never for consuming", () => {
+  const armedEnv = createFakeEnvironment();
+  const armed = createController(armedEnv);
+  armed.sync(true);
+  armed.dispose();
+  assert.equal(armedEnv.backs, 1);
+  assert.equal(armedEnv.listenerCount, 0);
+  assert.equal(armed.state, "idle");
+  assert.equal(armedEnv.enabledCalls.at(-1), false);
+
+  const consumingEnv = createFakeEnvironment();
+  let backCalls = 0;
+  const consuming = createController(consumingEnv, {
+    onBack: () => {
+      backCalls += 1;
+    },
+  });
+  consuming.sync(true);
+  assert.equal(consuming.trigger(), true);
+  assert.equal(consumingEnv.backs, 1);
+  consuming.dispose();
+  assert.equal(consumingEnv.backs, 1);
+  assert.equal(consumingEnv.listenerCount, 0);
+  assert.equal(consuming.state, "idle");
+  assert.equal(consumingEnv.enabledCalls.at(-1), false);
+
+  consumingEnv.flushPopState();
+  assert.equal(backCalls, 0);
+  assert.equal(consumingEnv.backs, 1);
+});
+
+test("D36 expose helper installs the window trigger and clears only its own handler", () => {
+  const env = createFakeEnvironment();
+  let backCalls = 0;
+  const controller = createController(env, {
+    onBack: () => {
+      backCalls += 1;
+    },
+  });
+  controller.sync(true);
+  const target: Record<string, unknown> = {};
+  const cleanup = exposeEdgeSwipeTrigger(target, controller);
+
+  assert.equal(typeof target[EDGE_SWIPE_TRIGGER_KEY], "function");
+  const installed = target[EDGE_SWIPE_TRIGGER_KEY] as () => boolean;
+  assert.equal(installed(), true);
+  assert.equal(controller.state, "consuming");
+  assert.equal(env.backs, 1);
+  cleanup();
+  assert.equal(EDGE_SWIPE_TRIGGER_KEY in target, false);
+  env.flushPopState();
+  assert.equal(backCalls, 1);
+  controller.dispose();
+
+  const otherTarget: Record<string, unknown> = {};
+  let fakeTriggerCalls = 0;
+  const fakeController = {
+    trigger() {
+      fakeTriggerCalls += 1;
+      return false;
+    },
+  } as unknown as EdgeSwipeBackController;
+  const cleanupOther = exposeEdgeSwipeTrigger(otherTarget, fakeController);
+  const replacement = () => true;
+  otherTarget[EDGE_SWIPE_TRIGGER_KEY] = replacement;
+  cleanupOther();
+  assert.equal(otherTarget[EDGE_SWIPE_TRIGGER_KEY], replacement);
+  assert.equal((otherTarget[EDGE_SWIPE_TRIGGER_KEY] as () => boolean)(), true);
+  assert.equal(fakeTriggerCalls, 0);
+});
+
 test("D36 wiring: KeelApp is the single owner and excluded surfaces disable the gesture", () => {
   const keel = source("KeelApp.tsx");
   const appTabs = source("AppTabs.tsx");
@@ -461,6 +699,11 @@ test("D36 wiring: KeelApp is the single owner and excluded surfaces disable the 
   assert.match(keel, /useEdgeSwipeBack\(edgeSwipeRuntime, edgeSwipeAllowed\)/);
   assert.match(keel, /!runtime\.supported \|\|/);
   assert.equal((keel.match(/runtime\.setEdgeSwipeBackEnabled/g) ?? []).length, 1);
+  assert.match(keel, /exposeEdgeSwipeTrigger\(window, controller\)/);
+  const exposeAt = keel.indexOf("exposeEdgeSwipeTrigger(window, controller)");
+  const syncAt = keel.indexOf("controller.sync(allowedRef.current)", exposeAt);
+  assert.ok(exposeAt > 0 && syncAt > exposeAt, "window trigger is bound before sync enables native");
+  assert.match(keel, /removeTrigger\(\);/);
   assert.match(keel, /<PlatformProvider adapter=\{platform\}>/);
   assert.match(keel, /onEdgeSwipeRouteChange=\{handleEdgeSwipeRouteChange\}/);
   assert.match(keel, /ready: boot === "ready"/);
