@@ -407,6 +407,57 @@ test("P3-2 quarterly PLUS with unknown autoRenew shows no pill and generic App S
   assert.match(i18n, /if \(days === 1\) \{\s*return t\.relativeOneDay;/);
 });
 
+test("membership page hides store notices during PROCESSING and keeps FREE expiry notice", () => {
+  const guard = '{(top === "FREE" || top === "PLUS") && noticeText ? (';
+  const noticeStart = page.indexOf(guard);
+  assert.ok(noticeStart > 0, "noticeText is gated to FREE/PLUS top states");
+  const noticeEnd = page.indexOf(") : null}", noticeStart);
+  const noticeBlock = page.slice(noticeStart, noticeEnd);
+  assert.match(
+    noticeBlock,
+    /className="membership-note" role="status"\s*>\s*\{noticeText\}/,
+  );
+  // The notice expression still covers expired, approval-ended and
+  // no-restore notices while the store keeps its notice state.
+  const exprStart = page.indexOf("const noticeText =");
+  const exprEnd = page.indexOf("const bannerText =", exprStart);
+  assert.ok(exprStart > 0 && exprEnd > exprStart);
+  const noticeExpr = page.slice(exprStart, exprEnd);
+  assert.match(
+    noticeExpr,
+    /store\.notice === "membershipEnded"[\s\S]*?t\.membershipEnded/,
+  );
+  assert.match(
+    noticeExpr,
+    /store\.notice === "awaitingNotApproved"[\s\S]*?t\.awaitingNotApprovedSwitch[\s\S]*?: t\.awaitingNotApproved/,
+  );
+  assert.match(
+    noticeExpr,
+    /store\.notice === "restoreNone"[\s\S]*?t\.restoreNone/,
+  );
+  // PROCESSING renders its sync card and never the notice text.
+  const processingStart = page.indexOf('{top === "PROCESSING" && processing ?');
+  const processingEnd = page.indexOf('{top === "FREE" ?', processingStart);
+  assert.ok(processingStart > 0 && processingEnd > processingStart);
+  const processingBlock = page.slice(processingStart, processingEnd);
+  assert.match(processingBlock, /membership-sync-card/);
+  assert.doesNotMatch(processingBlock, /noticeText|membershipEnded/);
+  assert.equal(
+    page.split("{noticeText}").length - 1,
+    1,
+    "noticeText has a single gated render site",
+  );
+  // Paywall keeps its existing non-checking/non-processing notice placement.
+  assert.match(
+    paywall,
+    /const noticeText =[\s\S]*?membershipNoticeText\(store\.notice, t, active\)/,
+  );
+  assert.match(
+    paywall,
+    /\) : processing && operation \? \([\s\S]*?\) : \(\s*<>\s*\{noticeText \? \(/,
+  );
+});
+
 test("P2-1 paywall shows store notices and ChatScreen surfaces shared flow results", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];

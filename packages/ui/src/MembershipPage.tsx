@@ -523,7 +523,7 @@ export function MembershipPage({
         </div>
       ) : null}
 
-      {noticeText ? (
+      {(top === "FREE" || top === "PLUS") && noticeText ? (
         <p className="membership-note" role="status">
           {noticeText}
         </p>
