@@ -3,7 +3,7 @@
  * 全部用合成密钥与假 fetch，不依赖真实 Apple。
  */
 import { applyD1Migrations, env } from "cloudflare:test";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   AppStoreInvalidTransactionError,
@@ -274,6 +274,222 @@ describe("fetchTransaction", () => {
     await expect(
       fetchTransaction(env, "7", Date.now(), fetchImpl),
     ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
+  });
+});
+
+describe("host fallback resilience", () => {
+  const PROD_PREFIX = "https://api.storekit.apple.com/";
+  const SANDBOX_PREFIX = "https://api.storekit-sandbox.apple.com/";
+
+  it("falls back to sandbox and does not warn when production returns 401", async () => {
+    const { env } = await makeTestKey();
+    const jws = jwsWith(transactionPayload());
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      if (url.startsWith(PROD_PREFIX)) return jsonResponse({}, 401);
+      return jsonResponse({ signedTransactionInfo: jws });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const tx = await fetchTransaction(env, "2000000000000001", Date.now(), fetchImpl);
+      expect(tx.transactionId).toBe("2000000000000001");
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(urls).toEqual([
+      `${PROD_PREFIX}inApps/v1/transactions/2000000000000001`,
+      `${SANDBOX_PREFIX}inApps/v1/transactions/2000000000000001`,
+    ]);
+  });
+
+  it("fails closed as unavailable when production returns 401 and sandbox returns 404", async () => {
+    const { env } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      if (url.startsWith(PROD_PREFIX)) {
+        return new Response("PROD_SENSITIVE_BODY", { status: 401 });
+      }
+      return new Response("SB_SENSITIVE_BODY", { status: 404 });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        fetchTransaction(env, "tx-secret-id-401", Date.now(), fetchImpl),
+      ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+      expect(urls).toHaveLength(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const text = String(warn.mock.calls[0]?.[0] ?? "");
+      expect(text).toContain("production=auth:401");
+      expect(text).toContain("sandbox=404");
+      expect(text).not.toContain("tx-secret-id-401");
+      expect(text).not.toContain("PROD_SENSITIVE_BODY");
+      expect(text).not.toContain("SB_SENSITIVE_BODY");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("fails closed as unavailable when both hosts reject auth", async () => {
+    const { env } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      return jsonResponse({}, 401);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        fetchTransaction(env, "2000000000000001", Date.now(), fetchImpl),
+      ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+      expect(urls).toHaveLength(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const text = String(warn.mock.calls[0]?.[0] ?? "");
+      expect(text).toContain("production=auth:401");
+      expect(text).toContain("sandbox=auth:401");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("falls back to sandbox after production 5xx", async () => {
+    const { env } = await makeTestKey();
+    const jws = jwsWith(transactionPayload());
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      if (url.startsWith(PROD_PREFIX)) return jsonResponse({}, 500);
+      return jsonResponse({ signedTransactionInfo: jws });
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const tx = await fetchTransaction(env, "2000000000000001", Date.now(), fetchImpl);
+      expect(tx.transactionId).toBe("2000000000000001");
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(urls).toHaveLength(2);
+  });
+
+  it("falls back to sandbox after production network error or AbortError", async () => {
+    const { env } = await makeTestKey();
+    const jws = jwsWith(transactionPayload());
+    const failures = [
+      new TypeError("network"),
+      new DOMException("aborted", "AbortError"),
+    ];
+    for (const failure of failures) {
+      const urls: string[] = [];
+      const fetchImpl = fakeFetch((url) => {
+        urls.push(url);
+        if (url.startsWith(PROD_PREFIX)) throw failure;
+        return jsonResponse({ signedTransactionInfo: jws });
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const tx = await fetchTransaction(
+          env,
+          "2000000000000001",
+          Date.now(),
+          fetchImpl,
+        );
+        expect(tx.transactionId).toBe("2000000000000001");
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+      expect(urls).toHaveLength(2);
+    }
+  });
+
+  it("throws invalid_transaction immediately on non-auth 4xx without trying sandbox", async () => {
+    const { env } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      return jsonResponse({}, 400);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        fetchTransaction(env, "2000000000000001", Date.now(), fetchImpl),
+      ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(urls).toEqual([
+      `${PROD_PREFIX}inApps/v1/transactions/2000000000000001`,
+    ]);
+  });
+
+  it("throws invalid_transaction when production 404 and sandbox returns 400", async () => {
+    const { env } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      if (url.startsWith(PROD_PREFIX)) return jsonResponse({}, 404);
+      return jsonResponse({}, 400);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        fetchTransaction(env, "2000000000000001", Date.now(), fetchImpl),
+      ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(urls).toHaveLength(2);
+  });
+
+  it("keeps double 404 as invalid_transaction without warning", async () => {
+    const { env } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      return jsonResponse({}, 404);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        fetchTransaction(env, "2000000000000001", Date.now(), fetchImpl),
+      ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(urls).toHaveLength(2);
+  });
+
+  it("treats a 200 malformed JSON body as a failed host and falls through to unavailable", async () => {
+    const { env } = await makeTestKey();
+    const fetchImpl = fakeFetch((url) => {
+      if (url.startsWith(PROD_PREFIX)) {
+        return new Response("SENSITIVE_BAD_JSON", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return jsonResponse({}, 500);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        fetchTransaction(env, "2000000000000001", Date.now(), fetchImpl),
+      ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const text = String(warn.mock.calls[0]?.[0] ?? "");
+      expect(text).toContain("production=bad_json:200");
+      expect(text).toContain("sandbox=retryable:500");
+      expect(text).not.toContain("SENSITIVE_BAD_JSON");
+      expect(text).not.toContain("2000000000000001");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -633,6 +849,39 @@ describe("fetchSubscriptionStatus", () => {
       "https://api.storekit-sandbox.apple.com/inApps/v1/subscriptions/1000000000000001",
     ]);
     expect(snapshot.activeTransaction?.transactionId).toBe("active");
+  });
+
+  it("falls back to the sandbox host on production 401", async () => {
+    await issueStatusToken();
+    const { env: keyEnv } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      if (url.startsWith("https://api.storekit.apple.com/")) {
+        return jsonResponse({}, 401);
+      }
+      return subscriptionBody([
+        { transaction: activePayload({ transactionId: "active" }) },
+      ]);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const snapshot = await fetchSubscriptionStatus(
+        statusEnv({ env: keyEnv }),
+        STATUS_ORIGINAL_ID,
+        STATUS_ADDRESS,
+        STATUS_NOW,
+        fetchImpl,
+      );
+      expect(snapshot.activeTransaction?.transactionId).toBe("active");
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(urls).toEqual([
+      "https://api.storekit.apple.com/inApps/v1/subscriptions/1000000000000001",
+      "https://api.storekit-sandbox.apple.com/inApps/v1/subscriptions/1000000000000001",
+    ]);
   });
 
   it("classifies missing/malformed responses as invalid and transient failures as unavailable", async () => {

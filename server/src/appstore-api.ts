@@ -218,17 +218,26 @@ export async function buildAppStoreJwt(
   return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
 }
 
+const HOSTS: ReadonlyArray<readonly [label: string, origin: string]> = [
+  ["production", PRODUCTION_ORIGIN],
+  ["sandbox", SANDBOX_ORIGIN],
+];
+
+type AuthorizedGetResult =
+  | { kind: "response"; response: Response }
+  | { kind: "timeout" }
+  | { kind: "network" };
+
 async function authorizedGet(
-  env: AppStoreEnv,
+  jwt: string,
   url: string,
-  now: number,
   fetchImpl: FetchLike,
-): Promise<Response> {
-  const jwt = await buildAppStoreJwt(env, now);
+  timeoutMs: number,
+): Promise<AuthorizedGetResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetchImpl(url, {
+    const response = await fetchImpl(url, {
       method: "GET",
       headers: {
         authorization: `Bearer ${jwt}`,
@@ -236,42 +245,104 @@ async function authorizedGet(
       },
       signal: controller.signal,
     });
-  } catch {
-    throw new AppStoreUnavailableError();
+    return { kind: "response", response };
+  } catch (error) {
+    const aborted =
+      controller.signal.aborted ||
+      (error instanceof Error && error.name === "AbortError");
+    return { kind: aborted ? "timeout" : "network" };
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** 先查生产 host；404 视为「该环境没有」再查 sandbox；两者都 404 → `null`。 */
+/**
+ * 依次尝试生产/sandbox host（共享 10s 总 deadline）：
+ * - 2xx 解析 JSON 返回；解析失败记录后继续另一 host；
+ * - 401/403、404、408/429/5xx、网络/超时记录后继续另一 host；
+ * - 其余 4xx 立即判交易非法；
+ * - 两 host 全 404 返回 null；有非 404 失败且无有效响应则汇总一条 warn 并抛 unavailable。
+ */
 async function getWithHostFallback(
   env: AppStoreEnv,
   path: string,
   now: number,
   fetchImpl: FetchLike,
 ): Promise<unknown | null> {
-  for (const origin of [PRODUCTION_ORIGIN, SANDBOX_ORIGIN]) {
-    const response = await authorizedGet(env, `${origin}${path}`, now, fetchImpl);
-    if (response.status === 404) continue;
-    if (response.status === 408 || response.status === 429 || response.status >= 500) {
-      // 超时/Apple 限流/5xx 属可重试故障，不判交易非法。
-      console.warn(`[keel-server] appstore api status ${response.status}`);
-      throw new AppStoreUnavailableError();
+  const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+  let jwt: string;
+  try {
+    jwt = await buildAppStoreJwt(env, now);
+  } catch (error) {
+    if (error instanceof AppStoreUnavailableError) {
+      console.warn("[keel-server] appstore api unavailable (hosts=preflight)");
+    }
+    throw error;
+  }
+
+  const failures: string[] = [];
+  let sawUnavailableFailure = false;
+  for (const [label, origin] of HOSTS) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      sawUnavailableFailure = true;
+      failures.push(`${label}=timeout_budget`);
+      continue;
+    }
+    const result = await authorizedGet(
+      jwt,
+      `${origin}${path}`,
+      fetchImpl,
+      remaining,
+    );
+    if (result.kind !== "response") {
+      sawUnavailableFailure = true;
+      failures.push(`${label}=${result.kind}`);
+      continue;
+    }
+    const { response } = result;
+    if (response.status === 404) {
+      failures.push(`${label}=404`);
+      continue;
     }
     if (response.status === 401 || response.status === 403) {
-      // 我们的 key/kid/issuer 配置错误，属服务端故障，不判交易非法。
-      console.warn(`[keel-server] appstore api status ${response.status}`);
-      throw new AppStoreUnavailableError();
+      // 同一把 IAP key 可能只被 sandbox 接受：记录后继续尝试另一 host。
+      sawUnavailableFailure = true;
+      failures.push(`${label}=auth:${response.status}`);
+      continue;
+    }
+    if (
+      response.status === 408 ||
+      response.status === 429 ||
+      response.status >= 500
+    ) {
+      // 超时/Apple 限流/5xx 属可重试故障，不判交易非法。
+      sawUnavailableFailure = true;
+      failures.push(`${label}=retryable:${response.status}`);
+      continue;
     }
     if (response.status >= 400) {
       // 其余 4xx（交易号格式等）按「交易非法」处理，客户端 400。
       throw new AppStoreInvalidTransactionError();
     }
+    if (response.status < 200 || response.status >= 300) {
+      sawUnavailableFailure = true;
+      failures.push(`${label}=status:${response.status}`);
+      continue;
+    }
     try {
       return await response.json();
     } catch {
-      throw new AppStoreUnavailableError();
+      sawUnavailableFailure = true;
+      failures.push(`${label}=bad_json:${response.status}`);
+      continue;
     }
+  }
+  if (sawUnavailableFailure) {
+    console.warn(
+      `[keel-server] appstore api unavailable (${failures.join(" ")})`,
+    );
+    throw new AppStoreUnavailableError();
   }
   return null;
 }
