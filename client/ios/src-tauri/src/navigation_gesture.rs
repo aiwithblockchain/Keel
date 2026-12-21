@@ -3,11 +3,14 @@
 //! The shared UI — which owns the history guard entry and knows when a back
 //! entry exists and when a horizontal-gesture surface (the media viewer, etc.)
 //! is on screen — asks the shell to turn the gesture on or off. The shell
-//! installs its own `UIScreenEdgePanGestureRecognizer` on the live web view's
-//! window rather than relying on `allowsBackForwardNavigationGestures`: the
-//! built-in
-//! WKWebView gesture did not fire reliably (synthetic simulator edge swipes
-//! never triggered it, and the first swipe after arming could be ignored).
+//! installs its own `UIPanGestureRecognizer` on the live web view's window
+//! rather than relying on `allowsBackForwardNavigationGestures` or UIKit's
+//! `UIScreenEdgePanGestureRecognizer`: the built-in WKWebView gesture did not
+//! fire reliably (synthetic simulator edge swipes never triggered it, and the
+//! first swipe after arming could be ignored), and the edge recognizer never
+//! began under synthetic touches even though a plain pan did. The pan's
+//! delegate gates touches to single-finger rightward drags that start within
+//! the left edge.
 //!
 //! The shell keeps no navigation policy of its own: the recognizer mirrors the
 //! requested boolean, starts disabled, and stays disabled on every new document
@@ -23,90 +26,12 @@ use tauri::{AppHandle, Manager};
 /// Whether the shared UI last asked for the gesture. Starts disabled.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Temporary diagnostic: one DOM touch probe injection per document.
-static DOM_TOUCH_PROBE_CLAIMED: AtomicBool = AtomicBool::new(false);
-
-/// Read-only DOM touch probe for the next D36 diagnostic runs. Listeners are
-/// passive and captured at the window, never cancel or alter page behavior,
-/// and report only phase/coordinates/counts through the existing
-/// `[keel]` console → `shell_log` → `log_line` device-log channel.
-#[cfg(target_os = "ios")]
-const DOM_TOUCH_PROBE_SCRIPT: &str = r#"(function () {
-  try {
-    if (window.__keelTouchProbe && window.__keelTouchProbe.installed) {
-      return;
-    }
-    var counts = { start: 0, move: 0, end: 0, cancel: 0 };
-    window.__keelTouchProbe = { installed: true, counts: counts };
-    function point(e, phase) {
-      var list = phase === "end" || phase === "cancel" ? e.changedTouches : e.touches;
-      if ((!list || !list.length) && e.changedTouches && e.changedTouches.length) {
-        list = e.changedTouches;
-      }
-      if ((!list || !list.length) && e.touches && e.touches.length) {
-        list = e.touches;
-      }
-      var touch = list && list[0];
-      if (!touch) {
-        return null;
-      }
-      return {
-        x: Math.round(touch.clientX * 10) / 10,
-        y: Math.round(touch.clientY * 10) / 10
-      };
-    }
-    function report(phase, e) {
-      try {
-        counts[phase] += 1;
-        if (phase === "move" && counts[phase] !== 1 && counts[phase] % 5 !== 0) {
-          return;
-        }
-        var p = point(e, phase);
-        var x = p ? p.x : -1;
-        var y = p ? p.y : -1;
-        console.log("[keel] keel-ios: dom-touch phase=" + phase + " x=" + x + " y=" + y + " count=" + counts[phase]);
-      } catch (err) {}
-    }
-    var opts = { passive: true, capture: true };
-    window.addEventListener("touchstart", function (e) { report("start", e); }, opts);
-    window.addEventListener("touchmove", function (e) { report("move", e); }, opts);
-    window.addEventListener("touchend", function (e) { report("end", e); }, opts);
-    window.addEventListener("touchcancel", function (e) { report("cancel", e); }, opts);
-    console.log("[keel] keel-ios: dom-touch installed");
-  } catch (err) {}
-})();"#;
-
-/// A new document always starts without the diagnostic probe.
-pub fn reset_dom_touch_probe() {
-    DOM_TOUCH_PROBE_CLAIMED.store(false, Ordering::SeqCst);
-}
-
-/// Injects the read-only DOM touch probe once per document after page load.
-/// Best-effort: any failure is swallowed and never affects the page.
-pub fn install_dom_touch_probe(app: &AppHandle) {
-    #[cfg(target_os = "ios")]
-    {
-        if DOM_TOUCH_PROBE_CLAIMED.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let Some(window) = app.get_webview_window("main") else {
-            DOM_TOUCH_PROBE_CLAIMED.store(false, Ordering::SeqCst);
-            crate::log::log_line("keel-ios: warning dom-touch probe webview missing");
-            return;
-        };
-        if window.eval(DOM_TOUCH_PROBE_SCRIPT).is_err() {
-            DOM_TOUCH_PROBE_CLAIMED.store(false, Ordering::SeqCst);
-            crate::log::log_line("keel-ios: warning dom-touch probe eval failed");
-        }
-    }
-    #[cfg(not(target_os = "ios"))]
-    let _ = (app, &DOM_TOUCH_PROBE_CLAIMED);
-}
-
 /// `UIGestureRecognizerStateEnded` (UIKit).
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 const GESTURE_STATE_ENDED: isize = 3;
 
+/// Maximum starting x (points) for a touch to count as a left-edge swipe.
+const EDGE_START_MAX_X: f64 = 20.0;
 /// Minimum rightward travel (points) for a slow edge swipe to count.
 const EDGE_SWIPE_MIN_TRANSLATION: f64 = 24.0;
 /// Minimum rightward velocity (points/second) for a quick flick.
@@ -121,6 +46,10 @@ const EDGE_SWIPE_FLICK_MIN_TRANSLATION: f64 = 8.0;
 /// error to the page.
 pub fn set_enabled(app: &AppHandle, enabled: bool) {
     record_request(enabled);
+    #[cfg(target_os = "ios")]
+    if !enabled {
+        ios::clear_candidate();
+    }
     apply(app, enabled);
 }
 
@@ -128,6 +57,8 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) {
 /// gesture is forced off until the page asks for it again.
 pub fn reset_for_new_document(app: &AppHandle) {
     desired_after_new_document();
+    #[cfg(target_os = "ios")]
+    ios::clear_candidate();
     apply(app, false);
 }
 
@@ -153,6 +84,29 @@ fn is_enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
 }
 
+/// Whether a touch starting at `start_x` lies within the left-edge band.
+#[cfg_attr(all(not(target_os = "ios"), not(test)), allow(dead_code))]
+fn is_valid_edge_start(start_x: f64) -> bool {
+    start_x.is_finite() && start_x >= 0.0 && start_x <= EDGE_START_MAX_X
+}
+
+/// Whether an edge pan should begin: one finger started at the left edge and
+/// the current offset is rightward and horizontal-dominant.
+#[cfg_attr(all(not(target_os = "ios"), not(test)), allow(dead_code))]
+fn should_begin_edge_pan(
+    start_x: f64,
+    touch_count: usize,
+    delta_x: f64,
+    delta_y: f64,
+) -> bool {
+    is_valid_edge_start(start_x)
+        && touch_count == 1
+        && delta_x.is_finite()
+        && delta_y.is_finite()
+        && delta_x > 0.0
+        && delta_x > delta_y.abs()
+}
+
 /// Whether an ended edge-pan gesture should navigate back: rightward and
 /// horizontal-dominant, either dragged far enough or flicked fast enough.
 #[cfg_attr(all(not(target_os = "ios"), not(test)), allow(dead_code))]
@@ -166,6 +120,76 @@ fn should_trigger_edge_swipe(translation_x: f64, translation_y: f64, velocity_x:
     translation_x >= EDGE_SWIPE_MIN_TRANSLATION
         || (velocity_x >= EDGE_SWIPE_MIN_VELOCITY
             && translation_x >= EDGE_SWIPE_FLICK_MIN_TRANSLATION)
+}
+
+/// Touch-tracking state for one edge-pan candidate: the accepted touch start
+/// and whether a multi-touch attempt invalidated it.
+#[derive(Default)]
+struct EdgeTouchState {
+    candidate: Option<(f64, f64)>,
+    multi_touch: bool,
+}
+
+impl EdgeTouchState {
+    /// A Began touch inside the web view. A second finger while the first is
+    /// still active fails closed and clears the candidate; `active_touches ==
+    /// 0` starts a fresh candidate (clearing any stale tap candidate).
+    fn receive_touch(
+        &mut self,
+        start_x: f64,
+        start_y: f64,
+        active_touches: usize,
+        inside_webview: bool,
+    ) -> bool {
+        if active_touches > 0 {
+            self.candidate = None;
+            self.multi_touch = true;
+            return false;
+        }
+        if !inside_webview || !is_valid_edge_start(start_x) || !start_y.is_finite() {
+            return false;
+        }
+        self.multi_touch = false;
+        self.candidate = Some((start_x, start_y));
+        true
+    }
+
+    /// Should the pan begin? Consumes the candidate; any rejection clears it.
+    fn should_begin(&mut self, touch_count: usize, current: Option<(f64, f64)>) -> bool {
+        let Some((start_x, start_y)) = self.candidate.take() else {
+            self.clear();
+            return false;
+        };
+        let allowed = !self.multi_touch
+            && touch_count == 1
+            && match current {
+                Some((x, y)) => {
+                    should_begin_edge_pan(start_x, touch_count, x - start_x, y - start_y)
+                }
+                None => false,
+            };
+        if !allowed {
+            self.clear();
+        }
+        allowed
+    }
+
+    /// Ended: returns whether the gesture may trigger, then clears state.
+    /// A multi-touch attempt never triggers even if thresholds were met.
+    fn finish(&mut self) -> bool {
+        let allowed = !self.multi_touch;
+        self.clear();
+        allowed
+    }
+
+    fn cancel(&mut self) {
+        self.clear();
+    }
+
+    fn clear(&mut self) {
+        self.candidate = None;
+        self.multi_touch = false;
+    }
 }
 
 fn apply(app: &AppHandle, enabled: bool) {
@@ -196,7 +220,8 @@ fn apply(app: &AppHandle, enabled: bool) {
 #[cfg(target_os = "ios")]
 mod ios {
     use std::ptr;
-    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::Mutex;
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
@@ -204,35 +229,65 @@ mod ios {
     use objc2_core_foundation::CGPoint;
     use objc2_foundation::NSString;
 
-    use super::{should_trigger_edge_swipe, GESTURE_STATE_ENDED};
+    use super::{should_trigger_edge_swipe, EdgeTouchState, GESTURE_STATE_ENDED};
 
-    /// `UIRectEdgeLeft` (UIKit).
-    const RECT_EDGE_LEFT: usize = 2;
-
-    fn class_name(object: &AnyObject) -> String {
-        object.class().name().to_string_lossy().into_owned()
-    }
-
-    unsafe fn class_name_ptr(object: *mut AnyObject) -> String {
-        if object.is_null() {
-            return "nil".to_owned();
-        }
-        // SAFETY: non-null live Objective-C object supplied by UIKit.
-        class_name(&*object)
-    }
+    const GESTURE_STATE_CANCELLED: isize = 4;
+    const GESTURE_STATE_FAILED: isize = 5;
 
     static TARGET: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
     static WEBVIEW: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
     static RECOGNIZER: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
-    static PROBE_RECOGNIZER: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
     static ATTACHED_VIEW: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
-    static CHANGED_TICK: AtomicUsize = AtomicUsize::new(0);
-    static PROBE_CHANGED_TICK: AtomicUsize = AtomicUsize::new(0);
 
-    /// Changed frames are noisy; log the first and every fifth sample.
-    fn should_log_changed(tick: &AtomicUsize) -> bool {
-        let count = tick.fetch_add(1, Ordering::Relaxed) + 1;
-        count == 1 || count % 5 == 0
+    /// Starting point (window coordinates) of the touch accepted for the
+    /// current edge-pan candidate and whether multi-touch invalidated it.
+    static TOUCH_STATE: Mutex<EdgeTouchState> = Mutex::new(EdgeTouchState {
+        candidate: None,
+        multi_touch: false,
+    });
+
+    fn lock_touch_state() -> std::sync::MutexGuard<'static, EdgeTouchState> {
+        TOUCH_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(super) fn clear_candidate() {
+        lock_touch_state().clear();
+    }
+
+    /// SAFETY: `recognizer` and `touch` must be the live UIKit objects passed
+    /// to `gestureRecognizer:shouldReceiveTouch:` on the main thread.
+    unsafe fn evaluate_should_receive_touch(
+        recognizer: &AnyObject,
+        touch: &AnyObject,
+    ) -> bool {
+        let phase: isize = msg_send![touch, phase];
+        if phase != 0 {
+            return false;
+        }
+        let active_touches: usize = msg_send![recognizer, numberOfTouches];
+        let webview = WEBVIEW.load(Ordering::Acquire);
+        let inside_webview = if webview.is_null() {
+            false
+        } else {
+            let touch_view: *mut AnyObject = msg_send![touch, view];
+            if touch_view.is_null() {
+                false
+            } else {
+                let is_descendant: bool =
+                    msg_send![touch_view, isDescendantOfView: webview];
+                is_descendant
+            }
+        };
+        let nil: *mut AnyObject = ptr::null_mut();
+        let location: CGPoint = msg_send![touch, locationInView: nil];
+        lock_touch_state().receive_touch(
+            location.x,
+            location.y,
+            active_touches,
+            inside_webview,
+        )
     }
 
     struct EdgeSwipeTargetIvars;
@@ -255,31 +310,20 @@ mod ios {
                 // live recognizer as the sender.
                 unsafe {
                     let state: isize = msg_send![sender, state];
+                    if state != GESTURE_STATE_ENDED {
+                        if state == GESTURE_STATE_CANCELLED
+                            || state == GESTURE_STATE_FAILED
+                        {
+                            lock_touch_state().cancel();
+                        }
+                        return;
+                    }
+                    if !lock_touch_state().finish() {
+                        return;
+                    }
                     let nil: *mut AnyObject = ptr::null_mut();
                     let translation: CGPoint = msg_send![sender, translationInView: nil];
                     let velocity: CGPoint = msg_send![sender, velocityInView: nil];
-                    // Temporary diagnostic for the next D36 simulator/device runs.
-                    if state == 1 {
-                        CHANGED_TICK.store(0, Ordering::Relaxed);
-                    }
-                    let should_log = match state {
-                        1 | 3 | 4 | 5 => true,
-                        2 => should_log_changed(&CHANGED_TICK),
-                        _ => false,
-                    };
-                    if should_log {
-                        crate::log::log_line(&format!(
-                            "keel-ios: edge state={} tx={:.1} ty={:.1} vx={:.1}",
-                            state, translation.x, translation.y, velocity.x
-                        ));
-                    }
-                    if state != GESTURE_STATE_ENDED {
-                        return;
-                    }
-                    crate::log::log_line(&format!(
-                        "keel-ios: edge-swipe ended tx={:.1} ty={:.1} vx={:.1}",
-                        translation.x, translation.y, velocity.x
-                    ));
                     if !should_trigger_edge_swipe(
                         translation.x,
                         translation.y,
@@ -287,7 +331,7 @@ mod ios {
                     ) {
                         return;
                     }
-                    // The recognizer may sit on the window while the page lives
+                    // The recognizer sits on the window while the page lives
                     // in the WKWebView; evaluate against the live web view.
                     let view = WEBVIEW.load(Ordering::Acquire);
                     if view.is_null() {
@@ -307,59 +351,34 @@ mod ios {
                 }
             }
 
-            // Diagnostic-only pan on the same host: proves whether pan touches
-            // reach the window at all. It never triggers page navigation.
-            #[unsafe(method(handleProbePan:))]
-            fn handle_probe_pan(&self, sender: &AnyObject) {
-                // SAFETY: UIKit invokes this action on the main thread with the
-                // live probe recognizer as the sender.
-                unsafe {
-                    let state: isize = msg_send![sender, state];
-                    if state == 1 {
-                        PROBE_CHANGED_TICK.store(0, Ordering::Relaxed);
-                    }
-                    let should_log = match state {
-                        1 | 3 | 4 | 5 => true,
-                        2 => should_log_changed(&PROBE_CHANGED_TICK),
-                        _ => false,
-                    };
-                    if !should_log {
-                        return;
-                    }
-                    let nil: *mut AnyObject = ptr::null_mut();
-                    let translation: CGPoint = msg_send![sender, translationInView: nil];
-                    crate::log::log_line(&format!(
-                        "keel-ios: probe state={} tx={:.1} ty={:.1}",
-                        state, translation.x, translation.y
-                    ));
-                }
-            }
-
-            // Temporary diagnostic for the next D36 simulator/device runs.
-            #[unsafe(method(gestureRecognizerShouldBegin:))]
-            fn should_begin(&self, recognizer: &AnyObject) -> bool {
-                crate::log::log_line(&format!(
-                    "keel-ios: edge should-begin recognizer={}",
-                    class_name(recognizer)
-                ));
-                true
-            }
-
+            // Only accept a single finger that starts within the left-edge
+            // band of the web view. Anything else is left to WKScrollView and
+            // the system gestures untouched.
             #[unsafe(method(gestureRecognizer:shouldReceiveTouch:))]
             fn should_receive_touch(
                 &self,
                 recognizer: &AnyObject,
                 touch: &AnyObject,
             ) -> bool {
-                // SAFETY: UIKit passes a live UITouch.
-                let phase: isize = unsafe { msg_send![touch, phase] };
-                crate::log::log_line(&format!(
-                    "keel-ios: edge should-receive-touch recognizer={} touch={} phase={}",
-                    class_name(recognizer),
-                    class_name(touch),
-                    phase
-                ));
-                true
+                // SAFETY: UIKit passes a live UITouch on the main thread.
+                unsafe { evaluate_should_receive_touch(recognizer, touch) }
+            }
+
+            // Begin only for the accepted edge candidate when it stays a
+            // single-finger, rightward, horizontal-dominant drag.
+            #[unsafe(method(gestureRecognizerShouldBegin:))]
+            fn should_begin(&self, recognizer: &AnyObject) -> bool {
+                // SAFETY: UIKit calls this delegate on the main thread with the
+                // live recognizer.
+                unsafe {
+                    let touch_count: usize = msg_send![recognizer, numberOfTouches];
+                    let nil: *mut AnyObject = ptr::null_mut();
+                    let current: CGPoint = msg_send![recognizer, locationInView: nil];
+                    lock_touch_state().should_begin(
+                        touch_count,
+                        Some((current.x, current.y)),
+                    )
+                }
             }
 
             // Let the WKWebView's scroll pan and content recognizers run
@@ -367,14 +386,9 @@ mod ios {
             #[unsafe(method(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:))]
             fn should_recognize_simultaneously(
                 &self,
-                recognizer: &AnyObject,
-                other: &AnyObject,
+                _recognizer: &AnyObject,
+                _other: &AnyObject,
             ) -> bool {
-                crate::log::log_line(&format!(
-                    "keel-ios: edge simultaneous recognizer={} other={}",
-                    class_name(recognizer),
-                    class_name(other)
-                ));
                 true
             }
         }
@@ -398,7 +412,10 @@ mod ios {
         // reach the page through this recognizer (never pop twice).
         let _: () = msg_send![view, setAllowsBackForwardNavigationGestures: false];
         WEBVIEW.store(view, Ordering::Release);
-        // The window sits above the web view and its scroll view, so the edge
+        if !enabled {
+            clear_candidate();
+        }
+        // The window sits above the web view and its scroll view, so the pan
         // recognizer is not starved by WKWebView's own touch recognizers. No
         // fallback host: when the window is not attached yet we stay fail-closed
         // and let a later setEnabled call install once it exists.
@@ -423,7 +440,7 @@ mod ios {
             let target_ptr = Retained::as_ptr(&target).cast_mut().cast::<AnyObject>();
             std::mem::forget(target);
 
-            let recognizer_class = objc2::class!(UIScreenEdgePanGestureRecognizer);
+            let recognizer_class = objc2::class!(UIPanGestureRecognizer);
             let allocated: *mut AnyObject = msg_send![recognizer_class, alloc];
             if allocated.is_null() {
                 crate::log::log_line(
@@ -439,9 +456,12 @@ mod ios {
             if recognizer.is_null() {
                 return;
             }
-            // Edge-only start, but page touches keep flowing (no cancels).
-            let _: () = msg_send![recognizer, setEdges: RECT_EDGE_LEFT];
+            // One finger only; delegate gates the left-edge start and
+            // direction. Page touches keep flowing (no cancels, no delay).
+            let _: () = msg_send![recognizer, setMinimumNumberOfTouches: 1usize];
+            let _: () = msg_send![recognizer, setMaximumNumberOfTouches: 1usize];
             let _: () = msg_send![recognizer, setCancelsTouchesInView: false];
+            let _: () = msg_send![recognizer, setDelaysTouchesBegan: false];
             let _: () = msg_send![recognizer, setDelegate: target_ptr];
             let _: () = msg_send![recognizer, setEnabled: enabled];
             let _: () = msg_send![host, addGestureRecognizer: recognizer];
@@ -451,36 +471,6 @@ mod ios {
             TARGET.store(target_ptr, Ordering::Release);
             RECOGNIZER.store(recognizer, Ordering::Release);
             ATTACHED_VIEW.store(host, Ordering::Release);
-            // Temporary diagnostic probe: a plain pan on the same host shows
-            // whether any pan touch reaches the window.
-            let probe_class = objc2::class!(UIPanGestureRecognizer);
-            let probe_allocated: *mut AnyObject = msg_send![probe_class, alloc];
-            if !probe_allocated.is_null() {
-                let probe: *mut AnyObject = msg_send![
-                    probe_allocated,
-                    initWithTarget: target_ptr,
-                    action: objc2::sel!(handleProbePan:)
-                ];
-                if !probe.is_null() {
-                    let _: () = msg_send![probe, setCancelsTouchesInView: false];
-                    let _: () = msg_send![probe, setDelegate: target_ptr];
-                    let _: () = msg_send![probe, setEnabled: true];
-                    let _: () = msg_send![host, addGestureRecognizer: probe];
-                    PROBE_RECOGNIZER.store(probe, Ordering::Release);
-                    crate::log::log_line(&format!(
-                        "keel-ios: edge-swipe probe-ready host={}",
-                        class_name_ptr(host)
-                    ));
-                }
-            }
-            // Temporary diagnostic: proves the device log channel and that the
-            // recognizer was installed on this host.
-            crate::log::log_line(&format!(
-                "keel-ios: edge-swipe ready action=install host={} enabled={} thread_main={}",
-                class_name_ptr(host),
-                enabled,
-                MainThreadMarker::new().is_some()
-            ));
             return;
         }
 
@@ -499,31 +489,8 @@ mod ios {
             if !already_attached {
                 let _: () = msg_send![host, addGestureRecognizer: existing];
             }
-            let probe = PROBE_RECOGNIZER.load(Ordering::Acquire);
-            if !probe.is_null() {
-                if !old_host.is_null() {
-                    let _: () = msg_send![old_host, removeGestureRecognizer: probe];
-                }
-                let probe_list: *mut AnyObject = msg_send![host, gestureRecognizers];
-                let probe_attached: bool = if probe_list.is_null() {
-                    false
-                } else {
-                    msg_send![probe_list, containsObject: probe]
-                };
-                if !probe_attached {
-                    let _: () = msg_send![host, addGestureRecognizer: probe];
-                }
-            }
             ATTACHED_VIEW.store(host, Ordering::Release);
         }
-        // Temporary diagnostic: mirrors every arm/disarm request on the host
-        // currently attached.
-        crate::log::log_line(&format!(
-            "keel-ios: edge-swipe ready action=apply host={} enabled={} thread_main={}",
-            class_name_ptr(host),
-            enabled,
-            MainThreadMarker::new().is_some()
-        ));
     }
 }
 
@@ -551,6 +518,93 @@ mod tests {
     }
 
     #[test]
+    fn edge_start_accepts_only_left_edge_finite_points() {
+        assert!(is_valid_edge_start(0.0));
+        assert!(is_valid_edge_start(12.5));
+        assert!(is_valid_edge_start(20.0));
+        assert!(!is_valid_edge_start(20.0001));
+        assert!(!is_valid_edge_start(21.0));
+        assert!(!is_valid_edge_start(-0.1));
+        assert!(!is_valid_edge_start(f64::NAN));
+        assert!(!is_valid_edge_start(f64::INFINITY));
+        assert!(!is_valid_edge_start(f64::NEG_INFINITY));
+    }
+
+    #[test]
+    fn edge_pan_begin_requires_single_finger_rightward_horizontal_from_edge() {
+        // Left-edge start with a rightward horizontal-dominant offset.
+        assert!(should_begin_edge_pan(12.0, 1, 30.0, 5.0));
+        assert!(should_begin_edge_pan(20.0, 1, 1.0, 0.0));
+        assert!(should_begin_edge_pan(0.0, 1, 0.5, -0.2));
+        // Start outside the edge band.
+        assert!(!should_begin_edge_pan(20.0001, 1, 30.0, 0.0));
+        assert!(!should_begin_edge_pan(21.0, 1, 30.0, 0.0));
+        assert!(!should_begin_edge_pan(-1.0, 1, 30.0, 0.0));
+        assert!(!should_begin_edge_pan(f64::NAN, 1, 30.0, 0.0));
+        // Multi-touch or missing touches fail closed.
+        assert!(!should_begin_edge_pan(10.0, 0, 30.0, 0.0));
+        assert!(!should_begin_edge_pan(10.0, 2, 30.0, 0.0));
+        // Zero/leftward motion and vertical dominance are rejected.
+        assert!(!should_begin_edge_pan(10.0, 1, 0.0, 0.0));
+        assert!(!should_begin_edge_pan(10.0, 1, -5.0, 0.0));
+        assert!(!should_begin_edge_pan(10.0, 1, 10.0, 10.0));
+        assert!(!should_begin_edge_pan(10.0, 1, 5.0, 10.0));
+        assert!(!should_begin_edge_pan(10.0, 1, 10.0, -10.0));
+        // Non-finite deltas fail closed.
+        assert!(!should_begin_edge_pan(10.0, 1, 10.0, f64::NAN));
+        assert!(!should_begin_edge_pan(10.0, 1, f64::INFINITY, 0.0));
+        assert!(!should_begin_edge_pan(10.0, 1, 10.0, f64::NEG_INFINITY));
+    }
+
+    #[test]
+    fn edge_touch_state_handles_multi_touch_cancel_and_tap_reset() {
+        let mut state = EdgeTouchState::default();
+
+        // First finger at the left edge is accepted and begins with a rightward
+        // horizontal drag.
+        assert!(state.receive_touch(2.0, 300.0, 0, true));
+        assert!(state.should_begin(1, Some((40.0, 302.0))));
+        assert!(state.finish());
+
+        // A second finger while the first is active fails closed and clears the
+        // candidate; Ended must not trigger even if thresholds were met.
+        assert!(state.receive_touch(2.0, 300.0, 0, true));
+        assert!(!state.receive_touch(10.0, 300.0, 1, true));
+        assert!(!state.should_begin(1, Some((40.0, 300.0))));
+        assert!(state.receive_touch(2.0, 300.0, 0, true));
+        assert!(!state.receive_touch(10.0, 300.0, 1, true));
+        assert!(!state.finish());
+
+        // Cancel clears candidate and multi-touch state.
+        assert!(state.receive_touch(2.0, 300.0, 0, true));
+        assert!(!state.receive_touch(10.0, 300.0, 1, true));
+        state.cancel();
+        assert!(!state.should_begin(1, Some((40.0, 300.0))));
+        assert!(state.receive_touch(2.0, 300.0, 0, true));
+        assert!(state.should_begin(1, Some((40.0, 300.0))));
+        assert!(state.finish());
+
+        // A fresh first finger (numberOfTouches == 0) resets a stale tap
+        // candidate and the multi-touch flag.
+        assert!(state.receive_touch(5.0, 300.0, 0, true)); // tap never begins
+        assert!(state.receive_touch(2.0, 300.0, 0, true));
+        assert!(state.should_begin(1, Some((30.0, 300.0))));
+        assert!(state.finish());
+
+        // Out-of-edge / non-finite / non-webview starts are rejected.
+        assert!(!state.receive_touch(20.0001, 300.0, 0, true));
+        assert!(!state.receive_touch(21.0, 300.0, 0, true));
+        assert!(!state.receive_touch(-1.0, 300.0, 0, true));
+        assert!(!state.receive_touch(f64::NAN, 300.0, 0, true));
+        assert!(!state.receive_touch(10.0, f64::NAN, 0, true));
+        assert!(!state.receive_touch(10.0, 300.0, 0, false));
+        // Boundary x == 20 is accepted.
+        assert!(state.receive_touch(20.0, 300.0, 0, true));
+        assert!(state.should_begin(1, Some((20.5, 300.0))));
+        assert!(state.finish());
+    }
+
+    #[test]
     fn edge_swipe_trigger_requires_rightward_horizontal_motion() {
         // Slow but long enough drag.
         assert!(should_trigger_edge_swipe(60.0, 12.0, 100.0));
@@ -558,18 +612,24 @@ mod tests {
         assert!(should_trigger_edge_swipe(10.0, 2.0, 800.0));
         // Exactly at the slow threshold.
         assert!(should_trigger_edge_swipe(24.0, 0.0, 0.0));
+        // Just below the flick travel threshold even with high velocity.
+        assert!(!should_trigger_edge_swipe(7.9, 0.0, 800.0));
         // Too short and too slow.
         assert!(!should_trigger_edge_swipe(20.0, 0.0, 100.0));
         // Short travel with a slow velocity stays below the flick bar.
         assert!(!should_trigger_edge_swipe(12.0, 0.0, 450.0));
         // Vertical-dominant drag.
         assert!(!should_trigger_edge_swipe(30.0, 80.0, 200.0));
+        // Diagonal tie is not horizontal-dominant.
+        assert!(!should_trigger_edge_swipe(30.0, 30.0, 800.0));
         // Leftward swipe and leftward-only velocity.
         assert!(!should_trigger_edge_swipe(-40.0, 0.0, -600.0));
         assert!(!should_trigger_edge_swipe(10.0, 0.0, -800.0));
         // Degenerate inputs fail closed.
         assert!(!should_trigger_edge_swipe(f64::NAN, 0.0, 800.0));
+        assert!(!should_trigger_edge_swipe(f64::INFINITY, 0.0, 800.0));
         assert!(!should_trigger_edge_swipe(30.0, f64::INFINITY, 800.0));
         assert!(!should_trigger_edge_swipe(30.0, 0.0, f64::NAN));
+        assert!(!should_trigger_edge_swipe(30.0, 0.0, f64::INFINITY));
     }
 }

@@ -138,8 +138,6 @@ pub fn run() {
                 // The SPA history is gone with the document: keep the system
                 // edge-swipe back gesture off until the page asks for it.
                 crate::navigation_gesture::reset_for_new_document(webview.app_handle());
-                // Temporary D36 diagnostic: the new document has no probe yet.
-                crate::navigation_gesture::reset_dom_touch_probe();
                 // Install before the document's scripts run so the first
                 // setSystemBars post is not lost.
                 theme::install();
@@ -147,8 +145,6 @@ pub fn run() {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let app = webview.app_handle().clone();
                 theme::install();
-                // Temporary D36 diagnostic: inject the read-only DOM touch probe.
-                crate::navigation_gesture::install_dom_touch_probe(&app);
                 crate::push_bridge::on_page_ready(&app);
                 if let Some(window) = app.get_webview_window(webview.label()) {
                     safe_area::apply(&window);
