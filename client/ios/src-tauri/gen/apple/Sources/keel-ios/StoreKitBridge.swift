@@ -158,26 +158,31 @@ private final class UpdateNotifier {
     }
 }
 
-/// Verified transactions observed through `Transaction.updates` while the app
-/// is running (for example an Ask to Buy purchase approved after `purchase()`
-/// returned `pending`). Held unfinished until drained by
-/// `keel_storekit_pending`; `keel_storekit_pending` also re-reads
-/// `Transaction.unfinished`, so StoreKit redelivers them after a relaunch if
-/// the app is killed before its server outcome is recorded.
+/// Verified transactions observed through `Transaction.updates` or seeded
+/// from `Transaction.unfinished` while the app is running (for example an Ask
+/// to Buy purchase approved after `purchase()` returned `pending`). Held
+/// unfinished until drained by `keel_storekit_pending`; `keel_storekit_pending`
+/// also re-reads `Transaction.unfinished`, so StoreKit redelivers them after a
+/// relaunch if the app is killed before its server outcome is recorded.
+/// Delivered ids are remembered so a concurrent seed/update cannot enqueue the
+/// same transaction again after a drain returned it.
 private final class PendingTransactionStore {
     static let shared = PendingTransactionStore()
 
     private let lock = NSLock()
     private var transactions: [Transaction] = []
-    private var seen: Set<String> = []
+    private var queued: Set<String> = []
+    private var delivered: Set<String> = []
+    private var deliveredOrder: [String] = []
     private let cap = 100
+    private let deliveredCap = 256
 
     func add(_ transaction: Transaction) {
         let id = String(transaction.id)
         var added = false
         lock.lock()
-        if !seen.contains(id) && transactions.count < cap {
-            seen.insert(id)
+        if !queued.contains(id) && !delivered.contains(id) && transactions.count < cap {
+            queued.insert(id)
             transactions.append(transaction)
             added = true
         }
@@ -192,8 +197,29 @@ private final class PendingTransactionStore {
         defer { lock.unlock() }
         let items = transactions
         transactions.removeAll()
-        seen.removeAll()
+        queued.removeAll()
         return items
+    }
+
+    /// Records ids returned to Rust and drops any copy a concurrent listener
+    /// added between `drain()` and the unfinished scan. Unfinished transactions
+    /// are still re-read from StoreKit on each drain until finish succeeds.
+    func markDelivered(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        lock.lock()
+        for id in ids {
+            if delivered.insert(id).inserted {
+                deliveredOrder.append(id)
+                if deliveredOrder.count > deliveredCap {
+                    let evicted = deliveredOrder.removeFirst()
+                    delivered.remove(evicted)
+                }
+            }
+            if queued.remove(id) != nil {
+                transactions.removeAll { String($0.id) == id }
+            }
+        }
+        lock.unlock()
     }
 }
 
@@ -213,15 +239,9 @@ private final class ListenerState {
         started = true
         lock.unlock()
 
+        // Subscribe to updates first so a transaction arriving during startup
+        // is not missed between the unfinished seed and the updates loop.
         Task.detached(priority: .background) {
-            // Seed any transaction left unfinished by an earlier process
-            // before observing new updates; this is how a verified purchase
-            // killed before its server submission comes back.
-            for await result in Transaction.unfinished {
-                if case .verified(let transaction) = result {
-                    PendingTransactionStore.shared.add(transaction)
-                }
-            }
             for await update in Transaction.updates {
                 switch update {
                 case .verified(let transaction):
@@ -230,6 +250,15 @@ private final class ListenerState {
                     // Failure closed: an unverified update never stows a
                     // transaction for submission.
                     break
+                }
+            }
+        }
+        Task.detached(priority: .background) {
+            // Seed any transaction left unfinished by an earlier process;
+            // pending drains also re-read Transaction.unfinished for retry.
+            for await result in Transaction.unfinished {
+                if case .verified(let transaction) = result {
+                    PendingTransactionStore.shared.add(transaction)
                 }
             }
         }
@@ -458,6 +487,7 @@ func keelStoreKitPending(
                 }
             }
         }
+        PendingTransactionStore.shared.markDelivered(seen)
         let payload = transactions.map {
             BridgePendingTransaction(
                 transactionId: String($0.id),
@@ -468,35 +498,71 @@ func keelStoreKitPending(
     }
 }
 
-/// Finishes one verified transaction (or every unfinished transaction matching
-/// an original transaction id) after Rust recorded its server outcome or
-/// durably staged it. Idempotent: an already-finished/absent id answers
-/// `{ "finished": false }` as success.
-private func finishStoreKitTransaction(_ identifier: String) async -> Bool {
-    var matched = false
+enum FinishTargetKind: Int32 {
+    case transaction = 0
+    case originalTransaction = 1
+}
+
+struct FinishCandidate {
+    let id: String
+    let originalID: String
+}
+
+func finishMatchIndices(
+    _ candidates: [FinishCandidate],
+    identifier: String,
+    kind: FinishTargetKind
+) -> [Int] {
+    candidates.indices.filter { index in
+        let candidate = candidates[index]
+        switch kind {
+        case .transaction:
+            return candidate.id == identifier
+        case .originalTransaction:
+            return candidate.originalID == identifier
+        }
+    }
+}
+
+/// Finishes verified unfinished transactions for one identifier after Rust
+/// recorded its server outcome or durably staged it. A transaction id target
+/// finishes only exact transaction id matches; an original transaction id
+/// target finishes every unfinished transaction in that chain (including the
+/// first transaction whose id equals the original id). Already-finished/absent
+/// ids answer `{ "finished": false }` as success. `Transaction.currentEntitlements`
+/// is never finished: it can contain a different active entitlement
+/// transaction in the same renewal chain.
+private func finishStoreKitTransaction(
+    _ identifier: String,
+    _ kind: FinishTargetKind
+) async -> Bool {
+    var unfinished: [(transaction: Transaction, candidate: FinishCandidate)] = []
     for await result in Transaction.unfinished {
         guard case .verified(let transaction) = result else { continue }
-        if String(transaction.id) == identifier || String(transaction.originalID) == identifier {
-            await transaction.finish()
-            matched = true
-        }
+        unfinished.append((
+            transaction: transaction,
+            candidate: FinishCandidate(
+                id: String(transaction.id),
+                originalID: String(transaction.originalID)
+            )
+        ))
     }
-    if matched {
-        return true
+    let matches = finishMatchIndices(
+        unfinished.map(\.candidate),
+        identifier: identifier,
+        kind: kind
+    )
+    guard !matches.isEmpty else { return false }
+    for index in matches {
+        await unfinished[index].transaction.finish()
     }
-    for await result in Transaction.currentEntitlements {
-        guard case .verified(let transaction) = result else { continue }
-        if String(transaction.id) == identifier || String(transaction.originalID) == identifier {
-            await transaction.finish()
-            return true
-        }
-    }
-    return false
+    return true
 }
 
 @_cdecl("keel_storekit_finish")
 func keelStoreKitFinish(
     _ identifierPointer: UnsafePointer<CChar>?,
+    _ targetKindRaw: Int32,
     _ callback: RawCallback,
     _ context: UnsafeMutableRawPointer?
 ) {
@@ -506,8 +572,12 @@ func keelStoreKitFinish(
         sendFailure(callback, context, code: "invalid_transaction")
         return
     }
+    guard let kind = FinishTargetKind(rawValue: targetKindRaw) else {
+        sendFailure(callback, context, code: "invalid_transaction")
+        return
+    }
     Task {
-        let finished = await finishStoreKitTransaction(trimmed)
+        let finished = await finishStoreKitTransaction(trimmed, kind)
         sendSuccess(callback, context, BridgeFinishResult(finished: finished))
     }
 }

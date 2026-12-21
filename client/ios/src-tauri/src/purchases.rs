@@ -1429,21 +1429,43 @@ pub(crate) fn should_finish_submission<T>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FinishTargetKind {
+    Transaction,
+    OriginalTransaction,
+}
+
+impl FinishTargetKind {
+    #[cfg(any(target_os = "ios", test))]
+    fn bridge_code(self) -> i32 {
+        match self {
+            Self::Transaction => 0,
+            Self::OriginalTransaction => 1,
+        }
+    }
+}
+
+/// Identifier and target kind passed to `keel_storekit_finish`: an exact
+/// transaction id when present, otherwise the original transaction id
+/// (restore submits original ids only).
+fn finish_target_id(request: &AppStoreVerifyRequest) -> Option<(String, FinishTargetKind)> {
+    let normalized = normalize_submission(request).ok()?;
+    if let Some(id) = normalized.transaction_id {
+        return Some((id, FinishTargetKind::Transaction));
+    }
+    normalized
+        .original_transaction_id
+        .map(|id| (id, FinishTargetKind::OriginalTransaction))
+}
+
 /// Best-effort `keel_storekit_finish` for a submission id (transaction id or
 /// original transaction id). Failures are logged without ids and leave the
 /// transaction unfinished for later redelivery.
 pub(crate) async fn finish_submission(request: &AppStoreVerifyRequest) {
-    let Ok(normalized) = normalize_submission(request) else {
+    let Some((id, kind)) = finish_target_id(request) else {
         return;
     };
-    let Some(id) = normalized
-        .transaction_id
-        .as_deref()
-        .or(normalized.original_transaction_id.as_deref())
-    else {
-        return;
-    };
-    if finish_transaction_id(id).await.is_err() {
+    if finish_transaction_id(&id, kind).await.is_err() {
         crate::core::log_warn("membership store transaction finish failed");
     }
 }
@@ -2279,12 +2301,15 @@ pub async fn pending_transactions() -> Result<Vec<PendingPurchaseTransaction>, C
     imp::pending_transactions().await
 }
 
-async fn finish_transaction_id(identifier: &str) -> Result<(), CommandError> {
+async fn finish_transaction_id(
+    identifier: &str,
+    kind: FinishTargetKind,
+) -> Result<(), CommandError> {
     let trimmed = identifier.trim();
     if trimmed.is_empty() || trimmed.chars().count() > MAX_TRANSACTION_ID_CHARS {
         return Err(invalid_input());
     }
-    imp::finish(trimmed).await
+    imp::finish(trimmed, kind).await
 }
 
 /// Open the App Store's manage-subscriptions page through the shared
@@ -2317,7 +2342,7 @@ pub fn install(state: crate::core::CoreState) {
 
 #[cfg(target_os = "ios")]
 mod imp {
-    use std::ffi::{c_char, c_void, CStr, CString};
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
     use serde_json::Value;
     use tokio::sync::oneshot;
@@ -2342,6 +2367,7 @@ mod imp {
         fn keel_storekit_pending(callback: RawCallback, context: *mut c_void);
         fn keel_storekit_finish(
             identifier: *const c_char,
+            target_kind: c_int,
             callback: RawCallback,
             context: *mut c_void,
         );
@@ -2474,12 +2500,18 @@ mod imp {
         parse_pending(&data)
     }
 
-    pub(super) async fn finish(identifier: &str) -> Result<(), CommandError> {
+    pub(super) async fn finish(
+        identifier: &str,
+        kind: FinishTargetKind,
+    ) -> Result<(), CommandError> {
         let identifier = c_string(identifier)?;
+        let target_kind = kind.bridge_code();
         let data = bridge_call(move |callback, context| {
             // SAFETY: the C string stays alive until the extern call returns
             // and Swift copies it synchronously.
-            unsafe { keel_storekit_finish(identifier.as_ptr(), callback, context) };
+            unsafe {
+                keel_storekit_finish(identifier.as_ptr(), target_kind, callback, context)
+            };
         })
         .await?;
         parse_finish(&data)
@@ -2512,7 +2544,10 @@ mod imp {
         Err(internal())
     }
 
-    pub(super) async fn finish(_identifier: &str) -> Result<(), CommandError> {
+    pub(super) async fn finish(
+        _identifier: &str,
+        _kind: FinishTargetKind,
+    ) -> Result<(), CommandError> {
         Err(internal())
     }
 }
@@ -2808,6 +2843,38 @@ mod tests {
                 .code,
             ErrorCode::Internal
         );
+    }
+
+    #[test]
+    fn finish_target_uses_transaction_id_else_original_id() {
+        let transaction = AppStoreVerifyRequest {
+            transaction_id: Some(" tx-1 ".to_owned()),
+            original_transaction_id: None,
+        };
+        assert_eq!(
+            finish_target_id(&transaction),
+            Some(("tx-1".to_owned(), FinishTargetKind::Transaction))
+        );
+        let original = AppStoreVerifyRequest {
+            transaction_id: None,
+            original_transaction_id: Some("orig-1".to_owned()),
+        };
+        assert_eq!(
+            finish_target_id(&original),
+            Some(("orig-1".to_owned(), FinishTargetKind::OriginalTransaction))
+        );
+        let both = AppStoreVerifyRequest {
+            transaction_id: Some("tx-1".to_owned()),
+            original_transaction_id: Some("orig-1".to_owned()),
+        };
+        assert_eq!(finish_target_id(&both), None);
+        let blank = AppStoreVerifyRequest {
+            transaction_id: Some("   ".to_owned()),
+            original_transaction_id: None,
+        };
+        assert_eq!(finish_target_id(&blank), None);
+        assert_eq!(FinishTargetKind::Transaction.bridge_code(), 0);
+        assert_eq!(FinishTargetKind::OriginalTransaction.bridge_code(), 1);
     }
 
     #[tokio::test]
