@@ -23,6 +23,86 @@ use tauri::{AppHandle, Manager};
 /// Whether the shared UI last asked for the gesture. Starts disabled.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
+/// Temporary diagnostic: one DOM touch probe injection per document.
+static DOM_TOUCH_PROBE_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+/// Read-only DOM touch probe for the next D36 diagnostic runs. Listeners are
+/// passive and captured at the window, never cancel or alter page behavior,
+/// and report only phase/coordinates/counts through the existing
+/// `[keel]` console → `shell_log` → `log_line` device-log channel.
+#[cfg(target_os = "ios")]
+const DOM_TOUCH_PROBE_SCRIPT: &str = r#"(function () {
+  try {
+    if (window.__keelTouchProbe && window.__keelTouchProbe.installed) {
+      return;
+    }
+    var counts = { start: 0, move: 0, end: 0, cancel: 0 };
+    window.__keelTouchProbe = { installed: true, counts: counts };
+    function point(e, phase) {
+      var list = phase === "end" || phase === "cancel" ? e.changedTouches : e.touches;
+      if ((!list || !list.length) && e.changedTouches && e.changedTouches.length) {
+        list = e.changedTouches;
+      }
+      if ((!list || !list.length) && e.touches && e.touches.length) {
+        list = e.touches;
+      }
+      var touch = list && list[0];
+      if (!touch) {
+        return null;
+      }
+      return {
+        x: Math.round(touch.clientX * 10) / 10,
+        y: Math.round(touch.clientY * 10) / 10
+      };
+    }
+    function report(phase, e) {
+      try {
+        counts[phase] += 1;
+        if (phase === "move" && counts[phase] !== 1 && counts[phase] % 5 !== 0) {
+          return;
+        }
+        var p = point(e, phase);
+        var x = p ? p.x : -1;
+        var y = p ? p.y : -1;
+        console.log("[keel] keel-ios: dom-touch phase=" + phase + " x=" + x + " y=" + y + " count=" + counts[phase]);
+      } catch (err) {}
+    }
+    var opts = { passive: true, capture: true };
+    window.addEventListener("touchstart", function (e) { report("start", e); }, opts);
+    window.addEventListener("touchmove", function (e) { report("move", e); }, opts);
+    window.addEventListener("touchend", function (e) { report("end", e); }, opts);
+    window.addEventListener("touchcancel", function (e) { report("cancel", e); }, opts);
+    console.log("[keel] keel-ios: dom-touch installed");
+  } catch (err) {}
+})();"#;
+
+/// A new document always starts without the diagnostic probe.
+pub fn reset_dom_touch_probe() {
+    DOM_TOUCH_PROBE_CLAIMED.store(false, Ordering::SeqCst);
+}
+
+/// Injects the read-only DOM touch probe once per document after page load.
+/// Best-effort: any failure is swallowed and never affects the page.
+pub fn install_dom_touch_probe(app: &AppHandle) {
+    #[cfg(target_os = "ios")]
+    {
+        if DOM_TOUCH_PROBE_CLAIMED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(window) = app.get_webview_window("main") else {
+            DOM_TOUCH_PROBE_CLAIMED.store(false, Ordering::SeqCst);
+            crate::log::log_line("keel-ios: warning dom-touch probe webview missing");
+            return;
+        };
+        if window.eval(DOM_TOUCH_PROBE_SCRIPT).is_err() {
+            DOM_TOUCH_PROBE_CLAIMED.store(false, Ordering::SeqCst);
+            crate::log::log_line("keel-ios: warning dom-touch probe eval failed");
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = (app, &DOM_TOUCH_PROBE_CLAIMED);
+}
+
 /// `UIGestureRecognizerStateEnded` (UIKit).
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 const GESTURE_STATE_ENDED: isize = 3;
@@ -116,7 +196,7 @@ fn apply(app: &AppHandle, enabled: bool) {
 #[cfg(target_os = "ios")]
 mod ios {
     use std::ptr;
-    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
@@ -129,10 +209,31 @@ mod ios {
     /// `UIRectEdgeLeft` (UIKit).
     const RECT_EDGE_LEFT: usize = 2;
 
+    fn class_name(object: &AnyObject) -> String {
+        object.class().name().to_string_lossy().into_owned()
+    }
+
+    unsafe fn class_name_ptr(object: *mut AnyObject) -> String {
+        if object.is_null() {
+            return "nil".to_owned();
+        }
+        // SAFETY: non-null live Objective-C object supplied by UIKit.
+        class_name(&*object)
+    }
+
     static TARGET: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
     static WEBVIEW: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
     static RECOGNIZER: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
+    static PROBE_RECOGNIZER: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
     static ATTACHED_VIEW: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
+    static CHANGED_TICK: AtomicUsize = AtomicUsize::new(0);
+    static PROBE_CHANGED_TICK: AtomicUsize = AtomicUsize::new(0);
+
+    /// Changed frames are noisy; log the first and every fifth sample.
+    fn should_log_changed(tick: &AtomicUsize) -> bool {
+        let count = tick.fetch_add(1, Ordering::Relaxed) + 1;
+        count == 1 || count % 5 == 0
+    }
 
     struct EdgeSwipeTargetIvars;
 
@@ -154,13 +255,27 @@ mod ios {
                 // live recognizer as the sender.
                 unsafe {
                     let state: isize = msg_send![sender, state];
-                    if state != GESTURE_STATE_ENDED {
-                        return;
-                    }
                     let nil: *mut AnyObject = ptr::null_mut();
                     let translation: CGPoint = msg_send![sender, translationInView: nil];
                     let velocity: CGPoint = msg_send![sender, velocityInView: nil];
-                    // Temporary diagnostic for 0.3.43 simulator/device runs.
+                    // Temporary diagnostic for the next D36 simulator/device runs.
+                    if state == 1 {
+                        CHANGED_TICK.store(0, Ordering::Relaxed);
+                    }
+                    let should_log = match state {
+                        1 | 3 | 4 | 5 => true,
+                        2 => should_log_changed(&CHANGED_TICK),
+                        _ => false,
+                    };
+                    if should_log {
+                        crate::log::log_line(&format!(
+                            "keel-ios: edge state={} tx={:.1} ty={:.1} vx={:.1}",
+                            state, translation.x, translation.y, velocity.x
+                        ));
+                    }
+                    if state != GESTURE_STATE_ENDED {
+                        return;
+                    }
                     crate::log::log_line(&format!(
                         "keel-ios: edge-swipe ended tx={:.1} ty={:.1} vx={:.1}",
                         translation.x, translation.y, velocity.x
@@ -192,14 +307,74 @@ mod ios {
                 }
             }
 
+            // Diagnostic-only pan on the same host: proves whether pan touches
+            // reach the window at all. It never triggers page navigation.
+            #[unsafe(method(handleProbePan:))]
+            fn handle_probe_pan(&self, sender: &AnyObject) {
+                // SAFETY: UIKit invokes this action on the main thread with the
+                // live probe recognizer as the sender.
+                unsafe {
+                    let state: isize = msg_send![sender, state];
+                    if state == 1 {
+                        PROBE_CHANGED_TICK.store(0, Ordering::Relaxed);
+                    }
+                    let should_log = match state {
+                        1 | 3 | 4 | 5 => true,
+                        2 => should_log_changed(&PROBE_CHANGED_TICK),
+                        _ => false,
+                    };
+                    if !should_log {
+                        return;
+                    }
+                    let nil: *mut AnyObject = ptr::null_mut();
+                    let translation: CGPoint = msg_send![sender, translationInView: nil];
+                    crate::log::log_line(&format!(
+                        "keel-ios: probe state={} tx={:.1} ty={:.1}",
+                        state, translation.x, translation.y
+                    ));
+                }
+            }
+
+            // Temporary diagnostic for the next D36 simulator/device runs.
+            #[unsafe(method(gestureRecognizerShouldBegin:))]
+            fn should_begin(&self, recognizer: &AnyObject) -> bool {
+                crate::log::log_line(&format!(
+                    "keel-ios: edge should-begin recognizer={}",
+                    class_name(recognizer)
+                ));
+                true
+            }
+
+            #[unsafe(method(gestureRecognizer:shouldReceiveTouch:))]
+            fn should_receive_touch(
+                &self,
+                recognizer: &AnyObject,
+                touch: &AnyObject,
+            ) -> bool {
+                // SAFETY: UIKit passes a live UITouch.
+                let phase: isize = unsafe { msg_send![touch, phase] };
+                crate::log::log_line(&format!(
+                    "keel-ios: edge should-receive-touch recognizer={} touch={} phase={}",
+                    class_name(recognizer),
+                    class_name(touch),
+                    phase
+                ));
+                true
+            }
+
             // Let the WKWebView's scroll pan and content recognizers run
             // together with ours so they cannot prevent the edge swipe.
             #[unsafe(method(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:))]
             fn should_recognize_simultaneously(
                 &self,
-                _recognizer: &AnyObject,
-                _other: &AnyObject,
+                recognizer: &AnyObject,
+                other: &AnyObject,
             ) -> bool {
+                crate::log::log_line(&format!(
+                    "keel-ios: edge simultaneous recognizer={} other={}",
+                    class_name(recognizer),
+                    class_name(other)
+                ));
                 true
             }
         }
@@ -276,6 +451,36 @@ mod ios {
             TARGET.store(target_ptr, Ordering::Release);
             RECOGNIZER.store(recognizer, Ordering::Release);
             ATTACHED_VIEW.store(host, Ordering::Release);
+            // Temporary diagnostic probe: a plain pan on the same host shows
+            // whether any pan touch reaches the window.
+            let probe_class = objc2::class!(UIPanGestureRecognizer);
+            let probe_allocated: *mut AnyObject = msg_send![probe_class, alloc];
+            if !probe_allocated.is_null() {
+                let probe: *mut AnyObject = msg_send![
+                    probe_allocated,
+                    initWithTarget: target_ptr,
+                    action: objc2::sel!(handleProbePan:)
+                ];
+                if !probe.is_null() {
+                    let _: () = msg_send![probe, setCancelsTouchesInView: false];
+                    let _: () = msg_send![probe, setDelegate: target_ptr];
+                    let _: () = msg_send![probe, setEnabled: true];
+                    let _: () = msg_send![host, addGestureRecognizer: probe];
+                    PROBE_RECOGNIZER.store(probe, Ordering::Release);
+                    crate::log::log_line(&format!(
+                        "keel-ios: edge-swipe probe-ready host={}",
+                        class_name_ptr(host)
+                    ));
+                }
+            }
+            // Temporary diagnostic: proves the device log channel and that the
+            // recognizer was installed on this host.
+            crate::log::log_line(&format!(
+                "keel-ios: edge-swipe ready action=install host={} enabled={} thread_main={}",
+                class_name_ptr(host),
+                enabled,
+                MainThreadMarker::new().is_some()
+            ));
             return;
         }
 
@@ -294,8 +499,31 @@ mod ios {
             if !already_attached {
                 let _: () = msg_send![host, addGestureRecognizer: existing];
             }
+            let probe = PROBE_RECOGNIZER.load(Ordering::Acquire);
+            if !probe.is_null() {
+                if !old_host.is_null() {
+                    let _: () = msg_send![old_host, removeGestureRecognizer: probe];
+                }
+                let probe_list: *mut AnyObject = msg_send![host, gestureRecognizers];
+                let probe_attached: bool = if probe_list.is_null() {
+                    false
+                } else {
+                    msg_send![probe_list, containsObject: probe]
+                };
+                if !probe_attached {
+                    let _: () = msg_send![host, addGestureRecognizer: probe];
+                }
+            }
             ATTACHED_VIEW.store(host, Ordering::Release);
         }
+        // Temporary diagnostic: mirrors every arm/disarm request on the host
+        // currently attached.
+        crate::log::log_line(&format!(
+            "keel-ios: edge-swipe ready action=apply host={} enabled={} thread_main={}",
+            class_name_ptr(host),
+            enabled,
+            MainThreadMarker::new().is_some()
+        ));
     }
 }
 
