@@ -346,7 +346,6 @@
   <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 2-2 5 5"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></symbol>
   <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.3"/></symbol>
-  <symbol id="i-network" viewBox="0 0 24 24"><path d="M4 17c4.5-4.6 11.5-4.6 16 0M7 13.5c3-3 7-3 10 0M10 10c1.3-1.2 2.7-1.2 4 0"/><circle cx="12" cy="19" r=".9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-face" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9.5v1M15 9.5v1M9.5 15c1.5 1.3 3.5 1.3 5 0"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -392,21 +391,21 @@
 <main>
   <section class="hero">
     <h1><span class="zh">一个入口，看清所有系统权限。</span><span class="en">One place to see every system permission.</span></h1>
-    <p class="zh">应用权限页按系统设置习惯只列权限名与简短系统状态。相册只说明「使用系统照片选择器选择照片 · 无需授权」；网络/Face ID 按平台真实情况呈现。可操作行带箭头：未询问的相机/麦克风点行弹系统权限，通知点行走 D31 门控，已拒绝/受限/不可请求点行跳系统设置，返回自动重检。下方含 D31 强/弱提示变体。</p>
-    <p class="en">App permissions follows the familiar system-settings list: permission name and a short status. Photos simply says “Pick photos with the system photo picker · No permission needed”; Network and Face ID follow real platform capabilities. Actionable rows show a chevron: Camera/Microphone Not asked request the OS permission, Notifications use the D31 gate, and denied/restricted/not-requestable rows open system settings, then recheck on return. D31 strong/weak prompt variants are included below.</p>
+    <p class="zh">应用权限页按系统设置习惯只列权限名与简短系统状态。相册只说明「使用系统照片选择器选择照片 · 无需授权」；Face ID 按平台真实情况呈现。可操作行带箭头：未询问的相机/麦克风点行弹系统权限，通知点行走 D31 门控，已拒绝/受限/不可请求点行跳系统设置，返回自动重检。下方含 D31 强/弱提示变体。</p>
+    <p class="en">App permissions follows the familiar system-settings list: permission name and a short status. Photos simply says “Pick photos with the system photo picker · No permission needed”; Face ID follows real platform capabilities. Actionable rows show a chevron: Camera/Microphone Not asked request the OS permission, Notifications use the D31 gate, and denied/restricted/not-requestable rows open system settings, then recheck on return. D31 strong/weak prompt variants are included below.</p>
     <div class="hero-meta">
       <span class="meta-chip"><strong>375×812</strong> / <strong>390×844</strong></span>
       <span class="meta-chip"><span class="zh">中文 / English</span><span class="en">English / 中文</span></span>
       <span class="meta-chip">Light / Dark</span>
       <span class="meta-chip"><span class="zh">触控 ≥44pt · Android ≥48dp · 状态不只靠颜色</span><span class="en">Touch ≥44pt · Android ≥48dp · status never color-only</span></span>
-      <span class="meta-chip"><span class="zh">D31 强/弱提示 · 相册/Android 网络说明行</span><span class="en">D31 prompts · Photos/Android Network info rows</span></span>
+      <span class="meta-chip"><span class="zh">D31 强/弱提示 · 相册说明行</span><span class="en">D31 prompts · Photos info row</span></span>
       <span class="meta-chip"><span class="zh">系统弹窗与系统设置页由系统呈现，本稿不仿绘</span><span class="en">OS prompts and system settings pages are never mocked</span></span>
     </div>
   </section>
 
   <section class="section" id="demo">
     <h2><span class="zh">1 · 可交互演示：从设置进入应用权限</span><span class="en">1 · Interactive demo: Settings → App permissions</span></h2>
-    <p class="lede"><span class="zh">在左侧手机里点 App permissions 进入权限中心；点整行体验「通知 Not asked → D31 门控请求」「相机/录音 Not asked → 系统请求」「已拒绝/受限 → 整行自动跳系统设置（仅官方入口）」「返回自动重检」以及 iOS 无线数据只读状态。相册只显示「使用系统照片选择器选择照片 · 无需授权」。右侧模拟系统结果，不仿绘系统弹窗。</span><span class="en">Inside the phone, tap App permissions. Tap rows to experience Notifications Not asked → D31-gated request; Camera/Microphone Not asked → OS prompt; denied/restricted → official system-settings handoff; automatic recheck on return; and iOS Cellular data read-only state. Photos only says “Pick photos with the system photo picker · No permission needed”. Use the panel to simulate OS results; no OS UI is mocked.</span></p>
+    <p class="lede"><span class="zh">在左侧手机里点 App permissions 进入权限中心；点整行体验「通知 Not asked → D31 门控请求」「相机/录音 Not asked → 系统请求」「已拒绝/受限 → 整行自动跳系统设置（仅官方入口）」「返回自动重检」。相册只显示「使用系统照片选择器选择照片 · 无需授权」。右侧模拟系统结果，不仿绘系统弹窗。</span><span class="en">Inside the phone, tap App permissions. Tap rows to experience Notifications Not asked → D31-gated request; Camera/Microphone Not asked → OS prompt; denied/restricted → official system-settings handoff; automatic recheck on return. Photos only says “Pick photos with the system photo picker · No permission needed”. Use the panel to simulate OS results; no OS UI is mocked.</span></p>
     <div class="demo-layout">
       <div>
         <div class="phone" id="demoPhone"><div class="screen" id="demoScreen"></div></div>
@@ -427,12 +426,12 @@
       <article class="specimen">
         <div class="specimen-head"><span class="specimen-tag signal">iOS</span><h3><span class="zh">应用权限 · 混合状态</span><span class="en">App permissions · mixed states</span></h3></div>
         <div class="single-phone-wrap"><div class="phone" data-screen="permissions-ios"></div></div>
-        <p class="specimen-note"><span class="zh">普通列表：图标 + 权限名 + 右侧简短状态；可操作行带箭头。相册只显示「使用系统照片选择器选择照片 · 无需授权」，不弹权限/不跳转。未询问的相机/麦克风触发系统请求，通知经 D31 门控；已拒绝/受限/不可请求整行跳系统设置页（iOS 相机/麦克风/无线数据只跳本应用设置页）。Face ID 行显示状态 +「管理」，不弹认证框。</span><span class="en">Plain list: icon + permission name + short status; actionable rows show a chevron. Photos only says “Pick photos with the system photo picker · No permission needed” — no prompt or handoff. Not asked Camera/Microphone request the OS permission; Notifications use the D31 gate; denied/restricted/not-requestable rows open system settings (iOS Camera / Microphone / Cellular data open this app’s settings page only). Face ID shows status + Manage — no authentication prompt.</span></p>
+        <p class="specimen-note"><span class="zh">普通列表：图标 + 权限名 + 右侧简短状态；可操作行带箭头。相册只显示「使用系统照片选择器选择照片 · 无需授权」，不弹权限/不跳转。未询问的相机/麦克风触发系统请求，通知经 D31 门控；已拒绝/受限/不可请求整行跳系统设置页（iOS 相机/麦克风只跳本应用设置页）。Face ID 行显示状态 +「管理」，不弹认证框。</span><span class="en">Plain list: icon + permission name + short status; actionable rows show a chevron. Photos only says “Pick photos with the system photo picker · No permission needed” — no prompt or handoff. Not asked Camera/Microphone request the OS permission; Notifications use the D31 gate; denied/restricted/not-requestable rows open system settings (iOS Camera / Microphone open this app’s settings page only). Face ID shows status + Manage — no authentication prompt.</span></p>
       </article>
       <article class="specimen">
         <div class="specimen-head"><span class="specimen-tag signal">Android</span><h3><span class="zh">应用权限 · Android 能力</span><span class="en">App permissions · Android surface</span></h3></div>
         <div class="single-phone-wrap"><div class="phone android" data-screen="permissions-android"></div></div>
-        <p class="specimen-note"><span class="zh">Android 显示通知、相册、录音与麦克风、相机、网络（只读说明行「无应用权限」），不显示 Face ID / 无线数据。相册只显示「使用系统照片选择器选择照片 · 无需授权」；网络无动作/无箭头/无请求，不伪造状态。录音 Not asked、通知 Denied 等行整行可点：触发系统请求（通知走 D31 门控）或跳系统设置；返回自动重检。</span><span class="en">Android shows Notifications, Photos, Recording &amp; microphone, Camera and Network (a read-only info row “No app permission”); Face ID and Cellular data are not shown. Photos only says “Pick photos with the system photo picker · No permission needed”; Network has no action, chevron or request and never fakes a status. Notifications Denied and Microphone Not asked remain tappable rows that request permission (Notifications via the D31 gate) or open system settings; returning rechecks automatically.</span></p>
+        <p class="specimen-note"><span class="zh">Android 显示通知、相册、录音与麦克风、相机，不显示 Face ID / 网络。相册只显示「使用系统照片选择器选择照片 · 无需授权」。录音 Not asked、通知 Denied 等行整行可点：触发系统请求（通知走 D31 门控）或跳系统设置；返回自动重检。</span><span class="en">Android shows Notifications, Photos, Recording &amp; microphone and Camera; Face ID and Network are not shown. Photos only says “Pick photos with the system photo picker · No permission needed”. Notifications Denied and Microphone Not asked remain tappable rows that request permission (Notifications via the D31 gate) or open system settings; returning rechecks automatically.</span></p>
       </article>
     </div>
   </section>
@@ -448,9 +447,9 @@
     <div class="subsection" style="margin-top:26px">
       <h2 style="font-size:18px;margin:0 0 12px"><span class="zh">直接跳系统设置 / 自动重检</span><span class="en">Direct system settings handoff / automatic recheck</span></h2>
       <div class="flow-grid">
-        <div class="flow-card"><span class="flow-step">1</span><h4><span class="zh">点击未允许的行</span><span class="en">Tap an unallowed row</span></h4><p><span class="zh">未询问且可请求 → 触发系统权限请求（通知在 push 能力可用时必须经现有 D31 受控路径 `pushSetEnabled(true)`/`push_set_enabled`，不直接绕过门控；能力缺失才回退系统请求）；已拒绝 / 受限 / Unknown / 不可请求 → 立即跳对应系统设置页。相册为普通说明行「使用系统照片选择器选择照片 · 无需授权」，无动作/箭头；Android 网络为只读说明行「无应用权限」，无动作；iOS 无线数据整行只打开本应用设置页。</span><span class="en">Not asked + requestable → trigger the OS permission request (when push capability exists, Notifications must go through the existing controlled D31 path `pushSetEnabled(true)` / `push_set_enabled`, never a direct bypass; only fall back to the OS request when push capability is absent). Denied / Restricted / Unknown / not requestable → open the matching system settings page. Photos is a plain info row “Pick photos with the system photo picker · No permission needed” with no action/chevron; Android Network is a read-only info row “No app permission” with no action; iOS Cellular data opens only this app’s settings page.</span></p></div>
-        <div class="flow-card"><span class="flow-step">2</span><h4><span class="zh">系统设置页（由系统呈现）</span><span class="en">System settings page (OS-owned)</span></h4><p><span class="zh">仅使用官方深链：iOS 通知 → 系统通知设置页（iOS 16+），iOS 相机/麦克风/无线数据 → 本应用设置页；Android 通知 → 系统通知设置，Android 相机/麦克风 → 应用详情页。不承诺直达相机/麦克风开关，不使用私有 App-Prefs URL。iOS 无线数据无直达开关深链，只引导到本应用设置页。</span><span class="en">Official deep links only: iOS Notifications → notification settings (iOS 16+); iOS Camera / Microphone / Cellular data → this app’s settings page; Android Notifications → notification settings; Android Camera / Microphone → app details. Never promise direct camera/microphone toggles and never use private App-Prefs URLs. iOS Cellular data has no deep link to its toggle — guide to this app’s settings page only.</span></p></div>
-        <div class="flow-card"><span class="flow-step">3</span><h4><span class="zh">返回 App 自动重检</span><span class="en">Return → automatic recheck</span></h4><p><span class="zh">App 回到 active / 页面可见时重新读取全部系统权限、CoreTelephony 无线数据状态与推送状态；行状态就地刷新并给出简短中性反馈，不要求手动刷新。功能入口发起的跳转在已允许后继续原待办动作（语音不自动开始录音）。</span><span class="en">When the app becomes active/visible again, re-read every system permission, CoreTelephony cellular state and push state. Rows refresh in place with a brief neutral confirmation — no manual refresh. A handoff started from a feature entry continues its pending action once allowed (voice never starts recording automatically).</span></p></div>
+        <div class="flow-card"><span class="flow-step">1</span><h4><span class="zh">点击未允许的行</span><span class="en">Tap an unallowed row</span></h4><p><span class="zh">未询问且可请求 → 触发系统权限请求（通知在 push 能力可用时必须经现有 D31 受控路径 `pushSetEnabled(true)`/`push_set_enabled`，不直接绕过门控；能力缺失才回退系统请求）；已拒绝 / 受限 / Unknown / 不可请求 → 立即跳对应系统设置页。相册为普通说明行「使用系统照片选择器选择照片 · 无需授权」，无动作/箭头。</span><span class="en">Not asked + requestable → trigger the OS permission request (when push capability exists, Notifications must go through the existing controlled D31 path `pushSetEnabled(true)` / `push_set_enabled`, never a direct bypass; only fall back to the OS request when push capability is absent). Denied / Restricted / Unknown / not requestable → open the matching system settings page. Photos is a plain info row “Pick photos with the system photo picker · No permission needed” with no action/chevron.</span></p></div>
+        <div class="flow-card"><span class="flow-step">2</span><h4><span class="zh">系统设置页（由系统呈现）</span><span class="en">System settings page (OS-owned)</span></h4><p><span class="zh">仅使用官方深链：iOS 通知 → 系统通知设置页（iOS 16+），iOS 相机/麦克风 → 本应用设置页；Android 通知 → 系统通知设置，Android 相机/麦克风 → 应用详情页。不承诺直达相机/麦克风开关，不使用私有 App-Prefs URL。</span><span class="en">Official deep links only: iOS Notifications → notification settings (iOS 16+); iOS Camera / Microphone → this app’s settings page; Android Notifications → notification settings; Android Camera / Microphone → app details. Never promise direct camera/microphone toggles and never use private App-Prefs URLs.</span></p></div>
+        <div class="flow-card"><span class="flow-step">3</span><h4><span class="zh">返回 App 自动重检</span><span class="en">Return → automatic recheck</span></h4><p><span class="zh">App 回到 active / 页面可见时重新读取全部系统权限与推送状态；行状态就地刷新并给出简短中性反馈，不要求手动刷新。功能入口发起的跳转在已允许后继续原待办动作（语音不自动开始录音）。</span><span class="en">When the app becomes active/visible again, re-read every system permission and push state. Rows refresh in place with a brief neutral confirmation — no manual refresh. A handoff started from a feature entry continues its pending action once allowed (voice never starts recording automatically).</span></p></div>
       </div>
     </div>
   </section>
@@ -523,7 +522,6 @@
       { kind: 'photos', icon: 'photo', name: ['相册', 'Photos'], sub: ['使用系统照片选择器选择照片', 'Pick photos with the system photo picker'], info: true },
       { kind: 'microphone', icon: 'mic', name: ['录音与麦克风', 'Recording & microphone'] },
       { kind: 'camera', icon: 'camera', name: ['相机', 'Camera'] },
-      { kind: 'cellularData', icon: 'network', name: ['网络', 'Network'] },
       { kind: 'faceId', icon: 'face', name: ['Face ID', 'Face ID'] },
     ],
     android: [
@@ -531,7 +529,6 @@
       { kind: 'photos', icon: 'photo', name: ['相册', 'Photos'], sub: ['使用系统照片选择器选择照片', 'Pick photos with the system photo picker'], info: true },
       { kind: 'microphone', icon: 'mic', name: ['录音与麦克风', 'Recording & microphone'] },
       { kind: 'camera', icon: 'camera', name: ['相机', 'Camera'] },
-      { kind: 'network', icon: 'network', name: ['网络', 'Network'], info: true, infoStatus: ['无应用权限', 'No app permission'] },
     ],
   };
 
@@ -542,7 +539,6 @@
         photos: { info: true },
         microphone: { status: 'notDetermined', canRequest: true },
         camera: { status: 'granted', canRequest: true },
-        network: { info: true },
       };
     }
     return {
@@ -550,7 +546,6 @@
       photos: { info: true },
       microphone: { status: 'denied', canRequest: false },
       camera: { status: 'notDetermined', canRequest: true },
-      cellularData: { status: 'restricted', canRequest: false },
       faceId: { status: 'granted', canRequest: false },
     };
   }
@@ -570,7 +565,6 @@
   function actionFor(def, st) {
     if (def.info || def.kind === 'photos') return 'none';
     if (def.kind === 'faceId') return 'manage';
-    if (def.kind === 'cellularData') return 'settings';
     if (st.status === 'granted') return 'none';
     if (st.status === 'notDetermined' && st.canRequest) {
       return def.kind === 'notifications' ? 'd31-request' : 'request';
@@ -593,7 +587,7 @@
       const infoClass = isInfo ? ' info-row' : '';
       const manage = action === 'manage' ? '<span class="perm-manage">' + esc(L('管理', 'Manage')) + '</span>' : '';
       const status = isInfo
-        ? '<span class="perm-status">' + esc(def.infoStatus ? L(def.infoStatus[0], def.infoStatus[1]) : L('无需授权', 'No permission needed')) + '</span>'
+        ? '<span class="perm-status">' + esc(L('无需授权', 'No permission needed')) + '</span>'
         : '<span class="perm-status">' + esc(statusLabel(st.status)) + '</span>';
       const sub = isInfo && def.sub
         ? '<span class="perm-sub">' + esc(L(def.sub[0], def.sub[1])) + '</span>'
@@ -690,15 +684,12 @@
         '<button class="btn" type="button" data-demo="prompt-deny">' + esc(L('拒绝', 'Deny')) + '</button>' +
         '<button class="btn" type="button" data-demo="prompt-cancel">' + esc(L('取消', 'Cancel')) + '</button></div>';
     } else if (demo.pending && demo.pending.type === 'settings') {
-      const cellular = demo.pending.kind === 'cellularData';
-      controls = '<div class="hint-box"><strong>' + esc(L('已整行跳转系统设置：', 'Full-row handoff opened system settings: ')) + esc(defLabel(demo.pending.kind)) + '</strong><br>' + esc(cellular
-        ? L('仅打开本应用设置页（无直达无线数据开关深链）；返回 App 自动重检 CoreTelephony 只读状态。', 'Opens this app’s settings page only (no deep link to the Cellular data toggle); CoreTelephony read-only state is rechecked on return.')
-        : L('返回 App 时自动重检；选择模拟的返回结果：', 'The app rechecks automatically on return. Simulate the return result:')) + '</div>' +
+      controls = '<div class="hint-box"><strong>' + esc(L('已整行跳转系统设置：', 'Full-row handoff opened system settings: ')) + esc(defLabel(demo.pending.kind)) + '</strong><br>' + esc(L('返回 App 时自动重检；选择模拟的返回结果：', 'The app rechecks automatically on return. Simulate the return result:')) + '</div>' +
         '<div class="demo-actions">' +
-        '<button class="btn primary" type="button" data-demo="settings-allow">' + esc(cellular ? L('返回：已允许', 'Return: Allowed') : L('返回：已允许', 'Return: Allowed')) + '</button>' +
-        '<button class="btn" type="button" data-demo="settings-off">' + esc(cellular ? L('返回：仍受限', 'Return: Still restricted') : L('返回：仍未允许', 'Return: Still off')) + '</button></div>';
+        '<button class="btn primary" type="button" data-demo="settings-allow">' + esc(L('返回：已允许', 'Return: Allowed')) + '</button>' +
+        '<button class="btn" type="button" data-demo="settings-off">' + esc(L('返回：仍未允许', 'Return: Still off')) + '</button></div>';
     } else {
-      controls = '<div class="hint-box">' + esc(L('在手机里点任意可操作的系统权限行。通知 Not asked 经 D31 门控请求权限；相机/麦克风 Not asked 触发系统请求；已拒绝/受限/不可请求整行跳系统设置；iOS 无线数据点按只打开本应用设置页；相册与 Android 网络为只读说明行。', 'Tap any actionable system-permission row in the phone. Notifications Not asked requests through the D31 gate; Camera/Microphone Not asked show the OS prompt; denied/restricted/not-requestable rows open system settings; iOS Cellular data only opens this app’s settings page; Photos and Android Network are read-only info rows.')) + '</div>';
+      controls = '<div class="hint-box">' + esc(L('在手机里点任意可操作的系统权限行。通知 Not asked 经 D31 门控请求权限；相机/麦克风 Not asked 触发系统请求；已拒绝/受限/不可请求整行跳系统设置；相册为只读说明行。', 'Tap any actionable system-permission row in the phone. Notifications Not asked requests through the D31 gate; Camera/Microphone Not asked show the OS prompt; denied/restricted/not-requestable rows open system settings; Photos is a read-only info row.')) + '</div>';
     }
     const notif = demo.statuses.notifications || { status: 'denied' };
     panel.innerHTML = '<h3>' + esc(L('演示控制台', 'Demo controls')) + '</h3>' +
@@ -774,7 +765,6 @@
         photos: { info: true },
         microphone: { status: 'denied', canRequest: false },
         camera: { status: 'notDetermined', canRequest: true },
-        cellularData: { status: 'restricted', canRequest: false },
         faceId: { status: 'granted', canRequest: false },
       };
       ios.innerHTML = permissionsScreenHTML({ platform: 'ios', statuses: states, interactive: false, showBack: true });
@@ -786,7 +776,6 @@
         photos: { info: true },
         microphone: { status: 'notDetermined', canRequest: true },
         camera: { status: 'granted', canRequest: true },
-        network: { info: true },
       };
       android.innerHTML = permissionsScreenHTML({ platform: 'android', statuses: states, interactive: false, showBack: true });
     }
@@ -797,8 +786,8 @@
         ['granted', 'Allowed / 已允许', '系统已授权；行只读展示，不弹请求。', 'Granted by the OS; row shows state only, no prompt.'],
         ['notDetermined', 'Not asked / 未询问', '可请求时点按触发系统请求（通知经 D31 门控）；不可请求时跳系统设置。', 'Requestable: tap shows the OS prompt (Notifications go through the D31 gate). Not requestable: tap opens system settings.'],
         ['denied', 'Denied / 已拒绝', '整行可点，直接跳对应系统设置页；返回自动重检。', 'Full-row target opens the matching system settings page; returning rechecks automatically.'],
-        ['restricted', 'Restricted / 受限', '受系统策略限制；整行跳系统设置说明原因（iOS 无线数据只跳本应用设置页）。', 'Blocked by system policy; full row opens system settings with an explanation (iOS Cellular data opens this app’s settings page only).'],
-        ['unknown', 'Unknown / 未知', '平台无法读取状态时使用；iOS 无线数据读取 CoreTelephony 只读状态，无法读取时显示 Unknown 并引导到本应用设置页。', 'Used when status cannot be read; iOS Cellular data reads CoreTelephony read-only state, falling back to Unknown with this app’s settings page guidance.'],
+        ['restricted', 'Restricted / 受限', '受系统策略限制；整行跳系统设置说明原因。', 'Blocked by system policy; full row opens system settings with an explanation.'],
+        ['unknown', 'Unknown / 未知', '平台无法读取状态时使用；整行引导到系统设置对应页。', 'Used when status cannot be read; the row guides to the matching system settings page.'],
       ];
       grid.innerHTML = rows.map(([, title, zh, en]) =>
         '<div class="state-card"><strong>' + esc(title) + '</strong><span>' + esc(L(zh, en)) + '</span></div>'
@@ -847,8 +836,6 @@
       photos: L('相册', 'Photos'),
       microphone: L('录音与麦克风', 'Recording & microphone'),
       camera: L('相机', 'Camera'),
-      cellularData: L('网络', 'Network'),
-      network: L('网络', 'Network'),
       faceId: 'Face ID',
     };
     const label = labels[kind] || kind;
@@ -870,11 +857,7 @@
         demo.banner = { kind: 'success', text: L('已从系统设置返回并重检：' + label + '已允许。', 'Returned from system settings and rechecked: ' + label + ' is now allowed.') };
         demo.pulse = kind;
       } else {
-        const offStatus = kind === 'cellularData' ? 'restricted' : demo.statuses[kind].status;
-        demo.statuses[kind] = Object.assign({}, demo.statuses[kind], { status: offStatus });
-        demo.banner = { kind: 'neutral', text: kind === 'cellularData'
-          ? L('已从系统设置返回并重检：' + label + '仍受限。', 'Returned from system settings and rechecked: ' + label + ' is still restricted.')
-          : L('已从系统设置返回并重检：' + label + '仍未允许。', 'Returned from system settings and rechecked: ' + label + ' is still off.') };
+        demo.banner = { kind: 'neutral', text: L('已从系统设置返回并重检：' + label + '仍未允许。', 'Returned from system settings and rechecked: ' + label + ' is still off.') };
         demo.pulse = kind;
       }
     }
@@ -913,9 +896,7 @@
     if (action === 'settings') {
       demo.pending = { type: 'settings', kind };
       demo.inFlight = kind;
-      demo.banner = { kind: 'busy', text: kind === 'cellularData'
-        ? L('正在打开本应用设置页…', 'Opening this app’s settings page…')
-        : L('正在打开系统设置对应页面…', 'Opening the matching system settings page…') };
+      demo.banner = { kind: 'busy', text: L('正在打开系统设置对应页面…', 'Opening the matching system settings page…') };
       renderDemo();
     }
   }
