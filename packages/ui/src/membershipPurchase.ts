@@ -4,6 +4,7 @@ import type {
   MembershipStatus,
   PendingMembershipContext,
   PendingMembershipErrorCode,
+  PendingMembershipOrigin,
   PendingMembershipSummary,
   PlatformAdapter,
   PurchaseAdapter,
@@ -100,6 +101,17 @@ export interface MembershipFlowDeps {
   confirmWithGet?: boolean;
   /** Shared GET/POST ordering sequence allocator (owned by the store). */
   nextRequestSeq?: () => number;
+  /**
+   * Per-session dedupe for background StoreKit drains. Manual restore never
+   * passes this, so a user can still resubmit and see a 409 after an automatic
+   * drain failed for the same transaction.
+   */
+  autoDrain?: PendingDrainGuard;
+}
+
+export interface PendingDrainGuard {
+  shouldSkip(transactionId: string): boolean;
+  recordPermanentFailure(transactionId: string, code: string): void;
 }
 
 export type MembershipProducts = Partial<
@@ -337,10 +349,12 @@ function defaultContext(
   kind: PendingMembershipContext["kind"],
   productId: string | undefined,
   fromEntitlement: "free" | "plus",
+  origin: PendingMembershipOrigin = "manual",
 ): PendingMembershipContext {
   return {
     kind,
     fromEntitlement,
+    origin,
     ...(productId ? { productId } : {}),
   };
 }
@@ -385,13 +399,15 @@ export async function purchaseMembershipPlan(
     }
     const isSwitch = activeBefore || requestedAction === "switch";
     const fromEntitlement = isSwitch ? "plus" : "free";
-    const context =
-      deps.context ??
-      defaultContext(
-        isSwitch ? "switch" : "purchase",
-        productId,
-        fromEntitlement,
-      );
+    const context: PendingMembershipContext = {
+      ...(deps.context ??
+        defaultContext(
+          isSwitch ? "switch" : "purchase",
+          productId,
+          fromEntitlement,
+        )),
+      origin: "manual",
+    };
     const issued: AppAccountTokenResponse = await token();
     let outcome: Awaited<ReturnType<PurchaseAdapter["purchase"]>>;
     try {
@@ -452,6 +468,7 @@ async function drainPending(
   deps: MembershipFlowDeps,
   confirm: boolean,
   contextOverride?: PendingMembershipContext,
+  autoDrain?: PendingDrainGuard,
 ): Promise<PendingStoreOutcome> {
   const purchases = deps.platform.purchases;
   if (!purchases || typeof purchases.takePendingTransactions !== "function") {
@@ -461,10 +478,17 @@ async function drainPending(
     return { submitted: 0, pendingConfirmation: false, status: null };
   }
   const pending = await purchases.takePendingTransactions();
-  const context =
-    contextOverride ??
-    deps.context ??
-    defaultContext("purchase", undefined, "free");
+  const context: PendingMembershipContext = {
+    ...(contextOverride ??
+      deps.context ??
+      defaultContext(
+        "purchase",
+        undefined,
+        "free",
+        confirm ? "auto" : "manual",
+      )),
+    origin: confirm ? "auto" : "manual",
+  };
   const seen = new Set<string>();
   let submitted = 0;
   let pendingConfirmation = false;
@@ -476,6 +500,9 @@ async function drainPending(
       continue;
     }
     seen.add(transactionId);
+    if (autoDrain?.shouldSkip(transactionId)) {
+      continue;
+    }
     try {
       const outcome = await submitOne(
         deps.core,
@@ -493,8 +520,10 @@ async function drainPending(
       if (!isPermanentMembershipError(error)) {
         throw error;
       }
+      const code = membershipErrorCode(error);
+      autoDrain?.recordPermanentFailure(transactionId, code);
       if (errorCode === undefined) {
-        errorCode = membershipErrorCode(error);
+        errorCode = code;
       }
     }
   }
@@ -519,7 +548,7 @@ async function drainPending(
 export async function drainPendingStoreTransactions(
   deps: MembershipFlowDeps,
 ): Promise<PendingStoreOutcome> {
-  return drainPending(deps, true);
+  return drainPending(deps, true, undefined, deps.autoDrain);
 }
 
 export interface PendingStoreDrainController {
@@ -562,12 +591,20 @@ export function startPendingStoreDrain(input: {
     }
   };
 
+  const rejectedTransactions = new Set<string>();
   const runDrain =
     input.run ??
     (() =>
       drainPendingStoreTransactions({
         core: input.core,
         platform: { purchases },
+        autoDrain: {
+          shouldSkip: (transactionId) =>
+            rejectedTransactions.has(transactionId),
+          recordPermanentFailure: (transactionId) => {
+            rejectedTransactions.add(transactionId);
+          },
+        },
       }));
 
   const drain = () => {
@@ -682,9 +719,10 @@ export async function restoreMembershipPurchases(
         cancelled: true,
       };
     }
-    const context =
-      deps.context ??
-      defaultContext("restore", undefined, "free");
+    const context: PendingMembershipContext = {
+      ...(deps.context ?? defaultContext("restore", undefined, "free")),
+      origin: "manual",
+    };
     const originals = [
       ...new Set(
         restored.originalTransactionIds
@@ -853,6 +891,7 @@ export class MembershipController {
   } | null = null;
   #lastErrorAcked: string | null = null;
   #lastErrorsInFlight = new Set<string>();
+  #autoDrainRejected = new Set<string>();
 
   constructor(deps: MembershipControllerDeps) {
     this.#store = deps.store;
@@ -910,6 +949,7 @@ export class MembershipController {
   }
 
   stop(): void {
+    this.#autoDrainRejected.clear();
     if (!this.#started) {
       return;
     }
@@ -954,6 +994,7 @@ export class MembershipController {
       if (changed) {
         this.#sessionGeneration += 1;
         this.stopQuickPolling();
+        this.#autoDrainRejected.clear();
       }
       this.#loggedIn = false;
       this.#sessionAddress = "";
@@ -970,6 +1011,7 @@ export class MembershipController {
     if (!changed) {
       return;
     }
+    this.#autoDrainRejected.clear();
     if (this.#sessionAddress) {
       clearPendingPlanChange(this.#storage, this.#sessionAddress);
       clearAwaitingApproval(this.#storage, this.#sessionAddress);
@@ -1072,6 +1114,22 @@ export class MembershipController {
     })();
   }
 
+  /** Session-scoped dedupe for automatic background StoreKit drains. */
+  shouldSkipAutoDrainTransaction(transactionId: string): boolean {
+    const id = transactionId.trim();
+    return id.length > 0 && this.#autoDrainRejected.has(id);
+  }
+
+  recordAutoDrainPermanentFailure(transactionId: string, code: string): void {
+    if (code !== "INVALID_INPUT" && code !== "MEMBERSHIP_CONFLICT") {
+      return;
+    }
+    const id = transactionId.trim();
+    if (id.length > 0) {
+      this.#autoDrainRejected.add(id);
+    }
+  }
+
   /** Runtime consumer handed the background StoreKit drain outcome. */
   handleDrainOutcome(outcome: PendingStoreOutcome): void {
     if (!this.#loggedIn) {
@@ -1082,17 +1140,9 @@ export class MembershipController {
       this.#reconcile();
     }
     if (outcome.errorCode) {
-      if (
-        outcome.errorCode === "INVALID_INPUT" ||
-        outcome.errorCode === "MEMBERSHIP_CONFLICT"
-      ) {
-        void this.#consumeLastError(outcome.errorCode, {
-          reconcileBefore: true,
-        });
-      } else {
-        this.#store.setError({ scope: "purchase", code: outcome.errorCode });
-        void this.refreshNow();
-      }
+      // Automatic drains are not user actions: permanent failures stay silent
+      // here and never pre-show store error or consume a manual prompt.
+      void this.refreshNow();
     }
     if (outcome.pendingConfirmation || outcome.submitted > 0) {
       const operation = this.#store.operation;
@@ -1783,16 +1833,18 @@ export class MembershipController {
           (summary.lastError !== undefined &&
             operation.phase === "CONFIRMING"));
       if (pendingClearedNeedsReconcile) {
-        void this.#handlePendingCleared(summary.lastError);
+        void this.#handlePendingCleared(summary.lastError, summary.origin);
       } else if (
         summary.pending === false &&
         summary.lastError &&
+        summary.origin !== "auto" &&
         operation === null
       ) {
         void this.#consumeLastError(summary.lastError, {
           scope: summary.kind === "restore" ? "restore" : "purchase",
           reconcileBefore: true,
           skipIfFlowActive: true,
+          origin: summary.origin,
         });
       }
       return summary;
@@ -2294,8 +2346,12 @@ export class MembershipController {
       scope?: "purchase" | "restore";
       reconcileBefore?: boolean;
       skipIfFlowActive?: boolean;
+      origin?: PendingMembershipOrigin;
     } = {},
   ): Promise<boolean> {
+    if (options.origin === "auto") {
+      return false;
+    }
     const identity = this.#lastErrorIdentity(code);
     if (!identity || this.#lastErrorConsumed(code)) {
       return false;
@@ -2397,6 +2453,7 @@ export class MembershipController {
 
   async #handlePendingCleared(
     lastError?: PendingMembershipErrorCode,
+    origin?: PendingMembershipOrigin,
   ): Promise<void> {
     if (this.#clearingPending) {
       return;
@@ -2411,8 +2468,11 @@ export class MembershipController {
     this.#clearingPending = true;
     const epoch = this.#store.epoch;
     const generation = this.#sessionGeneration;
+    const summaryOrigin = origin ?? this.#store.pendingSummary?.origin;
     const failureCode =
-      lastError ?? this.#store.pendingSummary?.lastError ?? undefined;
+      summaryOrigin === "auto"
+        ? undefined
+        : lastError ?? this.#store.pendingSummary?.lastError ?? undefined;
     try {
       const result = await pollMembershipStatus(
         this.#store,

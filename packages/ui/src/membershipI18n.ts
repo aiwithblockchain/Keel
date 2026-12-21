@@ -104,6 +104,10 @@ export interface MembershipStrings {
   termsLink: string;
   privacyLink: string;
   statusActive: (date: string) => string;
+  addressBindingNote: string;
+  appStoreChannelNote: string;
+  googlePlayChannelNote: string;
+  managedChannelNote: string;
   androidNote: string;
   desktopNote: string;
   manageSubscription: string;
@@ -243,6 +247,14 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     termsLink: "Terms of Service",
     privacyLink: "Privacy Policy",
     statusActive: (date) => `Active until ${date}`,
+    addressBindingNote:
+      "Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.",
+    appStoreChannelNote:
+      "This membership was purchased through the App Store. To manage or cancel it, use the App Store on an iOS device.",
+    googlePlayChannelNote:
+      "This membership was purchased through Google Play. To manage or cancel it, use Google Play on an Android device.",
+    managedChannelNote:
+      "This membership is managed by the purchase channel. This device shows the current status only.",
     androidNote:
       "Membership is managed in Google Play. This device shows the current status only.",
     desktopNote:
@@ -386,6 +398,13 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     termsLink: "服务条款",
     privacyLink: "隐私政策",
     statusActive: (date) => `有效期至 ${date}`,
+    addressBindingNote:
+      "订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅",
+    appStoreChannelNote:
+      "此会员通过 App Store 订阅，管理或取消请在 iOS 设备的 App Store 中操作。",
+    googlePlayChannelNote:
+      "此会员通过 Google Play 订阅，管理或取消请在 Android 设备的 Google Play 中操作。",
+    managedChannelNote: "此会员由购买渠道管理，本设备仅显示当前状态。",
     androidNote: "会员由 Google Play 管理；本设备仅显示当前状态。",
     desktopNote: "会员需在 iOS 或 Android App 中管理；本设备仅显示当前状态。",
     manageSubscription: "管理订阅",
@@ -422,6 +441,38 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
 /** Resolves the membership strings for an OS locale (en fallback). */
 export function membershipStrings(locale?: string | null): MembershipStrings {
   return MEMBERSHIP_STRINGS[resolveLocale(locale)];
+}
+
+/** Purchase channel derived from the server's audit-only membership source. */
+export type MembershipPurchaseChannel = "app_store" | "google_play" | "unknown";
+
+export function membershipPurchaseChannel(
+  source: string | null | undefined,
+): MembershipPurchaseChannel {
+  const normalized =
+    typeof source === "string" ? source.trim().toLowerCase() : "";
+  if (normalized === "ios") {
+    return "app_store";
+  }
+  if (normalized === "google_play" || normalized === "android") {
+    return "google_play";
+  }
+  return "unknown";
+}
+
+/** Source-aware read-only channel note for cross-device membership views. */
+export function membershipChannelNote(
+  source: string | null | undefined,
+  t: MembershipStrings,
+): string {
+  switch (membershipPurchaseChannel(source)) {
+    case "app_store":
+      return t.appStoreChannelNote;
+    case "google_play":
+      return t.googlePlayChannelNote;
+    default:
+      return t.managedChannelNote;
+  }
 }
 
 /** Which store/status note applies to the host platform. */

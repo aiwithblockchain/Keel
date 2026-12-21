@@ -1326,7 +1326,11 @@ test("the membership page shows checking, processing, current plan and platform 
   assert.match(page, /t\.memberUntil\(fullUntil\)/);
   assert.match(page, /t\.manageClose/);
   assert.match(page, /formatMembershipRemaining\(until - now, t\)/);
-  const manage = sliceBetween(page, "{manageOpen ? (", "    </div>\n  );\n}");
+  const manage = sliceBetween(
+    page,
+    "{manageOpen && managed && !crossChannelReadOnly ? (",
+    "    </div>\n  );\n}",
+  );
   assert.doesNotMatch(manage, /planAnnualLabel|planQuarterlyLabel/);
   assert.match(page, /t\.desktopNote/);
   assert.match(page, /t\.autoRenewNote/);

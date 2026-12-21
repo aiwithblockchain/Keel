@@ -767,7 +767,12 @@ test("membership page exposes store management and pending notices", () => {
 });
 
 test("the provider drains StoreKit Transaction.updates on foreground", () => {
-  assert.match(provider, /drainPendingStoreTransactions\(\{ core: client, platform \}\)/);
+  assert.match(
+    provider,
+    /drainPendingStoreTransactions\(\{\s*core: client,\s*platform,\s*autoDrain:/,
+  );
+  assert.match(provider, /shouldSkipAutoDrainTransaction/);
+  assert.match(provider, /recordAutoDrainPermanentFailure/);
   assert.match(provider, /platform\.kind !== "ios" \|\| !platform\.purchases/);
   assert.match(provider, /startPendingStoreDrain\(/);
   assert.match(provider, /platform\.subscribeAppState\(/);
@@ -814,4 +819,86 @@ test("terms price matches the final annual product price", () => {
   const terms = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
   assert.doesNotMatch(terms, /\$352\.99/);
   assert.equal(terms.match(/\$359\.99/g)?.length, 2);
+});
+
+test("automatic drain tags origin auto while manual restore and purchase contexts stay manual", async () => {
+  const autoContexts: unknown[] = [];
+  const autoAdapter = fakeAdapter({
+    takePendingTransactions: async () => [
+      { transactionId: "tx-auto", originalTransactionId: "orig-auto" },
+    ],
+  });
+  await drainPendingStoreTransactions({
+    core: {
+      membershipSubmitAppstore: async (_request, context) => {
+        autoContexts.push(context);
+        return status();
+      },
+    },
+    platform: fakePlatform(autoAdapter),
+  });
+  assert.deepEqual(autoContexts, [
+    { kind: "purchase", fromEntitlement: "free", origin: "auto" },
+  ]);
+
+  const restoreContexts: unknown[] = [];
+  const restoreAdapter = fakeAdapter({
+    restore: async () => ({
+      transactionIds: [],
+      originalTransactionIds: ["orig-manual"],
+    }),
+    takePendingTransactions: async () => [
+      {
+        transactionId: "tx-manual-update",
+        originalTransactionId: "orig-manual-update",
+      },
+    ],
+  });
+  await restoreMembershipPurchases({
+    core: {
+      membershipSubmitAppstore: async (_request, context) => {
+        restoreContexts.push(context);
+        return status();
+      },
+    },
+    platform: fakePlatform(restoreAdapter),
+    confirmWithGet: false,
+  });
+  assert.equal(restoreContexts.length, 2);
+  for (const context of restoreContexts) {
+    assert.deepEqual(context, {
+      kind: "restore",
+      fromEntitlement: "free",
+      origin: "manual",
+    });
+  }
+
+  const purchaseContexts: unknown[] = [];
+  const purchaseAdapter = fakeAdapter({
+    purchase: async () => ({
+      result: "purchased",
+      transactionId: "tx-buy",
+      originalTransactionId: "orig-buy",
+    }),
+  });
+  await purchaseMembershipPlan("annual", {
+    core: {
+      membershipAppAccountToken: async () => ({ token: "token" }),
+      membershipSubmitAppstore: async (_request, context) => {
+        purchaseContexts.push(context);
+        return status();
+      },
+      membershipStatus: async () => status(),
+    },
+    platform: fakePlatform(purchaseAdapter),
+    confirmWithGet: false,
+  });
+  assert.deepEqual(purchaseContexts, [
+    {
+      kind: "purchase",
+      productId: MEMBERSHIP_PRODUCT_IDS.annual,
+      fromEntitlement: "free",
+      origin: "manual",
+    },
+  ]);
 });

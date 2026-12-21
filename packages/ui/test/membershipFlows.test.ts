@@ -196,6 +196,8 @@ function makeHarness(input: {
     storage,
     calls,
     clock,
+    core,
+    platform,
     appState,
     emitAppState: (state: "active" | "background") => {
       appState.value = state;
@@ -579,7 +581,7 @@ test("same-plan, pending-target, unmanaged source and double-click guards never 
   assert.equal(pendingTarget.calls.purchase.length, 0);
   pendingTarget.controller.stop();
 
-  for (const source of ["web", "manual"]) {
+  for (const source of ["web", "manual", "google_play", "android"]) {
     const unmanaged = makeHarness({
       status: async () => activeStatus({ source }),
     });
@@ -1169,6 +1171,7 @@ test("flow purchase passes local context, fires onVerified before submit and pre
     kind: "purchase",
     productId: "custom.annual",
     fromEntitlement: "free",
+    origin: "manual",
   });
 
   const events2: Array<{ name: string; retry?: number | undefined }> = [];
@@ -2113,6 +2116,7 @@ test("purchase membership plan accepts explicit action/currentStatus context (B5
     kind: "switch",
     productId: MEMBERSHIP_PRODUCT_IDS.quarterly,
     fromEntitlement: "plus",
+    origin: "manual",
   });
 });
 
@@ -2269,7 +2273,7 @@ test("drain pending transactions surfaces the first permanent 400/409 error with
   assert.equal(success.status?.active, true);
 });
 
-test("handleDrainOutcome shows 400/409 error, keeps PLUS on switch, and ignores success/retryable paths", async (t) => {
+test("handleDrainOutcome keeps automatic 400/409 errors silent and preserves success/retryable paths", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const free = makeHarness({ status: async () => freeStatus() });
   await free.controller.refreshNow();
@@ -2281,23 +2285,20 @@ test("handleDrainOutcome shows 400/409 error, keeps PLUS on switch, and ignores 
     errorCode: "INVALID_INPUT",
   });
   await flush();
-  assert.equal(free.store.error?.scope, "purchase");
-  assert.equal(free.store.error?.code, "INVALID_INPUT");
-  assert.equal(
-    membershipErrorStrings(free.store.error?.code, "en"),
-    MEMBERSHIP_STRINGS.en.errorValidation,
-  );
+  assert.equal(free.store.error, null, "automatic drain must not pre-show an error");
+  assert.equal(free.store.operation, null);
+  assert.equal(membershipTopState(free.store, free.clock.value), "FREE");
   assert.equal(
     readLastErrorAck(free.storage as MembershipStorage, "kl1accounta"),
-    "INVALID_INPUT",
+    null,
+    "automatic drain must not consume or mark a manual lastError prompt",
   );
-  // A duplicate delivery of the same failure is not consumed twice.
-  free.store.setError(null);
+  // A duplicate delivery is equally silent.
   free.controller.handleDrainOutcome({
     submitted: 0,
     pendingConfirmation: false,
     status: null,
-    errorCode: "INVALID_INPUT",
+    errorCode: "MEMBERSHIP_CONFLICT",
   });
   await flush();
   assert.equal(free.store.error, null);
@@ -2328,7 +2329,8 @@ test("handleDrainOutcome shows 400/409 error, keeps PLUS on switch, and ignores 
   clean.controller.stop();
   free.controller.stop();
 
-  // PLUS switch drain conflict keeps the old annual PLUS and shows the 409 copy.
+  // PLUS switch drain conflict stays silent, keeps old annual PLUS and never
+  // fabricates a pending marker.
   const plus = makeHarness({
     status: async () => activeStatus({ tier: "annual" }),
   });
@@ -2342,16 +2344,15 @@ test("handleDrainOutcome shows 400/409 error, keeps PLUS on switch, and ignores 
   });
   await flush();
   await flush();
-  assert.equal(plus.store.error?.scope, "purchase");
-  assert.equal(plus.store.error?.code, "MEMBERSHIP_CONFLICT");
-  assert.equal(
-    membershipErrorStrings(plus.store.error?.code, "en"),
-    MEMBERSHIP_STRINGS.en.errorConflict,
-  );
+  assert.equal(plus.store.error, null);
   assert.equal(membershipTopState(plus.store, plus.clock.value), "PLUS");
   assert.equal(plus.store.getSnapshot()?.status.tier, "annual");
   assert.equal(plus.store.banner, null);
   assert.equal(plus.store.pendingPlanChange, null);
+  assert.equal(
+    readLastErrorAck(plus.storage as MembershipStorage, "kl1accounta"),
+    null,
+  );
   plus.controller.stop();
   t.mock.timers.reset();
 });
@@ -2859,5 +2860,188 @@ test("lastError is not consumed when the pre-display GET fails; the next success
   );
   assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
   harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("automatic drain conflict stays silent and deduped while manual restore resubmits and shows 409", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const pendingTransactions = [
+    {
+      transactionId: "tx-auto-conflict",
+      originalTransactionId: "orig-auto-conflict",
+    },
+  ];
+  const harness = makeHarness({
+    status: async () => freeStatus(),
+    adapter: {
+      takePendingTransactions: async () => pendingTransactions,
+      restore: async () => ({
+        transactionIds: [],
+        originalTransactionIds: ["orig-manual-conflict"],
+      }),
+    },
+    submit: async () => {
+      throw { code: "MEMBERSHIP_CONFLICT" };
+    },
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  const autoDrain = {
+    shouldSkip: (transactionId: string) =>
+      harness.controller.shouldSkipAutoDrainTransaction(transactionId),
+    recordPermanentFailure: (transactionId: string, code: string) =>
+      harness.controller.recordAutoDrainPermanentFailure(transactionId, code),
+  };
+
+  const first = await drainPendingStoreTransactions({
+    core: harness.core,
+    platform: harness.platform,
+    autoDrain,
+  });
+  assert.equal(first.errorCode, "MEMBERSHIP_CONFLICT");
+  assert.equal(harness.calls.submit.length, 1);
+  assert.deepEqual(harness.calls.submit[0]?.context, {
+    kind: "purchase",
+    fromEntitlement: "free",
+    origin: "auto",
+  });
+  harness.controller.handleDrainOutcome(first);
+  await flush();
+  assert.equal(harness.store.error, null);
+  assert.equal(harness.store.operation, null);
+  assert.equal(
+    readLastErrorAck(harness.storage as MembershipStorage, "kl1accounta"),
+    null,
+    "automatic failure never writes a manual prompt acknowledgment",
+  );
+  assert.equal(
+    harness.controller.shouldSkipAutoDrainTransaction("tx-auto-conflict"),
+    true,
+  );
+
+  const second = await drainPendingStoreTransactions({
+    core: harness.core,
+    platform: harness.platform,
+    autoDrain,
+  });
+  assert.equal(second.errorCode, undefined);
+  assert.equal(second.submitted, 0);
+  assert.equal(
+    harness.calls.submit.length,
+    1,
+    "the same transaction is not reposted by automatic drain in this session",
+  );
+
+  const restored = await harness.controller.restore();
+  assert.equal(restored, null);
+  await flush();
+  const manualSubmits = harness.calls.submit.slice(1);
+  assert.ok(manualSubmits.length >= 2, "manual restore still posts originals and pending updates");
+  assert.ok(
+    manualSubmits.some(
+      ({ request }) => request.originalTransactionId === "orig-manual-conflict",
+    ),
+  );
+  assert.ok(
+    manualSubmits.some(
+      ({ request }) => request.transactionId === "tx-auto-conflict",
+    ),
+    "manual restore is not blocked by the automatic-drain dedupe set",
+  );
+  for (const entry of manualSubmits) {
+    assert.deepEqual(entry.context, {
+      kind: "restore",
+      fromEntitlement: "free",
+      origin: "manual",
+    });
+  }
+  const restoreError = harness.store.error as {
+    code: string;
+    scope?: string;
+  } | null;
+  assert.ok(restoreError);
+  assert.equal(restoreError.code, "MEMBERSHIP_CONFLICT");
+  assert.equal(restoreError.scope, "restore");
+  assert.equal(
+    membershipErrorStrings(restoreError.code, "en"),
+    MEMBERSHIP_STRINGS.en.errorConflict,
+  );
+  assert.equal(
+    membershipErrorStrings(restoreError.code, "zh-Hans"),
+    MEMBERSHIP_STRINGS["zh-Hans"].errorConflict,
+  );
+
+  harness.controller.syncSession({ loggedIn: true, address: "kl1accountb" });
+  await flush();
+  assert.equal(
+    harness.controller.shouldSkipAutoDrainTransaction("tx-auto-conflict"),
+    false,
+    "account switch resets automatic-drain dedupe",
+  );
+  harness.controller.recordAutoDrainPermanentFailure(
+    "tx-auto-conflict",
+    "MEMBERSHIP_CONFLICT",
+  );
+  assert.equal(
+    harness.controller.shouldSkipAutoDrainTransaction("tx-auto-conflict"),
+    true,
+  );
+  harness.controller.stop();
+  assert.equal(
+    harness.controller.shouldSkipAutoDrainTransaction("tx-auto-conflict"),
+    false,
+    "controller stop resets automatic-drain dedupe",
+  );
+  t.mock.timers.reset();
+});
+
+test("auto-origin lastError remnants never pre-show while manual-origin conflicts still surface once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const autoStorage = memoryStorage();
+  const autoHarness = makeHarness({
+    storage: autoStorage,
+    status: async () => freeStatus(),
+    pending: async () => ({
+      pending: false,
+      count: 0,
+      lastError: "MEMBERSHIP_CONFLICT",
+      origin: "auto",
+    }),
+  });
+  await autoHarness.controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(autoHarness.store.error, null);
+  assert.equal(
+    readLastErrorAck(autoStorage, "kl1accounta"),
+    null,
+  );
+  autoHarness.controller.stop();
+
+  const manualStorage = memoryStorage();
+  const manual = makeHarness({
+    storage: manualStorage,
+    status: async () => freeStatus(),
+    pending: async () => ({
+      pending: false,
+      count: 0,
+      lastError: "MEMBERSHIP_CONFLICT",
+      origin: "manual",
+    }),
+  });
+  await manual.controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(manual.store.error?.code, "MEMBERSHIP_CONFLICT");
+  assert.equal(manual.store.error?.scope, "purchase");
+  assert.equal(
+    membershipErrorStrings(manual.store.error?.code, "zh-Hans"),
+    MEMBERSHIP_STRINGS["zh-Hans"].errorConflict,
+  );
+  assert.equal(
+    readLastErrorAck(manualStorage, "kl1accounta"),
+    "MEMBERSHIP_CONFLICT",
+  );
+  manual.controller.stop();
   t.mock.timers.reset();
 });

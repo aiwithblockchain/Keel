@@ -119,18 +119,25 @@ export function CoreProvider({
       platform,
       run: () => {
         const epoch = membership.epoch;
-        return drainPendingStoreTransactions({ core: client, platform }).then(
-          (outcome) => {
-            if (membership.epoch !== epoch) {
-              return {
-                submitted: 0,
-                pendingConfirmation: false,
-                status: null,
-              };
-            }
-            return outcome;
+        return drainPendingStoreTransactions({
+          core: client,
+          platform,
+          autoDrain: {
+            shouldSkip: (transactionId) =>
+              controller.shouldSkipAutoDrainTransaction(transactionId),
+            recordPermanentFailure: (transactionId, code) =>
+              controller.recordAutoDrainPermanentFailure(transactionId, code),
           },
-        );
+        }).then((outcome) => {
+          if (membership.epoch !== epoch) {
+            return {
+              submitted: 0,
+              pendingConfirmation: false,
+              status: null,
+            };
+          }
+          return outcome;
+        });
       },
       onSignal: () => {
         if (active) {

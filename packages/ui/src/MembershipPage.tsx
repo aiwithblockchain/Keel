@@ -15,7 +15,9 @@ import "./membership.css";
 import {
   formatMembershipDateWithZone,
   formatMembershipRemaining,
+  membershipChannelNote,
   membershipErrorStrings,
+  membershipPurchaseChannel,
   type MembershipStrings,
 } from "./membershipI18n.ts";
 import {
@@ -268,6 +270,15 @@ export function MembershipPage({
     iosStore && active && status
       ? membershipStoreKitManaged(status, now, controller.products)
       : false;
+  const channel = membershipPurchaseChannel(status?.source);
+  // Cross-channel PLUS stays read-only on any host; an iOS host with an iOS
+  // source keeps the existing managed/unknown-metadata behavior untouched.
+  const crossChannelReadOnly =
+    top === "PLUS" &&
+    active &&
+    status !== undefined &&
+    !managed &&
+    !(iosStore && channel === "app_store");
   const otherPlan: MembershipPlanName | null =
     currentPlan === "annual"
       ? "quarterly"
@@ -390,13 +401,15 @@ export function MembershipPage({
           : t.badgeChecking;
   const headerValue =
     top === "PLUS"
-      ? operation
-        ? operation.phase === "AWAITING_APPROVAL"
-          ? t.awaitingTitle
-          : operation.kind === "switch" || operation.fromEntitlement === "plus"
-            ? t.changePlan
-            : t.processingValue
-        : t.activeStatus
+      ? crossChannelReadOnly
+        ? t.activeStatus
+        : operation
+          ? operation.phase === "AWAITING_APPROVAL"
+            ? t.awaitingTitle
+            : operation.kind === "switch" || operation.fromEntitlement === "plus"
+              ? t.changePlan
+              : t.processingValue
+          : t.activeStatus
       : top === "PROCESSING"
         ? t.processingValue
         : null;
@@ -407,14 +420,26 @@ export function MembershipPage({
       : platform !== "ios"
         ? t.desktopNote
         : "";
+  const channelNote =
+    crossChannelReadOnly && status
+      ? membershipChannelNote(status.source, t)
+      : "";
+  const plusNote = crossChannelReadOnly
+    ? currentPlan === null
+      ? ""
+      : channelNote
+    : platformNote;
+  const showAutoRenewStatus = managed || crossChannelReadOnly;
   const footerNote =
     platform === "android"
       ? top === "PROCESSING"
         ? platformNote
         : ""
-      : top === "PLUS" && (status?.autoRenew !== true || !managed)
-        ? t.renewUnknownNote
-        : t.autoRenewNote;
+      : crossChannelReadOnly
+        ? ""
+        : top === "PLUS" && (status?.autoRenew !== true || !managed)
+          ? t.renewUnknownNote
+          : t.autoRenewNote;
   const showFooter = top === "FREE" || top === "PLUS" || top === "PROCESSING";
 
   const planCards = PLAN_ORDER.map((id) => {
@@ -530,6 +555,10 @@ export function MembershipPage({
       ) : null}
 
       {top === "FREE" || top === "PLUS" ? (
+        <p className="membership-note">{t.addressBindingNote}</p>
+      ) : null}
+
+      {top === "FREE" || top === "PLUS" ? (
         offline ? (
           <p className="membership-note" role="status">
             {t.offlineNote}
@@ -628,12 +657,12 @@ export function MembershipPage({
               <span className="membership-current-label">
                 {t.currentSubscription}
               </span>
-              {managed && status.autoRenew === true ? (
+              {showAutoRenewStatus && status.autoRenew === true ? (
                 <span className="membership-pill on">
                   <span aria-hidden="true">●</span>
                   {t.autoRenewing}
                 </span>
-              ) : managed && status.autoRenew === false ? (
+              ) : showAutoRenewStatus && status.autoRenew === false ? (
                 <span className="membership-pill off">
                   <span aria-hidden="true">●</span>
                   {t.autoRenewOff}
@@ -649,9 +678,11 @@ export function MembershipPage({
             </p>
             {currentPlan === null ? (
               <p className="membership-note">
-                {iosStore
-                  ? t.currentPlanUnknownNote
-                  : platformNote || t.desktopNote}
+                {crossChannelReadOnly
+                  ? channelNote
+                  : iosStore
+                    ? t.currentPlanUnknownNote
+                    : platformNote || t.desktopNote}
               </p>
             ) : null}
             {fullUntil ? (
@@ -659,10 +690,10 @@ export function MembershipPage({
                 {t.memberUntil(fullUntil)}
               </p>
             ) : null}
-            {remaining && managed ? (
+            {remaining && showAutoRenewStatus ? (
               <p className="membership-remaining">{remaining}</p>
             ) : null}
-            {managed ? (
+            {managed && !crossChannelReadOnly ? (
               <button
                 className="secondary membership-manage-button"
                 type="button"
@@ -674,7 +705,7 @@ export function MembershipPage({
             ) : null}
           </div>
 
-          {!managed ? null : operation ? (
+          {!managed || crossChannelReadOnly ? null : operation ? (
             operation.phase === "AWAITING_APPROVAL" ? (
               <div className="membership-sync-card" role="status">
                 <h3 className="membership-sync-title">{t.awaitingTitle}</h3>
@@ -736,7 +767,8 @@ export function MembershipPage({
             planPrice(otherPlan) &&
             !serverHasPending &&
             !localPending &&
-            !operation ? (
+            !operation &&
+            !crossChannelReadOnly ? (
             <div className="change-card">
               <div className="change-card-head">
                 <strong>{t.changePlan}</strong>
@@ -762,8 +794,8 @@ export function MembershipPage({
             </div>
           ) : null}
 
-          {platformNote ? (
-            <p className="membership-note">{platformNote}</p>
+          {plusNote ? (
+            <p className="membership-note">{plusNote}</p>
           ) : null}
         </>
       ) : null}
@@ -795,7 +827,7 @@ export function MembershipPage({
         </div>
       ) : null}
 
-      {manageOpen ? (
+      {manageOpen && managed && !crossChannelReadOnly ? (
         <div className="dialog-wrap show">
           <div
             ref={manageDialogRef}

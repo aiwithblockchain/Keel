@@ -5,9 +5,11 @@ import test from "node:test";
 import {
   MEMBERSHIP_STRINGS,
   formatMembershipDateWithZone,
+  membershipChannelNote,
   membershipErrorStrings,
   membershipNoticeText,
   membershipPlatformNote,
+  membershipPurchaseChannel,
   membershipStrings,
 } from "../src/membershipI18n.ts";
 import {
@@ -114,11 +116,11 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   assert.match(page, /\{top === "PLUS" && status \?/);
   const plusBranch = page.slice(page.indexOf('{top === "PLUS" && status ?'));
   assert.doesNotMatch(plusBranch, /\bt\.subscribe\b|subscribeWithPrice/);
-  assert.match(page, /\{managed && status\.autoRenew === true \?/);
-  assert.match(page, /managed && status\.autoRenew === false \?/);
+  assert.match(page, /\{showAutoRenewStatus && status\.autoRenew === true \?/);
+  assert.match(page, /showAutoRenewStatus && status\.autoRenew === false \?/);
   assert.match(page, /t\.renewUnknownNote/);
-  assert.match(page, /remaining && managed/);
-  assert.match(page, /\{managed \? \([\s\S]*?membership-manage-button/);
+  assert.match(page, /remaining && showAutoRenewStatus/);
+  assert.match(page, /\{managed && !crossChannelReadOnly \? \([\s\S]*?membership-manage-button/);
   assert.match(page, /disabled=\{!canPurchase\}[\s\S]*?openManage/);
   // Pending server/local change: disabled change-pending card, no second CTA.
   assert.match(page, /const pendingTarget =/);
@@ -135,7 +137,7 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   assert.match(page, /t\.switchRules/);
   assert.match(page, /currentPlan === null[\s\S]*?currentPlanUnknownNote/);
   // B6: non-managed entitlement is read-only (no operation/pending/change).
-  assert.match(page, /\{!managed \? null : operation \?/);
+  assert.match(page, /\{!managed \|\| crossChannelReadOnly \? null : operation \?/);
   // Date formatting and expiry timers.
   assert.match(page, /formatMembershipDateWithZone\(until, t\)/);
   assert.match(page, /formatMembershipRemaining\(until - now, t\)/);
@@ -332,7 +334,7 @@ test("Android membership page hides App Store/Apple copy and shows Google Play r
   assert.match(page, /processing\.authNote && !iosStore/);
   assert.match(
     page,
-    /iosStore\s*\? t\.currentPlanUnknownNote\s*:\s*platformNote \|\| t\.desktopNote/,
+    /crossChannelReadOnly\s*\? channelNote\s*:\s*iosStore\s*\? t\.currentPlanUnknownNote\s*:\s*platformNote \|\| t\.desktopNote/,
   );
   // Footer on Android uses the Google Play note only in PROCESSING; FREE and
   // PLUS already render platformNote in their body, so the footer must not
@@ -399,8 +401,8 @@ test("P3-2 quarterly PLUS with unknown autoRenew shows no pill and generic App S
   assert.doesNotMatch(footerExpr, /quarterly|currentPlan|tier/);
   assert.match(footerExpr, /status\?\.autoRenew !== true/);
   // Strict comparisons mean undefined (unknown) matches neither pill.
-  assert.match(page, /managed && status\.autoRenew === true \?/);
-  assert.match(page, /managed && status\.autoRenew === false \?/);
+  assert.match(page, /showAutoRenewStatus && status\.autoRenew === true \?/);
+  assert.match(page, /showAutoRenewStatus && status\.autoRenew === false \?/);
   // P3-1 exact 1440-minute carry is covered in membershipFlows; also assert
   // the helper source has the one-day zero-hour branch.
   assert.match(i18n, /days === 1 && remainingHours > 0/);
@@ -502,4 +504,145 @@ test("P2-1 paywall shows store notices and ChatScreen surfaces shared flow resul
     i18n,
     /restoreNone: "No purchases to restore\."/,
   );
+});
+
+test("membership page shows the address-binding warning in FREE and PLUS in both locales", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(
+    en.addressBindingNote,
+    "Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.",
+  );
+  assert.equal(
+    zh.addressBindingNote,
+    "订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅",
+  );
+  const render =
+    /\{top === "FREE" \|\| top === "PLUS" \? \(\s*<p className="membership-note">\{t\.addressBindingNote\}<\/p>\s*\) : null\}/;
+  assert.match(page, render);
+  const noteAt = page.indexOf("{t.addressBindingNote}");
+  const freeAt = page.indexOf('{top === "FREE" ?');
+  assert.ok(
+    noteAt > 0 && noteAt < freeAt,
+    "the warning renders before FREE plan cards, subscribe and restore",
+  );
+  // The existing store-notice gate stays intact and single-sited.
+  assert.match(page, /\{\(top === "FREE" \|\| top === "PLUS"\) && noticeText \?/);
+  assert.equal(page.split("{noticeText}").length - 1, 1);
+});
+
+test("manual membership conflicts retain the localized 409 copy and error render path", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(
+    en.errorConflict,
+    "This subscription is linked to another account. Sign in with that account or restore purchases.",
+  );
+  assert.equal(
+    zh.errorConflict,
+    "该订阅已绑定其他账号，请用原账号登录或恢复购买。",
+  );
+  assert.equal(membershipErrorStrings("MEMBERSHIP_CONFLICT", "en"), en.errorConflict);
+  assert.equal(
+    membershipErrorStrings("MEMBERSHIP_CONFLICT", "zh-Hans"),
+    zh.errorConflict,
+  );
+  assert.match(page, /store\.error[\s\S]*?membershipErrorStrings\(store\.error\.code, t\.locale\)/);
+  assert.match(page, /\{errorText \? \(\s*<div className="membership-notice" role="alert">/);
+});
+
+test("cross-channel PLUS is read-only and uses source-aware channel notes", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(membershipPurchaseChannel("ios"), "app_store");
+  for (const source of ["google_play", "android", " GOOGLE_PLAY "]) {
+    assert.equal(membershipPurchaseChannel(source), "google_play");
+  }
+  for (const source of ["", "web", "manual", "unknown", undefined, null]) {
+    assert.equal(membershipPurchaseChannel(source), "unknown");
+  }
+  assert.equal(
+    en.appStoreChannelNote,
+    "This membership was purchased through the App Store. To manage or cancel it, use the App Store on an iOS device.",
+  );
+  assert.equal(
+    zh.appStoreChannelNote,
+    "此会员通过 App Store 订阅，管理或取消请在 iOS 设备的 App Store 中操作。",
+  );
+  assert.equal(
+    en.googlePlayChannelNote,
+    "This membership was purchased through Google Play. To manage or cancel it, use Google Play on an Android device.",
+  );
+  assert.equal(
+    zh.googlePlayChannelNote,
+    "此会员通过 Google Play 订阅，管理或取消请在 Android 设备的 Google Play 中操作。",
+  );
+  assert.equal(
+    en.managedChannelNote,
+    "This membership is managed by the purchase channel. This device shows the current status only.",
+  );
+  assert.equal(
+    zh.managedChannelNote,
+    "此会员由购买渠道管理，本设备仅显示当前状态。",
+  );
+  for (const t of [en, zh]) {
+    assert.equal(membershipChannelNote("ios", t), t.appStoreChannelNote);
+    assert.equal(membershipChannelNote("google_play", t), t.googlePlayChannelNote);
+    assert.equal(membershipChannelNote("android", t), t.googlePlayChannelNote);
+    assert.equal(membershipChannelNote("web", t), t.managedChannelNote);
+    assert.equal(membershipChannelNote("", t), t.managedChannelNote);
+    assert.equal(membershipChannelNote("other", t), t.managedChannelNote);
+  }
+
+  // Cross-channel matrix is gated by source and host; only an iOS host with
+  // source ios keeps the existing managed path.
+  assert.match(
+    page,
+    /const channel = membershipPurchaseChannel\(status\?\.source\);/,
+  );
+  assert.match(
+    page,
+    /const crossChannelReadOnly =\s*top === "PLUS" &&\s*active &&\s*status !== undefined &&\s*!managed &&\s*!\(iosStore && channel === "app_store"\);/,
+  );
+  assert.match(
+    page,
+    /const managed =\s*iosStore && active && status\s*\? membershipStoreKitManaged\(status, now, controller\.products\)\s*: false;/,
+  );
+  // Cross-channel read-only shows plan, expiry, optional remaining and a
+  // read-only auto-renew pill; manage/change/sync cards stay gated on managed.
+  assert.match(
+    page,
+    /!serverHasPending &&\s*!localPending &&\s*!operation &&\s*!crossChannelReadOnly \? \(/,
+  );
+  assert.match(page, /showAutoRenewStatus && status\.autoRenew === true \?/);
+  assert.match(page, /showAutoRenewStatus && status\.autoRenew === false \?/);
+  assert.match(page, /remaining && showAutoRenewStatus/);
+  assert.match(page, /\{managed && !crossChannelReadOnly \? \([\s\S]*?membership-manage-button/);
+  assert.match(page, /\{!managed \|\| crossChannelReadOnly \? null : operation \?/);
+  assert.match(page, /\{manageOpen && managed && !crossChannelReadOnly \? \(/);
+  assert.match(page, /const showAutoRenewStatus = managed \|\| crossChannelReadOnly;/);
+  // Channel note replaces the old platform-only note in PLUS; footer App
+  // Store renewal copy is suppressed for cross-channel read-only states.
+  assert.match(
+    page,
+    /const channelNote =\s*crossChannelReadOnly && status\s*\? membershipChannelNote\(status\.source, t\)\s*: "";/,
+  );
+  assert.match(
+    page,
+    /const plusNote = crossChannelReadOnly\s*\? currentPlan === null\s*\? ""\s*: channelNote\s*: platformNote;/,
+  );
+  assert.match(page, /\{plusNote \? \(\s*<p className="membership-note">\{plusNote\}<\/p>\s*\) : null\}/);
+  const footerExpr = page.slice(
+    page.indexOf("const footerNote ="),
+    page.indexOf("const showFooter ="),
+  );
+  assert.match(footerExpr, /crossChannelReadOnly\s*\?\s*""/);
+  // FREE keeps the existing Android note and purchase/unavailable behavior.
+  const freeBranch = page.slice(
+    page.indexOf('{top === "FREE" ?'),
+    page.indexOf('{top === "PLUS" && status ?'),
+  );
+  assert.match(freeBranch, /platformNote/);
+  assert.match(freeBranch, /t\.purchaseUnavailable/);
+  assert.match(page, /const platformNote =\s*platform === "android"\s*\? t\.androidNote/);
 });

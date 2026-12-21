@@ -94,12 +94,20 @@ export type PendingMembershipErrorCode =
   | "INVALID_INPUT"
   | "MEMBERSHIP_CONFLICT";
 
+/** Whether a pending entry came from background drain or an explicit user action. */
+export type PendingMembershipOrigin = "auto" | "manual";
+
 /** Local-only metadata passed with submit; never forwarded to the server. */
 export interface PendingMembershipContext {
   kind: PendingMembershipKind;
   /** Target StoreKit product id for purchase/switch (allowlisted, non-sensitive). */
   productId?: string;
   fromEntitlement?: "free" | "plus";
+  /**
+   * Local-only origin for the shell's pending replay metadata. Background
+   * StoreKit drains set `auto`; explicit purchase/restore/switch set `manual`.
+   */
+  origin?: PendingMembershipOrigin;
 }
 
 /**
@@ -113,6 +121,11 @@ export interface PendingMembershipSummary {
   kind?: PendingMembershipKind;
   productId?: string;
   fromEntitlement?: "free" | "plus";
+  /**
+   * Optional local-only origin echoed by newer shells for the representative
+   * entry; absent on older shells, which fall back to existing prompt behavior.
+   */
+  origin?: PendingMembershipOrigin;
   startedAt?: number;
   /**
    * Minimum remaining replay floor across matching entries computed as
