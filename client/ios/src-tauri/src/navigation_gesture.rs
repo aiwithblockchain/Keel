@@ -3,8 +3,9 @@
 //! The shared UI — which owns the history guard entry and knows when a back
 //! entry exists and when a horizontal-gesture surface (the media viewer, etc.)
 //! is on screen — asks the shell to turn the gesture on or off. The shell
-//! installs its own `UIScreenEdgePanGestureRecognizer` on the live WKWebView
-//! rather than relying on `allowsBackForwardNavigationGestures`: the built-in
+//! installs its own `UIScreenEdgePanGestureRecognizer` on the live web view's
+//! window rather than relying on `allowsBackForwardNavigationGestures`: the
+//! built-in
 //! WKWebView gesture did not fire reliably (synthetic simulator edge swipes
 //! never triggered it, and the first swipe after arming could be ignored).
 //!
@@ -129,6 +130,7 @@ mod ios {
     const RECT_EDGE_LEFT: usize = 2;
 
     static TARGET: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
+    static WEBVIEW: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
     static RECOGNIZER: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
     static ATTACHED_VIEW: AtomicPtr<AnyObject> = AtomicPtr::new(ptr::null_mut());
 
@@ -158,6 +160,11 @@ mod ios {
                     let nil: *mut AnyObject = ptr::null_mut();
                     let translation: CGPoint = msg_send![sender, translationInView: nil];
                     let velocity: CGPoint = msg_send![sender, velocityInView: nil];
+                    // Temporary diagnostic for 0.3.43 simulator/device runs.
+                    crate::log::log_line(&format!(
+                        "keel-ios: edge-swipe ended tx={:.1} ty={:.1} vx={:.1}",
+                        translation.x, translation.y, velocity.x
+                    ));
                     if !should_trigger_edge_swipe(
                         translation.x,
                         translation.y,
@@ -165,7 +172,9 @@ mod ios {
                     ) {
                         return;
                     }
-                    let view: *mut AnyObject = msg_send![sender, view];
+                    // The recognizer may sit on the window while the page lives
+                    // in the WKWebView; evaluate against the live web view.
+                    let view = WEBVIEW.load(Ordering::Acquire);
                     if view.is_null() {
                         return;
                     }
@@ -182,6 +191,17 @@ mod ios {
                     ];
                 }
             }
+
+            // Let the WKWebView's scroll pan and content recognizers run
+            // together with ours so they cannot prevent the edge swipe.
+            #[unsafe(method(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:))]
+            fn should_recognize_simultaneously(
+                &self,
+                _recognizer: &AnyObject,
+                _other: &AnyObject,
+            ) -> bool {
+                true
+            }
         }
     );
 
@@ -194,7 +214,7 @@ mod ios {
     }
 
     /// Installs (once) or toggles the shell-side edge recognizer on the live
-    /// WKWebView. Must run on the main thread.
+    /// web view's window. Must run on the main thread.
     pub(super) unsafe fn apply_to_webview(view: *mut AnyObject, enabled: bool) {
         if view.is_null() {
             return;
@@ -202,6 +222,16 @@ mod ios {
         // The built-in WKWebView gesture stays off: one swipe must only ever
         // reach the page through this recognizer (never pop twice).
         let _: () = msg_send![view, setAllowsBackForwardNavigationGestures: false];
+        WEBVIEW.store(view, Ordering::Release);
+        // The window sits above the web view and its scroll view, so the edge
+        // recognizer is not starved by WKWebView's own touch recognizers. No
+        // fallback host: when the window is not attached yet we stay fail-closed
+        // and let a later setEnabled call install once it exists.
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return;
+        }
+        let host = window;
 
         let existing = RECOGNIZER.load(Ordering::Acquire);
         if existing.is_null() {
@@ -212,9 +242,9 @@ mod ios {
                 return;
             };
             let target = EdgeSwipeTarget::new(mtm);
-            // SAFETY: UIKit's gesture recognizer does not retain its target;
-            // this single object lives for the process lifetime so the pointer
-            // passed to initWithTarget:action: can never dangle.
+            // SAFETY: UIKit's gesture recognizer does not retain its target or
+            // delegate; this single object lives for the process lifetime so
+            // both pointers can never dangle.
             let target_ptr = Retained::as_ptr(&target).cast_mut().cast::<AnyObject>();
             std::mem::forget(target);
 
@@ -237,21 +267,34 @@ mod ios {
             // Edge-only start, but page touches keep flowing (no cancels).
             let _: () = msg_send![recognizer, setEdges: RECT_EDGE_LEFT];
             let _: () = msg_send![recognizer, setCancelsTouchesInView: false];
+            let _: () = msg_send![recognizer, setDelegate: target_ptr];
             let _: () = msg_send![recognizer, setEnabled: enabled];
-            let _: () = msg_send![view, addGestureRecognizer: recognizer];
+            let _: () = msg_send![host, addGestureRecognizer: recognizer];
             // The alloc/init retain is intentionally kept for the process
             // lifetime so the stored pointer stays valid for later apply()
             // calls even if the view is ever rebuilt.
             TARGET.store(target_ptr, Ordering::Release);
             RECOGNIZER.store(recognizer, Ordering::Release);
-            ATTACHED_VIEW.store(view, Ordering::Release);
+            ATTACHED_VIEW.store(host, Ordering::Release);
             return;
         }
 
         let _: () = msg_send![existing, setEnabled: enabled];
-        if ATTACHED_VIEW.load(Ordering::Acquire) != view {
-            let _: () = msg_send![view, addGestureRecognizer: existing];
-            ATTACHED_VIEW.store(view, Ordering::Release);
+        let old_host = ATTACHED_VIEW.load(Ordering::Acquire);
+        if old_host != host {
+            if !old_host.is_null() {
+                let _: () = msg_send![old_host, removeGestureRecognizer: existing];
+            }
+            let list: *mut AnyObject = msg_send![host, gestureRecognizers];
+            let already_attached: bool = if list.is_null() {
+                false
+            } else {
+                msg_send![list, containsObject: existing]
+            };
+            if !already_attached {
+                let _: () = msg_send![host, addGestureRecognizer: existing];
+            }
+            ATTACHED_VIEW.store(host, Ordering::Release);
         }
     }
 }
