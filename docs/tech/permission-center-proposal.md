@@ -3,6 +3,8 @@
 > 2026-12-09　依据：`docs/tech/messaging-mvp-plan.md` P0 节（:31-47，da234f6 用户拍板）、`docs/design/ui.md` §6.4（:534-554）、`docs/contract/v3-draft.md` 2.10（:221-250）、`docs/contract/ipc-matrix.md` 3.10/5.1（:245-271, :313）。**2026-12-09 按用户补充口径修订：一律按需请求、Face ID 不预取、首批只做文字/语音/图片相关权限的框架、范围收窄。** 同日用户拍板：接受 iOS 系统键盘弹窗为 OS 例外，首批约 3–4 人天。本轮未改任何实现代码。
 >
 > **2026-12-20 口径更新**：权限中心设计与系统真实权限对齐以 [`docs/design/ui.md`](../design/ui.md) §2.17 / §6.4 及 [`docs/design/permissions-hifi-20261220.md`](../design/permissions-hifi-20261220.md) 为准；设置根页移除独立 Notifications 入口，`App permissions` 为单张卡片普通权限列表（图标 + 权限名 + 右侧简短状态文字；可操作行可点；无 legend/footnote/彩色胶囊/自造标签/长说明/副文案）：iOS 行 Notifications、Photos 说明行、Recording & microphone、Camera、Network（CoreTelephony 只读）、Face ID（只读 + 管理）；Android 行 Notifications、Photos 说明行、Recording & microphone、Camera、Network 只读说明行「无应用权限」；相册仅说明「使用系统照片选择器选择照片」+「无需授权」；相机/麦克风未询问可请求触发系统请求，通知经 D31 门控，其余未允许/不可请求整行跳系统设置对应页并返回重检；不设应用级通知开关、分区或说明文案。本文早期关于“权限页未允许只跳设置/不触发请求”“不能深链单个开关”等描述已被上述最新设计覆盖；面向用户术语改为「自毁密码 / Self-destruct password」（内部 duress 不改）。
+>
+> **2026-12-21 0.3.40 更新**：权限页移除网络行——iOS 行 Notifications、Photos 说明行、Recording & microphone、Camera、Face ID（只读 + 管理）；Android 行 Notifications、Photos 说明行、Recording & microphone、Camera（不渲染 Face ID/网络）；底层 `cellularData` 权限读取、契约与联网门控保留；本文正文历史提案内容不变。
 
 ## 0. 结论摘要
 
