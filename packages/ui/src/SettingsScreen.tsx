@@ -674,6 +674,8 @@ export function SettingsScreen({
           return t.permission.camera;
         case "network":
           return t.permission.network;
+        case "cellularData":
+          return t.permission.cellularData;
         case "faceId":
           return t.permission.faceId;
         default:
@@ -704,7 +706,7 @@ export function SettingsScreen({
       } else if (pending.kind === "cellularData") {
         setPermissionBanner({
           tone: "neutral",
-          text: t.permission.banner.returnedStillRestricted(name),
+          text: t.permission.banner.returnedCellularNeutral,
         });
       } else {
         setPermissionBanner({
@@ -1407,6 +1409,8 @@ export function SettingsScreen({
         return t.permission.status.restricted;
       case "unknown":
         return t.permission.status.unknown;
+      case "checkInSettings":
+        return t.permission.status.checkInSettings;
       case "noPermission":
         return t.permission.status.noPermission;
       case "noAppPermission":

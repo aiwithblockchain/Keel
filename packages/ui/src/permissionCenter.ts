@@ -70,6 +70,7 @@ export type PermissionDisplayStatus =
   | "denied"
   | "restricted"
   | "unknown"
+  | "checkInSettings"
   | "noPermission"
   | "noAppPermission";
 
@@ -128,7 +129,11 @@ export function permissionDisplayStatus(
   if (!state.supported) {
     return "unknown";
   }
-  return normalizePermissionStatus(state.status);
+  const status = normalizePermissionStatus(state.status);
+  if (state.kind === "cellularData" && status === "unknown") {
+    return "checkInSettings";
+  }
+  return status;
 }
 
 /**
@@ -334,8 +339,9 @@ export type PermissionNameKey =
   | "microphone"
   | "camera"
   | "network"
+  | "cellularData"
   | "faceId";
 
 export function permissionNameKey(kind: PermissionRowKind): PermissionNameKey {
-  return kind === "cellularData" ? "network" : kind;
+  return kind;
 }

@@ -73,6 +73,7 @@ export interface Strings {
     microphone: string;
     camera: string;
     network: string;
+    cellularData: string;
     faceId: string;
     info: {
       androidNetwork: string;
@@ -83,6 +84,7 @@ export interface Strings {
       denied: string;
       restricted: string;
       unknown: string;
+      checkInSettings: string;
       noPermission: string;
     };
     action: {
@@ -93,6 +95,7 @@ export interface Strings {
       returnedAllowed: (name: string) => string;
       returnedStillOff: (name: string) => string;
       returnedStillRestricted: (name: string) => string;
+      returnedCellularNeutral: string;
       notAllowed: (name: string) => string;
       cancelled: string;
       requesting: string;
@@ -847,6 +850,7 @@ const en: Strings = {
     microphone: "Recording & microphone",
     camera: "Camera",
     network: "Network",
+    cellularData: "Wi-Fi & Cellular Data",
     faceId: "Face ID",
     info: {
       androidNetwork: "No app permission",
@@ -857,6 +861,7 @@ const en: Strings = {
       denied: "Denied",
       restricted: "Restricted",
       unknown: "Unknown",
+      checkInSettings: "Check in Settings",
       noPermission: "No permission needed",
     },
     action: {
@@ -870,6 +875,8 @@ const en: Strings = {
         `Returned from system settings and rechecked: ${name} is still off.`,
       returnedStillRestricted: (name) =>
         `Returned from system settings and rechecked: ${name} is still restricted.`,
+      returnedCellularNeutral:
+        "Returned from system settings; check network permissions in Settings.",
       notAllowed: (name) =>
         `${name} is off. Tap again to open system settings.`,
       cancelled: "Cancelled; permission state did not change.",
@@ -1790,6 +1797,7 @@ const zhHans: Strings = {
     microphone: "录音与麦克风",
     camera: "相机",
     network: "网络",
+    cellularData: "无线局域网与蜂窝网络",
     faceId: "Face ID",
     info: {
       androidNetwork: "无应用权限",
@@ -1800,6 +1808,7 @@ const zhHans: Strings = {
       denied: "已拒绝",
       restricted: "受限",
       unknown: "未知",
+      checkInSettings: "以系统设置为准",
       noPermission: "无需授权",
     },
     action: {
@@ -1813,6 +1822,8 @@ const zhHans: Strings = {
         `已从系统设置返回并重检：${name}仍未允许。`,
       returnedStillRestricted: (name) =>
         `已从系统设置返回并重检：${name}仍受限。`,
+      returnedCellularNeutral:
+        "已从系统设置返回；网络权限请以系统设置为准。",
       notAllowed: (name) =>
         `未允许${name}。可再次点按前往系统设置。`,
       cancelled: "已取消，权限状态未变化。",
