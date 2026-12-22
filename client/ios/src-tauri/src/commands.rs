@@ -11,8 +11,9 @@ use keel_contracts::media::{
 };
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
-    ContactNoteSetResponse, ConversationListResponse, ConversationMarkReadResponse,
-    ConversationSummary, DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
+    ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
+    ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
+    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
     MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
     MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
     NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
@@ -492,6 +493,47 @@ pub async fn conversation_mark_read(
 ) -> Result<ConversationMarkReadResponse, CommandError> {
     state.guard_command("conversation_mark_read")?;
     state.conversation_mark_read(address).await
+}
+
+#[tauri::command]
+pub async fn conversation_pin_set(
+    state: State<'_, CoreState>,
+    address: String,
+    pinned: bool,
+) -> Result<ConversationPreferenceResponse, CommandError> {
+    state.guard_command("conversation_pin_set")?;
+    state.conversation_pin_set(address, pinned).await
+}
+
+#[tauri::command]
+pub async fn conversation_fold_set(
+    state: State<'_, CoreState>,
+    address: String,
+    folded: bool,
+) -> Result<ConversationPreferenceResponse, CommandError> {
+    state.guard_command("conversation_fold_set")?;
+    state.conversation_fold_set(address, folded).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn conversation_marked_unread_set(
+    state: State<'_, CoreState>,
+    address: String,
+    marked_unread: bool,
+) -> Result<ConversationPreferenceResponse, CommandError> {
+    state.guard_command("conversation_marked_unread_set")?;
+    state
+        .conversation_marked_unread_set(address, marked_unread)
+        .await
+}
+
+#[tauri::command]
+pub async fn conversation_local_delete(
+    state: State<'_, CoreState>,
+    address: String,
+) -> Result<ConversationLocalDeleteResponse, CommandError> {
+    state.guard_command("conversation_local_delete")?;
+    state.conversation_local_delete(address).await
 }
 
 #[tauri::command]

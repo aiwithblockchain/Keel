@@ -114,6 +114,7 @@ import {
   getOutboxQueue,
   isDraftActiveAnywhere,
   pauseOutbox,
+  registerAddressDraftClearer,
   registerOutboxDraftSource,
   resumeOutbox,
   subscribeOutboxAccepted,
@@ -404,7 +405,7 @@ export function ChatScreen({
   // The multi-select picker is a shell round-trip; the + entry waits for it.
   const [pickingImages, setPickingImages] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState<
-    "microphone" | "photos" | "camera" | null
+    "microphone" | "camera" | null
   >(null);
   const [outboxItems, setOutboxItems] = useState<readonly OutboxItem[]>([]);
   const [viewer, setViewer] = useState<{
@@ -434,9 +435,8 @@ export function ChatScreen({
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [attachPermissions, setAttachPermissions] = useState<{
-    photos: AttachPermissionHint;
     camera: AttachPermissionHint;
-  }>({ photos: null, camera: null });
+  }>({ camera: null });
   const [online, setOnline] = useState(false);
   const onlineRef = useRef(false);
   onlineRef.current = online;
@@ -678,6 +678,36 @@ export function ChatScreen({
     );
   }, []);
 
+  // Local chat deletion from the list clears this page's in-memory drafts
+  // even when the page is mounted behind an inactive tab overlay.
+  useEffect(() => {
+    return registerAddressDraftClearer(address, () => {
+      const session = sessionRef.current;
+      const wasRecording =
+        recordingRef.current !== null || recordStartingRef.current;
+      recordingRef.current = null;
+      recordStartingRef.current = false;
+      recordPointer.current = null;
+      recordHeld.current = false;
+      heldVoiceRef.current = null;
+      voiceSendPendingRef.current = false;
+      setRecording(null);
+      setRecordStarting(false);
+      setPickingImages(false);
+      setAttachMenu(false);
+      setVoiceSendPending(false);
+      setDraft("");
+      setSendError("");
+      setHeldVoice(null);
+      stopVoicePreview();
+      setMediaFlow({ phase: "idle" });
+      if (wasRecording) {
+        void session?.cancelRecording();
+      }
+      void session?.cancel();
+    });
+  }, [address]);
+
   // A held voice draft may still be playing when the chat unmounts.
   useEffect(
     () => () => {
@@ -857,11 +887,8 @@ export function ChatScreen({
       onPermissionDenied: (kind) => {
         if (mounted.current) {
           setPermissionDenied(kind);
-          if (kind === "photos" || kind === "camera") {
-            setAttachPermissions((current) => ({
-              ...current,
-              [kind]: "denied",
-            }));
+          if (kind === "camera") {
+            setAttachPermissions({ camera: "denied" });
           }
         }
       },
@@ -1578,22 +1605,18 @@ export function ChatScreen({
       return;
     }
     let active = true;
-    const read = (kind: "photos" | "camera"): Promise<AttachPermissionHint> =>
-      platform
-        .getPermission(kind)
-        .then((state) =>
+    void platform
+      .getPermission("camera")
+      .then((state) => {
+        const camera: AttachPermissionHint =
           state.status === "denied" || state.status === "restricted"
             ? state.status
-            : null,
-        )
-        .catch(() => null);
-    void Promise.all([read("photos"), read("camera")]).then(
-      ([photos, camera]) => {
+            : null;
         if (active && mounted.current) {
-          setAttachPermissions({ photos, camera });
+          setAttachPermissions({ camera });
         }
-      },
-    );
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
@@ -3318,16 +3341,12 @@ export function ChatScreen({
             <strong>
               {permissionDenied === "microphone"
                 ? t.chat.microphoneDeniedTitle
-                : permissionDenied === "camera"
-                  ? t.chat.cameraDeniedTitle
-                  : t.chat.photosDeniedTitle}
+                : t.chat.cameraDeniedTitle}
             </strong>
             <p className="hint">
               {permissionDenied === "microphone"
                 ? t.chat.microphoneDeniedBody
-                : permissionDenied === "camera"
-                  ? t.chat.cameraDeniedBody
-                  : t.chat.photosDeniedBody}
+                : t.chat.cameraDeniedBody}
             </p>
             <div className="dialog-actions">
               <button
@@ -3786,12 +3805,7 @@ export function ChatScreen({
                   </span>
                   <span className="grow">
                     <strong>{t.chat.attachLibrary}</strong>
-                    <span className="sub">
-                      {permissionHint(
-                        attachPermissions.photos,
-                        t.chat.attachLibraryHint,
-                      )}
-                    </span>
+                    <span className="sub">{t.chat.attachLibraryHint}</span>
                   </span>
                   <span className="chev" aria-hidden="true">
                     ›

@@ -43,6 +43,12 @@ impl MessagingService {
                     "UPDATE messages SET server_seq = NULL WHERE direction = ?1",
                     rusqlite::params![rows::DIRECTION_IN],
                 )?;
+                // The old epoch's deletion watermarks cannot apply to the new
+                // server sequence space.
+                transaction.execute(
+                    "UPDATE conversation_prefs SET deleted_through_server_seq = 0",
+                    [],
+                )?;
                 // Direct assignment, no MAX: a reset is the one path that may
                 // lower the persisted cursor.
                 transaction.execute(
@@ -75,6 +81,8 @@ impl MessagingService {
                     "SELECT {MESSAGE_COLUMNS} FROM messages \
                      WHERE direction = ?1 AND server_seq IS NOT NULL AND server_seq > ?2 \
                      AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?4) \
+                     AND server_seq > COALESCE((SELECT p.deleted_through_server_seq \
+                       FROM conversation_prefs p WHERE p.peer = messages.peer), 0) \
                      ORDER BY server_seq ASC LIMIT ?3"
                 );
                 let mut statement = connection.prepare(&sql)?;

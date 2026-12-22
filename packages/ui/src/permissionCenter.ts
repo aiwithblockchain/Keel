@@ -9,8 +9,8 @@ import type {
 
 /**
  * System permission kinds the permission center reads from the platform, in
- * query order. Photos is a factual Info row and is never queried
- * (`getPermission("photos")` stays unsupported by contract).
+ * query order. Photos is never queried; the network row is a stateless settings handoff, not a contract
+ * permission kind.
  */
 export const PERMISSION_ROWS: readonly PermissionKind[] = [
   "notifications",
@@ -35,15 +35,19 @@ export function permissionReadKinds(
     case "android":
       return ANDROID_PERMISSION_ROWS;
     default:
-      // Desktop dev shells only implement notifications today.
+      // Desktop/dev shells only implement notifications today.
       return ["notifications"];
   }
 }
 
-/** Display rows in the fixed design order (design §3). */
+/**
+ * Display rows in the fixed design order: Notifications → Network →
+ * Recording & microphone → Camera → (iOS) Face ID. The network row is a
+ * stateless settings handoff, not a system permission.
+ */
 export type PermissionRowKind =
   | "notifications"
-  | "photos"
+  | "network"
   | "microphone"
   | "camera"
   | "faceId";
@@ -66,8 +70,7 @@ export type PermissionDisplayStatus =
   | "notDetermined"
   | "denied"
   | "restricted"
-  | "unknown"
-  | "noPermission";
+  | "unknown";
 
 export function permissionCenterRowKinds(
   platformKind: PlatformKind,
@@ -76,27 +79,24 @@ export function permissionCenterRowKinds(
     case "ios":
       return [
         "notifications",
-        "photos",
+        "network",
         "microphone",
         "camera",
         "faceId",
       ];
     case "android":
-      return ["notifications", "photos", "microphone", "camera"];
+      return ["notifications", "network", "microphone", "camera"];
     default:
       return ["notifications"];
   }
 }
 
-export function isInfoPermissionRow(kind: PermissionRowKind): boolean {
-  return kind === "photos";
-}
-
 export interface PermissionCenterRow {
   kind: PermissionRowKind;
-  info: boolean;
+  /** Null only for the stateless network handoff row. */
   state: PermissionState | null;
-  status: PermissionDisplayStatus;
+  /** Null only for the stateless network handoff row. */
+  status: PermissionDisplayStatus | null;
   action: PermissionRowAction;
 }
 
@@ -124,6 +124,53 @@ export function permissionDisplayStatus(
     return "unknown";
   }
   return normalizePermissionStatus(state.status);
+}
+
+/**
+ * Notification rows use two plain-text states only: On (granted, including a
+ * contract-only limited value) or Off (every other internal state). Actions
+ * still use the raw internal state through {@link permissionRowAction}.
+ */
+export function isNotificationOn(
+  state: Pick<PermissionState, "status"> | null,
+): boolean {
+  return state !== null && (state.status === "granted" || state.status === "limited");
+}
+
+/**
+ * Binary row display across every permission surface: notifications use the
+ * granted-or-limited notification rule, every other permission is On only
+ * when granted. The stateless network row is never On.
+ */
+export function isPermissionOn(
+  kind: PermissionRowKind,
+  state: Pick<PermissionState, "status"> | null,
+): boolean {
+  if (kind === "network" || state === null) {
+    return false;
+  }
+  if (kind === "notifications") {
+    return isNotificationOn(state);
+  }
+  return state.status === "granted";
+}
+
+/**
+ * On permission rows are read-only without a chevron; Off rows are clickable.
+ * Face ID keeps its Manage affordance even when On, and the stateless network
+ * row is always a settings handoff.
+ */
+export function isPermissionRowClickable(
+  row: Pick<PermissionCenterRow, "kind" | "state" | "action">,
+): boolean {
+  const decision = permissionRowDecision(row);
+  if (decision.type === "none") {
+    return false;
+  }
+  if (row.kind === "network" || decision.type === "manage") {
+    return true;
+  }
+  return !isPermissionOn(row.kind, row.state);
 }
 
 /**
@@ -175,8 +222,6 @@ export function permissionRowAction(
       return normalizePermissionStatus(state.status) === "granted"
         ? "none"
         : "settings";
-    case "photos":
-      return "none";
     default:
       if (normalizePermissionStatus(state.status) === "granted") {
         return "none";
@@ -242,9 +287,12 @@ export function fallbackNotificationPermission(
 }
 
 export function permissionRowDecision(
-  row: Pick<PermissionCenterRow, "kind" | "action" | "info">,
+  row: Pick<PermissionCenterRow, "kind" | "action">,
 ): PermissionRowDecision {
-  if (row.info || row.action === "none") {
+  if (row.kind === "network") {
+    return { type: "open-settings", target: "app" };
+  }
+  if (row.action === "none") {
     return { type: "none" };
   }
   switch (row.action) {
@@ -292,13 +340,13 @@ export function buildPermissionCenterRows(input: {
   );
   const rows: PermissionCenterRow[] = [];
   for (const kind of permissionCenterRowKinds(input.platformKind)) {
-    if (kind === "photos") {
+    if (kind === "network") {
+      // Stateless handoff row: never reads status or asks a platform permission.
       rows.push({
         kind,
-        info: true,
         state: null,
-        status: "noPermission",
-        action: "none",
+        status: null,
+        action: "settings",
       });
       continue;
     }
@@ -309,7 +357,6 @@ export function buildPermissionCenterRows(input: {
     }
     rows.push({
       kind,
-      info: false,
       state,
       status: permissionDisplayStatus(state),
       action: permissionRowAction(state, {
@@ -322,7 +369,7 @@ export function buildPermissionCenterRows(input: {
 
 export type PermissionNameKey =
   | "notifications"
-  | "photos"
+  | "network"
   | "microphone"
   | "camera"
   | "faceId";

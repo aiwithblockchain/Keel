@@ -29,8 +29,9 @@ use keel_contracts::media::{
 };
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
-    ContactNoteSetResponse, ConversationListResponse, ConversationMarkReadResponse,
-    ConversationSummary, DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
+    ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
+    ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
+    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
     MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
     MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
     PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse, ProfileSetRequest,
@@ -786,13 +787,11 @@ impl TauriMessagingSink {
         let Some(data_dir) = self.data_dir.clone() else {
             return;
         };
-        let locks = Arc::clone(&self.received_locks);
-        let _ = std::thread::Builder::new()
-            .name("received-expiry-cleanup".to_owned())
-            .spawn(move || {
-                let _removed =
-                    crate::media::cleanup_received_media_ids(&data_dir, &locks, &media_ids);
-            });
+        crate::media::spawn_received_cleanup(
+            data_dir,
+            Arc::clone(&self.received_locks),
+            media_ids,
+        );
     }
 
     fn deliver_expired<E>(
@@ -2272,6 +2271,64 @@ impl CoreState {
         tauri::async_runtime::spawn_blocking(move || service.conversation_mark_read(&address))
             .await
             .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_pin_set(
+        &self,
+        address: String,
+        pinned: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.conversation_pin_set(&address, pinned))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_fold_set(
+        &self,
+        address: String,
+        folded: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.conversation_fold_set(&address, folded))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_marked_unread_set(
+        &self,
+        address: String,
+        marked_unread: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            service.conversation_marked_unread_set(&address, marked_unread)
+        })
+        .await
+        .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_local_delete(
+        &self,
+        address: String,
+    ) -> Result<ConversationLocalDeleteResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        let cleanup_dir = self.media_data_dir().ok();
+        let locks = Arc::clone(&self.inner.received_locks);
+        let (response, media_ids) = tauri::async_runtime::spawn_blocking(move || {
+            service.conversation_local_delete_with_media_cleanup(&address)
+        })
+        .await
+        .map_err(|_| error::internal())??;
+        if !media_ids.is_empty() {
+            match cleanup_dir {
+                Some(data_dir) => {
+                    crate::media::spawn_received_cleanup(data_dir, locks, media_ids);
+                }
+                None => log_warn("received cleanup skipped: data directory unavailable"),
+            }
+        }
+        Ok(response)
     }
 
     pub async fn sync_pull(
@@ -10080,6 +10137,137 @@ mod tests {
         assert!(kept.exists(), "unrelated media file stays");
         assert_eq!(lock(&seen).as_slice(), &["ui"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const CONVERSATION_PEER_A: &str =
+        "kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0";
+    const CONVERSATION_PEER_B: &str =
+        "kl1qypsfxwusjzge6za4ztp3tkj2z45jtq92zm6wzkwww35m2c7qz4zkhsxgv9p0";
+
+    #[tokio::test]
+    async fn conversation_commands_forward_to_the_kernel() {
+        let (dir, state) = imported_shell_state("conv-forward");
+        let service = state.inner.messaging().expect("service");
+
+        let pinned = state
+            .conversation_pin_set(CONVERSATION_PEER_A.to_owned(), true)
+            .await
+            .expect("pin");
+        assert_eq!(pinned.address, CONVERSATION_PEER_A);
+        assert!(pinned.pinned && !pinned.folded && !pinned.marked_unread);
+
+        let folded = state
+            .conversation_fold_set(CONVERSATION_PEER_A.to_owned(), true)
+            .await
+            .expect("fold");
+        assert_eq!(folded.address, CONVERSATION_PEER_A);
+        assert!(!folded.pinned && folded.folded && !folded.marked_unread);
+
+        let marked = state
+            .conversation_marked_unread_set(CONVERSATION_PEER_A.to_owned(), true)
+            .await
+            .expect("mark unread");
+        assert_eq!(marked.address, CONVERSATION_PEER_A);
+        assert!(!marked.pinned && marked.folded && marked.marked_unread);
+
+        // No media rows: the received-cleanup path is skipped without error.
+        let deleted = state
+            .conversation_local_delete(CONVERSATION_PEER_A.to_owned())
+            .await
+            .expect("local delete without media");
+        assert_eq!(deleted.address, CONVERSATION_PEER_A);
+        let prefs: (i64, i64, i64, Option<i64>) = service
+            .db()
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT pinned, folded, marked_unread, hidden_at \
+                     FROM conversation_prefs WHERE peer = ?1",
+                    [CONVERSATION_PEER_A],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?)
+            })
+            .expect("prefs");
+        assert_eq!((prefs.0, prefs.1, prefs.2), (0, 0, 0));
+        assert!(prefs.3.is_some());
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn conversation_local_delete_cleans_this_peers_received_copy_and_keeps_other_peer() {
+        let (dir, state) = imported_shell_state("conv-delete-received");
+        let service = state.inner.messaging().expect("service");
+        seed_message_row(service.db(), "m-a", CONVERSATION_PEER_A, 1, None);
+        seed_message_row(service.db(), "m-b", CONVERSATION_PEER_B, 2, None);
+        seed_media_row(service.db(), "m-a", "media-a", CONVERSATION_PEER_A);
+        seed_media_row(service.db(), "m-a", "media-a2", CONVERSATION_PEER_A);
+        seed_media_row(service.db(), "m-b", "media-b", CONVERSATION_PEER_B);
+        let received = crate::media::received_dir(&dir);
+        let a1 = write_file(&received.join("received-media-a.jpg"), &[1]);
+        let a2 = write_file(&received.join("received-media-a2.png"), &[2]);
+        let b = write_file(&received.join("received-media-b.jpg"), &[3]);
+
+        let response = state
+            .conversation_local_delete(CONVERSATION_PEER_A.to_owned())
+            .await
+            .expect("delete");
+        assert_eq!(response.address, CONVERSATION_PEER_A);
+        wait_for_removal(&a1);
+        wait_for_removal(&a2);
+        assert!(b.exists(), "another peer's received copy stays");
+        assert_eq!(message_state(service.db(), "m-a"), (true, true));
+        assert_eq!(message_state(service.db(), "m-b"), (false, false));
+        assert_eq!(media_row_count(service.db(), "media-a"), 0);
+        assert_eq!(media_row_count(service.db(), "media-a2"), 0);
+        assert_eq!(media_row_count(service.db(), "media-b"), 1);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn conversation_local_delete_received_cleanup_fails_closed_without_error() {
+        let (dir, state) = imported_shell_state("conv-delete-received-link");
+        let service = state.inner.messaging().expect("service");
+        seed_message_row(service.db(), "m-a", CONVERSATION_PEER_A, 1, None);
+        seed_media_row(service.db(), "m-a", "media-a", CONVERSATION_PEER_A);
+        let outside = temp_dir("conv-delete-received-outside");
+        let victim = write_file(&outside.join("received-media-a.jpg"), &[9]);
+        let shell_root = dir.join(SECURE_DIR).join("media-tmp/shell");
+        std::fs::create_dir_all(&shell_root).expect("shell root");
+        std::os::unix::fs::symlink(&outside, crate::media::received_dir(&dir))
+            .expect("symlink received dir");
+
+        let response = state
+            .conversation_local_delete(CONVERSATION_PEER_A.to_owned())
+            .await
+            .expect("cleanup failure must not flip the committed delete");
+        assert_eq!(response.address, CONVERSATION_PEER_A);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(victim.exists(), "symlinked received target is never touched");
+        assert_eq!(message_state(service.db(), "m-a"), (true, true));
+        assert_eq!(media_row_count(service.db(), "media-a"), 0);
+        let _ = std::fs::remove_dir_all(&outside);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn conversation_commands_are_blocked_by_the_4409_invalidation_gate() {
+        let (dir, state) = imported_shell_state("conv-4409-guard");
+        write_invalidation_marker(&dir, None, 4409);
+        assert!(state.inner.session_invalidation_active());
+        for command in [
+            "conversation_pin_set",
+            "conversation_fold_set",
+            "conversation_marked_unread_set",
+            "conversation_local_delete",
+        ] {
+            assert!(state.command_blocked(command), "{command} must be blocked");
+            assert_eq!(
+                state.guard_command(command).unwrap_err().code,
+                ErrorCode::VaultLocked,
+                "{command}"
+            );
+        }
+        teardown_shell_state(&state, &dir);
     }
 
     struct MissingClock;

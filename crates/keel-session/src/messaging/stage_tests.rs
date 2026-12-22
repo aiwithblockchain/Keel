@@ -1784,6 +1784,998 @@ async fn an_accepted_peer_with_history_is_listed_once() {
     );
 }
 
+fn apply_inbound_text_from(
+    harness: &Harness,
+    peer_key: &KeyPair,
+    address: &str,
+    id: [u8; 16],
+    text: &str,
+    server_seq: u64,
+) -> bool {
+    let bytes = seal_with_inner(
+        harness,
+        peer_key,
+        address,
+        id,
+        envelope::KIND_TEXT,
+        &envelope::text_inner(text),
+    );
+    harness
+        .service
+        .apply_inbound(&bytes, server_seq)
+        .expect("apply inbound")
+        .is_some()
+}
+
+#[tokio::test]
+async fn conversation_preferences_round_trip_and_pin_fold_are_mutually_exclusive() {
+    let harness = harness("conv-prefs", false);
+    let (peer_key, peer_address) = peer();
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x61; 16],
+        "hello",
+        5
+    ));
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    let pinned = harness
+        .service
+        .conversation_pin_set(&peer_address, true)
+        .expect("pin");
+    assert_eq!(pinned.address, peer_address);
+    assert!(pinned.pinned && !pinned.folded && !pinned.marked_unread);
+
+    let marked = harness
+        .service
+        .conversation_marked_unread_set(&peer_address, true)
+        .expect("mark unread");
+    assert!(marked.pinned && !marked.folded && marked.marked_unread);
+
+    let folded = harness
+        .service
+        .conversation_fold_set(&peer_address, true)
+        .expect("fold");
+    assert!(!folded.pinned && folded.folded && folded.marked_unread);
+
+    let pinned_again = harness
+        .service
+        .conversation_pin_set(&peer_address, true)
+        .expect("pin again");
+    assert!(pinned_again.pinned && !pinned_again.folded && pinned_again.marked_unread);
+
+    let list = harness.service.conversation_list().expect("list");
+    assert_eq!(list.conversations.len(), 1);
+    assert!(list.conversations[0].pinned);
+    assert!(!list.conversations[0].folded);
+    assert!(list.conversations[0].marked_unread);
+
+    let unpinned = harness
+        .service
+        .conversation_pin_set(&peer_address, false)
+        .expect("unpin");
+    assert!(!unpinned.pinned && !unpinned.folded && unpinned.marked_unread);
+    let folded_again = harness
+        .service
+        .conversation_fold_set(&peer_address, true)
+        .expect("fold again");
+    assert!(!folded_again.pinned && folded_again.folded);
+    let unfolded = harness
+        .service
+        .conversation_fold_set(&peer_address, false)
+        .expect("unfold");
+    assert!(!unfolded.pinned && !unfolded.folded);
+
+    let invalid = harness
+        .service
+        .conversation_pin_set("not-an-address", true)
+        .expect_err("invalid address");
+    assert_eq!(invalid.code, ErrorCode::InvalidInput);
+}
+
+#[tokio::test]
+async fn conversation_mark_read_and_new_inbound_clear_manual_unread() {
+    let harness = harness("conv-mark-read-prefs", false);
+    let (peer_key, peer_address) = peer();
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x62; 16],
+        "first",
+        5
+    ));
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    harness
+        .service
+        .conversation_pin_set(&peer_address, true)
+        .expect("pin");
+    harness
+        .service
+        .conversation_marked_unread_set(&peer_address, true)
+        .expect("mark");
+
+    harness
+        .service
+        .conversation_mark_read(&peer_address)
+        .expect("mark read");
+    let listed = harness.service.conversation_list().expect("list");
+    assert!(!listed.conversations[0].marked_unread);
+    assert!(listed.conversations[0].pinned);
+    assert_eq!(listed.conversations[0].unread, 0);
+
+    harness
+        .service
+        .conversation_marked_unread_set(&peer_address, true)
+        .expect("mark again");
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x63; 16],
+        "second",
+        6
+    ));
+    let listed = harness.service.conversation_list().expect("list");
+    assert!(!listed.conversations[0].marked_unread);
+    assert!(
+        listed.conversations[0].pinned,
+        "pin survives new inbound activity"
+    );
+    assert_eq!(listed.conversations[0].unread, 1);
+}
+
+#[tokio::test]
+async fn conversation_local_delete_clears_local_data_and_hides_until_new_inbound() {
+    let harness = harness("conv-delete", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x64; 16],
+        "old inbound",
+        5
+    ));
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    harness.mock.push_fn(accepted(7));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-del", "old outbound"))
+        .await
+        .expect("send");
+
+    let db = Arc::clone(harness.service.db());
+    db.with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) \
+             VALUES (?1, 'Dana', 12, 1) \
+             ON CONFLICT(peer) DO UPDATE SET nickname = excluded.nickname, \
+             avatar_id = excluded.avatar_id, updated_at = excluded.updated_at",
+            [&peer_address],
+        )?;
+        connection.execute(
+            "INSERT INTO contact_notes (peer, note, updated_at) VALUES (?1, 'keep note', 1) \
+             ON CONFLICT(peer) DO UPDATE SET note = excluded.note, \
+             updated_at = excluded.updated_at",
+            [&peer_address],
+        )?;
+        Ok(())
+    })
+    .expect("seed profile");
+    let media_rel = "sent/upload-del.ct";
+    insert_nl_media(
+        &db,
+        "media-del",
+        &sent.id,
+        &peer_address,
+        rows::DIRECTION_OUT,
+        Some(media_rel),
+    );
+    let media_path = harness
+        ._dir
+        .path()
+        .join("media-objects")
+        .join(media_rel);
+    std::fs::create_dir_all(media_path.parent().expect("parent")).expect("media dir");
+    std::fs::write(&media_path, b"ciphertext").expect("write media");
+
+    harness
+        .service
+        .conversation_pin_set(&peer_address, true)
+        .expect("pin");
+    harness
+        .service
+        .conversation_marked_unread_set(&peer_address, true)
+        .expect("mark");
+    let before_sync = harness
+        .service
+        .sync_pull(SyncPullRequest {
+            cursor: Some("0".into()),
+            limit: None,
+        })
+        .expect("sync before delete");
+    assert_eq!(before_sync.changes.len(), 1);
+
+    let deleted = harness
+        .service
+        .conversation_local_delete(&peer_address)
+        .expect("delete");
+    assert_eq!(deleted.address, peer_address);
+
+    assert!(
+        harness
+            .service
+            .conversation_list()
+            .expect("list")
+            .conversations
+            .is_empty(),
+        "hidden conversation leaves the list"
+    );
+    assert!(
+        harness
+            .service
+            .message_list(MessageListRequest {
+                address: peer_address.clone(),
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("messages")
+            .messages
+            .is_empty(),
+        "deleted messages are tombstoned"
+    );
+    assert!(!media_path.exists(), "ciphertext file is removed");
+    let counts: (i64, i64, i64, i64) = db
+        .with_connection(|connection| {
+            let live_messages = connection.query_row(
+                "SELECT count(*) FROM messages WHERE peer = ?1 AND deleted_at IS NULL",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let tombstones = connection.query_row(
+                "SELECT count(*) FROM messages WHERE peer = ?1 AND deleted_at IS NOT NULL",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let media = connection.query_row(
+                "SELECT count(*) FROM media_objects WHERE peer = ?1",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let ids = connection.query_row(
+                "SELECT count(*) FROM client_id_map WHERE peer = ?1",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            Ok((live_messages, tombstones, media, ids))
+        })
+        .expect("delete counts");
+    assert_eq!(counts, (0, 2, 0, 0));
+
+    assert_eq!(
+        harness.service.relation_of(&peer_address).expect("relation"),
+        Relation::Accepted
+    );
+    let profile = harness
+        .service
+        .peer_profile_get(PeerProfileGetRequest {
+            peer: peer_address.clone(),
+        })
+        .expect("profile");
+    assert_eq!(profile.nickname.as_deref(), Some("Dana"));
+    assert_eq!(profile.note.as_deref(), Some("keep note"));
+
+    let prefs: (i64, i64, i64, Option<i64>, i64) = db
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT pinned, folded, marked_unread, hidden_at, deleted_through_server_seq \
+                 FROM conversation_prefs WHERE peer = ?1",
+                [&peer_address],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )?)
+        })
+        .expect("prefs");
+    assert_eq!((prefs.0, prefs.1, prefs.2), (0, 0, 0));
+    assert!(prefs.3.is_some());
+    assert_eq!(prefs.4, 5, "watermark covers old inbound server_seq");
+
+    let after_sync = harness
+        .service
+        .sync_pull(SyncPullRequest {
+            cursor: Some("0".into()),
+            limit: None,
+        })
+        .expect("sync after delete");
+    assert!(
+        after_sync.changes.is_empty(),
+        "old rows cannot return through sync_pull"
+    );
+
+    let old_replay = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x64; 16],
+        envelope::KIND_TEXT,
+        &envelope::text_inner("old inbound"),
+    );
+    assert!(
+        harness
+            .service
+            .apply_inbound(&old_replay, 5)
+            .expect("old replay")
+            .is_none()
+    );
+    assert!(
+        !apply_inbound_text_from(
+            &harness,
+            &peer_key,
+            &peer_address,
+            [0x65; 16],
+            "stale different id",
+            5
+        ),
+        "watermark drops old frames even with a different id"
+    );
+    assert!(
+        harness
+            .service
+            .conversation_list()
+            .expect("list")
+            .conversations
+            .is_empty()
+    );
+
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x66; 16],
+        "fresh",
+        6
+    ));
+    let listed = harness.service.conversation_list().expect("list");
+    assert_eq!(listed.conversations.len(), 1);
+    let row = &listed.conversations[0];
+    assert_eq!(row.address, peer_address);
+    assert!(!row.pinned && !row.folded && !row.marked_unread);
+    assert_eq!(row.unread, 1);
+    assert_eq!(row.last_preview.as_deref(), Some("fresh"));
+    let messages = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("messages");
+    assert_eq!(messages.messages.len(), 1);
+    assert_eq!(messages.messages[0].text.as_deref(), Some("fresh"));
+}
+
+#[tokio::test]
+async fn conversation_local_delete_with_media_cleanup_returns_only_this_peers_media_ids() {
+    let harness = harness("conv-delete-media-ids", false);
+    let (peer1_key, peer1) = peer_with([0x71; 16]);
+    let (peer2_key, peer2) = peer_with([0x72; 16]);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer1_key,
+        &peer1,
+        [0x71; 16],
+        "one",
+        5
+    ));
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer2_key,
+        &peer2,
+        [0x72; 16],
+        "two",
+        6
+    ));
+    harness
+        .service
+        .set_relation(&peer1, "accepted", None, None)
+        .expect("accept one");
+    harness
+        .service
+        .set_relation(&peer2, "accepted", None, None)
+        .expect("accept two");
+
+    let db = Arc::clone(harness.service.db());
+    for (message_id, media_id, peer, relative) in [
+        ("msg-p1-a", "media-p1-a", &peer1, "recv/media-p1-a.ct"),
+        ("msg-p1-b", "media-p1-b", &peer1, "recv/media-p1-b.ct"),
+        ("msg-p2", "media-p2", &peer2, "recv/media-p2.ct"),
+    ] {
+        insert_nl_media(
+            &db,
+            message_id,
+            media_id,
+            peer,
+            rows::DIRECTION_IN,
+            Some(relative),
+        );
+        let path = harness._dir.path().join("media-objects").join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("media dir");
+        std::fs::write(&path, b"ciphertext").expect("write media");
+    }
+    // Rows with a null or empty media id are removed with the peer but never
+    // returned to the shell for received-copy cleanup.
+    db.with_connection(|connection| {
+        for (upload_id, media_id) in [("upload-null", None), ("upload-empty", Some(""))] {
+            connection.execute(
+                "INSERT INTO media_objects \
+                 (upload_id, media_id, message_id, peer, attachment_id, variant, kind, mime, \
+                  plaintext_size, key_sealed, key_nonce, header, ciphertext_path, \
+                  ciphertext_size, chunk_bytes, chunks, direction, created_at) \
+                 VALUES (?1, ?2, 'msg-extra', ?3, 'att-extra', 'media', 'image', 'image/jpeg', \
+                  1, X'00', X'00', X'00', NULL, 1, 1, 1, 1, 1)",
+                rusqlite::params![upload_id, media_id, &peer1],
+            )?;
+        }
+        Ok(())
+    })
+    .expect("seed non-id media rows");
+
+    let (response, mut media_ids) = harness
+        .service
+        .conversation_local_delete_with_media_cleanup(&peer1)
+        .expect("delete with media cleanup");
+    assert_eq!(response.address, peer1);
+    media_ids.sort();
+    assert_eq!(
+        media_ids,
+        vec!["media-p1-a".to_owned(), "media-p1-b".to_owned()],
+        "only this peer's non-empty media ids are returned"
+    );
+    let media_root = harness._dir.path().join("media-objects");
+    assert!(!media_root.join("recv/media-p1-a.ct").exists());
+    assert!(!media_root.join("recv/media-p1-b.ct").exists());
+    assert!(
+        media_root.join("recv/media-p2.ct").is_file(),
+        "another peer's media file is untouched"
+    );
+    let counts: (i64, i64) = db
+        .with_connection(|connection| {
+            let peer1_rows = connection.query_row(
+                "SELECT count(*) FROM media_objects WHERE peer = ?1",
+                [&peer1],
+                |row| row.get(0),
+            )?;
+            let peer2_rows = connection.query_row(
+                "SELECT count(*) FROM media_objects WHERE peer = ?1",
+                [&peer2],
+                |row| row.get(0),
+            )?;
+            Ok((peer1_rows, peer2_rows))
+        })
+        .expect("media counts");
+    assert_eq!(counts, (0, 1));
+    let listed = harness.service.conversation_list().expect("list");
+    assert_eq!(listed.conversations.len(), 1);
+    assert_eq!(listed.conversations[0].address, peer2);
+
+    // The legacy command keeps its address-only response and still delegates.
+    let legacy = harness
+        .service
+        .conversation_local_delete(&peer2)
+        .expect("legacy delete");
+    assert_eq!(legacy.address, peer2);
+    assert!(!media_root.join("recv/media-p2.ct").exists());
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn conversation_local_delete_logs_cleanup_failures_and_still_commits() {
+    struct Restore(Option<keel_core::log::LogSink>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(sink) => {
+                    keel_core::log::set_sink(sink);
+                }
+                None => {
+                    keel_core::log::clear_sink();
+                }
+            }
+        }
+    }
+
+    let _serial = super::LOG_SINK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let harness = harness("conv-delete-fail-log", false);
+    let (peer_key, peer_address) = peer_with([0x73; 16]);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x73; 16],
+        "old",
+        5
+    ));
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let db = Arc::clone(harness.service.db());
+    insert_nl_media(
+        &db,
+        "msg-fail",
+        "media-fail",
+        &peer_address,
+        rows::DIRECTION_IN,
+        Some("recv/media-fail.ct"),
+    );
+    // Directories at the file paths make both unlink attempts fail even
+    // though the paths resolve; deletion must still commit and return Ok.
+    let media_path = harness
+        ._dir
+        .path()
+        .join("media-objects/recv/media-fail.ct");
+    std::fs::create_dir_all(&media_path).expect("blocked media dir");
+    std::fs::write(media_path.join("keep"), b"x").expect("keep media dir non-empty");
+    let temp_path = harness
+        ._dir
+        .path()
+        .join("media-tmp/kernel/media-fail.view");
+    std::fs::create_dir_all(&temp_path).expect("blocked temp dir");
+    std::fs::write(temp_path.join("keep"), b"x").expect("keep temp dir non-empty");
+    harness
+        .service
+        .media_handles
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert("media-fail".to_owned(), temp_path.clone());
+
+    let observed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink_observed = Arc::clone(&observed);
+    let previous = keel_core::log::set_sink(Arc::new(move |line: &str| {
+        if line.contains("\"m\":\"cleanup\"") {
+            sink_observed
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(line.to_owned());
+        }
+    }));
+    let _restore = Restore(previous);
+
+    let (response, media_ids) = harness
+        .service
+        .conversation_local_delete_with_media_cleanup(&peer_address)
+        .expect("cleanup failure does not fail local delete");
+    assert_eq!(response.address, peer_address);
+    assert_eq!(media_ids, vec!["media-fail".to_owned()]);
+    assert!(media_path.exists(), "failed media unlink stays for sweep");
+    assert!(temp_path.exists(), "failed temp unlink stays for later cleanup");
+
+    let counts: (i64, i64, i64) = db
+        .with_connection(|connection| {
+            let live = connection.query_row(
+                "SELECT count(*) FROM messages WHERE peer = ?1 AND deleted_at IS NULL",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let tombstones = connection.query_row(
+                "SELECT count(*) FROM messages WHERE peer = ?1 AND deleted_at IS NOT NULL",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let media = connection.query_row(
+                "SELECT count(*) FROM media_objects WHERE peer = ?1",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            Ok((live, tombstones, media))
+        })
+        .expect("delete counts");
+    assert_eq!(counts, (0, 1, 0), "DB transaction is committed");
+    assert!(
+        harness
+            .service
+            .conversation_list()
+            .expect("list")
+            .conversations
+            .is_empty(),
+        "conversation stays hidden after cleanup failure"
+    );
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty(),
+        "handle is detached even when its temp file cannot be deleted"
+    );
+
+    let lines = observed
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    assert!(
+        lines.iter().any(|line| {
+            line == r#"{"m":"cleanup","stage":"media_delete_failed","count":1}"#
+        }),
+        "media failure logged: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line == r#"{"m":"cleanup","stage":"temp_delete_failed","count":1}"#
+        }),
+        "temp failure logged: {lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn reset_inbound_cursor_clears_watermark_and_keeps_hidden_conversation_hidden() {
+    let harness = harness("conv-reset-watermark", false);
+    let (peer_key, peer_address) = peer_with([0x74; 16]);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x74; 16],
+        "old",
+        5
+    ));
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x75; 16],
+        "old two",
+        6
+    ));
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    harness
+        .service
+        .conversation_local_delete(&peer_address)
+        .expect("delete");
+
+    let db = Arc::clone(harness.service.db());
+    let read_prefs = |db: &Arc<super::db::MessageDb>| -> (Option<i64>, i64) {
+        db.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT hidden_at, deleted_through_server_seq \
+                 FROM conversation_prefs WHERE peer = ?1",
+                [&peer_address],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .expect("prefs")
+    };
+    let before_reset = read_prefs(&db);
+    assert!(before_reset.0.is_some());
+    assert_eq!(before_reset.1, 6);
+
+    harness
+        .service
+        .reset_inbound_cursor(0)
+        .expect("reset inbound cursor");
+    let after_reset = read_prefs(&db);
+    assert_eq!(after_reset.1, 0, "watermark is cleared for the new epoch");
+    assert_eq!(
+        after_reset.0, before_reset.0,
+        "hidden_at survives the cursor reset"
+    );
+
+    for (id, text, seq) in [([0x74; 16], "old", 5), ([0x75; 16], "old two", 6)] {
+        let old_replay = seal_with_inner(
+            &harness,
+            &peer_key,
+            &peer_address,
+            id,
+            envelope::KIND_TEXT,
+            &envelope::text_inner(text),
+        );
+        assert!(
+            harness
+                .service
+                .apply_inbound(&old_replay, seq)
+                .expect("old replay")
+                .is_none(),
+            "tombstoned old frame with id {id:?} cannot resurrect after reset"
+        );
+    }
+    let after_replay = read_prefs(&db);
+    assert_eq!(
+        after_replay, after_reset,
+        "hidden state stays after the old frame replay"
+    );
+    assert!(
+        harness
+            .service
+            .conversation_list()
+            .expect("list")
+            .conversations
+            .is_empty(),
+        "hidden conversation stays out of the list"
+    );
+    let counts: (i64, i64) = db
+        .with_connection(|connection| {
+            let live = connection.query_row(
+                "SELECT count(*) FROM messages WHERE peer = ?1 AND deleted_at IS NULL",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            let tombstones = connection.query_row(
+                "SELECT count(*) FROM messages WHERE peer = ?1 AND deleted_at IS NOT NULL",
+                [&peer_address],
+                |row| row.get(0),
+            )?;
+            Ok((live, tombstones))
+        })
+        .expect("message counts");
+    assert_eq!(counts, (0, 2));
+}
+
+#[tokio::test]
+async fn conversation_local_delete_gate_failures_leave_state_untouched() {
+    let harness = harness("conv-delete-gate-fail", false);
+    let (peer_key, peer_address) = peer_with([0x76; 16]);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x76; 16],
+        "keep",
+        5
+    ));
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let db = Arc::clone(harness.service.db());
+    insert_nl_media(
+        &db,
+        "msg-gate",
+        "media-gate",
+        &peer_address,
+        rows::DIRECTION_IN,
+        Some("recv/media-gate.ct"),
+    );
+    let media_path = harness
+        ._dir
+        .path()
+        .join("media-objects/recv/media-gate.ct");
+    std::fs::create_dir_all(media_path.parent().expect("parent")).expect("media dir");
+    std::fs::write(&media_path, b"ciphertext").expect("write media");
+
+    let assert_untouched = || {
+        let counts: (i64, i64, i64) = db
+            .with_connection(|connection| {
+                let live = connection.query_row(
+                    "SELECT count(*) FROM messages WHERE peer = ?1 AND deleted_at IS NULL",
+                    [&peer_address],
+                    |row| row.get(0),
+                )?;
+                let media = connection.query_row(
+                    "SELECT count(*) FROM media_objects WHERE peer = ?1",
+                    [&peer_address],
+                    |row| row.get(0),
+                )?;
+                let prefs = connection.query_row(
+                    "SELECT count(*) FROM conversation_prefs WHERE peer = ?1",
+                    [&peer_address],
+                    |row| row.get(0),
+                )?;
+                Ok((live, media, prefs))
+            })
+            .expect("counts");
+        assert_eq!(counts, (1, 1, 0), "failed gate leaves DB untouched");
+        assert!(media_path.is_file(), "failed gate leaves media file");
+        assert_eq!(
+            harness
+                .service
+                .conversation_list()
+                .expect("list")
+                .conversations
+                .len(),
+            1,
+            "failed gate leaves conversation visible"
+        );
+    };
+
+    let lease = harness.gate.maintenance_lease().expect("lease");
+    lease.bump_epoch();
+    drop(lease);
+    let epoch_error = harness
+        .service
+        .conversation_local_delete_with_media_cleanup(&peer_address)
+        .unwrap_err();
+    assert_eq!(epoch_error.code, ErrorCode::VaultLocked);
+    assert_untouched();
+
+    harness.gate.set_erase_latched();
+    let latch_error = harness
+        .service
+        .conversation_local_delete_with_media_cleanup(&peer_address)
+        .unwrap_err();
+    assert_eq!(latch_error.code, ErrorCode::Internal);
+    harness.gate.clear_erase_latched();
+    assert_untouched();
+
+    harness.vault.lock().expect("lock");
+    let locked_error = harness
+        .service
+        .conversation_local_delete_with_media_cleanup(&peer_address)
+        .unwrap_err();
+    assert_eq!(locked_error.code, ErrorCode::VaultLocked);
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
+        .expect("raw db after lock");
+    let counts: (i64, i64, i64) = raw
+        .query_row(
+            "SELECT                (SELECT count(*) FROM messages WHERE peer = ?1 AND deleted_at IS NULL),                (SELECT count(*) FROM media_objects WHERE peer = ?1),                (SELECT count(*) FROM conversation_prefs WHERE peer = ?1)",
+            [&peer_address],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("raw counts after lock");
+    assert_eq!(counts, (1, 1, 0), "locked vault leaves DB untouched");
+    assert!(media_path.is_file(), "locked vault leaves media file");
+}
+
+#[tokio::test]
+async fn conversation_local_delete_reappears_on_new_outbound() {
+    let harness = harness("conv-delete-outbound", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x67; 16],
+        "old",
+        5
+    ));
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    harness
+        .service
+        .conversation_fold_set(&peer_address, true)
+        .expect("fold");
+    harness
+        .service
+        .conversation_marked_unread_set(&peer_address, true)
+        .expect("mark");
+    harness
+        .service
+        .conversation_local_delete(&peer_address)
+        .expect("delete");
+    assert!(
+        harness
+            .service
+            .conversation_list()
+            .expect("list")
+            .conversations
+            .is_empty()
+    );
+
+    harness.mock.push_fn(accepted(8));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-reopen", "hello again"))
+        .await
+        .expect("send");
+    let listed = harness.service.conversation_list().expect("list");
+    assert_eq!(listed.conversations.len(), 1);
+    let row = &listed.conversations[0];
+    assert!(!row.pinned && !row.folded && !row.marked_unread);
+    assert_eq!(row.unread, 0);
+    let messages = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("messages");
+    assert_eq!(messages.messages.len(), 1);
+    assert_eq!(messages.messages[0].direction, MessageDirection::Out);
+    assert_eq!(messages.messages[0].text.as_deref(), Some("hello again"));
+}
+
+#[test]
+fn next_login_clears_marked_unread_and_preserves_pin_fold_hidden() {
+    let harness = harness("conv-next-login-prefs", false);
+    let (_, peer_pin) = peer();
+    let (_, peer_fold) = peer_with([0x33; 16]);
+    let (_, peer_hidden) = peer_with([0x44; 16]);
+    harness
+        .service
+        .conversation_pin_set(&peer_pin, true)
+        .expect("pin");
+    harness
+        .service
+        .conversation_marked_unread_set(&peer_pin, true)
+        .expect("mark pin");
+    harness
+        .service
+        .conversation_fold_set(&peer_fold, true)
+        .expect("fold");
+    harness
+        .service
+        .conversation_marked_unread_set(&peer_fold, true)
+        .expect("mark fold");
+    harness
+        .service
+        .conversation_marked_unread_set(&peer_hidden, true)
+        .expect("mark hidden");
+    harness
+        .service
+        .conversation_local_delete(&peer_hidden)
+        .expect("hide");
+
+    harness
+        .service
+        .run_login_boundary_cleanup()
+        .expect("next login cleanup");
+    let rows: Vec<(String, i64, i64, i64, Option<i64>)> = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT peer, pinned, folded, marked_unread, hidden_at \
+                 FROM conversation_prefs ORDER BY peer",
+            )?;
+            let iter = statement.query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in iter {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .expect("prefs rows");
+    let row_for = |peer: &str| {
+        rows.iter()
+            .find(|row| row.0 == peer)
+            .expect("conversation prefs row")
+    };
+    let pin = row_for(&peer_pin);
+    assert_eq!((pin.1, pin.2, pin.3, pin.4), (1, 0, 0, None));
+    let fold = row_for(&peer_fold);
+    assert_eq!((fold.1, fold.2, fold.3, fold.4), (0, 1, 0, None));
+    let hidden = row_for(&peer_hidden);
+    assert_eq!((hidden.1, hidden.2, hidden.3), (0, 0, 0));
+    assert!(hidden.4.is_some(), "hidden state survives NextLogin");
+}
+
 #[tokio::test]
 async fn an_unaccepted_inbound_request_stays_out_of_the_conversation_list() {
     let harness = harness("conv-inbound-hidden", false);

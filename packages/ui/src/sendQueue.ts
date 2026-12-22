@@ -460,6 +460,39 @@ export class SendQueue {
     this.pump();
   }
 
+  /**
+   * Local chat deletion: drops every queued/failed item for one peer without
+   * touching other conversations. In-flight late responses are ignored by
+   * their existing item-membership guards.
+   */
+  clearFor(to: string): void {
+    const target = to.toLowerCase();
+    const matches = [...this.items.values()].filter(
+      (item) => item.to.toLowerCase() === target,
+    );
+    if (matches.length === 0) {
+      return;
+    }
+    const peers = new Set(matches.map((item) => item.to));
+    const taskIds = matches
+      .map((item) => item.taskId)
+      .filter((taskId): taskId is string => taskId !== null);
+    // Remove first so active media slots and per-peer image locks are freed
+    // synchronously before pump decides whether another peer may start.
+    for (const item of matches) {
+      this.removeItem(item.id);
+    }
+    const cancels = taskIds.map((taskId) =>
+      this.adapter.cancelTask(taskId).catch(() => {}),
+    );
+    for (const peer of peers) {
+      this.notify(peer);
+    }
+    this.pump();
+    this.maybeIdle();
+    void Promise.all(cancels);
+  }
+
   /** Discards every item, pause reason and capture without sending anything. */
   dropAll(): void {
     const cancels: Promise<void>[] = [];
@@ -805,6 +838,11 @@ export class SendQueue {
     item: OutboxItem,
     response: MessageSendResponse,
   ): Promise<void> {
+    // A response may arrive after clearFor/abortAll removed the item; a late
+    // failed/expired+id reply must not notify, accept or replay a retry.
+    if (!this.items.has(item.id)) {
+      return;
+    }
     if (
       response.status === "sent" ||
       response.status === "delivered" ||

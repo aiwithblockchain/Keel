@@ -51,6 +51,8 @@ import {
 } from "./pushPrompt.ts";
 import {
   buildPermissionCenterRows,
+  isPermissionOn,
+  isPermissionRowClickable,
   permissionDisplayStatus,
   permissionNameKey,
   permissionReadKinds,
@@ -58,7 +60,6 @@ import {
   permissionRowDecision,
   withPushNotificationStatus,
   type PermissionCenterRow,
-  type PermissionDisplayStatus,
   type PermissionRowKind,
 } from "./permissionCenter.ts";
 import {
@@ -99,7 +100,7 @@ declare const __KEEL_DEMO__: boolean;
 
 type GlyphName =
   | "bell"
-  | "photo"
+  | "network"
   | "mic"
   | "camera"
   | "face"
@@ -125,11 +126,10 @@ function PermissionGlyph({ name }: { name: GlyphName }) {
           <path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
           <path d="M10 21h4" />
         </>
-      ) : name === "photo" ? (
+      ) : name === "network" ? (
         <>
-          <rect x="3" y="5" width="18" height="14" rx="2" />
-          <circle cx="8.5" cy="10" r="1.5" />
-          <path d="M21 15l-4.5-4.5L7 20" />
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M3.5 12h17M12 3.5c2.8 2.3 4.2 5.1 4.2 8.5s-1.4 6.2-4.2 8.5c-2.8-2.3-4.2-5.1-4.2-8.5S9.2 5.8 12 3.5Z" />
         </>
       ) : name === "mic" ? (
         <>
@@ -174,8 +174,8 @@ function permissionRowGlyph(kind: PermissionRowKind): GlyphName {
   switch (kind) {
     case "notifications":
       return "bell";
-    case "photos":
-      return "photo";
+    case "network":
+      return "network";
     case "microphone":
       return "mic";
     case "camera":
@@ -707,8 +707,8 @@ export function SettingsScreen({
       switch (permissionNameKey(kind)) {
         case "notifications":
           return t.permission.notifications;
-        case "photos":
-          return t.permission.photos.name;
+        case "network":
+          return t.permission.network.title;
         case "microphone":
           return t.permission.microphone;
         case "camera":
@@ -1459,25 +1459,8 @@ export function SettingsScreen({
       : t.pushPrompt.weakBodyDenied;
   }
 
-  function permissionStatusLabel(status: PermissionDisplayStatus): string {
-    switch (status) {
-      case "granted":
-        return t.permission.status.granted;
-      case "notDetermined":
-        return t.permission.status.notDetermined;
-      case "denied":
-        return t.permission.status.denied;
-      case "restricted":
-        return t.permission.status.restricted;
-      case "unknown":
-        return t.permission.status.unknown;
-      case "noPermission":
-        return t.permission.status.noPermission;
-    }
-  }
-
   async function handlePermissionRow(row: PermissionCenterRow): Promise<void> {
-    if (row.info || permissionBusyKind !== null) {
+    if (permissionBusyKind !== null) {
       return;
     }
     const decision = permissionRowDecision(row);
@@ -1611,6 +1594,26 @@ export function SettingsScreen({
       setPermissionBusyKind(row.kind);
       clearPermissionError();
       setPushError("");
+      if (row.kind === "network") {
+        // Stateless handoff: open the app settings page once, show an inline
+        // retryable error on failure, and never re-read a network "status".
+        setPermissionBanner(null);
+        try {
+          const opened = await platform
+            .openAppSettings("app")
+            .catch(() => false);
+          if (!opened) {
+            permissionErrorSourceRef.current = "action";
+            setPermissionError(t.settings.actionFailed);
+          }
+        } catch {
+          permissionErrorSourceRef.current = "action";
+          setPermissionError(t.settings.actionFailed);
+        } finally {
+          setPermissionBusyKind(null);
+        }
+        return;
+      }
       setPermissionBanner({
         tone: "busy",
         text:
@@ -1632,9 +1635,10 @@ export function SettingsScreen({
 
   function renderPermissionRow(row: PermissionCenterRow) {
     const decision = permissionRowDecision(row);
-    const clickable = decision.type !== "none" && !row.info;
+    const clickable = isPermissionRowClickable(row);
     const busy = permissionBusyKind === row.kind;
     const pulse = permissionPulseKind === row.kind;
+    const network = row.kind === "network";
     const body = (
       <>
         <span className="perm-icon" aria-hidden="true">
@@ -1642,14 +1646,26 @@ export function SettingsScreen({
         </span>
         <span className="perm-main">
           <span className="perm-name">{permissionName(row.kind)}</span>
-          {row.kind === "photos" ? (
-            <span className="perm-sub">{t.permission.photos.pickerNote}</span>
+          {network ? (
+            <span className="perm-sub">
+              {platform.kind === "android"
+                ? t.permission.network.pathAndroid
+                : t.permission.network.pathIos}
+            </span>
           ) : null}
         </span>
         <span className="perm-right">
-          <span className="perm-status">
-            {permissionStatusLabel(row.status)}
-          </span>
+          {network ? (
+            <span className="perm-manage">
+              {t.permission.network.openSettings}
+            </span>
+          ) : (
+            <span className="perm-status">
+              {isPermissionOn(row.kind, row.state)
+                ? t.permission.notificationsOn
+                : t.permission.notificationsOff}
+            </span>
+          )}
           {decision.type === "manage" ? (
             <span className="perm-manage">
               {t.permission.action.manage}
@@ -1663,8 +1679,8 @@ export function SettingsScreen({
         </span>
       </>
     );
-    const className = `perm-row${row.info ? " info-row" : ""}${
-      clickable ? "" : " no-action"
+    const className = `perm-row${clickable ? "" : " no-action"}${
+      network ? " network-row" : ""
     }${pulse ? " pulse" : ""}`;
     if (!clickable) {
       return (
@@ -1678,6 +1694,7 @@ export function SettingsScreen({
         className={className}
         type="button"
         key={row.kind}
+        disabled={busy}
         aria-busy={busy}
         onClick={() => void handlePermissionRow(row)}
       >

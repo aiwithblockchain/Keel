@@ -17,7 +17,7 @@ use rusqlite::Connection;
 
 use crate::storage::{GateError, GuardedError, ReadGuard, StorageGate};
 
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// Marks the one-shot legacy media cleanup done (v7 migration). Kept as data
 /// continuity for databases migrated through v6.
@@ -95,6 +95,20 @@ CREATE TABLE IF NOT EXISTS peer_profiles (
 );
 CREATE TABLE IF NOT EXISTS contact_notes (
   peer TEXT PRIMARY KEY NOT NULL, note TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+"#;
+
+/// Per-peer local conversation preferences, hidden/delete tombstone state and
+/// the deleted inbound server-sequence watermark (schema v10). New installs
+/// and every migration arm create it via [`ensure_conversation_prefs`].
+const CONVERSATION_PREFS_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS conversation_prefs (
+    peer TEXT PRIMARY KEY NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    folded INTEGER NOT NULL DEFAULT 0,
+    marked_unread INTEGER NOT NULL DEFAULT 0,
+    hidden_at INTEGER,
+    deleted_through_server_seq INTEGER NOT NULL DEFAULT 0
 );
 "#;
 
@@ -762,6 +776,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -778,6 +793,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -797,6 +813,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -812,6 +829,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -825,6 +843,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -838,6 +857,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -851,6 +871,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             upgrade_media_to_v7(&transaction)?;
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -862,6 +883,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -872,6 +894,16 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             // keep NULLs with exp_checked = 0.
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_message_expiry_columns(&transaction)?;
+            ensure_conversation_prefs(&transaction)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        9 => {
+            // v10 adds local conversation preferences and delete tombstones.
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            ensure_conversation_prefs(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -937,6 +969,16 @@ fn ensure_ciphertext_path(connection: &Connection) -> Result<(), DbError> {
 fn ensure_profile_tables(connection: &Connection) -> Result<(), DbError> {
     connection
         .execute_batch(PROFILE_SCHEMA)
+        .map_err(DbError::Sqlite)?;
+    Ok(())
+}
+
+/// v10 adds the per-peer local preference table (pin/fold/marked unread,
+/// hidden/delete tombstone, deleted inbound server-sequence watermark).
+/// Idempotent so every historical migration arm converges on it.
+fn ensure_conversation_prefs(connection: &Connection) -> Result<(), DbError> {
+    connection
+        .execute_batch(CONVERSATION_PREFS_SCHEMA)
         .map_err(DbError::Sqlite)?;
     Ok(())
 }
@@ -1767,19 +1809,32 @@ mod tests {
         .expect("tables")
     }
 
+    fn has_conversation_prefs_table(db: &MessageDb) -> bool {
+        db.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name = 'conversation_prefs'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )? == 1)
+        })
+        .expect("table")
+    }
+
     #[test]
-    fn a_fresh_install_is_v9_with_profile_and_expiry_columns() {
+    fn a_fresh_install_is_v10_with_prefs_and_expiry_columns() {
         let dir = TestDir::new("fresh-v8");
         let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
         db.with_connection(|connection| {
             let version: u32 =
                 connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
             assert_eq!(version, SCHEMA_VERSION);
-            assert_eq!(SCHEMA_VERSION, 9);
+            assert_eq!(SCHEMA_VERSION, 10);
             Ok(())
         })
         .expect("version");
         assert!(has_profile_tables(&db));
+        assert!(has_conversation_prefs_table(&db));
         assert!(has_expiry_columns(&db));
     }
 
@@ -1836,6 +1891,20 @@ mod tests {
                     .execute_batch(PROFILE_SCHEMA)
                     .expect("v8 profiles");
             }
+            9 => {
+                connection.execute_batch(SCHEMA_V3).expect("base");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
+                    .expect("failure_kind column");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN inbound_placeholder TEXT")
+                    .expect("placeholder column");
+                connection.execute_batch(MEDIA_SCHEMA).expect("v9 media");
+                connection
+                    .execute_batch(PROFILE_SCHEMA)
+                    .expect("v9 profiles");
+                ensure_message_expiry_columns(&connection).expect("v9 expiry columns");
+            }
             other => panic!("unexpected seed version {other}"),
         }
         connection
@@ -1880,6 +1949,7 @@ mod tests {
         }
         let db = MessageDb::open(&path).expect("migrate");
         assert!(has_expiry_columns(&db));
+        assert!(has_conversation_prefs_table(&db));
         db.with_connection(|connection| {
             let (exp_secs, read_at, expire_at, deleted_at, checked): (
                 Option<i64>,
@@ -1916,8 +1986,8 @@ mod tests {
     }
 
     #[test]
-    fn every_historical_version_upgrades_to_v9_with_profile_and_expiry_columns() {
-        for version in 1u32..=8 {
+    fn every_historical_version_upgrades_to_v10_with_profile_expiry_and_prefs() {
+        for version in 1u32..=9 {
             let dir = TestDir::new(&format!("profile-v{version}"));
             let path = dir.path().join("messages.db");
             seed_version(&path, version);
@@ -1926,13 +1996,21 @@ mod tests {
             db.with_connection(|connection| {
                 let stamped: u32 =
                     connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-                assert_eq!(stamped, SCHEMA_VERSION, "v{version} stamps v9");
+                assert_eq!(stamped, SCHEMA_VERSION, "v{version} stamps v10");
                 Ok(())
             })
             .expect("version");
             assert!(
                 has_profile_tables(&db),
                 "v{version} upgrade creates profile, peer_profiles and contact_notes"
+            );
+            assert!(
+                has_expiry_columns(&db),
+                "v{version} upgrade creates the expiry columns and index"
+            );
+            assert!(
+                has_conversation_prefs_table(&db),
+                "v{version} upgrade creates conversation_prefs"
             );
         }
     }

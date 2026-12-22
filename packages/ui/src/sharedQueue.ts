@@ -20,6 +20,9 @@ let shared: SendQueue | null = null;
 /** Pages with a pick/preview/recording open; any busy source blocks cleanup. */
 const draftSources = new Set<() => boolean>();
 
+/** Mounted page draft clearers keyed by normalized peer address. */
+const peerDraftClearers = new Map<string, Set<() => void>>();
+
 /** A soft lock's account read; awaited before any unlock comparison. */
 let lockCapture: Promise<string | null> | null = null;
 
@@ -190,6 +193,47 @@ export function finishOutboxUnlock(current: string | null): void {
 export function discardOutbox(): void {
   lockCapture = null;
   shared?.dropAll();
+}
+
+/**
+ * Local chat deletion: clear one peer's in-memory outbox and any mounted chat
+ * page draft for that peer. Kernel cleanup runs through its own command; this
+ * only clears UI state that the kernel cannot see.
+ */
+export function clearOutboxForAddress(address: string): void {
+  shared?.clearFor(address);
+  const key = address.toLowerCase();
+  const clearers = peerDraftClearers.get(key);
+  if (!clearers) {
+    return;
+  }
+  for (const clearer of [...clearers]) {
+    try {
+      clearer();
+    } catch {
+      // A page that already unmounted must not block the other clearers.
+    }
+  }
+}
+
+/** Chat pages register their in-memory draft reset while mounted. */
+export function registerAddressDraftClearer(
+  address: string,
+  clearer: () => void,
+): () => void {
+  const key = address.toLowerCase();
+  let set = peerDraftClearers.get(key);
+  if (!set) {
+    set = new Set();
+    peerDraftClearers.set(key, set);
+  }
+  set.add(clearer);
+  return () => {
+    set.delete(clearer);
+    if (set.size === 0) {
+      peerDraftClearers.delete(key);
+    }
+  };
 }
 
 export function pauseOutbox(reason: OutboxPauseReason): void {

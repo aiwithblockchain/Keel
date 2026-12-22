@@ -303,7 +303,7 @@ test("the chats tab badge sums unread conversations and requests", () => {
   assert.match(chats, /onCountsChange\?\.\(totalUnread\(conversations, requestCount\)\)/);
   assert.match(
     source("../src/chats.ts"),
-    /conversations\.reduce\(\s*\(total, conversation\) =>\s*total \+ conversationUnread\(conversation\.unread\),\s*conversationUnread\(requestCount\),\s*\)/,
+    /conversations\.reduce\(\s*\(total, conversation\) =>\s*conversationGroup\(conversation\) === "folded"\s*\?\s*total\s*:\s*total \+ conversationUnread\(conversation\.unread\),\s*conversationUnread\(requestCount\),\s*\)/,
   );
   assert.match(appTabs, /onCountsChange=\{setChatsUnread\}/);
   // One spoken label per tab; the badge number is visual only.

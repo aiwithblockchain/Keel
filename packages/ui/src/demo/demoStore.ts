@@ -1,5 +1,8 @@
 import type {
   BlockedAddress,
+  ConversationLocalDeleteResponse,
+  ConversationMarkReadResponse,
+  ConversationPreferenceResponse,
   ConversationSummary,
   MessageRequest,
   ReportSubmitResponse,
@@ -50,6 +53,10 @@ interface DemoState {
   blocked: { address: string; blockedAt: number }[];
   rejected: string[];
   reported: string[];
+  pinned: string[];
+  folded: string[];
+  markedUnread: string[];
+  hidden: string[];
 }
 
 /** Fresh demo world: two chats, two requests and one blocked peer. */
@@ -59,6 +66,10 @@ function seedState(): DemoState {
     blocked: [{ address: DEMO_PEERS.erin, blockedAt: 1 }],
     rejected: [],
     reported: [],
+    pinned: [],
+    folded: [],
+    markedUnread: [],
+    hidden: [],
   };
 }
 
@@ -85,6 +96,10 @@ function sanitize(raw: unknown): DemoState {
     blocked,
     rejected: strings(value.rejected),
     reported: strings(value.reported),
+    pinned: strings(value.pinned),
+    folded: strings(value.folded),
+    markedUnread: strings(value.markedUnread),
+    hidden: strings(value.hidden),
   };
 }
 
@@ -154,19 +169,28 @@ export function demoConversations(): ConversationSummary[] {
   const state = loadDemoState();
   const blocked = new Set(state.blocked.map((row) => row.address));
   const now = Date.now();
+  const hidden = new Set(state.hidden);
   return state.accepted
-    .filter((address) => !blocked.has(address))
-    .map((address, index) => ({
-      address,
-      // The demo has no read path, so a seeded unread would stick forever.
-      unread: 0,
-      lastMessageAt: now - (index + 1) * 60_000,
-      relation: "accepted" as const,
-      // No kernel here: a stable address-based pick stands in for the derived
-      // default so the row still renders real artwork.
-      peerAvatarId: demoAvatarId(address),
-      peerAvatarSource: "derived" as const,
-    }));
+    .filter((address) => !blocked.has(address) && !hidden.has(address))
+    .map((address, index) => {
+      const pinned = state.pinned.includes(address);
+      const folded = !pinned && state.folded.includes(address);
+      const markedUnread = state.markedUnread.includes(address);
+      return {
+        address,
+        // The demo has no read path, so a seeded unread would stick forever.
+        unread: 0,
+        lastMessageAt: now - (index + 1) * 60_000,
+        relation: "accepted" as const,
+        // No kernel here: a stable address-based pick stands in for the derived
+        // default so the row still renders real artwork.
+        peerAvatarId: demoAvatarId(address),
+        peerAvatarSource: "derived" as const,
+        ...(pinned ? { pinned: true } : {}),
+        ...(folded ? { folded: true } : {}),
+        ...(markedUnread ? { markedUnread: true } : {}),
+      };
+    });
 }
 
 export function demoRequests(previews: {
@@ -194,6 +218,88 @@ export function demoBlocked(): BlockedAddress[] {
     address: row.address,
     blockedAt: row.blockedAt,
   }));
+}
+
+function demoPreferenceResponse(
+  state: DemoState,
+  address: string,
+): ConversationPreferenceResponse {
+  const pinned = state.pinned.includes(address);
+  return {
+    address,
+    pinned,
+    folded: !pinned && state.folded.includes(address),
+    markedUnread: state.markedUnread.includes(address),
+  };
+}
+
+export function demoConversationPinSet(
+  address: string,
+  pinned: boolean,
+): ConversationPreferenceResponse {
+  const state = loadDemoState();
+  const next: DemoState = {
+    ...state,
+    pinned: pinned
+      ? [...new Set([...state.pinned, address])]
+      : without(state.pinned, address),
+    folded: pinned ? without(state.folded, address) : state.folded,
+  };
+  save(next);
+  return demoPreferenceResponse(next, address);
+}
+
+export function demoConversationFoldSet(
+  address: string,
+  folded: boolean,
+): ConversationPreferenceResponse {
+  const state = loadDemoState();
+  const next: DemoState = {
+    ...state,
+    folded: folded
+      ? [...new Set([...state.folded, address])]
+      : without(state.folded, address),
+    pinned: folded ? without(state.pinned, address) : state.pinned,
+  };
+  save(next);
+  return demoPreferenceResponse(next, address);
+}
+
+export function demoConversationMarkedUnreadSet(
+  address: string,
+  markedUnread: boolean,
+): ConversationPreferenceResponse {
+  const state = loadDemoState();
+  const next: DemoState = {
+    ...state,
+    markedUnread: markedUnread
+      ? [...new Set([...state.markedUnread, address])]
+      : without(state.markedUnread, address),
+  };
+  save(next);
+  return demoPreferenceResponse(next, address);
+}
+
+export function demoConversationMarkRead(
+  address: string,
+): ConversationMarkReadResponse {
+  const state = loadDemoState();
+  save({ ...state, markedUnread: without(state.markedUnread, address) });
+  return { address, unread: 0 };
+}
+
+export function demoConversationLocalDelete(
+  address: string,
+): ConversationLocalDeleteResponse {
+  const state = loadDemoState();
+  save({
+    ...state,
+    pinned: without(state.pinned, address),
+    folded: without(state.folded, address),
+    markedUnread: without(state.markedUnread, address),
+    hidden: [...new Set([...state.hidden, address])],
+  });
+  return { address };
 }
 
 export function demoAccept(peer: string): void {

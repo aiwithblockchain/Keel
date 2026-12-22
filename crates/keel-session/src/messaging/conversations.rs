@@ -1,15 +1,21 @@
 //! Conversation list and read markers, aggregated from the local database.
 
+use std::sync::Arc;
+
 use keel_contracts::error::CommandError;
 use keel_contracts::messaging::{
-    AVATAR_POOL_SIZE, ConversationListResponse, ConversationMarkReadResponse, ConversationSummary,
-    Relation,
+    AVATAR_POOL_SIZE, ConversationListResponse, ConversationLocalDeleteResponse,
+    ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary, Relation,
 };
 
-use super::MessagingService;
 use super::db::{MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded_db_error};
 use super::profile::effective_avatar;
 use super::rows;
+use super::{
+    MessagingService, log_cleanup_failure, log_temp_delete_failures, lock_media_ops,
+    remove_temp_paths,
+};
+use crate::storage::GuardedError;
 
 /// Derive the default avatar id for a peer (design §2): the canonical lowercase
 /// address UTF-8 → SHA-256 → first 8 bytes big-endian u64 → `% AVATAR_POOL_SIZE`.
@@ -42,7 +48,7 @@ impl MessagingService {
             .db
             .with_connection(|connection| {
                 let mut statement = connection.prepare(
-                    "SELECT peer, MAX(last_at) AS last_at FROM ( \
+                    "SELECT visible.peer, MAX(visible.last_at) AS last_at FROM ( \
                        SELECT peer, MAX(sent_at) AS last_at FROM messages \
                        WHERE kind IN (?1, ?2) \
                        GROUP BY peer \
@@ -52,10 +58,12 @@ impl MessagingService {
                                        WHERE m.peer = r.peer AND m.kind IN (?1, ?2)) \
                        FROM relations r WHERE r.relation = 'accepted' \
                      ) AS visible \
+                     LEFT JOIN conversation_prefs p ON p.peer = visible.peer \
                      WHERE NOT EXISTS (SELECT 1 FROM relations b \
                                        WHERE b.peer = visible.peer \
                                          AND b.relation = 'blocked') \
-                     GROUP BY peer ORDER BY last_at DESC",
+                       AND p.hidden_at IS NULL \
+                     GROUP BY visible.peer ORDER BY last_at DESC",
                 )?;
                 let iter = statement.query_map(
                     rusqlite::params![rows::KIND_TEXT, rows::KIND_MEDIA, rows::DIRECTION_OUT],
@@ -168,6 +176,10 @@ impl MessagingService {
                      AND expire_at IS NULL AND exp_secs IS NOT NULL",
                     rusqlite::params![&peer, now_i, i64::MAX, rows::DIRECTION_IN],
                 )?;
+                transaction.execute(
+                    "UPDATE conversation_prefs SET marked_unread = 0 WHERE peer = ?1",
+                    [&peer],
+                )?;
                 commit_guarded(transaction, guard, epoch)?;
                 Ok(())
             })
@@ -175,6 +187,211 @@ impl MessagingService {
         Ok(ConversationMarkReadResponse {
             address: peer,
             unread: 0,
+        })
+    }
+
+    pub fn conversation_pin_set(
+        &self,
+        address: &str,
+        pinned: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        self.vault.chat_address()?;
+        let (_, peer) = rows::peer_key(address)?;
+        self.set_conversation_preference(&peer, Some(pinned), None, None)
+    }
+
+    pub fn conversation_fold_set(
+        &self,
+        address: &str,
+        folded: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        self.vault.chat_address()?;
+        let (_, peer) = rows::peer_key(address)?;
+        self.set_conversation_preference(&peer, None, Some(folded), None)
+    }
+
+    pub fn conversation_marked_unread_set(
+        &self,
+        address: &str,
+        marked_unread: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        self.vault.chat_address()?;
+        let (_, peer) = rows::peer_key(address)?;
+        self.set_conversation_preference(&peer, None, None, Some(marked_unread))
+    }
+
+    pub fn conversation_local_delete(
+        &self,
+        address: &str,
+    ) -> Result<ConversationLocalDeleteResponse, CommandError> {
+        self.conversation_local_delete_with_media_cleanup(address)
+            .map(|(response, _)| response)
+    }
+
+    pub fn conversation_local_delete_with_media_cleanup(
+        &self,
+        address: &str,
+    ) -> Result<(ConversationLocalDeleteResponse, Vec<String>), CommandError> {
+        self.vault.chat_address()?;
+        let (_, peer) = rows::peer_key(address)?;
+        let epoch = self.storage_epoch();
+        let gate = Arc::clone(self.gate());
+        let guard = gate
+            .read()
+            .map_err(|error| guarded_db_error("conversation_local_delete", GuardedError::Gate(error)))?;
+        guard
+            .check_epoch(epoch)
+            .map_err(|error| guarded_db_error("conversation_local_delete", GuardedError::Gate(error)))?;
+        let media_guard = lock_media_ops(&self.media_ops);
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let media = self
+            .db
+            .with_connection_guarded(&gate, epoch, |connection, inner_guard| {
+                use rusqlite::OptionalExtension;
+                let transaction = connection.transaction()?;
+                let media: Vec<(Option<String>, Option<String>)> = {
+                    let mut statement = transaction.prepare(
+                        "SELECT media_id, ciphertext_path FROM media_objects WHERE peer = ?1",
+                    )?;
+                    let iter = statement.query_map([&peer], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                    let mut out = Vec::new();
+                    for row in iter {
+                        out.push(row?);
+                    }
+                    out
+                };
+                transaction.execute(
+                    "UPDATE messages SET deleted_at = COALESCE(deleted_at, ?2), \
+                     envelope = NULL, local_blob = NULL, nonce = NULL, unread = 0, \
+                     inbound_placeholder = NULL, failure_kind = NULL \
+                     WHERE peer = ?1 AND deleted_at IS NULL",
+                    rusqlite::params![&peer, now],
+                )?;
+                let max_inbound: Option<i64> = transaction.query_row(
+                    "SELECT MAX(server_seq) FROM messages \
+                     WHERE peer = ?1 AND direction = ?2 AND server_seq IS NOT NULL",
+                    rusqlite::params![&peer, rows::DIRECTION_IN],
+                    |row| row.get(0),
+                )?;
+                let existing: Option<i64> = transaction
+                    .query_row(
+                        "SELECT deleted_through_server_seq FROM conversation_prefs WHERE peer = ?1",
+                        [&peer],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let watermark = existing.unwrap_or(0).max(max_inbound.unwrap_or(0));
+                transaction.execute("DELETE FROM media_objects WHERE peer = ?1", [&peer])?;
+                transaction.execute("DELETE FROM client_id_map WHERE peer = ?1", [&peer])?;
+                transaction.execute(
+                    "INSERT INTO conversation_prefs \
+                     (peer, pinned, folded, marked_unread, hidden_at, deleted_through_server_seq) \
+                     VALUES (?1, 0, 0, 0, ?2, ?3) \
+                     ON CONFLICT(peer) DO UPDATE SET pinned = 0, folded = 0, \
+                     marked_unread = 0, hidden_at = excluded.hidden_at, \
+                     deleted_through_server_seq = excluded.deleted_through_server_seq",
+                    rusqlite::params![&peer, now, watermark],
+                )?;
+                commit_guarded(transaction, inner_guard, epoch)?;
+                Ok(media)
+            })
+            .map_err(|error| guarded_db_error("conversation_local_delete", error))?;
+        let mut media_ids = Vec::new();
+        for (media_id, _) in &media {
+            if let Some(media_id) = media_id
+                && !media_id.is_empty()
+                && !media_ids.iter().any(|existing| existing == media_id)
+            {
+                media_ids.push(media_id.clone());
+            }
+        }
+        let mut temp_paths = Vec::new();
+        {
+            let mut handles = self
+                .media_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (media_id, _) in &media {
+                if let Some(media_id) = media_id
+                    && let Some(path) = handles.remove(media_id)
+                {
+                    temp_paths.push(path);
+                }
+            }
+        }
+        let mut media_delete_failed = 0usize;
+        for (_, relative) in &media {
+            if let Some(relative) = relative
+                && !self.media_files.remove(relative)
+            {
+                media_delete_failed += 1;
+            }
+        }
+        let temp_failed = remove_temp_paths(&temp_paths);
+        drop(media_guard);
+        drop(guard);
+        if media_delete_failed > 0 {
+            log_cleanup_failure("media_delete_failed", media_delete_failed);
+        }
+        log_temp_delete_failures(temp_failed);
+        Ok((
+            ConversationLocalDeleteResponse { address: peer },
+            media_ids,
+        ))
+    }
+
+    fn set_conversation_preference(
+        &self,
+        peer: &str,
+        pinned: Option<bool>,
+        folded: Option<bool>,
+        marked_unread: Option<bool>,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        let epoch = self.storage_epoch();
+        let values = self
+            .db
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
+                let transaction = connection.transaction()?;
+                transaction.execute(
+                    "INSERT OR IGNORE INTO conversation_prefs (peer) VALUES (?1)",
+                    [peer],
+                )?;
+                if let Some(pinned) = pinned {
+                    transaction.execute(
+                        "UPDATE conversation_prefs SET pinned = ?2, \
+                         folded = CASE WHEN ?2 = 1 THEN 0 ELSE folded END \
+                         WHERE peer = ?1",
+                        rusqlite::params![peer, pinned as i64],
+                    )?;
+                }
+                if let Some(folded) = folded {
+                    transaction.execute(
+                        "UPDATE conversation_prefs SET folded = ?2, \
+                         pinned = CASE WHEN ?2 = 1 THEN 0 ELSE pinned END \
+                         WHERE peer = ?1",
+                        rusqlite::params![peer, folded as i64],
+                    )?;
+                }
+                if let Some(marked_unread) = marked_unread {
+                    transaction.execute(
+                        "UPDATE conversation_prefs SET marked_unread = ?2 WHERE peer = ?1",
+                        rusqlite::params![peer, marked_unread as i64],
+                    )?;
+                }
+                let (pinned, folded, marked_unread): (i64, i64, i64) = transaction.query_row(
+                    "SELECT pinned, folded, marked_unread FROM conversation_prefs WHERE peer = ?1",
+                    [peer],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                commit_guarded(transaction, guard, epoch)?;
+                Ok((pinned != 0, folded != 0, marked_unread != 0))
+            })
+            .map_err(|error| guarded_db_error("conversation_preference", error))?;
+        Ok(ConversationPreferenceResponse {
+            address: peer.to_owned(),
+            pinned: values.0,
+            folded: values.1,
+            marked_unread: values.2,
         })
     }
 
@@ -198,9 +415,10 @@ impl MessagingService {
         let relation = self.relation_of(peer)?;
         let inbound_readable = relation == Relation::Accepted;
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
-        let (unread, last_at, last_id) = self
+        let (unread, last_at, last_id, pinned, folded, marked_unread) = self
             .db
             .with_connection(|connection| {
+                use rusqlite::OptionalExtension;
                 let unread: i64 = if inbound_readable {
                     connection.query_row(
                         "SELECT COALESCE(SUM(CASE WHEN direction = ?2 AND unread = 1 \
@@ -224,7 +442,23 @@ impl MessagingService {
                     rusqlite::params![peer, inbound_readable, rows::DIRECTION_OUT, now],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
-                Ok((unread, last_at, last_id))
+                let prefs: Option<(i64, i64, i64)> = connection
+                    .query_row(
+                        "SELECT pinned, folded, marked_unread \
+                         FROM conversation_prefs WHERE peer = ?1",
+                        [peer],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                let (pinned, folded, marked_unread) = prefs.unwrap_or((0, 0, 0));
+                Ok((
+                    unread,
+                    last_at,
+                    last_id,
+                    pinned != 0,
+                    folded != 0,
+                    marked_unread != 0,
+                ))
             })
             .map_err(CommandError::from)?;
 
@@ -251,6 +485,9 @@ impl MessagingService {
             peer_avatar_id,
             peer_avatar_source,
             peer_note: snapshot.note,
+            pinned,
+            folded,
+            marked_unread,
         })
     }
 
@@ -277,6 +514,39 @@ impl MessagingService {
             _ => Relation::None,
         })
     }
+}
+
+pub(crate) fn deleted_through_server_seq(
+    transaction: &rusqlite::Transaction<'_>,
+    peer: &str,
+) -> Result<i64, rusqlite::Error> {
+    use rusqlite::OptionalExtension;
+    Ok(transaction
+        .query_row(
+            "SELECT deleted_through_server_seq FROM conversation_prefs WHERE peer = ?1",
+            [peer],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// Clears local unread marks on new activity. A hidden (locally deleted)
+/// conversation returns to the normal group with no preference residue.
+pub(crate) fn note_new_activity(
+    transaction: &rusqlite::Transaction<'_>,
+    peer: &str,
+) -> Result<(), rusqlite::Error> {
+    transaction.execute(
+        "UPDATE conversation_prefs SET pinned = 0, folded = 0, marked_unread = 0, \
+         hidden_at = NULL WHERE peer = ?1 AND hidden_at IS NOT NULL",
+        [peer],
+    )?;
+    transaction.execute(
+        "UPDATE conversation_prefs SET marked_unread = 0 WHERE peer = ?1",
+        [peer],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

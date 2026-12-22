@@ -2480,6 +2480,86 @@ button.perm-row:focus-visible {
   }
 }
 
+/* Unified onboarding permission setup (2026-12-22 redesign): probe progress
+   and network guide. Semantic tokens only, so light/dark follow the existing
+   theme switch. */
+.permission-setup-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    var(--keel-safe-bottom, 0px) env(safe-area-inset-left);
+}
+
+.permission-setup-probe {
+  align-items: center;
+  justify-content: center;
+}
+
+.permission-setup-progress {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 28px 90px;
+  text-align: center;
+}
+
+.permission-setup-spinner {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 3px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: perm-spin 900ms linear infinite;
+  flex: none;
+}
+
+.permission-setup-progress h1 {
+  margin: 4px 0 0;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.permission-setup-hint {
+  margin: 0;
+  max-width: 26ch;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.sheet-wrap.permission-setup-network-wrap {
+  z-index: 46;
+}
+
+.permission-setup-network-dialog .lock-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.perm-row.network-row .perm-main {
+  gap: 2px;
+}
+
+.perm-row.network-row .perm-manage {
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .permission-setup-spinner {
+    animation: none;
+  }
+}
+
 /* CH-00 conversation list. Rows are read-only except click-to-open; unread is
    shown as a number badge, never color alone. */
 .chats {
@@ -6249,4 +6329,480 @@ html.keel-platform-android .secondary {
 .push-notifications-actions .primary {
   background: var(--accent);
   color: var(--on-accent);
+}
+
+/* Chats swipe actions (design 2026-12-22): pinned/normal/folded groups,
+   four-action tray, action sheet and local-delete confirmation. Semantic
+   tokens only, so light/dark follow the existing theme switch. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.chats-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 9px 16px 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg);
+}
+
+.chats-group-label svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+}
+
+.chats-group-gap {
+  height: 7px;
+  margin: 0;
+  background: linear-gradient(var(--surface), var(--surface)), var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.swipe-row {
+  --act-w: clamp(56px, 16vw, 64px);
+  position: relative;
+  overflow: hidden;
+}
+
+.swipe-row .convo {
+  position: relative;
+  z-index: 1;
+  background: var(--bg);
+  touch-action: pan-y;
+  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.swipe-row .convo.folded {
+  background: linear-gradient(var(--surface), var(--surface)), var(--bg);
+}
+
+.swipe-row .convo.folded .avatar {
+  opacity: 0.86;
+}
+
+.swipe-row .convo.folded.unread .convo-name-text {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.swipe-row .convo.folded.unread .convo-preview {
+  color: var(--text-muted);
+}
+
+.swipe-row .convo.marked .convo-name-text {
+  font-weight: 650;
+}
+
+.swipe-row.open .convo {
+  transform: translateX(calc(-4 * var(--act-w)));
+}
+
+.swipe-row.dragging .convo {
+  transition: none;
+}
+
+.swipe-row .convo:focus-visible {
+  outline-offset: -2px;
+}
+
+.swipe-actions {
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  background: var(--bg);
+}
+
+.swipe-row:not(.open) .swipe-actions {
+  pointer-events: none;
+}
+
+.swipe-action {
+  width: var(--act-w);
+  min-width: var(--act-w);
+  min-height: 56px;
+  height: 100%;
+  padding: 6px 2px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: linear-gradient(var(--surface-2), var(--surface-2)), var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.15;
+  text-align: center;
+}
+
+.swipe-action svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.swipe-action span {
+  font-size: 11px;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.swipe-action.unread {
+  color: var(--accent-ink);
+}
+
+.swipe-action.danger {
+  background: var(--danger);
+  color: var(--on-danger);
+  font-weight: 650;
+  border-left-color: transparent;
+}
+
+.swipe-action:focus-visible {
+  outline-offset: -2px;
+}
+
+.convo-name-line {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.convo-name-line .convo-name-text {
+  flex: 0 1 auto;
+}
+
+.convo-pin {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.convo-pin svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.convo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
+}
+
+.folded-head {
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text-body);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.folded-head:focus-visible {
+  outline-offset: -2px;
+}
+
+.folded-head .fold-icon {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--text-muted);
+}
+
+.folded-head .fold-icon svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
+.folded-head .fold-title {
+  font-weight: 650;
+  color: var(--text-body);
+}
+
+.folded-head .fold-count {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.folded-head .fold-grow {
+  flex: 1;
+}
+
+.folded-head .fold-unread {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.folded-head .fold-chevron {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  color: var(--text-muted);
+  transition: transform 180ms ease;
+}
+
+.folded-head .fold-chevron svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.folded-head[aria-expanded="true"] .fold-chevron {
+  transform: rotate(180deg);
+}
+
+.folded-rows[hidden] {
+  display: none;
+}
+
+.folded-note {
+  margin: 0;
+  padding: 8px 16px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.chats-sheet-wrap {
+  background: var(--scrim);
+}
+
+.chats-sheet {
+  max-height: 82%;
+  padding: 10px 16px calc(22px + var(--keel-safe-bottom, 0px));
+  border: 1px solid var(--border-control);
+  border-bottom: 0;
+  border-radius: 22px 22px 0 0;
+  background: var(--sheet-bg);
+  box-shadow: 0 -18px 50px var(--shadow);
+  animation: chats-sheet-up 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes chats-sheet-up {
+  from {
+    transform: translateY(14px);
+    opacity: 0.7;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.chats-sheet h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.chats-sheet-preview {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin: 0 0 6px;
+  padding: 4px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.chats-sheet-preview-compact {
+  border-bottom: 0;
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+}
+
+.chats-sheet-preview .avatar {
+  width: 38px;
+  height: 38px;
+  font-size: 13px;
+}
+
+.chats-sheet-preview .who {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.chats-sheet-preview .who strong {
+  font-size: 13px;
+  color: var(--text);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chats-sheet-preview .who span {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chats-action-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.chats-action-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+}
+
+.chats-action-item:last-child {
+  border-bottom: 0;
+}
+
+.chats-action-item svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.chats-action-item.unread svg {
+  color: var(--accent-ink);
+}
+
+.chats-action-item.danger {
+  color: var(--danger-ink);
+  font-weight: 650;
+}
+
+.chats-action-item.danger svg {
+  color: var(--danger-ink);
+}
+
+.chats-action-item:focus-visible {
+  outline-offset: -2px;
+}
+
+.chats-sheet-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.chats-sheet-actions .chats-sheet-cancel,
+.chats-delete-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 46px;
+  padding: 12px 16px;
+  border-radius: 13px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.chats-sheet-actions .chats-sheet-cancel {
+  border: 1px solid var(--border-control);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.chats-delete-confirm {
+  border: 1px solid var(--danger);
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.chats-delete-body {
+  margin: 0 0 12px;
+  color: var(--text-body);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+html.keel-platform-android .chats-sheet-actions .chats-sheet-cancel,
+html.keel-platform-android .chats-delete-confirm {
+  min-height: 48px;
+}
+
+.chats-list:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+@media (max-width: 359px) {
+  .swipe-action,
+  .swipe-action span {
+    font-size: 10.5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton,
+  .refresh-strip .dot {
+    animation: none;
+  }
+
+  .swipe-row .convo,
+  .folded-head .fold-chevron {
+    transition: none;
+  }
+
+  .chats-sheet {
+    animation: none;
+  }
 }

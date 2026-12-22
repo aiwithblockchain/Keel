@@ -10,6 +10,38 @@ import {
   retryNetworkPermission,
 } from "../src/networkPermission.ts";
 
+function read(file: string): string {
+  return readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+}
+
+function createPromptStore(initial = false) {
+  let spent = initial;
+  const calls = { spent: 0, spend: 0, clear: 0 };
+  return {
+    store: {
+      spent() {
+        calls.spent += 1;
+        return spent;
+      },
+      spend() {
+        calls.spend += 1;
+        spent = true;
+      },
+      clear() {
+        calls.clear += 1;
+        spent = false;
+      },
+    },
+    calls,
+    get spent() {
+      return spent;
+    },
+    setSpent(value: boolean) {
+      spent = value;
+    },
+  };
+}
+
 function deferredProbe() {
   const resolvers: Array<(reachable: boolean) => void> = [];
   const calls = { count: 0 };
@@ -51,280 +83,18 @@ test("a reachable probe turns ready and fires one bootstrap", async () => {
   assert.equal(ready, 1);
 });
 
-test("a failed first check opens the neutral dialog once, restricted or not", async () => {
-  for (const [restricted, judgment] of [
-    [true, "restricted"],
-    [false, "blocked"],
-    [null, "blocked"],
-  ] as const) {
-    const machine = createNetworkPermission({
-      probe: async () => false,
-      readRestricted: async () => restricted,
-    });
-    await machine.start();
-    // The same dialog is shown either way; the judgment is internal only.
-    assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-    // "Later" restores the judgment behind the dialog.
-    machine.dismiss();
-    assert.deepEqual(machine.getView(), { state: judgment, dialogOpen: false });
-    // The automatic prompt is spent for this process.
-    await machine.start();
-    assert.deepEqual(machine.getView(), { state: judgment, dialogOpen: false });
-    // An explicit Retry may show it again.
-    await machine.retry();
-    assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  }
-});
-
-test("a pending first-use wireless prompt suppresses the auto dialog without spending it", async () => {
-  for (const [restricted, expected] of [
-    [false, "blocked"],
-    [true, "restricted"],
-  ] as const) {
-    let pending = true;
-    const machine = createNetworkPermission({
-      probe: async () => false,
-      readRestricted: async () => restricted,
-      wirelessPromptPending: async () => pending,
-    });
-    await machine.start();
-    // A failed probe while the OS first-use prompt is unanswered is not a
-    // conclusion: no dialog, and the judgment is recorded internally.
-    assert.deepEqual(machine.getView(), { state: expected, dialogOpen: false });
-    // The once-per-process automatic prompt was not spent: a later real
-    // failure with the prompt answered may still open it once.
-    pending = false;
-    await machine.start();
-    assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-    machine.dismiss();
-    await machine.start();
-    assert.deepEqual(machine.getView(), { state: expected, dialogOpen: false });
-  }
-});
-
-test("a prompt answered while the probe is in flight triggers one silent recheck", async () => {
-  for (const [recheckReachable, restricted, expected] of [
-    [true, false, "ready"],
-    [false, true, "restricted"],
-  ] as const) {
-    const gate = deferredProbe();
-    let pending = true;
-    let probes = 0;
-    let ready = 0;
-    const machine = createNetworkPermission({
-      probe: () => {
-        probes += 1;
-        if (probes === 1) {
-          return gate.probe();
-        }
-        return Promise.resolve(recheckReachable);
-      },
-      readRestricted: async () => restricted,
-      wirelessPromptPending: async () => pending,
-      onReady: () => {
-        ready += 1;
-      },
-    });
-    const started = machine.start();
-    // The first parallel read saw pending=true; the user answers before the
-    // in-flight probe fails and the failed result is applied.
-    pending = false;
-    gate.resolve(false);
-    await started;
-    assert.deepEqual(machine.getView(), { state: expected, dialogOpen: false });
-    assert.equal(probes, 2, "one silent active recheck ran");
-    assert.equal(ready, expected === "ready" ? 1 : 0);
-    if (expected !== "ready") {
-      // The automatic prompt was not spent by the suppressed failure or the
-      // silent recheck: a later real auto failure may still open it once.
-      await machine.start();
-      assert.deepEqual(machine.getView(), {
-        state: "prompting",
-        dialogOpen: true,
-      });
-    }
-  }
-});
-
-test("a still-pending wireless prompt does not schedule a silent recheck", async () => {
-  let probes = 0;
-  let pendingReads = 0;
-  const machine = createNetworkPermission({
-    probe: async () => {
-      probes += 1;
-      return false;
-    },
-    readRestricted: async () => false,
-    wirelessPromptPending: async () => {
-      pendingReads += 1;
-      return true;
-    },
-  });
+test("a failed first check opens the neutral dialog once and Later keeps the judgment", async () => {
+  const machine = createNetworkPermission({ probe: async () => false });
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  machine.dismiss();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  // The automatic prompt is spent for this process.
   await machine.start();
   assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
-  assert.equal(probes, 1, "no active recheck probe ran");
-  assert.equal(pendingReads, 2, "initial read plus one post-failure reread");
-});
-
-test("a lock during the post-failure reread prevents the silent recheck", async () => {
-  let probes = 0;
-  let pendingReads = 0;
-  const rereadResolvers: Array<(value: boolean) => void> = [];
-  const machine = createNetworkPermission({
-    probe: async () => {
-      probes += 1;
-      return false;
-    },
-    readRestricted: async () => false,
-    wirelessPromptPending: () => {
-      pendingReads += 1;
-      if (pendingReads === 1) {
-        return Promise.resolve(true);
-      }
-      return new Promise<boolean>((resolve) => {
-        rereadResolvers.push(resolve);
-      });
-    },
-  });
-  const started = machine.start();
-  for (let i = 0; i < 20 && rereadResolvers.length === 0; i += 1) {
-    await Promise.resolve();
-  }
-  assert.equal(rereadResolvers.length, 1, "the reread is in flight");
-  assert.equal(probes, 1);
-  // Lock invalidates the generation while the reread is pending.
-  machine.reset();
-  rereadResolvers[0](false);
-  await started;
-  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
-  assert.equal(probes, 1, "no silent recheck after the generation changed");
-  assert.equal(pendingReads, 2);
-});
-
-test("a throwing post-failure reread counts as false and rechecks silently", async () => {
-  let probes = 0;
-  let pendingReads = 0;
-  const machine = createNetworkPermission({
-    probe: async () => {
-      probes += 1;
-      return false;
-    },
-    readRestricted: async () => true,
-    wirelessPromptPending: async () => {
-      pendingReads += 1;
-      if (pendingReads === 1) {
-        return true;
-      }
-      throw new Error("permission read failed");
-    },
-  });
-  await machine.start();
-  assert.deepEqual(machine.getView(), {
-    state: "restricted",
-    dialogOpen: false,
-  });
-  assert.equal(probes, 2);
-  assert.equal(pendingReads, 3);
-});
-
-test("a false or absent wirelessPromptPending keeps the existing auto dialog", async () => {
-  for (const provider of [undefined, async () => false]) {
-    const machine = createNetworkPermission({
-      probe: async () => false,
-      wirelessPromptPending: provider,
-    });
-    await machine.start();
-    assert.deepEqual(machine.getView(), {
-      state: "prompting",
-      dialogOpen: true,
-    });
-  }
-});
-
-test("Retry still opens the dialog while the wireless prompt is pending", async () => {
-  const machine = createNetworkPermission({
-    probe: async () => false,
-    readRestricted: async () => false,
-    wirelessPromptPending: async () => true,
-  });
+  // An explicit Retry may show it again.
   await machine.retry();
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-});
-
-test("a reachable probe ignores a pending wireless prompt", async () => {
-  let ready = 0;
-  let pendingReads = 0;
-  const machine = createNetworkPermission({
-    probe: async () => true,
-    wirelessPromptPending: async () => {
-      pendingReads += 1;
-      return true;
-    },
-    onReady: () => {
-      ready += 1;
-    },
-  });
-  await machine.start();
-  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
-  assert.equal(ready, 1);
-  // The signal is read in parallel with the probe, not after its failure.
-  assert.equal(pendingReads, 1);
-});
-
-test("a throwing wirelessPromptPending is treated as false", async () => {
-  const machine = createNetworkPermission({
-    probe: async () => false,
-    wirelessPromptPending: async () => {
-      throw new Error("permission read failed");
-    },
-  });
-  await machine.start();
-  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-});
-
-test("the foreground recheck after the wireless prompt settles updates silently", async () => {
-  const waits: number[] = [];
-  let pending = true;
-  const machine = createNetworkPermission({
-    probe: async () => false,
-    readRestricted: async () => true,
-    wirelessPromptPending: async () => pending,
-    wait: async (ms) => {
-      waits.push(ms);
-    },
-  });
-  await machine.start();
-  assert.deepEqual(machine.getView(), {
-    state: "restricted",
-    dialogOpen: false,
-  });
-  pending = false;
-  await machine.onAppActive();
-  assert.deepEqual(waits, [APP_ACTIVE_DEBOUNCE_MS]);
-  assert.deepEqual(machine.getView(), {
-    state: "restricted",
-    dialogOpen: false,
-  });
-
-  let reachable = false;
-  let pending2 = true;
-  let ready = 0;
-  const machine2 = createNetworkPermission({
-    probe: async () => reachable,
-    readRestricted: async () => false,
-    wirelessPromptPending: async () => pending2,
-    wait: async () => undefined,
-    onReady: () => {
-      ready += 1;
-    },
-  });
-  await machine2.start();
-  assert.deepEqual(machine2.getView(), { state: "blocked", dialogOpen: false });
-  pending2 = false;
-  reachable = true;
-  await machine2.onAppActive();
-  assert.deepEqual(machine2.getView(), { state: "ready", dialogOpen: false });
-  assert.equal(ready, 1);
 });
 
 test("Retry closes the dialog on success and reruns the bootstrap", async () => {
@@ -388,16 +158,35 @@ test("the settings return recheck is silent and only for failed states", async (
   assert.equal(ready, 1);
 });
 
+test("the foreground recheck ignores the prompting state", async () => {
+  let probes = 0;
+  let waits = 0;
+  const machine = createNetworkPermission({
+    probe: async () => {
+      probes += 1;
+      return false;
+    },
+    wait: async () => {
+      waits += 1;
+    },
+  });
+  await machine.start();
+  assert.equal(machine.getView().dialogOpen, true);
+  const probesAfterStart = probes;
+  await machine.onAppActive();
+  assert.equal(probes, probesAfterStart);
+  assert.equal(waits, 0);
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+});
+
 test("a lock discards a probe in flight and keeps the prompt spent", async () => {
   const gate = deferredProbe();
   let calls = 0;
   const machine = createNetworkPermission({
-    // The first probe is held open to test the lock; later ones settle.
     probe: () => {
       calls += 1;
       return calls === 1 ? gate.probe() : Promise.resolve(false);
     },
-    readRestricted: async () => false,
   });
   const started = machine.start();
   machine.reset();
@@ -419,10 +208,7 @@ test("a lock discards a probe in flight and keeps the prompt spent", async () =>
 
 test("a real NETWORK failure after ready re-judges without stacking dialogs", async () => {
   let fail = false;
-  const machine = createNetworkPermission({
-    probe: async () => !fail,
-    readRestricted: async () => true,
-  });
+  const machine = createNetworkPermission({ probe: async () => !fail });
   await machine.start();
   assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
   fail = true;
@@ -440,37 +226,298 @@ test("a business success marks ready and closes the dialog", async () => {
   assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
 });
 
+test("a persisted auto-prompt marker survives reset and process restart", async () => {
+  const state = createPromptStore(false);
+  const first = createNetworkPermission({
+    probe: async () => false,
+    autoPromptStore: state.store,
+  });
+  await first.start();
+  assert.deepEqual(first.getView(), { state: "prompting", dialogOpen: true });
+  assert.equal(state.spent, true);
+  assert.equal(state.calls.spend, 1);
+  first.dismiss();
+  first.reset();
+  await first.start();
+  assert.deepEqual(first.getView(), { state: "blocked", dialogOpen: false });
+  assert.equal(state.calls.spend, 1);
+
+  const second = createNetworkPermission({
+    probe: async () => false,
+    autoPromptStore: state.store,
+  });
+  await second.start();
+  assert.deepEqual(second.getView(), { state: "blocked", dialogOpen: false });
+  assert.equal(state.calls.spend, 1);
+  await second.retry();
+  assert.deepEqual(second.getView(), { state: "prompting", dialogOpen: true });
+  assert.equal(state.calls.spend, 1, "Retry never spends the auto marker");
+});
+
+test("reachable probes and markReady clear the persisted auto-prompt marker", async () => {
+  const state = createPromptStore(true);
+  const machine = createNetworkPermission({
+    probe: async () => true,
+    autoPromptStore: state.store,
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
+  assert.equal(state.spent, false);
+  assert.ok(state.calls.clear >= 1);
+
+  state.setSpent(true);
+  machine.markReady();
+  assert.equal(state.spent, false);
+  assert.ok(state.calls.clear >= 2);
+});
+
+test("a throwing auto-prompt store degrades to the in-memory guard", async () => {
+  let storeCalls = 0;
+  const store = {
+    spent() {
+      storeCalls += 1;
+      throw new Error("read blocked");
+    },
+    spend() {
+      storeCalls += 1;
+      throw new Error("write blocked");
+    },
+    clear() {
+      storeCalls += 1;
+      throw new Error("remove blocked");
+    },
+  };
+  const machine = createNetworkPermission({
+    probe: async () => false,
+    autoPromptStore: store,
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  machine.dismiss();
+  machine.reset();
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  machine.markReady();
+  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
+  assert.ok(storeCalls > 0);
+});
+
+test("suspend pauses probes and never spends the auto marker while the guide is active", async () => {
+  const state = createPromptStore(false);
+  let probes = 0;
+  let ready = 0;
+  const machine = createNetworkPermission({
+    probe: async () => {
+      probes += 1;
+      return false;
+    },
+    autoPromptStore: state.store,
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  machine.suspend();
+  await machine.start();
+  await machine.retry();
+  await machine.noteNetworkFailure();
+  await machine.onAppActive();
+  assert.equal(probes, 0);
+  assert.equal(ready, 0);
+  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
+  assert.equal(state.calls.spend, 0);
+  assert.equal(state.spent, false);
+
+  machine.resume();
+  await machine.start();
+  assert.equal(probes, 1);
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  assert.equal(state.spent, true);
+  assert.equal(state.calls.spend, 1);
+});
+
+test("suspend invalidates an in-flight probe without publishing or spending", async () => {
+  const gate = deferredProbe();
+  const state = createPromptStore(false);
+  let ready = 0;
+  const machine = createNetworkPermission({
+    probe: gate.probe,
+    autoPromptStore: state.store,
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  const started = machine.start();
+  assert.equal(machine.getView().state, "probing");
+  machine.suspend();
+  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
+  gate.resolve(false);
+  await started;
+  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
+  assert.equal(ready, 0);
+  assert.equal(state.calls.spend, 0);
+  assert.equal(state.spent, false);
+
+  machine.resume();
+  const next = machine.start();
+  assert.equal(machine.getView().state, "probing");
+  gate.resolve(false);
+  await next;
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  assert.equal(state.spent, true);
+});
+
+test("suspend after a spent auto prompt preserves the persisted marker and leaves restart eligible", async () => {
+  const state = createPromptStore(false);
+  const machine = createNetworkPermission({
+    probe: async () => false,
+    autoPromptStore: state.store,
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  assert.equal(state.spent, true);
+  machine.suspend();
+  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
+  assert.equal(state.spent, true);
+  assert.equal(state.calls.spend, 1);
+  machine.resume();
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  assert.equal(state.calls.spend, 1);
+  assert.equal(state.spent, true);
+});
+
+test("retryNetworkPermission reports the probe conclusion", async () => {
+  registerNetworkPermission(null);
+  assert.equal(await retryNetworkPermission(), "unavailable");
+
+  const ready = createNetworkPermission({ probe: async () => true });
+  registerNetworkPermission(ready);
+  try {
+    assert.equal(await retryNetworkPermission(), "ready");
+    assert.deepEqual(ready.getView(), { state: "ready", dialogOpen: false });
+  } finally {
+    registerNetworkPermission(null);
+  }
+
+  const failed = createNetworkPermission({ probe: async () => false });
+  registerNetworkPermission(failed);
+  try {
+    assert.equal(await retryNetworkPermission(), "failed");
+    assert.deepEqual(failed.getView(), { state: "prompting", dialogOpen: true });
+  } finally {
+    registerNetworkPermission(null);
+  }
+
+  const unknown = createNetworkPermission({ probe: async () => null });
+  registerNetworkPermission(unknown);
+  try {
+    assert.equal(await retryNetworkPermission(), "unknown");
+    assert.deepEqual(unknown.getView(), { state: "unknown", dialogOpen: false });
+  } finally {
+    registerNetworkPermission(null);
+  }
+
+  const thrown = createNetworkPermission({
+    probe: async () => {
+      throw new Error("invoke failed");
+    },
+  });
+  registerNetworkPermission(thrown);
+  try {
+    assert.equal(await retryNetworkPermission(), "unknown");
+    assert.deepEqual(thrown.getView(), { state: "unknown", dialogOpen: false });
+  } finally {
+    registerNetworkPermission(null);
+  }
+});
+
+test("a probe error is unknown, not unreachable", async () => {
+  let ready = 0;
+  const machine = createNetworkPermission({
+    probe: async () => {
+      throw new Error("invoke failed");
+    },
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
+  assert.equal(ready, 0);
+});
+
+test("an automatic check never drifts after it settles", async () => {
+  const blocked = createNetworkPermission({ probe: async () => false });
+  await blocked.start();
+  assert.deepEqual(blocked.getView(), { state: "prompting", dialogOpen: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(blocked.getView(), { state: "prompting", dialogOpen: true });
+
+  let ready = 0;
+  const reachable = createNetworkPermission({
+    probe: async () => true,
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  await reachable.start();
+  assert.deepEqual(reachable.getView(), { state: "ready", dialogOpen: false });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(reachable.getView(), { state: "ready", dialogOpen: false });
+  assert.equal(ready, 1);
+});
+
+test("a confirmed success voids a probe still in flight", async () => {
+  const gate = deferredProbe();
+  const machine = createNetworkPermission({ probe: gate.probe });
+  const started = machine.start();
+  machine.markReady();
+  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
+  gate.resolve(false);
+  await started;
+  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
+});
+
 test("the machine never imports the session store or the outbox", () => {
-  const source = readFileSync(
-    new URL("../src/networkPermission.ts", import.meta.url),
-    "utf8",
-  );
+  const source = read("networkPermission.ts");
   assert.doesNotMatch(
     source,
     /from "\.\/(sessionState|sharedQueue|sendQueue)\.ts"/,
   );
   assert.doesNotMatch(source, /from "\.\/outbox\.ts"/);
+  assert.ok(!source.includes("cellularData"));
+  assert.ok(!source.includes("readRestricted"));
+  assert.ok(!source.includes("wirelessPromptPending"));
+  assert.ok(!source.includes('"restricted"'));
 });
 
-test("the neutral dialog is mounted once and copies both locales", () => {
-  const read = (file: string) =>
-    readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+test("KeelApp wires the neutral dialog once, keeps platform shape and suppresses it during permission setup", () => {
   const keel = read("KeelApp.tsx");
   const dialog = read("NetworkUnreachableDialog.tsx");
+  const onboarding = read("Onboarding.tsx");
   const i18n = read("i18n.ts");
-  // One app-level mount, driven by the state machine.
   assert.match(keel, /<NetworkUnreachableDialog/);
   assert.match(keel, /networkPermissionView\.dialogOpen/);
   assert.equal((keel.match(/<NetworkUnreachableDialog/g) ?? []).length, 1);
   assert.match(keel, /void networkPermission\.start\(\)/);
   assert.match(keel, /void networkPermission\.onAppActive\(\)/);
   assert.match(keel, /networkPermission\.reset\(\)/);
-  // iOS reads the first-use wireless prompt signal from cellularData's
-  // unknown state; other platforms report false and never call getPermission.
-  assert.match(
-    keel,
-    /wirelessPromptPending: async \(\) => \{\s*if \(platform\.kind !== "ios"\) \{\s*return false;\s*\}[\s\S]*?platform\.getPermission\("cellularData"\);\s*return state\.supported && state\.status === "unknown";/,
+  assert.match(keel, /networkPermission\.suspend\(\)/);
+  assert.match(keel, /networkPermission\.resume\(\)/);
+  assert.match(keel, /const permissionSetupActive = permissionSetupView\.active;/);
+  const renderGuardEnd = keel.indexOf("<NetworkUnreachableDialog");
+  const renderGuard = keel.slice(
+    keel.lastIndexOf("? (", renderGuardEnd) - 400,
+    renderGuardEnd,
   );
+  assert.match(renderGuard, /!permissionSetupActive/);
+  assert.ok(!keel.includes("cellularData"));
+  assert.ok(!keel.includes("wirelessPromptPending"));
+  assert.ok(!keel.includes("readRestricted"));
+  assert.ok(!keel.includes("OnboardingNetworkPrompt"));
+  assert.ok(!onboarding.includes("cellularData"));
+  assert.ok(!onboarding.includes("OnboardingNetworkPrompt"));
+  assert.ok(!onboarding.includes("networkProbe"));
   // Settings go through the existing platform bridge; no new target needed.
   assert.match(dialog, /openAppSettings\("network"\)/);
   assert.doesNotMatch(dialog, /as AppSettingsTarget/);
@@ -479,7 +526,7 @@ test("the neutral dialog is mounted once and copies both locales", () => {
   // Both locales carry the neutral wording; no "permission denied" claim.
   assert.match(i18n, /"Can't connect"/);
   assert.match(i18n, /"无法连接网络"/);
-  assert.equal((i18n.match(/network: \{/g) ?? []).length, 3);
+  assert.ok((i18n.match(/network: \{/g) ?? []).length >= 4);
   assert.match(
     dialog,
     /ios \? \(\s*<p className="hint">\{t\.network\.unreachable\.iosFirstUse\}<\/p>\s*\) : null/,
@@ -490,35 +537,97 @@ test("the neutral dialog is mounted once and copies both locales", () => {
     assert.ok(unreachable.body.trim().length > 0, locale);
     assert.ok(unreachable.iosFirstUse.trim().length > 0, locale);
     assert.doesNotMatch(
-      `${unreachable.body} ${unreachable.iosFirstUse}`,
+      `${unreachable.body} ${unreachable.iosFirstUse} ${unreachable.iosPath} ${unreachable.androidPath}`,
       /权限|permission/i,
       `${locale} stays neutral about permission`,
     );
+    assert.doesNotMatch(
+      unreachable.androidPath,
+      /权限|permission/i,
+      `${locale} androidPath stays neutral about permission`,
+    );
+    assert.doesNotMatch(
+      STRINGS[locale].permissionSetup.androidPath,
+      /权限|permission/i,
+      `${locale} permissionSetup androidPath stays neutral about permission`,
+    );
   }
-  const enUnreachable = STRINGS.en.network.unreachable;
-  const zhUnreachable = STRINGS["zh-Hans"].network.unreachable;
-  assert.equal(enUnreachable.title, "Can't connect");
-  assert.equal(zhUnreachable.title, "无法连接网络");
+  assert.equal(
+    STRINGS.en.network.unreachable.androidPath,
+    "Settings → Apps → Keel → Data usage (varies by device)",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].network.unreachable.androidPath,
+    "设置 → 应用 → Keel → 流量使用（因机型而异）",
+  );
+  assert.equal(STRINGS.en.network.unreachable.title, "Can't connect");
+  assert.equal(STRINGS["zh-Hans"].network.unreachable.title, "无法连接网络");
   assert.equal(STRINGS.en.network.openSettings, "Open Settings");
   assert.equal(STRINGS.en.network.retry, "Retry");
   assert.equal(STRINGS.en.network.later, "Later");
   assert.equal(STRINGS["zh-Hans"].network.openSettings, "前往设置");
   assert.equal(STRINGS["zh-Hans"].network.retry, "重试");
   assert.equal(STRINGS["zh-Hans"].network.later, "稍后");
-  assert.doesNotMatch(enUnreachable.body, /first use|system prompt/i);
-  assert.doesNotMatch(zhUnreachable.body, /首次使用|系统弹窗/);
-  assert.match(enUnreachable.iosFirstUse, /first use/i);
-  assert.match(zhUnreachable.iosFirstUse, /首次使用/);
-  // A real NETWORK code is preserved by the screen.
+  assert.doesNotMatch(STRINGS.en.network.unreachable.body, /first use|system prompt/i);
+  assert.doesNotMatch(STRINGS["zh-Hans"].network.unreachable.body, /首次使用|系统弹窗/);
+  assert.match(STRINGS.en.network.unreachable.iosFirstUse, /first use/i);
+  assert.match(STRINGS["zh-Hans"].network.unreachable.iosFirstUse, /首次使用/);
+  // The runtime dialog copy remains; legacy onboarding network prompt copy is gone.
+  for (const locale of ["en", "zh-Hans"] as const) {
+    assert.ok(!("onboarding" in STRINGS[locale].network));
+  }
   const chats = read("ChatsScreen.tsx");
   assert.match(chats, /setErrorCode\(outcome\.code \?\? "AUTH_FAILED"\)/);
   assert.match(chats, /notifyNetworkFailure\(\)/);
   assert.match(chats, /subscribeNetworkReady\(/);
 });
 
+test("opening settings awaits the bridge and dismisses only when it opens", () => {
+  const dialog = read("NetworkUnreachableDialog.tsx");
+  assert.match(
+    dialog,
+    /async function openSettings\(\): Promise<void> \{[\s\S]*?if \(openingSettingsRef\.current\) \{\s*return;\s*\}/,
+  );
+  assert.match(
+    dialog,
+    /const opened = await platform\.openAppSettings\("network"\);\s*if \(opened\) \{[\s\S]*?onLaterRef\.current\(\);/,
+  );
+  assert.match(
+    dialog,
+    /catch \{\s*\/\/ Opening Settings failed: keep the dialog open\.\s*\}/,
+  );
+  assert.match(dialog, /disabled=\{openingSettings\}/);
+  assert.match(dialog, /aria-busy=\{openingSettings \|\| undefined\}/);
+  assert.match(dialog, /onClick=\{\(\) => void openSettings\(\)\}/);
+});
+
+test("KeelApp injects a localStorage-backed auto-prompt marker with safe fallbacks", () => {
+  const keel = read("KeelApp.tsx");
+  assert.match(
+    keel,
+    /const NETWORK_AUTO_PROMPT_KEY = "keel\.networkAutoPrompt\.v1";/,
+  );
+  assert.match(
+    keel,
+    /function createLocalNetworkAutoPromptStore\(\): NetworkAutoPromptStore \{/,
+  );
+  assert.match(keel, /globalThis\.localStorage/);
+  assert.match(keel, /storage\?\.getItem\(NETWORK_AUTO_PROMPT_KEY\) === "1"/);
+  assert.match(keel, /storage\?\.setItem\(NETWORK_AUTO_PROMPT_KEY, "1"\)/);
+  assert.match(keel, /storage\?\.removeItem\(NETWORK_AUTO_PROMPT_KEY\)/);
+  assert.match(keel, /autoPromptStore: createLocalNetworkAutoPromptStore\(\)/);
+  const fnStart = keel.indexOf("function createLocalNetworkAutoPromptStore");
+  const fn = keel.slice(fnStart, fnStart + 950);
+  assert.match(
+    fn,
+    /try \{\s*storage = globalThis\.localStorage \?\? null;\s*\} catch \{\s*storage = null;\s*\}/,
+  );
+  assert.match(fn, /spent\(\) \{\s*try \{[\s\S]*?return false;\s*\}\s*\}/);
+  assert.match(fn, /spend\(\) \{\s*try \{[\s\S]*?\} catch \{/);
+  assert.match(fn, /clear\(\) \{\s*try \{[\s\S]*?\} catch \{/);
+});
+
 test("the network dialog keeps platform shape, button order and back handling", () => {
-  const read = (file: string) =>
-    readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
   const dialog = read("NetworkUnreachableDialog.tsx");
   const styles = read("styles.css");
   // iOS gets a centered modal; Android keeps the bottom sheet.
@@ -571,6 +680,22 @@ test("the network dialog keeps platform shape, button order and back handling", 
     styles.match(/\.network-dialog\s*\{[^}]*\}/)?.[0] ?? "",
     /--keel-(env|nav-safe)-/,
   );
+  // The shared network dialog body uses body-sized text on both cards.
+  const bodyRule =
+    styles.match(/\.network-dialog \.hint\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.match(bodyRule, /font-size:\s*13px;/);
+  assert.match(bodyRule, /color:\s*var\(--text-body\);/);
+  assert.match(bodyRule, /line-height:\s*1\.5;/);
+  assert.match(
+    dialog,
+    /className=\{`sheet network-dialog\$\{ios \? " is-ios" : ""\}`\}[\s\S]*?<p className="hint">\{t\.network\.unreachable\.body\}<\/p>/,
+  );
+  assert.match(styles, /--text-body:\s*rgba\(233, 244, 242, 0\.84\);/);
+  assert.match(styles, /--text-body:\s*#1F2A33;/);
+  assert.match(
+    styles,
+    /\.network-dialog\.is-ios\s*\{[^}]*max-width:\s*320px;/,
+  );
   // No new copy: the dialog uses only the existing network keys.
   const used = [...dialog.matchAll(/t\.network(?:\.unreachable)?\.(\w+)/g)].map(
     (match) => match[1],
@@ -585,6 +710,29 @@ test("the network dialog keeps platform shape, button order and back handling", 
     "retry",
     "title",
   ]);
+});
+
+test("both locales carry every network dialog key", () => {
+  const i18n = read("i18n.ts");
+  for (const key of [
+    "unreachable: {",
+    "body:",
+    "iosFirstUse:",
+    "iosPath:",
+    "androidPath:",
+    "openSettings:",
+    "later:",
+  ]) {
+    assert.ok(
+      (i18n.match(new RegExp(key.replace("{", "\\{"), "g")) ?? []).length >= 2,
+      key,
+    );
+  }
+  assert.ok((i18n.match(/network: \{/g) ?? []).length >= 4);
+  assert.match(i18n, /"Can't connect"/);
+  assert.match(i18n, /"无法连接网络"/);
+  assert.match(i18n, /"Open Settings"/);
+  assert.match(i18n, /"前往设置"/);
 });
 
 test("the Android shell only registers and forwards network_probe", () => {
@@ -607,115 +755,65 @@ test("the Android shell only registers and forwards network_probe", () => {
   assert.match(frontend, /invoke<NetworkProbeResponse>\("network_probe"\)/);
 });
 
-test("both locales carry every network dialog key", () => {
-  const i18n = readFileSync(
-    new URL("../src/i18n.ts", import.meta.url),
-    "utf8",
-  );
-  for (const key of [
-    "unreachable: {",
-    "body:",
-    "iosFirstUse:",
-    "iosPath:",
-    "androidPath:",
-    "openSettings:",
-    "later:",
-  ]) {
-    assert.ok(
-      (i18n.match(new RegExp(key.replace("{", "\\{"), "g")) ?? []).length >= 2,
-      key,
-    );
-  }
-  assert.equal((i18n.match(/network: \{/g) ?? []).length, 3);
-  assert.match(i18n, /"Can't connect"/);
-  assert.match(i18n, /"无法连接网络"/);
-  assert.match(i18n, /"Open Settings"/);
-  assert.match(i18n, /"前往设置"/);
-});
-
 test("the in-chat error page retries through the registered machine", async () => {
   const machine = createNetworkPermission({ probe: async () => false });
   registerNetworkPermission(machine);
-  // The screen's Retry shares the dialog's probe path and opens the dialog.
   retryNetworkPermission();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  // Unregistering only detaches the helper; the judgment stays as it was.
   registerNetworkPermission(null);
   retryNetworkPermission();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  // Source wiring: the error page uses the helper; login is not evidence.
-  const chats = readFileSync(
-    new URL("../src/ChatsScreen.tsx", import.meta.url),
-    "utf8",
-  );
+  const chats = read("ChatsScreen.tsx");
   assert.match(chats, /retryNetworkPermission\(\)/);
   assert.match(chats, /errorCode === "NETWORK"/);
-  assert.doesNotMatch(chats, /markNetworkReady\(\)/);
+  assert.match(
+    chats,
+    /core\s*\.requestList\(\)\s*\.then\(\(requests\) => \{[\s\S]*?markNetworkReady\(\);/,
+  );
+  assert.equal((chats.match(/markNetworkReady\(\)/g) ?? []).length, 1);
   assert.doesNotMatch(
     chats,
     /updateSessionView\(outcome\.status\);\s*\/\/[^\n]*\n\s*markNetworkReady\(\);/,
   );
-  const keel = readFileSync(
-    new URL("../src/KeelApp.tsx", import.meta.url),
-    "utf8",
-  );
+  const keel = read("KeelApp.tsx");
   assert.match(keel, /registerNetworkPermission\(networkPermission\)/);
-  // A probe that cannot answer never prompts.
   assert.match(keel, /return null;/);
-});
-
-test("a probe error is unknown, not unreachable", async () => {
-  let ready = 0;
-  const machine = createNetworkPermission({
-    probe: async () => {
-      throw new Error("invoke failed");
-    },
-    onReady: () => {
-      ready += 1;
-    },
-  });
-  await machine.start();
-  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
-  assert.equal(ready, 0);
-});
-
-test("an automatic check never drifts after it settles", async () => {
-  const blocked = createNetworkPermission({ probe: async () => false });
-  await blocked.start();
-  assert.deepEqual(blocked.getView(), { state: "prompting", dialogOpen: true });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  // Nothing closes the dialog on its own; only an event moves the machine.
-  assert.deepEqual(blocked.getView(), { state: "prompting", dialogOpen: true });
-
-  let ready = 0;
-  const reachable = createNetworkPermission({
-    probe: async () => true,
-    onReady: () => {
-      ready += 1;
-    },
-  });
-  await reachable.start();
-  assert.deepEqual(reachable.getView(), { state: "ready", dialogOpen: false });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(reachable.getView(), { state: "ready", dialogOpen: false });
-  assert.equal(ready, 1);
 });
 
 test("local session events and login results never mark ready", () => {
   const dir = new URL("../src/", import.meta.url);
+  const confirmedCallers = new Map<string, number>([
+    ["ChatsScreen.tsx", 1],
+    ["RequestsScreen.tsx", 1],
+  ]);
   for (const entry of readdirSync(dir)) {
     if (entry === "networkPermission.ts" || !/\.(ts|tsx)$/.test(entry)) {
       continue;
     }
     const source = readFileSync(new URL(entry, dir), "utf8");
-    assert.doesNotMatch(source, /markNetworkReady\(/, entry);
+    assert.equal(
+      (source.match(/\bmarkNetworkReady\(\)/g) ?? []).length,
+      confirmedCallers.get(entry) ?? 0,
+      entry,
+    );
   }
-  const keel = readFileSync(
-    new URL("../src/KeelApp.tsx", import.meta.url),
-    "utf8",
+  const chats = read("ChatsScreen.tsx");
+  assert.match(
+    chats,
+    /core\s*\.requestList\(\)\s*\.then\(\(requests\) => \{[\s\S]*?markNetworkReady\(\);/,
   );
+  const requests = read("RequestsScreen.tsx");
+  assert.match(
+    requests,
+    /const list = await core\.requestList\(\);\s*if \(!mounted\.current\) \{\s*return;\s*\}\s*markNetworkReady\(\);/,
+  );
+  assert.doesNotMatch(
+    requests.slice(requests.indexOf("} catch (failure)")),
+    /markNetworkReady\(\)/,
+  );
+  const keel = read("KeelApp.tsx");
   const start = keel.indexOf('core.subscribeUiEvent("session-updated"');
   assert.ok(start >= 0, "session-updated subscription exists");
   const end = keel.indexOf("}),", start);
@@ -723,187 +821,42 @@ test("local session events and login results never mark ready", () => {
   assert.doesNotMatch(keel.slice(start, end), /markReady/);
 });
 
-test("a confirmed success voids a probe still in flight", async () => {
-  const gate = deferredProbe();
-  const machine = createNetworkPermission({
-    probe: gate.probe,
-    readRestricted: async () => true,
-  });
-  const started = machine.start();
-  machine.markReady();
-  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
-  gate.resolve(false);
-  await started;
-  // The late failure must neither flip the state nor open the dialog.
-  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
-});
-
-test("the onboarding network prompt is separate, single-card and neutral", () => {
-  const read = (file: string) =>
-    readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
-  const prompt = read("OnboardingNetworkPrompt.tsx");
-  const machine = read("onboardingNetworkPrompt.ts");
-  const onboarding = read("Onboarding.tsx");
-  const i18n = read("i18n.ts");
-
-  // The onboarding flow owns its own state machine; it never reaches the
-  // post-unlock network machine, session store, outbox or enable/login path.
-  assert.match(onboarding, /createOnboardingNetworkPromptController\(/);
-  assert.match(
-    onboarding,
-    /readPermission: \(\) => platform\.getPermission\("cellularData"\),/,
+test("guide-active setup suppresses runtime dialog, D31 prompts and banner painting", () => {
+  const keel = read("KeelApp.tsx");
+  // Strong prompt candidate and forced close include the interlock.
+  const strongCandidate = keel.slice(
+    keel.indexOf("const strongPromptCandidate ="),
+    keel.indexOf("useEffect(() => {", keel.indexOf("const strongPromptCandidate =")),
   );
-  assert.doesNotMatch(onboarding, /requestIntro/);
-  assert.match(machine, /onboardingNetworkPermissionDecision/);
-  assert.doesNotMatch(
-    machine,
-    /from "\.\/(networkPermission|sessionState|outbox|sharedQueue|sendQueue)\.ts"/,
+  assert.match(strongCandidate, /!permissionSetupActive/);
+  assert.match(strongCandidate, /shouldShowStrongPrompt\(/);
+  const weakEnvStart = keel.indexOf("weakPromptEnvRef.current = {");
+  const weakEnv = keel.slice(
+    weakEnvStart,
+    keel.indexOf("};", weakEnvStart) + 2,
   );
-  assert.doesNotMatch(
-    machine,
-    /vaultCommit|vaultImport|networkEnable|network_enable|sessionLogin|subscribeUiEvent/,
+  assert.match(weakEnv, /networkOpen:[\s\S]*?!permissionSetupActive/);
+  // Banner visibility and dialog render gate on the setup suspension flag.
+  const banner = keel.slice(
+    keel.indexOf("const bannerVisible ="),
+    keel.indexOf("const [pullTier", keel.indexOf("const bannerVisible =")),
   );
-  assert.doesNotMatch(machine, /fetch\(|XMLHttpRequest|WebSocket/);
-  assert.match(machine, /onboardingNetworkPromptAvailable/);
-  assert.match(machine, /kind === "ios" && typeof probe === "function"/);
-  assert.doesNotMatch(
-    machine,
-    /"probing"|"unreachable"|"dismissed"|"skipped"|onAppState|ONBOARDING_NETWORK_PROBE_DEADLINE|ONBOARDING_NETWORK_APP_ACTIVE_DEBOUNCE/,
+  assert.match(banner, /!permissionSetupActive/);
+  const dialogGuard = keel.slice(
+    keel.lastIndexOf("{", keel.indexOf("<NetworkUnreachableDialog")),
+    keel.indexOf("<NetworkUnreachableDialog"),
   );
-  assert.match(
-    machine,
-    /publish\("done"\);\s*try \{\s*const probe = deps\.probe\(\);\s*void Promise\.resolve\(probe\)\.catch\(\(\) => undefined\);/,
+  assert.match(dialogGuard, /!permissionSetupActive/);
+  // AppTabs receives the setup overlay as a modal.
+  assert.match(keel, /modalOpen=\{strongOpen \|\| permissionSetupActive\}/);
+  // The runtime machine suspends while setup is active and resumes after.
+  const suspendEffect = keel.slice(
+    keel.indexOf("if (permissionSetupActive) {"),
+    keel.indexOf("}, [networkPermission, permissionSetupActive]);"),
   );
-
-  // The card is iOS-only and renders only the intro; Android renders no
-  // iOS-only copy and never probes.
-  assert.match(prompt, /const ios = platform\.kind === "ios";/);
-  assert.match(prompt, /if \(!ios\) \{\s*return null;\s*\}/);
-  assert.doesNotMatch(prompt, /androidPath/);
-  assert.doesNotMatch(
-    prompt,
-    /probing|unreachable|onRetry|openAppSettings|checking|network-dialog-path/,
-  );
-  assert.match(prompt, /t\.network\.onboarding\.title/);
-  assert.match(prompt, /t\.network\.onboarding\.body/);
-  assert.match(prompt, /t\.network\.onboarding\.continue/);
-  assert.match(
-    prompt,
-    /<p className="hint">\{t\.network\.onboarding\.body\}<\/p>/,
-  );
-
-  // Intro: Continue then Later; no failure layer, retry or settings action.
-  const introContinue = prompt.indexOf("onClick={onContinue}");
-  const introLater = prompt.indexOf("onClick={onLater}");
-  assert.ok(introContinue >= 0 && introContinue < introLater);
-  assert.match(
-    prompt,
-    /className="primary" type="button" onClick=\{onContinue\}[\s\S]*?\{t\.network\.onboarding\.continue\}/,
-  );
-  assert.match(
-    prompt,
-    /className="secondary" type="button" onClick=\{onLater\}[\s\S]*?\{t\.network\.later\}/,
-  );
-  assert.doesNotMatch(prompt, /role="status"|aria-busy/);
-
-  // Back is Later; focus trap + Escape use the existing dialog helper.
-  assert.match(prompt, /useDialogFocus\(ios, dialogRef, onLater\)/);
-  assert.match(
-    prompt,
-    /platform\.subscribeBackButton\(\(\) => \{\s*onLaterRef\.current\(\);\s*return true;/,
-  );
-  assert.match(prompt, /role="dialog"/);
-  assert.match(prompt, /aria-modal="true"/);
-
-  // Added copy exists once per locale and does not enlarge the old dialog key
-  // contract; both locales remain neutral.
-  assert.equal((i18n.match(/^    onboarding: \{/gm) ?? []).length, 3);
-  assert.equal((i18n.match(/network: \{/g) ?? []).length, 3);
-  for (const locale of ["en", "zh-Hans"] as const) {
-    const onboardingCopy = STRINGS[locale].network.onboarding;
-    assert.ok(onboardingCopy.title.trim().length > 0, locale);
-    assert.ok(onboardingCopy.body.trim().length > 0, locale);
-    assert.ok(onboardingCopy.continue.trim().length > 0, locale);
-    assert.equal("checking" in onboardingCopy, false, locale);
-    assert.doesNotMatch(
-      `${onboardingCopy.title} ${onboardingCopy.body}`,
-      /permission denied|权限被拒|拒绝权限|无权限/i,
-    );
-  }
-});
-
-test("the shared network dialog body uses body-sized text on both cards", () => {
-  const read = (file: string) =>
-    readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
-  const styles = read("styles.css");
-  const bodyRule =
-    styles.match(/\.network-dialog \.hint\s*\{[^}]*\}/)?.[0] ?? "";
-  assert.match(bodyRule, /font-size:\s*13px;/);
-  assert.match(bodyRule, /color:\s*var\(--text-body\);/);
-  assert.match(bodyRule, /line-height:\s*1\.5;/);
-  // The same shared rule covers the onboarding intro and the post-unlock
-  // neutral dialog; the path helper stays a neutral dialog paragraph too.
-  const prompt = read("OnboardingNetworkPrompt.tsx");
-  const dialog = read("NetworkUnreachableDialog.tsx");
-  assert.match(
-    prompt,
-    /className="sheet network-dialog is-ios"[\s\S]*?<p className="hint">\{t\.network\.onboarding\.body\}<\/p>/,
-  );
-  assert.match(
-    dialog,
-    /className=\{`sheet network-dialog\$\{ios \? " is-ios" : ""\}`\}[\s\S]*?<p className="hint">\{t\.network\.unreachable\.body\}<\/p>/,
-  );
-  // Shared tokens keep light/dark contrast and the iOS width stays bounded.
-  assert.match(styles, /--text-body:\s*rgba\(233, 244, 242, 0\.84\);/);
-  assert.match(styles, /--text-body:\s*#1F2A33;/);
-  assert.match(
-    styles,
-    /\.network-dialog\.is-ios\s*\{[^}]*max-width:\s*320px;/,
-  );
-});
-
-test("retryNetworkPermission reports the probe conclusion", async () => {
-  // No shared machine: nothing can probe, so the screen falls back locally.
-  registerNetworkPermission(null);
-  assert.equal(await retryNetworkPermission(), "unavailable");
-
-  const ready = createNetworkPermission({ probe: async () => true });
-  registerNetworkPermission(ready);
-  try {
-    assert.equal(await retryNetworkPermission(), "ready");
-    assert.deepEqual(ready.getView(), { state: "ready", dialogOpen: false });
-  } finally {
-    registerNetworkPermission(null);
-  }
-
-  const failed = createNetworkPermission({ probe: async () => false });
-  registerNetworkPermission(failed);
-  try {
-    assert.equal(await retryNetworkPermission(), "failed");
-    assert.deepEqual(failed.getView(), { state: "prompting", dialogOpen: true });
-  } finally {
-    registerNetworkPermission(null);
-  }
-
-  const unknown = createNetworkPermission({ probe: async () => null });
-  registerNetworkPermission(unknown);
-  try {
-    assert.equal(await retryNetworkPermission(), "unknown");
-    assert.deepEqual(unknown.getView(), { state: "unknown", dialogOpen: false });
-  } finally {
-    registerNetworkPermission(null);
-  }
-
-  const thrown = createNetworkPermission({
-    probe: async () => {
-      throw new Error("invoke failed");
-    },
-  });
-  registerNetworkPermission(thrown);
-  try {
-    assert.equal(await retryNetworkPermission(), "unknown");
-    assert.deepEqual(thrown.getView(), { state: "unknown", dialogOpen: false });
-  } finally {
-    registerNetworkPermission(null);
-  }
+  assert.match(suspendEffect, /networkPermission\.suspend\(\);/);
+  assert.match(suspendEffect, /networkPermission\.resume\(\);/);
+  // Guide-active pending markers keep the runtime trigger off.
+  assert.match(keel, /const setupPending =/);
+  assert.match(keel, /if \(!setupPending\) \{\s*\/\/ Trigger ① runs beside the first login/);
 });

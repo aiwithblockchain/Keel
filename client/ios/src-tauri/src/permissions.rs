@@ -91,10 +91,10 @@ pub fn get_permission(kind: &str, biometric: BioStatus) -> PermissionState {
     let permission = match kind {
         "notifications" => notification_state(imp::notification_status()),
         "faceId" => face_id_state(biometric, imp::face_id_supported()),
-        // Readable since iOS 9 through CoreTelephony; meaningful only while a
-        // cellular path is in use, and there is still no way to prompt for it
-        // from inside the app, so the row stays read-only.
-        "cellularData" => cellular_data_state(imp::cellular_data_restricted_state()),
+        // Retired shell read: the old CTCellularData lookup is gone and the
+        // shell/UI no longer use this kind. Keep the contract enum for now
+        // (Q7) and fail closed as unsupported.
+        "cellularData" => unsupported("cellularData"),
         // Read for the scan entry and the media capture panel; prompting is
         // only ever done through `request_permission`.
         "camera" => camera_state(imp::camera_status()),
@@ -111,8 +111,8 @@ pub fn get_permission(kind: &str, biometric: BioStatus) -> PermissionState {
 }
 
 /// `permission.change` for the two permissions the shared log names; the
-/// status is the contract string verbatim. Other rows (faceId, cellularData)
-/// are local to iOS and never logged.
+/// status is the contract string verbatim. Other rows (faceId, and the
+/// retired cellularData kind) are local to iOS or unused and never logged.
 fn log_change(permission: &PermissionState) {
     if matches!(permission.kind.as_str(), "camera" | "notifications") {
         crate::log::log_line(&format!(
@@ -264,18 +264,6 @@ fn notification_state(raw: Option<isize>) -> PermissionState {
     state("notifications", status, true, status == NOT_DETERMINED)
 }
 
-/// Maps `CTCellularDataRestrictedState` to the contract status strings.
-/// Unknown on devices without a cellular path or before the first data use.
-fn cellular_data_state(raw: Option<usize>) -> PermissionState {
-    let status = match raw {
-        // 0 unknown, 1 restricted, 2 not restricted.
-        Some(1) => RESTRICTED,
-        Some(2) => GRANTED,
-        _ => UNKNOWN,
-    };
-    state("cellularData", status, true, false)
-}
-
 /// Maps `AVAuthorizationStatus` to the contract status strings. The camera row
 /// may prompt only while the status is not determined; every other state is
 /// recoverable in system settings.
@@ -324,7 +312,6 @@ mod imp {
     use std::time::Duration;
 
     use block2::RcBlock;
-    use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{msg_send, MainThreadMarker};
     use objc2_av_foundation::{AVCaptureDevice, AVMediaType, AVMediaTypeVideo};
@@ -342,24 +329,8 @@ mod imp {
     /// long time; the command runs on a blocking worker, never the UI thread.
     const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
-    // The class is looked up by name, so the framework must be linked even
-    // though no symbol from it is referenced statically.
-    #[link(name = "CoreTelephony", kind = "framework")]
-    unsafe extern "C" {}
-
     #[link(name = "LocalAuthentication", kind = "framework")]
     unsafe extern "C" {}
-
-    pub(super) fn cellular_data_restricted_state() -> Option<usize> {
-        // SAFETY: CTCellularData lives in the framework linked above and has
-        // no subclassing requirements; `new` returns a +1 instance owned by
-        // `Retained`, and `restrictedState` is a readonly NSUInteger property.
-        let class = AnyClass::get(c"CTCellularData")?;
-        let object: Option<Retained<AnyObject>> = unsafe { msg_send![class, new] };
-        let object = object?;
-        let state: usize = unsafe { msg_send![&*object, restrictedState] };
-        Some(state)
-    }
 
     pub(super) fn notification_status() -> Option<isize> {
         let (tx, rx) = mpsc::channel();
@@ -641,10 +612,6 @@ mod imp {
         None
     }
 
-    pub(super) fn cellular_data_restricted_state() -> Option<usize> {
-        None
-    }
-
     pub(super) fn camera_status() -> Option<isize> {
         None
     }
@@ -739,32 +706,22 @@ mod tests {
 
     #[test]
     #[cfg(not(target_os = "ios"))]
-    fn cellular_data_is_informational() {
+    fn cellular_data_is_unsupported_after_retirement() {
+        // Q7: PermissionKind keeps "cellularData" for contract compatibility,
+        // but the shell/UI no longer use it; fail closed as unsupported.
+        assert_eq!(
+            get_permission("cellularData", BioStatus::Unsupported),
+            unsupported("cellularData")
+        );
         assert_eq!(
             get_permission("cellularData", BioStatus::Unsupported),
             PermissionState {
                 kind: "cellularData".to_owned(),
                 status: UNKNOWN,
-                supported: true,
+                supported: false,
                 can_request: false,
             }
         );
-    }
-
-    #[test]
-    fn cellular_data_status_mapping() {
-        let cases = [
-            (None, UNKNOWN),
-            (Some(0), UNKNOWN),
-            (Some(1), RESTRICTED),
-            (Some(2), GRANTED),
-        ];
-        for (raw, expected) in cases {
-            let mapped = cellular_data_state(raw);
-            assert_eq!(mapped.status, expected, "raw {raw:?}");
-            assert!(mapped.supported);
-            assert!(!mapped.can_request);
-        }
     }
 
     #[test]

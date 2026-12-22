@@ -355,7 +355,9 @@ fn settle_stored_object(
                 files.remove(relative);
             }
         }
-        Err(GateError::EraseLatched) => files.remove(relative),
+        Err(GateError::EraseLatched) => {
+            files.remove(relative);
+        }
         Err(GateError::NestedLock) => {
             // A lease is already held on this thread: the caller is wrong,
             // the file is not. Keep it for the sweep.
@@ -366,7 +368,9 @@ fn settle_stored_object(
         }
         // `read()` cannot report an epoch change today; if it ever does, the
         // file belongs to no live generation, so drop it like the stale case.
-        Err(GateError::EpochChanged { .. }) => files.remove(relative),
+        Err(GateError::EpochChanged { .. }) => {
+            files.remove(relative);
+        }
     }
 }
 

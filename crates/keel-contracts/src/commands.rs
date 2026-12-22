@@ -49,6 +49,10 @@ pub const MESSAGE_SEND: &str = "message_send";
 pub const MESSAGE_RETRY: &str = "message_retry";
 pub const MESSAGE_ACK: &str = "message_ack";
 pub const CONVERSATION_MARK_READ: &str = "conversation_mark_read";
+pub const CONVERSATION_PIN_SET: &str = "conversation_pin_set";
+pub const CONVERSATION_FOLD_SET: &str = "conversation_fold_set";
+pub const CONVERSATION_MARKED_UNREAD_SET: &str = "conversation_marked_unread_set";
+pub const CONVERSATION_LOCAL_DELETE: &str = "conversation_local_delete";
 pub const SYNC_PULL: &str = "sync_pull";
 
 pub const REQUEST_LIST: &str = "request_list";
@@ -78,7 +82,7 @@ pub const REPORT_SUBMIT: &str = "report_submit";
 pub const ACCOUNT_DELETE: &str = "account_delete";
 pub const ACCOUNT_DELETE_STATUS: &str = "account_delete_status";
 
-pub const COMMANDS: [&str; 61] = [
+pub const COMMANDS: [&str; 65] = [
     CORE_INIT,
     ADDRESS_VALIDATE,
     VAULT_STATUS,
@@ -120,6 +124,10 @@ pub const COMMANDS: [&str; 61] = [
     MESSAGE_RETRY,
     MESSAGE_ACK,
     CONVERSATION_MARK_READ,
+    CONVERSATION_PIN_SET,
+    CONVERSATION_FOLD_SET,
+    CONVERSATION_MARKED_UNREAD_SET,
+    CONVERSATION_LOCAL_DELETE,
     SYNC_PULL,
     REQUEST_LIST,
     REQUEST_ACCEPT,

@@ -8,7 +8,7 @@
 >
 > **状态口径**：本文是设计基线；实现状态以 [§13 交付状态](#13-交付状态) 为准。设置 S1–S6、账号页与预置头像、修改密码、存储与数据、关于页已按设计落地；会员页当前落码仍为旧的一次性展示态；本批高保真收尾仅把会员页 UI 文案/结构收敛到自动续订订阅口径（`canPurchase=false`，不接 StoreKit/Play Billing/真实商品价格，Manage subscription 占位，接线归 IAP 批），Paywall 文案同批按自动续订口径更新（原型不演示 Paywall，C-8 维持）；扫码、会话内举报、权限中心/通知设置 IA 收敛（2026-12-20）、导出等未实现项在 §13 单独标注，不按完成计。
 >
-> **2026-12-22 iOS 引导期一次性网络探针例外（Bug 1，旧 2026-12-09 引导期零网络口径收窄）**：冷启动静默请求仍禁止；iOS 在用户接受条款后**第一次**选择创建/导入时，先展示一次性应用内说明（`network.onboarding.*`），点「继续」才调用既有 `core.networkProbe()`（固定 `GET /v1/health`，无 body/鉴权/敏感参数，不 await、不阻断本地流程，不开启 `network_enable`/不登录/不建 WS/push）以触发系统无线数据弹窗；「稍后」不调用并继续本地创建/导入；该说明卡**仅在接受条款后首次选择创建/导入且系统无线数据权限未作答（`cellularData=unknown`）时显示**；系统权限已作答（已授权/已拒绝）不显示自家提示，直接本地创建/导入。点「继续」仅调用一次既有探针拉起系统无线数据弹窗，**无论结果如何（允许/拒绝/未作答/不可达/超时）都不再显示「无法连接网络」中性失败层、不再重复提醒，直接继续本地创建/导入**；点「稍后」不探针直接本地流程；正式登录/聊天需要网络时由既有解锁后 `networkPermission` 中性层处理；Android 引导期仍零网络且不显示 iOS 文案；权限中心/Face ID/其余按需请求不变。实现边界（2026-12-22）：说明卡为本次引导流程内存态、不跨进程持久化（强杀重开可能再次出现）；探针结果静默不上屏，UI 不等待结果、无引导期失败层/重试/后台复检分支。详见 §6.4、§7.1 与 `network-permission-ux.md` §14；2026-12-09 旧「引导期零网络」原文保留在各节历史口径说明中。
+> **历史留档（已废止，被下条覆盖）· 2026-12-22 iOS 引导期一次性网络探针例外（Bug 1，旧 2026-12-09 引导期零网络口径收窄）**：冷启动静默请求仍禁止；iOS 在用户接受条款后**第一次**选择创建/导入时，先展示一次性应用内说明（`network.onboarding.*`），点「继续」才调用既有 `core.networkProbe()`（固定 `GET /v1/health`，无 body/鉴权/敏感参数，不 await、不阻断本地流程，不开启 `network_enable`/不登录/不建 WS/push）以触发系统无线数据弹窗；「稍后」不调用并继续本地创建/导入；该说明卡**仅在接受条款后首次选择创建/导入且系统无线数据权限未作答（`cellularData=unknown`）时显示**；系统权限已作答（已授权/已拒绝）不显示自家提示，直接本地创建/导入。点「继续」仅调用一次既有探针拉起系统无线数据弹窗，**无论结果如何（允许/拒绝/未作答/不可达/超时）都不再显示「无法连接网络」中性失败层、不再重复提醒，直接继续本地创建/导入**；点「稍后」不探针直接本地流程；正式登录/聊天需要网络时由既有解锁后 `networkPermission` 中性层处理；Android 引导期仍零网络且不显示 iOS 文案；权限中心/Face ID/其余按需请求不变。实现边界（2026-12-22）：说明卡为本次引导流程内存态、不跨进程持久化（强杀重开可能再次出现）；探针结果静默不上屏，UI 不等待结果、无引导期失败层/重试/后台复检分支。详见 §6.4、§7.1 与 `network-permission-ux.md` §14；2026-12-09 旧「引导期零网络」原文保留在各节历史口径说明中。**2026-12-22 口述定稿覆盖（最终生效）**：该一次性说明卡与 `cellularData` 判定已废止，引导期零权限提示/零检查，统一检查在创建/导入成功首次进入空聊天列表后执行；详见 §6.4/§7.1 与 `permission-redesign-ui-20261222.md`。
 
 > **2026-12-22 对话列表左滑操作（新需求，覆盖本文旧「会话列表不做滑动/长按」条款）**：会话列表行支持**左滑 4 个固定直达动作**（行侧→右侧：置顶/取消置顶、标为未读/标为已读、折叠/取消折叠、删除）与**长按/桌面右键/Shift+F10 打开同一底部动作面板**；左滑/全滑永不直接删除，删除必须点击删除动作后再在确认弹层确认（默认焦点取消）。分组：置顶组（弱组头「置顶 / Pinned」）→ 普通组（无标题）→ 底部已折叠组（默认收起，展开态仅本次运行内存）；置顶与折叠互斥。折叠替代免打扰但非拉黑；不提供关系级忽略/拉黑动作；Pending/Request expired 行 v1 不支持左滑/动作面板；仍不做行内常驻更多按钮、不做搜索、不做滑动拉黑/滑动忽略好友。删除清本机消息/媒体/接收副本/草稿/outbox 与该 peer 的 pin/fold/marked_unread，保留 accepted 关系与联系人资料，不通知对方不删服务端；**删除后本机不再显示该好友入口直到对方新消息或用其地址重新发起会话**（仅降噪请用折叠）；无 Undo。离线对已渲染列表可执行全部本地动作；真实未读/手动未读/折叠聚合未读与 Chats tab 计数口径、持久化与完整规格见 [chats-swipe-actions-ux-20261222.md](chats-swipe-actions-ux-20261222.md) 与 [chats-swipe-actions-hifi-20261222.html](chats-swipe-actions-hifi-20261222.html)。历史口径（2026-12-21 前）：会话列表只点击进入、不做滑动/长按。
 
@@ -16,7 +16,7 @@
 >
 > **2026-12-21 会员页 v4 FREE 态定稿（用户已确认方案 A）**：本条覆盖上条 v3 中 FREE / CHECKING / CHECK_FAILED / PROCESSING 的 hero 视觉与 FREE 文案口径，其余 v3 会员口径（PROCESSING 轻量同步、PLUS 当前订阅卡/到期/管理/唯一异档变更、恢复与异常状态、价格取 displayPrice、徽标英文大写）继续有效。规格以 [membership-hifi-20261220.md](membership-hifi-20261220.md)（v4，2026-12-21）与 [membership-free-hifi-20261221.html](membership-free-hifi-20261221.html) 为准，实现交接见 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md)。v4 要点：① hero 只表达当前权益状态——FREE 用中性「免费版 / Free plan」+ 徽标旁状态「尚未订阅 Plus / Not subscribed to Plus」+ 条件式说明「接收消息永远免费。订阅 Plus 后可发送图片和语音消息。」，不再使用金色「Plus 会员」标题，FREE 卡内不再写「会员跟随此地址」（由既有地址绑定说明承担）；② iOS FREE 方案列表上方新增升级区标题「升级到 Plus / Upgrade to Plus」（新键 `upgradeHeading`），Android / 桌面 / Web 无购买 UI 时不渲染；方案卡（年度默认推荐 / 季度）、价格、订阅按钮「订阅 — {price}」、恢复购买与地址绑定说明（先于方案）保持 v3；③ CHECKING / CHECK_FAILED / PROCESSING 使用中性标题「会员状态 / Membership status」、不显示 lede 与金色 Plus 身份，FREE 层操作进度由既有 sync card 承担；④ PLUS 与跨端只读保持金色「Plus 会员」活跃态 + 当前订阅卡 + 渠道说明，不出现免费版/升级标题/方案/订阅/恢复/管理/切换；⑤ 新键 `freeStatus` / `freeTitle` / `freeLede` / `statusTitle` / `upgradeHeading`（en + zh-Hans），Brass 仅用于已生效 PLUS、选中方案、价格与推荐标签。
 
-> **2026-12-20 权限中心与通知设置 IA 收敛（用户口径 + 总架构师平台事实，覆盖原独立 Notifications 页设计）**：应用内「App permissions / 应用权限」是唯一完整的权限中心入口，按 iOS 系统设置 App 详情页 / Android 设置-应用-权限的普通列表呈现：单页一张卡片，每行只有图标 + 权限名 + 右侧简短状态文字（已允许 / 未询问 / 已拒绝 / 受限 / 未知；英文 Allowed / Not asked / Denied / Restricted / Unknown），可操作行带 chevron；无顶部 legend、无底部 footnote、无分组标题/计数、无彩色胶囊/图标状态、无每行多段副文案、无自造标签或长说明；不设应用级通知开关/提醒分区。iOS 行集合 Notifications、Photos、Recording & microphone、Camera、Face ID（只读 + 管理）；Android 行集合 Notifications、Photos、Recording & microphone、Camera；不渲染 Face ID / 网络（0.3.40 起权限页不展示网络行，底层联网门控保留）。**相册两端用系统照片选择器（iOS PHPicker / Android Photo Picker），无需/不存在相册系统权限**，以普通说明行呈现：名称「相册」+ 一句「使用系统照片选择器选择照片」+ 右侧「无需授权」，无箭头/动作/请求/开关/跳转/Limited，不伪造状态。Notifications 在 push 能力可用时必须经现有 D31 门控（`push_set_enabled` / `pushPrompt.setEnabled(true)`）请求并同步 `push.enabled`，不得绕过门控直调系统弹窗；能力缺失才回退 `platform.requestPermission("notifications")`。Camera/Microphone 未询问且可请求时整行触发系统请求；已拒绝/受限/不可请求时整行自动跳系统设置对应页（仅官方入口：iOS 通知 16+→通知设置页，iOS 相机/麦克风→本应用设置页；Android 通知→通知设置，Android 相机/麦克风→应用详情页；不承诺直达相机/麦克风开关，禁用私有 URL），返回 App 自动重检刷新。设置根页**不再另设 Notifications / 通知独立一级入口**。详见 §2.17 与 §6.4；高保真稿见 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html)（含 D31 强/弱提示变体）。
+> **2026-12-20 权限中心与通知设置 IA 收敛（用户口径 + 总架构师平台事实，覆盖原独立 Notifications 页设计；2026-12-22 定稿已覆盖相册行/网络行/通知二态，以下为历史口径）**：应用内「App permissions / 应用权限」是唯一完整的权限中心入口，按系统设置普通列表呈现；2026-12-22 最终口径见 §6.4 与 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)：删除相册行，新增无状态「网络 / Network」纯跳转行（新消息通知之后、录音与麦克风之前，`openAppSettings("app")`），通知行统一二态「已开启/未开启」，统一检查在创建/导入成功首次进入空聊天列表后执行。
 >
 > **2026-12-20 术语更正（用户口径）**：所有面向用户的自毁密码相关文案中文统一为「自毁密码」、英文定稿 **Self-destruct password**（句首小写 `self-destruct password`）；原有面向用户旧称谓停用。内部代码与契约保留 `duress` 命名不改。`packages/ui/src/i18n.ts` 的 `duress*` 键在 Task U 收口后的下一 UI 批次随实现修改并更新测试。
 >
@@ -29,7 +29,7 @@
 > - **根因写入规范**：New 本质是一次性动作（地址 + 首条消息后即进入会话），不应作为顶层 tab；导航收敛为 **2 个 top-level tab（Chats / Settings）**，New chat 改为 Chats 页头右上主操作并作为**全屏子页**（真实返回，返回/Android 系统返回均回 Chats），Chats 空态同时给主 CTA `New chat` 与次操作 `Share your address`；桌面侧栏同理（Chats / Settings + 顶部 New chat 主按钮）。**统一页头规范**：根页仅标题 + 必要操作、无返回；子页返回 + 标题 + 菜单/必要操作。验收清单加入「根页/子页返回一致性」（§13.1）。
 > - **地址分享严格口径**：全应用只有账号页展示完整地址（首启 Done 页为既有例外，不改动）；Chats 空态与 New chat 的地址入口只跳转/唤起账号页现有 Copy / Show QR，不新增完整地址展示面、不在 New 页放新 Show QR 弹层。
 > - **请求语义与词表**：New chat 页说明首条消息为 Message request（仅文字、对方接受后才能继续发送或添加媒体），按钮 `Send request`，待接受会话页给出等待说明；词表统一 `Chats` / `New chat` / `Send request` / `Message requests`。
-> - **Settings（用户已确认）**：账号卡顶部不变；4 组 `Membership` / `General`（Appearance、Storage & data、App permissions）/ `Security`（Lock & password、Disappearing messages、Blocked accounts）/ `Help & legal`（Support、Report abuse、Community guidelines、Terms、Privacy、About Keel；版本 / Licenses / What Keel is 留 About）；会员行显示 `Free`、`Member until YYYY-MM-DD HH:mm`（PLUS，完整日期时分）或 `处理中…`（FREE 层 PROCESSING），不再显示价格（价格只在会员页；2026-12-20 v3）；**2026-12-20 起 General 不再有 Notifications 独立入口**，`App permissions` 为唯一权限中心入口；App permissions 页为单张卡片的普通权限列表（图标 + 权限名 + 简短状态文字；相册仅说明句 + 无需授权），不设 legend/footnote/胶囊/自造标签、应用级通知开关或分区（§2.17、§6.4）。
+> - **Settings（用户已确认）**：账号卡顶部不变；4 组 `Membership` / `General`（Appearance、Storage & data、App permissions）/ `Security`（Lock & password、Disappearing messages、Blocked accounts）/ `Help & legal`（Support、Report abuse、Community guidelines、Terms、Privacy、About Keel；版本 / Licenses / What Keel is 留 About）；会员行显示 `Free`、`Member until YYYY-MM-DD HH:mm`（PLUS，完整日期时分）或 `处理中…`（FREE 层 PROCESSING），不再显示价格（价格只在会员页；2026-12-20 v3）；**2026-12-20 起 General 不再有 Notifications 独立入口**，`App permissions` 为唯一权限中心入口；App permissions 页为单张卡片普通列表（图标 + 权限名 + 二态状态/动作文字；无相册行；含无状态网络行；所有权限行统一二态已开启/未开启），不设 legend/footnote/胶囊/自造标签、应用级通知开关或分区（§6.4 最终口径）；统一检查无自定义权限列表页。
 > - **保留既有视觉体系与非目标**：无 FAB、搜索、群聊、已读；改版不塞新功能。
 > - **落地约束**：设计文档与高保真原型已获用户确认、主 PM review 通过并进入 **0.3.10** 实施（版本 bump **0.3.10**）；共享 UI 由 **Nova 单写者**在语音路由共享 UI 之后**串行**实现，两平台 PM 同步壳侧边界；本批验收三项 = **语音路由、各类条款、最新布局设计**（法务正文本身 Android 0.3.9 已 PASS 不重验；条款入口可达性随新 Settings 分组同批复核）。实现完成后由 iOS/Android PM 发 Steven 做设计验收（按 §13.1 15 项清单与原型逐条核对，偏差列清单回报）。壳侧边界（Android 系统返回 / 隐藏 tab / 键盘贴底，iOS tab 与返回依赖）见 §13.2。当前共享 UI 仍为 3-tab + 五组基线（见 §13），实现稿待验收。
 >
@@ -55,7 +55,7 @@
 | 关键动作 | 举报消息 ≤3 次点击；拉黑 4 次点击；删除账号 6 次点击 + 密码 |
 | 行内操作 | 会话列表行支持左滑四动作（置顶/未读/折叠/删除）与长按/右键/键盘动作面板，删除必须确认弹层（2026-12-22）；其他列表行只点击进入/切换；消息长按出上下文菜单；不做滑动拉黑或忽略关系 |
 | 弹层 | 短上下文用底部弹层；内容型/多步用整页；确认用对话框；禁止层层嵌套 |
-| 设置 | 顶部账号卡（头像/昵称 + Plus/Free 小徽标）+ 4 个分组（2026-12-16 用户确认）：Membership、General、Security、Help & legal；会员行显示 Free / Member until YYYY-MM-DD HH:mm（PLUS，完整日期时分）/ 处理中…（FREE 层 PROCESSING），价格只在会员页；General 不再设 Notifications 独立入口，App permissions 为唯一权限中心入口（普通权限列表：图标 + 权限名 + 简短状态；相册说明行；§2.17、§6.4）；语言跟随系统，不设语言项 |
+| 设置 | 顶部账号卡（头像/昵称 + Plus/Free 小徽标）+ 4 个分组（2026-12-16 用户确认）：Membership、General、Security、Help & legal；会员行显示 Free / Member until YYYY-MM-DD HH:mm（PLUS，完整日期时分）/ 处理中…（FREE 层 PROCESSING），价格只在会员页；General 不再设 Notifications 独立入口，App permissions 为唯一权限中心入口（普通权限列表：图标 + 权限名 + 二态状态/动作；含无状态网络行、所有权限行二态已开启/未开启、无相册行；§2.17、§6.4）；语言跟随系统，不设语言项 |
 | 首启 | 4 步；条款与创建/导入合并为第 1 步；条款、助记词、密码不可跳过；Done 显示地址（KL 前缀）与必填昵称，头像不问；生物识别进 App 后在设置开启 |
 | 非目标 | 不做隐藏手势、不做需要学习的手势、不做多层菜单、不做每屏多个主按钮 |
 
@@ -507,9 +507,9 @@
 **权限弹窗与恢复（原型演示口径）**
 
 - `system-permission` 对话框带 `System prompt · demo` 徽标，标题与按钮按平台（iOS `Allow` / `Don’t Allow`；Android `While using the app` / `Don’t allow`；Web `Allow`）；仅演示，真实弹窗由系统绘制，Keel 不能自绘、预答或修改。
-- `permission-blocked` 对话框：标题 `Camera / Microphone / Photos access is off` 或 `… is restricted`（Android 受限时权限页状态与面板副标题为 "Don’t ask again"，引导正文说明 Android 不会再询问），正文一句说明 + 系统路径 `.sys-path`（iOS `Settings → Keel → <Leaf>`；Android `Settings → Apps → Keel → Permissions → <Leaf>`；Web 浏览器站点设置）+ `Open Settings` / `Not now`。
-- `system-settings-demo` 面板：媒体权限无法深链单个开关 + 系统路径 + `Simulate return with access` / `Simulate return without access` / `Cancel`；返回后重检，已允许则继续原动作（相册 → Choose photos；相机 → Preview；语音 → 提示按住录音），仍拒绝回到权限引导。通知权限系统设置页在 iOS 16+ / Android 使用官方通知设置深链（§6.4）。
-- 附件面板选项副标题随权限变化：正常 `Photo library` 副标题 `JPEG, PNG or WebP`、`Take a photo` 副标题 `Camera`；denied/restricted 时副标题替换为 `Denied — Open Settings` / `Restricted — Open Settings`（Android 受限为 `Don’t ask again — Open Settings`；中文「已拒绝 — 打开设置」/「受限 — 打开设置」）。
+- `permission-blocked` 对话框：标题 `Camera / Microphone access is off` 或 `… is restricted`（Android 受限时权限页状态与面板副标题为 "Don’t ask again"，引导正文说明 Android 不会再询问），正文一句说明 + 系统路径 `.sys-path`（iOS `Settings → Keel → <Leaf>`；Android `Settings → Apps → Keel → Permissions → <Leaf>`；Web 浏览器站点设置）+ `Open Settings` / `Not now`。
+- `system-settings-demo` 面板：媒体权限无法深链单个开关 + 系统路径 + `Simulate return with access` / `Simulate return without access` / `Cancel`；返回后重检，已允许则继续原动作（相机 → Preview；语音 → 提示按住录音）；相册选择走系统照片选择器（PHPicker / Photo Picker），不进入权限弹窗/引导，不占权限中心行，仍拒绝回到权限引导。通知权限系统设置页在 iOS 16+ / Android 使用官方通知设置深链（§6.4）。
+- 附件面板选项副标题：`Photo library` 始终 `JPEG, PNG or WebP`（直接打开系统照片选择器 PHPicker / Photo Picker，无相册权限、不弹系统权限、无 `permission-blocked`）；`Take a photo` 正常 `Camera`，相机 denied/restricted 时副标题替换为 `Denied — Open Settings` / `Restricted — Open Settings`（Android 受限 `Don’t ask again — Open Settings`；中文「已拒绝 — 打开设置」/「受限 — 打开设置」）。
 
 **Attach photo sheet**
 
@@ -622,7 +622,7 @@
   - undetermined：短说明 + 主按钮「开启通知 / Turn on notifications」走 D31 门控 `pushPrompt.setEnabled(true)`（未询问时由门控路径发起系统权限请求，不绕过 D31），失败显示 `weakEnableFailed`；次按钮忽略关闭；不调 `pushSetEnabled` 模拟系统授权。
   - denied：iOS 主按钮「前往设置 / Open Settings」（打开系统通知设置页、不重复弹系统权限框、不绕过 D31 重试授权）；Android 冷却结束后主按钮「重试 / Try again」走 D31 门控、次按钮「前往设置 / Open Settings」，冷却期内只给「前往设置」。点击弱提示中的 Open Settings / 前往设置一律 acknowledge（7 天冷却、不增加 ignores）后打开系统设置。忽略入口文案清晰。
 - **App permissions → Notifications 系统权限行（2026-12-20 收敛）**：Settings 根页不再有 Notifications 独立入口/页面；进入 App permissions 页只读系统状态，不触发系统框。
-  - **App permissions → Notifications 系统权限行（2026-12-20 极简列表）**：Settings 根页不再有 Notifications 独立入口/页面；App permissions 页只有一张卡片普通权限列表：每行图标 + 权限名 + 右侧简短状态文字，可操作行带 chevron；无 legend/footnote/分组标题/胶囊/自造标签/副文案；相册说明行仅一句「使用系统照片选择器选择照片」+「无需授权」；0.3.40 起两端均不渲染网络行（底层联网门控保留）。Notifications 与录音/麦克风、相机、Face ID 同卡（Android 不渲染 Face ID）；状态以系统真实权限为准（`getPermission("notifications")` 与 `pushStatus.permission` 同一来源，不维护第二套状态）；行内不放 switch；Allowed 只读；notAsked 且 `canRequest=true` 且 core 提供推送能力时，点击整行经 D31 门控 `pushPrompt.setEnabled(true)` / `push_set_enabled` 申请（未询问时由门控路径发起系统通知权限请求并同步 `push.enabled`，**不得直接调 `platform.requestPermission("notifications")` 或 `requestNotificationPermission()` 绕过门控**）；推送能力缺失时回退 `platform.requestPermission("notifications")`（未询问可请求）或打开系统通知设置页（其余未允许/不可请求）；denied / restricted / unknown 或 `canRequest=false` 时点击整行直接打开系统通知设置页 `platform.openAppSettings("notifications")`，返回前台自动重检。本节强/弱提示沿用其既有流程；App permissions 页内系统权限行以 §6.4 点击口径为准。
+  - **App permissions → Notifications 系统权限行（2026-12-20 极简列表）**：Settings 根页不再有 Notifications 独立入口/页面；App permissions 页只有一张卡片普通权限列表：每行图标 + 权限名 + 右侧简短状态文字，可操作行带 chevron；无 legend/footnote/分组标题/胶囊/自造标签/副文案；2026-12-22 最终定稿：无相册行；新消息通知之后新增无状态「网络 / Network」纯跳转行；所有权限行统一二态「已开启/未开启」（含 Face ID 二态+管理）。Notifications 与录音/麦克风、相机、Face ID 同卡（Android 不渲染 Face ID）；状态以系统真实权限为准（`getPermission("notifications")` 与 `pushStatus.permission` 同一来源，不维护第二套状态）；行内不放 switch；Allowed 只读；notAsked 且 `canRequest=true` 且 core 提供推送能力时，点击整行经 D31 门控 `pushPrompt.setEnabled(true)` / `push_set_enabled` 申请（未询问时由门控路径发起系统通知权限请求并同步 `push.enabled`，**不得直接调 `platform.requestPermission("notifications")` 或 `requestNotificationPermission()` 绕过门控**）；推送能力缺失时回退 `platform.requestPermission("notifications")`（未询问可请求）或打开系统通知设置页（其余未允许/不可请求）；denied / restricted / unknown 或 `canRequest=false` 时点击整行直接打开系统通知设置页 `platform.openAppSettings("notifications")`，返回前台自动重检。本节强/弱提示沿用其既有流程；App permissions 页内系统权限行以 §6.4 点击口径为准。
   - 状态重读成功后按新 PushState 重判弱条，不再适用（如已授权或开关状态已变）即清除；弱提示 Open Settings 打开失败时保留弱条并显示错误。不再有根页 Notifications 行值或 Notifications 独立页；不显示任何应用级通知开关或分区。
 - **通知权限说明**：App permissions 页只展示系统权限行；不提供应用级通知开关或提示文案，不把系统权限描述成可由应用内开关改变。隐私政策继续披露推送默认开启、通用提醒不含消息内容或发送者。
 - **i18n 与隐私政策**：en / zh-Hans 同步 `pushPrompt.*` 与权限中心 `permission.*` 文案（含强/弱提示、错误与忽略文案）；隐私政策段落由“当前未启用推送/不收集推送令牌”改为与默认开启一致：说明推送默认开启；允许通知后推送令牌与平台会发送到自有中继，仅用于通过 Apple Push Notification service（iOS）或 Google Firebase Cloud Messaging（Android）投递通用提醒；通知不含消息内容或发送者；可随时在系统设置关闭。Onboarding 数据使用说明同步该披露口径（令牌与平台发自有中继、仅用于经 APNs/FCM 投递通用提醒）。
@@ -834,7 +834,7 @@
 | 分组 | 条目 | 数量 | 默认值 / 说明 |
 |---|---|---|---|
 | Membership | Membership | 1 | 非会员行值显示 `Free`（中性色，不显示价格）；PLUS 显示 `Member until YYYY-MM-DD HH:mm`（完整日期时分、不截断，同一 helper，无时区标注）；FREE 层 PROCESSING 显示 `处理中…`；PLUS 切换/待批准期间保持 `Member until …` 不显示处理中；不出现 Manage / Upgrade 字样；会员操作统一从本行进入会员页；会员关键值可用 Brass，整行不加暖色底；购买与提前续买走本行进入会员页，按 App Store / Google Play 分流（Web/桌面不提供购买入口）；Restore 仅在 App Store / Google Play 可用；entitlement 以服务端为准 |
-| General | Appearance、Storage & data、App permissions（外观首行入口已开启，见 §2.16） | 3 | 外观子页见 §2.16；存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存，说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。**App permissions 是唯一完整权限中心入口**（§6.4）：单张卡片普通权限列表（图标 + 权限名 + 简短状态文字；可操作行带 chevron；无 legend/footnote/胶囊/自造标签/副文案），iOS 通知/相册说明行/录音与麦克风/相机/Face ID，Android 通知/相册说明行/录音与麦克风/相机（不渲染 Face ID/网络；0.3.40 起权限页不展示网络行，底层联网门控保留）；相册仅一句「使用系统照片选择器选择照片」+「无需授权」，不新增相册权限声明；通知权限申请经 D31 门控，不绕过；**不再设 Notifications 独立行/页**，行名与页面标题一致；不设应用级通知开关或分区；语言跟随系统，不在此组 |
+| General | Appearance、Storage & data、App permissions（外观首行入口已开启，见 §2.16） | 3 | 外观子页见 §2.16；存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存，说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。**App permissions 是唯一完整权限中心入口**（§6.4）：单张卡片普通权限列表（图标 + 权限名 + 简短状态文字；可操作行带 chevron；无 legend/footnote/胶囊/自造标签/副文案），iOS 通知/网络/录音与麦克风/相机/Face ID，Android 通知/网络/录音与麦克风/相机（不渲染 Face ID）；无相册行；所有权限行统一二态（已开启/未开启，含 Face ID 二态 + 管理），未开启点击按内部状态走 D31 门控/系统授权/系统设置；统一检查无自定义权限列表页（旧四行页已删除）；不新增相册权限声明；**不再设 Notifications 独立行/页**，行名与页面标题一致；不设应用级通知开关或分区；语言跟随系统，不在此组 |
 | Security | Lock & password、Disappearing messages、Blocked accounts | 3 | 三行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组，顺序为：生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）→ Auto-lock（硬锁时长，15 分钟 / 1 小时默认 / 4 小时，选择弹层，见下）→ Change password（三级整页，见下）→ Self-destruct password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0） |
 | Help & legal | Support、Report abuse、Community guidelines & reporting、Terms of Service、Privacy Policy、About Keel | 6 | 两个邮箱都直接展示；邮箱/URL 待运营配置；社区准则与举报合并为一篇文档弹层；Terms of Service / Privacy Policy 直接在本组打开（从 About 移出，会员页仍保留 Terms/Privacy 链接）；About Keel 行右侧显示版本号，关于页保留只读版本（版本 (build) 格式）、Licenses、What Keel is 三篇/项，不再放 Terms/Privacy；说明 E2E 与举报需主动附明文；演示模式不进入最终设计，设置内无 Demo 分组或行。**条款入口可达性作为 0.3.10 同批复核项**：Settings 重排后 Terms / Privacy / Community guidelines / About 入口必须与新分组一致（首启第 1 步仍可直达 Terms/Privacy/Community guidelines）；法务正文本身 Android 0.3.9 已 PASS，不重验 |
 
@@ -903,58 +903,39 @@
   - **文案与键**：改值 `paywallTitle` / `paywallBody`；新增 `paywallViewPlans` / `paywallViewStatus` / `paywallRedirectNote`；移除 `paywallRestore` 与 `chat.membersOnlyTitle/Body`；复用 `paywallNotNow` / `androidNote` / `desktopNote`；保留 `chat.membersOnlyShort`。会员页 v4 的购买、恢复、管理流程不变。
 - **语言与主题**：v4 高保真（[membership-free-hifi-20261221.html](membership-free-hifi-20261221.html) 与 `membership-hifi-20261220.html`）支持英文 / 简体中文与深色 / 浅色；文案与高保真规格 §4 逐字一致（v4 新键 `freeStatus` / `freeTitle` / `freeLede` / `statusTitle` / `upgradeHeading` en + zh-Hans 同步）。
 
-### 6.4 App permissions（应用权限中心：通知 / 相册 / 录音与麦克风 / 相机 / Face ID）
+### 6.4 App permissions（应用权限中心：通知 / 网络 / 录音与麦克风 / 相机 / Face ID）
 
-> **2026-12-20 用户口径 + 总架构师平台事实（覆盖此前独立 Notifications 页设计）**：App permissions 页按 iOS 系统设置 App 详情页 / Android 设置-应用-权限的普通列表呈现：单页一张卡片，每行只有图标 + 权限名 + 右侧简短状态文字（已允许 / 未询问 / 已拒绝 / 受限 / 未知；英文 Allowed / Not asked / Denied / Restricted / Unknown），可操作行带 chevron。**无顶部 legend、无底部 footnote、无分组标题/计数、无彩色胶囊/图标状态、无每行多段副文案、无自造标签或长说明；不设应用级通知开关/提醒分区。** **相册两端用系统照片选择器（PHPicker / Android Photo Picker），无需/不存在相册系统权限**，普通说明行显示名称「相册」+ 一句「使用系统照片选择器选择照片」+ 右侧「无需授权」（无箭头/动作/请求/开关/跳转/Limited，不伪造状态）；权限页不展示网络行（0.3.40 起，iOS/Android 均不渲染；底层联网门控保留）；Face ID 仅 iOS 普通行呈现状态 +「管理」。设置根页不再另设重复 Notifications / 通知一级入口；Camera/Microphone 未询问且可请求时点击整行触发系统请求；Notifications 在推送能力可用时必须经现有 D31 门控（`push_set_enabled` / `pushPrompt.setEnabled(true)`）请求并同步 `push.enabled`，**不得绕过门控直调系统弹窗**，能力缺失才回退 `platform.requestPermission("notifications")`；已拒绝/受限/不可请求时点击整行自动跳转系统设置对应页（仅官方入口，见下），返回 App 后自动重检刷新。**设计高保真**：[permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html)（375×812 / 390×844、浅/深色、zh/en、D31 强/弱提示变体）。
+> **2026-12-22 权限重设计（主 PM 转用户最终定稿，设计定稿 v4；覆盖本节旧引导期网络提示、cellularData、相册说明行与旧 Q11 权限设置列表页口径）**：
+> - 引导期（创建/导入身份）全程不弹任何权限提示、不做权限检查、不读权限（输入法触发的系统网络请求不处理）；创建/导入成功后默认进入空聊天列表。
+> - 登录后统一检查**无任何自定义权限列表页**，只包含一次网络健康检查 + 必要时系统通知授权弹窗：第一次 `GET /v1/health` 成功 → 直接触发系统通知权限授权弹窗（D31；未询问弹系统框，已允许/已拒绝/受限/不可请求跳过）→ 结束；失败 → 直接触发系统通知权限授权弹窗 → 第二次 `GET /v1/health`（全新 5 s）；第二次成功 → 结束；仍失败 → 「开启网络访问」界面（前往设置/重试/稍后）→ 结束。旧「权限设置」四行页（`permissions` 阶段/继续按钮）整体删除。
+> - 麦克风/相机/相册只在真正使用时弹系统授权（相册始终系统照片选择器，不占行、不请求整库权限）。
+> - **权限中心保留管理入口**：通知/网络/录音与麦克风/相机/Face ID 行统一显示 `已开启 / On` 或 `未开启 / Off`（不显示已允许/未询问/已拒绝/受限/未知等系统术语；Face ID 二态 + 保留「管理」进入锁定与密码）；网络行无状态「前往设置」；相册不占行。旧 `OnboardingNetworkPrompt` 与 `cellularData` 判定**废止**。
+> - 完整 UI/UX、状态机与文案见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)、[`permission-redesign-20261222.md`](permission-redesign-20261222.md) 与高保真 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html) / [`permissions-hifi-20261220.md`](permissions-hifi-20261220.md)。
 
-入口：Settings → General → App permissions（唯一完整权限中心入口；行名与页面标题一致）。General 仅保留 Appearance、Storage & data、App permissions；**设置内任何位置不再有第二处通知入口/Notifications 独立页**。
+入口：Settings → General → App permissions（唯一完整权限中心入口；行名与页面标题一致）。General 仅保留 Appearance、Storage & data、App permissions；设置内不再有第二处通知入口/Notifications 独立页。
 
 **结构**
 
 1. **单张权限卡片（普通列表；无顶部 legend、无底部 footnote、无分组标题/计数）**
    - 行顺序固定：
-     * iOS：`Notifications`（新消息通知）→ `Photos`（相册说明行）→ `Recording & microphone`（录音与麦克风）→ `Camera`（相机）→ `Face ID`（仅支持设备，放末行）。
-     * Android：`Notifications`（新消息通知）→ `Photos`（相册说明行）→ `Recording & microphone`（录音与麦克风）→ `Camera`（相机）；**不渲染 Face ID / 网络**。
-   - **相册普通说明行**：iOS PHPicker 与 Android 系统 Photo Picker 两端都**不需要/不存在相册系统权限**、无系统权限状态可读，当前 Info.plist/Manifest 也没有相册权限声明；`permission.photos` 为嵌套 `{ name, pickerNote }`，行显示图标 + 名称（`permission.photos.name` =「相册 / Photos」）+ 名称下一句 `.perm-sub`（`pickerNote` =「使用系统照片选择器选择照片 / Pick photos with the system photo picker」）+ 右侧 `.perm-status`（`permission.status.noPermission` =「无需授权 / No permission needed」）；无 chevron、无点击动作、无 switch、无请求、不跳系统设置。`getPermission("photos")` 保持 `supported:false`；不读取/呈现 `photos` 权限状态，不展示 Limited（契约 `limited` 仅兼容保留）；P2/P3 不得新增 `NSPhotoLibraryUsageDescription` / `READ_MEDIA_*` 或任何相册权限请求。
-   - **网络行移除（0.3.40）**：App permissions 页不展示网络行（iOS/Android 均不渲染，也不读取 `cellularData` 展示项）；底层 `cellularData` 权限读取、契约与联网门控保留，不属于本页；网络名称、网络只读说明文案、相关展示状态与网络专用 banner 键均已移除。
-   - **录音与麦克风**：两端已有系统能力/权限声明（iOS `NSMicrophoneUsageDescription`、Android `RECORD_AUDIO`），权限中心桥本次实现补齐状态/请求；系统状态显示为简短文字。
-   - **Face ID 裁定**：仅 iOS 支持设备显示普通行；只读展示系统状态（`granted` 已允许 / `notDetermined` 未询问 / `restricted` 受限），右侧状态文字 +「管理 / Manage」+ chevron；整行/「管理」进入 Settings → Security → Lock & password。权限中心不调用 Face ID 认证、不弹认证框、不提供请求动作，但进入页面仍读取只读状态（`getPermission("faceId")`）；不支持或无 Face ID 的设备不渲染该行。Lock & password 仍是生物识别开关唯一管理入口。
-   - 只渲染当前平台实际支持且已实现原生桥的权限行；未实现能力不渲染占位、不显示死按钮；不适用项隐藏。
-   - **行结构**：左图标（36×36 内联 SVG，不用 emoji）+ 权限名（14/650）；仅相册行有名称下 12px 副文案；右侧只放 13px 普通状态文字（muted 色，不换行）；Face ID 另加「管理 / Manage」文字；可操作行尾部 chevron。**普通权限行没有用途/动作副文案，不使用「点按授权」「尚未询问 · …」等提示句**；不使用胶囊、图标状态、彩色强调、虚线框。**行内不放 switch**。整行热区（iOS ≥44pt、Android ≥48dp），行高 ≥64，触控间距 ≥8。
-   - **状态文字**（与系统真实权限一致，`packages/contracts/src/permissions.ts` 状态枚举）：`notDetermined` → `Not asked / 未询问`（`permission.status.notDetermined`）；`granted` → `Allowed / 已允许`；`denied` → `Denied / 已拒绝`（Android 不再询问时仍显示 Denied，点击整行跳应用详情页）；`restricted` → `Restricted / 受限`；`unknown` → `Unknown / 未知`（平台读不到状态时）。相册行右侧 `No permission needed / 无需授权` 仅为说明文字，不属于 `PermissionStatus`，不使用额外自造状态或标签。`limited` 仅契约兼容保留，本页/高保真不渲染 Limited。
-   - **行点击/主操作（整行触发，不依赖静态 Open Settings 文案）**：
-     * `Notifications`：`Not asked` 且 `canRequest=true` 且 core 提供 `pushStatus/pushSetEnabled`（D31 能力）→ 点击整行走现有受控路径 `pushPrompt.setEnabled(true)` / `push_set_enabled`（触发系统通知权限请求并同步 `push.enabled`；**不直接调 `requestPermission("notifications")` / `requestNotificationPermission()` 绕过门控**，避免系统允许但 `push.enabled` 仍为 false）；推送能力缺失时回退 `platform.requestPermission("notifications")`（未询问可请求）；`denied`/`restricted`/`unknown`/`canRequest=false` → 整行 `openAppSettings("notifications")`；`granted` 只读展示。
-     * `Camera` / `Microphone`：`Not asked && supported && canRequest` → 整行 `platform.requestPermission(kind)` 触发 OS 系统权限请求；系统框返回后立即重检刷新，取消保持 Not asked。`Denied` / `Restricted` / `Unknown` / `canRequest=false` → 整行 `openAppSettings("app")`（iOS 本应用设置页；Android 应用详情页）；打开失败行内显示简短错误可重试/返回；不程序化改开关、不伪造已允许。
-     * `Photos`（两端）：普通说明行，无点击动作、无箭头、无请求/开关。
-     * `Allowed`（其他系统权限）：只读展示；Face ID 的「管理」进入 Lock & password 页。
-     * Android 不再询问：`denied` + `canRequest=false`，整行跳应用详情页；不循环请求。
-   - **系统设置深链边界（仅官方/公开入口，禁用私有 App-Prefs URL；不承诺直达相机/麦克风开关）**：
-     * iOS 通知 → iOS 16+ 系统通知设置页 `openAppSettings("notifications")`（旧版回退本应用设置页）；iOS 相机/麦克风 → 本应用系统设置页 `openAppSettings("app")`；iOS Face ID → 不进系统设置，转 Lock & password；iOS Photos 无权限/无跳转。
-     * Android 通知 → 系统通知设置页 `openAppSettings("notifications")`；Android 相机/麦克风 → 应用详情页 `openAppSettings("app")`（平台支持时可定位权限页，不承诺直达单权限开关）；Android Photos 无跳转。
-     * 契约沿用 `AppSettingsTarget = "app" | "notifications" | "network"`（`network` 值仅保留给底层联网门控，权限页不展示网络行），**不扩展 per-permission target**；壳按平台映射并返回 `boolean`，UI 不硬编码系统 URL。
-   - 进入页面只读状态（`getPermission` / `pushStatus`），绝不自动弹系统框/D31 弹层；从系统设置返回或 App 回前台（active/页面可见）自动重检并刷新所有行（现有 SettingsScreen 已支持 app active 重读，保留）；行就地刷新 + 短暂中性确认，不要求手动刷新；从拍照/选图/录音功能入口跳系统设置后返回且已允许时，继续原待办动作（语音仍回到输入区提示「按住录音」，不自动开始录音）。
-2. 页面只有 appbar + 一张权限卡片；无顶部说明、无底部 footnote、无分组标题/计数（`.perm-section-head` 已删除）。权限页不展示网络行。页面标题使用 `settings.permissions`；`permission.notifications` zh 为「新消息通知」；`settings.appPermissions.*` 及网络展示相关键已清理。
-
-**权限状态与动作表**
-
-| 状态 | 含义 | 权限页展示（右侧普通文字） | 点击/操作 |
-|---|---|---|---|
-| 未询问（可请求） | 从未询问，`canRequest=true` | `Not asked / 未询问` | Camera/Mic：整行 `requestPermission(kind)` 系统权限请求；Notifications：整行走 D31 门控 `pushPrompt.setEnabled(true)`/`push_set_enabled`（不绕过门控）；结果返回后重检 |
-| 未询问（不可请求）/ 平台无推送能力 | 平台不允许请求或 D31 门控不可用 | `Not asked / 未询问` | 整行跳系统设置对应页（通知→通知设置页）；不循环请求 |
-| 已允许 | 系统已授权 | `Allowed / 已允许` | 只读展示；Face ID 右侧给「管理」进 Lock & password |
-| 已拒绝 | 用户拒绝；Android 不再询问时可 `canRequest=false` | `Denied / 已拒绝` | 整行跳系统设置对应页（通知→通知设置；相机/麦克风→本应用设置/应用详情）；不循环弹框、不伪造已允许 |
-| 受限 | iOS Screen Time / 家长控制 / 设备策略限制 | `Restricted / 受限` | 整行跳系统设置对应页 |
-| Unknown | 平台读不到状态 | `Unknown / 未知` | 整行跳系统设置对应页；`canRequest=false` |
-| 相册说明行（非 PermissionStatus） | 无需授权、无系统权限可读 | `No permission needed / 无需授权`（普通文字） | 只读说明行：名称下「使用系统照片选择器选择照片」；无动作/箭头/switch/请求/跳转 |
-
-- 系统权限的授予或变更只在 OS 系统弹窗/系统设置完成；App permissions 页不模拟系统弹窗、不程序化改开关、不循环请求；系统权限行不放 switch。
-- 返回前台自动重检所有系统权限行与推送状态；从系统设置返回时行就地刷新并短暂中性确认（如「已从系统设置返回并重检：通知已允许」）；从功能入口跳系统设置并返回时，状态恢复为已允许后继续原待办动作（语音不自动开始录音）。
-- iOS 首次联网授权弹窗未作答期间自动探针失败不弹中性「无法连接网络」弹框；用户作答并回到前台后静默重检，不重复弹系统框。**2026-12-22 生效**：引导期 iOS 一次性网络探针例外（§7.1 / `network-permission-ux.md` §14）仅使用独立的一次性说明卡（仅未作答时显示），探针结果不上屏、不显示中性失败层，不经过权限中心、不调用 `network_enable`、不登录/不建 WS/不注册 push；Android 引导期仍零网络、不显示 iOS 文案。历史口径（2026-12-09）：引导期零网络、不调用探针。
-- 通知：App permissions 页内系统权限行与 `getPermission("notifications")` / `pushStatus.permission` 同一真实状态；Not asked 且可请求且推送能力存在走 D31 门控，其余未允许/不可请求整行跳系统通知设置页，返回前台自动重检。§2.17 的强/弱提示保持触发语境与频控，不新增根页通知入口，也不提供应用级通知开关。
-- 视觉与可访问性（ui-ux-pro-max 移动端规范）：D32 语义 token（浅/深色均 ≥4.5:1 文字对比）；状态用普通文本，不只靠颜色；不使用胶囊/图标状态/虚线框；单张实线权限卡片；触控热区 iOS ≥44pt、Android ≥48dp（整行 ≥64 高），相邻行热区间距 ≥8px；整行可点、按压 80–150ms 反馈且不位移；焦点环可见；支持 Dynamic Type 文本放大不截断关键状态；`prefers-reduced-motion` 下降级脉冲动画；安全区适配；图标全部内联 SVG，不使用 emoji；不仿绘系统权限弹窗或系统设置页；不嵌套交互元素。
-- D31 强/弱提示：沿用 §2.17 频控与文案；强提示为 App 自绘底部弹层（非系统弹窗），主按钮走 D31 门控 `pushSetEnabled(true)`，次按钮/遮罩/返回只关闭并记忽略/7 天冷却；弱提示 inline 三变体（undetermined、denied iOS、denied Android 冷却结束重试）见高保真 §4 样张；通知权限申请不得绕过 D31 门控。
-- 术语：`packages/ui/src/i18n.ts` 的 `duress*` 键保留内部命名，面向用户文案中文统一「自毁密码」、英文 `Self-destruct password`（句中小写 `self-destruct password`）；随下一 UI 批次实现并更新测试断言。
-- 点击预算：Settings（1）→ App permissions（1）= 2；从权限页去系统设置/触发系统请求再 +1；媒体入口被拒时，入口说明内直接提供 Open Settings，不计入设置页路径。
+     * iOS：`Notifications`（新消息通知）→ `Network`（网络）→ `Recording & microphone`（录音与麦克风）→ `Camera`（相机）→ `Face ID`（仅支持设备，末行）。
+     * Android：`Notifications`（新消息通知）→ `Network`（网络）→ `Recording & microphone`（录音与麦克风）→ `Camera`（相机）；不渲染 Face ID。
+     * 双端均**无相册行**。
+   - **通知/录音与麦克风/相机/Face ID 行统一二态（Q10）**：只显示 `已开启 / On`（内部已允许，只读，无 chevron）或 `未开启 / Off`（其余全部内部状态，可点击，带 chevron）；不显示「已允许/未询问/已拒绝/受限/未知」等系统术语。
+     - 通知未开启点击：内部 `notDetermined && canRequest` → 有推送能力走 D31 门控 `pushPrompt.setEnabled(true)` / `push_set_enabled`（不裸调 `permission_request`），能力缺失回退 `platform.requestPermission("notifications")`；内部 `denied/restricted/unknown/canRequest=false` → `openAppSettings("notifications")`。
+     - 相机/麦克风未开启点击：内部 `notDetermined && canRequest` → `platform.requestPermission(kind)` 弹系统授权；`denied/restricted/unknown/canRequest=false` → `openAppSettings("app")`。
+     - Face ID（仅 iOS，二态显示 +「管理」）：内部 granted → 已开启，其余 → 未开启；「管理」进入 Settings → Security → Lock & password，不弹 Face ID 认证框、不调用认证、不提供请求。
+   - **网络行（Q9，双端权限中心）**：左图标（内联 SVG 网络/地球）+ 名称「网络 / Network」；名称下 12px muted 路径副文案（iOS「在 设置 → 蜂窝网络 → Keel → 无线数据 中调整（待真机核对）」/ Android「在系统应用设置或流量使用中调整（因机型而异）」）；右侧主文案 `前往设置 / Open Settings`（accent-ink 动作文字，**不是状态**）+ chevron；**不渲染状态列，不得出现「未知/已允许/已拒绝」**。整行 `button`，点击 `openAppSettings("app")`（iOS 本应用系统设置页 / Android 应用详情页 `ACTION_APPLICATION_DETAILS_SETTINGS`）；单飞 `aria-busy`、false/抛错行内错误可重试、返回不读/不刷新本行状态；不新增契约/桥/权限读取。`networkGuide` 前往设置沿用 `openAppSettings("network")` 并落同一页面。
+   - **统一检查不含权限设置列表页（最终定稿）**：旧 `permissions` 四行页、继续按钮、相关事件/文案/测试全部删除；统一检查流程、通知系统弹窗与 `networkGuide` 口径见 `permission-redesign-ui-20261222.md` §3–§8。麦克风/相机/相册不在登录后统一检查申请，只在真正使用时触发系统授权。
+   - **i18n 二态键**：统一通用二态键（可复用/新增 On/Off），移除 UI 行对 `permission.status.*` 的渲染使用。
+   - 只渲染当前平台支持且已实现原生桥的行；不适用项隐藏；不渲染占位/死按钮。
+   - **行结构**：左 36×36 图标（内联 SVG，无 emoji）+ 权限名（14/650）；仅网络行有名称下 12px 副文案；右侧 13px 普通状态/动作文字（muted 状态或 accent-ink 动作/管理），不换行；可操作行尾部 chevron；**普通权限行无用途/动作副文案**；无胶囊、图标状态、彩色强调、虚线框；行内无 switch。整行热区 iOS ≥44pt / Android ≥48dp，行高 ≥64，间距 ≥8。
+   - **状态与动作映射**：所有权限行显示二态但动作仍按内部状态（见上）；网络行无状态；`limited` 仅契约兼容，不渲染（通知/麦克风/相机内部 limited 如出现按已开启显示，Face ID 仅 granted 为已开启）。
+   - 进入页面只读（`getPermission("notifications" | "microphone" | "camera" | "faceId")` / `pushStatus()`；不查网络/相册），不自动弹系统框/D31 弹层；从系统设置返回或回前台自动重检刷新（网络行除外）；行就地刷新并短暂中性确认；功能入口跳设置返回且已允许后继续原待办（语音不自动开始录音）。
+2. 页面只有 appbar + 一张权限卡片；无顶部说明、底部 footnote、分组标题/计数；无相册行及旧相册说明文案；无旧网络只读说明/旧相册说明文案/cellularData 文案。页面标题 `settings.permissions`；`permission.notifications` zh「新消息通知」；所有权限行二态与网络行新键见 UI 文档 §5。统一检查已处理系统通知授权后，聊天列表不再重复弹 D31 强/弱提示；D31 强/弱提示保留且通知请求不绕过门控。
+- **平台事实与深链**：iOS 通知 → 系统通知设置（iOS 16+，旧版回退本应用设置）；相机/麦克风 → 本应用设置页；网络行/`networkGuide` → `openAppSettings("app" | "network")` 落 Keel App 设置页；Face ID → Lock & password；相册不占行、系统选择器无跳转；禁用私有 URL，不承诺单权限深链。Android 通知 → 系统通知设置；相机/麦克风 → 应用详情页；网络行/`networkGuide` → `app`/`network` 落应用详情页；无 Face ID；相册不占行。契约 `AppSettingsTarget = "app" | "notifications" | "network"` 不扩展；`PermissionKind.cellularData` 暂留但 UI/壳停用；不新增契约/桥。
+- **统一检查额外规范、使用中权限、无障碍、文案与验收**：见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md) §3–§8；D32 token、浅深色 ≥4.5:1、状态不只靠颜色、Dynamic Type、reduced-motion、内联 SVG、不仿绘系统弹窗/设置页保留。
+- 术语：`packages/ui/src/i18n.ts` 的 `duress*` 键保留内部命名，面向用户中文统一「自毁密码」、英文 `Self-destruct password`；随实现批更新断言。
 
 ---
 
@@ -962,16 +943,18 @@
 
 ### 7.1 步骤与可跳过项
 
+> **2026-12-22 权限重设计覆盖（用户口述定稿，设计定稿）**：本节旧 iOS 引导期一次性「开启网络访问」说明卡与 `cellularData` 判定**废止**。引导期（创建/导入）全程不弹任何权限提示、不做权限检查；输入法触发的系统网络请求不管；创建/导入成功后默认进入空聊天列表；首次进入聊天列表做一次统一权限检查（无自定义权限列表页；`GET /v1/health` 两遍 + 失败时直接系统通知弹窗 + 仍失败才「开启网络访问」界面；麦克风/相机/相册只用时弹系统框），详见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)、[`permission-redesign-20261222.md`](permission-redesign-20261222.md) 与高保真 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html) 第 0 节。下表与后续旧条款中的「iOS 首次另计一次性说明卡」等表述保留为历史。
+
 | 步骤 | 内容 | 操作数 | 可否跳过 |
 |---|---|---|---|
-| 1 条款与创建/导入 | ToS、Privacy、Community Guidelines（行内链接）+ 数据使用说明；Create new identity / Import recovery phrase，二者均不预选。**2026-12-22 生效（仅 iOS）**：接受条款后第一次点选创建/导入，先展示一次性网络说明卡（继续 / 稍后），不改变本地创建/导入适用范围 | 勾选（1）+ 选择（1）；iOS 首次另计一次性说明卡「继续/稍后」（+1，可选）；Android 点选即进入第 2 步，无 Continue；链接另计 | **不可跳过** |
+| 1 条款与创建/导入 | ToS、Privacy、Community Guidelines（行内链接）+ 数据使用说明；Create new identity / Import recovery phrase，二者均不预选。**2026-12-22 最终口径（覆盖旧 iOS 一次性说明卡）**：点选创建/导入直接进入本地流程，不展示任何网络说明卡、不做权限检查 | 勾选（1）+ 选择（1）；Android 点选即进入第 2 步，无 Continue；链接另计 | **不可跳过** |
 | 2 助记词（创建） | 展示 12 词 →（可选 Copy）→ 抄写确认 → 校验 3 个位置 | “I wrote it down”（1）+ 3 次选择 + Continue（1）；Copy 可选、非阻断 | **不可跳过** |
 | 2 助记词（导入） | 输入/粘贴 12/15/18/21/24 词 | 输入/粘贴 + Continue（1） | **不可跳过** |
 | 3 本地密码 | 设置 + 确认；最少 8 位，不校验字符类型与大小写 | 输入 + 确认 + Continue（1） | **不可跳过** |
 | 4 完成 | Done 页：地址（KL 前缀）+ 昵称输入（必填，1–24 字符，trim 后非空）；头像不问，默认由地址派生；不显示二维码、YOUR IDENTITY 徽标或语言/生物识别提示 | 输入昵称 + Start（1，昵称有效前不可用）；Back 回第 3 步（1，仅纠错） | 无 |
 
 - 首启总计：创建约 9 次交互、导入约 5 次（不含输入文字与系统权限弹窗）；不插入功能介绍、tour、tooltip 轮播。
-- 第 1 步不预选 Create 或 Import；点 Create 或 Import 直接进入第 2 步，没有 Continue。**2026-12-22 例外（仅 iOS）**：接受条款后首次点选创建/导入、且系统无线数据权限尚未作答（`cellularData=unknown`）时，先展示一次性应用内说明卡（「开启网络访问」，继续 / 稍后）；系统权限已作答（已授权/已拒绝）不显示此说明卡，直接进入本地流程。点「继续」关闭说明并调用既有 `core.networkProbe()`（不 await、不阻塞本地创建/导入，固定 `GET /v1/health`，无 body/鉴权/敏感参数，不开 `network_enable`、不登录、不建 WS、不注册 push）拉起系统无线数据弹窗；**无论探针结果如何都不显示「无法连接网络」中性失败层、不重复提醒，直接继续本地创建/导入**；点「稍后」不调用探针并直接继续本地流程；Android 不显示此说明、保持零网络。详见 `network-permission-ux.md` §14/§14.2。实现边界：说明卡为本次引导流程内存态、不跨进程持久化（强杀重开可能再次出现）；探针结果静默不上屏，无引导期失败层/重试/后台复检分支。
+- 第 1 步不预选 Create 或 Import；点 Create 或 Import 直接进入第 2 步，没有 Continue。**2026-12-22 最终口径（双端一致）**：引导期全程不弹任何权限提示、不做权限检查、不调用探针；旧 iOS 一次性说明卡（`OnboardingNetworkPrompt`）与 `cellularData` 判定已废止。创建/导入成功后默认进入空聊天列表，首次进入触发统一权限检查（无权限列表页；详见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)）。
 - 第 1 步把条款勾选与年龄说明放在底部，两张身份选项卡在上；未勾选时点卡弹同意框，确认后自动勾选并继续，取消则就地提示。
 - Done 页显示地址（KL 前缀）与昵称输入；另有一行「头像可以之后在设置里更换」的极简说明，不做引导；不显示二维码、YOUR IDENTITY 徽标或其他身份操作。
 - Done 页提供 Back 返回第 3 步本地密码页，保留已输入的两个密码字段（仅用于纠正输入错误；2026-12-16 用户确认）：若修正密码后 Continue，经 `vault_change_password` 以已提交密码为旧密码、新输入为新密码应用；失败留在第 3 步并提示，不静默丢弃。
@@ -982,7 +965,7 @@
 - Done 页不显示语言与生物识别提示；这些能力只在 Settings 内；不在首启收集生物识别。
 - 首启第 1 步同时展示数据使用说明（2026-12-07 已确认）：放在条款勾选上方，用一句 12px 说明写清收集了什么（聊天地址、昵称、头像、消息元数据、推送令牌）、给谁（自有中继；允许通知后推送令牌与平台发自有中继，仅用于通过 Apple Push Notification service（iOS）或 Google Firebase Cloud Messaging（Android）投递通用提醒）、为什么（投递消息与通知）、保留期（7 天或送达即删）；确认前不发起与身份无关的外部请求。
 - 通知权限不在首启强制弹出，也不在首次进入 Settings 或 App permissions 时弹框（**2026-12-07 已确认**；2026-12-20 收敛：未允许时按 §6.4 走 D31 门控请求或跳系统设置）；任何自动路径（含 `pushStatus` 读取、强/弱提示展示）都不弹系统框。core 提供推送命令时，按 §2.17：强推荐底部弹层每安装最多 1 次、主按钮走 D31 门控 `pushPrompt.setEnabled(true)` → `push_set_enabled`（未询问时由门控路径发起系统权限请求，不绕过门控直调 `requestNotificationPermission`），失败显示 `enableFailed`；次按钮/遮罩/返回只关闭并计第 1 次忽略 + 7 天冷却。弱提示在首次成功发/收消息与 App permissions 页出现，非模态、可关闭、不拦路，共用冷却/忽略次数/会话额度；undetermined 主按钮走 D31 门控，denied iOS 只给 Open Settings，Android 冷却结束可重试（D31 门控）+ Open Settings。设置内唯一手动入口为 Settings → App permissions（仅 Notifications 等系统权限行；页面不设应用级通知开关或分区）；能力缺失时不弹强/弱提示、系统权限行只读/回退。
-- 条款、隐私、社区准则文本随包内置；首启不发起与身份无关的外部请求。**2026-12-22 生效**：iOS 引导期唯一例外是上述用户明确点「继续」后的一次性 `GET /v1/health` 系统无线数据探针（冷启动静默请求仍禁止、不开启网络门、不登录/不建 WS/不注册 push；Android 仍零网络）；历史口径（2026-12-09）：引导期零网络、零权限申请。
+- 条款、隐私、社区准则文本随包内置；首启不发起与身份无关的外部请求。**2026-12-22 最终口径（覆盖旧 iOS 一次性说明卡/探针例外，历史条款已废止）**：引导期（创建/导入身份）双端全程零权限提示、零权限检查、不发起 `core.networkProbe()`；旧 `OnboardingNetworkPrompt` 说明卡与 `cellularData` 判定废止；创建/导入成功后默认进入空聊天列表，首次进入执行统一权限检查（无权限列表页；两次 `GET /v1/health` + 失败时直接系统通知弹窗 + 仍失败「开启网络访问」界面），详见 §6.4/§7.1 与 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)。历史口径（2026-12-09）：引导期零网络、零权限申请。
 - 年龄：分级 17+，首启不做年龄自述，只保留 “You must be 17 or older.”（2026-12-07 已确认）。
 
 ### 7.2 助记词抄写与校验
@@ -1103,7 +1086,7 @@
 - 账号删除默认只清本地；联网可选删服务端，签名提交先于本地擦除；离线只清本地。
 - 阶段一媒体（图片/语音）：客户端压缩/转码，服务端只存密文；媒体与消息同一 7 天 TTL，接收方 `media_ack` 后服务端删除。媒体契约 v3 已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`），core/服务端已实现（S6，2026-12-12）；`CONTRACT_VERSION` 以 [ipc-matrix](../contract/ipc-matrix.md) 为准（2026-12-16 起为 5），原型只演示 UI 状态。
 - 非会员发送媒体由服务端拒绝（`membership_required`）；客户端入口先做本地判定、可见但禁用，不进入选择器或录音；点击统一打开会员门槛说明弹窗（iOS FREE 显示说明 +「查看会员方案」→ 关闭弹窗 → 设置 Tab 会员页 /「暂不」；Android/桌面同文案 + `androidNote`/`desktopNote` + 单一「关闭」，无购买/恢复/价格/跳会员页），弹窗不加载商品、不发起购买/恢复；接收媒体不受限制。
-- 权限由系统持有：相册两端用系统照片选择器（PHPicker / Android Photo Picker）无需相册权限，普通说明行仅显示「使用系统照片选择器选择照片」+「无需授权」；相机/麦克风为系统权限，通知经 D31 门控申请；App 只读真实状态、由用户手势触发请求，被拒/受限后按平台打开本应用设置页/应用详情页（iOS 通知 16+ / Android 通知可打开通知设置页）；不承诺直达相机/麦克风开关，不使用私有 URL，不程序化改开关；权限页不展示网络行（0.3.40 起；底层联网门控保留）。返回前台重检并继续待办动作（2026-12-20 架构师口径）。
+- 权限由系统持有：相册两端用系统照片选择器（PHPicker / Android Photo Picker）无需相册权限，不占权限中心/统一检查页行、不请求整库权限；相机/麦克风为系统权限，通知经 D31 门控申请；App 只读真实状态、由用户手势触发请求，被拒/受限后按平台打开本应用设置页/应用详情页（iOS 通知 16+ / Android 通知可打开通知设置页）；不承诺直达相机/麦克风开关，不使用私有 URL，不程序化改开关；权限中心含无状态网络跳转行（Q9）且所有权限行统一二态已开启/未开启；统一检查无自定义权限列表页、不申请麦克风/相机/相册；返回前台重检并继续待办动作（2026-12-20 架构师口径 + 2026-12-22 最终定稿）。
 - 推送通用：无内容、无发件人、无类型、无条数、无会话 id；UI 不展示推送内容预览（首期）。
 - 会员绑定地址；商品为自动续订订阅：3 个月 US$105.99 / 12 个月 US$359.99，到期自动续订，可随时在商店订阅管理中取消，取消后当前周期内权益保留至到期。iOS 走 StoreKit、Android 走 Play Billing 订阅商品；Web/桌面不提供购买入口；Restore 与 Manage subscription 仅在 App Store / Google Play 可用；entitlement 以服务端为准；不在任何平台引导站外购买。
 - 首期单设备；新设备导入助记词接管身份，旧设备被登出；不做历史同步。
@@ -1136,9 +1119,9 @@
 | 消息请求接受/拒绝/举报 | 已实现；2026-12-17 高保真收尾阶段 2 已落码（Vera/bob 复核通过，待主 PM 提交） | accept、reject-and-block 确认、本地过滤折叠、preview 与 Report 已接线；阶段 2 补齐三列动作布局、过滤卡、引文 6 行截断、loading/error/empty 与安全区、离线写操作禁用而 Show 可用、确认框焦点与系统返回、错误/离线文案与重连探测；详见顶部阶段 2 实现状态 |
 | 会话内举报 ≤3 次点击 | 已实现 | 会话头菜单与长按消息可进 ReportSheet（分类即提交、默认不附明文） |
 | 媒体入口与会员门槛 | 已实现旧版（直达付费墙/inline notice）；**2026-12-21 方案 A 已确认，待共享 UI 排期实施** | ＋/麦克风；非会员入口可见但禁用；新定稿：统一说明型门槛弹窗，iOS FREE「查看会员方案」→ 关闭弹窗 → 设置 Tab 会员页，Android/桌面同文案 + `androidNote`/`desktopNote` + 单一「关闭」（无购买/恢复/价格/跳会员页），旧 `membersOnlyTitle/Body` inline notice 退役、`membersOnlyShort` 保留；排期：与导出短语优化一起排在 union 4409 批完成评审后由单一共享 UI 实现者串行实施，保留 `membershipI18n.ts`/`membership.css`/相关 tests 的 0.3.47 未提交改动，改动后跑全量 UI 测试 + bob/Rhea 复核，不动 `MembershipPage.tsx`/`membershipPurchase.ts`/`membershipState.ts` 逻辑；接收方不受限 |
-| App permissions 页（原 System permissions） | 已实现（0.3.32）；0.3.40 权限页移除网络行（底层联网门控保留） | 当前实现仍为 Media / Notifications 两组只读行 + 独立 Notifications 页；新口径（§6.4）：唯一权限中心入口，单张卡片普通权限列表（图标 + 权限名 + 右侧简短状态文字；可操作行 chevron；无 legend/footnote/胶囊/自造标签/副文案），iOS 通知/相册说明行/录音与麦克风/相机/Face ID，Android 通知/相册说明行/录音与麦克风/相机（不渲染 Face ID/网络；0.3.40 已落码）；相册仅「使用系统照片选择器选择照片」+「无需授权」；通知申请经 D31 门控，相机/麦克风未询问整行触发系统请求，其余未允许整行跳系统设置官方入口并返回自动重检；不设应用级通知开关/分区；移除 Settings 根页 Notifications 入口/页 |
+| App permissions 页（原 System permissions） | 已实现（0.3.32）；0.3.40 权限页移除网络行（底层联网门控保留） | 新口径（§6.4，2026-12-22 定稿）：唯一权限中心入口，单张卡片普通列表（图标 + 权限名 + 状态/动作文字；可操作行 chevron），iOS 通知/网络/录音与麦克风/相机/Face ID，Android 通知/网络/录音与麦克风/相机（不渲染 Face ID）；无相册行；所有权限行统一二态已开启/未开启（含 Face ID 二态 + 管理）；统一检查无自定义权限列表页（probe1 成功→系统通知弹窗(D31)→结束；失败→系统通知弹窗(D31)→probe2；成功→结束/失败→networkGuide→结束）；通知申请经 D31 门控，未开启行按内部状态触发系统授权或跳系统设置官方入口并返回自动重检；不设应用级通知开关/分区；移除 Settings 根页 Notifications 入口/页 |
 | 通知系统权限 | 旧实现已落码；**2026-12-20 权限中心 IA 收敛设计已完成，待共享 UI 改造** | 新口径（§2.17、§6.4）：Notifications 作为 App permissions 系统权限行，与 OS 真实状态一致（`getPermission("notifications")` / `pushStatus.permission` 同源），Not asked 且可请求且提供推送能力时整行走 D31 门控 `pushPrompt.setEnabled(true)`/`push_set_enabled`（不直接绕过门控弹系统框），其余未允许/不可请求状态整行跳系统通知设置页并返回重检；不再有独立 Notifications 页/根页行；不设应用级通知开关或分区；能力缺失不弹强/弱提示、不伪造开关 |
-| D31 推送提示 UI | 旧实现已落码；**2026-12-20 权限中心 IA 收敛设计已完成，待共享 UI 改造** | `pushPrompt.ts` 本地频控（`keel.pushPrompt.v1`）与能力探测保留；新口径（§2.17、高保真 §4）：强/弱提示为非设置页情境提示；强提示主按钮与弱提示 undetermined/Android 重试走现有 D31 门控 `push_set_enabled`/`pushPrompt.setEnabled(true)`（未询问时由门控路径发起系统权限请求，不绕过门控直调 `requestNotificationPermission`）；denied iOS 只给 Open Settings（打开系统通知设置页）；App permissions 页只保留系统权限行与只读说明行，不设应用级通知开关或分区；通知提示文案与隐私政策默认开启口径同步；能力缺失时不弹提示、系统权限行只读/回退 |
+| D31 推送提示 UI | 旧实现已落码；**2026-12-20 权限中心 IA 收敛设计已完成，待共享 UI 改造** | `pushPrompt.ts` 本地频控（`keel.pushPrompt.v1`）与能力探测保留；新口径（§2.17、高保真 §4）：强/弱提示为非设置页情境提示；强提示主按钮与弱提示 undetermined/Android 重试走现有 D31 门控 `push_set_enabled`/`pushPrompt.setEnabled(true)`（未询问时由门控路径发起系统权限请求，不绕过门控直调 `requestNotificationPermission`）；denied iOS 只给 Open Settings（打开系统通知设置页）；App permissions 页只保留系统权限行、无状态网络跳转行与 Face ID 行（无相册行/说明行；通知行二态已开启/未开启），不设应用级通知开关或分区；通知提示文案与隐私政策默认开启口径同步；能力缺失时不弹提示、系统权限行只读/回退 |
 | 图片消息（阶段一） | 已实现 | ≤10 MB（按明文）；JPEG/PNG/WebP；预览、发送中/取消、失败重试、全屏查看；接收加载/失败重试 |
 | 语音消息（阶段一） | 已实现 | M4A/AAC；按住录音、松手发送、上滑取消；自动发送上限、播放进度、麦克风拒绝引导 |
 | 拉黑/解除/黑名单 | 已实现 | 请求阶段拒绝即拉黑、BlockedAccounts 解除、会话头菜单 Block 入口均已接线 |
@@ -1186,7 +1169,7 @@
 | 10 | 请求语义 | New chat 两步：Step 1 `Continue` 前做地址精确查询，Step 2 收件人摘要仅短地址（`shortAddress` 既有口径），说明首条消息为 Message request 仅文字、对方接受后才能继续发送或添加媒体；待接受会话页显示等待说明且输入区禁用、附件不可用 |
 | 11 | Settings 分组（用户已确认） | 账号卡在顶部；4 组顺序 Membership → General → Security → Help & legal；会员行仅 `Free` / `Member until YYYY-MM-DD HH:mm`（PLUS）/ `处理中…`（FREE 层 PROCESSING），不显示价格，价格只在会员页；Help & legal 含 Support/Report abuse/Community guidelines/Terms/Privacy/About Keel；About 保留 Version/Licenses/What Keel is |
 | 12 | 条款入口可达性（0.3.10 同批复核项） | Settings → Help & legal 组内直接可达 Terms of Service / Privacy Policy / Community guidelines & reporting / About Keel；About 保留 Version / Licenses / What Keel is；首启第 1 步链接仍可达 Terms/Privacy/Community guidelines；法务正文 Android 0.3.9 已 PASS 不重验 |
-| 13 | 权限中心 / Notifications 能力探测 | Settings → General → App permissions（唯一权限中心入口，无独立 Notifications 行/页）：单张卡片普通权限列表（图标 + 权限名 + 右侧简短状态文字；可操作行 chevron；无 legend/footnote/胶囊/自造标签/长说明/副文案）；iOS 行集合通知、相册说明行、录音与麦克风、相机、Face ID（只读 + 管理）；Android 行集合通知、相册说明行、录音与麦克风、相机（不渲染 Face ID/网络；0.3.40 起权限页不展示网络行，底层联网门控保留）；相册仅「使用系统照片选择器选择照片」+「无需授权」，无请求/开关/跳转/Limited，不新增相册权限声明；通知 Not asked 在 push 能力可用时经 D31 受控路径 `pushSetEnabled(true)`/`push_set_enabled` 请求并同步 `push.enabled`（不绕过；能力缺失回退 `platform.requestPermission("notifications")`），相机/麦克风 Not asked 触发系统请求，其余未允许/不可请求整行跳系统设置官方入口并返回自动重检；不设应用级通知开关或分区；任何读取/提示不自动弹系统框（2026-12-20 收敛 + 架构师平台事实，待实现） |
+| 13 | 权限中心 / Notifications 能力探测 | Settings → General → App permissions（唯一权限中心入口，无独立 Notifications 行/页）：单张卡片普通权限列表（图标 + 权限名 + 右侧简短状态文字；可操作行 chevron；无 legend/footnote/胶囊/自造标签/长说明/副文案）；iOS 行集合通知、网络（无状态纯跳转）、录音与麦克风、相机、Face ID（二态 + 管理）；Android 行集合通知、网络（无状态纯跳转）、录音与麦克风、相机（不渲染 Face ID）；所有权限行统一二态已开启/未开启；无相册行；通知未开启时按内部状态经 D31 受控路径 `pushSetEnabled(true)`/`push_set_enabled` 请求并同步 `push.enabled`（不绕过；能力缺失回退 `platform.requestPermission("notifications")`），相机/麦克风 Not asked 触发系统请求，其余未允许/不可请求整行跳系统设置官方入口并返回自动重检；不设应用级通知开关或分区；任何读取/提示不自动弹系统框（2026-12-20 收敛 + 架构师平台事实，待实现） |
 | 14 | 既有非目标不变 | 无 FAB、无搜索、无群聊、无已读；改版不新增功能（无新展示面、无新弹层、无新 tab） |
 | 15 | 根因覆盖 | New 不再作为 tab；New chat 为 Chats 栈内全屏子页，页头真实返回；根页/子页页头规则在原型与共享 UI 逐页一致（根因写入 §1.1 规范） |
 
@@ -1228,7 +1211,7 @@
 1. 导航：移动端 2 tab（Chats / Settings）；Chats 根页页头 = 标题 + Lock now + New chat 主操作，无返回；Settings 根页仅标题、无返回。
 2. 会话页与 New chat：全屏子页隐藏底部 tab；New chat 页头返回 step-aware（Step 2 回 Step 1，Step 1 回 Chats）；两步向导（Step 1 Find address → Step 2 Send message）与首条消息请求语义（短地址收件人摘要 + `Send request` + 等待说明 + Chats `Pending` 行）。
 3. 空态与地址入口：Chats 空态 `New chat` + `Share your address`；New chat Step 1 底部 `Share your address` 替代块；二者只跳账号页既有 Copy / Show QR（返回对应来源；New chat 返回 Step 1 保留草稿），空态/New 本身不展示完整地址或二维码。
-4. Settings 4 组（Membership / General / Security / Help & legal）、账号卡顶部、会员行仅 `Free` / `Member until YYYY-MM-DD HH:mm`（PLUS）/ `处理中…`（FREE 层 PROCESSING）（无价格，价格只在会员页）、General 移除独立 Notifications 行、App permissions 为唯一权限中心入口（单张卡片普通权限列表：图标 + 权限名 + 右侧简短状态文字，可操作行 chevron；相册仅一句说明 + 无需授权；无 legend/footnote/胶囊/自造标签；未允许点击按 §6.4 触发系统请求或跳系统设置并返回重检；不设应用级通知开关或分区，2026-12-20 收敛）、Terms/Privacy 在 Help & legal 而 About 保留 Version / Licenses / What Keel is。
+4. Settings 4 组（Membership / General / Security / Help & legal）、账号卡顶部、会员行仅 `Free` / `Member until YYYY-MM-DD HH:mm`（PLUS）/ `处理中…`（FREE 层 PROCESSING）（无价格，价格只在会员页）、General 移除独立 Notifications 行、App permissions 为唯一权限中心入口（单张卡片普通权限列表：图标 + 权限名 + 状态/动作文字，可操作行 chevron；无相册行；所有权限行统一二态已开启/未开启；含无状态网络行（仅权限中心）；统一检查无自定义权限列表页；无 legend/footnote/胶囊/自造标签；未开启点击按 §6.4 触发系统请求或跳系统设置并返回重检；不设应用级通知开关或分区，2026-12-20 收敛）、Terms/Privacy 在 Help & legal 而 About 保留 Version / Licenses / What Keel is。
 5. 词表：`Chats` / `Settings` / `New chat` / `Find address` / `Send message` / `Continue` / `Send request` / `Message requests`；既有非目标不变（无 FAB、搜索、群聊、已读、新功能）。
 6. 首启：Done 必填昵称、导入页词数 helper/隐私说明、Done Back 等最新首启口径与上面的 Back 期望样式。
 

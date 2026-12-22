@@ -459,13 +459,26 @@ test("App permissions is the complete permission center", () => {
   assert.ok(!settings.includes("perm-note"));
   assert.match(settings, /t\.settings\.permissions/);
   assert.match(settings, /t\.permission\.action\.manage/);
-  assert.match(settings, /t\.permission\.photos\.pickerNote/);
-  assert.match(settings, /t\.permission\.status\.noPermission/);
+  assert.match(settings, /t\.permission\.notificationsOn/);
+  assert.match(settings, /t\.permission\.notificationsOff/);
+  assert.ok(!settings.includes("t.permission.status"));
+  assert.match(settings, /t\.permission\.network\.title/);
+  assert.match(settings, /t\.permission\.network\.openSettings/);
+  assert.match(settings, /t\.permission\.network\.pathIos/);
+  assert.match(settings, /t\.permission\.network\.pathAndroid/);
+  assert.match(settings, /isPermissionOn\(/);
+  assert.match(settings, /isPermissionRowClickable\(/);
+  assert.ok(!settings.includes("permission.status"));
+  assert.ok(!settings.includes("permissionStatusLabel"));
+  assert.match(settings, /row\.kind === "network"/);
   assert.ok(!settings.includes("perm-section-head"));
   assert.ok(!settings.includes("perm-section-title"));
   assert.ok(!settings.includes("t.permission.info"));
-  assert.ok(!settings.includes("permission.network"));
+  assert.ok(!settings.includes("permission.photos"));
+  assert.ok(!settings.includes("noPermission"));
   assert.ok(!settings.includes("permission.cellularData"));
+  assert.ok(!settings.includes('getPermission("network")'));
+  assert.ok(!settings.includes('getPermission("photos")'));
   assert.ok(!settings.includes("systemManaged"));
   assert.ok(!settings.includes("perm-legend"));
   assert.ok(!settings.includes("permission-footnote"));
@@ -614,12 +627,26 @@ test("the four groups and their labels exist in both locales", () => {
       t.settings.autoLockValue(240),
       t.settings.permissions,
       t.permission.notifications,
-      t.permission.photos.name,
-      t.permission.photos.pickerNote,
+      t.permission.notificationsOn,
+      t.permission.notificationsOff,
+      t.permission.network.title,
+      t.permission.network.openSettings,
+      t.permission.network.pathIos,
+      t.permission.network.pathAndroid,
       t.permission.microphone,
       t.permission.camera,
       t.permission.faceId,
-      t.permission.status.noPermission,
+      t.permissionSetup.checkingNetwork,
+      t.permissionSetup.checkingNetworkHint,
+      t.permissionSetup.checkingNetworkAgain,
+      t.permissionSetup.networkTitle,
+      t.permissionSetup.networkBody,
+      t.permissionSetup.iosPath,
+      t.permissionSetup.androidPath,
+      t.permissionSetup.openSettings,
+      t.permissionSetup.retry,
+      t.permissionSetup.later,
+      t.permissionSetup.stillOffline,
       t.permission.banner.updated("Camera"),
       t.permission.banner.returnedAllowed("Camera"),
       t.permission.banner.returnedStillOff("Camera"),

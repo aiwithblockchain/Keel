@@ -20,7 +20,9 @@ import {
   type ContactNoteSetRequest,
   type ContactNoteSetResponse,
   type ConversationListResponse,
+  type ConversationLocalDeleteResponse,
   type ConversationMarkReadResponse,
+  type ConversationPreferenceResponse,
   type ConversationSummary,
   type CoreInitResponse,
   type DirectoryLookupRequest,
@@ -319,6 +321,9 @@ export function createDevCoreClient(): DevCoreClient {
       : { acceptedVersion: TERMS_VERSION, acceptedAt: termsAcceptedAt }),
   });
   const conversations = devConversations();
+  // Deleted chats keep their accepted row/profile/note but stay hidden until a
+  // new message in either direction returns them to the normal group.
+  const hiddenConversations = new Set<string>();
   const requests = devRequests();
   const blocked = devBlocked();
   // Local profile and per-peer notes (§3). Memory only: the dev shell has no
@@ -389,6 +394,7 @@ export function createDevCoreClient(): DevCoreClient {
     duressPassword = null;
     preview = null;
     conversations.length = 0;
+    hiddenConversations.clear();
     requests.length = 0;
     blocked.length = 0;
     messageStore.clear();
@@ -969,17 +975,128 @@ export function createDevCoreClient(): DevCoreClient {
       if (!unlocked) {
         throw { code: "VAULT_LOCKED" } satisfies CommandError;
       }
-      return { conversations: conversations.map((row) => ({ ...row })) };
+      return {
+        conversations: conversations
+          .filter(
+            (row) =>
+              !hiddenConversations.has(row.address.toLowerCase()) &&
+              row.relation !== "blocked",
+          )
+          .map((row) => ({ ...row })),
+      };
     },
 
     async conversationMarkRead(
       address: string,
     ): Promise<ConversationMarkReadResponse> {
-      const row = conversations.find((candidate) => candidate.address === address);
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      const row = conversations.find(
+        (candidate) => candidate.address.toLowerCase() === address.toLowerCase(),
+      );
       if (row) {
         row.unread = 0;
+        row.markedUnread = false;
       }
       return { address, unread: 0 };
+    },
+
+    async conversationPinSet(
+      address: string,
+      pinned: boolean,
+    ): Promise<ConversationPreferenceResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      const peer = normalizePeer(address);
+      const row = conversations.find(
+        (candidate) => candidate.address.toLowerCase() === peer,
+      );
+      if (!row) {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      row.pinned = pinned;
+      if (pinned) {
+        row.folded = false;
+      }
+      return {
+        address: row.address,
+        pinned: row.pinned === true,
+        folded: row.folded === true,
+        markedUnread: row.markedUnread === true,
+      };
+    },
+
+    async conversationFoldSet(
+      address: string,
+      folded: boolean,
+    ): Promise<ConversationPreferenceResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      const peer = normalizePeer(address);
+      const row = conversations.find(
+        (candidate) => candidate.address.toLowerCase() === peer,
+      );
+      if (!row) {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      row.folded = folded;
+      if (folded) {
+        row.pinned = false;
+      }
+      return {
+        address: row.address,
+        pinned: row.pinned === true,
+        folded: row.folded === true,
+        markedUnread: row.markedUnread === true,
+      };
+    },
+
+    async conversationMarkedUnreadSet(
+      address: string,
+      markedUnread: boolean,
+    ): Promise<ConversationPreferenceResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      const peer = normalizePeer(address);
+      const row = conversations.find(
+        (candidate) => candidate.address.toLowerCase() === peer,
+      );
+      if (!row) {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      row.markedUnread = markedUnread;
+      return {
+        address: row.address,
+        pinned: row.pinned === true,
+        folded: row.folded === true,
+        markedUnread: row.markedUnread === true,
+      };
+    },
+
+    async conversationLocalDelete(
+      address: string,
+    ): Promise<ConversationLocalDeleteResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      const peer = normalizePeer(address);
+      const row = conversations.find(
+        (candidate) => candidate.address.toLowerCase() === peer,
+      );
+      if (!row) {
+        return { address };
+      }
+      row.unread = 0;
+      row.pinned = false;
+      row.folded = false;
+      row.markedUnread = false;
+      hiddenConversations.add(peer);
+      messageStore.delete(row.address);
+      return { address: row.address };
     },
 
     async requestList(): Promise<RequestListResponse> {
@@ -1536,6 +1653,17 @@ export function createDevCoreClient(): DevCoreClient {
         (row) => row.address === request.to,
       );
       if (conversation) {
+        const returned =
+          hiddenConversations.delete(conversation.address.toLowerCase()) ||
+          hiddenConversations.delete(request.to.toLowerCase());
+        if (returned) {
+          conversation.unread = 0;
+          conversation.pinned = false;
+          conversation.folded = false;
+          conversation.markedUnread = false;
+        } else {
+          conversation.markedUnread = false;
+        }
         conversation.lastMessageAt = sentAt;
         conversation.lastPreview = request.text;
       } else {

@@ -263,7 +263,7 @@ test("Attach photo sheet replaces the old popover and keeps permission/membershi
   assert.match(attach, /role="menuitem"/);
   assert.match(attach, /t\.chat\.attachLibrary/);
   assert.match(attach, /t\.chat\.attachCamera/);
-  assert.match(attach, /permissionHint\(\s*attachPermissions\.photos,\s*t\.chat\.attachLibraryHint/);
+  assert.match(attach, /<span className="sub">\{t\.chat\.attachLibraryHint\}<\/span>/);
   assert.match(attach, /permissionHint\(\s*attachPermissions\.camera,\s*t\.chat\.attachCameraHint/);
   assert.match(
     attach,
@@ -284,7 +284,9 @@ test("Attach photo sheet replaces the old popover and keeps permission/membershi
     chat,
     /\$\{t\.settings\.permissionRestricted\} — \$\{t\.settings\.permissionOpenSettings\}/,
   );
-  assert.match(chat, /platform\s*\.getPermission\(kind\)/);
+  assert.match(chat, /platform\s*\.getPermission\("camera"\)/);
+  assert.ok(!chat.includes('getPermission("photos")'));
+  assert.ok(!chat.includes("attachPermissions.photos"));
   assert.match(chat, /planPickedImages/);
   assert.match(chat, /mediaGateAllows\(\)/);
   assert.match(chat, /useDialogFocus\(\s*attachMenu,/);

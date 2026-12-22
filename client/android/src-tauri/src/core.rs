@@ -28,8 +28,9 @@ use keel_contracts::media::{
 };
 use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
-    ContactNoteSetResponse, ConversationListResponse, ConversationMarkReadResponse,
-    ConversationSummary, DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
+    ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
+    ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
+    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
     MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
     MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
     NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
@@ -2763,6 +2764,60 @@ impl CoreState {
         tauri::async_runtime::spawn_blocking(move || service.conversation_mark_read(&address))
             .await
             .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_pin_set(
+        &self,
+        address: String,
+        pinned: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.conversation_pin_set(&address, pinned))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_fold_set(
+        &self,
+        address: String,
+        folded: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.conversation_fold_set(&address, folded))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_marked_unread_set(
+        &self,
+        address: String,
+        marked_unread: bool,
+    ) -> Result<ConversationPreferenceResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            service.conversation_marked_unread_set(&address, marked_unread)
+        })
+        .await
+        .map_err(|_| error::internal())?
+    }
+
+    pub async fn conversation_local_delete(
+        &self,
+        address: String,
+    ) -> Result<ConversationLocalDeleteResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        let cleanup = self.inner.received_cleanup_context();
+        let (response, media_ids) = tauri::async_runtime::spawn_blocking(move || {
+            service.conversation_local_delete_with_media_cleanup(&address)
+        })
+        .await
+        .map_err(|_| error::internal())??;
+        if !media_ids.is_empty() {
+            if let Some((dir, gate, epoch)) = cleanup {
+                crate::media::received::enqueue_received_cleanup(dir, gate, epoch, media_ids);
+            }
+        }
+        Ok(response)
     }
 
     pub async fn sync_pull(
@@ -9765,6 +9820,283 @@ mod tests {
             })
             .unwrap();
         (dir, inner, clock, events)
+    }
+
+    fn test_peer_address(entropy: u8) -> String {
+        let mnemonic = Mnemonic::from_entropy(&[entropy; 16]).expect("peer mnemonic");
+        let key = keel_core::keys::comm_key(&mnemonic).expect("peer comm key");
+        keel_core::address::of_key(&key).expect("peer address")
+    }
+
+    #[test]
+    fn conversation_preference_commands_forward_to_messaging() {
+        let (dir, inner, _clock, _events) = imported_core("conversation-prefs-forward");
+        let inner = Arc::new(inner);
+        inner.messaging_events.set_core(Arc::downgrade(&inner));
+        let peer = test_peer_address(0x2A);
+        let state = CoreState {
+            inner: Arc::clone(&inner),
+        };
+
+        let pinned = tauri::async_runtime::block_on(
+            state.conversation_pin_set(peer.clone(), true),
+        )
+        .expect("pin");
+        assert_eq!(pinned.address, peer);
+        assert!(pinned.pinned && !pinned.folded && !pinned.marked_unread);
+
+        let marked = tauri::async_runtime::block_on(
+            state.conversation_marked_unread_set(peer.clone(), true),
+        )
+        .expect("marked unread");
+        assert_eq!(marked.address, peer);
+        assert!(marked.pinned && !marked.folded && marked.marked_unread);
+
+        let folded = tauri::async_runtime::block_on(
+            state.conversation_fold_set(peer.clone(), true),
+        )
+        .expect("fold");
+        assert_eq!(folded.address, peer);
+        assert!(!folded.pinned && folded.folded && folded.marked_unread);
+
+        let deleted = tauri::async_runtime::block_on(
+            state.conversation_local_delete(peer.clone()),
+        )
+        .expect("local delete");
+        assert_eq!(deleted.address, peer);
+
+        let invalid = tauri::async_runtime::block_on(
+            state.conversation_pin_set("not-an-address".to_owned(), true),
+        )
+        .expect_err("invalid address rejected");
+        assert_eq!(invalid.code, ErrorCode::InvalidInput);
+
+        clear_messaging_slot(&state.inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conversation_local_delete_cleans_received_media_for_peer_only() {
+        let (dir, inner, _clock, _events) = imported_core("conversation-delete-media");
+        let inner = Arc::new(inner);
+        inner.messaging_events.set_core(Arc::downgrade(&inner));
+        let peer = test_peer_address(0x2A);
+        let other = test_peer_address(0x2B);
+        let plain = test_peer_address(0x2C);
+        let link_peer = test_peer_address(0x2F);
+        let db_path = inner.messaging_db_path().expect("db path");
+        let db = MessageDb::open(&db_path).expect("seed db");
+        let (_, received) = nl2_seed_message(
+            &db,
+            &dir,
+            &peer,
+            "m-delete-a",
+            Some("media-delete-a"),
+            1,
+            None,
+        )
+        .expect("seed peer media");
+        let (_, other_received) = nl2_seed_message(
+            &db,
+            &dir,
+            &other,
+            "m-delete-b",
+            Some("media-delete-b"),
+            2,
+            None,
+        )
+        .expect("seed other media");
+        assert!(
+            nl2_seed_message(&db, &dir, &plain, "m-delete-plain", None, 3, None).is_none()
+        );
+        let (_, link_received) = nl2_seed_message(
+            &db,
+            &dir,
+            &link_peer,
+            "m-delete-link",
+            Some("media-delete-link"),
+            4,
+            None,
+        )
+        .expect("seed link peer media");
+        drop(db);
+        assert!(received.exists());
+        assert!(other_received.exists());
+        assert!(link_received.exists());
+        #[cfg(unix)]
+        let (link_target, link_entry) = {
+            let target = write_file(&dir.join("outside-received-target.png"), b"keep");
+            let entry = dir
+                .join(MEDIA_ROOT_DIR)
+                .join(MEDIA_SHELL_DIR)
+                .join(MEDIA_RECEIVED_DIR)
+                .join("received-media-delete-link.png");
+            std::os::unix::fs::symlink(&target, &entry).expect("symlink");
+            (target, entry)
+        };
+
+        let state = CoreState {
+            inner: Arc::clone(&inner),
+        };
+        let deleted = tauri::async_runtime::block_on(
+            state.conversation_local_delete(peer.clone()),
+        )
+        .expect("local delete");
+        assert_eq!(deleted.address, peer);
+        assert!(
+            nl2_wait_until(Duration::from_secs(2), || !received.exists()),
+            "peer received copy must be removed"
+        );
+        assert!(other_received.exists(), "other peer received copy preserved");
+
+        let service = inner.messaging().expect("service");
+        assert!(!nl2_message_alive(service.db(), "m-delete-a"));
+        assert!(nl2_message_alive(service.db(), "m-delete-b"));
+
+        let plain_deleted = tauri::async_runtime::block_on(
+            state.conversation_local_delete(plain.clone()),
+        )
+        .expect("delete without media ids");
+        assert_eq!(plain_deleted.address, plain);
+        assert!(!nl2_message_alive(service.db(), "m-delete-plain"));
+
+        let link_deleted = tauri::async_runtime::block_on(
+            state.conversation_local_delete(link_peer.clone()),
+        )
+        .expect("delete link peer");
+        assert_eq!(link_deleted.address, link_peer);
+        assert!(
+            nl2_wait_until(Duration::from_secs(2), || !link_received.exists()),
+            "regular received copy removed"
+        );
+        #[cfg(unix)]
+        {
+            assert!(link_target.exists(), "symlink target untouched");
+            assert!(
+                link_entry.symlink_metadata().is_ok(),
+                "symlink entry neither followed nor removed"
+            );
+        }
+        assert!(!nl2_message_alive(service.db(), "m-delete-link"));
+
+        clear_messaging_slot(&state.inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conversation_local_delete_cleanup_failures_do_not_fail_committed_delete() {
+        let (dir, inner, _clock, _events) = imported_core("conversation-delete-media-failures");
+        let inner = Arc::new(inner);
+        inner.messaging_events.set_core(Arc::downgrade(&inner));
+        let peer_fail = test_peer_address(0x2D);
+        let peer_epoch = test_peer_address(0x2E);
+        let db_path = inner.messaging_db_path().expect("db path");
+        let db = MessageDb::open(&db_path).expect("seed db");
+        let (_, fail_received) = nl2_seed_message(
+            &db,
+            &dir,
+            &peer_fail,
+            "m-delete-fail",
+            Some("media-delete-fail"),
+            1,
+            None,
+        )
+        .expect("seed fail peer");
+        let (_, epoch_received) = nl2_seed_message(
+            &db,
+            &dir,
+            &peer_epoch,
+            "m-delete-epoch",
+            Some("media-delete-epoch"),
+            2,
+            None,
+        )
+        .expect("seed epoch peer");
+        drop(db);
+        let received_dir = dir
+            .join(MEDIA_ROOT_DIR)
+            .join(MEDIA_SHELL_DIR)
+            .join(MEDIA_RECEIVED_DIR);
+        let state = CoreState {
+            inner: Arc::clone(&inner),
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let original = std::fs::metadata(&received_dir)
+                .expect("received metadata")
+                .permissions();
+            std::fs::set_permissions(&received_dir, std::fs::Permissions::from_mode(0o500))
+                .expect("read-only received");
+            let enforced = std::fs::write(received_dir.join("probe.tmp"), b"x").is_err();
+            if enforced {
+                let deleted = tauri::async_runtime::block_on(
+                    state.conversation_local_delete(peer_fail.clone()),
+                )
+                .expect("delete despite cleanup failure");
+                assert_eq!(deleted.address, peer_fail);
+                let flush = temp_dir("conversation-delete-flush");
+                let sentinel = flush.join("received-sentinel.jpg");
+                std::fs::write(&sentinel, b"x").expect("sentinel");
+                let epoch = crate::media::capture_storage_epoch(&inner.gate).expect("epoch");
+                crate::media::received::enqueue_received_cleanup(
+                    flush.clone(),
+                    Arc::clone(&inner.gate),
+                    epoch,
+                    vec!["sentinel".to_owned()],
+                );
+                assert!(nl2_wait_until(Duration::from_secs(2), || !sentinel.exists()));
+                let service = inner.messaging().expect("service");
+                assert!(!nl2_message_alive(service.db(), "m-delete-fail"));
+                assert!(fail_received.exists(), "failed cleanup leaves the received copy");
+                let _ = std::fs::remove_dir_all(&flush);
+            } else {
+                let _ = tauri::async_runtime::block_on(
+                    state.conversation_local_delete(peer_fail.clone()),
+                )
+                .expect("delete");
+            }
+            std::fs::set_permissions(&received_dir, original).expect("restore permissions");
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tauri::async_runtime::block_on(
+                state.conversation_local_delete(peer_fail.clone()),
+            )
+            .expect("delete");
+        }
+
+        let media_lock = crate::media::received::received_lock("media-delete-epoch");
+        let guard = media_lock.lock().expect("media lock");
+        let deleted = tauri::async_runtime::block_on(
+            state.conversation_local_delete(peer_epoch.clone()),
+        )
+        .expect("delete despite cleanup epoch move");
+        assert_eq!(deleted.address, peer_epoch);
+        {
+            let lease = inner.gate.maintenance_lease().expect("lease");
+            lease.bump_epoch();
+        }
+        drop(guard);
+        let flush = temp_dir("conversation-delete-epoch-flush");
+        let sentinel = flush.join("received-sentinel.jpg");
+        std::fs::write(&sentinel, b"x").expect("sentinel");
+        let epoch = crate::media::capture_storage_epoch(&inner.gate).expect("epoch");
+        crate::media::received::enqueue_received_cleanup(
+            flush.clone(),
+            Arc::clone(&inner.gate),
+            epoch,
+            vec!["sentinel".to_owned()],
+        );
+        assert!(nl2_wait_until(Duration::from_secs(2), || !sentinel.exists()));
+        let service = inner.messaging().expect("service");
+        assert!(!nl2_message_alive(service.db(), "m-delete-epoch"));
+        assert!(epoch_received.exists(), "moved epoch leaves the received copy");
+        let _ = std::fs::remove_dir_all(&flush);
+
+        clear_messaging_slot(&state.inner);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

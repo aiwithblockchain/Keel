@@ -39,7 +39,15 @@ import { useCore } from "./CoreProvider.tsx";
 import { exportClipboardCleanup } from "./exportSecret.ts";
 import { LockScreen } from "./LockScreen.tsx";
 import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
+import { PermissionSetup } from "./PermissionSetup.tsx";
 import { Onboarding } from "./Onboarding.tsx";
+import { createPermissionSetup } from "./permissionSetup.ts";
+import {
+  clearPermissionGuideState,
+  permissionGuideStore,
+  readPermissionGuideState,
+  writePermissionGuidePending,
+} from "./permissionGuideStore.ts";
 import { ScanOverlay } from "./ScanOverlay.tsx";
 import { SessionEndedScreen } from "./SessionEndedScreen.tsx";
 import { TermsGate } from "./TermsGate.tsx";
@@ -50,6 +58,7 @@ import {
   notifyNetworkReady,
   registerNetworkPermission,
   subscribeNetworkFailure,
+  type NetworkAutoPromptStore,
 } from "./networkPermission.ts";
 import { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
 import {
@@ -153,6 +162,40 @@ const RESUME_STATUS_DELAY_MS = 1500;
  * the shell never reports readiness.
  */
 const UI_EVENTS_READY_TIMEOUT_MS = 1000;
+
+const NETWORK_AUTO_PROMPT_KEY = "keel.networkAutoPrompt.v1";
+
+function createLocalNetworkAutoPromptStore(): NetworkAutoPromptStore {
+  let storage: Storage | null = null;
+  try {
+    storage = globalThis.localStorage ?? null;
+  } catch {
+    storage = null;
+  }
+  return {
+    spent() {
+      try {
+        return storage?.getItem(NETWORK_AUTO_PROMPT_KEY) === "1";
+      } catch {
+        return false;
+      }
+    },
+    spend() {
+      try {
+        storage?.setItem(NETWORK_AUTO_PROMPT_KEY, "1");
+      } catch {
+        // Storage failures degrade to the in-memory process guard.
+      }
+    },
+    clear() {
+      try {
+        storage?.removeItem(NETWORK_AUTO_PROMPT_KEY);
+      } catch {
+        // Storage failures degrade to the in-memory process guard.
+      }
+    },
+  };
+}
 
 /**
  * The nearest ancestor that can scroll vertically, or null. SVG and other
@@ -414,8 +457,7 @@ export function KeelApp({
 
   // The neutral "can't connect" machine. Its probe decides only how a failed
   // network need is presented; login results, error codes and the outbox keep
-  // their own paths. iOS exposes a restricted snapshot as an internal hint;
-  // Android has none, so a failed probe is a plain unreachable.
+  // their own paths. It is suspended while the unified setup layer is active.
   const networkPermission = useMemo(
     () =>
       createNetworkPermission({
@@ -431,39 +473,10 @@ export function KeelApp({
             return null;
           }
         },
-        readRestricted: async () => {
-          try {
-            const state = await platform.getPermission("cellularData");
-            if (!state.supported) {
-              return null;
-            }
-            if (state.status === "restricted" || state.status === "denied") {
-              return true;
-            }
-            return state.status === "granted" ? false : null;
-          } catch {
-            return null;
-          }
-        },
-        wirelessPromptPending: async () => {
-          if (platform.kind !== "ios") {
-            return false;
-          }
-          try {
-            // iOS first-use wireless-data prompt: cellularData reads unknown
-            // until the user answers. Wi-Fi-only iPads also stay unknown
-            // permanently (environment observation; no shell change): the
-            // automatic dialog stays suppressed there, while Retry and the
-            // foreground recheck still work.
-            const state = await platform.getPermission("cellularData");
-            return state.supported && state.status === "unknown";
-          } catch {
-            return false;
-          }
-        },
+        autoPromptStore: createLocalNetworkAutoPromptStore(),
         onReady: notifyNetworkReady,
       }),
-    [core, platform],
+    [core],
   );
   const networkPermissionView = useSyncExternalStore(
     networkPermission.subscribe,
@@ -520,6 +533,8 @@ export function KeelApp({
   // The banner speaks for a signed-in session only; a logged-out shell has no
   // relay link to report on.
   const sessionView = useSessionView();
+  const sessionAddressRef = useRef<string | null>(null);
+  sessionAddressRef.current = sessionView.address ?? null;
   const sessionInvalidation = useSessionInvalidation();
   const sessionInvalidated = sessionInvalidation !== null;
   const [pageVisible, setPageVisible] = useState(true);
@@ -618,6 +633,7 @@ export function KeelApp({
   }, []);
 
   const resetPromptForUninitialized = useCallback(() => {
+    clearPermissionGuideState();
     resetPushPromptState();
     const fresh = defaultPushPromptState();
     promptStateRef.current = fresh;
@@ -843,6 +859,69 @@ export function KeelApp({
     ],
   );
 
+  const permissionSetup = useMemo(
+    () =>
+      createPermissionSetup({
+        probe: async () => {
+          const probe = core.networkProbe;
+          if (typeof probe !== "function") {
+            return false;
+          }
+          try {
+            return (await probe.call(core)).reachable === true;
+          } catch {
+            return false;
+          }
+        },
+        getAddress: () => sessionAddressRef.current,
+        guideStore: permissionGuideStore,
+        platformKind: platform.kind,
+        pushControlsSupported: pushSupported,
+        readPushStatus: () => refreshPushStatus(),
+        readPlatformPermission: (kind) => platform.getPermission(kind),
+        requestPlatformPermission: (kind) =>
+          platform.requestPermission(kind),
+        setPushEnabled: (enabled) => setPushEnabled(enabled),
+        openAppSettings: (target) => platform.openAppSettings(target),
+        readPushPromptState: () => promptStateRef.current,
+        writePushPromptState: (next) => applyPromptState(next),
+      }),
+    [
+      applyPromptState,
+      core,
+      platform,
+      pushSupported,
+      refreshPushStatus,
+      setPushEnabled,
+    ],
+  );
+  const permissionSetupView = useSyncExternalStore(
+    permissionSetup.subscribe,
+    permissionSetup.getView,
+    permissionSetup.getView,
+  );
+  const permissionSetupActive = permissionSetupView.active;
+
+  useEffect(() => {
+    if (permissionSetupActive) {
+      networkPermission.suspend();
+    } else {
+      networkPermission.resume();
+    }
+  }, [networkPermission, permissionSetupActive]);
+
+  useEffect(() => {
+    let lastActive = platform.getAppState() === "active";
+    const stop = platform.subscribeAppState((state) => {
+      const active = state === "active";
+      if (active && !lastActive) {
+        void permissionSetup.appActive();
+      }
+      lastActive = active;
+    });
+    return stop;
+  }, [permissionSetup, platform]);
+
   const dismissStrongPrompt = useCallback(() => {
     if (strongBusyRef.current) {
       return;
@@ -953,7 +1032,9 @@ export function KeelApp({
         // shared session view (soft locks keep it).
         clearSessionView();
         // The lock closes any "can't connect" dialog and forgets the current
-        // judgment; the once-per-process prompt stays spent.
+        // judgment; the once-per-process prompt stays spent. The setup marker
+        // stays pending so the same address resumes from probe1.
+        permissionSetup.setupCancel();
         networkPermission.reset();
         dispatch({ type: "app-locked", reason: payload.reason });
         void reconcile();
@@ -972,6 +1053,7 @@ export function KeelApp({
             .then((session) => session.address ?? null)
             .catch(() => null),
         );
+        permissionSetup.setupCancel();
         dispatch({ type: "soft-locked" });
         void reconcile();
       }),
@@ -991,7 +1073,7 @@ export function KeelApp({
         stop();
       }
     };
-  }, [core, reconcile, networkPermission]);
+  }, [core, reconcile, networkPermission, permissionSetup]);
 
   // Single source for the signed-in address: boot read, every session event
   // (its payload carries no address), and the unlock effect below. Pages only
@@ -1107,10 +1189,36 @@ export function KeelApp({
   // permission dialog).
   weakPromptEnvRef.current = {
     unlocked: unlockedNow,
-    networkOpen: !networkFailed && !networkPermissionView.dialogOpen,
+    networkOpen:
+      !networkFailed &&
+      !networkPermissionView.dialogOpen &&
+      !permissionSetupActive,
     appActive: appActiveState,
     pageVisible,
   };
+
+  useEffect(() => {
+    if (!unlockedNow || !mainSurfaceReady || permissionSetupActive) {
+      return;
+    }
+    const marker = readPermissionGuideState();
+    const address = sessionAddressRef.current;
+    if (
+      marker === null ||
+      marker.state !== "pending" ||
+      !address ||
+      marker.address !== address
+    ) {
+      return;
+    }
+    void permissionSetup.setupStart();
+  }, [
+    mainSurfaceReady,
+    permissionSetup,
+    permissionSetupActive,
+    sessionView.address,
+    unlockedNow,
+  ]);
 
   // Incremental inbound sync runs whenever the vault is unlocked; screens
   // refetch through the list commands when the returned tick advances.
@@ -1120,10 +1228,25 @@ export function KeelApp({
     if (unlockedNow) {
       void networkGate.enterHome();
       void refreshSessionView(core);
-      // Trigger ① runs beside the first login, never before or instead of it.
-      void networkPermission.start();
+      const marker = readPermissionGuideState();
+      const address = sessionAddressRef.current;
+      const setupPending =
+        marker !== null &&
+        marker.state === "pending" &&
+        (address === null || marker.address === address);
+      if (!setupPending) {
+        // Trigger ① runs beside the first login, never before or instead of it.
+        void networkPermission.start();
+      }
     }
-  }, [unlockedNow, networkGate, core, networkPermission]);
+  }, [
+    unlockedNow,
+    networkGate,
+    core,
+    networkPermission,
+    permissionSetupActive,
+    sessionView.address,
+  ]);
 
   // D31: refresh push_status once the vault is unlocked and the network gate
   // is usable. Errors fail closed silently; there is no prompt from here.
@@ -1220,6 +1343,7 @@ export function KeelApp({
     homeVisible &&
     !networkFailed &&
     !networkPermissionView.dialogOpen &&
+    !permissionSetupActive &&
     mainSurfaceReady &&
     termsRecord !== null &&
     !termsGateVisible(termsRecord) &&
@@ -1253,6 +1377,7 @@ export function KeelApp({
         vaultUi.lock !== null ||
         deleteGateBlocking ||
         networkPermissionView.dialogOpen ||
+        permissionSetupActive ||
         termsRecord === null ||
         termsGateVisible(termsRecord))
     ) {
@@ -1262,6 +1387,7 @@ export function KeelApp({
     deleteGateBlocking,
     finishStrongPrompt,
     networkPermissionView.dialogOpen,
+    permissionSetupActive,
     strongOpen,
     termsRecord,
     vaultUi.lock,
@@ -1616,6 +1742,7 @@ export function KeelApp({
     sessionView.loggedIn &&
     pageVisible &&
     !networkPermissionView.dialogOpen &&
+    !permissionSetupActive &&
     !(homeVisible && networkFailed);
 
   // Page-level pull-to-retry: the banner only reports status, and a downward
@@ -1705,6 +1832,7 @@ export function KeelApp({
     abortOutbox("logout");
     clearVoicePlayed();
     clearSessionView();
+    permissionSetup.setupCancel();
     networkPermission.reset();
     setNetworkFailed(false);
     setTermsDeleteOpen(false);
@@ -1724,6 +1852,7 @@ export function KeelApp({
     connectionMonitor,
     finishStrongPrompt,
     networkPermission,
+    permissionSetup,
     stopScan,
   ]);
 
@@ -1960,7 +2089,8 @@ export function KeelApp({
     termsDeleteOpen ||
     scanActive ||
     strongOpen ||
-    networkPermissionView.dialogOpen;
+    networkPermissionView.dialogOpen ||
+    permissionSetupActive;
   const edgeSwipeAllowed = deriveEdgeSwipeAllowed({
     supported: edgeSwipeRuntime.supported,
     ready: boot === "ready",
@@ -2023,6 +2153,8 @@ export function KeelApp({
    */
   function resetAfterErase() {
     onboardingCreatedRef.current = false;
+    permissionSetup.setupCancel();
+    clearPermissionGuideState();
     setDeleteGate({ kind: "idle" });
     syncCursor.clear();
     discardOutbox();
@@ -2280,8 +2412,9 @@ export function KeelApp({
             setTermsRecord(record);
             return record;
           }}
-          onComplete={() => {
+          onComplete={(address) => {
             onboardingCreatedRef.current = false;
+            writePermissionGuidePending(address);
             // A brand-new vault never inherits an in-process outbox.
             discardOutbox();
             dispatch({ type: "explicit-unlock" });
@@ -2331,6 +2464,8 @@ export function KeelApp({
             // A duress wipe erased the vault: nothing may carry into the
             // next one (same reset as `resetAfterErase`).
             onboardingCreatedRef.current = false;
+            permissionSetup.setupCancel();
+            clearPermissionGuideState();
             discardOutbox();
             resetPromptForUninitialized();
             clearSessionInvalidation();
@@ -2382,7 +2517,7 @@ export function KeelApp({
           addressFocusRequest={addressFocusRequest}
           vaultInteractive={unlockedNow}
           pushPrompt={pushPromptController}
-          modalOpen={strongOpen}
+          modalOpen={strongOpen || permissionSetupActive}
           onMainSurfaceChange={setMainSurfaceReady}
           onEdgeSwipeRouteChange={handleEdgeSwipeRouteChange}
         />
@@ -2393,6 +2528,7 @@ export function KeelApp({
       !locked &&
       vault === "unlocked" &&
       !scanActive &&
+      !permissionSetupActive &&
       networkPermissionView.dialogOpen ? (
         <NetworkUnreachableDialog
           t={t}
@@ -2400,6 +2536,11 @@ export function KeelApp({
           onLater={() => networkPermission.dismiss()}
         />
       ) : null}
+      <PermissionSetup
+        setup={permissionSetup}
+        t={t}
+        platformKind={platform.kind}
+      />
       {scanActive ? (
         <ScanOverlay
           t={t}

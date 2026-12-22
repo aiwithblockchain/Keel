@@ -213,6 +213,12 @@ export interface ConversationSummary {
   peerAvatarSource: AvatarSource;
   /** Local-only note for this peer; never leaves the device. */
   peerNote?: string;
+  /** Local-only pin preference; mutually exclusive with folded. */
+  pinned?: boolean;
+  /** Local-only fold preference; mutually exclusive with pinned. */
+  folded?: boolean;
+  /** Local-only manual unread marker. */
+  markedUnread?: boolean;
 }
 
 export interface ConversationListResponse {
@@ -222,6 +228,36 @@ export interface ConversationListResponse {
 export interface ConversationMarkReadResponse {
   address: string;
   unread: number;
+}
+
+export interface ConversationPinSetRequest {
+  address: string;
+  pinned: boolean;
+}
+
+export interface ConversationFoldSetRequest {
+  address: string;
+  folded: boolean;
+}
+
+export interface ConversationMarkedUnreadSetRequest {
+  address: string;
+  markedUnread: boolean;
+}
+
+export interface ConversationLocalDeleteRequest {
+  address: string;
+}
+
+export interface ConversationPreferenceResponse {
+  address: string;
+  pinned: boolean;
+  folded: boolean;
+  markedUnread: boolean;
+}
+
+export interface ConversationLocalDeleteResponse {
+  address: string;
 }
 
 export interface SyncPullRequest {

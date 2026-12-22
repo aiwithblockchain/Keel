@@ -69,7 +69,7 @@ targets:
           - UIInterfaceOrientationPortrait
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
-        CFBundleShortVersionString: 0.3.48
+        CFBundleShortVersionString: 0.3.52
         CFBundleVersion: "1"
         # Mirrors src-tauri/Info.ios.plist so regenerating the project keeps the
         # placeholder that messaging.rs expands at build time.
@@ -100,6 +100,7 @@ targets:
         LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
       groups: [app]
     dependencies:
       - framework: libapp.a

@@ -193,10 +193,17 @@ impl MediaFiles {
             .unwrap_or(false)
     }
 
-    /// Best-effort removal; a vanished file is success.
-    pub(crate) fn remove(&self, relative: &str) {
-        if let Ok(path) = self.resolve(relative) {
-            let _ = fs::remove_file(path);
+    /// Best-effort removal; a vanished file is success. Returns false when
+    /// the relative path is invalid or the file cannot be deleted so callers
+    /// can log the failure and leave cleanup to the orphan sweep.
+    pub(crate) fn remove(&self, relative: &str) -> bool {
+        let Ok(path) = self.resolve(relative) else {
+            return false;
+        };
+        match fs::remove_file(path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
         }
     }
 
@@ -707,6 +714,22 @@ mod tests {
         assert_eq!(files.load(&rel).expect("load"), vec![1, 2, 3]);
         files.remove(&rel);
         assert!(!files.exists(&rel));
+    }
+
+    #[test]
+    fn remove_reports_failures_and_vanished_is_success() {
+        let dir = TestDir::new("remove-outcome");
+        let files = store(&dir);
+        let rel = sent_rel("upload-remove");
+        files.store(&rel, &[1, 2, 3]).expect("store");
+        assert!(files.remove(&rel));
+        assert!(!files.exists(&rel));
+        assert!(files.remove(&rel), "a vanished file is success");
+        assert!(!files.remove("sent/../recv/x.ct"));
+
+        let blocked = files.root.join(RECV_DIR).join("media-dir.ct");
+        fs::create_dir_all(&blocked).expect("dir");
+        assert!(!files.remove(&recv_rel("media-dir")));
     }
 
     #[test]

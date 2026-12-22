@@ -157,7 +157,7 @@ fn checkpoint_wal_guarded(db: &MessageDb, gate: &Arc<StorageGate>, epoch: u64) {
     });
 }
 
-fn log_cleanup_failure(stage: &'static str, count: usize) {
+pub(crate) fn log_cleanup_failure(stage: &'static str, count: usize) {
     #[cfg(debug_assertions)]
     keel_core::log::write(format_args!(
         "{{\"m\":\"cleanup\",\"stage\":\"{stage}\",\"count\":{count}}}"
@@ -170,7 +170,7 @@ fn log_cleanup_failure(stage: &'static str, count: usize) {
 /// log failures only after releasing any storage gate/media locks. Leftovers
 /// stay unreferenced in the kernel temp dir and are cleared by the next lock
 /// hook or startup `prepare_temp_dir`.
-fn remove_temp_paths(paths: &[PathBuf]) -> usize {
+pub(crate) fn remove_temp_paths(paths: &[PathBuf]) -> usize {
     let mut failed = 0usize;
     for path in paths {
         match std::fs::remove_file(path) {
@@ -182,7 +182,7 @@ fn remove_temp_paths(paths: &[PathBuf]) -> usize {
     failed
 }
 
-fn log_temp_delete_failures(failed: usize) {
+pub(crate) fn log_temp_delete_failures(failed: usize) {
     if failed > 0 {
         log_cleanup_failure("temp_delete_failed", failed);
     }
@@ -328,6 +328,11 @@ fn cleanup_boundary_rows_in_tx(
     limit: i64,
 ) -> Result<CleanupBatch, DbError> {
     let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    // NextLogin clears manual unread marks while preserving pin, fold and
+    // hidden/delete state; run it even when there are no message rows.
+    transaction
+        .execute("UPDATE conversation_prefs SET marked_unread = 0", [])
+        .map_err(DbError::Sqlite)?;
     let watermark_value = match *watermark {
         Some(value) => value,
         None => {

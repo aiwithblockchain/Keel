@@ -1,5 +1,7 @@
 # iOS 引导期单说明卡全面设计评审（2026-12-22）
 
+> **被 2026-12-22 用户口述定稿取代**：新的权限与引导期网络重设计（[`_meta/permission-redesign-20261222.md`](../../_meta/permission-redesign-20261222.md)）废止本文件评审的引导期「开启网络访问」说明卡与 `cellularData` 判定方案；引导期全程不弹任何权限提示、不做权限检查，改为首次进入空聊天列表后的统一权限检查。新设计见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md) / [`permission-redesign-20261222.md`](permission-redesign-20261222.md) 与高保真 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html) 第 0 节。本文件仅保留为历史记录，不再作为实现口径。
+
 > 范围：全面重评 iOS 引导创建/导入阶段的网络提示方案；只做设计评审与文档同步，不改源码、不构建、不 commit/push。评审依据：2026-12-22 用户两条口径——①「在正式开始登录系统、开始聊天之前的创建和导入账号阶段，提示一次就行，没有必要重复提醒，毕竟这个阶段我们不需要网络，创建账号是不需要网络的」；②引导期仅保留一个说明卡：仅当系统无线数据权限尚未作答（`cellularData=unknown`）且接受条款后首次选择创建/导入时显示，已授权/已拒绝不显示自家提示，点「继续」仅触发一次探针拉起系统弹窗、无论结果如何不阻塞本地流程，点「稍后」不探针直接本地流程，引导期彻底移除「无法连接网络」中性失败层，由解锁后既有 `networkPermission` 中性层处理。
 > 设计技能：`ui-ux-pro-max`（`--domain ux`：Confirmation Dialogs、Focus States、Heading Clarity、Error Messages；`--stack react`：Manage focus properly、semantic HTML）。只读核对：`OnboardingNetworkPrompt.tsx`、`onboardingNetworkPrompt.ts`、`NetworkUnreachableDialog.tsx`、`Onboarding.tsx`、`networkPermission.ts`、`i18n.ts`、`styles.css`、`crates/keel-session/src/messaging/probe.rs`、`client/ios/src-tauri/src/permissions.rs`。不读取/传播任何真实种子或截图内容。
 

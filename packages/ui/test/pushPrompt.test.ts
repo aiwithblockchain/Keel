@@ -676,7 +676,7 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   );
   assert.match(
     keel,
-    /weakPromptEnvRef\.current = \{\s*unlocked: unlockedNow,\s*networkOpen: !networkFailed && !networkPermissionView\.dialogOpen,\s*appActive: appActiveState,\s*pageVisible,\s*\};/,
+    /weakPromptEnvRef\.current = \{\s*unlocked: unlockedNow,\s*networkOpen:\s*!networkFailed &&\s*!networkPermissionView\.dialogOpen &&\s*!permissionSetupActive,\s*appActive: appActiveState,\s*pageVisible,\s*\};/,
   );
   // Strong candidate requires loaded, non-pending terms and no blocking
   // network dialog; an open sheet closes (without ignore) on those blockers.
@@ -685,13 +685,14 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   assert.ok(candidateStart > 0 && candidateEnd > candidateStart);
   const candidateBlock = keel.slice(candidateStart, candidateEnd);
   assert.match(candidateBlock, /!networkPermissionView\.dialogOpen &&/);
+  assert.match(candidateBlock, /!permissionSetupActive &&/);
   assert.match(
     candidateBlock,
     /termsRecord !== null &&\s*!termsGateVisible\(termsRecord\) &&/,
   );
   assert.match(
     keel,
-    /strongOpen &&\s*\(vaultUi\.vault !== "unlocked" \|\|\s*vaultUi\.lock !== null \|\|\s*deleteGateBlocking \|\|\s*networkPermissionView\.dialogOpen \|\|\s*termsRecord === null \|\|\s*termsGateVisible\(termsRecord\)\)/,
+    /strongOpen &&\s*\(vaultUi\.vault !== "unlocked" \|\|\s*vaultUi\.lock !== null \|\|\s*deleteGateBlocking \|\|\s*networkPermissionView\.dialogOpen \|\|\s*permissionSetupActive \|\|\s*termsRecord === null \|\|\s*termsGateVisible\(termsRecord\)\)/,
   );
   // Settings reads push_status on the App permissions page entry/resume; the
   // D31 notification row is the only outbound request path and the rejected
@@ -1118,7 +1119,7 @@ test("App permissions has no rejected in-app preference section", () => {
     "footnote",
     "hint",
     "context",
-    "network",
+    "photos",
     "cellularData",
     "info",
   ] as const) {
@@ -1126,8 +1127,9 @@ test("App permissions has no rejected in-app preference section", () => {
     assert.ok(!(banned in zh.permission), `zh permission.${banned}`);
   }
   for (const permission of [en.permission, zh.permission]) {
-    assert.ok(!("systemManaged" in permission.status));
-    assert.ok("noPermission" in permission.status);
+    assert.ok(!("status" in permission));
+    assert.ok(!("noPermission" in permission));
+    assert.ok("network" in permission);
   }
   assert.ok(!("appPermissions" in en.settings));
   assert.ok(!("appPermissions" in zh.settings));
@@ -1340,7 +1342,7 @@ test("D44 prompt surfaces clear stale errors only on authoritative push refresh"
         /permissionErrorSourceRef\.current = "action";\s*setPermissionError\(t\.settings\.actionFailed\);/g,
       ) ?? []
     ).length,
-    5,
+    7,
   );
   assert.match(
     settings,
@@ -1450,21 +1452,15 @@ test("D44 permission read success preserves action error when push refresh fails
   assert.equal(error, "");
 });
 
-test("permission center status copy stays short and plain", () => {
-  const en = STRINGS.en.permission.status;
-  const zh = STRINGS["zh-Hans"].permission.status;
-  assert.equal(en.granted, "Allowed");
-  assert.equal(zh.granted, "已允许");
-  assert.equal(en.notDetermined, "Not asked");
-  assert.equal(zh.notDetermined, "未询问");
-  assert.equal(en.denied, "Denied");
-  assert.equal(zh.denied, "已拒绝");
-  assert.equal(en.restricted, "Restricted");
-  assert.equal(zh.restricted, "受限");
-  assert.ok(!("checkInSettings" in en));
-  assert.ok(!("checkInSettings" in zh));
-  assert.ok(!("noAppPermission" in en));
-  assert.ok(!("noAppPermission" in zh));
+test("permission center status copy is two-state in both locales", () => {
+  const en = STRINGS.en.permission;
+  const zh = STRINGS["zh-Hans"].permission;
+  assert.equal(en.notificationsOn, "On");
+  assert.equal(zh.notificationsOn, "已开启");
+  assert.equal(en.notificationsOff, "Off");
+  assert.equal(zh.notificationsOff, "未开启");
+  assert.ok(!("status" in en));
+  assert.ok(!("status" in zh));
   assert.ok(!("hint" in STRINGS.en.permission));
   assert.ok(!("hint" in STRINGS["zh-Hans"].permission));
 });

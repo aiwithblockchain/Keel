@@ -73,6 +73,11 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
     backRouter.dispatch(false);
   };
 
+  // Dev-only in-memory camera/microphone permissions so the unified setup
+  // page and permission center can be exercised without a native bridge.
+  let cameraStatus: "notDetermined" | "granted" | "denied" = "notDetermined";
+  let microphoneStatus: "notDetermined" | "granted" | "denied" =
+    "notDetermined";
   let appStateAttached = false;
   let backAttached = false;
 
@@ -91,16 +96,44 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
         return readNotificationPermission();
       }
     },
-    // Permission center before the dev adapter is wired to a real browser/OS
-    // capability: only notifications exists here; camera/photos/microphone and
-    // the settings-only kinds report unsupported so the UI hides them.
+    // Dev shim: notifications mirror the browser permission; camera and
+    // microphone are in-memory stubs for the unified setup and permission
+    // center. Photos, Face ID and other settings-only kinds stay unsupported.
     async getPermission(kind) {
       if (kind === "notifications") {
         return notificationPermissionState();
       }
+      if (kind === "camera" || kind === "microphone") {
+        const status =
+          kind === "camera" ? cameraStatus : microphoneStatus;
+        return {
+          kind,
+          status,
+          supported: true,
+          canRequest: status === "notDetermined",
+        };
+      }
       return { kind, status: "unknown", supported: false, canRequest: false };
     },
     async requestPermission(kind) {
+      if (kind === "camera") {
+        cameraStatus = "granted";
+        return {
+          kind,
+          status: cameraStatus,
+          supported: true,
+          canRequest: false,
+        };
+      }
+      if (kind === "microphone") {
+        microphoneStatus = "granted";
+        return {
+          kind,
+          status: microphoneStatus,
+          supported: true,
+          canRequest: false,
+        };
+      }
       if (kind !== "notifications") {
         return { kind, status: "unknown", supported: false, canRequest: false };
       }

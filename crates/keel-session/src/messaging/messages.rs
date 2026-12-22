@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
+use super::conversations::{deleted_through_server_seq, note_new_activity};
 use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded_db_error};
 use super::events::MessagingEvent;
 use super::http;
@@ -911,6 +912,12 @@ impl MessagingService {
             .db
             .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
+                let seq = i64::try_from(server_seq).unwrap_or(i64::MAX);
+                if seq <= deleted_through_server_seq(&transaction, &from)? {
+                    advance_inbound_cursor(&transaction, server_seq)?;
+                    commit_guarded(transaction, guard, epoch)?;
+                    return Ok(false);
+                }
                 let local_seq: i64 = transaction.query_row(
                     "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
                     [],
@@ -988,6 +995,7 @@ impl MessagingService {
                          VALUES (?1, 'requested', ?2) ON CONFLICT(peer) DO NOTHING",
                         rusqlite::params![from, i64::try_from(now).unwrap_or(i64::MAX)],
                     )?;
+                    note_new_activity(&transaction, &from)?;
                 }
                 // Upsert the peer's last-seen profile in the same transaction.
                 // `updated_at` is the message `sent_at`; a strictly newer frame
@@ -1046,6 +1054,12 @@ impl MessagingService {
             .db
             .with_connection_guarded(self.gate(), epoch, |connection, guard| {
                 let transaction = connection.transaction()?;
+                let seq = i64::try_from(server_seq).unwrap_or(i64::MAX);
+                if seq <= deleted_through_server_seq(&transaction, peer)? {
+                    advance_inbound_cursor(&transaction, server_seq)?;
+                    commit_guarded(transaction, guard, epoch)?;
+                    return Ok(false);
+                }
                 let local_seq: i64 = transaction.query_row(
                     "SELECT COALESCE(MAX(local_seq), 0) + 1 FROM messages",
                     [],
@@ -1452,6 +1466,7 @@ impl MessagingService {
                         return Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
                     }
                 }
+                note_new_activity(&transaction, peer)?;
                 commit_guarded(transaction, guard, epoch)
             })
             .map_err(|error| guarded_db_error("insert_outgoing", error))

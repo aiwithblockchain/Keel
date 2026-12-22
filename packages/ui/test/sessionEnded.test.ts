@@ -111,6 +111,7 @@ test("entering invalidated unmounts AppTabs and clears root overlays and effects
     /abortOutbox\("logout"\);/,
     /clearVoicePlayed\(\);/,
     /clearSessionView\(\);/,
+    /permissionSetup\.setupCancel\(\);/,
     /networkPermission\.reset\(\);/,
     /setNetworkFailed\(false\);/,
     /setTermsDeleteOpen\(false\);/,
@@ -131,7 +132,7 @@ test("entering invalidated unmounts AppTabs and clears root overlays and effects
   );
   assert.match(
     keel,
-    /\{!sessionInvalidated &&\s*!deleteGateBlocking &&\s*!locked &&\s*vault === "unlocked" &&\s*!scanActive &&\s*networkPermissionView\.dialogOpen \? \(/,
+    /\{!sessionInvalidated &&\s*!deleteGateBlocking &&\s*!locked &&\s*vault === "unlocked" &&\s*!scanActive &&\s*!permissionSetupActive &&\s*networkPermissionView\.dialogOpen \? \(/,
   );
   assert.match(keel, /\{scanActive \? \(\s*<ScanOverlay/);
   assert.match(

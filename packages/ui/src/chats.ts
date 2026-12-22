@@ -1,5 +1,6 @@
 import {
   isKnownMessageKind,
+  type ConversationPreferenceResponse,
   type ConversationSummary,
   type Message,
   type Relation,
@@ -62,18 +63,68 @@ export function unreadLabel(count: number): string {
   return count > 99 ? "99+" : String(count);
 }
 
+/** Which list group an accepted conversation belongs to. Pending rows stay
+ * in the normal group; pin wins over fold only for malformed summaries. */
+export type ConversationGroup = "pinned" | "normal" | "folded";
+
+export function conversationGroup(
+  conversation: Pick<ConversationSummary, "relation" | "pinned" | "folded">,
+): ConversationGroup {
+  if (conversation.relation !== "accepted") {
+    return "normal";
+  }
+  if (conversation.pinned === true) {
+    return "pinned";
+  }
+  if (conversation.folded === true) {
+    return "folded";
+  }
+  return "normal";
+}
+
+export type ConversationRowState = "realUnread" | "markedUnread" | "read";
+
 /**
- * The one source for the Chats tab badge: pending requests plus every
- * conversation's unread count. The list rows read the same conversations, so
- * a refresh clears both together.
+ * Row emphasis: a real kernel unread always wins over the local manual mark,
+ * matching the rule that a new message replaces a manual unread marker.
+ */
+export function conversationRowState(
+  conversation: Pick<ConversationSummary, "unread" | "markedUnread">,
+): ConversationRowState {
+  if (conversationUnread(conversation.unread) > 0) {
+    return "realUnread";
+  }
+  return conversation.markedUnread === true ? "markedUnread" : "read";
+}
+
+/**
+ * The one source for the Chats tab badge: pending requests plus non-folded
+ * conversations' unread counts. Folded unread counts only in the folded group
+ * header, so folding a chat removes it from the tab badge.
  */
 export function totalUnread(
   conversations: readonly ConversationSummary[],
   requestCount: number,
 ): number {
   return conversations.reduce(
-    (total, conversation) => total + conversationUnread(conversation.unread),
+    (total, conversation) =>
+      conversationGroup(conversation) === "folded"
+        ? total
+        : total + conversationUnread(conversation.unread),
     conversationUnread(requestCount),
+  );
+}
+
+/** Aggregate real unread inside the folded group (manual marks never count). */
+export function foldedUnreadCount(
+  conversations: readonly ConversationSummary[],
+): number {
+  return conversations.reduce(
+    (total, conversation) =>
+      conversationGroup(conversation) === "folded"
+        ? total + conversationUnread(conversation.unread)
+        : total,
+    0,
   );
 }
 
@@ -107,6 +158,26 @@ export function conversationSubtitle(
   newMessageLabel: string,
 ): string {
   return unread > 0 ? newMessageLabel : "";
+}
+
+export interface ConversationRowLabels {
+  newMessage: string;
+  markedUnread: string;
+}
+
+/** Second line for the list row: fixed unread copy or the manual-unread mark. */
+export function conversationRowSubtitle(
+  conversation: Pick<ConversationSummary, "unread" | "markedUnread">,
+  labels: ConversationRowLabels,
+): string {
+  const state = conversationRowState(conversation);
+  if (state === "realUnread") {
+    return labels.newMessage;
+  }
+  if (state === "markedUnread") {
+    return labels.markedUnread;
+  }
+  return "";
 }
 
 /**
@@ -231,6 +302,121 @@ export function sortConversations(
   conversations: readonly ConversationSummary[],
 ): ConversationSummary[] {
   return [...conversations].sort((a, b) => activityOf(b) - activityOf(a));
+}
+
+export interface ConversationGroups {
+  pinned: ConversationSummary[];
+  normal: ConversationSummary[];
+  folded: ConversationSummary[];
+}
+
+/** Pinned → normal → folded, each group activity-sorted; empty groups stay empty. */
+export function groupConversations(
+  conversations: readonly ConversationSummary[],
+): ConversationGroups {
+  const pinned: ConversationSummary[] = [];
+  const normal: ConversationSummary[] = [];
+  const folded: ConversationSummary[] = [];
+  for (const conversation of conversations) {
+    const group = conversationGroup(conversation);
+    if (group === "pinned") {
+      pinned.push(conversation);
+    } else if (group === "folded") {
+      folded.push(conversation);
+    } else {
+      normal.push(conversation);
+    }
+  }
+  return {
+    pinned: sortConversations(pinned),
+    normal: sortConversations(normal),
+    folded: sortConversations(folded),
+  };
+}
+
+/** Local optimistic preference updates; pin and fold clear each other. */
+export function pinConversation(
+  conversation: ConversationSummary,
+  pinned: boolean,
+): ConversationSummary {
+  return {
+    ...conversation,
+    pinned,
+    ...(pinned ? { folded: false } : {}),
+  };
+}
+
+export function foldConversation(
+  conversation: ConversationSummary,
+  folded: boolean,
+): ConversationSummary {
+  return {
+    ...conversation,
+    folded,
+    ...(folded ? { pinned: false } : {}),
+  };
+}
+
+export function markConversationUnread(
+  conversation: ConversationSummary,
+  markedUnread: boolean,
+): ConversationSummary {
+  return { ...conversation, markedUnread };
+}
+
+export function applyConversationPreferences(
+  conversation: ConversationSummary,
+  preference: ConversationPreferenceResponse,
+): ConversationSummary {
+  return {
+    ...conversation,
+    pinned: preference.pinned,
+    folded: preference.folded,
+    markedUnread: preference.markedUnread,
+  };
+}
+
+export function applyConversationMarkRead(
+  conversation: ConversationSummary,
+  unread: number,
+): ConversationSummary {
+  return {
+    ...conversation,
+    unread: conversationUnread(unread),
+    markedUnread: false,
+  };
+}
+
+export interface ConversationOptimism {
+  patch?: Partial<
+    Pick<
+      ConversationSummary,
+      "pinned" | "folded" | "markedUnread" | "unread"
+    >
+  >;
+  removed?: boolean;
+}
+
+/**
+ * Re-applies in-flight optimistic mutations over a fresh kernel list so a
+ * background refresh cannot flash the old row state before the command lands.
+ */
+export function applyConversationOptimism(
+  conversations: readonly ConversationSummary[],
+  optimism: ReadonlyMap<string, ConversationOptimism>,
+): ConversationSummary[] {
+  if (optimism.size === 0) {
+    return [...conversations];
+  }
+  const next: ConversationSummary[] = [];
+  for (const conversation of conversations) {
+    const entry = optimism.get(conversation.address.toLowerCase());
+    if (entry?.removed) {
+      continue;
+    }
+    next.push(entry?.patch ? { ...conversation, ...entry.patch } : conversation);
+  }
+  return next;
 }
 
 function activityOf(conversation: ConversationSummary): number {
@@ -403,6 +589,27 @@ export function newClientId(): string | null {
   return null;
 }
 
+export type ConversationListPhase =
+  | "session"
+  | "loading"
+  | "error"
+  | "ready"
+  | "empty";
+
+/**
+ * Keeps the list phase aligned with the row count after optimistic deletion
+ * and failure rollback. Loader-owned phases stay untouched.
+ */
+export function chatsPhaseForCount(
+  phase: ConversationListPhase,
+  count: number,
+): ConversationListPhase {
+  if (phase !== "ready" && phase !== "empty") {
+    return phase;
+  }
+  return count > 0 ? "ready" : "empty";
+}
+
 /**
  * Pending push-wake state machine for the Chats list. A wake that arrives
  * while the list is still loading/session/error is remembered and replayed
@@ -412,6 +619,7 @@ export function newClientId(): string | null {
 export function isPushWakeReadyPhase(phase: string): boolean {
   return phase === "ready" || phase === "empty";
 }
+
 /**
  * The Chats list is interactive enough for a strong prompt only when its tab
  * root is actually active and the list finished its cold-start/session load

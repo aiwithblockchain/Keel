@@ -4,7 +4,7 @@
 
 > **2026-12-22 对话列表左滑操作（覆盖本文旧「行只点击进入、不做滑动/长按」条款）**：CH-00 会话行支持左滑四动作（置顶/取消置顶、未读/已读、折叠/取消折叠、删除）与长按/右键/Shift+F10 底部动作面板；左滑/全滑永不直接删除，删除必须点删除动作后在确认弹层确认（默认焦点取消）；Pending/Request expired 行不支持；分组为置顶组→普通组→底部已折叠组；折叠非拉黑，不提供关系级忽略；删除清本机消息/媒体/接收副本/草稿/outbox 与 pin/fold/marked_unread，保留 accepted 关系与联系人资料，不通知对方不删服务端，删除后本机不再显示该好友入口直到对方新消息或用其地址重新发起（仅降噪用折叠）；离线可执行本地动作。完整规格见 [chats-swipe-actions-ux-20261222.md](chats-swipe-actions-ux-20261222.md) 与 [chats-swipe-actions-hifi-20261222.html](chats-swipe-actions-hifi-20261222.html)。本文原型文件已删除，仅保留历史流转记录并同步交互口径。
 
-> **2026-12-20 权限中心高保真与术语更新（覆盖本文旧独立 Notifications 入口、旧四态与旧“不可深链”口径）**：Settings 根页移除独立 `Notifications / 通知` 行与子页；`App permissions / 应用权限` 为唯一权限中心，按系统设置普通列表呈现：单张卡片、每行图标 + 权限名 + 右侧简短状态文字（已允许/未询问/已拒绝/受限/未知；英文 Allowed/Not asked/Denied/Restricted/Unknown），可操作行带 chevron；无 legend/footnote/胶囊/自造标签/长说明/副文案，不设应用级通知开关或分区。iOS 行：通知（经 D31 门控申请）、相册说明行、录音与麦克风、相机、Face ID（只读 + 管理）；Android 行：通知、相册说明行、录音与麦克风、相机（不渲染 Face ID/网络；0.3.40 起两端权限页均不展示网络行，底层联网门控保留）。**相册两端用系统照片选择器（PHPicker / Android Photo Picker），无需/不存在相册系统权限，仅普通说明行「使用系统照片选择器选择照片」+「无需授权」，无请求/开关/跳转/Limited**；未允许行按平台官方入口跳转（不承诺直达相机/麦克风开关，禁用私有 URL），返回 App 自动重检。D31 强/弱提示变体见高保真 §4。高保真见 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html)，交互基线以 [ui.md](ui.md) §2.17 / §6.4 为准。面向用户术语统一为 **自毁密码 / Self-destruct password**（原旧称谓停用；内部 duress 不改）；ST-04 行名同步。
+> **2026-12-20 权限中心高保真与术语更新（2026-12-22 定稿覆盖）**：Settings 根页移除独立 `Notifications / 通知` 行与子页；`App permissions / 应用权限` 为唯一权限中心。**2026-12-22 最终口径**：删除相册行，新增无状态「网络 / Network」纯跳转行（位于新消息通知之后、录音与麦克风之前；右侧「前往设置 / Open Settings」+ chevron，点击 `openAppSettings("app")`）；所有权限行统一二态「已开启 / 未开启」（Face ID 二态 + 管理）；**统一检查无任何自定义权限列表页**（probe1 成功→系统通知权限弹窗(D31)→结束；失败→直接系统通知权限弹窗(D31)→probe2；成功→结束；仍失败→「开启网络访问」界面→结束；麦克风/相机/相册只在真正使用时弹系统授权）；统一检查流程在创建/导入成功首次进入空聊天列表后执行；详见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)、[`permission-redesign-20261222.md`](permission-redesign-20261222.md) 与 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html)。
 >
 > **2026-12-20 原型已按用户指示删除**：`prototype/`（旧 `prototype/index.html`、README、assets）已删除，避免与最新高保真混淆误用；本文保留为历史操作与流转记录，不再提供可交互原型文件。会员页 v4 设计以 [membership-hifi-20261220.md](membership-hifi-20261220.md)（v4，2026-12-21）、[membership-free-hifi-20261221.html](membership-free-hifi-20261221.html)、[membership-hifi-20261220.html](membership-hifi-20261220.html) 与 [ui.md](ui.md) §6.3 为准（实现交接 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md)）；权限中心以 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html) 与 `ui.md` §6.4 为准；其他界面以 [ui.md](ui.md) 为设计基线。
 >
@@ -48,8 +48,8 @@
 | CH-06 | Block confirm | 确认拉黑（标题 `Block this person?`，四句后果，`Block` / `Cancel`，默认焦点 Cancel） | CH-08 会话菜单 | Block → 拉黑并回 CH-00；Cancel → CH-02 | 确认 / 取消 / 提交中 `Blocking…` / 失败就地 `role="alert"` |
 | CH-07 | Report receipt | 顶栏 `Report received` + ghost `Close`；卡片两行 `dock-row`：`Report ID` / `Received at`（标签左、值右）+ 说明 + 主按钮 `Done`（C-4 实现与原型对齐，同层替换 Report 面板） | CH-04 提交成功 | `Done` / Close → 原页 | 成功；同时拉黑失败显示 `--danger` 提示但保留回执（不伪装失败或成功） |
 | CH-08 | Conversation menu | 会话级 Quiet Dock 菜单：身份卡（头像 + 昵称 + 短地址）、`View contact`、`Copy address`、`Report conversation`、`Block` / 已拉黑态 `Unblock`（2026-12-17 入口迁移后**不含** `Disappearing messages`） | CH-02 顶部 ⋯ | View contact → CH-12；Copy address → toast `Address copied.`；Report → CH-04；Block → CH-06；Unblock → toast 后留在/返回；关闭 → CH-02 | 正常 / 已拉黑（显示 Unblock）/ 操作失败 |
-| CH-09 | Attach photo sheet | Quiet Dock 底部面板：`Photo library`（副标题 `JPEG, PNG or WebP`，权限拒绝/受限时 `Denied — Open Settings`）与 `Take a photo`（副标题 `Camera`）；隐私与 10 MB / ≤9 / 7 天说明 | CH-02 ＋ | 相册（已允许）→ CH-09a；拍照（已允许）→ CH-10；权限流程 → CH-14；关闭 → CH-02 | 正常 / 权限拒绝或受限副标题 / 会员禁用态（虚线边 + Brass 点） |
-| CH-09a | Choose photos | 多选图片（最多 9 张）；不合法文件（>10 MB / 非 JPEG·PNG·WebP）与超 9 张就地 `role="alert"` 报错、不选中 | CH-09 Photo library（已允许） | 选 1 张 → `Preview photo` → CH-10；选 2–9 张 → `Add N photos to send` 直接入队并回 CH-02（toast `N photos added to send queue`）；关闭 → CH-02 | 多选选中（✓ + `aria-pressed`）/ 不合法或超 9 提示 / 空选择禁用 |
+| CH-09 | Attach photo sheet | Quiet Dock 底部面板：`Photo library`（副标题 `JPEG, PNG or WebP`；系统照片选择器直接打开，无相册权限/不弹系统权限）与 `Take a photo`（副标题 `Camera`，使用中检查相机权限）；隐私与 10 MB / ≤9 / 7 天说明 | CH-02 ＋ | 相册（已允许）→ CH-09a；拍照（已允许）→ CH-10；权限流程 → CH-14；关闭 → CH-02 | 正常 / 权限拒绝或受限副标题 / 会员禁用态（虚线边 + Brass 点） |
+| CH-09a | Choose photos | 多选图片（最多 9 张）；不合法文件（>10 MB / 非 JPEG·PNG·WebP）与超 9 张就地 `role="alert"` 报错、不选中 | CH-09 Photo library（系统照片选择器，无相册权限） | 选 1 张 → `Preview photo` → CH-10；选 2–9 张 → `Add N photos to send` 直接入队并回 CH-02（toast `N photos added to send queue`）；关闭 → CH-02 | 多选选中（✓ + `aria-pressed`）/ 不合法或超 9 提示 / 空选择禁用 |
 | CH-10 | Preview | 单图 Quiet Dock 预览（宽预览 + 名称/大小行 + `Send photo` + `Cancel` + 同一隐私说明） | CH-09a 单选 / CH-09 拍照 | `Send photo` → CH-02 图片气泡发送中；Cancel / 关闭 → CH-02 | 预览 / 无选中草稿（`No photo selected.`）；发送失败在 CH-02 气泡 |
 | CH-11 | Image viewer | 全屏 MediaViewer：顶栏 Close（`×`）+ `Photo` + 多图计数 `1 / N`；文件名/大小；Prev·Next 44 按钮 + `1 of N`；缩放/横滑提示；隐私说明 | CH-02 已发送/已加载图片气泡 | Close / Escape / 单击关闭 → CH-02 | 正常 / 多图分页（两端禁用，clamp）/ 加载或发送中 `Downloading…` / 加载失败 `Couldn’t load this photo.` + Retry / 不可用 `This media is no longer available.` |
 | CH-12 | Contact sheet | Quiet Dock 联系人面板（原型）：头像 + 昵称 + 短地址、`Copy address`、备注显示/编辑（`Edit` / `Save` / `Cancel`，64 标量）；**2026-12-21 重设计定稿（用户已拍板方案 A）：居中开放身份头部（头像+昵称，无地址/短地址，长昵称折行允许）+ 独立地址卡（完整地址可折行可选中 + 标题行带图标次按钮 + 卡内内联 `role="status"` 状态反馈，约 2400ms 清空）+ 独立备注卡，删除孤立 Address 标签行；举报/屏蔽留会话菜单；见 [contact-hifi-20261221.md](contact-hifi-20261221.md) / [contact-hifi-20261221.html](contact-hifi-20261221.html)**；**实现裁定保留整页结构（页头返回 + Contact 标题），不改为底部 sheet**（阶段 2 已落码，已按 Vera 首轮评审返修，复核通过（2026-12-17）；2026-12-21 定稿待实现批替换） | CH-08 View contact | Copy → 卡内内联状态 `Address copied.`（定稿；改版前 toast）；保存 → toast `Note saved.`（实现 C-7 同）；关闭/返回 → CH-02 | 正常 / 备注编辑 / 备注非法 / 保存失败回滚 |
@@ -61,7 +61,7 @@
 | ST-03 | Delete progress（已移除） | — | ST-02 | — | 2026-12-12 拍板：受理后立即擦除并回 OB-01；`taskId` 不展示不轮询，进度页取消 |
 | ST-04 | Lock & password | 生物识别、Auto-lock、改密码、自毁密码（Self-destruct password） | ST-00 Security 组 → Lock & password | 各子页/弹层 | 正常 / 生物识别失效 / 设备不支持生物识别 |
 | ST-05 | Blocked accounts | 黑名单管理 | ST-00 Security 组 → Blocked accounts | Unblock → 原页 | 空 / 列表 |
-| ST-10 | App permissions | 唯一权限中心，普通列表：单张卡片、每行图标 + 权限名 + 右侧简短状态文字（已允许/未询问/已拒绝/受限/未知），可操作行带 chevron；无 legend/footnote/胶囊/自造标签/副文案，不设应用级通知开关或分区。iOS：新消息通知（Not asked 可请求且 push 能力可用时经 D31 门控 `pushSetEnabled(true)` 请求并同步意图；能力缺失回退 platform.requestPermission；其余未允许整行跳通知设置页）/ Photos（普通说明行「使用系统照片选择器选择照片」+「无需授权」，嵌套 `{ name, pickerNote }`，无动作/箭头/请求/Limited）/ Recording & microphone / Camera / Face ID（仅 iOS 只读状态 granted/notDetermined/restricted + 状态文字与「管理」，跳 Lock & password，不弹认证框）；Android：Notifications / Photos 说明行 / Recording & microphone / Camera（不渲染 Face ID/网络）。相机/麦克风 Not asked 可请求 → 整行系统请求，其余未允许/不可请求 → 按平台官方入口跳系统设置/应用详情并返回自动重检；0.3.40 起权限页不展示网络行（底层联网门控保留） | ST-00 General 组 → App permissions | 整行点击触发 D31 门控/系统请求/跳系统设置；返回前台重检；管理 → Lock & password；无系统权限行内 switch | Allowed / Not asked / Denied / Restricted / Unknown + Photos「无需授权」说明文字；高保真见 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) 含 D31 强/弱提示 |
+| ST-10 | App permissions | 唯一权限中心，普通列表：单张卡片、每行图标 + 权限名 + 状态/动作文字；可操作行带 chevron；无 legend/footnote/胶囊/自造标签/普通行副文案，不设应用级通知开关或分区。iOS：新消息通知 / 网络（无状态「前往设置」纯跳转，`openAppSettings("app")`）/ 录音与麦克风 / 相机 / Face ID（仅 iOS；二态 +「管理」，跳 Lock & password，不弹认证框）；Android：新消息通知 / 网络 / 录音与麦克风 / 相机（不渲染 Face ID）；所有权限行统一二态「已开启/未开启」；双端无相册行、无相册说明行；Face ID 管理见 ST-04 |
 | ST-11 | Storage | 缓存统计与清理（S7） | ST-00 | 返回 → ST-00 | 正常 / 清理中 / 清理失败 |
 | ST-06 | Membership | v4 两层状态（FREE / PROCESSING / PLUS）：FREE hero 为中性「免费版 / Free plan」+ 状态「尚未订阅 Plus / Not subscribed to Plus」+ 条件式说明（无金色「Plus 会员」、无「会员跟随此地址」）+ 升级区标题「升级到 Plus / Upgrade to Plus」（仅 iOS 购买分支）+ 两档方案（年度默认推荐 US$359.99、季度 US$105.99）+ 单一订阅 + 恢复购买文字入口；PLUS 金色「Plus 会员」hero + 当前订阅卡（具体到期日期时间 + 时区、自动续订状态、管理订阅、无订阅/同档按钮、唯一定向异档的切换入口），跨端只读保持 PLUS 活跃态 + 渠道说明；CHECKING / PROCESSING 中性标题「会员状态 / Membership status」（无 lede/金色 Plus 身份），PROCESSING 轻量同步态（购买中 / 购买确认中 / 恢复中 / 恢复待确认 / 待批准）；恢复购买全状态；异常与到期 | ST-00 | App Store / Google Play；Web/桌面无购买入口；返回 | Free / PROCESSING（购买确认中 / 恢复待确认 / 待批准）/ Plus（年度 / 季度 / autoRenew 开 / 关 / 未知 / 待生效 / 切换同步中）/ 检查中与失败 / 支付失败 / 校验失败 / 账号冲突 / 到期 / 离线 |
 | ST-07 | Help & legal | Support/Abuse、社区准则、Terms of Service、Privacy Policy、举报说明；文档页结构化长文（14px/1.7、68ch、h3 标题） | ST-00 Help & legal 组；首启第 1 步 | 邮件/文档/链接 | 正常；邮箱待运营配置 |
@@ -94,7 +94,7 @@
 | report submitting | 已选分类提交中 | `Sending report…`（`role="status"`）；分类按钮、证据勾选、Also block 禁用 | 等待、关闭 | 重复提交、修改勾选 |
 | report block failed | 举报成功但 Also block 失败 | 仍显示 Report received 回执 + `--danger` 提示 “The report was submitted, but blocking failed. You can try again from the chat menu.” | 关闭回执、从会话菜单重试 Block | 把整份举报显示为失败、隐藏回执 |
 | permission undetermined | 从未询问或可再次请求 | 首次操作直接弹系统权限框（原型带 `System prompt · demo` 徽标）；无 App 前置说明 | Allow / Don’t Allow | 自绘前置权限框、直接进入操作 |
-| permission allowed | 系统已授权 | 权限页 “Allowed”；操作继续 | 使用相机/相册/麦克风/通知 | — |
+| permission allowed | 系统已授权 | 权限页 “Allowed”；操作继续 | 使用相机/麦克风/通知（相册走系统选择器，不请求权限） | — |
 | permission denied | 用户拒绝 | 权限页 “Denied”；操作入口说明 + 系统路径 + Open Settings | 去设置、关闭 | 重复弹框、进入操作、伪装已允许 |
 | permission restricted | iOS Screen Time/设备策略；Android 不再询问 | “Restricted” / “Don’t ask again”；仅去设置 | 去设置 | 程序化改开关 |
 | delete in progress | 已选择删除范围；含服务端时签名已受理，本地擦除中 | 进度页 + task id（仅服务端） | 查看进度、本地擦除完成后返回首启 | 取消服务端删除 |
@@ -131,8 +131,11 @@ flowchart TD
   D -->|通过| E[OB-04 本地密码]
   I -->|校验通过| E
   E --> F[OB-05 Done]
-  F -->|Start| CH[CH-00 Chats]
+  F -->|Start| CH[CH-00 Chats（空）]
+  CH -->|同地址 pending 首次进入| PC[统一权限检查：probe1 成功/失败 → notify(系统通知弹窗) → 成功→结束 / 失败→probe2 → 成功结束 / networkGuide? → 结束 → 空 Chats]
 ```
+
+> **2026-12-22 权限重设计（用户口述定稿 + 方案 B，设计定稿 v4 / Q13；覆盖旧 Q11 权限设置列表页）**：首启 4 步（创建/导入）全程不弹任何权限提示、不做权限检查（输入法触发的系统网络请求不处理）；完成后默认进入空 Chats。`keel.permissionGuide.v1` 单条 `{version:1,address,state:"pending"|"completed",updatedAt}`：仅创建/导入成功（`Onboarding.onComplete`）写/保留同地址 `pending`，仅同地址 `pending` 首次进 Chats 触发；完成后写 `completed` 永不重复；已有身份无 pending 不触发；中途锁屏/强杀/会话失效保留 pending，下次同地址从 `probe1` 恢复（不持久化半途阶段）；擦号/删号/清应用数据删除该键；损坏/非法 JSON 视为无标记并覆盖修复，存储异常降级进程内。无任何自定义权限列表页/自绘通知说明页；`probe1` 成功或失败均进入 `notify`（仅通知未询问且可请求经 D31 门控直接弹系统通知权限授权弹窗，能力缺失回退平台通知请求；其余静默跳过并写 D31 处理态；30 s deadline 超时重读、迟到结果忽略），`notifyResolved` 后按先前 `probe1` 结果分叉：`probe1Ok`→`done` 写 `completed`；`probe1Fail`→`probe2`（全新 5 s，成功→`done` 写 completed，仍失败→`networkGuide`）；`networkGuide` 仅前往设置返回 true 后置 `settingsReturnPending`，下次 active 静默复检一次（成功→`done`，失败留页；其他 active 返回不 probe）；重试→全屏 `probe2`；稍后/系统返回/关闭→`done` 写 `completed`。麦克风/相机/相册仅使用时弹系统授权（相册走系统照片选择器，不占权限中心行、不请求整库权限）。旧 iOS 引导期一次性说明卡与 `cellularData` 判定废止；流程详见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)、[`permission-redesign-20261222.md`](permission-redesign-20261222.md)（sha `705cf902320767d070c3593a7efdf48a0c11859db8c5029738b2573fea79d42d`）与高保真 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html) 第 0 节。
 
 - 点击预算：创建分支约 9 次、导入分支约 5 次（不含输入文字与系统权限弹窗）。
 - 第 1 步合并条款与创建/导入：两张选项卡在上，条款勾选与年龄说明贴底；无默认选中，点选 Create 或 Import 直接进入下一步；未勾选时点卡弹同意框（Agree and continue / Not now），确认后自动勾选并继续；选 Not now 则在卡片下方就地提示并高亮条款框。
@@ -339,11 +342,7 @@ flowchart TD
 flowchart TD
   C[CH-02 Chat] -->|非会员点 + / 麦克风| G[会员门槛说明弹窗（iOS 可查看会员方案→会员页；Android/桌面平台说明+关闭）；不进入选择器/录音]
   C -->|会员点 +| A[CH-09 Attach photo sheet]
-  A -->|Photo library| Q{相册权限}
-  Q -->|未决定| SYS[系统权限弹窗演示] -->|Allow| P[CH-09a Choose photos]
-  Q -->|已允许| P
-  Q -->|已拒绝/受限| BL[CH-14 permission-blocked → Open Settings 演示 → 返回重检]
-  BL -->|允许| P
+  A -->|Photo library| P[CH-09a Choose photos（系统照片选择器 PHPicker / Photo Picker，无相册权限、不占权限行、不弹系统权限）]
   P -->|选 1 张 Preview photo| V[CH-10 Preview]
   P -->|选 2–9 张 Add N photos to send| U[多张图片气泡入队：各自 Sending N% + Cancel]
   V -->|Send photo| U2[图片发送中：Sending N% + Cancel]
@@ -362,52 +361,57 @@ flowchart TD
 ```
 
 - 入口：composer 左侧 `+`（`Attach photo`）与输入 pill 内嵌麦克风；请求被接受前不可用；非会员可见但禁用（虚线边 + Brass 会员点），点击不打开相册/相机、不开始录音，统一打开说明型会员门槛弹窗（2026-12-21 方案 A 已确认）：iOS FREE 为「需要 Plus 会员 / Plus membership required」+「接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。」+「可在会员页选择方案或恢复购买。」+「查看会员方案」/「暂不」，主 CTA 关闭弹窗 → 切设置 Tab 并打开会员页；Android/桌面同标题/正文 + 既有 `androidNote`/`desktopNote` + 单一「关闭」，无购买 CTA/恢复/价格/跳会员页；弹窗不加载商品、不发起购买/恢复。旧 C-8「iOS 直达付费墙 / Android·桌面 Members only 提示 + `membersOnlyTitle/Body` inline notice」口径已由方案 A 取代，`membersOnlyShort` 保留用于 composer 锁标记/短 toast，详见 `ui.md` §6.3 与 `membership-paywall-review-20261221.md`。购买、恢复、管理统一在 Settings → Membership。接收方不受限制。
-- **Attach photo sheet**：`.sheet-dock` 标题 `Attach photo` + Close；`Photo library`（副标题 `JPEG, PNG or WebP`，拒绝/受限态 `Denied — Open Settings` / `Restricted — Open Settings`）与 `Take a photo`（副标题 `Camera`）；底部隐私说明 `Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.`。点选项先走权限：未决定弹 `system-permission`（`System prompt · demo`），已拒绝/受限弹 `permission-blocked`（标题 + 说明 + 系统路径 + `Open Settings` / `Not now`），`Open Settings` 打开 `system-settings-demo`（模拟返回有权限 / 无权限），返回后重检并继续原动作。
+- **Attach photo sheet**：`.sheet-dock` 标题 `Attach photo` + Close；`Photo library`（副标题 `JPEG, PNG or WebP`）与 `Take a photo`（副标题 `Camera`）；底部隐私说明 `Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.`。`Photo library` 直接打开系统照片选择器（PHPicker / Photo Picker），不查询/请求相册权限、无 `permission-blocked` / `system-settings-demo` 流程、不占权限中心行；`Take a photo` 与录音在真正使用时检查相机/麦克风权限：未决定弹 `system-permission`，已拒绝/受限弹 `permission-blocked`（标题 + 说明 + 系统路径 + `Open Settings` / `Not now`），`Open Settings` 打开 `system-settings-demo`（模拟返回有权限 / 无权限），返回后重检并继续原动作。
 - **Choose photos**：说明 `Up to 9 images per send`；文件行 `.dock-option` 多选（选中 `.selected` + ✓ + `aria-pressed="true"`）；不合法文件（>10 MB 或非 JPEG/PNG/WebP）与超过 9 张就地 `--danger` `role="alert"` 报错且不选中；未选禁用主按钮；1 张 → `Preview photo`；2–9 张 → `Add N photos to send`，按序加入发送队列并 toast `N photos added to send queue`。
 - **Preview**：单图宽预览 + 名称/大小行 + `Send photo` + `Cancel` + 同一隐私说明；无选中草稿显示 `No photo selected.`；发送后生成图片气泡（`Sending N%` + 进度条 + Cancel；失败 `Upload failed` + Retry；接收侧失败 `Couldn’t load image` + Retry）。单张 ≤10 MB（按明文计量）；首期格式 JPEG / PNG / WebP（**2026-12-07 已确认**）；发送前统一转 JPEG 并压缩（口径见 `ui.md` §2.10）。
 - **MediaViewer**（CH-11）：全屏 `.image-full`，顶栏关闭（文档口径统一 `×`，无障碍标签 Close；原型当前为 `←`）+ 标题 `Photo` + 多图计数 `1 / N`；`viewer-stage` 捏合/滚轮缩放、双击 1x↔2.5x、1x 横滑分页（按实现 `viewerPaging.ts stepIndex` clamp、两端禁用；原型当前取模循环列跟随调整）；`viewer-meta` 文件名/大小（NL-3 起有 `MessageAttachment.filename` 显示文件名，无则 `Photo` 标签 + `plaintextSize` 格式化大小展示）；多图时 `Previous photo` / `Next photo` 44 按钮 + `1 of N`；`viewer-hint`（多图 `Pinch to zoom · Swipe to browse`，单图 `Pinch to zoom`）与 `viewer-note` 查看器隐私说明（服务器副本句，独立键 `chat.viewerPrivacyNote`；不复用含 Photos 上限的 Attach 说明）；状态：加载/发送中 `Downloading…`、失败 `Couldn’t load this photo.` + Retry、不可用 `This media is no longer available.` + Close。阶段 2 已落码（`useDialogFocus`、焦点归还缩略图、`.viewer-notice` 底部安全区且渲染在 `.viewer` dialog 根内使 Retry 在焦点陷阱内、`viewer-note` 用 `chat.viewerPrivacyNote`），已按 Vera 首轮评审返修，Vera 复核通过（2026-12-17）。
 - **录音**：采用**按住录音**，松手发送、上滑 ≥60px 取消，另有 `Cancel` 按钮非手势替代；rec-panel 显示脉冲圆点、时长、`Release to send` / `Slide up to cancel · 1:00 max`；取消态边框/主行/进度条转 `--danger`、主行 `Release to cancel`、无次行、圆点不闪；最长 1:00 到限自动发送并显示 toast `1:00 limit reached — sending` /「已达 1:00 上限，正在发送」（C-14 实现 territory 落码 `chat.recordingLimitReached`，Vera 复核通过（2026-12-17））；短于 1 秒按误触取消。首期编码 M4A / AAC（**2026-12-07 已确认**）。语音气泡显示时长、播放/暂停、进度；失败 `Voice unavailable` + Retry；发送中显示 `Sending…`。
 - **语音输出通道**（2026-12-16 调研定稿，详见 [`voice-output-routing.md`](voice-output-routing.md) 与 `ui.md` §2.10）：手机默认听筒；播放中气泡尾部出现扬声器/听筒切换按钮（图标示当前生效通道，`aria-pressed`，命中区 ≥44）；离开耳朵保持听筒不自动外放（用户选扬声器后离开恢复扬声器）；未播放的收到语音右上角显示 Signal 色未播放点，首次点按清除（正式实现本地持久化，原型会话内演示）；侧栏 Media states 的 `Headphones`（外部耳机）、`Near ear`（贴耳遮罩/熄屏）、`Silent mode`（外放静音提示）三个模拟开关配合 Voice bubbles 演示 earpiece/speaker/headphones/静音/贴耳自动切回听筒与播完复位。
-- **权限**：相册/相机/麦克风未决定先弹系统框；被拒/受限给 `permission-blocked` 引导（平台系统路径 + `Open Settings` / `Not now`），未授权前不进入选图/预览/录音；返回前台重检后继续原动作（语音回到输入区提示「按住录音」，不自动开始）；会员门槛先于权限。
+- **权限**：相机/麦克风在真正使用时检查并触发系统授权弹窗；被拒/受限给 `permission-blocked` 引导（平台系统路径 + `Open Settings` / `Not now`），未授权前不进入预览/录音；相册始终使用系统照片选择器（PHPicker / Photo Picker），不请求整库权限；返回前台重检后继续原动作（语音回到输入区提示「按住录音」，不自动开始）；会员门槛先于权限。
 - 媒体与消息同一 7 天 TTL；接收方 `media_ack` 后服务端立即删除。聊天内只说明一句，不展示加密/转码细节（Attach/Choose/Preview/Viewer 的 `.dock-note` / `.viewer-note` 即该说明）。
 - `media_upload` / `media_download` / `media_ack` / `media_cancel` 为契约 v3，已于 **2026-12-07 冻结并已进契约**（4 命令 + 2 事件）；core 与服务端已实现（S6，2026-12-12），原型只演示 UI 状态；`CONTRACT_VERSION` 现为 5（2026-12-16；S0a 冻结于 4）。
 - 阶段一不做视频、文件、实时音视频；视频与文件归阶段二。
 
-### 4.10 App permissions（通知 / 相册 / 录音与麦克风 / 相机 / Face ID；2026-12-20 IA 收敛；0.3.40 移除网络行）
+### 4.10 App permissions（通知 / 网络 / 录音与麦克风 / 相机 / Face ID；2026-12-22 重设计定稿）
 
-> 2026-12-20 起本节以 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html) 与 [ui.md](ui.md) §6.4 为准；原独立 `Settings → General → Notifications` 页面与入口已取消，以下流程保留功能入口权限分支说明。
+> **2026-12-22 权限重设计（主 PM 转用户最终定稿，设计定稿 v4；覆盖旧 Q11 权限设置列表页）**：`keel.permissionGuide.v1` 单条 `{version:1,address,state:"pending"|"completed",updatedAt}`，仅创建/导入成功（`Onboarding.onComplete`）写/保留同地址 pending，仅同地址 pending 首次进入空聊天列表触发一次；完成写 completed 永不重复；已有身份无 pending 不触发；中途中断保留 pending，下次同地址从 probe1 恢复（不持久化半途阶段）；擦号/删号/清应用数据显式删除，损坏 JSON 视为无标记并覆盖修复；无任何自定义权限列表页/自绘通知说明页，probe1 成功或失败均进入 notify（仅通知未询问且可请求经 D31 门控直接弹系统通知权限授权弹窗，能力缺失回退平台通知请求；其余静默跳过并写 D31 处理态；30 s deadline 超时重读后按 notifySource 分叉：probe1Ok→done 写 completed，probe1Fail→probe2；迟到结果忽略）；`networkGuide` 仅前往设置返回 true 后置 `settingsReturnPending`，下次 active 复检一次（成功→done，失败留页）；引导期零权限提示/零检查；相册/麦克风/相机使用中再检查（相册走系统照片选择器，不占行、不请求整库权限）；废止 `OnboardingNetworkPrompt` 与 `cellularData` 判定。**Q9**：App permissions 双端新增无状态纯跳转「网络 / Network」行（位于新消息通知之后、录音与麦克风之前；右侧主文案「前往设置 / Open Settings」+ chevron，状态列不渲染；点击 `openAppSettings("app")`；单飞、失败可重试、返回不读状态）。**Q10**：所有权限行统一二态「已开启/未开启」（含 Face ID 二态 + 管理）。**最终流程**：删除统一检查权限设置列表页；probe1 成功/失败均→系统通知权限弹窗(D31；未询问可请求才弹，其余静默跳过)→成功：done 写 completed / 失败：probe2→成功：done 写 completed / 仍失败→「开启网络访问」界面（前往设置返回成功/重试成功/稍后/系统返回关闭→done 写 completed）；麦克风/相机/相册只用时弹系统授权。**相册行删除**：权限中心无相册行/相册说明行。完整规范见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)、[`permission-redesign-20261222.md`](permission-redesign-20261222.md) 与高保真 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html)。
 
 ```mermaid
 flowchart TD
-  S[ST-00 Settings → General → App permissions] --> P[ST-10 权限中心：系统真实状态]
-  P --> T{点击系统权限行}
-  T -->|Photos 说明行| INFO[Photos：使用系统照片选择器选择照片 · 无需授权；无请求/开关/跳转/Limited]
-  T -->|Notifications Not asked + D31 能力| D31[经 D31 门控 push_set_enabled → 系统通知权限请求并同步 push.enabled]
-  D31 -->|结果 / 拒绝 / 取消| RECHECK[重检并就地刷新]
+  S[ST-00 Settings → General → App permissions] --> P[ST-10 权限中心：所有权限行二态 / 网络无状态跳转 / Face ID 二态+管理]
+  P --> T{点击行}
+  T -->|Notifications 未开启| D31{内部状态}
+  D31 -->|notDetermined 且可请求：有 push 能力| D31P[经 D31 门控 push_set_enabled → 系统通知权限请求并同步 push.enabled]
+  D31 -->|notDetermined 且可请求：能力缺失| REQN[platform.requestPermission notifications]
+  D31 -->|denied / restricted / unknown / 不可请求| OS[openAppSettings notifications → 系统通知设置]
+  D31P --> RECHECK[重检并就地刷新]
+  REQN --> RECHECK
+  OS --> RECHECK
+  T -->|Network（无状态）| NET[openAppSettings app → iOS App 设置页 / Android 应用详情页；不读状态]
   T -->|Camera / Mic Not asked + canRequest| REQ[platform.requestPermission → OS 系统权限请求]
   REQ -->|允许 / 拒绝 / 取消| RECHECK
-  T -->|Denied / Restricted / Unknown / 不可请求| OS[按平台官方入口跳转：iOS 通知16+→通知设置、其他→本应用设置页；Android 通知→通知设置、相机/麦克风→应用详情]
-  OS -->|返回 App / 回前台| RECHECK
+  T -->|Camera / Mic Denied / Restricted / Unknown / 不可请求| OS2[openAppSettings app → iOS 本应用设置页 / Android 应用详情页]
+  OS2 --> RECHECK
   T -->|Allowed| DONE[只读展示]
   T -->|Face ID Manage| LOCK[Settings › Lock & password]
-  A[拍照 / 选图 / 录音 / 通知业务入口] --> Q{权限状态}
-  Q -->|未询问且可请求| SYS[OS 系统弹窗或 D31 门控请求]
-  SYS -->|允许| GO[继续原操作]
-  SYS -->|拒绝| BLOCK[入口说明 + Open Settings]
-  Q -->|已允许| GO
-  Q -->|已拒绝 / 受限 / Unknown| BLOCK
-  BLOCK -->|Open Settings| OS2[系统设置对应页]
-  OS2 -->|返回前台重检：已允许| GO
-  OS2 -->|仍不允许| BLOCK
 ```
 
-- 入口：Settings（1）→ General → App permissions（1）= 2 次点击；General 仅余 Appearance、Storage & data、App permissions 三行；根页不再有 Notifications 行/行值/子页。页面标题与行名一致为 App permissions。
-- 权限行固定顺序（普通列表：图标 + 权限名 + 右侧简短状态文字，可操作行带 chevron，无 legend/footnote/胶囊/自造标签/副文案）：iOS Notifications → Photos（普通说明行）→ Recording & microphone → Camera → Face ID（仅支持设备，只读状态 +「管理」并跳 Lock & password，不调用认证）；Android Notifications → Photos（普通说明行）→ Recording & microphone → Camera（不渲染 Face ID / 网络）；0.3.40 起权限页不展示网络行（底层联网门控保留）；仅渲染平台支持且已实现原生桥的行，不渲染占位。
-- 统一状态文字（普通文本，不使用胶囊/图标状态）：`Not asked / 未询问` / `Allowed / 已允许` / `Denied / 已拒绝` / `Restricted / 受限` / `Unknown / 未知`；Photos 行右侧 `permission.status.noPermission`「无需授权 / No permission needed」仅说明文字；系统权限行内不放 switch；`limited` 仅契约兼容保留、不渲染状态演示；Photos 无 `Not asked`/请求。
-- 整行点击：Notifications Not asked 且可请求经现有 D31 门控（`push_set_enabled` / `pushPrompt.setEnabled(true)`，不绕过门控直弹系统框）；相机/麦克风 Not asked 且可请求 → `platform.requestPermission(kind)` 系统权限请求；其余未允许/不可请求 → 整行 `openAppSettings(target)`：iOS 通知（16+）→通知设置页，iOS 相机/麦克风→本应用设置页；Android 通知→通知设置，Android 相机/麦克风→应用详情页（不承诺直达相机/麦克风开关，禁用私有 URL）；`Allowed` 只读；Face ID「管理」→ Lock & password；Photos 说明行无动作/无箭头。
-- 返回前台自动重检所有系统权限与推送状态并就地刷新；功能入口返回且已允许时继续原待办（选图/拍照继续；语音回输入区提示「按住录音」，不自动开始）。
-- App permissions 页只保留系统权限行与只读说明行，不设应用级通知开关或分区。D31 强/弱提示变体（强提示底部弹层；弱提示 undetermined / denied iOS / denied Android 冷却后重试）见高保真 §4，所有申请走 D31 门控；弱提示不恢复应用级提醒开关。
-- 通知业务入口与强/弱提示保留既有频控与触发语境（不在首启/首次进 Settings 自动弹）；App permissions 系统权限行点击语义按本节。
+- 入口：Settings（1）→ General → App permissions（1）= 2 次点击；General 仅余 Appearance、Storage & data、App permissions 三行；根页无 Notifications 行/行值/子页。页面标题与行名一致为 App permissions。
+- 权限行固定顺序（普通列表：图标 + 权限名 + 状态/动作文字；可操作行带 chevron；无 legend/footnote/胶囊/自造标签/普通行副文案）：
+  - iOS：Notifications（新消息通知，二态）→ Network（网络，无状态跳转）→ Recording & microphone（录音与麦克风）→ Camera（相机）→ Face ID（仅支持设备，只读状态 +「管理」并跳 Lock & password，不调用认证）。
+  - Android：Notifications → Network → Recording & microphone → Camera；不渲染 Face ID。
+  - 双端均**无相册行/相册说明行**；相册走系统照片选择器（PHPicker / Photo Picker），不查询 `getPermission("photos")`、不请求整库权限。
+- 状态文字：
+  - 所有权限行统一二态：`已开启 / On`（已允许，只读）或 `未开启 / Off`（其余全部内部状态，可点）；不显示「已允许/未询问/已拒绝/受限/未知」等系统术语。
+  - 网络行：**无状态列**；右侧主文案 `前往设置 / Open Settings`（accent-ink 动作文字）+ chevron；名称下 12px muted 路径副文案（iOS：在 设置 → 蜂窝网络 → Keel → 无线数据 中调整，待真机核对；Android：在系统应用设置或流量使用中调整，因机型而异）。
+  - 相机/麦克风/Face ID 同样只显示二态；Face ID 保留「管理」入口；状态只用普通文本，不使用胶囊/图标状态；行内无 switch；`limited` 仅契约兼容保留，不渲染。
+- 整行点击：
+  - Notifications 未开启按内部真实状态：`notDetermined && canRequest` 且 push 能力可用 → D31 门控 `pushPrompt.setEnabled(true)` / `push_set_enabled`（不绕过）；能力缺失 → `platform.requestPermission("notifications")`；`denied/restricted/unknown/不可请求` → `openAppSettings("notifications")`；已开启只读。
+  - Network：`openAppSettings("app")`（iOS Keel App 设置页 / Android 应用详情页 `ACTION_APPLICATION_DETAILS_SETTINGS`）；单飞、false/抛错行内错误可重试、返回不读状态；不新增契约/桥/权限读取。`networkGuide`「前往设置」沿用 `openAppSettings("network")`，双端与 `"app"` 落同一页面、文案一致。
+  - Camera/Microphone：`notDetermined && canRequest` → `platform.requestPermission(kind)` 系统权限请求（仅用户点行触发，不自动连弹）；其余未允许/不可请求 → `openAppSettings("app")`；已允许只读；不承诺直达单权限开关，禁用私有 URL。
+  - Face ID：「管理」→ Lock & password；不弹认证。
+- 返回前台自动重检相机/麦克风/通知状态并就地刷新（网络行不读状态）；功能入口返回且已允许时继续原待办（拍照/录音继续；语音回输入区提示「按住录音」，不自动开始）。
+- App permissions 页不设应用级通知开关或分区；D31 强/弱提示变体（强提示底部弹层；弱提示 undetermined / denied iOS / denied Android 冷却后重试）见高保真 §4，所有申请走 D31 门控；统一检查已处理通知后聊天列表不再重复弹强/弱提示。
 - 会员门槛先于权限：非会员点媒体入口打开统一会员门槛说明弹窗（iOS FREE 说明 +「查看会员方案」→ 关闭弹窗 → 设置 Tab 会员页 /「暂不」；Android/桌面同文案 + `androidNote`/`desktopNote` +「关闭」；无购买/恢复/价格/商品加载），不进入系统权限流程。旧「Members only」toast/inline notice 口径由 2026-12-21 方案 A 取代，`membersOnlyShort` 保留用于锁标记/短 toast。
 
 ### 4.11 会话列表（CH-00）
@@ -568,7 +572,7 @@ flowchart TD
 | CH-00 会话列表 | 已实现 | 2026-12-12 审计：已接 core；ready / empty / loading / checking / error 与 session / signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现 |
 | 点击预算 | 原型进行中 | 以交互设计口径计 |
 | 媒体（图片/语音） | 已实现 | 图片选择/预览/发送/失败/接收；语音按住录音/播放/失败；会员门槛与权限拒绝；契约 v3 与 core/服务端均已落地（S6） |
-| App permissions（ST-10） | 已实现（0.3.32）；0.3.40 权限页移除网络行（底层联网门控保留） | 新设计：唯一权限中心（移除 General→Notifications）；单张卡片普通权限列表（图标 + 权限名 + 右侧简短状态文字；可操作行 chevron；无 legend/footnote/胶囊/自造标签/副文案）；iOS Notifications（push 能力可用时经 D31 门控请求并同步意图；能力缺失回退 platform.requestPermission）、Photos（普通说明行「使用系统照片选择器选择照片」+「无需授权」，无请求/开关/跳转/Limited）、Recording & microphone、Camera、Face ID（仅 iOS 只读 + 管理）；Android Notifications、Photos 说明行、Recording & microphone、Camera（不渲染 Face ID/网络；0.3.40 起权限页不展示网络行，底层联网门控保留）；整行触发 D31 门控/系统请求/按平台官方入口跳转并返回自动重检；不设应用级通知开关或分区；D31 强/弱提示变体见高保真 §4；见 `ui.md` §6.4 与 [permissions-hifi-20261220.md](permissions-hifi-20261220.md)；0.3.32 已落码，0.3.40 网络行清理 |
+| App permissions（ST-10） | 已实现（0.3.32）；2026-12-22 重设计定稿待实现批 | 最终口径：唯一权限中心（移除 General→Notifications）；单张卡片普通列表（图标 + 权限名 + 状态/动作文字；可操作行 chevron）；iOS 通知/网络（无状态纯跳转）/录音与麦克风/相机/Face ID（二态 + 管理）；Android 通知/网络/录音与麦克风/相机；所有权限行统一二态已开启/未开启；无相册行；未开启按内部状态走 D31 门控/系统授权/系统设置；统一检查无自定义权限列表页；无旧相册/旧网络/cellularData 文案 |
 | IPC 缺口 | 待确认 | 见 IPC 矩阵；媒体 v3 已冻结，图案命令删除与昵称/头像 account 接口已定（D11/D12） |
 | 布局改版高保真原型与文档 | 已确认（用户确认 + 主 PM review 通过） | 2-tab、New chat 全屏子页、空态/New 地址跳转入口、请求语义、页头规范、Settings 4 组、Notifications 如实处置、既有非目标不变；见 ui.md §1.1、§6、§13.1、§13.2 |
 | Chats / New chat 改版（2026-12-17） | 设计已同步（用户确认 + Vera PASS）；实现已完成，待设计验收 | Chats：行名 13/600、Pending Signal 青绿状态色、Settings 卡片语言、16px 同轨与 gap 12；New chat：两步向导 + 步骤条 + Required + 动态提示槽 + Step 1 底部 Share your address 替代块，Step 2 收件人摘要仅短地址（`shortAddress` 既有口径）；方案 B（单页）不采纳；见 ui.md §2.1、§2.11、§13.3 |

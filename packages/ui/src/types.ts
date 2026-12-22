@@ -16,7 +16,9 @@ import type {
   ContactNoteSetRequest,
   ContactNoteSetResponse,
   ConversationListResponse,
+  ConversationLocalDeleteResponse,
   ConversationMarkReadResponse,
+  ConversationPreferenceResponse,
   ConversationSummary,
   CoreClient,
   CoreInitRequest,
@@ -170,6 +172,22 @@ export interface VaultCoreClient extends CoreClient {
   sessionLogout(): Promise<SessionLogoutResponse>;
   conversationList(): Promise<ConversationListResponse>;
   conversationMarkRead(address: string): Promise<ConversationMarkReadResponse>;
+  /** Local-only list preferences; all four commands work offline. */
+  conversationPinSet(
+    address: string,
+    pinned: boolean,
+  ): Promise<ConversationPreferenceResponse>;
+  conversationFoldSet(
+    address: string,
+    folded: boolean,
+  ): Promise<ConversationPreferenceResponse>;
+  conversationMarkedUnreadSet(
+    address: string,
+    markedUnread: boolean,
+  ): Promise<ConversationPreferenceResponse>;
+  conversationLocalDelete(
+    address: string,
+  ): Promise<ConversationLocalDeleteResponse>;
   /** Pending incoming requests; the count feeds CH-00, CH-01 lists them. */
   requestList(): Promise<RequestListResponse>;
   /** Accepting returns the new conversation so CH-01 can open CH-02. */

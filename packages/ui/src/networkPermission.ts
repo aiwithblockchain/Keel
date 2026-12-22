@@ -17,13 +17,21 @@ export type NetworkPermissionState =
   | "ready"
   | "prompting"
   | "probing"
-  | "restricted"
   | "blocked";
 
 export interface NetworkPermissionView {
   state: NetworkPermissionState;
   /** The neutral dialog is on screen; the judgment lives in `state`. */
   dialogOpen: boolean;
+}
+
+export interface NetworkAutoPromptStore {
+  /** True when an automatic prompt was already spent across app launches. */
+  spent(): boolean;
+  /** Records that the automatic prompt was actually opened. */
+  spend(): void;
+  /** A confirmed server success makes the automatic prompt eligible again. */
+  clear(): void;
 }
 
 export interface NetworkPermissionDeps {
@@ -34,23 +42,10 @@ export interface NetworkPermissionDeps {
    */
   probe(): Promise<boolean | null>;
   /**
-   * iOS-only internal signal. `true` = wireless data is restricted, `false` =
-   * it is not, `null` = no usable signal (Android, Wi-Fi-only, read failure).
-   * Never surfaces as user-visible "permission" wording.
+   * Cross-process auto-prompt marker. When omitted, only the in-memory
+   * once-per-process guard applies.
    */
-  readRestricted?(): Promise<boolean | null>;
-  /**
-   * iOS-only first-use signal: true while the OS has not answered the initial
-   * wireless-data prompt for Keel. A failed probe during that window cannot
-   * conclude the network is blocked; the automatic path records the judgment
-   * without opening the dialog or spending its once-per-process prompt. It is
-   * re-read once after that judgment: if the answer arrived while the probe
-   * was in flight, one silent `active` recheck runs after the attempt releases
-   * its in-flight slot. Any error or a missing provider counts as false. On
-   * Wi-Fi-only iPads this signal can stay true permanently (environment
-   * observation; no shell change): Retry and the foreground recheck still work.
-   */
-  wirelessPromptPending?(): Promise<boolean>;
+  autoPromptStore?: NetworkAutoPromptStore;
   /** Called on every transition into `ready` (drives one bootstrap). */
   onReady?(): void;
   /** Test seam; defaults to `setTimeout`. */
@@ -81,6 +76,10 @@ export interface NetworkPermission {
   dismiss(): void;
   /** Lock: forget the current judgment; keep the once-per-process prompt. */
   reset(): void;
+  /** Guide active: pause automatic judgment and prompt-store spending. */
+  suspend(): void;
+  /** Guide finished/cancelled: allow the existing runtime mechanism to resume. */
+  resume(): void;
 }
 
 type Trigger = "auto" | "retry" | "active";
@@ -155,7 +154,7 @@ export async function retryNetworkPermission(): Promise<NetworkRetryResult> {
   if (state === "ready") {
     return "ready";
   }
-  if (state === "restricted" || state === "blocked" || state === "prompting") {
+  if (state === "blocked" || state === "prompting") {
     return "failed";
   }
   return "unknown";
@@ -184,10 +183,9 @@ export function createNetworkPermission(
   // Spent once per process: only the first automatic check may open the
   // dialog. A user tap on Retry may always open it again.
   let autoPrompted = false;
-  // The internal judgment behind an open dialog; `prompting` never survives
-  // the dialog, so "Later" restores the judgment it was based on.
-  let judgment: "restricted" | "blocked" | null = null;
+  let judgment: "blocked" | null = null;
   let inFlight: Promise<void> | null = null;
+  let suspended = false;
   // A lock invalidates whatever a run in flight was about to publish.
   let generation = 0;
 
@@ -201,47 +199,49 @@ export function createNetworkPermission(
     }
   }
 
-  async function readRestricted(): Promise<boolean | null> {
-    if (!deps.readRestricted) {
-      return null;
-    }
+  function storedAutoPromptSpent(): boolean {
     try {
-      return await deps.readRestricted();
+      return deps.autoPromptStore?.spent() === true;
     } catch {
-      return null;
+      return false;
     }
   }
 
-  async function readWirelessPromptPending(): Promise<boolean> {
-    if (!deps.wirelessPromptPending) {
-      return false;
-    }
+  function spendStoredAutoPrompt(): void {
     try {
-      return await deps.wirelessPromptPending();
+      deps.autoPromptStore?.spend();
     } catch {
-      return false;
+      // Storage failures fall back to the in-memory guard only.
+    }
+  }
+
+  function clearStoredAutoPrompt(): void {
+    try {
+      deps.autoPromptStore?.clear();
+    } catch {
+      // Storage failures fall back to the in-memory guard only.
     }
   }
 
   function run(trigger: Trigger): Promise<void> {
+    if (suspended) {
+      return Promise.resolve();
+    }
     if (inFlight) {
       return inFlight;
     }
     const gen = generation;
     const auto = trigger === "auto";
-    const openOnFailure = trigger === "retry" || (auto && !autoPrompted);
+    const openOnFailure =
+      trigger === "retry" ||
+      (auto && !autoPrompted && !storedAutoPromptSpent());
     // Unlock never prompts before the probe settles; only an explicit failed
     // judgment opens the dialog.
     publish("probing", false);
-    let recheckAfterFlight = false;
     let attempt: Promise<void> = Promise.resolve();
     attempt = (async () => {
-      const [restricted, reachable, promptPending] = await Promise.all([
-        readRestricted(),
-        deps.probe().catch(() => null),
-        readWirelessPromptPending(),
-      ]);
-      if (gen !== generation) {
+      const reachable = await deps.probe().catch(() => null);
+      if (gen !== generation || suspended) {
         return;
       }
       if (reachable === null) {
@@ -250,48 +250,26 @@ export function createNetworkPermission(
         return;
       }
       if (reachable) {
+        clearStoredAutoPrompt();
         publish("ready", false);
         deps.onReady?.();
         return;
       }
-      const failed: "restricted" | "blocked" =
-        restricted === true ? "restricted" : "blocked";
-      judgment = failed;
-      if (auto && promptPending) {
-        // The first-use wireless-data prompt may still be waiting for an
-        // answer: a failed probe is not a conclusion. Stay silent and keep
-        // the once-per-process automatic dialog unspent.
-        publish(failed, false);
-        // Re-read once: if the user answered while the probe was in flight,
-        // schedule one silent recheck after this attempt releases inFlight.
-        const stillPending = await readWirelessPromptPending();
-        if (gen === generation && !stillPending) {
-          recheckAfterFlight = true;
-        }
-        return;
-      }
+      judgment = "blocked";
       if (trigger === "active" || !openOnFailure) {
         // Silent recheck: refresh the judgment, never reopen the dialog.
-        publish(failed, false);
+        publish("blocked", false);
         return;
       }
       if (auto) {
         autoPrompted = true;
+        spendStoredAutoPrompt();
       }
       publish("prompting", true);
     })()
       .finally(() => {
         if (inFlight === attempt) {
           inFlight = null;
-        }
-      })
-      .then(async () => {
-        // Runs after finally released inFlight. Same-generation and reentry-
-        // safe: reset() invalidates the generation, and run("active") joins an
-        // already in-flight attempt instead of stacking another probe.
-        if (recheckAfterFlight && gen === generation) {
-          recheckAfterFlight = false;
-          await run("active");
         }
       });
     inFlight = attempt;
@@ -309,6 +287,9 @@ export function createNetworkPermission(
       return view;
     },
     start() {
+      if (suspended) {
+        return Promise.resolve();
+      }
       if (view.state === "ready" || view.state === "prompting") {
         return inFlight ?? Promise.resolve();
       }
@@ -318,11 +299,11 @@ export function createNetworkPermission(
       return run("retry");
     },
     async onAppActive() {
-      if (view.state !== "restricted" && view.state !== "blocked") {
+      if (suspended || view.state !== "blocked") {
         return;
       }
       await wait(APP_ACTIVE_DEBOUNCE_MS);
-      if (view.state !== "restricted" && view.state !== "blocked") {
+      if (suspended || view.state !== "blocked") {
         return;
       }
       await run("active");
@@ -339,6 +320,7 @@ export function createNetworkPermission(
       generation += 1;
       inFlight = null;
       judgment = null;
+      clearStoredAutoPrompt();
       publish("ready", false);
     },
     dismiss() {
@@ -351,6 +333,16 @@ export function createNetworkPermission(
       inFlight = null;
       judgment = null;
       publish("unknown", false);
+    },
+    suspend() {
+      suspended = true;
+      generation += 1;
+      inFlight = null;
+      judgment = null;
+      publish("unknown", false);
+    },
+    resume() {
+      suspended = false;
     },
   };
 }

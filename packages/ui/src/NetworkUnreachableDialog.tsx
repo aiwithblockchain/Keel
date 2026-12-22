@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
@@ -25,9 +25,40 @@ export function NetworkUnreachableDialog({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus(true, dialogRef, onLater);
   const onLaterRef = useRef(onLater);
+  const openingSettingsRef = useRef(false);
+  const mountedRef = useRef(true);
+  const [openingSettings, setOpeningSettings] = useState(false);
   useEffect(() => {
     onLaterRef.current = onLater;
   }, [onLater]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  async function openSettings(): Promise<void> {
+    if (openingSettingsRef.current) {
+      return;
+    }
+    openingSettingsRef.current = true;
+    setOpeningSettings(true);
+    try {
+      const opened = await platform.openAppSettings("network");
+      if (opened) {
+        // Dismiss as "Later" so the existing foreground recheck can run
+        // silently against restricted/blocked when the app returns.
+        onLaterRef.current();
+      }
+    } catch {
+      // Opening Settings failed: keep the dialog open.
+    } finally {
+      openingSettingsRef.current = false;
+      if (mountedRef.current) {
+        setOpeningSettings(false);
+      }
+    }
+  }
   // Back dismisses the dialog as "Later": a user-initiated close, never a
   // silent system dismissal.
   useEffect(
@@ -68,7 +99,9 @@ export function NetworkUnreachableDialog({
           <button
             className="primary"
             type="button"
-            onClick={() => void platform.openAppSettings("network")}
+            disabled={openingSettings}
+            aria-busy={openingSettings || undefined}
+            onClick={() => void openSettings()}
           >
             {t.network.openSettings}
           </button>

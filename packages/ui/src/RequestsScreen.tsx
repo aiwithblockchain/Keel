@@ -11,6 +11,7 @@ import {
 import type { Strings } from "./i18n.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import {
+  markNetworkReady,
   notifyNetworkFailure,
   retryNetworkPermission,
   subscribeNetworkReady,
@@ -138,6 +139,7 @@ export function RequestsScreen({
         if (!mounted.current) {
           return;
         }
+        markNetworkReady();
         const rows = [
           ...list.requests,
           ...(__KEEL_DEMO__ === true

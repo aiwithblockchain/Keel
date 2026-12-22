@@ -49,6 +49,10 @@ export const COMMANDS = {
   messageRetry: "message_retry",
   messageAck: "message_ack",
   conversationMarkRead: "conversation_mark_read",
+  conversationPinSet: "conversation_pin_set",
+  conversationFoldSet: "conversation_fold_set",
+  conversationMarkedUnreadSet: "conversation_marked_unread_set",
+  conversationLocalDelete: "conversation_local_delete",
   syncPull: "sync_pull",
 
   requestList: "request_list",

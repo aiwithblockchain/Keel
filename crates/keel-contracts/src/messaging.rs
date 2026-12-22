@@ -456,6 +456,15 @@ pub struct ConversationSummary {
     /// Local-only note for this peer; never leaves the device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_note: Option<String>,
+    /// Local-only pin preference; mutually exclusive with folded.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Local-only fold preference; mutually exclusive with pinned.
+    #[serde(default)]
+    pub folded: bool,
+    /// Local-only manual unread marker.
+    #[serde(default)]
+    pub marked_unread: bool,
 }
 
 impl fmt::Debug for ConversationSummary {
@@ -477,6 +486,9 @@ impl fmt::Debug for ConversationSummary {
             .field("peer_avatar_id", &self.peer_avatar_id)
             .field("peer_avatar_source", &self.peer_avatar_source)
             .field("peer_note", &self.peer_note.as_ref().map(|_| "<redacted>"))
+            .field("pinned", &self.pinned)
+            .field("folded", &self.folded)
+            .field("marked_unread", &self.marked_unread)
             .finish()
     }
 }
@@ -499,6 +511,102 @@ impl fmt::Debug for ConversationMarkReadResponse {
         f.debug_struct("ConversationMarkReadResponse")
             .field("address", &"<redacted>")
             .field("unread", &self.unread)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationPinSetRequest {
+    pub address: String,
+    pub pinned: bool,
+}
+
+impl fmt::Debug for ConversationPinSetRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationPinSetRequest")
+            .field("address", &"<redacted>")
+            .field("pinned", &self.pinned)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationFoldSetRequest {
+    pub address: String,
+    pub folded: bool,
+}
+
+impl fmt::Debug for ConversationFoldSetRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationFoldSetRequest")
+            .field("address", &"<redacted>")
+            .field("folded", &self.folded)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationMarkedUnreadSetRequest {
+    pub address: String,
+    pub marked_unread: bool,
+}
+
+impl fmt::Debug for ConversationMarkedUnreadSetRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationMarkedUnreadSetRequest")
+            .field("address", &"<redacted>")
+            .field("marked_unread", &self.marked_unread)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationLocalDeleteRequest {
+    pub address: String,
+}
+
+impl fmt::Debug for ConversationLocalDeleteRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationLocalDeleteRequest")
+            .field("address", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationPreferenceResponse {
+    pub address: String,
+    pub pinned: bool,
+    pub folded: bool,
+    pub marked_unread: bool,
+}
+
+impl fmt::Debug for ConversationPreferenceResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationPreferenceResponse")
+            .field("address", &"<redacted>")
+            .field("pinned", &self.pinned)
+            .field("folded", &self.folded)
+            .field("marked_unread", &self.marked_unread)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationLocalDeleteResponse {
+    pub address: String,
+}
+
+impl fmt::Debug for ConversationLocalDeleteResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConversationLocalDeleteResponse")
+            .field("address", &"<redacted>")
             .finish()
     }
 }
@@ -1024,12 +1132,106 @@ mod tests {
             peer_avatar_id: 7,
             peer_avatar_source: AvatarSource::Derived,
             peer_note: Some("note text".to_string()),
+            pinned: true,
+            folded: false,
+            marked_unread: true,
         };
         let debug = format!("{conversation:?}");
         assert!(!debug.contains("preview text"));
         assert!(!debug.contains("keel1peer"));
         assert!(!debug.contains("secret nickname"));
         assert!(!debug.contains("note text"));
+        assert!(debug.contains("pinned: true"));
+        assert!(debug.contains("marked_unread: true"));
+    }
+
+    #[test]
+    fn conversation_preferences_serialize_camel_case_and_default_false() {
+        assert_eq!(
+            serde_json::to_value(ConversationPreferenceResponse {
+                address: "keel1peer".into(),
+                pinned: true,
+                folded: false,
+                marked_unread: true,
+            })
+            .unwrap(),
+            json!({
+                "address": "keel1peer",
+                "pinned": true,
+                "folded": false,
+                "markedUnread": true,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ConversationPinSetRequest {
+                address: "keel1peer".into(),
+                pinned: true,
+            })
+            .unwrap(),
+            json!({ "address": "keel1peer", "pinned": true })
+        );
+        assert_eq!(
+            serde_json::to_value(ConversationFoldSetRequest {
+                address: "keel1peer".into(),
+                folded: true,
+            })
+            .unwrap(),
+            json!({ "address": "keel1peer", "folded": true })
+        );
+        assert_eq!(
+            serde_json::to_value(ConversationMarkedUnreadSetRequest {
+                address: "keel1peer".into(),
+                marked_unread: true,
+            })
+            .unwrap(),
+            json!({ "address": "keel1peer", "markedUnread": true })
+        );
+        assert_eq!(
+            serde_json::to_value(ConversationLocalDeleteRequest {
+                address: "keel1peer".into(),
+            })
+            .unwrap(),
+            json!({ "address": "keel1peer" })
+        );
+        assert_eq!(
+            serde_json::to_value(ConversationLocalDeleteResponse {
+                address: "keel1peer".into(),
+            })
+            .unwrap(),
+            json!({ "address": "keel1peer" })
+        );
+
+        let summary = ConversationSummary {
+            address: "keel1peer".into(),
+            unread: 0,
+            last_message_at: None,
+            relation: Relation::Accepted,
+            last_preview: None,
+            last_message_status: None,
+            peer_nickname: None,
+            peer_avatar_id: 0,
+            peer_avatar_source: AvatarSource::Derived,
+            peer_note: None,
+            pinned: false,
+            folded: false,
+            marked_unread: false,
+        };
+        let value = serde_json::to_value(&summary).unwrap();
+        assert_eq!(value["pinned"], json!(false));
+        assert_eq!(value["folded"], json!(false));
+        assert_eq!(value["markedUnread"], json!(false));
+
+        let legacy: ConversationSummary = serde_json::from_value(json!({
+            "address": "keel1peer",
+            "unread": 0,
+            "relation": "accepted",
+            "peerAvatarId": 0,
+            "peerAvatarSource": "derived",
+        }))
+        .unwrap();
+        assert!(!legacy.pinned);
+        assert!(!legacy.folded);
+        assert!(!legacy.marked_unread);
     }
 
     #[test]
@@ -1096,6 +1298,48 @@ mod tests {
                 ConversationMarkReadResponse {
                     address: secret.into(),
                     unread: 0,
+                }
+            ),
+            format!(
+                "{:?}",
+                ConversationPinSetRequest {
+                    address: secret.into(),
+                    pinned: true,
+                }
+            ),
+            format!(
+                "{:?}",
+                ConversationFoldSetRequest {
+                    address: secret.into(),
+                    folded: false,
+                }
+            ),
+            format!(
+                "{:?}",
+                ConversationMarkedUnreadSetRequest {
+                    address: secret.into(),
+                    marked_unread: true,
+                }
+            ),
+            format!(
+                "{:?}",
+                ConversationLocalDeleteRequest {
+                    address: secret.into(),
+                }
+            ),
+            format!(
+                "{:?}",
+                ConversationPreferenceResponse {
+                    address: secret.into(),
+                    pinned: false,
+                    folded: true,
+                    marked_unread: false,
+                }
+            ),
+            format!(
+                "{:?}",
+                ConversationLocalDeleteResponse {
+                    address: secret.into(),
                 }
             ),
             format!(

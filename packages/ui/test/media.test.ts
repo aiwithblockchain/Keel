@@ -352,15 +352,18 @@ test("cancelling a preview clears the temp files", async () => {
   assert.equal(calls.cleanup, 1);
 });
 
-test("a forbidden picker asks for the photo permission", async () => {
+test("a forbidden library picker reports the error without asking for a photo permission", async () => {
   const { adapter, state } = fakeMedia();
   state.pickError = "FORBIDDEN";
   const denied: string[] = [];
+  const errors: string[] = [];
   const session = new MediaSession(adapter, {
     onPermissionDenied: (kind) => denied.push(kind),
+    onError: (code) => errors.push(code),
   });
   await session.pick("library");
-  assert.deepEqual(denied, ["photos"]);
+  assert.deepEqual(denied, []);
+  assert.deepEqual(errors, ["FORBIDDEN"]);
 });
 
 test("a forbidden camera asks for the camera permission", async () => {

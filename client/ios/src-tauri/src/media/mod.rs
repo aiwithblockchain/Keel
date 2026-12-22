@@ -175,9 +175,10 @@ impl ReceivedLocks {
 }
 
 /// Deletes the received copies for each media id after a `messages-expired`
-/// event, taking the same per-media lock as shell adopt so the two orderings
-/// either reject adopt (unlink first) or remove the adopted file (adopt
-/// first). Runs off the event-emission path; never panics or logs paths.
+/// event or a committed local conversation delete, taking the same per-media
+/// lock as shell adopt so the two orderings either reject adopt (unlink first)
+/// or remove the adopted file (adopt first). Runs off the event-emission and
+/// command paths; never panics or logs paths.
 pub(crate) fn cleanup_received_media_ids(
     data_dir: &Path,
     locks: &ReceivedLocks,
@@ -190,6 +191,27 @@ pub(crate) fn cleanup_received_media_ids(
         removed = removed.saturating_add(cache::cleanup_received_media(data_dir, media_id));
     }
     removed
+}
+
+/// Spawns the shell received-copy cleanup on a background thread. The
+/// per-media locks serialize it with adopt and other cleanups; cleanup is best
+/// effort and never flips an already committed command.
+pub(crate) fn spawn_received_cleanup(
+    data_dir: PathBuf,
+    locks: Arc<ReceivedLocks>,
+    media_ids: Vec<String>,
+) {
+    if media_ids.is_empty() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("received-expiry-cleanup".to_owned())
+        .spawn(move || {
+            let _removed = cleanup_received_media_ids(&data_dir, &locks, &media_ids);
+        });
+    if spawned.is_err() {
+        crate::core::log_warn("received cleanup thread could not start");
+    }
 }
 
 /// Shared media root, relative to the app data dir (the kernel's db lives in

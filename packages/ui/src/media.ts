@@ -381,7 +381,7 @@ export interface MediaSessionCallbacks {
   /** Send finished: the local bubble carries a displayable URL for now. */
   onImageSent?: (bubble: LocalImageBubble) => void;
   onVoiceSent?: (bubble: LocalVoiceBubble) => void;
-  onPermissionDenied?: (kind: "microphone" | "photos" | "camera") => void;
+  onPermissionDenied?: (kind: "microphone" | "camera") => void;
   /** Recorder occupied or already stopped (`BUSY` / `INVALID_INPUT`). */
   onRecordingBusy?: (code: string) => void;
   /** Picking or conversion failed. */
@@ -585,10 +585,8 @@ export class MediaSession {
         return;
       }
       const code = mediaErrorCode(failure);
-      if (code === "FORBIDDEN") {
-        this.callbacks.onPermissionDenied?.(
-          source === "camera" ? "camera" : "photos",
-        );
+      if (code === "FORBIDDEN" && source === "camera") {
+        this.callbacks.onPermissionDenied?.("camera");
       } else {
         this.callbacks.onError?.(code);
       }

@@ -7,22 +7,36 @@ import type {
 } from "@keel/contracts";
 
 import {
-  conversationSubtitle,
+  applyConversationMarkRead,
+  applyConversationOptimism,
+  applyConversationPreferences,
+  chatsPhaseForCount,
+  conversationGroup,
+  conversationRowState,
+  conversationRowSubtitle,
   conversationUnread,
   displayAddress,
+  foldConversation,
+  foldedUnreadCount,
   formatConversationTime,
+  groupConversations,
   isChatsSurfaceReady,
   isPushWakeReadyPhase,
   isRequestExpired,
+  markConversationUnread,
   nextPendingPushWake,
+  peerDisplayName,
   peerTitle,
-  sortConversations,
+  pinConversation,
+  shortAddress,
   totalUnread,
   unreadLabel,
+  type ConversationOptimism,
 } from "./chats.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
 import type { Strings } from "./i18n.ts";
 import {
+  markNetworkReady,
   notifyNetworkFailure,
   retryNetworkPermission,
   subscribeNetworkReady,
@@ -39,10 +53,36 @@ import {
   singleFlight,
 } from "./sessionAutoLogin.ts";
 import { messageExpiry } from "./messageExpiry.ts";
-import { pauseOutbox, resumeOutbox } from "./sharedQueue.ts";
+import {
+  clearOutboxForAddress,
+  pauseOutbox,
+  resumeOutbox,
+} from "./sharedQueue.ts";
 import { isSessionInvalidated, updateSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
+  ConversationActionSheet,
+  ConversationDeleteConfirm,
+} from "./ConversationActionSheet.tsx";
+import {
+  ChevronIcon,
+  FoldIcon,
+  PinIcon,
+} from "./ConversationActionIcons.tsx";
+import {
+  ConversationSwipeRow,
+} from "./ConversationSwipeRow.tsx";
+import {
+  scheduleConversationTimer,
+  type ConversationListAction,
+} from "./conversationSwipe.ts";
+import { usePlatform } from "./PlatformProvider.tsx";
+import {
+  demoConversationFoldSet,
+  demoConversationLocalDelete,
+  demoConversationMarkRead,
+  demoConversationMarkedUnreadSet,
+  demoConversationPinSet,
   demoConversations,
   demoRequests,
   isDemoAddress,
@@ -50,6 +90,8 @@ import {
 } from "./demo/demoStore.ts";
 
 type Phase = "session" | "loading" | "ready" | "empty" | "error";
+
+const addressKey = (address: string): string => address.toLowerCase();
 
 // The RATE_LIMITED wait outlives a remount (locking and unlocking the vault
 // mounts a fresh screen), so a remount cannot sneak in another login before
@@ -120,6 +162,33 @@ export function ChatsScreen({
   const [cooldownUntil, setCooldownUntil] = useState<number | null>(() =>
     readLoginCooldownUntil(),
   );
+  const platform = usePlatform();
+  // Local list organization state. Expanded folded group lives in memory only.
+  const [expandedFolded, setExpandedFolded] = useState(false);
+  const [swipeOpenAddress, setSwipeOpenAddress] = useState<string | null>(null);
+  const swipeOpenRef = useRef<string | null>(null);
+  swipeOpenRef.current = swipeOpenAddress;
+  const [actionAddress, setActionAddress] = useState<string | null>(null);
+  const actionAddressRef = useRef<string | null>(null);
+  actionAddressRef.current = actionAddress;
+  const [confirmAddress, setConfirmAddress] = useState<string | null>(null);
+  const confirmAddressRef = useRef<string | null>(null);
+  confirmAddressRef.current = confirmAddress;
+  const [actionToast, setActionToast] = useState("");
+  const actionToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const orderedAddressesRef = useRef<string[]>([]);
+  const actionInFlightRef = useRef(new Set<string>());
+  // In-flight optimistic mutations overlaid on background conversation_list
+  // reads, so a refresh cannot flash old prefs or resurrect a deleting row.
+  const optimisticRef = useRef(new Map<string, ConversationOptimism>());
+  // Commands for one peer run in order; a second intent (for example opening
+  // a chat while "Mark as unread" is still landing) must not overtake it.
+  const addressCommandsRef = useRef(new Map<string, Promise<void>>());
+  // Bumped on logout/session end so late command results cannot touch the
+  // next account's rows or restore a deleted row into a fresh session.
+  const actionsEpochRef = useRef(0);
   const cooldownUntilRef = useRef<number | null>(cooldownUntil);
   const [clock, setClock] = useState(() => Date.now());
   const [checking, setChecking] = useState(false);
@@ -140,6 +209,169 @@ export function ChatsScreen({
       pendingWakeRef.current = false;
     };
   }, []);
+
+  const groups = useMemo(
+    () => groupConversations(conversations),
+    [conversations],
+  );
+
+  const focusRowAddress = useCallback((address: string | null | undefined) => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      const row = address
+        ? rowRefs.current.get(addressKey(address))
+        : undefined;
+      if (
+        row &&
+        row.isConnected &&
+        row.getClientRects().length > 0
+      ) {
+        row.focus();
+        return;
+      }
+      listRef.current?.focus();
+    });
+  }, []);
+
+  const showActionToast = useCallback((message: string) => {
+    if (actionToastTimer.current !== null) {
+      clearTimeout(actionToastTimer.current);
+    }
+    setActionToast(message);
+    actionToastTimer.current = scheduleConversationTimer(() => {
+      actionToastTimer.current = null;
+      if (mounted.current) {
+        setActionToast("");
+      }
+    }, 2400);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (actionToastTimer.current !== null) {
+        clearTimeout(actionToastTimer.current);
+        actionToastTimer.current = null;
+      }
+    },
+    [],
+  );
+
+  function closeConversationOverlays() {
+    setSwipeOpenAddress(null);
+    setActionAddress(null);
+    setConfirmAddress(null);
+  }
+
+  const resetConversationSession = useCallback(() => {
+    actionsEpochRef.current += 1;
+    optimisticRef.current.clear();
+    actionInFlightRef.current.clear();
+    addressCommandsRef.current.clear();
+    setSwipeOpenAddress(null);
+    setActionAddress(null);
+    setConfirmAddress(null);
+    setExpandedFolded(false);
+    setActionToast("");
+    if (actionToastTimer.current !== null) {
+      clearTimeout(actionToastTimer.current);
+      actionToastTimer.current = null;
+    }
+  }, []);
+
+  // A row that disappears from the authoritative list (blocked elsewhere,
+  // deleted on another screen) cannot leave a stale tray or modal behind.
+  useEffect(() => {
+    const present = (address: string | null) =>
+      address === null ||
+      conversations.some(
+        (row) => addressKey(row.address) === addressKey(address),
+      );
+    if (!present(swipeOpenAddress)) {
+      setSwipeOpenAddress(null);
+    }
+    if (!present(actionAddress)) {
+      setActionAddress(null);
+    }
+    if (!present(confirmAddress)) {
+      setConfirmAddress(null);
+    }
+  }, [conversations, swipeOpenAddress, actionAddress, confirmAddress]);
+
+  const handleSwipeOpenChange = useCallback(
+    (address: string, nextOpen: boolean) => {
+      setSwipeOpenAddress((current) => {
+        if (nextOpen) {
+          return address;
+        }
+        return current !== null &&
+          addressKey(current) === addressKey(address)
+          ? null
+          : current;
+      });
+    },
+    [],
+  );
+
+  // Closing the folded group when it becomes empty keeps the next fold
+  // collapsed by default even though expansion lives in memory.
+  useEffect(() => {
+    if (expandedFolded && groups.folded.length === 0) {
+      setExpandedFolded(false);
+    }
+  }, [expandedFolded, groups.folded.length]);
+
+  // Tab switches and stacked chat pages hide the list; no tray or sheet may
+  // survive behind them.
+  useEffect(() => {
+    if (surfaceActive === false) {
+      closeConversationOverlays();
+    }
+  }, [surfaceActive]);
+
+  // Backgrounding, lock-screen rotation and resizing all close an open tray.
+  useEffect(() => {
+    const closeOnHidden = () => {
+      if (document.hidden) {
+        closeConversationOverlays();
+      }
+    };
+    const closeOnBlur = () => setSwipeOpenAddress(null);
+    const closeOnResize = () => setSwipeOpenAddress(null);
+    document.addEventListener("visibilitychange", closeOnHidden);
+    window.addEventListener("blur", closeOnBlur);
+    window.addEventListener("resize", closeOnResize);
+    window.visualViewport?.addEventListener("resize", closeOnResize);
+    return () => {
+      document.removeEventListener("visibilitychange", closeOnHidden);
+      window.removeEventListener("blur", closeOnBlur);
+      window.removeEventListener("resize", closeOnResize);
+      window.visualViewport?.removeEventListener("resize", closeOnResize);
+    };
+  }, []);
+
+  // Android back / Escape-equivalent: close confirm, then action sheet, then
+  // the open swipe tray before the root tab handler sees the press.
+  useEffect(
+    () =>
+      platform.subscribeBackButton(() => {
+        if (confirmAddressRef.current !== null) {
+          closeDeleteConfirm();
+          return true;
+        }
+        if (actionAddressRef.current !== null) {
+          closeActionSheet();
+          return true;
+        }
+        if (swipeOpenRef.current !== null) {
+          setSwipeOpenAddress(null);
+          return true;
+        }
+        return false;
+      }),
+    [platform],
+  );
 
   // Locking the vault unmounts this screen; backgrounding only hides it. Both
   // must keep async login results out of React state until the app is visible.
@@ -283,10 +515,14 @@ export function ChatsScreen({
         return;
       }
       // Demo rows are appended, never sent to the kernel (demo package only).
-      const shown =
+      const kernelRows =
         __KEEL_DEMO__ === true
           ? [...list.conversations, ...demoConversations()]
           : list.conversations;
+      const shown = applyConversationOptimism(
+        kernelRows,
+        optimisticRef.current,
+      );
       setConversations(shown);
       setErrorCode("");
       setRefreshErrorCode("");
@@ -321,6 +557,7 @@ export function ChatsScreen({
           if (!metaCurrent()) {
             return;
           }
+          markNetworkReady();
           setRequestCount(requests.requests.length + demoCount);
         })
         .catch(() => null);
@@ -357,6 +594,7 @@ export function ChatsScreen({
         setRefreshErrorCode("");
         setConversations([]);
         setRequestCount(0);
+        resetConversationSession();
         setErrorCode(code);
         setPhase("error");
         return;
@@ -367,8 +605,12 @@ export function ChatsScreen({
       // The demo package must stay usable offline: sample rows and requests do
       // not depend on the relay.
       if (__KEEL_DEMO__ === true) {
-        const shown = demoConversations();
-        if (shown.length > 0) {
+        const demoRows = demoConversations();
+        const shown = applyConversationOptimism(
+          demoRows,
+          optimisticRef.current,
+        );
+        if (demoRows.length > 0) {
           setConversations(shown);
           setRequestCount(
             demoRequests({
@@ -721,6 +963,14 @@ export function ChatsScreen({
       core.subscribeUiEvent("relation-updated", () => {
         void refreshList();
       }),
+      // Locks normally unmount the tab shell; close any open tray/sheet even
+      // if a lock event reaches a still-mounted list first.
+      core.subscribeUiEvent("app-locked", () => {
+        closeConversationOverlays();
+      }),
+      core.subscribeUiEvent("soft-locked", () => {
+        closeConversationOverlays();
+      }),
       // Expiry only re-reads the authoritative list; it never raises unread,
       // plays a sound or sends a message-event signal.
       messageExpiry.subscribe(() => {
@@ -735,6 +985,7 @@ export function ChatsScreen({
           setRefreshErrorCode("");
           setConversations([]);
           setRequestCount(0);
+          resetConversationSession();
           // A terminal session end is owned by the root gate; a plain logout
           // or explicit sign-out keeps the silent re-login on next unlock.
           if (isSessionInvalidated()) {
@@ -827,12 +1078,604 @@ export function ChatsScreen({
     }
   }, [syncTick, refreshList]);
 
+  async function pinSetCommand(address: string, pinned: boolean) {
+    if (__KEEL_DEMO__ === true && isDemoAddress(address)) {
+      return demoConversationPinSet(address, pinned);
+    }
+    return core.conversationPinSet(address, pinned);
+  }
+
+  async function foldSetCommand(address: string, folded: boolean) {
+    if (__KEEL_DEMO__ === true && isDemoAddress(address)) {
+      return demoConversationFoldSet(address, folded);
+    }
+    return core.conversationFoldSet(address, folded);
+  }
+
+  async function markedUnreadSetCommand(
+    address: string,
+    markedUnread: boolean,
+  ) {
+    if (__KEEL_DEMO__ === true && isDemoAddress(address)) {
+      return demoConversationMarkedUnreadSet(address, markedUnread);
+    }
+    return core.conversationMarkedUnreadSet(address, markedUnread);
+  }
+
+  async function markReadCommand(address: string) {
+    if (__KEEL_DEMO__ === true && isDemoAddress(address)) {
+      return demoConversationMarkRead(address);
+    }
+    return core.conversationMarkRead(address);
+  }
+
+  async function localDeleteCommand(address: string) {
+    if (__KEEL_DEMO__ === true && isDemoAddress(address)) {
+      return demoConversationLocalDelete(address);
+    }
+    return core.conversationLocalDelete(address);
+  }
+
+  function enqueueAddressCommand<T>(
+    key: string,
+    command: () => Promise<T>,
+  ): Promise<T> {
+    const previous = addressCommandsRef.current.get(key) ?? Promise.resolve();
+    const run = previous.then(command);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    addressCommandsRef.current.set(key, settled);
+    void settled.then(() => {
+      if (addressCommandsRef.current.get(key) === settled) {
+        addressCommandsRef.current.delete(key);
+      }
+    });
+    return run;
+  }
+
+  function updateConversationRow(
+    address: string,
+    update: (row: ConversationSummary) => ConversationSummary,
+  ) {
+    const key = addressKey(address);
+    setConversations((rows) =>
+      rows.map((row) =>
+        addressKey(row.address) === key ? update(row) : row,
+      ),
+    );
+  }
+
+  function rollbackConversationFields(
+    address: string,
+    fields: Partial<ConversationSummary>,
+  ) {
+    const key = addressKey(address);
+    setConversations((rows) =>
+      rows.map((row) =>
+        addressKey(row.address) === key ? { ...row, ...fields } : row,
+      ),
+    );
+  }
+
+  /**
+   * Shared optimistic path for pin, fold and unread/read. The opened tray is
+   * closed immediately; the local command owns rollback on failure.
+   */
+  async function performConversationAction(
+    action: Exclude<ConversationListAction, "delete">,
+    conversation: ConversationSummary,
+  ) {
+    if (conversation.relation !== "accepted") {
+      return;
+    }
+    const key = addressKey(conversation.address);
+    if (actionInFlightRef.current.has(key)) {
+      return;
+    }
+    actionInFlightRef.current.add(key);
+    setSwipeOpenAddress(null);
+    const epoch = actionsEpochRef.current;
+    const rollbackFields: Partial<ConversationSummary> = {};
+    let marker: ConversationOptimism | null = null;
+    const owns = (candidate: ConversationOptimism) =>
+      actionsEpochRef.current === epoch &&
+      optimisticRef.current.get(key) === candidate;
+    try {
+      if (action === "pin") {
+        const nextPinned = conversation.pinned !== true;
+        const optimistic = pinConversation(conversation, nextPinned);
+        rollbackFields.pinned = conversation.pinned === true;
+        rollbackFields.folded = conversation.folded === true;
+        const pending: ConversationOptimism = {
+          patch: {
+            pinned: optimistic.pinned === true,
+            folded: optimistic.folded === true,
+          },
+        };
+        marker = pending;
+        optimisticRef.current.set(key, pending);
+        updateConversationRow(conversation.address, (row) =>
+          pinConversation(row, nextPinned),
+        );
+        const response = await enqueueAddressCommand(key, () =>
+          pinSetCommand(conversation.address, nextPinned),
+        );
+        if (owns(pending)) {
+          optimisticRef.current.delete(key);
+          updateConversationRow(conversation.address, (row) =>
+            applyConversationPreferences(row, response),
+          );
+        }
+      } else if (action === "fold") {
+        const nextFolded = conversation.folded !== true;
+        const optimistic = foldConversation(conversation, nextFolded);
+        rollbackFields.pinned = conversation.pinned === true;
+        rollbackFields.folded = conversation.folded === true;
+        const pending: ConversationOptimism = {
+          patch: {
+            pinned: optimistic.pinned === true,
+            folded: optimistic.folded === true,
+          },
+        };
+        marker = pending;
+        optimisticRef.current.set(key, pending);
+        updateConversationRow(conversation.address, (row) =>
+          foldConversation(row, nextFolded),
+        );
+        const response = await enqueueAddressCommand(key, () =>
+          foldSetCommand(conversation.address, nextFolded),
+        );
+        if (owns(pending)) {
+          optimisticRef.current.delete(key);
+          updateConversationRow(conversation.address, (row) =>
+            applyConversationPreferences(row, response),
+          );
+        }
+      } else if (conversationRowState(conversation) === "realUnread") {
+        rollbackFields.unread = conversationUnread(conversation.unread);
+        rollbackFields.markedUnread = conversation.markedUnread === true;
+        const pending: ConversationOptimism = {
+          patch: { unread: 0, markedUnread: false },
+        };
+        marker = pending;
+        optimisticRef.current.set(key, pending);
+        updateConversationRow(conversation.address, (row) => ({
+          ...row,
+          unread: 0,
+          markedUnread: false,
+        }));
+        const response = await enqueueAddressCommand(key, () =>
+          markReadCommand(conversation.address),
+        );
+        if (owns(pending)) {
+          optimisticRef.current.delete(key);
+          updateConversationRow(conversation.address, (row) =>
+            applyConversationMarkRead(row, response.unread),
+          );
+        }
+      } else {
+        const nextMarked =
+          conversationRowState(conversation) !== "markedUnread";
+        rollbackFields.markedUnread = conversation.markedUnread === true;
+        const pending: ConversationOptimism = {
+          patch: { markedUnread: nextMarked },
+        };
+        marker = pending;
+        optimisticRef.current.set(key, pending);
+        updateConversationRow(conversation.address, (row) =>
+          markConversationUnread(row, nextMarked),
+        );
+        const response = await enqueueAddressCommand(key, () =>
+          markedUnreadSetCommand(conversation.address, nextMarked),
+        );
+        if (owns(pending)) {
+          optimisticRef.current.delete(key);
+          updateConversationRow(conversation.address, (row) =>
+            applyConversationPreferences(row, response),
+          );
+        }
+      }
+    } catch {
+      if (actionsEpochRef.current === epoch) {
+        if (
+          marker !== null &&
+          optimisticRef.current.get(key) === marker
+        ) {
+          optimisticRef.current.delete(key);
+        }
+        if (Object.keys(rollbackFields).length > 0) {
+          rollbackConversationFields(conversation.address, rollbackFields);
+        }
+        showActionToast(t.chats.actionFailed);
+      }
+    } finally {
+      if (actionsEpochRef.current === epoch) {
+        actionInFlightRef.current.delete(key);
+      }
+    }
+  }
+
+  function handleRowAction(
+    action: ConversationListAction,
+    conversation: ConversationSummary,
+  ) {
+    if (conversation.relation !== "accepted") {
+      return;
+    }
+    setSwipeOpenAddress(null);
+    const key = addressKey(conversation.address);
+    if (actionInFlightRef.current.has(key)) {
+      return;
+    }
+    if (action === "delete") {
+      setConfirmAddress(conversation.address);
+      return;
+    }
+    void performConversationAction(action, conversation);
+    focusRowAddress(conversation.address);
+  }
+
+  function openConversationActions(address: string) {
+    const key = addressKey(address);
+    const conversation = conversations.find(
+      (row) => addressKey(row.address) === key,
+    );
+    if (!conversation || conversation.relation !== "accepted") {
+      return;
+    }
+    setSwipeOpenAddress(null);
+    if (actionInFlightRef.current.has(key)) {
+      return;
+    }
+    setActionAddress(conversation.address);
+  }
+
+  function closeActionSheet() {
+    const address = actionAddressRef.current;
+    setActionAddress(null);
+    focusRowAddress(address);
+  }
+
+  function handleSheetAction(action: ConversationListAction) {
+    const address = actionAddressRef.current;
+    if (address === null) {
+      return;
+    }
+    const key = addressKey(address);
+    const conversation = conversations.find(
+      (row) => addressKey(row.address) === key,
+    );
+    if (!conversation) {
+      closeActionSheet();
+      return;
+    }
+    if (action === "delete") {
+      // Delete replaces the sheet with the confirm sheet; never stack them.
+      setActionAddress(null);
+      if (actionInFlightRef.current.has(key)) {
+        focusRowAddress(conversation.address);
+        return;
+      }
+      setConfirmAddress(conversation.address);
+      return;
+    }
+    setActionAddress(null);
+    focusRowAddress(conversation.address);
+    void performConversationAction(action, conversation);
+  }
+
+  function closeDeleteConfirm() {
+    const address = confirmAddressRef.current;
+    setConfirmAddress(null);
+    focusRowAddress(address);
+  }
+
+  function confirmLocalDelete() {
+    const address = confirmAddressRef.current;
+    if (address === null) {
+      return;
+    }
+    const key = addressKey(address);
+    if (actionInFlightRef.current.has(key)) {
+      return;
+    }
+    const index = conversations.findIndex(
+      (row) => addressKey(row.address) === key,
+    );
+    setConfirmAddress(null);
+    setSwipeOpenAddress(null);
+    if (index < 0) {
+      focusRowAddress(null);
+      return;
+    }
+    const snapshot = conversations[index];
+    const phaseBeforeDelete = phase;
+    const wasFoldedExpanded = expandedFolded;
+    const ordered = orderedAddressesRef.current;
+    const orderedIndex = ordered.findIndex(
+      (item) => addressKey(item) === key,
+    );
+    const nextAddress =
+      orderedIndex >= 0 ? (ordered[orderedIndex + 1] ?? null) : null;
+    const epoch = actionsEpochRef.current;
+    const marker: ConversationOptimism = { removed: true };
+    actionInFlightRef.current.add(key);
+    optimisticRef.current.set(key, marker);
+    setConversations((rows) =>
+      rows.filter((row) => addressKey(row.address) !== key),
+    );
+    const nextPhase = chatsPhaseForCount(
+      phaseBeforeDelete,
+      Math.max(0, conversations.length - 1),
+    );
+    if (
+      nextPhase !== phaseBeforeDelete &&
+      (nextPhase === "ready" || nextPhase === "empty")
+    ) {
+      loadedPhaseRef.current = nextPhase;
+      setPhase(nextPhase);
+    }
+    focusRowAddress(nextAddress);
+    void (async () => {
+      try {
+        await enqueueAddressCommand(key, () =>
+          localDeleteCommand(snapshot.address),
+        );
+        if (actionsEpochRef.current !== epoch) {
+          return;
+        }
+        if (optimisticRef.current.get(key) === marker) {
+          optimisticRef.current.delete(key);
+        }
+        // Kernel cleanup succeeded; drop the in-memory outbox and any mounted
+        // page draft for this peer too.
+        clearOutboxForAddress(snapshot.address);
+        showActionToast(t.chats.deletedToast);
+      } catch {
+        if (actionsEpochRef.current !== epoch) {
+          return;
+        }
+        if (optimisticRef.current.get(key) === marker) {
+          optimisticRef.current.delete(key);
+        }
+        setConversations((rows) => {
+          if (rows.some((row) => addressKey(row.address) === key)) {
+            return rows;
+          }
+          const restored = [...rows];
+          restored.splice(Math.min(index, restored.length), 0, snapshot);
+          return restored;
+        });
+        const restoredPhase = chatsPhaseForCount(
+          phaseBeforeDelete,
+          Math.max(1, conversations.length),
+        );
+        if (restoredPhase === "ready" || restoredPhase === "empty") {
+          loadedPhaseRef.current = restoredPhase;
+          setPhase(restoredPhase);
+        }
+        if (
+          wasFoldedExpanded &&
+          conversationGroup(snapshot) === "folded"
+        ) {
+          setExpandedFolded(true);
+        }
+        showActionToast(t.chats.deleteFailed);
+        focusRowAddress(snapshot.address);
+      } finally {
+        if (actionsEpochRef.current === epoch) {
+          actionInFlightRef.current.delete(key);
+        }
+      }
+    })();
+  }
+
+  function openConversation(conversation: ConversationSummary) {
+    if (swipeOpenRef.current !== null) {
+      setSwipeOpenAddress(null);
+      return;
+    }
+    setSwipeOpenAddress(null);
+    if (
+      conversation.relation === "accepted" &&
+      conversation.markedUnread === true
+    ) {
+      const key = addressKey(conversation.address);
+      const epoch = actionsEpochRef.current;
+      const marker: ConversationOptimism = {
+        patch: { markedUnread: false },
+      };
+      optimisticRef.current.set(key, marker);
+      updateConversationRow(conversation.address, (row) =>
+        markConversationUnread(row, false),
+      );
+      void enqueueAddressCommand(key, () =>
+        markedUnreadSetCommand(conversation.address, false),
+      )
+        .then((response) => {
+          if (
+            actionsEpochRef.current !== epoch ||
+            optimisticRef.current.get(key) !== marker
+          ) {
+            return;
+          }
+          optimisticRef.current.delete(key);
+          updateConversationRow(conversation.address, (row) =>
+            markConversationUnread(row, response.markedUnread),
+          );
+        })
+        .catch(() => {
+          if (
+            actionsEpochRef.current !== epoch ||
+            optimisticRef.current.get(key) !== marker
+          ) {
+            return;
+          }
+          optimisticRef.current.delete(key);
+          updateConversationRow(conversation.address, (row) =>
+            markConversationUnread(row, true),
+          );
+          showActionToast(t.chats.actionFailed);
+        });
+    }
+    onOpenConversation?.(conversation.address, conversation.relation);
+  }
+
+  function renderConversationRow(conversation: ConversationSummary) {
+    // §5: nickname when the last message carried one, else address.
+    const title = peerTitle(conversation.peerNickname, conversation.address);
+    const time = formatConversationTime(
+      Date.now(),
+      conversation.lastMessageAt,
+      locale,
+    );
+    const expired = isRequestExpired(conversation);
+    const pending = conversation.relation === "requested";
+    const accepted = conversation.relation === "accepted";
+    const unread = conversationUnread(conversation.unread);
+    const rowState = conversationRowState(conversation);
+    const realUnread = rowState === "realUnread";
+    const markedUnread = rowState === "markedUnread";
+    const pinned = conversationGroup(conversation) === "pinned";
+    const folded = conversationGroup(conversation) === "folded";
+    // Encrypted chat: the list never renders message content, only a fixed
+    // label on unread rows; delivery status stays in the chat.
+    const subtitle = conversationRowSubtitle(conversation, {
+      newMessage: t.chats.newMessage,
+      markedUnread: t.chats.markedUnread,
+    });
+    const requestState = expired
+      ? t.chats.requestExpired
+      : pending
+        ? t.chats.pending
+        : "";
+    const addressLine =
+      peerDisplayName(conversation.peerNickname, conversation.address) !== null
+        ? shortAddress(conversation.address)
+        : "";
+    const label = [
+      title,
+      addressLine,
+      accepted && pinned ? t.chats.pinnedAria : "",
+      accepted && folded ? t.chats.foldedState : "",
+      requestState,
+      realUnread ? t.chats.unreadAria(unread) : "",
+      subtitle,
+      time,
+      accepted ? t.chats.actionsHint : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    const key = addressKey(conversation.address);
+    return (
+      <ConversationSwipeRow
+        key={conversation.address}
+        conversation={conversation}
+        t={t}
+        open={
+          swipeOpenAddress !== null &&
+          addressKey(swipeOpenAddress) === key
+        }
+        ariaLabel={label}
+        title={displayAddress(conversation.address)}
+        rowRef={(element) => {
+          if (element) {
+            rowRefs.current.set(key, element);
+          } else {
+            rowRefs.current.delete(key);
+          }
+        }}
+        onOpenChange={handleSwipeOpenChange}
+        onAction={handleRowAction}
+        onOpenActions={openConversationActions}
+        onActivate={openConversation}
+      >
+        <span className="avatar" aria-hidden="true">
+          <AvatarImage
+            id={conversation.peerAvatarId}
+            width={40}
+            height={40}
+            decoding="async"
+          />
+        </span>
+        <span className="convo-main">
+          <span className="convo-name">
+            <span className="convo-name-line">
+              <span className="convo-name-text">{title}</span>
+              {pinned ? (
+                <span
+                  className="convo-pin"
+                  role="img"
+                  aria-label={t.chats.pinnedAria}
+                >
+                  <PinIcon />
+                </span>
+              ) : null}
+            </span>
+            {__KEEL_DEMO__ === true &&
+            isDemoAddress(conversation.address) ? (
+              <span className="demo-tag">{t.demo.badge}</span>
+            ) : null}
+            {expired ? (
+              <span className="badge expired">
+                {t.chats.requestExpired}
+              </span>
+            ) : pending ? (
+              <span className="badge pending">{t.chats.pending}</span>
+            ) : null}
+          </span>
+          {subtitle ? (
+            <span className="convo-preview">{subtitle}</span>
+          ) : null}
+        </span>
+        <span className="convo-meta">
+          <span className="tiny">{time}</span>
+          {realUnread ? (
+            folded ? (
+              <span className="convo-dot" aria-hidden="true" />
+            ) : (
+              <span className="unread-badge" aria-hidden="true">
+                {unreadLabel(unread)}
+              </span>
+            )
+          ) : markedUnread ? (
+            <span className="convo-dot" aria-hidden="true" />
+          ) : null}
+        </span>
+      </ConversationSwipeRow>
+    );
+  }
+
   const showRequests =
     requestCount > 0 && (phase === "ready" || phase === "empty");
 
   const rateLimitLeftMs = rateLimitRemaining(cooldownUntil, clock);
   const rateLimitWaiting = rateLimitLeftMs > 0;
   const rateLimitLeft = rateLimitClock(rateLimitLeftMs);
+  const foldedRealUnread = foldedUnreadCount(groups.folded);
+  const orderedVisible = [
+    ...groups.pinned,
+    ...groups.normal,
+    ...(expandedFolded ? groups.folded : []),
+  ].map((conversation) => conversation.address);
+  orderedAddressesRef.current = orderedVisible;
+  const actionConversation =
+    actionAddress !== null
+      ? (conversations.find(
+          (row) => addressKey(row.address) === addressKey(actionAddress),
+        ) ?? null)
+      : null;
+  const confirmConversation =
+    confirmAddress !== null
+      ? (conversations.find(
+          (row) => addressKey(row.address) === addressKey(confirmAddress),
+        ) ?? null)
+      : null;
+  const modalOpen =
+    actionConversation !== null || confirmConversation !== null;
+  const shownToast = actionToast || toast;
 
   useEffect(() => {
     if (phase === "error") {
@@ -884,7 +1727,30 @@ export function ChatsScreen({
           <span>{t.chats.newChat}</span>
         </button>
       </div>
-      <div className="content chats">
+      <div
+        className="content chats"
+        ref={listRef}
+        tabIndex={-1}
+        inert={modalOpen || undefined}
+        onScroll={() => {
+          if (swipeOpenRef.current !== null) {
+            setSwipeOpenAddress(null);
+          }
+        }}
+        onClickCapture={(event) => {
+          const target = event.target as HTMLElement | null;
+          if (
+            target?.closest(
+              "button, a, [role='button'], input, textarea, select",
+            )
+          ) {
+            return;
+          }
+          if (swipeOpenRef.current !== null) {
+            setSwipeOpenAddress(null);
+          }
+        }}
+      >
         {phase === "session" || phase === "loading" ? (
           <div className="chats-loading" aria-busy="true">
             {[0, 1, 2, 3].map((index) => (
@@ -1055,93 +1921,105 @@ export function ChatsScreen({
 
         {phase === "ready" ? (
           <div className="chats-list">
-            {sortConversations(conversations).map((conversation) => {
-              // §5: nickname when the last message carried one, else address.
-              const title = peerTitle(
-                conversation.peerNickname,
-                conversation.address,
-              );
-              const time = formatConversationTime(
-                Date.now(),
-                conversation.lastMessageAt,
-                locale,
-              );
-              const expired = isRequestExpired(conversation);
-              const pending = conversation.relation === "requested";
-              const unread = conversationUnread(conversation.unread);
-              // Encrypted chat: the list never renders message content, only a
-              // fixed label on unread rows; delivery status stays in the chat.
-              const subtitle = conversationSubtitle(unread, t.chats.newMessage);
-              const requestState = expired
-                ? t.chats.requestExpired
-                : pending
-                  ? t.chats.pending
-                  : "";
-              const label = [
-                title,
-                requestState,
-                unread > 0 ? t.chats.unreadAria(unread) : "",
-                subtitle,
-                time,
-              ]
-                .filter(Boolean)
-                .join(", ");
-              return (
-                <button
-                  key={conversation.address}
-                  className={`convo${unread > 0 ? " unread" : ""}`}
-                  type="button"
-                  aria-label={label}
-                  title={displayAddress(conversation.address)}
-                  onClick={() =>
-                    onOpenConversation?.(conversation.address, conversation.relation)
-                  }
+            {groups.pinned.length > 0 ? (
+              <>
+                <div
+                  className="chats-group-label"
+                  role="heading"
+                  aria-level={2}
                 >
-                  <span className="avatar" aria-hidden="true">
-                    <AvatarImage
-                      id={conversation.peerAvatarId}
-                      width={40}
-                      height={40}
-                      decoding="async"
-                    />
+                  <PinIcon />
+                  <span>{t.chats.pinned}</span>
+                </div>
+                {groups.pinned.map((conversation) =>
+                  renderConversationRow(conversation),
+                )}
+              </>
+            ) : null}
+            {groups.pinned.length > 0 && groups.normal.length > 0 ? (
+              <div className="chats-group-gap" aria-hidden="true" />
+            ) : null}
+            {groups.normal.map((conversation) =>
+              renderConversationRow(conversation),
+            )}
+            {groups.folded.length > 0 ? (
+              <>
+                {groups.pinned.length > 0 || groups.normal.length > 0 ? (
+                  <div className="chats-group-gap" aria-hidden="true" />
+                ) : null}
+                <button
+                  className="folded-head"
+                  type="button"
+                  aria-expanded={expandedFolded}
+                  aria-controls="folded-rows"
+                  aria-label={[
+                    t.chats.foldedCount(groups.folded.length),
+                    foldedRealUnread > 0
+                      ? t.chats.foldedUnread(foldedRealUnread)
+                      : "",
+                    expandedFolded
+                      ? t.chats.foldedCollapse
+                      : t.chats.foldedExpand,
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                  onClick={() => {
+                    setSwipeOpenAddress(null);
+                    setExpandedFolded((current) => !current);
+                  }}
+                >
+                  <span className="fold-icon" aria-hidden="true">
+                    <FoldIcon />
                   </span>
-                  <span className="convo-main">
-                    <span className="convo-name">
-                      <span className="convo-name-text">{title}</span>
-                      {__KEEL_DEMO__ === true &&
-                      isDemoAddress(conversation.address) ? (
-                        <span className="demo-tag">{t.demo.badge}</span>
-                      ) : null}
-                      {expired ? (
-                        <span className="badge expired">
-                          {t.chats.requestExpired}
-                        </span>
-                      ) : pending ? (
-                        <span className="badge pending">{t.chats.pending}</span>
-                      ) : null}
+                  <span className="fold-title">
+                    {t.chats.foldedCount(groups.folded.length)}
+                  </span>
+                  <span className="fold-grow" />
+                  {foldedRealUnread > 0 ? (
+                    <span className="fold-unread">
+                      <span className="convo-dot" aria-hidden="true" />
+                      <span>{foldedRealUnread}</span>
                     </span>
-                    {subtitle ? (
-                      <span className="convo-preview">{subtitle}</span>
-                    ) : null}
-                  </span>
-                  <span className="convo-meta">
-                    <span className="tiny">{time}</span>
-                    {unread > 0 ? (
-                      <span className="unread-badge" aria-hidden="true">
-                        {unreadLabel(unread)}
-                      </span>
-                    ) : null}
+                  ) : null}
+                  <span className="fold-chevron" aria-hidden="true">
+                    <ChevronIcon />
                   </span>
                 </button>
-              );
-            })}
+                <div
+                  id="folded-rows"
+                  className="folded-rows"
+                  hidden={!expandedFolded}
+                >
+                  <p className="folded-note">{t.chats.foldedNote}</p>
+                  {groups.folded.map((conversation) =>
+                    renderConversationRow(conversation),
+                  )}
+                </div>
+              </>
+            ) : null}
           </div>
         ) : null}
       </div>
-      {toast ? (
+      {shownToast ? (
         <div className="ob-toast" role="status" aria-live="polite">
-          {toast}
+          {shownToast}
         </div>
+      ) : null}
+      {actionConversation ? (
+        <ConversationActionSheet
+          conversation={actionConversation}
+          t={t}
+          onAction={handleSheetAction}
+          onClose={closeActionSheet}
+        />
+      ) : null}
+      {confirmConversation ? (
+        <ConversationDeleteConfirm
+          conversation={confirmConversation}
+          t={t}
+          onConfirm={confirmLocalDelete}
+          onClose={closeDeleteConfirm}
+        />
       ) : null}
     </div>
   );

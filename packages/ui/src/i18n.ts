@@ -66,21 +66,17 @@ export interface Strings {
   /** App permissions center copy (design 2026-12-20 §9). */
   permission: {
     notifications: string;
-    photos: {
-      name: string;
-      pickerNote: string;
+    notificationsOn: string;
+    notificationsOff: string;
+    network: {
+      title: string;
+      openSettings: string;
+      pathIos: string;
+      pathAndroid: string;
     };
     microphone: string;
     camera: string;
     faceId: string;
-    status: {
-      granted: string;
-      notDetermined: string;
-      denied: string;
-      restricted: string;
-      unknown: string;
-      noPermission: string;
-    };
     action: {
       manage: string;
     };
@@ -95,6 +91,21 @@ export interface Strings {
       openingSettings: string;
       openingNotificationSettings: string;
     };
+  };
+
+  /** Unified onboarding permission setup flow (2026-12-22 redesign). */
+  permissionSetup: {
+    checkingNetwork: string;
+    checkingNetworkHint: string;
+    checkingNetworkAgain: string;
+    networkTitle: string;
+    networkBody: string;
+    iosPath: string;
+    androidPath: string;
+    openSettings: string;
+    retry: string;
+    later: string;
+    stillOffline: string;
   };
 
   stepOf: (step: number, total: number) => string;
@@ -265,11 +276,6 @@ export interface Strings {
       iosPath: string;
       androidPath: string;
     };
-    onboarding: {
-      title: string;
-      body: string;
-      continue: string;
-    };
     openSettings: string;
     retry: string;
     later: string;
@@ -292,6 +298,35 @@ export interface Strings {
     newMessage: string;
     requestExpired: string;
     unreadAria: (count: number) => string;
+    pin: string;
+    unpin: string;
+    markUnread: string;
+    markRead: string;
+    swipeUnreadShort: string;
+    swipeReadShort: string;
+    fold: string;
+    unfold: string;
+    delete: string;
+    deleteLocalChat: string;
+    markedUnread: string;
+    pinned: string;
+    pinnedAria: string;
+    foldedTitle: string;
+    foldedState: string;
+    foldedCount: (count: number) => string;
+    foldedUnread: (count: number) => string;
+    foldedExpand: string;
+    foldedCollapse: string;
+    foldedNote: string;
+    actionsHint: string;
+    actionsTitle: string;
+    cancel: string;
+    deleteTitle: string;
+    deleteBody: string;
+    deleteConfirm: string;
+    deletedToast: string;
+    actionFailed: string;
+    deleteFailed: string;
     errorTitle: string;
     errorNetwork: string;
     errorOffline: string;
@@ -352,8 +387,6 @@ export interface Strings {
     recordingLimitReached: string;
     microphoneDeniedTitle: string;
     microphoneDeniedBody: string;
-    photosDeniedTitle: string;
-    photosDeniedBody: string;
     cameraDeniedTitle: string;
     cameraDeniedBody: string;
     openSettings: string;
@@ -897,21 +930,18 @@ const en: Strings = {
   },
   permission: {
     notifications: "Notifications",
-    photos: {
-      name: "Photos",
-      pickerNote: "Pick photos with the system photo picker",
+    notificationsOn: "On",
+    notificationsOff: "Off",
+    network: {
+      title: "Network",
+      openSettings: "Open Settings",
+      pathIos: "Adjust in Settings → Cellular → Keel → Wireless Data",
+      pathAndroid:
+        "Adjust in system app settings or data usage (varies by device)",
     },
     microphone: "Recording & microphone",
     camera: "Camera",
     faceId: "Face ID",
-    status: {
-      granted: "Allowed",
-      notDetermined: "Not asked",
-      denied: "Denied",
-      restricted: "Restricted",
-      unknown: "Unknown",
-      noPermission: "No permission needed",
-    },
     action: {
       manage: "Manage",
     },
@@ -929,6 +959,21 @@ const en: Strings = {
       openingSettings: "Opening the matching system settings page…",
       openingNotificationSettings: "Opening system notification settings…",
     },
+  },
+  permissionSetup: {
+    checkingNetwork: "Checking your network",
+    checkingNetworkHint: "If your system asks, choose Allow.",
+    checkingNetworkAgain: "Confirming your connection",
+    networkTitle: "Turn on network access",
+    networkBody:
+      "Keel needs network access to send messages and sync. Allow Keel to use wireless data, then come back and try again.",
+    iosPath:
+      "Settings → Cellular → Keel → Wireless Data → WLAN & Cellular Data",
+    androidPath: "Settings → Apps → Keel → Data usage (varies by device)",
+    openSettings: "Open Settings",
+    retry: "Retry",
+    later: "Later",
+    stillOffline: "Still can’t connect",
   },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
@@ -1206,12 +1251,7 @@ const en: Strings = {
       iosPath:
         "Settings → Cellular → Keel → Wireless Data → WLAN & Cellular Data",
       androidPath:
-        "Settings → Apps → Keel → Data usage / Network permission (varies by device)",
-    },
-    onboarding: {
-      title: "Turn on network access",
-      body: "Keel needs network access to send messages and sync. After you tap Continue, the system may ask whether Keel can use wireless data — please allow it. You can change this later in Settings.",
-      continue: "Continue",
+        "Settings → Apps → Keel → Data usage (varies by device)",
     },
     openSettings: "Open Settings",
     retry: "Retry",
@@ -1235,6 +1275,37 @@ const en: Strings = {
     newMessage: "New message",
     requestExpired: "Request expired",
     unreadAria: (count) => `${count} unread`,
+    pin: "Pin",
+    unpin: "Unpin",
+    markUnread: "Mark as unread",
+    markRead: "Mark as read",
+    swipeUnreadShort: "Unread",
+    swipeReadShort: "Read",
+    fold: "Fold",
+    unfold: "Unfold",
+    delete: "Delete",
+    deleteLocalChat: "Delete chat on this device",
+    markedUnread: "Marked as unread",
+    pinned: "Pinned",
+    pinnedAria: "Pinned",
+    foldedTitle: "Folded chats",
+    foldedState: "Folded",
+    foldedCount: (count) => `Folded chats (${count})`,
+    foldedUnread: (count) => `${count} unread`,
+    foldedExpand: "Show folded chats",
+    foldedCollapse: "Hide folded chats",
+    foldedNote:
+      "Folding doesn’t block them — they can still message you. It only groups the chat locally and doesn’t mute system notifications.",
+    actionsHint: "Long-press for actions",
+    actionsTitle: "Chat actions",
+    cancel: "Cancel",
+    deleteTitle: "Delete this chat on this device?",
+    deleteBody:
+      "Deletes chat history, media, drafts and unsent items on this device only. The other person isn’t affected or notified and the accepted relationship stays. The chat entry is removed from this device until they message you again or you start a chat with their address. This can’t be undone.",
+    deleteConfirm: "Delete chat on this device",
+    deletedToast: "Deleted",
+    actionFailed: "Couldn’t complete. Try again.",
+    deleteFailed: "Couldn’t delete. Try again.",
     errorTitle: "Couldn’t load conversations",
     errorNetwork: "Network error. Nothing was marked as read.",
     errorOffline: "Can't connect. Check your connection, then retry.",
@@ -1298,8 +1369,6 @@ const en: Strings = {
     recordingLimitReached: "1:00 limit reached — sending",
     microphoneDeniedTitle: "Microphone access needed",
     microphoneDeniedBody: "Allow microphone access in Settings to send voice messages.",
-    photosDeniedTitle: "Photo access needed",
-    photosDeniedBody: "Allow photo access in Settings to attach images.",
     cameraDeniedTitle: "Camera access needed",
     cameraDeniedBody: "Allow camera access in Settings to take a photo to send.",
     openSettings: "Open Settings",
@@ -1923,21 +1992,17 @@ const zhHans: Strings = {
   },
   permission: {
     notifications: "新消息通知",
-    photos: {
-      name: "相册",
-      pickerNote: "使用系统照片选择器选择照片",
+    notificationsOn: "已开启",
+    notificationsOff: "未开启",
+    network: {
+      title: "网络",
+      openSettings: "前往设置",
+      pathIos: "在 设置 → 蜂窝网络 → Keel → 无线数据 中调整",
+      pathAndroid: "在系统应用设置或流量使用中调整（因机型而异）",
     },
     microphone: "录音与麦克风",
     camera: "相机",
     faceId: "Face ID",
-    status: {
-      granted: "已允许",
-      notDetermined: "未询问",
-      denied: "已拒绝",
-      restricted: "受限",
-      unknown: "未知",
-      noPermission: "无需授权",
-    },
     action: {
       manage: "管理",
     },
@@ -1955,6 +2020,20 @@ const zhHans: Strings = {
       openingSettings: "正在打开系统设置对应页面…",
       openingNotificationSettings: "正在打开系统通知设置页…",
     },
+  },
+  permissionSetup: {
+    checkingNetwork: "正在检查网络连接",
+    checkingNetworkHint: "如果系统询问，请选择允许。",
+    checkingNetworkAgain: "正在确认网络连接",
+    networkTitle: "开启网络访问",
+    networkBody:
+      "Keel 需要联网来收发消息和同步。请允许 Keel 使用无线数据，然后返回重试。",
+    iosPath: "设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络",
+    androidPath: "设置 → 应用 → Keel → 流量使用（因机型而异）",
+    openSettings: "前往设置",
+    retry: "重试",
+    later: "稍后",
+    stillOffline: "仍无法连接网络",
   },
   stepOf: (step, total) => `${step} / ${total}`,
   tabs: {
@@ -2221,12 +2300,7 @@ const zhHans: Strings = {
       body: "请检查网络后重试。若 Keel 的无线数据被关闭，请在设置中开启。",
       iosFirstUse: "首次使用时请在系统弹窗中允许 Keel 使用无线数据。",
       iosPath: "设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络",
-      androidPath: "设置 → 应用 → Keel → 流量使用/网络权限（因机型而异）",
-    },
-    onboarding: {
-      title: "开启网络访问",
-      body: "Keel 需要联网来收发消息和同步。点「继续」后，系统可能询问是否允许 Keel 使用无线数据，请选择允许；之后可在系统设置中调整。",
-      continue: "继续",
+      androidPath: "设置 → 应用 → Keel → 流量使用（因机型而异）",
     },
     openSettings: "前往设置",
     retry: "重试",
@@ -2249,6 +2323,37 @@ const zhHans: Strings = {
     newMessage: "新消息",
     requestExpired: "请求已过期",
     unreadAria: (count) => `${count} 条未读`,
+    pin: "置顶",
+    unpin: "取消置顶",
+    markUnread: "标为未读",
+    markRead: "标为已读",
+    swipeUnreadShort: "标为未读",
+    swipeReadShort: "标为已读",
+    fold: "折叠",
+    unfold: "取消折叠",
+    delete: "删除",
+    deleteLocalChat: "删除本机会话",
+    markedUnread: "标为未读",
+    pinned: "置顶",
+    pinnedAria: "已置顶",
+    foldedTitle: "已折叠会话",
+    foldedState: "已折叠",
+    foldedCount: (count) => `已折叠会话（${count}）`,
+    foldedUnread: (count) => `${count} 条未读`,
+    foldedExpand: "展开已折叠会话",
+    foldedCollapse: "收起已折叠会话",
+    foldedNote:
+      "折叠不会拉黑对方，对方仍可发消息；仅收进本机折叠组，不屏蔽系统通知。",
+    actionsHint: "长按打开操作",
+    actionsTitle: "会话操作",
+    cancel: "取消",
+    deleteTitle: "删除本机会话？",
+    deleteBody:
+      "仅删除本机上的聊天记录、媒体、草稿与未发送内容，对方不受影响，也不会收到通知，已接受的关系保留。删除后本机不再显示该好友入口，直到对方发来新消息或你重新用其地址发起会话；此操作不可恢复。",
+    deleteConfirm: "删除本机会话",
+    deletedToast: "已删除",
+    actionFailed: "操作失败，请重试。",
+    deleteFailed: "删除失败，请重试。",
     errorTitle: "会话加载失败",
     errorNetwork: "网络错误，未标记任何已读。",
     errorOffline: "无法连接网络，请检查网络后重试。",
@@ -2309,8 +2414,6 @@ const zhHans: Strings = {
     recordingLimitReached: "已达 1:00 上限，正在发送",
     microphoneDeniedTitle: "需要麦克风权限",
     microphoneDeniedBody: "请在系统设置中允许麦克风权限，以发送语音消息。",
-    photosDeniedTitle: "需要照片权限",
-    photosDeniedBody: "请在系统设置中允许照片权限，以添加图片。",
     cameraDeniedTitle: "需要相机权限",
     cameraDeniedBody: "请在系统设置中允许相机权限，以拍照发送。",
     openSettings: "打开设置",

@@ -4,7 +4,9 @@
 范围：共享 UI（`packages/ui`，Lily 实施）+ iOS 壳（权限快照与命令转发，本会话实施）；内核只读探针（本会话实施，clark 审）。
 关联：问题 12（账号页地址解耦、保留 NETWORK 码）、问题 13（token↔vault 身份校验）、Q1 发送队列。
 
-> **2026-12-22 覆盖说明（Bug 1 · 旧 2026-12-09「引导期零网络」口径收窄）**：本文 2026-12-13 版中「引导期一律不触发探针/零网络」的绝对口径已被收窄：**禁止冷启动静默请求不变**；iOS 允许在引导流程中经用户明确动作后先展示一次性应用内说明，再仅发固定 `GET /v1/health` 探针以触发系统无线数据弹窗（无 body/无鉴权/无敏感参数、不开启 `network_enable`、不登录、不建 WS、不注册 push；复用既有 `networkProbe`/`network_probe`，无壳/内核改动）；仅当接受条款后**首次**选择创建/导入且系统无线数据权限尚未作答（`cellularData=unknown`）时显示一次性「开启网络访问」说明卡；系统权限已作答（已授权/已拒绝）不显示自家提示，直接进入本地创建/导入。点「继续」仅调用一次既有探针以拉起系统无线数据弹窗，**无论结果如何（允许/拒绝/未作答/不可达/超时）都不再显示「无法连接网络」中性失败层、不再重复提醒，直接继续本地创建/导入**；点「稍后」不探针直接本地流程；正式登录/聊天需要网络时由既有解锁后 `networkPermission` 中性层处理；Android 引导期仍零网络、不显示 iOS 文案；权限中心/Face ID/其余按需请求口径不变。详见 §14（含 14.2 单说明卡设计评审）。各旧条款保留原文并标注为历史口径；当前生效规则以 §14 为准。
+> **2026-12-22 权限重设计覆盖（用户口述定稿，最终生效口径 · Q13）**：本文中 iOS 引导期一次性说明卡（`OnboardingNetworkPrompt` / `network.onboarding.*`）与基于 `cellularData` / `CTCellularData` 的判定方案**已废止**。最终口径：引导期（创建/导入身份）全程不弹任何权限提示、不做权限检查、不读权限，输入法触发的系统网络请求不处理；成功后默认进入空聊天列表；首次进入聊天列表做一次统一检查（**无任何自定义权限列表页、无自绘通知说明页**）：第一次 `GET /v1/health` 成功或失败均直接进入 `notify`（仅通知未询问且可请求时经 D31 门控直接弹系统通知权限授权弹窗，能力缺失回退平台通知请求；已允许/已拒绝/受限/不可请求静默跳过并写 D31 处理态；30 s deadline/超时重读/迟到忽略）→ `notifyResolved` 后按先前 `probe1` 结果分叉：成功 → 结束（写 `completed`）；失败 → 第二次 `GET /v1/health`（全新 5 s）→ 成功 → 结束（写 `completed`）；仍失败 → 「开启网络访问」界面（前往设置/重试/稍后；前往设置返回 true 后下次 active 静默复检一次成功结束/失败留页；重试→全屏 probe2；稍后→结束写 `completed`）。麦克风/相机/相册只在真正使用时弹系统授权或使用系统照片选择器（相册不占权限中心行、不请求整库权限）。**权限中心最终口径**：删除相册行；iOS 新消息通知 → 网络（无状态「前往设置 / Open Settings」纯跳转 `openAppSettings("app")`）→ 录音与麦克风 → 相机 → Face ID，Android 无 Face ID；所有权限行统一二态「已开启 / 未开启」（Face ID 二态 + 保留「管理」）；点击未开启按内部状态走 D31 门控/回退、系统授权或系统设置。详见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)、[`permission-redesign-20261222.md`](permission-redesign-20261222.md)（sha `705cf902320767d070c3593a7efdf48a0c11859db8c5029738b2573fea79d42d`）与高保真 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html) 第 0 节。本文 §14 与 §15 中与引导期说明卡/cellularData 相关的条款保留为历史留档；最终实现与评审以新设计为准。
+
+> **历史口径（已废止）· 2026-12-22 覆盖说明（Bug 1 · 旧 2026-12-09「引导期零网络」口径收窄；已被上一条重设计取代）**：本文 2026-12-13 版中「引导期一律不触发探针/零网络」的绝对口径已被收窄：**禁止冷启动静默请求不变**；iOS 允许在引导流程中经用户明确动作后先展示一次性应用内说明，再仅发固定 `GET /v1/health` 探针以触发系统无线数据弹窗（无 body/无鉴权/无敏感参数、不开启 `network_enable`、不登录、不建 WS、不注册 push；复用既有 `networkProbe`/`network_probe`，无壳/内核改动）；仅当接受条款后**首次**选择创建/导入且系统无线数据权限尚未作答（`cellularData=unknown`）时显示一次性「开启网络访问」说明卡；系统权限已作答（已授权/已拒绝）不显示自家提示，直接进入本地创建/导入。点「继续」仅调用一次既有探针以拉起系统无线数据弹窗，**无论结果如何（允许/拒绝/未作答/不可达/超时）都不再显示「无法连接网络」中性失败层、不再重复提醒，直接继续本地创建/导入**；点「稍后」不探针直接本地流程；正式登录/聊天需要网络时由既有解锁后 `networkPermission` 中性层处理；Android 引导期仍零网络、不显示 iOS 文案；权限中心/Face ID/其余按需请求口径不变。详见 §14（含 14.2 单说明卡设计评审）。各旧条款保留原文并标注为历史口径；已被 2026-12-22 权限重设计取代，当前以新重设计文档为准；本节与 §14 仅作历史留档。
 
 ## 0. 背景与结论
 
@@ -28,7 +30,7 @@
 - 不在 iOS 上二次触发系统授权弹窗（系统不允许）。
 - 不声称能区分「权限被拒」与「无网络」；用户可见文案不出现「权限」字样。
 - 不新增错误码、不改内核业务错误语义（`NETWORK`、`AUTH_FAILED`、服务端错误码保持现状）。
-- 本链路（解锁后网络权限状态机/中性弹框）在引导期不触发。**2026-12-22 生效**：旧「引导期零网络」已收窄——iOS 引导期经用户明确动作的一次性 `GET /v1/health` 探针例外见 §14（仅用于触发系统无线数据弹窗，不经本状态机、不弹本中性框）；冷启动静默请求仍禁止，Android 引导期仍零网络。历史口径（2026-12-09）：引导期（onboarding 零联网零权限）一律零网络、零权限。
+- 本链路（解锁后网络权限状态机/中性弹框）在引导期不触发。**历史口径（已被 2026-12-22 权限重设计取代）**：旧「2026-12-22 生效」的 iOS 引导期一次性 `GET /v1/health` 探针例外已废止；现行口径为引导期（创建/导入）双端全程零权限提示、零权限检查、零网络探针，统一检查在创建/导入成功首次进入空聊天列表后执行（见顶部覆盖说明）。更早历史口径（2026-12-09）：引导期一律零网络、零权限。
 
 ## 2. 判定信号（内部使用，不进入文案）
 
@@ -67,7 +69,7 @@
   1. vault 解锁后、首笔需要网络的操作前（登录/bootstrap）——唯一自动弹出提示的触发点；
   2. 用户在自有弹框或本地错误提示上主动点「重试」；
   3. 从系统设置回前台时，仅当上次状态为 `restricted`/`blocked` 才复检一次（静默，不主动弹框）。
-- 引导期不触发本链路；聊天内每次发送失败不自动弹。**2026-12-22 生效**：iOS 引导期的一次性 `GET /v1/health` 探针例外（§14）独立于本状态机，仅在用户明确动作后发一次，探针结果静默不上屏、不阻断本地创建（引导期不显示中性失败层，见 §14）；冷启动仍零网络，Android 引导期仍零网络。历史口径（2026-12-09）：引导期一律零网络、不触发探针。
+- 引导期不触发本链路；聊天内每次发送失败不自动弹。**历史口径（已被 2026-12-22 权限重设计取代）**：旧 iOS 引导期一次性 `GET /v1/health` 探针例外（§14）已废止；现行引导期全程零权限提示/零检查/零网络探针，统一检查在创建/导入成功首次进入空聊天列表后执行。更早历史口径（2026-12-09）：引导期一律零网络、不触发探针。
 - 不确定一律 fail-closed；文案提示「若无线数据被关闭，请在设置中开启」，不断言。
 - 真实拒绝不得被折叠成 `AUTH_FAILED`（问题 12 同时修 ChatsScreen 的错误码保留）。
 
@@ -132,7 +134,7 @@ type NetworkBannerState =
   3. **登录请求照常发出**：系统权限弹窗出现时由 OS 接管，App 不得为此取消 bootstrap；返回后可按触发点③复检，不视为用户主动「重试」。
   4. **探针失败/超时静默降级为「无结论」**：UI 一律按普通网络错误处理，fail-closed，不升格为权限弹窗。
 - **优先级**：业务真实结果优先于探针结论。已有登录/首笔操作失败码时按真实码提示；探针只决定「还没有业务结果时」的提示形态。
-- **本地会话事件不是业务结果**：`session-updated`/`loggedIn` 与本地登录结果只反映本地会话状态，不得作为网络可用证据；只有经过服务端往返的成功才可标记 `ready`，且不触发 bootstrap。
+- **本地会话事件不是业务结果**：`session-updated`/`loggedIn` 与本地登录结果只反映本地会话状态，不得作为网络可用证据；只有经过服务端往返的成功才可标记 `ready`，且不触发 bootstrap。**2026-12-22 生效（Bug 6）**：`markNetworkReady()` 由 `ChatsScreen` 的 `core.requestList()` 成功回调（`metaCurrent` 守卫后）与 `RequestsScreen` 的 `await core.requestList()` 成功（mounted 守卫后）各确认调用一处；`conversation_list`/`sync_pull`/登录/`session` 事件不调用。`markNetworkReady()` 会清自动弹框持久标记并关闭弹框，不触发 `onReady`。
 - **触发点②**：用户在自有弹框或本地错误提示（如会话内网络错误页）上点「重试」。
 - **触发点③**：从系统设置回前台，仅当上次状态为 `restricted`/`blocked` 时复检一次；复检静默，不主动再弹框。
 - 判定顺序（旁路）：
@@ -140,7 +142,7 @@ type NetworkBannerState =
   2. 同时发起 bootstrap/登录（不等待探针）与探针。
   3. 探针成功 → `ready`；登录照常继续。
   4. 探针失败：快照 `restricted` → `restricted`；否则 `blocked`。若登录也已失败，按真实错误码提示；探针只影响提示形态。
-- 锁屏、boot 与引导期不触发**本链路**：沿用 `networkGate.ts` 的 `isNetworkGateUnlocked` 判据（bootReady + unlocked + !locked）。**2026-12-22 生效**：iOS 引导期经用户明确动作的一次性 `networkProbe` 例外见 §14（独立控制器 `onboardingNetworkPrompt`，不复用也不触发本网络权限状态机；无 `network_enable`/登录/WS/push）。历史口径（2026-12-09）：引导期（onboarding）一律零网络、不调用探针。
+- 锁屏、boot 与引导期不触发**本链路**：沿用 `networkGate.ts` 的 `isNetworkGateUnlocked` 判据（bootReady + unlocked + !locked）。**历史口径（已被 2026-12-22 权限重设计取代）**：旧 iOS 引导期一次性 `networkProbe` 例外（§14 / `onboardingNetworkPrompt`）已废止；现行引导期零权限提示/零检查/零网络探针，统一检查在创建/导入成功首次进入空聊天列表后执行。更早历史口径（2026-12-09）：引导期一律零网络、不调用探针。
 
 ### 4.2 首次联网（真实请求触发系统弹窗）
 
@@ -157,7 +159,7 @@ type NetworkBannerState =
 
 ### 4.4 不重复弹与单飞
 
-- 冷启动内第一次联网需求最多弹一次（无论用户选择）。
+- 冷启动内第一次联网需求最多弹一次（无论用户选择）。**2026-12-22 生效（Bug 6）**：自动弹框改为跨进程持久频控——实际打开 auto 弹框时同时置进程内 `autoPrompted` 并写入 `NetworkAutoPromptStore`（localStorage 键 `keel.networkAutoPrompt.v1`）；仅探针可达或 `markNetworkReady()`（真实服务端往返成功）会清除该标记，使下一次需要时可再次自动提示；`reset()`/锁屏不丢标记；用户「重试」始终可再弹。自动触发且 `wirelessPromptPending` 为真时保持静默，不消耗标记。
 - `prompting` / `probing` 单飞；重复触发共用同一 in-flight。
 - 用户点「重试」且再次失败 → 允许再弹（用户主动行为）。
 
@@ -168,6 +170,7 @@ type NetworkBannerState =
 - 复检成功 → `ready`，触发一次 bootstrap；失败 → 保持原状态，只更新提示，**不自动再弹框**。
 - **复检只调探针**：结果只进权限状态机，不触发 outbox resume、不写库、不打诊断 payload、不进同步。
 - 探测期间（`probing`）忽略业务请求失败，避免误判。
+- **2026-12-22 生效（Bug 6）**：弹框「前往设置」改为 `await platform.openAppSettings("network")`；返回 `true` 才以 `onLater` 语义 dismiss（随后由既有 `onAppActive` 对 `restricted`/`blocked` 做 300 ms 静默复检），返回 `false`/抛错保留弹框；按钮带 `openingSettingsRef` + disabled/aria-busy 防重复点击。`onAppActive` 范围不变，仍只对 `restricted`/`blocked` 复检，不对 `prompting` 复检。
 
 ### 4.6 iOS 限制（如实）
 
@@ -198,7 +201,7 @@ type NetworkBannerState =
 - iOS 专属首用提示 `network.unreachable.iosFirstUse`（仅 iOS 显示，Android 不显示该句/不取该键）：「首次使用时请在系统弹窗中允许 Keel 使用无线数据。」
 - 平台引导路径（正文内）：
   - iOS `network.unreachable.iosPath`：「设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络」
-  - Android `network.unreachable.androidPath`：「设置 → 应用 → Keel → 流量使用/网络权限（因机型而异）」
+  - Android `network.unreachable.androidPath`：「设置 → 应用 → Keel → 流量使用（因机型而异）」
 - 按钮（内容/顺序一致，写死）：
   - 主 `network.openSettings`「前往设置」→ `platform.openAppSettings("network")`（`AppSettingsTarget` additive 新增 `network`；iOS 忽略 target 打开本 App 设置页；Android 非 notifications 的 target 打开 App 详情页，均无需新分支）
   - 次 `network.retry`「重试」→ 重新发一次真实请求（触发点②）
@@ -240,7 +243,7 @@ type NetworkBannerState =
 
 ### 6.3 可调用边界（锁态口径，写死）
 
-「内核 `network_probe` 不检查、不依赖 vault（锁定态调用也不报错、不读库）；共享 UI 在该命令的调用上遵守：①首笔联网需求前；②从系统设置回前台且上次为 restricted/blocked 的 onAppActive 复检；③用户点「重试」。**2026-12-22 生效**：锁定态仍一律不调；引导期新增唯一 iOS 例外——用户接受条款后首次选择创建/导入时，先展示一次性应用内说明，用户点「继续」后由 `onboardingNetworkPrompt` 控制器调用一次 `core.networkProbe()` 触发系统无线数据弹窗（不 await、不阻塞本地流程、不开启网络门/不登录/不建 WS/push）；「稍后」不调用；Android 仍零网络。匹配 §14。内核无门 ≠ UI 可任意调。」
+「内核 `network_probe` 不检查、不依赖 vault（锁定态调用也不报错、不读库）；共享 UI 在该命令的调用上遵守：①首笔联网需求前；②从系统设置回前台且上次为 restricted/blocked 的 onAppActive 复检；③用户点「重试」。**历史口径（已被 2026-12-22 权限重设计取代）**：锁定态仍一律不调；旧 iOS 引导期 `onboardingNetworkPrompt` 一次性探针例外已废止，现行引导期双端零权限提示/零检查/零网络探针，统一检查在创建/导入成功首次进入空聊天列表后执行（见顶部覆盖说明）。§14 仅作历史留档。内核无门 ≠ UI 可任意调。」
 
 实现侧硬约束：命令不读库 ≠ 可被任意后台调用；锁态仍一律不调，引导期仅按 §14 的 iOS 一次性例外调用；其余路径沿用三触发点。历史口径（2026-12-09）：引导期一律零网络、不调探针。
 
@@ -290,13 +293,15 @@ type NetworkBannerState =
 
 ## 9. i18n 键清单（en / zh-Hans）
 
+> **历史口径（已废止，2026-12-22 权限重设计取代）**：下表 `network.onboarding.*` 旧键属已废止的引导期一次性说明卡，不再实施（保留原文仅作历史留档）；`network.unreachable.*` 与 `network.openSettings` / `network.retry` / `network.later` 仍由既有解锁后中性弹框及新 `networkGuide` 复用。
+
 | 键 | en | zh-Hans |
 |---|---|---|
 | `network.unreachable.title` | Can't connect | 无法连接网络 |
 | `network.unreachable.body` | Check your connection and try again. If wireless data is turned off for Keel, allow it in Settings. | 请检查网络后重试。若 Keel 的无线数据被关闭，请在设置中开启。 |
 | `network.unreachable.iosFirstUse` | On first use, allow Keel to use wireless data in the system prompt. | 首次使用时请在系统弹窗中允许 Keel 使用无线数据。 |
 | `network.unreachable.iosPath` | Settings → Cellular → Keel → Wireless Data → WLAN & Cellular Data | 设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络 |
-| `network.unreachable.androidPath` | Settings → Apps → Keel → Data usage / Network permission (varies by device) | 设置 → 应用 → Keel → 流量使用/网络权限（因机型而异） |
+| `network.unreachable.androidPath` | Settings → Apps → Keel → Data usage (varies by device) | 设置 → 应用 → Keel → 流量使用（因机型而异） |
 | `network.openSettings` | Open Settings | 前往设置 |
 | `network.retry` | Retry | 重试 |
 | `network.later` | Later | 稍后 |
@@ -350,6 +355,8 @@ type NetworkBannerState =
 
 ## 13. 开放问题
 
+> **历史口径（已废止，不再实施，2026-12-22 权限重设计取代）**：以下 `CTCellularData` 真机验证等问题属旧方案，当前以新权限重设计文档为准。
+
 - **CTCellularData 硬性真机验证**：蜂窝开 → 期望 granted（NotRestricted）；设置中关闭 Keel 蜂窝 → 期望 restricted；Wi-Fi-only/模拟器 → unknown；全程不崩不卡。若前两项恒为 unknown（可能依赖先设 notifier），改为一次性 notifier 兜底（设 block → 短超时 ≤1 s 等首回调或读 restrictedState → 置 nil），再按真机结果校准注释。
 - 问题 13（token↔vault 身份校验）与本链路无耦合，单独排期。
 
@@ -384,3 +391,13 @@ type NetworkBannerState =
 - **推荐流程（单卡状态收敛）**：引导期仅 `idle → intro → done` 三个状态。接受条款后首次选择创建/导入：非 iOS/无探针、`granted`、`restricted`/`denied`、读取失败（1 s 超时/异常，fail-closed）均直接本地、无卡、无探针、无失败层；仅 iOS + 探针可用 + `cellularData=unknown`（未作答）显示 intro 说明卡。Continue 立即关闭卡并同步 fire-and-forget 调用一次 `core.networkProbe()`（不 await、无加载/探测中）后继续本地创建/导入；Later/系统返回不探针直接本地。两者均进入 `done`，本次引导不再提示；探针任意结果（允许/拒绝/未作答/不可达/超时/命令错误）静默丢弃，无失败层/重试/后台复检。引导完成后的登录/聊天联网失败由解锁后 `networkPermission` → `NetworkUnreachableDialog` 中性层处理。
 - **最小实现要求**：`onboardingNetworkPrompt.ts` 删除 `probing`/`unreachable`/`retry`/`onAppState` 复检与 UI 侧探针 deadline，`requestEntry()` 在 restricted 时返回 proceed（不得进入 unreachable），`continueFromIntro()` 单次调探针并进入终态，`later()` 不调探针进入终态；`OnboardingNetworkPrompt.tsx` 只渲染 intro（删 probing/unreachable 分支与 `onRetry`）；`Onboarding.tsx` Continue/Later 均立即继续本地，移除 retry 传递与后台复检订阅；i18n 按 §14.2 更新正文并移除引导期 `checking` 引用；定向单测同步更新。内核 `network_probe` 与解锁后 `networkPermission`/`NetworkUnreachableDialog` 均不改。
 - **验收要点**：① iOS 首次 unknown：仅一张 intro、无加载，Continue 拉起系统弹窗且本地不卡、任意结果无失败层/不再提醒，探针至多一次 `/v1/health`；② Later：零探针、直接本地、返回重选另一模式也不再弹；③ granted/restricted/denied：无卡无探针无失败层直接本地，**复测拒绝后 `cellularData` 必须为 restricted/granted 而非 unknown（b1-11 回归，否则阻塞）**；④ Android：引导期零请求、零 iOS 文案；⑤ 完成后登录/聊天失败才出现既有中性层；⑥ 文案/按钮/无障碍/浅深色/中英文符合 §14.2；⑦ zh-Hans iOS 设置路径「无线局域网与蜂窝网络」vs「WLAN 与蜂窝网络」待真机核对后回填（英文 `WLAN & Cellular Data` 一并核对）；⑧ 强杀重开且 OS 仍 unknown 的已知边界在验收记录注明；已作答路径不重复提醒不受影响。
+
+## 15. 2026-12-22 Bug 6：解锁后网络提示共享 UI 最小修复（双评审 PASS 闭环）
+
+- **范围与边界**：仅共享 UI 的 `packages/ui/src/networkPermission.ts`、`NetworkUnreachableDialog.tsx`、`KeelApp.tsx`、`ChatsScreen.tsx`、`RequestsScreen.tsx` 与 `test/networkPermission.test.ts`；不改内核/壳/`contracts`/i18n 文案/事件。不含「`restricted` 不自动弹」与「`prompting` 时 `onAppActive` 复检」两项，`onAppActive` 仍只对 `restricted`/`blocked` 做 300 ms 静默复检。
+- **① 自动弹框跨进程持久频控**：`networkPermission.ts` 新增可注入 `NetworkAutoPromptStore`（`spent()/spend()/clear()`）；`auto` 触发仅当 `!autoPrompted && !store.spent()` 才允许打开弹框，实际打开 auto 弹框时同时置 `autoPrompted` 并 `spend()`；探针可达与 `markNetworkReady()` 均 `clear()`；`reset()`/锁屏不丢标记；`retry()` 始终可再开；`auto && promptPending` 静默分支不消耗标记；store 读写异常静默退化并回退进程内守卫。`KeelApp.tsx` 注入 localStorage store（键 `keel.networkAutoPrompt.v1`），读取/写入/删除均 try/catch（含 `localStorage` 访问本身失败）。
+- **② 业务成功收回弹框**：`markNetworkReady()` 仅由 `ChatsScreen` 的 `core.requestList()` 成功 `.then`（`metaCurrent()` 守卫后）与 `RequestsScreen` 的 `await core.requestList()` 成功（mounted 守卫后）各确认调用一处；`conversation_list`/`sync_pull`/登录/`session` 事件不调用；`markNetworkReady()` 提高代际、取消 in-flight 探针、清自动弹框持久标记并关闭弹框，不触发 `onReady`。
+- **③ 前往设置返回**：`NetworkUnreachableDialog.tsx` 改 `await platform.openAppSettings("network")`；返回 `true` 才调用 `onLater` 语义（dismiss → `judgment` 的 `restricted`/`blocked`，随后由既有 `onAppActive` 静默复检），返回 `false`/抛错保留弹框；`openingSettingsRef` + disabled/`aria-busy` 防重复点击；`onAppActive` 未扩展到 `prompting`。
+- **④ 首用窗口 fail-closed**：`KeelApp.tsx` 的 iOS `wirelessPromptPending` 在 `supported !== true` 时返回 `true`；仅 `granted`/`restricted`/`denied` 返回 `false`，其余（`unknown`/`notDetermined` 等）返回 `true`；抛错返回 `true`；Android 仍 `false`。`networkPermission.ts` 的 `readWirelessPromptPending` 无 provider 返回 `false`、provider 抛错返回 `true`。
+- **验证与评审记录**：`networkPermission.test.ts` 38/38、定向 8 文件 168/168、全量 UI 1399/1399 pass、`tsc --noEmit` exit 0、`git diff --check -- packages/ui` exit 0。落盘 sha256：`networkPermission.ts` `48bdbeb4…`、`NetworkUnreachableDialog.tsx` `b7349478…`、`KeelApp.tsx` `a0711872…`、`ChatsScreen.tsx` `6a48d661…`（B 冻结 v2 基线 `8a5c8006…` 上仅 +2/-0）、`RequestsScreen.tsx` `00615f84…`、`test/networkPermission.test.ts` `f8b67fc5…`。bob 评审 PASS、Rhea 评审 PASS（均无 P0/P1 阻塞）。
+- **非阻塞 P2（留后续/最终验收）**：① `NetworkUnreachableDialog.tsx` `await openAppSettings` 返回 `true` 后缺 `mountedRef.current`/代际守卫（若等待期间旧弹框已 Later/Retry 关闭并重开，旧 Promise 可能误关新弹框；窗口很窄）；② localStorage 读异常时 `spent()` 返回 `false` 为规范静默退化，长期不可用时跨冷启动可能各自动弹一次（同进程 `autoPrompted` 仍兜底）；`KeelApp` localStorage store 与 Dialog await 路径目前为源码/静态断言，Storage 抛错/卸载后 resolve 竞态留后续纯函数测试/最终设备验收；③ 引导期文案 zh-Hans iOS 设置路径名称仍待真机核对（见 §14.3）。

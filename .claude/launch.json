@@ -30,6 +30,12 @@
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "4178", "--directory", "site/public"],
       "port": 4178
+    },
+    {
+      "name": "keel-permissions-hifi",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "4175", "--directory", "docs/design"],
+      "port": 4175
     }
   ]
 }

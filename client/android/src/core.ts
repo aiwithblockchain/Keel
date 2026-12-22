@@ -18,7 +18,9 @@ import type {
   ContactNoteSetRequest,
   ContactNoteSetResponse,
   ConversationListResponse,
+  ConversationLocalDeleteResponse,
   ConversationMarkReadResponse,
+  ConversationPreferenceResponse,
   ConversationSummary,
   CoreInitRequest,
   CoreInitResponse,
@@ -178,6 +180,21 @@ export interface AndroidCoreClient extends VaultCoreClient {
   conversationMarkRead(
     address: string,
   ): Promise<ConversationMarkReadResponse>;
+  conversationPinSet(
+    address: string,
+    pinned: boolean,
+  ): Promise<ConversationPreferenceResponse>;
+  conversationFoldSet(
+    address: string,
+    folded: boolean,
+  ): Promise<ConversationPreferenceResponse>;
+  conversationMarkedUnreadSet(
+    address: string,
+    markedUnread: boolean,
+  ): Promise<ConversationPreferenceResponse>;
+  conversationLocalDelete(
+    address: string,
+  ): Promise<ConversationLocalDeleteResponse>;
   syncPull(request: SyncPullRequest): Promise<SyncPullResponse>;
   requestList(): Promise<RequestListResponse>;
   requestAccept(
@@ -504,6 +521,37 @@ export function createAndroidCoreClient(): AndroidCoreClient {
       return invoke<ConversationMarkReadResponse>("conversation_mark_read", {
         address,
       });
+    },
+
+    conversationPinSet(address, pinned) {
+      return invoke<ConversationPreferenceResponse>("conversation_pin_set", {
+        address,
+        pinned,
+      });
+    },
+
+    conversationFoldSet(address, folded) {
+      return invoke<ConversationPreferenceResponse>("conversation_fold_set", {
+        address,
+        folded,
+      });
+    },
+
+    conversationMarkedUnreadSet(address, markedUnread) {
+      return invoke<ConversationPreferenceResponse>(
+        "conversation_marked_unread_set",
+        {
+          address,
+          markedUnread,
+        },
+      );
+    },
+
+    conversationLocalDelete(address) {
+      return invoke<ConversationLocalDeleteResponse>(
+        "conversation_local_delete",
+        { address },
+      );
     },
 
     syncPull(request) {
