@@ -76,3 +76,4 @@ client/android/scripts/acceptance/final0311/
 
 # CodeGraph index (local, not shared)
 .codegraph/
+--mask
