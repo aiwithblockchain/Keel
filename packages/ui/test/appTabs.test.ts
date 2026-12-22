@@ -361,10 +361,14 @@ test("reading an open chat refreshes the list and the badge", () => {
   assert.doesNotMatch(updaters, /setReadTick/);
 });
 
-test("conversation and New chat pages hide the mobile tab bar", () => {
-  // §1.1 (2026-12-16): mobile Chat and New chat fill the screen; Chats,
-  // Settings and their other subpages keep the bar.
-  assert.match(appTabs, /const fullScreen = pageHidesTabs\(tabs\)/);
+test("conversation, New chat and Settings subpages hide the mobile tab bar", () => {
+  // §1.1 (2026-12-22 update): mobile Chat, New chat and Settings subpages
+  // fill the screen; only Chats / Settings roots and Chats' Requests page
+  // keep the bar. Desktop keeps its sidebar at every depth.
+  assert.match(
+    appTabs,
+    /const fullScreen =\s*pageHidesTabs\(tabs\) \|\|\s*\(tabs\.active === "settings" && settingsSubpage\)/,
+  );
   assert.match(appTabs, /\{!desktop && !fullScreen \? tabbar : null\}/);
   assert.match(appTabs, /\{desktop \? tabbar : null\}/);
   assert.equal(pageHidesTabs(initialTabsState()), false);

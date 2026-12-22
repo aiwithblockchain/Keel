@@ -242,7 +242,10 @@ export function SettingsScreen({
   pushPrompt?: PushPromptController | null;
   /** Settings tab is the visible surface; hidden tabs never claim weak prompts. */
   active?: boolean;
-  /** Reports whether a Settings subpage (anything but root) is showing. */
+  /**
+   * Reports whether a Settings subpage (anything but root) is showing; the
+   * shell uses it for edge-swipe scope and mobile tab bar visibility.
+   */
   onEdgeSwipeSubpageChange?: (subpage: boolean) => void;
 }) {
   const versionLabel = formatVersionLabel(appVersion, appBuild);

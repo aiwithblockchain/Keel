@@ -166,6 +166,8 @@ export function ChatsScreen({
 
   const drain = useRef<Promise<void> | null>(null);
   const rerun = useRef(false);
+  const refreshListRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const metaEpochRef = useRef(0);
   const signedIn = useRef(false);
   const gateOpened = useRef(false);
   // Bootstrap keeps a single login in flight even across remounts.
@@ -219,16 +221,17 @@ export function ChatsScreen({
     [core],
   );
 
-  const syncRelations = useCallback(async (): Promise<void> => {
+  const syncRelations = useCallback(async (): Promise<boolean> => {
     if (
       !relationsSyncDue({
         lastCompletedAtMs: relationsLastCompletedAt.current,
         nowMs: Date.now(),
       })
     ) {
-      return;
+      return false;
     }
     await runRelationSync();
+    return true;
   }, [runRelationSync]);
 
   const runOnce = useCallback(async () => {
@@ -260,39 +263,40 @@ export function ChatsScreen({
     }
     try {
       const gateOpen = await openGate();
-      // Relation pages merge before the list reads, so a block or acceptance
-      // made on another device is already local when the list is fetched.
-      // Silent and throttled: a failing relay keeps the local rows.
+      // The local list paints first: the relay sync (including the token
+      // refresh it may wait on) must not delay unlock → home. A finished
+      // merge re-reads the list once, and the throttle keeps that read from
+      // starting another sync.
       if (gateOpen) {
-        await syncRelations();
+        void syncRelations().then((ran) => {
+          if (ran && mounted.current && signedIn.current && !document.hidden) {
+            void refreshListRef.current();
+          }
+        });
       }
-      const [list, requests, blocks] = await Promise.all([
-        core.conversationList(),
-        // A request-count failure keeps the previous banner instead of
-        // clearing it.
-        core.requestList().catch(() => null),
-        // Defense in depth: the kernel already excludes blocked peers, so
-        // this filter is idempotent when it does.
-        typeof core.blockList === "function"
-          ? core.blockList().catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      // The list is local SQLite and paints immediately. requests and blocked
+      // peers are server reads: awaiting them would put the first screen
+      // behind the post-unlock token refresh on a slow link. They run after
+      // the paint and update the banner and the guard when they land.
+      const list = await core.conversationList();
       if (!mounted.current || document.hidden || !signedIn.current) {
         return;
       }
-      const blocked = new Set(
-        (blocks?.blocks ?? []).map((row) => row.address.toLowerCase()),
-      );
-      const visible =
-        blocked.size > 0
-          ? list.conversations.filter(
-              (row) => !blocked.has(row.address.toLowerCase()),
-            )
-          : list.conversations;
       // Demo rows are appended, never sent to the kernel (demo package only).
       const shown =
-        __KEEL_DEMO__ === true ? [...visible, ...demoConversations()] : visible;
+        __KEEL_DEMO__ === true
+          ? [...list.conversations, ...demoConversations()]
+          : list.conversations;
       setConversations(shown);
+      setErrorCode("");
+      setRefreshErrorCode("");
+      hasLoadedRef.current = true;
+      // The kernel's conversation_list already excludes inbound unaccepted
+      // requests and blocked peers; a list that is empty while requests are
+      // pending renders the entry above the empty state (empty-with-requests).
+      const nextPhase = shown.length > 0 ? "ready" : "empty";
+      loadedPhaseRef.current = nextPhase;
+      setPhase(nextPhase);
       const demoCount =
         __KEEL_DEMO__ === true
           ? demoRequests({
@@ -300,20 +304,46 @@ export function ChatsScreen({
               dave: t.demo.spamPreview,
             }).length
           : 0;
-      if (requests) {
-        setRequestCount(requests.requests.length + demoCount);
-      } else if (demoCount > 0) {
+      if (demoCount > 0) {
         setRequestCount(demoCount);
       }
-      setErrorCode("");
-      setRefreshErrorCode("");
-      hasLoadedRef.current = true;
-      // The kernel's conversation_list already excludes inbound unaccepted
-      // requests; a list that is empty while requests are pending renders the
-      // entry above the empty state (empty-with-requests).
-      const nextPhase = shown.length > 0 ? "ready" : "empty";
-      loadedPhaseRef.current = nextPhase;
-      setPhase(nextPhase);
+      const metaEpoch = (metaEpochRef.current += 1);
+      const metaCurrent = () =>
+        mounted.current &&
+        !document.hidden &&
+        signedIn.current &&
+        metaEpochRef.current === metaEpoch;
+      // A request-count failure keeps the previous banner instead of
+      // clearing it.
+      void core
+        .requestList()
+        .then((requests) => {
+          if (!metaCurrent()) {
+            return;
+          }
+          setRequestCount(requests.requests.length + demoCount);
+        })
+        .catch(() => null);
+      // Defense in depth: the kernel already excludes blocked peers, so
+      // this filter is idempotent when it does.
+      if (typeof core.blockList === "function") {
+        void core.blockList()
+          .then((blocks) => {
+            if (!metaCurrent()) {
+              return;
+            }
+            const blocked = new Set(
+              (blocks?.blocks ?? []).map((row) => row.address.toLowerCase()),
+            );
+            if (blocked.size === 0) {
+              return;
+            }
+            setConversations((rows) =>
+              rows.filter((row) => !blocked.has(row.address.toLowerCase())),
+            );
+          })
+          .catch(() => null);
+      }
     } catch (failure) {
       if (!mounted.current || document.hidden || !signedIn.current) {
         return;
@@ -382,6 +412,7 @@ export function ChatsScreen({
     drain.current = cycle;
     return cycle;
   }, [runOnce]);
+  refreshListRef.current = refreshList;
 
   const runWakeRefresh = useCallback((): void => {
     if (!mounted.current || !signedIn.current || isSessionInvalidated()) {

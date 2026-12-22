@@ -80,7 +80,7 @@
   - 子页统一为「返回箭头 + 标题（+ 需时的右侧操作）」：会话页 CH-02、消息请求 CH-01、New chat（从 Chats 页头或空态压栈）、Settings 各子页都显示真实返回箭头；返回回上一级。
   - New chat 不再声明为“根页”。当前共享 UI `NewChatScreen` 在旧 3-tab 下无条件渲染的 ← 属于假返回；0.3.10 布局改版落地后，New chat 作为 Chats 栈内子页保留同位置 ← 作为**真实返回**（指向 Chats），并同步隐藏底部 tab、支持 Android 系统返回。
   - 原型与共享 UI 必须使用同一套页头结构、图标位置与文案词表（Chats / New chat / Send request / Message requests）；验收清单见 §13.1。
-- **会话页与 New chat 隐藏 tab（2026-12-16 更新）**：移动端进入会话页 CH-02 或 New chat 全屏子页后隐藏底部 2 个 tab，输入区/底部动作贴近键盘或屏幕底缘；Chats、Settings 根页与 Settings 子页仍显示 tab，返回时恢复进入前的选中 tab。桌面端左侧栏不隐藏。代价：会话页 → Settings 由「1 次点 tab」变为「1 次返回 + 1 次点 tab」= 2 次，仍在 3 层约束内。
+- **会话页、New chat 与 Settings 子页隐藏 tab（2026-12-22 更新）**：移动端进入会话页 CH-02、New chat 全屏子页或 Settings 子页后隐藏底部 2 个 tab，输入区/底部动作贴近键盘或屏幕底缘；Chats、Settings 根页仍显示 tab，返回根页时恢复选中 tab。桌面端左侧栏不隐藏。代价：会话页 → Settings 由「1 次点 tab」变为「1 次返回 + 1 次点 tab」= 2 次，仍在 3 层约束内。
 - 不做汉堡菜单、不做侧滑抽屉、不做 “More” tab、不做第 3 个 tab、不做悬浮按钮。
 - 未读只在 Chats tab 与列表行上用点/数字表示；应用图标不显示数字角标。打开会话即清零该行未读。
 - Chats tab 数字默认包含未读会话与待处理消息请求，不含发送方 Pending（**2026-12-08 已确认**，见 [原型文档](prototype.md) 7.1）；行内数字只表示该会话未读。
@@ -467,7 +467,7 @@
 - **键盘判据**：仅移动端（`(pointer: coarse)` 且存在 `visualViewport`）判定键盘开合，判据为 `document.documentElement.clientHeight − visualViewport.height ≥ 120px`；**不得用 `innerHeight`**——iOS 软键盘会同时缩小 `innerHeight` 与 visual viewport，二者差值恒为 0，键盘会被误当成浏览器 chrome。桌面端不做该判定，保持 `100dvh` 回退（桌面 visual viewport 变化可能来自浏览器 chrome，不当作键盘）。
 - **外壳跟随**：移动端外壳固定为 `position: fixed`，高度取 `visualViewport.height`（`--keel-vv-height`）、顶偏移取 `visualViewport.offsetTop`（`--keel-vv-top`），页面 pan 时整体跟随；无 `visualViewport` 或页面隐藏（尺寸为 0）时清除覆盖变量、回退 `100dvh`，不残留键盘样式。
 - **safe-area 单点（D29 单轨，2026-12-18 `233b959`）**：`:root` 内 `--keel-env-bottom: env(safe-area-inset-bottom)` 与 Android 输入 `--keel-nav-safe-bottom` 组合派生唯一有效变量 `--keel-safe-bottom: max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))`；CSS 消费方只读 `var(--keel-safe-bottom, 0px)`，`env(safe-area-inset-bottom)` 仅出现在 `:root`；iOS 壳可在 `documentElement` 内联覆写有效变量。常规页面布局的安全区内边距只由外壳 `.keel-app` 承担（上/右/下/左；底部 padding 读有效变量）；tab 栏（`min-height: 58px`、`padding: 5px 0`）与 `.composer`（`padding: 10px 12px`）不再叠加底部 inset；`.contact-page` 改 `padding-bottom: 16px`、`.content.requests` 改 `padding-bottom: 24px`（由外壳承担）；浮层/固定条（`.sheet`、`.sheet.sheet-dock`、`.network-dialog`、`.viewer`、`.viewer-notice`、`.ob-toast`、`.tab-exit-hint`、`.scan-manual` 等）只读 `--keel-safe-bottom`。原双轨/多处 `max(...)` 为历史口径。
-- **会话页与 New chat**：进入 CH-02 或 New chat 全屏子页隐藏底部 2 个 tab（见 §1.1），输入区/动作区直接贴键盘或屏幕底缘；Chats、Settings 根页与 Settings 子页仍显示 tab。键盘打开时 New chat 的 Send request 按钮需能完整滚动到键盘之上，不被遮挡。
+- **会话页、New chat 与 Settings 子页**：进入 CH-02、New chat 或 Settings 子页时隐藏底部 2 个 tab（见 §1.1），输入区/动作区直接贴键盘或屏幕底缘；Chats、Settings 根页仍显示 tab，桌面端左侧栏不隐藏。键盘打开时 New chat 的 Send request 按钮需能完整滚动到键盘之上，不被遮挡。
 - **iOS 键盘辅助条**：iOS 外壳窗口配置 `disableInputAccessoryView: true`，去掉 WKWebView 自带的「上一项 / 下一项 / Done」条；收起键盘靠点按背景（消息区等非交互区域）触发失焦，点按钮/输入框不收起。该配置仅 iOS 生效，Android/桌面不受影响（Android 点背景收起同样是标准行为）；中文/日文输入法的候选条不受影响。
 
 ### 2.15 Chat Quiet Dock（2026-12-17 定稿，原型 `bf354827`；高保真收尾后原型 hash `216d268a`）
@@ -1209,7 +1209,7 @@
 
 **壳侧边界（需在平台实现清单逐项核对）**
 
-- **Android**：系统返回按「弹层 → 子页 → 根 tab → 退出」；Settings / Chats 根 tab 再按一次退出提示；New chat / 会话页 / 消息请求 / Settings 子页系统返回走真实返回；New chat 与 CH-02 隐藏 tab 后返回恢复 Chats tab；键盘弹出时输入区/`Send request` 贴键盘上缘并可滚动到可见，不被遮挡；New chat 与 Account 跳转按返回栈回退（Account 返回 New chat 保留草稿）。
+- **Android**：系统返回按「弹层 → 子页 → 根 tab → 退出」；Settings / Chats 根 tab 再按一次退出提示；New chat / 会话页 / 消息请求 / Settings 子页系统返回走真实返回；New chat、CH-02 与 Settings 子页隐藏 tab 后返回恢复对应根 tab；键盘弹出时输入区/`Send request` 贴键盘上缘并可滚动到可见，不被遮挡；New chat 与 Account 跳转按返回栈回退（Account 返回 New chat 保留草稿）。
 - **iOS**：底部 tab 与返回依赖现有 `platform.subscribeBackButton` / WebView 返回事件；根页不拦截返回，子页（含 New chat）以页头返回与系统返回一致为准；左缘滑动返回按 D36 最小范围仅覆盖会话详情、新建会话、设置子页，明确排除媒体查看器和其他横向手势界面（壳侧普通 `UIPanGestureRecognizer` 挂 `WKWebView.window`，delegate 仅放行左缘起点 ≤20pt、单指右向水平占优，满足阈值后经 guarded `window.__keelEdgeSwipeBack()` 触发共享 UI 现有 history guard + `backRouter`；仅在 D36 允许页 enabled，不改契约、不放宽范围）；New chat / CH-02 隐藏 tab 后，输入区与 `Send request` 的安全区依赖单轨 `--keel-safe-bottom` 与 `visualViewport`（历史口径：原 `max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))`；2026-12-18 D29 `233b959` 已收敛，见 §2.14），键盘贴底不遮 CTA；需在 iOS 壳回归项逐条确认。
 - **桌面**：左侧栏 2 目的地（Chats / Settings）+ 顶部 New chat 主按钮；内容区打开子页显示返回；不加新快捷键/新层级。
 - **共享 UI 与壳均不改**：不新增 FAB、搜索、群聊、已读、地址展示面或推送假开关；App permissions 无 legend/footnote/胶囊/自造标签（D31 真实通知开关仅在 core 同时暴露 `pushStatus` / `pushSetEnabled` 时启用）；不改 IPC 契约与共享构建清单。

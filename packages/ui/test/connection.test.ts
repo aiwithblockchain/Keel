@@ -530,6 +530,90 @@ test("a stopped(1000) snapshot becomes a pullable offline after the window", asy
   monitor.stop();
 });
 
+test("a background self-stop does not show the banner while the foreground reconnect is slow", async () => {
+  let snapshot: WsStatusPayload = { state: "connected" };
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => snapshot,
+  });
+  monitor.start();
+  await flush();
+  ws({ state: "connected" });
+
+  // iOS suspends the app: the kernel stops the stream on its own.
+  snapshot = { state: "stopped", closeCode: 1000 };
+  ws({ state: "stopped", closeCode: 1000 });
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(connectionBanner(monitor.getView()), true);
+
+  // Returning to the foreground starts a reconnect, not a failure: the stale
+  // self-stop in the view and in the snapshot is held as connecting.
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(monitor.getView().settled, undefined);
+  // The queued background event can still arrive inside the grace window.
+  ws({ state: "stopped", closeCode: 1000 });
+  assert.equal(monitor.getView().state, "connecting");
+
+  // A slow cellular handshake outlives the 4 s window: no banner.
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(monitor.getView().state, "connecting");
+  assert.equal(connectionBanner(monitor.getView()), false);
+
+  ws({ state: "connected" });
+  assert.equal(monitor.getView().state, "connected");
+  assert.equal(connectionBanner(monitor.getView()), false);
+  monitor.stop();
+});
+
+test("a foreground grace still shows the banner for confirmed failures", async () => {
+  let snapshot: WsStatusPayload = { state: "stopped", closeCode: 1000 };
+  const { clock, monitor, ws } = setup({
+    readSnapshot: async () => snapshot,
+  });
+  monitor.start();
+  await flush();
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().state, "connecting");
+
+  // The new run reports repeated reconnect failures: the banner is due at 4 s.
+  ws({ state: "disconnected", attempt: 3, retryInMs: 5000 });
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(connectionBanner(monitor.getView()), true);
+
+  // A terminal stop or a real request failure also speaks after the window.
+  snapshot = { state: "stopped", closeCode: 4403 };
+  await monitor.noteForeground();
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().closeCode, 4403);
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(connectionBanner(monitor.getView()), true);
+
+  monitor.stop();
+});
+
+test("a network failure during the foreground grace keeps the offline banner", async () => {
+  let snapshot: WsStatusPayload = { state: "stopped", closeCode: 1000 };
+  const { clock, monitor } = setup({
+    readSnapshot: async () => snapshot,
+  });
+  monitor.start();
+  await flush();
+  await monitor.noteForeground();
+  monitor.noteNetworkFailure();
+  assert.equal(monitor.getView().state, "offline");
+  assert.equal(monitor.getView().settled, undefined);
+
+  // The stale self-stop after the real failure must not erase it.
+  snapshot = { state: "stopped", closeCode: 1000 };
+  await monitor.noteForeground();
+  clock.advance(CONNECTING_DEBOUNCE_MS);
+  assert.equal(monitor.getView().settled, true);
+  assert.equal(connectionBanner(monitor.getView()), true);
+  monitor.stop();
+});
+
 test("two foreground returns reset one window without a flash", async () => {
   const { clock, monitor, ws } = setup({
     readSnapshot: async () => ({ state: "stopped", closeCode: 4403 }),

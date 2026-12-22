@@ -169,9 +169,65 @@ test("header actions keep a 44px hit area and stable 130% text scaling", () => {
   assert.match(styles, /\.icon-btn::after \{[^}]*inset: -7px/);
   const titleRule = styles.match(/\.chats-head h1,\s*\.settings-head h1 \{[^}]*\}/);
   assert.ok(titleRule);
-  assert.match(titleRule![0], /flex: 1/);
+  assert.match(titleRule![0], /position: absolute/);
+  assert.match(titleRule![0], /left: 50%/);
+  assert.match(titleRule![0], /transform: translateX\(-50%\)/);
+  assert.match(titleRule![0], /text-align: center/);
   assert.match(titleRule![0], /min-width: 0/);
   assert.match(titleRule![0], /white-space: nowrap/);
+
+  const barIcon = styles.match(
+    /\.chats-head \.icon-btn,\s*\.settings-head \.icon-btn,\s*\.chat-head \.icon-btn \{[^}]*\}/,
+  );
+  assert.ok(barIcon);
+  assert.match(barIcon![0], /border: 0/);
+  assert.match(barIcon![0], /background: transparent/);
+  assert.match(barIcon![0], /font-size: 22px/);
+  const lockIcon = styles.match(/\.chats-lock svg \{[^}]*\}/);
+  assert.ok(lockIcon);
+  assert.match(lockIcon![0], /width: 22px/);
+  assert.match(lockIcon![0], /height: 22px/);
+  assert.match(cta![0], /height: 32px/);
+  assert.match(styles.match(/\.header-cta svg \{[^}]*\}/)![0], /width: 16px;[^}]*height: 16px/);
+});
+
+test("navigation bar titles center on the bar at every page level", () => {
+  const pageBar = styles.match(/\.chats-head,\s*\.settings-head \{[^}]*\}/);
+  assert.ok(pageBar);
+  assert.match(pageBar![0], /position: relative/);
+  assert.match(pageBar![0], /min-height: 56px/);
+  // The cluster after the title stays flush right; Back stays flush left.
+  assert.match(
+    styles,
+    /\.chats-head > h1 \+ \*,\s*\.settings-head > h1 \+ \* \{[^}]*margin-left: auto/,
+  );
+
+  const chatHead = styles.match(/\.chat-head \{[^}]*\}/);
+  assert.ok(chatHead);
+  assert.match(chatHead![0], /position: relative/);
+  assert.match(chatHead![0], /justify-content: space-between/);
+  const chatTitle = styles.match(/\.chat-title \{[^}]*\}/);
+  assert.ok(chatTitle);
+  assert.match(chatTitle![0], /position: absolute/);
+  assert.match(chatTitle![0], /left: 50%/);
+  assert.match(chatTitle![0], /transform: translate\(-50%, -50%\)/);
+  assert.match(chatTitle![0], /max-width: calc\(100% - 112px\)/);
+  const chatRow = styles.match(/\.chat-title-row \{[^}]*\}/);
+  assert.ok(chatRow);
+  assert.match(chatRow![0], /justify-content: center/);
+
+  const exportHead = styles.match(/\.export-head \{[^}]*\}/);
+  assert.ok(exportHead);
+  assert.match(exportHead![0], /position: relative/);
+  const exportTitle = styles.match(/\.export-head h1 \{[^}]*\}/);
+  assert.ok(exportTitle);
+  assert.match(exportTitle![0], /position: absolute/);
+  assert.match(exportTitle![0], /left: 50%/);
+  assert.match(exportTitle![0], /transform: translate\(-50%, -50%\)/);
+  assert.match(exportTitle![0], /text-align: center/);
+
+  // The scanner bar keeps its existing viewport-centered title.
+  assert.match(styles, /\.scan-top h1 \{[^}]*left: 50%;[^}]*text-align: center/);
 });
 
 test("Chats empty state offers New chat and Share your address, never address/QR", () => {

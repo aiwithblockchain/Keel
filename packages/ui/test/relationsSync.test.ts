@@ -75,16 +75,46 @@ test("a cancelled sync stops between pages", async () => {
   assert.equal(result.lastCursor, "c2");
 });
 
-test("the bootstrap awaits the relation pages before reading the list", () => {
+test("the bootstrap starts the relation pages without blocking the local list read", () => {
   const source = readFileSync(
     new URL("../src/ChatsScreen.tsx", import.meta.url),
     "utf8",
   );
-  const sync = source.indexOf("await syncRelations();");
+  const sync = source.indexOf("syncRelations()");
   const list = source.indexOf("core.conversationList()");
-  assert.ok(sync >= 0, "the bootstrap awaits the relation sync");
+  assert.ok(sync >= 0, "the bootstrap starts the relation sync");
   assert.ok(list >= 0, "the bootstrap reads the list");
-  assert.ok(sync < list, "the sync runs before the list read");
+  assert.ok(sync < list, "the sync starts before the list read");
+  assert.ok(
+    !source.includes("await syncRelations()"),
+    "the local list must not wait on the relay sync",
+  );
+  assert.match(
+    source,
+    /syncRelations\(\)\.then\(\(ran\) => \{[\s\S]{0,220}refreshListRef\.current\(\)/,
+    "a finished merge re-reads the local list",
+  );
   assert.match(source, /runRelationPages\(/);
   assert.match(source, /relationsSyncDue\(/);
+});
+
+test("the local list paints before the server request count and block list", () => {
+  const source = readFileSync(
+    new URL("../src/ChatsScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  const runOnceStart = source.indexOf("const runOnce = useCallback");
+  const runOnceEnd = source.indexOf("const refreshList = useCallback", runOnceStart);
+  assert.ok(runOnceStart > 0 && runOnceEnd > runOnceStart);
+  const runOnce = source.slice(runOnceStart, runOnceEnd);
+  assert.match(runOnce, /const list = await core\.conversationList\(\);/);
+  assert.doesNotMatch(runOnce, /Promise\.all\(/);
+  assert.doesNotMatch(runOnce, /await core\.requestList\(\)/);
+  assert.doesNotMatch(runOnce, /await core\.blockList\(\)/);
+  const painted = runOnce.indexOf("setPhase(nextPhase)");
+  const requests = runOnce.indexOf(".requestList()");
+  const blocks = runOnce.indexOf(".blockList()");
+  assert.ok(painted >= 0 && requests > painted, "the paint precedes request_list");
+  assert.ok(blocks > requests, "block_list stays a non-blocking guard");
+  assert.match(runOnce, /metaEpochRef\.current === metaEpoch/);
 });

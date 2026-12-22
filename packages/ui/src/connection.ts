@@ -246,6 +246,24 @@ function withoutProbing(view: ConnectionView): ConnectionView {
   return cleared;
 }
 
+/** A client-requested normal close (background, lock, gate), not a failure. */
+function isSelfStop(payload: WsStatusPayload): boolean {
+  return (
+    payload.state === "stopped" &&
+    (payload.closeCode === undefined || payload.closeCode === WS_CLOSE_NORMAL)
+  );
+}
+
+/** Drops a non-terminal offline back to `connecting` for a foreground return:
+ * a new kernel run is starting, so the background self-stop is not a verdict. */
+function pendingReconnect(view: ConnectionView): ConnectionView {
+  const next: ConnectionView = { ...view, state: "connecting" };
+  delete next.settled;
+  delete next.attempt;
+  delete next.retryInMs;
+  return next;
+}
+
 /** Drops the settled flag so a foreground return can hide the banner at once. */
 function withoutSettled(view: ConnectionView): ConnectionView {
   if (view.settled !== true) {
@@ -384,6 +402,10 @@ export function createConnectionMonitor(
   // kernel accumulated in the background cannot flash the banner before the
   // reconnect has been attempted (spec 增量 2).
   let foregroundGrace = false;
+  // True when the current offline view came only from a kernel self-stop
+  // (normal close 1000), e.g. the app being backgrounded. A foreground return
+  // clears it back to connecting; a real failure keeps its offline verdict.
+  let selfStopped = false;
   // Counts live ws events so a foreground snapshot cannot overwrite one that
   // arrived while the read was in flight.
   let wsEvents = 0;
@@ -432,7 +454,20 @@ export function createConnectionMonitor(
   }
 
   function apply(event: ConnectionEvent): void {
-    const reduced = reduceConnection(view, event);
+    // The background self-stop (or its late-arriving snapshot/event) must not
+    // turn a foreground reconnect into an offline verdict before the kernel
+    // has reported on the new run: connected, disconnected, a terminal stop
+    // or a real network failure all apply normally.
+    const effective =
+      foregroundGrace && event.type === "ws" && isSelfStop(event.payload)
+        ? ({ type: "expected" } as const)
+        : event;
+    const reduced = reduceConnection(view, effective);
+    if (effective.type === "ws") {
+      selfStopped = isSelfStop(effective.payload);
+    } else if (effective.type !== "expected") {
+      selfStopped = false;
+    }
     // Sticky once the view has settled, except that a foreground return clears
     // it; during the resulting grace window live events update the view
     // without setting it (see `watch`). The probing flag rides along the same
@@ -514,10 +549,16 @@ export function createConnectionMonitor(
     // there must still disqualify the snapshot (N5).
     const gen = generation;
     const seen = wsEvents;
+    const grace = options?.grace !== false;
     settled = false;
-    foregroundGrace = options?.grace !== false;
+    foregroundGrace = grace;
     armDebounce();
-    publish(withoutSettled(view));
+    if (grace && selfStopped) {
+      selfStopped = false;
+      publish(pendingReconnect(view));
+    } else {
+      publish(withoutSettled(view));
+    }
     let payload: WsStatusPayload | undefined;
     try {
       payload = await read();
@@ -552,6 +593,7 @@ export function createConnectionMonitor(
       generation += 1;
       settled = false;
       foregroundGrace = false;
+      selfStopped = false;
       watch();
       armDebounce();
     },
@@ -560,6 +602,7 @@ export function createConnectionMonitor(
       generation += 1;
       settled = false;
       foregroundGrace = false;
+      selfStopped = false;
       cancelDebounceTimer();
       cancelSeedRetry?.();
       cancelSeedRetry = null;

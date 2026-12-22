@@ -1278,11 +1278,20 @@ html.keel-keyboard-open .content.new-chat {
    root/subpage header uses the same structure; only subpages carry Back. */
 .chats-head,
 .settings-head {
+  position: relative;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 56px;
   padding: 12px 16px;
+}
+
+/* The title centres on the bar itself, not on the space left beside the
+   actions; the first action after it keeps the right-hand cluster flush. */
+.chats-head > h1 + *,
+.settings-head > h1 + * {
+  margin-left: auto;
 }
 
 .chats-head {
@@ -1297,15 +1306,20 @@ html.keel-keyboard-open .content.new-chat {
 
 .chats-head h1,
 .settings-head h1 {
-  flex: 1;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 112px);
   min-width: 0;
   font-size: 18px;
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: 0.01em;
+  text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  pointer-events: none;
 }
 
 /* Chats header primary action (§1.1.1): 32px visual, 44×44 hit area. */
@@ -1333,8 +1347,8 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .header-cta svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   display: block;
   fill: none;
   stroke: currentColor;
@@ -1369,6 +1383,16 @@ html.keel-keyboard-open .content.new-chat {
     border-color: var(--text-muted);
     background: var(--surface-2);
   }
+}
+
+/* Navigation-bar icon actions stay borderless and transparent (Back, Lock
+   now, chat menu); their 44/48px hit area still comes from ::after. */
+.chats-head .icon-btn,
+.settings-head .icon-btn,
+.chat-head .icon-btn {
+  border: 0;
+  background: transparent;
+  font-size: 22px;
 }
 
 /* A settings group is a card; its title sits outside (design: prototype
@@ -2472,8 +2496,8 @@ button.perm-row:focus-visible {
 }
 
 .chats-lock svg {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
 }
 
 /* Fail-closed lock overlay: covers the tabs and every page until a retry
@@ -2821,27 +2845,38 @@ button.perm-row:focus-visible {
 }
 
 .chat-head {
+  position: relative;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
 }
 
+/* The title block (avatar, name, short address) centres on the header;
+   Back and the menu stay pinned to the edges. */
 .chat-title {
-  flex: 1;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 112px);
   min-width: 0;
 }
 
 .chat-title-row {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .chat-title-text {
   min-width: 0;
+  max-width: 100%;
 }
 
 .chat-title h1 {
@@ -5019,6 +5054,7 @@ button.msg-voice-play:disabled {
 }
 
 .export-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -5050,8 +5086,14 @@ button.msg-voice-play:disabled {
 }
 
 .export-head h1 {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 100px);
   margin: 0;
   min-width: 0;
+  text-align: center;
   font-size: 17px;
   font-weight: 650;
   letter-spacing: 0.01em;

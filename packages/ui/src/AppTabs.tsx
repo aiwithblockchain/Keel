@@ -234,9 +234,9 @@ export function AppTabs({
     }
   }
 
-  // §1.1: a conversation or New chat page fills the screen; the mobile tab
-  // bar returns with the list or root.
-  const fullScreen = pageHidesTabs(tabs);
+  // §1.1: a conversation, New chat or Settings subpage fills the screen; the
+  // mobile tab bar returns with the root. Desktop keeps its sidebar.
+  const fullScreen = pageHidesTabs(tabs) || (tabs.active === "settings" && settingsSubpage);
   const activeChatTop = tabs.active === "chats" ? topPage(tabs, "chats") : null;
   const activeChatTopIndex =
     tabs.active === "chats" ? tabs.stacks.chats.length - 1 : -1;
