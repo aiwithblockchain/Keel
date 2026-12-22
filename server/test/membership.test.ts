@@ -24,10 +24,18 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM deletion_jobs"),
     env.DB.prepare("DELETE FROM memberships"),
     env.DB.prepare("DELETE FROM app_store_transactions"),
     env.DB.prepare("DELETE FROM app_store_renewal_state"),
     env.DB.prepare("DELETE FROM app_account_tokens"),
+    env.DB.prepare("DELETE FROM accounts"),
+    env.DB.prepare(
+      "INSERT INTO accounts (address, updated_at) VALUES ('kl1addressa', 0)",
+    ),
+    env.DB.prepare(
+      "INSERT INTO accounts (address, updated_at) VALUES ('kl1addressb', 0)",
+    ),
   ]);
 });
 

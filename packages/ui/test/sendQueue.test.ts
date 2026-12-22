@@ -42,6 +42,7 @@ function harness(
     draftActive?: () => boolean;
     retryStored?: boolean;
     newId?: () => string | null;
+    suppressTempCleanup?: () => boolean;
   } = {},
 ) {
   let tick = 0;
@@ -151,6 +152,7 @@ function harness(
       newId: config.newId ?? (() => `id-${++ids}`),
       probeNetwork: config.probeNetwork,
       draftActive: config.draftActive,
+      suppressTempCleanup: config.suppressTempCleanup,
       sendText: (input) =>
         new Promise<MessageSendResponse>((resolve, reject) => {
           textSends.push({
@@ -633,6 +635,37 @@ test("abortAll cancels in-flight work; logout also drops finished items", async 
   h.sends[0].settle("sent", "m1");
   await flush();
   assert.equal(h.queue.allItems().length, 0);
+});
+
+test("ordinary logout still runs temp cleanup once the abort empties the queue", async () => {
+  const h = harness();
+  h.queue.enqueueImage(img("x"));
+  await flush();
+  await h.queue.abortAll("logout");
+  await flush();
+  assert.equal(h.calls.cancelTask, 1);
+  assert.equal(h.calls.cleanup, 1);
+});
+
+test("abortAll under invalidation skips temp cleanup but resumes it on a later normal cycle", async () => {
+  let invalidated = true;
+  const h = harness({ suppressTempCleanup: () => invalidated });
+  h.queue.enqueueImage(img("x"));
+  await flush();
+  const idleActions: number[] = [];
+  h.queue.whenAllIdle(() => idleActions.push(1));
+  await h.queue.abortAll("logout");
+  await flush();
+  assert.equal(h.calls.cancelTask, 1);
+  assert.equal(h.queue.allItems().length, 0);
+  assert.equal(h.calls.cleanup, 0, "terminal invalidation preserves drafts");
+  assert.deepEqual(idleActions, [1], "idle callbacks still run for disposal");
+  invalidated = false;
+  h.queue.enqueueText({ to: "z", text: "fresh" });
+  await flush();
+  await h.queue.abortAll("logout");
+  await flush();
+  assert.equal(h.calls.cleanup, 1, "ordinary cleanup works after invalidation clears");
 });
 
 test("a membership refusal drops only that item", async () => {

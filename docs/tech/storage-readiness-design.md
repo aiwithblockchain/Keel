@@ -6,6 +6,8 @@
 > [媒体密文阶段 2/4/5](../design/media-ciphertext-storage.md)、
 > [缓存清理 S7](cache-cleanup-design.md)、
 > [消息 MVP](messaging-mvp-plan.md)、代码现状（行号以 2026-12-15 `main` 为准）。
+>
+> **2026-12-22 覆盖说明（Bug 1 · 旧引导期零网络口径收窄）**：本文旧版「引导期保持零网络」在本文的存储就绪语义下仍成立——首启 `commit`/`import` 仍只建服务，**不开 `network_enable` 闸、不启 WS、不注册 push**；网络闸与 WS 仍留给 Home。变化仅在共享 UI 侧：iOS 接受条款后首次选择创建/导入、用户在一份一次性应用内说明点「继续」后，允许调用一次固定 `GET /v1/health` 探针（无 body/鉴权/敏感参数，不 await/不阻塞本地流程）触发系统无线数据弹窗；该探针不经网络闸/不开闸/不登录/不建 WS，Android 引导期仍零网络；详见 `docs/design/network-permission-ux.md` §14。历史口径（2026-12-09）：引导期一律零网络。
 
 ## 0. 结论摘要
 
@@ -126,7 +128,9 @@ Android（`client/android/src-tauri/src/core.rs:2180`）同构，差异：查看
 
 登出（两壳）：只 `cleanup_received`，保留草稿、DB、密文与 `last_run_at`（缓存设计 §6.2）。
 
-### 2.5 就绪时点（现状）
+### 2.5 就绪时点（2026-12-15 现状盘点，历史）
+
+> **2026-12-22 标注**：本节为 2026-12-15 现状盘点，后续实现已变化（首启 commit/import 只建服务；iOS 一次性网络探针属共享 UI 引导控制器，不经过本服务路径、不开闸/不登录/不建 WS）；现行口径以顶部覆盖说明及 §5.2/§5.5/§8.1 为准。
 
 - iOS：`unlock`/`unlock_biometric` 在 blocking 池执行，成功后在同一 blocking 任务内调用并等待
   `resume_messaging_after_unlock`（`client/ios/src-tauri/src/core.rs:1311`、`1451`、`2116`），
@@ -295,8 +299,7 @@ struct StorageGate {
   `network_enable()` →（已登录）用已就绪的服务启动 WS → 返回响应。`open_ready` 本身**不开闸**，
   `origin` 只标注调用方下一步；开闸失败不使解锁失败（服务已就绪，记录日志，Home 会再次
   `network_enable`）。
-- 首启 `commit`、`import`：**只构建，不开闸、不启 WS**——引导期保持零网络；网络闸仍由
-  Home 首帧的 `network_enable` 打开，WS 也在那里启动。
+- 首启 `commit`、`import`：**只构建，不开闸、不启 WS**——业务网络仍保持关闭（2026-12-22 生效：旧「引导期保持零网络」收窄为「引导期业务网络闸/WS/push 保持关闭」；iOS 用户明确点「继续」后的一次性固定 `GET /v1/health` 探针由共享 UI 引导控制器调用，不经过本服务就绪路径、不开闸/不登录/不建 WS）；网络闸仍由 Home 首帧的 `network_enable` 打开，WS 也在那里启动。历史口径（2026-12-09）：引导期保持零网络。
 
 iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android 的全部路径需要补齐
 （当前 commit/import 的首次构建落在 Home 的 async worker 上）。
@@ -405,7 +408,7 @@ iOS 的解锁/生物解锁已是此形态；iOS 的 commit/import 与 Android �
 服务启动 WS → 返回响应。开闸不在 `open_ready` 内，也不得在栅栏写锁内执行（需取 vault 锁）。
 
 **首启 commit/导入**：提交/导入成功 → **blocking 池**：只建服务（仅就绪；**不开闸、不启 WS**）
-→ 返回响应；网络闸与 WS 留给 Home 的 `network_enable`（引导期零网络）。
+→ 返回响应；网络闸与 WS 留给 Home 的 `network_enable`。**2026-12-22 生效**：引导期业务网络闸/WS/push 仍关闭；iOS 共享 UI 的一次性 `GET /v1/health` 探针例外（用户明确「继续」后单次、无 body/鉴权/敏感参数、不 await、不经过本路径、不开闸/不登录/不 WS）见 `network-permission-ux.md` §14；Android 仍零网络。历史口径（2026-12-09）：引导期零网络。
 
 **登出**：清凭证与内存会话 → 壳清 `received`（写锁）→ 保留 DB、密文、草稿、清扫标记。
 
@@ -486,7 +489,7 @@ settings、临时文件）+ 清 token/生物钥匙/WebView → **清闩锁 → �
 - 清理：内核清理跳过活动文件；壳 received 清理在两端的活动登记均生效；栅栏嵌套不死锁。
 - 锁钩子：注入探针断言钩子在 vault 锁外触发（探针内 `try_lock` 成功），覆盖 `apply_and_persist`
   的两个失败分支与四处调用点。
-- 首启：commit/import 完成后服务已就绪，但网络闸保持关闭（引导期零网络）。
+- 首启：commit/import 完成后服务已就绪，但业务网络闸保持关闭、不启 WS/push（2026-12-22 生效：旧「引导期零网络」收窄为仅 iOS 用户明确「继续」后的一次性 `/v1/health` 探针例外，且该探针不经过本服务路径/不开闸/不登录/不 WS；Android 引导期仍零网络）。
 - 构建 vs 擦除：构建在写锁外/内两种时序与擦除并发，断言擦除后无 DB 文件、`media-objects/`、
   `media-tmp/kernel` 被重建。
 - 壳物化 vs 擦除：`adopt_downloaded` 在读锁内校验代际；代际已变时 `received/` 无残留。

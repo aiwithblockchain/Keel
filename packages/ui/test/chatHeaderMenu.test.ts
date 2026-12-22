@@ -115,7 +115,7 @@ test("header and attach menus share the keyboard helper and roving tabindex", ()
   assert.match(chat, /useMenuKeyboard\(messageMenu !== null, messageMenuListRef, closeMessageMenu\);/);
   assert.doesNotMatch(chat, /expiryOpen|expiryMenuRef|closeExpiry/);
   const attachStart = chat.indexOf(
-    "{attachMenu && media && !locked && !membersOnly ? (",
+    "{attachMenu && media && !locked && !paywallOpen ? (",
   );
   assert.ok(attachStart >= 0, "the attach sheet is conditionally rendered");
   const attach = chat.slice(

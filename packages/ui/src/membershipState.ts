@@ -411,6 +411,7 @@ export class MembershipStore {
       this.#appliedSeq = this.#requestSeq;
     }
     const previous = this.#snapshot;
+    const oldTop = membershipTopState(this, now);
     const wasActive =
       previous !== null &&
       (previous.status.active === true ||
@@ -444,6 +445,16 @@ export class MembershipStore {
       }
     }
     this.#emit();
+    const newTop = membershipTopState(this, now);
+    if (oldTop !== newTop) {
+      try {
+        console.log(
+          `[keel] iap stage=ui_state old=${oldTop} new=${newTop} reason=server_status`,
+        );
+      } catch {
+        // Logging must never affect entitlement state.
+      }
+    }
     return true;
   }
 
@@ -477,6 +488,7 @@ export class MembershipStore {
    * starts from `unknown`. Subscribers are kept.
    */
   clear(): void {
+    const oldTop = membershipTopState(this, Date.now());
     this.#epoch += 1;
     this.#address = "";
     this.#snapshot = null;
@@ -493,6 +505,16 @@ export class MembershipStore {
     this.#appliedSeq = 0;
     this.#purchaseBlocked = false;
     this.#emit();
+    const newTop = membershipTopState(this, Date.now());
+    if (oldTop !== newTop) {
+      try {
+        console.log(
+          `[keel] iap stage=ui_state old=${oldTop} new=${newTop} reason=restart`,
+        );
+      } catch {
+        // Logging must never affect entitlement state.
+      }
+    }
   }
 
   /**

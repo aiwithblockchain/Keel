@@ -18,6 +18,7 @@ mod safe_area;
 mod scanner;
 mod screen_guard;
 mod session_env;
+mod session_invalidation;
 mod storage;
 mod theme;
 mod voice_route;
@@ -151,6 +152,7 @@ pub fn run() {
                 }
                 if let Some(state) = app.try_state::<crate::core::CoreState>() {
                     state.replay_current_app_state_to(&app);
+                    state.replay_terminal_ws_status_to(&app);
                 }
             }
         })
@@ -196,6 +198,7 @@ pub fn run() {
         commands::session_login,
         commands::session_logout,
         commands::account_delete,
+        commands::account_delete_status,
         commands::directory_lookup,
         commands::message_send,
         commands::message_retry,
@@ -294,6 +297,7 @@ pub fn run() {
         commands::session_login,
         commands::session_logout,
         commands::account_delete,
+        commands::account_delete_status,
         commands::directory_lookup,
         commands::message_send,
         commands::message_retry,

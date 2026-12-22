@@ -196,6 +196,13 @@ impl AndroidPlatform {
         bridge::app_data_dir()
     }
 
+    /// Applies FLAG_SECURE and returns Ok only after Kotlin confirms the live
+    /// window carries (or has cleared) the flag. Used by the shell's secure
+    /// gate; the void trait adapter below keeps the shared portability trait.
+    pub fn set_secure_checked(&self, secure: bool) -> Result<(), PlatformError> {
+        bridge::set_secure(secure)
+    }
+
     pub fn lifecycle_clock_ms(&self) -> Result<u64, PlatformError> {
         bridge::elapsed_realtime_ms()
     }
@@ -528,7 +535,9 @@ impl PushRegistrar for AndroidPlatform {
 
 impl SecureScreen for AndroidPlatform {
     fn set_secure(&self, secure: bool) {
-        let _ = bridge::set_secure(secure);
+        if self.set_secure_checked(secure).is_err() {
+            crate::core::log_warn("secure screen: FLAG_SECURE update was not confirmed");
+        }
     }
 }
 

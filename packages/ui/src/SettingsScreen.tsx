@@ -204,6 +204,7 @@ export function SettingsScreen({
   appBuild,
   accountEntry = null,
   onAccountShareBack,
+  membershipEntry = null,
   pushPrompt = null,
   active = true,
   onEdgeSwipeSubpageChange,
@@ -232,6 +233,11 @@ export function SettingsScreen({
    */
   accountEntry?: { token: number; from: "chats" | "new" } | null;
   onAccountShareBack?: () => void;
+  /**
+   * Paywall navigation entry: a fresh token opens the membership subpage once;
+   * duplicate renders/remounts never replay an already consumed token.
+   */
+  membershipEntry?: { token: number } | null;
   /** Shared D31 push controls; absent means the shell has no push commands. */
   pushPrompt?: PushPromptController | null;
   /** Settings tab is the visible surface; hidden tabs never claim weak prompts. */
@@ -425,6 +431,30 @@ export function SettingsScreen({
     setError("");
     setPage("account");
   }, [accountEntry]);
+
+  const lastMembershipTokenRef = useRef<number | null>(null);
+  const pendingMembershipFocusRef = useRef(false);
+  const settingsTitleRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    const token = membershipEntry?.token;
+    if (token === undefined || lastMembershipTokenRef.current === token) {
+      return;
+    }
+    lastMembershipTokenRef.current = token;
+    accountFromShareRef.current = false;
+    setAskingPassword(false);
+    setPassword("");
+    setError("");
+    pendingMembershipFocusRef.current = true;
+    setPage("membership");
+  }, [membershipEntry?.token]);
+  useEffect(() => {
+    if (page !== "membership" || !pendingMembershipFocusRef.current) {
+      return;
+    }
+    pendingMembershipFocusRef.current = false;
+    settingsTitleRef.current?.focus();
+  }, [membershipEntry?.token, page]);
 
   useEffect(() => {
     if (page !== "account") {
@@ -1869,11 +1899,13 @@ export function SettingsScreen({
             </button>
           ) : null}
             <h1>
-              {page === "account"
-                ? accountDeleting
-                  ? t.account.deleteTitle
-                  : t.account.title
-                : title()}
+              <span ref={settingsTitleRef} tabIndex={-1}>
+                {page === "account"
+                  ? accountDeleting
+                    ? t.account.deleteTitle
+                    : t.account.title
+                  : title()}
+              </span>
             </h1>
             {demoOn ? (
               <span className="demo-badge">{t.demo.badge}</span>

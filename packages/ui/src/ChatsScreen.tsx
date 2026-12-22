@@ -31,15 +31,16 @@ import {
 import { relationsSyncDue, runRelationPages } from "./relationsSync.ts";
 import {
   autoLoginIfNeeded,
-  isSessionEndedCode,
   rateLimitClock,
   rateLimitRemaining,
   rateLimitUntil,
+  readLoginCooldownUntil,
+  rememberLoginCooldownUntil,
   singleFlight,
 } from "./sessionAutoLogin.ts";
 import { messageExpiry } from "./messageExpiry.ts";
 import { pauseOutbox, resumeOutbox } from "./sharedQueue.ts";
-import { updateSessionView } from "./sessionState.ts";
+import { isSessionInvalidated, updateSessionView } from "./sessionState.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
   demoConversations,
@@ -48,13 +49,11 @@ import {
   subscribeDemo,
 } from "./demo/demoStore.ts";
 
-type Phase = "session" | "loading" | "ready" | "empty" | "error" | "ended";
+type Phase = "session" | "loading" | "ready" | "empty" | "error";
 
 // The RATE_LIMITED wait outlives a remount (locking and unlocking the vault
 // mounts a fresh screen), so a remount cannot sneak in another login before
 // the server's own wait ends. Memory only; no storage.
-let cooldownUntilMemory: number | null = null;
-
 // Host-injected demo-build flag; see AppTabs for the declaration rationale.
 declare const __KEEL_DEMO__: boolean;
 
@@ -118,23 +117,17 @@ export function ChatsScreen({
   const retryingRef = useRef(false);
   // RATE_LIMITED (2026-12-15): the server's wait, kept as an instant so every
   // automatic trigger can check it without re-reading the error.
-  const [cooldownUntil, setCooldownUntil] = useState<number | null>(
-    () => cooldownUntilMemory,
+  const [cooldownUntil, setCooldownUntil] = useState<number | null>(() =>
+    readLoginCooldownUntil(),
   );
-  const cooldownUntilRef = useRef<number | null>(cooldownUntilMemory);
+  const cooldownUntilRef = useRef<number | null>(cooldownUntil);
   const [clock, setClock] = useState(() => Date.now());
   const [checking, setChecking] = useState(false);
   const bootstrapPending = useRef(false);
   const relationsLastCompletedAt = useRef(0);
-  // A session ended by another device (or a revoked token) stays ended for
-  // this run: the next unlock signs in again, nothing in between may retry.
-  const ended = useRef(false);
   // A push-wake replayed before the first list is ready is replayed once
-  // after phase becomes ready; logout/ended/unmount clears it.
+  // after phase becomes ready; logout/unmount clears it.
   const pendingWakeRef = useRef(false);
-  // P1 delivers `ws-status` before `end_session`, so the terminal close right
-  // before the logout event is that logout's cause.
-  const lastCloseCode = useRef<number | null>(null);
 
   const mounted = useRef(true);
   const hasLoadedRef = useRef(false);
@@ -150,12 +143,10 @@ export function ChatsScreen({
 
   // Locking the vault unmounts this screen; backgrounding only hides it. Both
   // must keep async login results out of React state until the app is visible.
-  // A session that ended on another device also keeps them out: a bootstrap
-  // still in flight must not land a silent re-login over the ended notice.
   const canApply = useCallback(
     () =>
       mounted.current &&
-      !ended.current &&
+      !isSessionInvalidated() &&
       (typeof document === "undefined" || !document.hidden),
     [mounted],
   );
@@ -393,7 +384,7 @@ export function ChatsScreen({
   }, [runOnce]);
 
   const runWakeRefresh = useCallback((): void => {
-    if (!mounted.current || !signedIn.current || ended.current) {
+    if (!mounted.current || !signedIn.current || isSessionInvalidated()) {
       return;
     }
     setChecking(true);
@@ -418,9 +409,9 @@ export function ChatsScreen({
 
   const bootstrap = useCallback(async () => {
     try {
-      // A session that ended on another device must not be re-dialled until
-      // the next unlock remounts this screen.
-      if (ended.current) {
+      // A session ended on another device must never be re-dialled by the
+      // Chats tab; the root gate owns recovery from the third screen.
+      if (isSessionInvalidated()) {
         return;
       }
       // A hidden page runs no status/login work; becoming visible re-runs it.
@@ -468,7 +459,13 @@ export function ChatsScreen({
       const outcome = await autoLoginIfNeeded({
         status: () => core.sessionStatus(),
         login: loginOnce,
+        isSessionInvalidated: () => isSessionInvalidated(),
       });
+      if (outcome.outcome === "ended" || isSessionInvalidated()) {
+        signedIn.current = false;
+        pendingWakeRef.current = false;
+        return;
+      }
       if (!canApply()) {
         bootstrapPending.current = true;
         return;
@@ -477,7 +474,7 @@ export function ChatsScreen({
         signedIn.current = true;
         // A passing login ends any older cooldown.
         cooldownUntilRef.current = null;
-        cooldownUntilMemory = null;
+        rememberLoginCooldownUntil(null);
         setCooldownUntil(null);
         // Login carries the address; publish it at once so a page mounted
         // before the session existed (account page) shows it immediately.
@@ -493,7 +490,7 @@ export function ChatsScreen({
         const now = Date.now();
         const until = rateLimitUntil(outcome.retryAfterMs, now);
         cooldownUntilRef.current = until;
-        cooldownUntilMemory = until;
+        rememberLoginCooldownUntil(until);
         setCooldownUntil(until);
         setClock(now);
       }
@@ -518,7 +515,7 @@ export function ChatsScreen({
         const now = Date.now();
         const until = rateLimitUntil(error?.retryAfterMs, now);
         cooldownUntilRef.current = until;
-        cooldownUntilMemory = until;
+        rememberLoginCooldownUntil(until);
         setCooldownUntil(until);
         setClock(now);
       }
@@ -666,7 +663,7 @@ export function ChatsScreen({
       phase,
       mounted: mounted.current,
       signedIn: signedIn.current,
-      ended: ended.current,
+      ended: isSessionInvalidated(),
     });
     if (next === "clear") {
       pendingWakeRef.current = false;
@@ -700,11 +697,6 @@ export function ChatsScreen({
       }),
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
-          // Only the terminal close that preceded this logout makes it "signed
-          // in elsewhere"; anything else (a plain logout, an unknown code)
-          // keeps the old silent re-login.
-          const code = lastCloseCode.current;
-          lastCloseCode.current = null;
           signedIn.current = false;
           hasLoadedRef.current = false;
           loadedPhaseRef.current = "empty";
@@ -712,9 +704,9 @@ export function ChatsScreen({
           setRefreshErrorCode("");
           setConversations([]);
           setRequestCount(0);
-          if (isSessionEndedCode(code)) {
-            ended.current = true;
-            setPhase("ended");
+          // A terminal session end is owned by the root gate; a plain logout
+          // or explicit sign-out keeps the silent re-login on next unlock.
+          if (isSessionInvalidated()) {
             return;
           }
           setPhase("session");
@@ -739,15 +731,11 @@ export function ChatsScreen({
           setOnline(payload.state === "connected");
         }
         if (payload.state === "connected") {
-          lastCloseCode.current = null;
           resumeOutbox("network");
           if (signedIn.current) {
             void refreshList();
           }
           return;
-        }
-        if (payload.state === "stopped") {
-          lastCloseCode.current = payload.closeCode ?? null;
         }
         pauseOutbox("network");
       }),
@@ -816,7 +804,7 @@ export function ChatsScreen({
   const rateLimitLeft = rateLimitClock(rateLimitLeftMs);
 
   useEffect(() => {
-    if (phase === "error" || phase === "ended") {
+    if (phase === "error") {
       onCountsChange?.(0);
       return;
     }
@@ -930,13 +918,6 @@ export function ChatsScreen({
                 {retrying ? t.chats.retrying : t.retry}
               </button>
             )}
-          </div>
-        ) : null}
-
-        {phase === "ended" ? (
-          <div className="chats-empty" role="status">
-            <strong>{t.chats.sessionEndedTitle}</strong>
-            <p className="hint">{t.chats.sessionEnded}</p>
           </div>
         ) : null}
 

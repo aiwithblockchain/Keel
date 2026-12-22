@@ -189,3 +189,66 @@ test("shared optional members are classified as implemented or not", () => {
     `stale capability entries (no longer optional in @keel/ui): ${stale.join(", ")}`,
   );
 });
+
+test("accountDeleteStatus is a required no-arg member invoking account_delete_status", async () => {
+  const source = readFileSync(new URL("./core.ts", import.meta.url), "utf8");
+  assert.match(
+    source,
+    /accountDeleteStatus\(\): Promise<AccountDeleteStatusResponse>;/,
+    "IosCoreClient must declare accountDeleteStatus as required with no parameters",
+  );
+  assert.equal(
+    (IOS_NOT_IMPLEMENTED as readonly string[]).includes("accountDeleteStatus"),
+    false,
+  );
+
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const previous = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        if (command === "plugin:event|listen") {
+          return 1;
+        }
+        if (command === "account_delete_status") {
+          return { phase: "none" };
+        }
+        return null;
+      },
+      transformCallback: () => 1,
+      unregisterCallback: () => undefined,
+      convertFileSrc: (path: string) => path,
+    },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: {
+      unregisterListener() {},
+    },
+  };
+  try {
+    const client = createIosCoreClient();
+    try {
+      const response = await client.accountDeleteStatus();
+      assert.deepEqual(response, { phase: "none" });
+      const statusCalls = calls.filter(
+        (call) => call.command === "account_delete_status",
+      );
+      assert.equal(statusCalls.length, 1);
+      assert.ok(
+        statusCalls[0]?.args === undefined ||
+          Object.keys(statusCalls[0].args).length === 0,
+        "accountDeleteStatus must send no request payload",
+      );
+      await client.whenUiEventsReady();
+      await Promise.resolve();
+    } finally {
+      client.dispose();
+      await Promise.resolve();
+    }
+  } finally {
+    if (previous === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = previous;
+    }
+  }
+});

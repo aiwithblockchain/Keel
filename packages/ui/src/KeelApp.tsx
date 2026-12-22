@@ -15,8 +15,17 @@ import type {
   TermsStatus,
   VaultStatus,
 } from "@keel/contracts";
-import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
+import {
+  AccountDeletionGate,
+  AccountDeletionPage,
+} from "./AccountDeletionPage.tsx";
 import { AppTabs } from "./AppTabs.tsx";
+import {
+  accountDeleteGateFromFailure,
+  accountDeleteGateFromStatus,
+  isAccountDeleteGateBlocking,
+  type AccountDeleteGate,
+} from "./accountDeletion.ts";
 import { displayAddress } from "./chats.ts";
 import {
   connectionBanner,
@@ -27,10 +36,12 @@ import {
   type ConnectionView,
 } from "./connection.ts";
 import { useCore } from "./CoreProvider.tsx";
+import { exportClipboardCleanup } from "./exportSecret.ts";
 import { LockScreen } from "./LockScreen.tsx";
 import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
 import { Onboarding } from "./Onboarding.tsx";
 import { ScanOverlay } from "./ScanOverlay.tsx";
+import { SessionEndedScreen } from "./SessionEndedScreen.tsx";
 import { TermsGate } from "./TermsGate.tsx";
 import { termsGateVisible } from "./terms.ts";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
@@ -90,9 +101,14 @@ import {
   type PullGestureState,
 } from "./pullGesture.ts";
 import { syncCursor } from "./syncState.ts";
+import { isSessionEndedCode } from "./sessionAutoLogin.ts";
 import {
+  clearSessionInvalidation,
   clearSessionView,
+  isSessionInvalidated,
+  markSessionInvalidated,
   refreshSessionView,
+  useSessionInvalidation,
   useSessionView,
 } from "./sessionState.ts";
 import {
@@ -163,6 +179,25 @@ function scrollableAncestor(target: EventTarget | null): HTMLElement | null {
 /** No scrolling ancestor (or one that fits) counts as being at the top. */
 function atTopOf(node: HTMLElement | null): boolean {
   return node === null || node.scrollTop <= 0;
+}
+
+/**
+ * Cold-start/foreground deletion recovery. The read is required; a missing
+ * method, rejection, or malformed payload fails closed as a recovery gate and
+ * is never treated as `none`.
+ */
+async function readAccountDeleteGate(
+  client: VaultCoreClient,
+): Promise<AccountDeleteGate> {
+  try {
+    if (typeof client.accountDeleteStatus !== "function") {
+      return accountDeleteGateFromFailure({ code: "INTERNAL" });
+    }
+    const status = await client.accountDeleteStatus();
+    return accountDeleteGateFromStatus(status);
+  } catch (failure) {
+    return accountDeleteGateFromFailure(failure);
+  }
 }
 
 async function waitForUiEvents(client: VaultCoreClient): Promise<void> {
@@ -273,6 +308,20 @@ export function KeelApp({
   // tabs; leaving it brings the gate back until the terms are accepted.
   const [termsDeleteOpen, setTermsDeleteOpen] = useState(false);
   const termsDeleteBackRef = useRef<(() => boolean) | null>(null);
+  // Root two-phase account-deletion gate (cold start, foreground, lock and
+  // 4409 recovery). It outranks onboarding, session-ended, lock and terms.
+  const [deleteGate, setDeleteGate] = useState<AccountDeleteGate>({
+    kind: "idle",
+  });
+  const deleteGateRef = useRef(deleteGate);
+  deleteGateRef.current = deleteGate;
+  const deleteGateStateBlocking = isAccountDeleteGateBlocking(deleteGate);
+  // A lock/4409/foreground promotion can race the in-page deletion UI. While
+  // that status probe is in flight, keep the root covered by the gate instead
+  // of flashing LockScreen/SessionEnded/onboarding.
+  const [deletionProbePending, setDeletionProbePending] = useState(false);
+  const deletionProbeCountRef = useRef(0);
+  const deleteGateBlocking = deleteGateStateBlocking || deletionProbePending;
   const osLocale =
     locale ??
     (typeof navigator !== "undefined" && navigator.language
@@ -336,6 +385,8 @@ export function KeelApp({
   }, [platform.kind]);
 
   const [boot, setBoot] = useState<Boot>("loading");
+  const bootRef = useRef(boot);
+  bootRef.current = boot;
   const [bootAttempt, setBootAttempt] = useState(0);
   const [vaultUi, dispatch] = useReducer(reduceVaultUi, initialVaultUiState);
   const [bioInvalid, setBioInvalid] = useState(false);
@@ -469,6 +520,8 @@ export function KeelApp({
   // The banner speaks for a signed-in session only; a logged-out shell has no
   // relay link to report on.
   const sessionView = useSessionView();
+  const sessionInvalidation = useSessionInvalidation();
+  const sessionInvalidated = sessionInvalidation !== null;
   const [pageVisible, setPageVisible] = useState(true);
 
   // A screen that saw a real NETWORK failure also marks the connection view
@@ -581,6 +634,9 @@ export function KeelApp({
   }, []);
 
   const refreshPushStatus = useCallback(async (): Promise<PushState | null> => {
+    if (isSessionInvalidated()) {
+      return null;
+    }
     const read = core.pushStatus;
     const write = core.pushSetEnabled;
     if (!pushSupported || typeof read !== "function" || typeof write !== "function") {
@@ -797,7 +853,12 @@ export function KeelApp({
     finishStrongPrompt();
   }, [applyPromptState, finishStrongPrompt]);
 
-  useDialogFocus(strongOpen, strongDialogRef, dismissStrongPrompt, "button.primary");
+  useDialogFocus(
+    strongOpen && !sessionInvalidated,
+    strongDialogRef,
+    dismissStrongPrompt,
+    "button.primary",
+  );
 
   // The vault exists but Onboarding is still on its Done step (Start has not
   // saved the nickname yet). While set, a foreground status reconcile must
@@ -857,8 +918,31 @@ export function KeelApp({
 
   // Register listeners before core_init: the core replays lock events during
   // init, and a replay emitted before the async bridge attaches was dropped.
+  // ws-status is registered here too so an early terminal close is never lost
+  // before AppTabs mounts.
   useEffect(() => {
     const stops = [
+      core.subscribeUiEvent("ws-status", (payload) => {
+        if (
+          payload.state !== "stopped" ||
+          !isSessionEndedCode(payload.closeCode)
+        ) {
+          return;
+        }
+        const firstEntry = !isSessionInvalidated();
+        markSessionInvalidated(payload.closeCode);
+        if (firstEntry) {
+          syncCursor.clear();
+          abortOutbox("logout");
+          clearVoicePlayed();
+          clearSessionView();
+        }
+        // Replaying a cold-start marker before core_init must not race the
+        // boot status read; once ready, refresh the authoritative lock state.
+        if (bootRef.current === "ready") {
+          void reconcile();
+        }
+      }),
       core.subscribeUiEvent("app-locked", (payload) => {
         // Lock now so the UI cannot flash unlocked, then reconcile with the
         // authoritative status (which may carry a different reason/timeout).
@@ -875,6 +959,9 @@ export function KeelApp({
         void reconcile();
       }),
       core.subscribeUiEvent("soft-locked", () => {
+        if (isSessionInvalidated()) {
+          return;
+        }
         syncCursor.clear();
         // A soft lock keeps the network open (in-flight sends finish); new
         // sends wait until the same account unlocks. The capture is awaited
@@ -921,9 +1008,17 @@ export function KeelApp({
     void (async () => {
       // Let the bridge finish attaching so init-time event replays land.
       await waitForUiEvents(core);
-      return core.coreInit({ locale: osLocale, appVersion });
+      const response = await core.coreInit({ locale: osLocale, appVersion });
+      // Hydration gate: never mount AppTabs/terms before the initial session
+      // snapshot settles. In the invalidated state the shell answers this
+      // existing status read from its terminal marker (connection.closeCode)
+      // without opening the DB; a failed read stays on the boot failure screen
+      // (fail closed) instead of mounting the app.
+      const session = await core.sessionStatus();
+      const deletionGate = await readAccountDeleteGate(core);
+      return { response, session, deletionGate };
     })()
-      .then((response) => {
+      .then(({ response, session, deletionGate }) => {
         if (cancelled) {
           return;
         }
@@ -936,6 +1031,27 @@ export function KeelApp({
         setPushState(response.push);
         pushRefreshFailedRef.current = false;
         setPushRefreshFailed(false);
+        if (deletionGate.kind === "completed") {
+          // The shell already erased local data after server confirmation.
+          clearVoicePlayed();
+          resetAfterErase();
+        } else {
+          setDeleteGate(deletionGate);
+        }
+        // A replayed ws-status event may already have entered the gate; avoid
+        // bumping the invalidation generation twice for the same cold start.
+        const connection = session.connection;
+        if (
+          connection?.state === "stopped" &&
+          isSessionEndedCode(connection.closeCode) &&
+          !isSessionInvalidated()
+        ) {
+          markSessionInvalidated(connection.closeCode);
+          syncCursor.clear();
+          abortOutbox("logout");
+          clearVoicePlayed();
+          clearSessionView();
+        }
         setBoot("ready");
         void refreshSessionView(core);
       })
@@ -956,12 +1072,15 @@ export function KeelApp({
     resetPromptForUninitialized,
   ]);
 
-  const homeVisible = isNetworkGateHomeVisible({
-    bootReady: boot === "ready",
-    vaultState: vaultUi.vault,
-    locked: vaultUi.lock !== null,
-    screen: "home",
-  });
+  const homeVisible =
+    !sessionInvalidated &&
+    !deleteGateBlocking &&
+    isNetworkGateHomeVisible({
+      bootReady: boot === "ready",
+      vaultState: vaultUi.vault,
+      locked: vaultUi.lock !== null,
+      screen: "home",
+    });
 
   useEffect(() => {
     if (homeVisible) {
@@ -975,11 +1094,14 @@ export function KeelApp({
   // this state, whatever page is mounted. The Home effect above still fires on
   // every Home visit; both share the gate's in-flight promise, so a duplicate
   // stays one call.
-  const unlockedNow = isNetworkGateUnlocked({
-    bootReady: boot === "ready",
-    vaultState: vaultUi.vault,
-    locked: vaultUi.lock !== null,
-  });
+  const unlockedNow =
+    !sessionInvalidated &&
+    !deleteGateBlocking &&
+    isNetworkGateUnlocked({
+      bootReady: boot === "ready",
+      vaultState: vaultUi.vault,
+      locked: vaultUi.lock !== null,
+    });
   // Weak prompts share the same quiet-surface gate as the strong prompt:
   // unlocked, foreground/visible app and an open network gate (no blocking
   // permission dialog).
@@ -1059,6 +1181,16 @@ export function KeelApp({
     };
   }, [platform, refreshPushStatus]);
 
+  // Pending export clipboard cleanup survives page unmounts; pause it while
+  // backgrounded/hidden and resume on active+visible to flush or re-arm.
+  useEffect(() => {
+    if (appActiveState && pageVisible) {
+      exportClipboardCleanup.resume();
+    } else {
+      exportClipboardCleanup.suspend();
+    }
+  }, [appActiveState, pageVisible]);
+
   // System back while the strong prompt is open closes it like the secondary
   // button (never calls the core). Registered last so it gets the key first.
   useEffect(() => {
@@ -1119,6 +1251,7 @@ export function KeelApp({
       strongOpen &&
       (vaultUi.vault !== "unlocked" ||
         vaultUi.lock !== null ||
+        deleteGateBlocking ||
         networkPermissionView.dialogOpen ||
         termsRecord === null ||
         termsGateVisible(termsRecord))
@@ -1126,6 +1259,7 @@ export function KeelApp({
       finishStrongPrompt();
     }
   }, [
+    deleteGateBlocking,
     finishStrongPrompt,
     networkPermissionView.dialogOpen,
     strongOpen,
@@ -1193,6 +1327,14 @@ export function KeelApp({
     });
   }, [platform, termsDeleteOpen]);
 
+  // While the root deletion gate is active, back is swallowed completely.
+  useEffect(() => {
+    if (!deleteGateBlocking) {
+      return undefined;
+    }
+    return platform.subscribeBackButton(() => true);
+  }, [deleteGateBlocking, platform]);
+
   // The monitor only runs for a live vault; a lock stops its timers and
   // forgets the view so the banner can never outlive the session.
   useEffect(() => {
@@ -1252,9 +1394,8 @@ export function KeelApp({
       const visible = document.visibilityState === "visible";
       setPageVisible(visible);
       if (visible) {
-        // Re-read the kernel's connection snapshot only: a backgrounded
-        // WebView can miss ws-status (a 4400 included). No probe, no timer.
-        void connectionMonitor.noteForeground();
+        // Snapshot only: no probe, no timer; silent under the terminal gate.
+        if (!isSessionInvalidated()) void connectionMonitor.noteForeground();
         schedule();
       } else {
         clear();
@@ -1267,8 +1408,10 @@ export function KeelApp({
       if (state === "active") {
         // Trigger ③: after returning from the system settings, a failed
         // judgment rechecks once, silently (no dialog).
-        void networkPermission.onAppActive();
-        void connectionMonitor.noteForeground();
+        if (!isSessionInvalidated()) {
+          void networkPermission.onAppActive();
+          void connectionMonitor.noteForeground();
+        }
         schedule();
       } else {
         clear();
@@ -1291,6 +1434,172 @@ export function KeelApp({
   const lock = vaultUi.lock;
   const locked = lock !== null || vault === "locked";
 
+  function beginDeletionProbe() {
+    deletionProbeCountRef.current += 1;
+    setDeletionProbePending(true);
+  }
+
+  function endDeletionProbe() {
+    deletionProbeCountRef.current = Math.max(
+      0,
+      deletionProbeCountRef.current - 1,
+    );
+    if (deletionProbeCountRef.current === 0) {
+      setDeletionProbePending(false);
+    }
+  }
+
+  // Foreground recovery: re-read the deletion status only when no root gate
+  // is mounted; an active/recovery gate owns its own foreground refresh.
+  useEffect(() => {
+    if (boot !== "ready" || deleteGateStateBlocking) {
+      return undefined;
+    }
+    let active = true;
+    let lastActive = platform.getAppState() === "active";
+    let lastVisible =
+      typeof document !== "undefined"
+        ? document.visibilityState === "visible"
+        : true;
+    let checking = false;
+    const check = () => {
+      if (!active || checking || deleteGateRef.current.kind !== "idle") {
+        return;
+      }
+      checking = true;
+      void readAccountDeleteGate(core).then((gate) => {
+        checking = false;
+        if (!active || deleteGateRef.current.kind !== "idle") {
+          return;
+        }
+        if (gate.kind === "completed") {
+          clearVoicePlayed();
+          setDeleteGate({ kind: "idle" });
+          resetAfterErase();
+        } else if (gate.kind !== "idle") {
+          setDeleteGate(gate);
+        }
+      });
+    };
+    const stop = platform.subscribeAppState((state) => {
+      const next = state === "active";
+      if (next && !lastActive) {
+        check();
+      }
+      lastActive = next;
+    });
+    const onVisibility = () => {
+      if (typeof document === "undefined") {
+        return;
+      }
+      const next = document.visibilityState === "visible";
+      if (next && !lastVisible) {
+        check();
+      }
+      lastVisible = next;
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      active = false;
+      stop();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }, [boot, core, deleteGateStateBlocking, platform]);
+
+  // A lock does not end a deletion session: status is lockable, so a lock
+  // landing during an in-page phase still promotes the root gate (and keeps
+  // 4409 / lock screens from hiding the recovery path).
+  useEffect(() => {
+    if (boot !== "ready" || !locked || deleteGateStateBlocking) {
+      return undefined;
+    }
+    let active = true;
+    let finished = false;
+    beginDeletionProbe();
+    const finish = () => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      endDeletionProbe();
+    };
+    void readAccountDeleteGate(core).then((gate) => {
+      if (!active) {
+        return;
+      }
+      finish();
+      if (deleteGateRef.current.kind !== "idle") {
+        return;
+      }
+      if (gate.kind === "completed") {
+        clearVoicePlayed();
+        setDeleteGate({ kind: "idle" });
+        resetAfterErase();
+      } else if (gate.kind !== "idle") {
+        setDeleteGate(gate);
+      }
+    });
+    return () => {
+      active = false;
+      finish();
+    };
+  }, [boot, core, deleteGateStateBlocking, locked]);
+
+  // A terminal 4409 during an in-flight deletion must not outrank progress or
+  // recovery: query the lockable status and promote the deletion gate.
+  useEffect(() => {
+    if (boot !== "ready" || !sessionInvalidated || deleteGateStateBlocking) {
+      return undefined;
+    }
+    let active = true;
+    let finished = false;
+    beginDeletionProbe();
+    const finish = () => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      endDeletionProbe();
+    };
+    void readAccountDeleteGate(core).then((gate) => {
+      if (!active) {
+        return;
+      }
+      finish();
+      if (deleteGateRef.current.kind !== "idle") {
+        return;
+      }
+      if (gate.kind === "completed") {
+        clearVoicePlayed();
+        setDeleteGate({ kind: "idle" });
+        resetAfterErase();
+      } else if (gate.kind !== "idle") {
+        setDeleteGate(gate);
+      }
+    });
+    return () => {
+      active = false;
+      finish();
+    };
+  }, [boot, core, deleteGateStateBlocking, sessionInvalidated]);
+
+  // The gate forbids re-entering the terms deletion page or any root overlay.
+  useEffect(() => {
+    if (deleteGateBlocking) {
+      setTermsDeleteOpen(false);
+    }
+  }, [deleteGateBlocking]);
+
+  useEffect(() => {
+    if (vault === "uninitialized" && sessionInvalidated && !deleteGateBlocking) {
+      clearSessionInvalidation();
+    }
+  }, [deleteGateBlocking, sessionInvalidated, vault]);
+
   // The banner speaks for a signed-in, unlocked, foreground session only, and
   // never shares the screen with the network-failed notice. It also waits for
   // `settled`: a cold-start seed can still hold the previous offline state
@@ -1300,6 +1609,8 @@ export function KeelApp({
   const bannerVisible =
     banner &&
     connectionView.settled === true &&
+    !sessionInvalidated &&
+    !deleteGateBlocking &&
     !locked &&
     vault === "unlocked" &&
     sessionView.loggedIn &&
@@ -1342,16 +1653,17 @@ export function KeelApp({
     [],
   );
   const scanVisible = scanOpen && !locked && vault === "unlocked";
+  const scanActive = scanVisible && !sessionInvalidated && !deleteGateBlocking;
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!scanVisible) {
+    if (!scanActive) {
       root.classList.remove("scanning");
       return;
     }
     root.classList.add("scanning");
     return () => root.classList.remove("scanning");
-  }, [scanVisible]);
+  }, [scanActive]);
 
   /**
    * Fail closed on every exit: the camera never keeps running behind a lock
@@ -1364,7 +1676,7 @@ export function KeelApp({
 
   const scanWasVisible = useRef(false);
   useEffect(() => {
-    if (scanVisible) {
+    if (scanActive) {
       scanWasVisible.current = true;
       return;
     }
@@ -1372,16 +1684,48 @@ export function KeelApp({
       scanWasVisible.current = false;
       stopScan();
     }
-  }, [scanVisible, stopScan]);
+  }, [scanActive, stopScan]);
 
   useEffect(() => {
     // The overlay cannot outlive the unlocked page state it was opened from,
     // even though the lock screen itself renders above it. Soft lock, hard
-    // lock and a wipe all land here through `scanVisible`.
-    if (!scanVisible && scanOpen) {
+    // lock, a wipe and a terminal session end all land here.
+    if (!scanActive && scanOpen) {
       setScanOpen(false);
     }
-  }, [scanVisible, scanOpen]);
+  }, [scanActive, scanOpen]);
+
+  // A terminal session end closes every root overlay and runtime activity at
+  // once; persisted vault data and drafts are left for the shell's lock path.
+  useEffect(() => {
+    if (!sessionInvalidated) {
+      return;
+    }
+    syncCursor.clear();
+    abortOutbox("logout");
+    clearVoicePlayed();
+    clearSessionView();
+    networkPermission.reset();
+    setNetworkFailed(false);
+    setTermsDeleteOpen(false);
+    setMainSurfaceReady(false);
+    setScanOpen(false);
+    setScannedAddress(null);
+    setScanToast(null);
+    if (scanToastTimer.current !== null) {
+      clearTimeout(scanToastTimer.current);
+      scanToastTimer.current = null;
+    }
+    finishStrongPrompt();
+    connectionMonitor.stop();
+    void stopScan();
+  }, [
+    sessionInvalidated,
+    connectionMonitor,
+    finishStrongPrompt,
+    networkPermission,
+    stopScan,
+  ]);
 
   useEffect(() => () => stopScan(), [stopScan]);
 
@@ -1610,9 +1954,11 @@ export function KeelApp({
   // D36 single owner of the iOS edge-swipe allowed flag. Fail closed on boot,
   // lock, background/visibility, app-level overlays and excluded routes.
   const edgeSwipeGlobalBlocked =
+    sessionInvalidated ||
+    deleteGateBlocking ||
     termsGateVisible(termsRecord ?? undefined) ||
     termsDeleteOpen ||
-    scanVisible ||
+    scanActive ||
     strongOpen ||
     networkPermissionView.dialogOpen;
   const edgeSwipeAllowed = deriveEdgeSwipeAllowed({
@@ -1677,6 +2023,7 @@ export function KeelApp({
    */
   function resetAfterErase() {
     onboardingCreatedRef.current = false;
+    setDeleteGate({ kind: "idle" });
     syncCursor.clear();
     discardOutbox();
     resetPromptForUninitialized();
@@ -1685,6 +2032,7 @@ export function KeelApp({
     networkPermission.reset();
     setNetworkFailed(false);
     clearSessionView();
+    clearSessionInvalidation();
     dispatch({ type: "status", state: "uninitialized" });
     setBioInvalid(false);
   }
@@ -1911,7 +2259,54 @@ export function KeelApp({
         ref={pageBodyRef}
         className={`page-body${pullTier.active ? " dragging" : ""}`}
       >
-      {locked ? (
+      {deleteGateBlocking ? (
+        <AccountDeletionGate
+          core={core}
+          t={t}
+          initialGate={deleteGate}
+          onCompleted={resetAfterErase}
+          onIdle={() => setDeleteGate({ kind: "idle" })}
+        />
+      ) : vault === "uninitialized" ? (
+        <Onboarding
+          core={core}
+          t={t}
+          termsStatus={termsRecord}
+          onVaultCreated={() => {
+            onboardingCreatedRef.current = true;
+          }}
+          acceptTerms={async (request) => {
+            const record = await core.termsAccept(request);
+            setTermsRecord(record);
+            return record;
+          }}
+          onComplete={() => {
+            onboardingCreatedRef.current = false;
+            // A brand-new vault never inherits an in-process outbox.
+            discardOutbox();
+            dispatch({ type: "explicit-unlock" });
+          }}
+        />
+      ) : sessionInvalidated && sessionInvalidation ? (
+        <SessionEndedScreen
+          core={core}
+          t={t}
+          invalidated={sessionInvalidation}
+          bioInvalid={bioInvalid}
+          status={vaultStatus}
+          onVerified={(next) => {
+            applyVaultStatus(next);
+            dispatch({ type: "explicit-unlock" });
+          }}
+          onSignedIn={() => {
+            onboardingCreatedRef.current = false;
+            clearSessionInvalidation({ reloginSucceeded: true });
+            syncCursor.clear();
+            void refreshSessionView(core);
+          }}
+          onUninitialized={resetAfterErase}
+        />
+      ) : locked ? (
         <LockScreen
           core={core}
           t={t}
@@ -1938,32 +2333,13 @@ export function KeelApp({
             onboardingCreatedRef.current = false;
             discardOutbox();
             resetPromptForUninitialized();
+            clearSessionInvalidation();
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);
           }}
           onLockRetried={() =>
             dispatch({ type: "harden", fallback: "manual" })
           }
-        />
-      ) : vault === "uninitialized" ? (
-        <Onboarding
-          core={core}
-          t={t}
-          termsStatus={termsRecord}
-          onVaultCreated={() => {
-            onboardingCreatedRef.current = true;
-          }}
-          acceptTerms={async (request) => {
-            const record = await core.termsAccept(request);
-            setTermsRecord(record);
-            return record;
-          }}
-          onComplete={() => {
-            onboardingCreatedRef.current = false;
-            // A brand-new vault never inherits an in-process outbox.
-            discardOutbox();
-            dispatch({ type: "explicit-unlock" });
-          }}
         />
       ) : termsStale && termsRecord && termsDeleteOpen ? (
         <AccountDeletionPage
@@ -2012,9 +2388,11 @@ export function KeelApp({
         />
       )}
       </div>
-      {!locked &&
+      {!sessionInvalidated &&
+      !deleteGateBlocking &&
+      !locked &&
       vault === "unlocked" &&
-      !scanVisible &&
+      !scanActive &&
       networkPermissionView.dialogOpen ? (
         <NetworkUnreachableDialog
           t={t}
@@ -2022,7 +2400,7 @@ export function KeelApp({
           onLater={() => networkPermission.dismiss()}
         />
       ) : null}
-      {scanVisible ? (
+      {scanActive ? (
         <ScanOverlay
           t={t}
           core={core}
@@ -2048,12 +2426,12 @@ export function KeelApp({
           }}
         />
       ) : null}
-      {scanToast !== null ? (
+      {scanToast !== null && !sessionInvalidated && !deleteGateBlocking ? (
         <div className="ob-toast" role="status" aria-live="polite">
           {scanToast}
         </div>
       ) : null}
-      {strongOpen ? (
+      {strongOpen && !sessionInvalidated && !deleteGateBlocking ? (
         <div
           className="sheet-wrap push-prompt-wrap"
           role="presentation"

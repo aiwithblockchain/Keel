@@ -1,0 +1,152 @@
+.ended-screen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 44px 24px 34px;
+  overflow-y: auto;
+  background: var(--bg);
+}
+
+.ended-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.ended-brand strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.ended-head {
+  margin-top: 34px;
+}
+
+.ended-head h1 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.ended-body {
+  margin: 12px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text-body);
+  max-width: 34em;
+}
+
+.ended-help {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.ended-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-body);
+}
+
+.ended-spinner {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  animation: ended-spin 0.9s linear infinite;
+}
+
+@keyframes ended-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ended-spinner {
+    animation: none;
+  }
+}
+
+.ended-again,
+.ended-error {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.ended-error {
+  border-color: var(--danger-border);
+  color: var(--text-body);
+}
+
+.ended-error strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.ended-error p {
+  margin: 0;
+}
+
+.ended-actions {
+  margin-top: auto;
+  padding-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ended-dialog-wrap {
+  z-index: 32;
+}
+
+.ended-dialog {
+  max-width: 360px;
+}
+
+.ended-dialog .dialog-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.ended-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ended-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ended-dialog .lock-error {
+  margin: 0;
+}

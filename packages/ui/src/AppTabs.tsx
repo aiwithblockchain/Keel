@@ -180,6 +180,12 @@ export function AppTabs({
     from: "chats" | "new";
   } | null>(null);
   const accountToken = useRef(0);
+  // Paywall "View membership plans/status" opens the membership subpage in
+  // Settings with a fresh token; manual tab changes clear it.
+  const [membershipEntry, setMembershipEntry] = useState<{
+    token: number;
+  } | null>(null);
+  const membershipToken = useRef(0);
   const [lockBusy, setLockBusy] = useState(false);
   const [lockFailed, setLockFailed] = useState(false);
   const [settingsSubpage, setSettingsSubpage] = useState(false);
@@ -434,7 +440,15 @@ export function AppTabs({
   function openShareAddress() {
     const from = activePage(tabsRef.current)?.kind === "new" ? "new" : "chats";
     accountToken.current += 1;
+    setMembershipEntry(null);
     setAccountEntry({ token: accountToken.current, from });
+    setTabs((current) => activateTab(current, "settings"));
+  }
+
+  function openMembershipFromChat() {
+    setAccountEntry(null);
+    membershipToken.current += 1;
+    setMembershipEntry({ token: membershipToken.current });
     setTabs((current) => activateTab(current, "settings"));
   }
 
@@ -444,6 +458,9 @@ export function AppTabs({
   }
 
   function openTab(tab: TabId) {
+    // A manual tab press always drops any pending in-app destination token,
+    // including a re-tap of Settings that remounts SettingsScreen.
+    setMembershipEntry(null);
     if (tab !== "settings" || accountEntry !== null) {
       setAccountEntry(null);
     }
@@ -558,6 +575,7 @@ export function AppTabs({
         surfaceActive={surfaceActive}
         edgeSwipeSourceKey={edgeSwipeSourceKey}
         onEdgeSwipeBlockChange={handleChatEdgeSwipeBlock}
+        onOpenMembership={openMembershipFromChat}
         onRead={() => setReadTick((tick) => tick + 1)}
         onPeerBlocked={(peer) => {
           setBlockedPeer((current) => ({
@@ -615,6 +633,7 @@ export function AppTabs({
               appBuild={appBuild}
               accountEntry={accountEntry}
               onAccountShareBack={returnFromShare}
+              membershipEntry={membershipEntry}
               pushPrompt={pushPrompt}
               active={tabs.active === tab}
               onEdgeSwipeSubpageChange={setSettingsSubpage}

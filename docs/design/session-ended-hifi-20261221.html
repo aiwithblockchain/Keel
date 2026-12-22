@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-size="375">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 被顶号后独立全屏阻断界面 Hi-Fi 评审稿（2026-12-21）</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.86);
+    --text-muted: rgba(233, 244, 242, 0.66);
+    --text-faint: rgba(233, 244, 242, 0.5);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --danger-ink: #f87171;
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --warn-ink: #e8b86d;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --dialog-bg: #111c2f;
+    --dialog-scrim: rgba(4, 8, 16, 0.66);
+    --shadow: rgba(0, 0, 0, 0.35);
+    --focus-ring: #5eead4;
+    --page-bg: #070c16;
+    --device-shell: #1b2434;
+    --phone-w: 375px;
+    --phone-h: 812px;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f8f7;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --danger-ink: #b42318;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --warn-ink: #8a5a0b;
+    --warn-dim: #f7ebd6;
+    --dialog-bg: #ffffff;
+    --dialog-scrim: rgba(11, 18, 32, 0.42);
+    --shadow: rgba(11, 18, 32, 0.12);
+    --focus-ring: #0b6e66;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    color-scheme: light;
+  }
+  :root[data-size="390"] { --phone-w: 390px; --phone-h: 844px; }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  .icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+  button, input { font: inherit; }
+
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-muted);
+    font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px;
+    cursor: pointer; min-height: 36px;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.08em; }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 0 24px 64px; }
+  .hero { padding: 36px 0 10px; max-width: 980px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.18; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 12px; color: var(--text-body); font-size: 15px; line-height: 1.75; max-width: 80ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .meta-chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 11px; font-size: 12px; color: var(--text-muted); }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .meta-chip.pending { border-color: var(--warn-ink); color: var(--warn-ink); background: var(--warn-dim); }
+  .section { padding: 30px 0 8px; }
+  .section > h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 14px; max-width: 90ch; line-height: 1.65; }
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr)); gap: 26px; align-items: start; }
+  .specimen { min-width: 0; }
+  .specimen-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .specimen-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
+  .specimen-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--line); color: var(--text-muted); }
+  .specimen-tag.signal { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-dim); }
+  .specimen-tag.warn { color: var(--danger-ink); border-color: var(--danger-border); }
+  .specimen-tag.pending { color: var(--warn-ink); border-color: var(--warn-ink); background: var(--warn-dim); }
+  .specimen-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+  .single-phone-wrap { display: flex; justify-content: flex-start; }
+  .single-phone-wrap.center { justify-content: center; }
+  .phone {
+    width: var(--phone-w); height: var(--phone-h);
+    border-radius: 46px; border: 1px solid var(--line-strong);
+    background: var(--device-shell); padding: 10px;
+    box-shadow: 0 26px 70px var(--shadow); flex: 0 0 auto;
+    transition: width 220ms ease, height 220ms ease;
+  }
+  .screen {
+    width: 100%; height: 100%; border-radius: 36px; overflow: hidden;
+    background: var(--bg); display: flex; flex-direction: column; position: relative;
+    border: 1px solid var(--line);
+  }
+  .statusbar {
+    height: 44px; flex: 0 0 auto; display: grid; grid-template-columns: 1fr auto 1fr;
+    align-items: center; padding: 0 20px; font-size: 12px; font-weight: 650;
+    color: var(--text); padding-top: 4px; position: relative; z-index: 2;
+  }
+  .statusbar .island { width: 92px; height: 25px; border-radius: 16px; background: #05080f; }
+  :root[data-theme="light"] .statusbar .island { background: #0b1220; }
+  .statusbar .sys { justify-self: end; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
+
+  /* Current Chats / Settings layout */
+  .appbar {
+    flex: 0 0 auto; display: grid; grid-template-columns: 1fr auto; gap: 8px;
+    align-items: center; padding: 4px 12px 10px; min-height: 52px;
+    border-bottom: 1px solid var(--line);
+  }
+  .appbar h1 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
+  .appbar-actions { display: inline-flex; align-items: center; gap: 4px; }
+  .header-icon { width: 44px; height: 44px; border: 0; border-radius: 12px; background: transparent; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
+  .header-cta { height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: transparent; color: var(--text); font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+  .header-cta .plus { font-size: 18px; line-height: 1; }
+  .content-scroll { flex: 1 1 auto; overflow-y: auto; padding: 0 16px 24px; display: flex; flex-direction: column; }
+  .chats-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 48px 20px; text-align: center; color: var(--text-muted); flex: 1; }
+  .chats-empty strong { font-size: 16px; font-weight: 650; color: var(--text); }
+  .chats-empty .hint { margin: 0; font-size: 14px; line-height: 1.5; }
+  .tabbar { flex: 0 0 auto; display: flex; border-top: 1px solid var(--line); background: var(--bg); padding: 6px 0 12px; }
+  .tabbar span { flex: 1; text-align: center; font-size: 10.5px; color: var(--text-muted); display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .tabbar span.on { color: var(--accent-ink); font-weight: 650; }
+  .tabbar svg { width: 20px; height: 20px; }
+  .settings-stub { padding: 18px 4px; display: flex; flex-direction: column; gap: 12px; color: var(--text-muted); font-size: 12px; }
+  .settings-stub .row { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px; display: flex; justify-content: space-between; gap: 10px; }
+  .settings-stub .row strong { color: var(--text); font-weight: 600; }
+  .settings-stub .row.bad { border-style: dashed; }
+  .callout { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 7px; font-size: 10px; font-weight: 700; color: var(--danger-ink); border: 1px solid var(--danger-border); margin-left: 6px; vertical-align: 2px; }
+
+  /* Third screen: full-screen gate */
+  .ended-screen {
+    flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+    padding: 24px 24px 28px; background: var(--bg);
+  }
+  .ended-brand { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+  .brand-mark { width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 750; color: var(--text); }
+  .ended-brand strong { font-size: 15px; font-weight: 650; }
+  .ended-head { margin-top: 34px; }
+  .ended-head h1 { margin: 0; font-size: 24px; line-height: 1.25; font-weight: 650; letter-spacing: -0.01em; color: var(--text); }
+  .ended-body { margin: 12px 0 0; font-size: 14px; line-height: 1.6; color: var(--text-body); max-width: 34em; }
+  .ended-help { margin: 10px 0 0; font-size: 12px; line-height: 1.55; color: var(--text-muted); }
+  .ended-again,
+  .ended-error {
+    margin-top: 16px; padding: 10px 12px; border: 1px solid var(--line);
+    border-radius: 12px; background: var(--surface); font-size: 12px;
+    line-height: 1.55; color: var(--text-muted);
+  }
+  .ended-error { border-color: var(--danger-border); color: var(--text-body); }
+  .dialog .dialog-note { margin: 0; font-size: 11px; line-height: 1.5; color: var(--text-muted); }
+  .ended-actions { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+  .btn-primary {
+    width: 100%; min-height: 48px; border-radius: 14px; border: 1px solid var(--accent);
+    background: var(--accent); color: #0b1220; font-size: 15px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center; padding: 10px 16px;
+  }
+  .btn-primary:disabled { opacity: 0.55; }
+  .btn-secondary {
+    width: 100%; min-height: 44px; border-radius: 12px; border: 1px solid var(--line-strong);
+    background: transparent; color: var(--text); font-size: 14px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center; padding: 8px 14px;
+  }
+  .btn-secondary:disabled { opacity: 0.55; }
+
+  /* Confirmation + verification dialog */
+  .modal-wrap {
+    position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: var(--dialog-scrim);
+  }
+  .dialog {
+    width: 100%; border: 1px solid var(--line-strong); border-radius: 16px;
+    background: var(--dialog-bg); padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    box-shadow: 0 22px 54px var(--shadow);
+  }
+  .dialog h2 { margin: 0; font-size: 17px; line-height: 1.35; color: var(--text); }
+  .dialog p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-muted); }
+  .dialog .dialog-note { font-size: 11px; line-height: 1.5; color: var(--text-muted); }
+  .dialog-field { display: flex; flex-direction: column; gap: 6px; }
+  .dialog-field label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .dialog-field input {
+    width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 12px;
+    border: 1px solid var(--line-strong); background: var(--bg); color: var(--text);
+    font-size: 15px;
+  }
+  .dialog-field input::placeholder { color: var(--text-faint); }
+  .field-error { margin: 0; font-size: 12px; line-height: 1.5; color: var(--accent-ink); }
+  .dialog-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+  .dialog-actions .primary {
+    width: 100%; min-height: 44px; border-radius: 12px; border: 1px solid var(--accent);
+    background: var(--accent); color: #0b1220; font-size: 14px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center; padding: 8px 12px;
+  }
+  .dialog-actions .secondary {
+    width: 100%; min-height: 44px; border-radius: 12px; border: 1px solid var(--line-strong);
+    background: transparent; color: var(--text); font-size: 14px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center; padding: 8px 12px;
+  }
+  .dialog-actions button:disabled { opacity: 0.55; }
+
+  .state-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+  .state-tabs button {
+    border: 1px solid var(--line); background: var(--surface); color: var(--text-muted);
+    border-radius: 999px; padding: 8px 13px; min-height: 36px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .state-tabs button[aria-selected="true"] { border-color: var(--accent-border); background: var(--accent-dim); color: var(--accent-ink); }
+  .state-panel { display: none; }
+  .state-panel.active { display: block; }
+  .state-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr)); gap: 26px; align-items: start; }
+
+  .issue-box { border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 14px 15px; margin-top: 14px; }
+  .issue-box h4 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+  .issue-box ol { margin: 0; padding-left: 18px; color: var(--text-body); font-size: 12.5px; line-height: 1.7; }
+  .issue-box li { margin-bottom: 4px; }
+  .decision-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+  .decision-card { border: 1px solid var(--line); background: var(--surface); border-radius: 15px; padding: 14px 15px; }
+  .decision-card.pending { border-color: var(--warn-ink); }
+  .decision-card .q { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--accent-ink); text-transform: uppercase; margin-bottom: 6px; }
+  .decision-card.pending .q { color: var(--warn-ink); }
+  .decision-card h4 { margin: 0 0 6px; font-size: 14px; }
+  .decision-card p { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text-body); }
+  .compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; margin-top: 16px; }
+  .compare-card { border: 1px solid var(--line); background: var(--surface); border-radius: 15px; padding: 14px 15px; }
+  .compare-card.recommended { border-color: var(--accent-border); background: var(--accent-dim); }
+  .compare-card h4 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .compare-card p { margin: 0 0 6px; font-size: 12.5px; line-height: 1.62; color: var(--text-body); }
+  .compare-card p:last-child { margin-bottom: 0; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--text-muted); font-weight: 600; background: var(--surface-2); }
+  tr:last-child td { border-bottom: 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+  .foot { padding: 28px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+  @media (max-width: 860px) {
+    .spec-grid, .state-layout { grid-template-columns: 1fr; justify-items: center; }
+    .specimen { width: 100%; max-width: 430px; }
+    .single-phone-wrap { justify-content: center; }
+    .specimen-head, .specimen-note, .issue-box { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true">
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.8 4.8l1.7 1.7M17.5 17.5l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.8 19.2l1.7-1.7M17.5 6.5l1.7-1.7"/></symbol>
+</svg>
+
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 被顶号后独立全屏阻断界面<span>2026-12-21 · 评审稿 · 待用户确认</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+    <button id="themeLight" type="button" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button id="langZh" type="button" aria-pressed="true">中文</button>
+    <button id="langEn" type="button" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Size</span>
+  <div class="seg" role="group" aria-label="Size">
+    <button id="size375" type="button" aria-pressed="true">375×812</button>
+    <button id="size390" type="button" aria-pressed="false">390×844</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">被顶号后切到第三界面：只有阻断说明与重新登录。</span><span class="en">When replaced, switch to a third screen: explanation and sign-in only.</span></h1>
+    <p class="zh">用户指出：被其他设备顶号（4409）后，现有界面只剩「已在其他设备登录 / 此设备已退出登录，重新解锁后即可继续使用。」，顶部还留着锁图标与「+ 新建聊天」，底部有聊天/设置 tab，既没有明确按钮，设置页也大部分异常。新方案把会话失效态作为整个 App 的独立全屏门禁——不留在聊天或设置 tab，所有 tab、子页与缓存内容不可访问；主按钮「在本机重新登录」先经确认弹窗，再做本机身份验证（密码或生物识别；4409 结束时保险库同时锁定），解锁成功后调用既有登录/verify 把其他设备替换下线，成功后进入正常 App。</p>
+    <p class="en">The user reported that after being replaced on another device (4409), the app only shows “Signed in on another device / This device has been signed out. Unlock again to use it here.” with a lock icon, “+ New chat”, and the Chats/Settings tabs still visible — no clear action, and most of Settings is meaningless while signed out. This proposal makes the invalid-session state a dedicated full-screen gate for the whole app — not a state inside Chats or Settings — hiding every tab, subpage, and cached view. The primary “Sign in on this device” opens a confirmation dialog, then verifies identity locally (password or biometrics — the vault is also locked on 4409), and only after a successful unlock uses the existing login/verify flow to replace the other device and restore the app.</p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>375×812</strong> / <strong>390×844</strong></span>
+      <span class="meta-chip"><span class="zh">浅色 / 深色</span><span class="en">Light / Dark</span></span>
+      <span class="meta-chip"><span class="zh">中文 / English</span><span class="en">English / 中文</span></span>
+      <span class="meta-chip"><span class="zh">共享 UI · iOS / Android / 桌面同一门禁</span><span class="en">Shared UI · one gate for iOS / Android / desktop</span></span>
+      <span class="meta-chip pending"><span class="zh">评审稿 · 待用户确认</span><span class="en">Draft · pending confirmation</span></span>
+    </div>
+  </section>
+
+  <section class="section" id="compare">
+    <h2><span class="zh">1 · 现状 vs 推荐：独立全屏「已在其它地方登录」</span><span class="en">1 · Current vs recommended: dedicated full-screen “Signed in elsewhere”</span></h2>
+    <p class="lede"><span class="zh">现状只有一行说明，没有操作；而且仍停留在聊天 tab 内，顶部操作与底部 tab 仍在，切到设置还能看到检查中/半失效的账号、会员、存储、权限等页面。推荐把 4409 视为全局会话门禁：整个 App 换成一个独立全屏界面，窗口里只有说明和一个明确入口。</span><span class="en">Today there is only explanatory copy with no action, still rendered inside the Chats tab with header actions and the bottom tabs visible; switching to Settings exposes half-invalid account, membership, storage, and permissions pages. The proposal treats 4409 as a global session gate: the whole app becomes one dedicated full-screen screen with only an explanation and a clear entry.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag warn">Current · 问题</span><h3><span class="zh">现状：聊天 tab 内的空状态 + 仍可点的 tab/头部</span><span class="en">Current: empty state inside Chats with live tabs/header</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar">
+            <h1><span class="zh">聊天</span><span class="en">Chats</span></h1>
+            <div class="appbar-actions">
+              <button class="header-icon" type="button" aria-label="Lock now"><svg class="ic"><use href="#i-lock"/></svg></button>
+              <button class="header-cta" type="button"><span class="plus">+</span><span class="zh">新建聊天</span><span class="en">New chat</span></button>
+            </div>
+          </div>
+          <div class="content-scroll">
+            <div class="chats-empty" role="status">
+              <strong><span class="zh">已在其他设备登录</span><span class="en">Signed in on another device</span></strong>
+              <p class="hint"><span class="zh">此设备已退出登录，重新解锁后即可继续使用。</span><span class="en">This device has been signed out. Unlock again to use it here.</span></p>
+            </div>
+          </div>
+          <div class="tabbar">
+            <span class="on"><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span>
+            <span><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span>
+          </div>
+        </div></div></div>
+        <div class="issue-box">
+          <h4><span class="zh">问题清单</span><span class="en">Issues</span></h4>
+          <ol>
+            <li><span class="zh"><strong>没有明确按钮</strong>（P1）：只能猜「点锁图标 → 重新解锁」，文案也没说要让其他设备下线。</span><span class="en"><strong>No clear action</strong> (P1): users must guess “tap lock → unlock”, and the copy never mentions replacing the other device.</span></li>
+            <li><span class="zh"><strong>只拦了聊天 tab</strong>（P1）：设置里账号、会员、存储、权限、安全等页面仍可进入但语义异常（截图后的用户反馈将设置页问题列为重点）。</span><span class="en"><strong>Only Chats is gated</strong> (P1): account, membership, storage, permissions, security remain reachable in Settings but meaningless while signed out (user flagged Settings as a key problem).</span></li>
+            <li><span class="zh"><strong>无效入口仍在</strong>（P1）：顶部锁图标、+ 新建聊天、底部设置 tab 均可点；会话/请求/弹层还可能在聊天 tab 之上残留。</span><span class="en"><strong>Dead controls remain live</strong> (P1): lock icon, + New chat, Settings tab are still tappable; chat/request overlays can linger above Chats.</span></li>
+            <li><span class="zh"><strong>没有确认与身份验证</strong>（P1）：现有「解锁后自动登录」会静默顶掉其他设备；新方案需要明确确认与身份校验，避免误触/他人用已解锁设备反向顶号。</span><span class="en"><strong>No confirmation or re-auth</strong> (P1): today unlocking silently replaces the other device; the new flow needs explicit confirmation and local verification to avoid accidents or someone using an unlocked device to kick the rightful session.</span></li>
+            <li><span class="zh"><strong>状态不持久</strong>（P2）：ended 只在聊天组件内部；锁屏/重挂载/冷启动后重新解锁会直接静默登录，第三界面不会保留。</span><span class="en"><strong>State is not durable</strong> (P2): ended lives inside the Chats component; locking/remounting/cold start and unlocking silently signs in again, so a third screen never persists.</span></li>
+          </ol>
+        </div>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Recommended · 第三界面</span><h3><span class="zh">推荐：全屏「已在其它地方登录」</span><span class="en">Recommended: full-screen “Signed in elsewhere”</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="ended-screen">
+            <div class="ended-brand"><span class="brand-mark">K</span><strong>Keel</strong></div>
+            <div class="ended-head">
+              <h1><span class="zh">已在其它地方登录</span><span class="en">Signed in elsewhere</span></h1>
+              <p class="ended-body"><span class="zh">同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。</span><span class="en">This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.</span></p>
+              <p class="ended-help"><span class="zh">如非本人操作，可重新登录使其下线。</span><span class="en">If this wasn’t you, signing in again will sign them out.</span></p>
+            </div>
+            <div class="ended-actions">
+              <button class="btn-primary" type="button"><span class="zh">在本机重新登录</span><span class="en">Sign in on this device</span></button>
+            </div>
+          </div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh"><strong>视觉与结构：</strong>沿用 LockScreen 的克制框架——左上品牌、左对齐标题与说明、底部安全区上方单一主按钮；无标签栏、无返回、无新建聊天、无设置入口、无地址或其他设备信息。标题使用用户指定「已在其它地方登录」；应用既有文案统一写「其他」，若要规范用字可改「其他」，语义不变。English 用 “Signed in elsewhere” 同时涵盖手机或桌面等其他位置。根门禁：uninitialized→Onboarding > sessionInvalidated→全屏第三界面（含锁库态，绝不先显示 LockScreen） > locked→LockScreen > terms/AppTabs。</span><span class="en"><strong>Visual &amp; structure:</strong> follows the LockScreen shell — brand top-left, left-aligned title/body, one primary button above the bottom safe area; no tab bar, back, New chat, Settings, address, or other-device details. Title uses the user’s exact wording “已在其它地方登录”; the rest of the app writes “其他”, which can be normalized without changing meaning. English “Signed in elsewhere” covers phones or desktops. Root gate priority: uninitialized → Onboarding > sessionInvalidated → full-screen gate (even while vault locked; never LockScreen first) > locked → LockScreen > terms/AppTabs.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="states">
+    <h2><span class="zh">2 · 交互状态：确认、验证、失败与再次被顶</span><span class="en">2 · Interaction states: confirm, verify, failures, and being replaced again</span></h2>
+    <p class="lede"><span class="zh">主按钮不直接连发登录：先打开确认弹窗说明「会让其他设备下线」，确认后进行本机身份验证（密码或生物识别），解锁成功才自动调用登录并替换其他设备；验证与登录均成功后才恢复 App。失败一律留在阻断界面/弹窗内，不显示 tab 或缓存内容；不自动重试，避免两台设备互踢。</span><span class="en">The primary button never signs in directly: it opens a confirmation dialog explaining that the other device will be signed out, then verifies identity locally (password or biometrics). Only after unlock succeeds does it call login and replace the other device; the app returns only after both verification and login succeed. Every failure stays on the gate/dialog with no tabs or cached content exposed, and nothing auto-retries — avoiding a two-device kick loop.</span></p>
+    <div class="state-tabs" role="tablist" aria-label="States">
+      <button type="button" data-target="s-confirm" aria-selected="true"><span class="zh">确认</span><span class="en">Confirm</span></button>
+      <button type="button" data-target="s-verify" aria-selected="false"><span class="zh">验证身份</span><span class="en">Verify identity</span></button>
+      <button type="button" data-target="s-busy" aria-selected="false"><span class="zh">重新登录中</span><span class="en">Signing in</span></button>
+      <button type="button" data-target="s-wrong" aria-selected="false"><span class="zh">密码错误</span><span class="en">Wrong password</span></button>
+      <button type="button" data-target="s-offline" aria-selected="false"><span class="zh">无网络 / 限流</span><span class="en">Offline / rate-limited</span></button>
+      <button type="button" data-target="s-again" aria-selected="false"><span class="zh">再次被顶号</span><span class="en">Replaced again</span></button>
+    </div>
+
+    <div class="state-panel active" id="s-confirm">
+      <div class="state-layout">
+        <article class="specimen">
+          <div class="single-phone-wrap"><div class="phone"><div class="screen">
+            <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+            <div class="ended-screen">
+              <div class="ended-brand"><span class="brand-mark">K</span><strong>Keel</strong></div>
+              <div class="ended-head">
+                <h1><span class="zh">已在其它地方登录</span><span class="en">Signed in elsewhere</span></h1>
+                <p class="ended-body"><span class="zh">同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。</span><span class="en">This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.</span></p>
+                <p class="ended-help"><span class="zh">如非本人操作，可重新登录使其下线。</span><span class="en">If this wasn’t you, signing in again will sign them out.</span></p>
+              </div>
+              <div class="ended-actions">
+                <button class="btn-primary" type="button"><span class="zh">在本机重新登录</span><span class="en">Sign in on this device</span></button>
+              </div>
+            </div>
+            <div class="modal-wrap">
+              <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+                <h2 id="confirm-title"><span class="zh">重新登录并让其他设备下线？</span><span class="en">Sign in here and sign out the other device?</span></h2>
+                <p><span class="zh">继续后，其他设备上的登录会立即失效，本机将恢复使用；其他设备已退出时，本机可直接恢复登录。</span><span class="en">If you continue, the other device will be signed out immediately and this device will resume. If the other device has already signed out, this device resumes directly.</span></p>
+                <p class="dialog-note"><span class="zh">继续后需要验证你的密码或生物识别。</span><span class="en">You’ll verify your password or biometrics to continue.</span></p>
+                <div class="dialog-actions">
+                  <button class="primary" type="button"><span class="zh">继续</span><span class="en">Continue</span></button>
+                  <button class="secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div></div></div>
+          <p class="specimen-note"><span class="zh">点「在本机重新登录」先弹确认，不直接发登录请求，也不要求在本弹窗输入密码；取消、遮罩或返回只关闭弹窗，仍停在第三界面，其他设备不受影响。确认后进入下一步「验证身份」（4409 强制结束时保险库已锁定，必须解锁才能签名登录）。</span><span class="en">“Sign in on this device” opens confirmation first with no login request and no password field here; Cancel, scrim, or back only closes it and stays on the gate with the other device untouched. Continue moves to “Verify identity” (the vault is already locked after 4409, so unlocking is required to sign the login).</span></p>
+        </article>
+        <article class="specimen">
+          <div class="specimen-head"><span class="specimen-tag">State · 流程</span><h3><span class="zh">确认 → 验证身份 → 解锁后自动登录 → 恢复 App</span><span class="en">Confirm → verify identity → auto sign-in → restore app</span></h3></div>
+          <div class="issue-box" style="margin-top:0">
+            <h4><span class="zh">步骤与约束</span><span class="en">Steps and rules</span></h4>
+            <ol>
+              <li><span class="zh"><strong>第三界面直接显示（总架构师拍板 A）：</strong>4409 同时强制锁库并置持久会话失效标记；根门禁顺序 uninitialized→Onboarding &gt; <strong>sessionInvalidated（含锁库态）→第三界面</strong> &gt; locked→普通 LockScreen &gt; terms/AppTabs。第三界面为无敏感信息静态门禁，直接显示不先 LockScreen；除白名单（状态/网络探测/标记读取、确认后解锁、解锁成功后的 session_login）外，settings/cache/数据命令一律门控拒绝；专用强制失效锁库保留草稿、已收媒体与本地消息。</span><span class="en"><strong>Gate shown directly (architect ruling A):</strong> 4409 also force-locks the vault and sets the persisted invalidated marker; root priority is uninitialized → Onboarding &gt; <strong>sessionInvalidated (including locked vault) → gate</strong> &gt; locked → normal LockScreen &gt; terms/AppTabs. The static gate is shown directly, never LockScreen first; except the whitelist (status/network probe/marker read, post-confirm unlock, session_login after unlock), settings/cache/data commands are denied by an explicit gate; the dedicated forced-invalidation lock keeps drafts, received media and local messages.</span></li>
+              <li><span class="zh"><strong>确认：</strong>明确说明单地址单设备与替换后果；「继续」只进入身份验证，不直接登录。</span><span class="en"><strong>Confirm:</strong> states the single-device policy and replacement consequence; Continue only moves to identity verification, not login.</span></li>
+              <li><span class="zh"><strong>验证身份（每次登录前必须完成）：</strong>保险库已锁 → 走既有密码/生物识别解锁；采用普通解锁策略：密码或已启用生物识别（平台入口「使用生物识别 / Use Face ID / fingerprint」）；严格按 VaultStatus：已启用 && 可用 && 强生物识别 && 未启用自毁密码 才显示，否则仅密码；自毁密码走既有 vault_unlock 擦除语义（→uninitialized 优先），不绕过内核解锁。错误留在验证页，取消回第三界面锁库态；此阶段不调用登录、不影响其他设备；保险库未锁/竞态先强锁再验证，不得跳过验证直接调 session_login。</span><span class="en"><strong>Verify identity (required before every login):</strong> the vault is locked → use existing password/biometric unlock; normal unlock policy: password or enabled biometrics (platform entry “Use biometrics / Use Face ID / fingerprint”); strictly per VaultStatus: shown only when enabled && available && strong biometric && no self-destruct password, otherwise password only; self-destruct password keeps existing vault_unlock erase semantics (→ uninitialized priority) and never bypasses the kernel unlock path. Errors stay on the verify step; Cancel returns to the gate in locked state; no login request and no effect on the other device; if a race leaves the vault not yet locked, force-lock first then verify — never skip verification to call session_login directly.</span></li>
+              <li><span class="zh"><strong>解锁成功：</strong>不要求重输助记词/密码，自动调用既有登录（challenge→本地签名→verify），单会话替换：吊销其他设备 refresh family、清 push token、关闭其 WS 并下发 4409。</span><span class="en"><strong>After unlock:</strong> no mnemonic/password re-entry; automatically runs existing login (challenge → local sign → verify), replacing the other device: revokes other refresh families, clears push tokens, closes its WS with 4409.</span></li>
+              <li><span class="zh"><strong>成功：</strong>清除持久会话失效标记，挂载正常 App 到「聊天」根页；不恢复旧 tab/子页/弹窗，本地消息/已收媒体/草稿保留。若用户显式开启“下次登录（0）”保留设置，仅重登成功后按既有 NextLogin 清本机消息/图片/语音（草稿保留）；4409/锁库/解锁阶段不触发。</span><span class="en"><strong>Success:</strong> clears the persisted invalidated marker, mounts the normal app at Chats root; old tabs/subpages/dialogs are not restored, while local messages/received media/drafts are kept. If the user enabled the “Next sign-in (0)” retention setting, its local message/media cleanup runs only after a successful re-login (drafts kept), never on 4409/lock/unlock.</span></li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="state-panel" id="s-verify">
+      <div class="state-layout">
+        <article class="specimen">
+          <div class="single-phone-wrap"><div class="phone"><div class="screen">
+            <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+            <div class="ended-screen">
+              <div class="ended-brand"><span class="brand-mark">K</span><strong>Keel</strong></div>
+              <div class="ended-head">
+                <h1><span class="zh">已在其它地方登录</span><span class="en">Signed in elsewhere</span></h1>
+                <p class="ended-body"><span class="zh">同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。</span><span class="en">This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.</span></p>
+                <p class="ended-help"><span class="zh">如非本人操作，可重新登录使其下线。</span><span class="en">If this wasn’t you, signing in again will sign them out.</span></p>
+              </div>
+              <div class="ended-actions">
+                <button class="btn-primary" type="button"><span class="zh">在本机重新登录</span><span class="en">Sign in on this device</span></button>
+              </div>
+            </div>
+            <div class="modal-wrap">
+              <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="verify-title">
+                <h2 id="verify-title"><span class="zh">验证身份</span><span class="en">Verify it’s you</span></h2>
+                <p><span class="zh">输入密码或使用生物识别，以重新登录并使其他设备下线。</span><span class="en">Enter your password or use biometrics to sign in here and sign out the other device.</span></p>
+                <div class="dialog-field">
+                  <label for="pw1"><span class="zh">密码</span><span class="en">Password</span></label>
+                  <input id="pw1" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
+                </div>
+                <div class="dialog-actions">
+                  <button class="primary" type="button"><span class="zh">解锁并重新登录</span><span class="en">Unlock and sign in</span></button>
+                  <button class="secondary" type="button"><span class="zh">使用生物识别</span><span class="en">Use biometrics</span></button>
+                  <button class="secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div></div></div>
+          <p class="specimen-note"><span class="zh">复用普通解锁策略（密码或已启用生物识别）；生物识别入口按平台显示「使用生物识别 / Use Face ID / fingerprint」，仅当 VaultStatus 满足 已启用 && 可用 && 强生物识别 && 未启用自毁密码 时显示，否则只保留密码。不依赖 LockScreen hard mode、不新增 VaultLockReason、不发射 app-locked，第三界面由 sessionInvalidated 状态驱动解锁 UI。生物识别失败/锁定/失效回退密码并沿用既有错误码与倒计时；保留自毁密码走既有 vault_unlock 擦除语义（→uninitialized 优先）。解锁成功即自动开始重新登录（见下一状态），不需要再次输入密码、助记词或点击第二次「登录」。取消回到第三界面（锁库态），不发登录请求。</span><span class="en">Normal unlock policy (password or enabled biometrics); the platform entry reads “Use biometrics / Use Face ID / fingerprint” and shows only when VaultStatus satisfies enabled && available && strong biometric && no self-destruct password, otherwise password only. No LockScreen hard mode dependency, no new VaultLockReason and no app-locked event; the gate drives unlock UI from sessionInvalidated. Biometric failure/lockout/invalidation falls back to password with existing error codes and countdown; self-destruct password keeps existing vault_unlock erase semantics (→ uninitialized priority). A successful unlock starts sign-in automatically (next state) — no second password, mnemonic, or extra “sign in” tap. Cancel returns to the gate in locked state without a login request.</span></p>
+        </article>
+        <article class="specimen">
+          <div class="issue-box" style="margin-top:0">
+            <h4><span class="zh">为什么先解锁</span><span class="en">Why unlock first</span></h4>
+            <ol>
+              <li><span class="zh"><strong>强制锁库（架构 P0，专用路径）：</strong>4409/4403/401 强制结束时保险库必须锁定；除最小 IPC 白名单（status/network_probe/解锁/登录）外本地命令显式失败关闭（不单靠 `ensure_unlocked()`，settings/cache 等亦拒绝），地址/二维码/导出/本地消息/profile/membership 等全部不可达，持久化密文、已收媒体与草稿保留，但必须清 `received/` 解密显示副本、temp/view cache 与 quarantine；不发射 app-locked、不新增 VaultLockReason 契约。</span><span class="en"><strong>Force lock (architecture P0, dedicated path):</strong> forced end on 4409/4403/401 must lock the vault; outside the minimal IPC whitelist (status/network_probe/unlock/login) local commands fail closed explicitly (not only via <code>ensure_unlocked()</code>; settings/cache are denied too), so address/QR/export/local messages/profile/membership are unreachable while ciphertext, received media and drafts are kept, but `received/` decrypted display copies, temp/view cache and quarantine MUST be cleared; no app-locked event and no new VaultLockReason contract.</span></li>
+              <li><span class="zh"><strong>解锁即证明是设备主人：</strong>密码或生物识别通过后才解锁保险库，才具备签名登录的能力；避免已解锁设备被他人直接反踢。</span><span class="en"><strong>Unlock proves ownership:</strong> only after password or biometrics unlock the vault can login be signed, preventing someone holding an unlocked device from kicking back without proof.</span></li>
+              <li><span class="zh"><strong>不静默自动登录：</strong>解锁成功也不直接挂载 App；会话失效标记仍在，必须走完本次显式重新登录（按钮进入的流程）才清除。</span><span class="en"><strong>No silent auto-login:</strong> even after unlock the app does not mount; the invalidated marker stays until this explicit sign-in flow succeeds.</span></li>
+              <li><span class="zh"><strong>专用锁库路径（保留草稿/已收媒体）：</strong>强制失效锁库保留 drafts/ 与已收媒体持久密文/元数据/消息，跳过 drafts 清理；但必须执行 received-only 清理删除 `received/` 解密显示副本，并清 temp media/解密查看缓存、quarantine，以及凭证/解锁态。锁库在终态事件后异步执行，先置 fail-closed 标志防挂载/自动登录；不发射 app-locked、不新增 VaultLockReason 契约。</span><span class="en"><strong>Dedicated lock path (keep drafts/received media):</strong> forced-invalidation lock keeps drafts/ and persisted received media ciphertext/metadata/messages and skips drafts deletion; it MUST still run received-only cleanup deleting `received/` decrypted display copies, and clear temp media/decrypted view cache, quarantine, credentials and unlock state. Locking runs asynchronously after the terminal event with an immediate fail-closed flag blocking mounts/auto-login; no app-locked event and no new VaultLockReason contract.</span></li>
+              <li><span class="zh"><strong>持久标记落壳/内核：</strong>invalidated 标记按账号/哈希落壳或内核原生存储（<strong>非 localStorage/非仅 React 内存</strong>），冷启动锁库态可读；读写失败 fail closed。仅成功重登/主动登出/擦除或新建 vault 清除；主动登出仍走原 LockScreen，不出现第三界面。</span><span class="en"><strong>Persisted in shell/kernel:</strong> the invalidated marker is stored per account/hash in native shell/kernel storage (<strong>not localStorage, not React memory only</strong>) and readable while locked at cold start; read/write failures fail closed. Cleared only on successful re-login, active logout, erase or new vault; active logout still uses the normal LockScreen and never shows the gate.</span></li>
+              <li><span class="zh"><strong>IPC 白名单：</strong>锁库态下仅状态/网络探测/标记读取、确认后的解锁与解锁成功后的 session_login 可用；settings_get/update、cache_stats/clear、消息/媒体/profile/地址/导出/删号/会员/购买等命令一律门控拒绝；membership store 不读、无 StoreKit 商品查询。</span><span class="en"><strong>IPC whitelist:</strong> while locked/invalidated only status/network probe/marker read, post-confirm unlock and session_login after unlock are allowed; settings_get/update, cache_stats/clear, messages/media/profile/address/export/delete/membership/purchase are denied by the gate; membership store stops reading and no StoreKit product queries run.</span></li>
+              <li><span class="zh"><strong>失败后重锁库：</strong>任何登录失败（网络/429/AUTH_FAILED/INTERNAL）立即重新锁库保留数据；解锁取消/失败同样留第三界面锁库态；点重试重新验证身份，每次 session_login 前都要求新鲜验证；429 倒计时可在锁库态显示，倒计时后重试再验证。</span><span class="en"><strong>Re-lock after failure:</strong> any login failure (network/429/AUTH_FAILED/INTERNAL) immediately re-locks the vault keeping data; unlock cancel/failure also stays on the gate in locked state; Try again re-runs identity verification, and every session_login requires fresh verification; 429 countdown can show in the locked gate state and Retry verifies again after it ends.</span></li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="state-panel" id="s-busy">
+      <div class="single-phone-wrap center"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+        <div class="ended-screen">
+          <div class="ended-brand"><span class="brand-mark">K</span><strong>Keel</strong></div>
+          <div class="ended-head">
+            <h1><span class="zh">已在其它地方登录</span><span class="en">Signed in elsewhere</span></h1>
+            <p class="ended-body"><span class="zh">同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。</span><span class="en">This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.</span></p>
+            <p class="ended-help"><span class="zh">如非本人操作，可重新登录使其下线。</span><span class="en">If this wasn’t you, signing in again will sign them out.</span></p>
+          </div>
+          <div class="ended-actions">
+            <button class="btn-primary" type="button" disabled><span class="zh">正在重新登录…</span><span class="en">Signing in…</span></button>
+          </div>
+        </div>
+      </div></div></div>
+      <p class="specimen-note" style="text-align:center;max-width:540px;margin:10px auto 0"><span class="zh">解锁成功后回到第三界面显示「正在重新登录…」并禁用按钮，自动调用既有登录；单飞锁定、无取消，避免重复请求或「取消后其实已经顶号」。切后台请求继续，回到前台按最终结果处理（成功恢复 App，失败回到门禁错误态）。若期间收到新的 4409，以服务端最终结果为准并留在第三界面，绝不闪现正常 App。</span><span class="en">After unlock, the gate shows “Signing in…” with the button disabled and runs existing login automatically; single-flight, no Cancel, preventing duplicate requests or “cancelled after the other device was kicked”. The request continues in background and its final result applies on return (success restores the app, failure shows the gate error). A new 4409 meanwhile wins and keeps the gate — the normal app never flashes.</span></p>
+    </div>
+
+    <div class="state-panel" id="s-wrong">
+      <div class="state-layout">
+        <article class="specimen">
+          <div class="single-phone-wrap"><div class="phone"><div class="screen">
+            <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+            <div class="ended-screen">
+              <div class="ended-brand"><span class="brand-mark">K</span><strong>Keel</strong></div>
+              <div class="ended-head">
+                <h1><span class="zh">已在其它地方登录</span><span class="en">Signed in elsewhere</span></h1>
+                <p class="ended-body"><span class="zh">同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。</span><span class="en">This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.</span></p>
+                <p class="ended-help"><span class="zh">如非本人操作，可重新登录使其下线。</span><span class="en">If this wasn’t you, signing in again will sign them out.</span></p>
+              </div>
+              <div class="ended-actions">
+                <button class="btn-primary" type="button"><span class="zh">在本机重新登录</span><span class="en">Sign in on this device</span></button>
+              </div>
+            </div>
+            <div class="modal-wrap">
+              <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="wrong-title">
+                <h2 id="wrong-title"><span class="zh">验证身份</span><span class="en">Verify it’s you</span></h2>
+                <p><span class="zh">输入密码或使用生物识别，以重新登录并使其他设备下线。</span><span class="en">Enter your password or use biometrics to sign in here and sign out the other device.</span></p>
+                <div class="dialog-field">
+                  <label for="pw2"><span class="zh">密码</span><span class="en">Password</span></label>
+                  <input id="pw2" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
+                  <p class="field-error" role="alert"><span class="zh">密码不正确。</span><span class="en">Incorrect password.</span></p>
+                </div>
+                <div class="dialog-actions">
+                  <button class="primary" type="button"><span class="zh">解锁并重新登录</span><span class="en">Unlock and sign in</span></button>
+                  <button class="secondary" type="button"><span class="zh">使用生物识别</span><span class="en">Use biometrics</span></button>
+                  <button class="secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div></div></div>
+        </article>
+        <article class="specimen">
+          <div class="issue-box" style="margin-top:0">
+            <h4><span class="zh">密码 / 生物识别失败</span><span class="en">Password / biometric failures</span></h4>
+            <ol>
+              <li><span class="zh"><strong>密码错误：</strong>清空密码输入框并显示「密码不正确。」（复用现有解锁页文案），焦点回到密码框；不调用登录接口、不改变其他设备状态；留在弹窗内可重试、改用生物识别或取消。</span><span class="en"><strong>Wrong password:</strong> clears the field and shows “Incorrect password.” (existing unlock copy), focus returns to the field; no login request and the other device is untouched; retry, switch to biometrics, or Cancel.</span></li>
+              <li><span class="zh"><strong>空密码：</strong>提示「请输入密码。」，不发起解锁/登录。</span><span class="en"><strong>Empty password:</strong> shows “Enter your password.”; no unlock or login starts.</span></li>
+              <li><span class="zh"><strong>生物识别失败/锁定：</strong>沿用既有失败/锁定倒计时/失效文案与错误码并回退密码输入（复用 LockScreen 策略）；不绕过密码，不调用登录；保留自毁密码走既有 vault_unlock 擦除语义（→uninitialized 优先），自毁密码开启时不显示生物识别入口。</span><span class="en"><strong>Biometric failure/lockout:</strong> reuses existing failure/lockout/invalidation copy and error codes and falls back to password (same LockScreen policy); never bypasses password or starts login; self-destruct password keeps existing vault_unlock erase semantics (→ uninitialized priority), and biometrics are hidden while it is enabled.</span></li>
+              <li><span class="zh"><strong>取消：</strong>回到第三界面，不解锁也不影响其他设备；沿用现有密码防暴力策略，不记录密码或错误详情。</span><span class="en"><strong>Cancel:</strong> returns to the gate without unlocking or affecting the other device; existing local password brute-force controls apply and passwords/error details are never logged.</span></li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="state-panel" id="s-offline">
+      <div class="state-layout">
+        <article class="specimen">
+          <div class="single-phone-wrap"><div class="phone"><div class="screen">
+            <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+            <div class="ended-screen">
+              <div class="ended-brand"><span class="brand-mark">K</span><strong>Keel</strong></div>
+              <div class="ended-head">
+                <h1><span class="zh">已在其它地方登录</span><span class="en">Signed in elsewhere</span></h1>
+                <p class="ended-body"><span class="zh">同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。</span><span class="en">This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.</span></p>
+                <p class="ended-help"><span class="zh">如非本人操作，可重新登录使其下线。</span><span class="en">If this wasn’t you, signing in again will sign them out.</span></p>
+                <div class="ended-error" role="alert"><span class="zh">无法连接网络，请检查网络后重试。</span><span class="en">Couldn’t connect. Check your network and try again.</span></div>
+              </div>
+              <div class="ended-actions">
+                <button class="btn-primary" type="button"><span class="zh">重试</span><span class="en">Try again</span></button>
+              </div>
+            </div>
+          </div></div></div>
+        </article>
+        <article class="specimen">
+          <div class="issue-box" style="margin-top:0">
+            <h4><span class="zh">失败分支（全部留在阻断界面）</span><span class="en">Failure branches (all stay on the gate)</span></h4>
+            <ol>
+              <li><span class="zh"><strong>无网络：</strong>解锁通过但登录请求不可达 → 立即重新锁库（保留数据、invalidated 仍在），第三界面显示「无法连接网络，请检查网络后重试。」+「重试」；不解除门禁、不显示 tabs；其他设备不受影响。点「重试」重新进入身份验证（无需再次确认），不可因保险库仍解锁直接登录。</span><span class="en"><strong>Offline:</strong> unlock succeeds but the login request is unreachable → immediately re-lock the vault (data kept, invalidated stays); gate shows “Couldn’t connect. Check your network and try again.” + Try again; gate stays, no tabs, other device untouched. Try again re-runs identity verification (no need to confirm again); never log in directly while the vault happens to be unlocked.</span></li>
+              <li><span class="zh"><strong>限流（429）：</strong>登录失败后先立即重新锁库；第三界面（锁库态）显示「登录尝试过于频繁」+ 服务端 `retryAfterMs` 倒计时「请在 m:ss 后重试。」，主按钮禁用并显示「m:ss 后可重试」；倒计时内不自动重试，不自行编造等待；结束后重试重新验证。</span><span class="en"><strong>Rate-limited (429):</strong> after login failure immediately re-lock the vault; the gate (locked state) shows “Too many sign-in attempts” + server countdown “Try again in m:ss”; primary disabled as “Retry in m:ss”; no auto-retry and no invented wait; Retry re-verifies after the countdown ends.</span></li>
+              <li><span class="zh"><strong>其他失败：</strong>统一「重新登录失败，请重试。」，不暴露内部错误码；继续停在阻断界面。</span><span class="en"><strong>Other failure:</strong> generic “Couldn’t sign in. Try again.” with no internal error codes; stay on the gate.</span></li>
+              <li><span class="zh"><strong>取消：</strong>确认弹窗/验证弹窗取消回到第三界面；不发请求，不用「是否放弃」二次确认。登录请求发出后无取消。</span><span class="en"><strong>Cancel:</strong> cancelling confirm/verify returns to the gate; no request, no second “are you sure” prompt. No Cancel after the login request is sent.</span></li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="state-panel" id="s-again">
+      <div class="state-layout">
+        <article class="specimen">
+          <div class="single-phone-wrap"><div class="phone"><div class="screen">
+            <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+            <div class="ended-screen">
+              <div class="ended-brand"><span class="brand-mark">K</span><strong>Keel</strong></div>
+              <div class="ended-head">
+                <h1><span class="zh">已在其它地方登录</span><span class="en">Signed in elsewhere</span></h1>
+                <p class="ended-body"><span class="zh">同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。</span><span class="en">This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.</span></p>
+                <p class="ended-help"><span class="zh">如非本人操作，可重新登录使其下线。</span><span class="en">If this wasn’t you, signing in again will sign them out.</span></p>
+                <div class="ended-again" role="status"><span class="zh">刚刚重新登录后，又在其他地方登录。本机不会自动重试。</span><span class="en">Signed in elsewhere again right after you signed in here. This device won’t retry automatically.</span></div>
+              </div>
+              <div class="ended-actions">
+                <button class="btn-primary" type="button"><span class="zh">在本机重新登录</span><span class="en">Sign in on this device</span></button>
+              </div>
+            </div>
+          </div></div></div>
+        </article>
+        <article class="specimen">
+          <div class="issue-box" style="margin-top:0">
+            <h4><span class="zh">重复被顶号与持久化</span><span class="en">Repeated replacement and persistence</span></h4>
+            <ol>
+              <li><span class="zh">本机重新登录成功后又收到新的 4409：回到同一第三界面，在说明下方显示一条中性提示，不弹新的模态，不自动重试；按钮仍可手动再次登录。</span><span class="en">If another 4409 arrives after a successful re-login, return to the same gate with one neutral note below the body; no new modal and no auto-retry; the button still allows another manual attempt.</span></li>
+              <li><span class="zh">同一时刻重复点击/连点：单飞锁保证只发一次登录；第二次 4409 与成功响应交错时，以服务端权威结果为准并留在第三界面，绝不短暂显示正常 App 后又被踢。</span><span class="en">Double taps: single-flight ensures one login request; if a second 4409 interleaves with success, the authoritative server outcome wins and stays on the gate — the normal app never flashes before being kicked.</span></li>
+              <li><span class="zh">对方设备离线/已退出：不影响本机登录；新 access token 的 issued_at 严格更大，旧 refresh family 一律吊销，旧设备下次刷新/建连收到 401/4409。</span><span class="en">Other device offline or signed out: this device still signs in; the new access token’s issued_at is strictly newer and old refresh families are revoked, so the old device gets 401/4409 on its next refresh/connect.</span></li>
+              <li><span class="zh">后台/冷启动：持久化 invalidated 标记（按账号绑定、非敏感）保证锁屏后解锁、杀进程重开都停在第三界面，不静默自动登录；清除条件仅为显式重新登录成功 / 主动退出 / 擦除重建 vault。</span><span class="en">Background/cold start: a persisted invalidated marker (per-account, non-sensitive) keeps the gate shown after lock/unlock and relaunch, with no silent auto-login; cleared only by explicit sign-in success, active logout, or vault erase/recreate.</span></li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="copy">
+    <h2><span class="zh">3 · 文案表、范围与方案对比</span><span class="en">3 · Copy table, scope, and alternatives</span></h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th><span class="zh">键 / 场景</span><span class="en">Key / case</span></th><th>简体中文</th><th>English</th><th><span class="zh">备注</span><span class="en">Notes</span></th></tr></thead>
+        <tbody>
+          <tr><td><code>sessionEnded.title</code></td><td>已在其它地方登录</td><td>Signed in elsewhere</td><td><span class="zh">按用户指定标题；旧 <code>chats.sessionEndedTitle</code>「已在其他设备登录」替换</span><span class="en">User-specified title; replaces old “Signed in on another device”</span></td></tr>
+          <tr><td><code>sessionEnded.body</code></td><td>同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。</td><td>This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.</td><td><span class="zh">不再写「重新解锁后即可继续使用」</span><span class="en">Drops “Unlock again to use it here”</span></td></tr>
+          <tr><td><code>sessionEnded.help</code></td><td>如非本人操作，可重新登录使其下线。</td><td>If this wasn’t you, signing in again will sign them out.</td><td><span class="zh">简短安全提示</span><span class="en">Short security hint</span></td></tr>
+          <tr><td><code>sessionEnded.relogin</code></td><td>在本机重新登录</td><td>Sign in on this device</td><td><span class="zh">第三界面唯一主按钮</span><span class="en">The gate’s only primary button</span></td></tr>
+          <tr><td><code>sessionEnded.confirmTitle</code></td><td>重新登录并让其他设备下线？</td><td>Sign in here and sign out the other device?</td><td><span class="zh">确认弹窗标题</span><span class="en">Confirmation title</span></td></tr>
+          <tr><td><code>sessionEnded.confirmBody</code></td><td>继续后，其他设备上的登录会立即失效，本机将恢复使用；其他设备已退出时，本机可直接恢复登录。</td><td>If you continue, the other device will be signed out immediately and this device will resume. If the other device has already signed out, this device resumes directly.</td><td><span class="zh">覆盖在线/已退出两种场景</span><span class="en">Covers both online and already-signed-out cases</span></td></tr>
+          <tr><td><code>sessionEnded.confirm</code></td><td>继续</td><td>Continue</td><td><span class="zh">确认弹窗主按钮，进入身份验证</span><span class="en">Dialog primary, leads to verification</span></td></tr>
+          <tr><td><code>sessionEnded.confirmVerifyNote</code></td><td>继续后需要验证你的密码或生物识别。</td><td>You’ll verify your password or biometrics to continue.</td><td><span class="zh">确认弹窗内小字</span><span class="en">Dialog helper note</span></td></tr>
+          <tr><td><code>sessionEnded.verifyTitle</code></td><td>验证身份</td><td>Verify it’s you</td><td><span class="zh">身份验证步骤标题；复用既有解锁能力</span><span class="en">Verification heading; reuses existing unlock</span></td></tr>
+          <tr><td><code>sessionEnded.verifyBody</code></td><td>输入密码或使用生物识别，以重新登录并使其他设备下线。</td><td>Enter your password or use biometrics to sign in here and sign out the other device.</td><td><span class="zh">说明解锁目的</span><span class="en">Explains why unlocking is needed</span></td></tr>
+          <tr><td><code>sessionEnded.unlock</code></td><td>解锁并重新登录</td><td>Unlock and sign in</td><td><span class="zh">验证步骤主按钮；解锁成功自动登录</span><span class="en">Verify primary; auto signs in after unlock</span></td></tr>
+          <tr><td><code>sessionEnded.useBiometrics</code></td><td>使用生物识别</td><td>Use biometrics</td><td><span class="zh">仅设备/设置满足既有条件时显示</span><span class="en">Shown only when existing conditions allow</span></td></tr>
+          <tr><td><code>sessionEnded.retry</code></td><td>重试</td><td>Try again</td><td><span class="zh">离线失败后的门禁主按钮</span><span class="en">Gate primary after offline failure</span></td></tr>
+          <tr><td><code>sessionEnded.busy</code></td><td>正在重新登录…</td><td>Signing in…</td><td><span class="zh">请求进行中，按钮禁用</span><span class="en">In-flight, button disabled</span></td></tr>
+          <tr><td><code>sessionEnded.again</code></td><td>刚刚重新登录后，又在其他地方登录。本机不会自动重试。</td><td>Signed in elsewhere again right after you signed in here. This device won’t retry automatically.</td><td><span class="zh">仅成功重登后又收到 4409 时显示</span><span class="en">Shown only after a successful re-login is followed by another 4409</span></td></tr>
+          <tr><td><span class="zh">复用现有 <code>lock.*</code> / <code>chats.rateLimit*</code></span><span class="en">Reuse existing <code>lock.*</code> / <code>chats.rateLimit*</code></span></td><td>请输入密码。/ 密码不正确。/ 取消 / 登录尝试过于频繁 / 请在 m:ss 后重试</td><td>Enter your password. / Incorrect password. / Cancel / Too many sign-in attempts / Try again in m:ss</td><td><span class="zh">与现有解锁、限流文案一致；新增失败文案：无法连接网络，请检查网络后重试。/ 重新登录失败，请重试。</span><span class="en">Matches existing lock/rate-limit copy; add: Couldn’t connect. Check your network and try again. / Couldn’t sign in. Try again.</span></td></tr>
+          <tr><td><span class="zh">其他终态失效（4401/4403/刷新 401）</span><span class="en">Other terminal invalidations (4401/4403/refresh 401)</span></td><td>登录已失效 / 此设备已退出登录，请重新登录以继续使用。</td><td>Session expired / This device has been signed out. Sign in again to continue.</td><td><span class="zh">同一全屏门禁的通用变体，不复用 4409 标题；本地显式登出保持既有流程</span><span class="en">Generic variant of the same gate, not reusing the 4409 title; explicit local logout keeps its existing flow</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="compare-grid">
+      <div class="compare-card recommended">
+        <h4><span class="zh">方案 A · 独立全屏门禁 + 确认 + 身份验证</span><span class="en">Plan A · full-screen gate + confirm + identity verification</span><span class="specimen-tag signal">推荐</span></h4>
+        <p><span class="zh">4409 驱动全 App 切到第三界面；整个 App 不可用（保险库同时强制锁定），只保留说明与「在本机重新登录」。确认弹窗说明替换后果 → 本机密码/生物识别验证 → 解锁成功后自动走现有 verify 替换其他设备。</span><span class="en">4409 drives the whole app to the third screen; everything is unavailable except explanation and “Sign in on this device” (the vault is also force-locked). Confirmation explains replacement → password/biometric verification → unlock success automatically runs existing verify to replace the other device.</span></p>
+        <p><span class="zh">跨端一致；不需要设备列表；安全失败关闭。</span><span class="en">Consistent across platforms; no device list; fails closed.</span></p>
+      </div>
+      <div class="compare-card">
+        <h4><span class="zh">方案 B · 只给聊天页加按钮</span><span class="en">Plan B · add a button inside Chats only</span></h4>
+        <p><span class="zh">保留现有聊天 tab 内空状态，只补按钮并隐藏新聊天；设置页与其他页面仍可进入，语义异常，且被顶号时若正停在会话/设置子页看不到门禁。</span><span class="en">Keeps the existing Chats empty state and adds a button; Settings and other pages remain reachable with broken state, and users inside a chat/settings subpage would not see the gate.</span></p>
+        <p><span class="zh">与用户「独立第三个界面、整个 App 不可用」要求冲突，不推荐。</span><span class="en">Conflicts with the user’s “independent third screen / whole app unavailable” requirement; not recommended.</span></p>
+      </div>
+      <div class="compare-card">
+        <h4><span class="zh">方案 C · 确认后一键直登（不再输入密码）</span><span class="en">Plan C · one-tap sign-in after confirm (no password)</span></h4>
+        <p><span class="zh">点主按钮仅弹确认，确认后直接用已解锁的保险库密钥发 session_login。</span><span class="en">Primary only confirms, then directly calls session_login using the unlocked vault key.</span></p>
+        <p><span class="zh">更快、接近微信体验；但拿到已解锁设备的人可无需密码把账号反踢回来，安全上不推荐；若用户明确偏好可降级此方案。</span><span class="en">Faster and WeChat-like, but anyone holding the unlocked device could take the account back without a password; not recommended for security. Can be chosen if the user explicitly prefers speed.</span></p>
+      </div>
+      <div class="compare-card">
+        <h4><span class="zh">方案 D · 登录设备列表</span><span class="en">Plan D · signed-in device list</span></h4>
+        <p><span class="zh">展示各设备名称/时间并逐个下线；需要服务端设备注册表、在线状态、远程踢出接口与隐私字段，超出首期单设备模型。</span><span class="en">Lists device names/times with per-device sign-out; needs a server device registry, presence, remote kick endpoint, and privacy fields — beyond the single-device MVP.</span></p>
+        <p><span class="zh">本期不做；单会话下「重新登录 = 替换其他设备」已满足需求。</span><span class="en">Out of scope now; under single-session, “sign in again = replace the other device” already covers the need.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="decisions">
+    <h2><span class="zh">4 · 待用户确认（2026-12-21）</span><span class="en">4 · Decisions pending user confirmation (2026-12-21)</span></h2>
+    <div class="decision-grid">
+      <div class="decision-card pending">
+        <div class="q">Q1 · <span class="zh">待确认</span><span class="en">Pending</span></div>
+        <h4><span class="zh">是否采用「独立全屏第三界面 + 明确重新登录按钮」？</span><span class="en">Adopt the dedicated full-screen third screen with an explicit sign-in button?</span></h4>
+        <p><span class="zh"><strong>推荐</strong>：4409/会话失效后全 App 切到独立全屏「已在其它地方登录」，隐藏所有 tab/子页/缓存；唯一主按钮「在本机重新登录」。备选：只在聊天 tab 内加按钮（不推荐）。</span><span class="en"><strong>Recommend</strong>: on 4409/invalid session, the whole app switches to a dedicated full-screen “Signed in elsewhere” gate hiding all tabs/subpages/cache with one primary “Sign in on this device”. Alternative: add a button inside Chats only (not recommended).</span></p>
+      </div>
+      <div class="decision-card pending">
+        <div class="q">Q2 · <span class="zh">待确认</span><span class="en">Pending</span></div>
+        <h4><span class="zh">重新登录前是否要求本机身份验证（密码/生物识别）？</span><span class="en">Require local identity verification (password/biometrics) before signing in again?</span></h4>
+        <p><span class="zh"><strong>推荐</strong>：是——4409 强制锁库；确认弹窗说明「其他设备会下线」→ 密码/生物识别验证（错误提示「密码不正确。」等）；每次 session_login 前必须新鲜验证，失败后重锁库重试再验证 → 解锁成功自动登录。采用普通解锁策略：密码或已启用生物识别（按已启用/可用/强/未设自毁密码条件显示）。备选：只确认不做验证（需先改强制锁库，更快但安全较弱）。</span><span class="en"><strong>Recommend</strong>: yes — the gate force-locks the vault on 4409; confirmation explains replacement → password/biometric verification (“Incorrect password.” etc.); every session_login needs fresh verification, and failures re-lock the vault so Retry re-verifies → unlock success starts login automatically. Normal unlock policy: password or enabled biometrics (shown when enabled/available/strong/no self-destruct password). Alternative: confirm only (would need to drop forced vault lock; faster but weaker security).</span></p>
+      </div>
+      <div class="decision-card pending">
+        <div class="q">Q3 · <span class="zh">待确认</span><span class="en">Pending</span></div>
+        <h4><span class="zh">确认文案与「不做设备列表」口径？</span><span class="en">Confirm copy and “no device list” scope?</span></h4>
+        <p><span class="zh">标题「已在其它地方登录」；正文/帮助/按钮「在本机重新登录」/确认弹窗/验证步骤按上表；不展示对方设备信息、不做设备列表，仅单地址单会话顶号替换。其他终态失效（4401/4403）复用同一门禁，标题用「登录已失效」（是否与 4409 文案统一待定，架构不建议改契约）。</span><span class="en">Title “已在其它地方登录”; body/help/button “Sign in on this device”/confirm/verify per table; no other-device details, no device list, single-session replacement only. Other terminal invalidations (4401/4403) reuse the gate with “Session expired” (whether to unify 4409 copy is open; architecture advises no contract change).</span></p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="zh">配套评审稿：<code>docs/design/session-ended-review-20261221.md</code> · 本文件为评审高保真（待用户确认），不改实现代码、不操作设备、不触碰冻结工作区。架构与安全结论已与总架构师对齐（2026-12-21）。</div>
+    <div class="en">Review draft: <code>docs/design/session-ended-review-20261221.md</code> · Review-only hi-fi pending user confirmation; no implementation code, no device operations, no changes to the frozen worktree. Architecture and security conclusions aligned with the chief architect (2026-12-21).</div>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const $ = (id) => document.getElementById(id);
+  function press(ids, active) {
+    ids.forEach((id) => $(id).setAttribute("aria-pressed", String(id === active)));
+  }
+  $("themeDark").addEventListener("click", () => { html.dataset.theme = "dark"; press(["themeDark", "themeLight"], "themeDark"); });
+  $("themeLight").addEventListener("click", () => { html.dataset.theme = "light"; press(["themeDark", "themeLight"], "themeLight"); });
+  $("langZh").addEventListener("click", () => { html.dataset.lang = "zh"; html.lang = "zh-Hans"; press(["langZh", "langEn"], "langZh"); });
+  $("langEn").addEventListener("click", () => { html.dataset.lang = "en"; html.lang = "en"; press(["langZh", "langEn"], "langEn"); });
+  $("size375").addEventListener("click", () => { html.dataset.size = "375"; press(["size375", "size390"], "size375"); });
+  $("size390").addEventListener("click", () => { html.dataset.size = "390"; press(["size375", "size390"], "size390"); });
+
+  const params = new URLSearchParams(location.search);
+  const pick = (key, value, id) => { if (params.get(key) === value) $(id).click(); };
+  pick("theme", "light", "themeLight");
+  pick("theme", "dark", "themeDark");
+  pick("lang", "en", "langEn");
+  pick("lang", "zh", "langZh");
+  pick("size", "390", "size390");
+  pick("size", "375", "size375");
+
+  const tabs = Array.from(document.querySelectorAll(".state-tabs button"));
+  const panels = Array.from(document.querySelectorAll(".state-panel"));
+  function selectTab(tab) {
+    tabs.forEach((b) => b.setAttribute("aria-selected", String(b === tab)));
+    panels.forEach((p) => p.classList.toggle("active", p.id === tab.dataset.target));
+  }
+  tabs.forEach((tab) => tab.addEventListener("click", () => selectTab(tab)));
+  const wanted = params.get("state");
+  const initial = tabs.find((tab) => tab.dataset.target === wanted) ?? tabs[0];
+  selectTab(initial);
+})();
+</script>
+</body>
+</html>

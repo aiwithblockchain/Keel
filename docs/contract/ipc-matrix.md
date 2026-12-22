@@ -1,6 +1,9 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
-> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令、2026-12-16 安全预览 2 条与地址校验 1 条命令后共 60 条；同日自动锁定字段改 `autoLockMinutes`，契约升 6，地址校验升 7）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；`CONTRACT_VERSION = 7`。
+> [!NOTE]
+> **历史快照 / 已部分 superseded（2026-12-21）**：账号删除口径以 [account-report-v1-draft.md](account-report-v1-draft.md)（2026-12-21 v10 增量）为准——`account_delete` 响应新增 `nonce`、受理≠完成、`done` 后才擦本地、两阶段进度、状态查询 `account_delete_status`（`POST /v1/account/delete/status`）、离线仅在显式 `deleteServer=false` 时只清本地（`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级）、pending/running 期间拦截等。当前契约基线为 **`CONTRACT_VERSION = 10` / 61 条命令**（较下文 2026-12-16 快照的 7 / 60 增加 `account_delete_status`）；下文历史版本/命令数表述保留作当时记录。
+>
+> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令、2026-12-16 安全预览 2 条与地址校验 1 条命令后共 60 条；同日自动锁定字段改 `autoLockMinutes`，契约升 6，地址校验升 7；**2026-12-21 增补 `account_delete_status` 后共 61 条，契约升 10**）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；历史行 `CONTRACT_VERSION = 7` 为当时快照，当前基线 v10。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令、S0a 已冻结的 17 条消息命令与 1 条网络门、以及已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12（2026-12-14 修订）：昵称随消息加密内层携带、头像仅限预置池、备注仅存本机，资料命令为 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`。
 
@@ -8,7 +11,7 @@
 
 | 现状 | 含义 |
 |---|---|
-| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令、2 条举报/删除命令、4 条资料命令、3 条会员命令、2 条安全预览命令、1 条地址校验命令后为 60 条），请求/响应 DTO 明确 |
+| 已有 | v2 的 22 条现有命令中存在（v3/v4 删除 3 条图案、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门与 17 条消息命令、2 条缓存命令、2 条举报/删除命令、4 条资料命令、3 条会员命令、2 条安全预览命令、1 条地址校验命令后为 60 条；2026-12-21 增补 `account_delete_status` 后为 61 条），请求/响应 DTO 明确 |
 | 已有·待确认 | 命令存在，但响应类型或 command↔response 映射未在契约中定义（表中以 `*` 标注） |
 | 缺失 | 原型需要，但当前命令目录没有 |
 | 待确认 | 可能属于平台适配器（`PlatformAdapter`）而非 Rust core IPC，需架构确认 |
@@ -17,10 +20,10 @@
 | 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
-> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-14 已同批对齐 59 条，2026-12-16 地址校验后为 60 条）。
+> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-14 已同批对齐 59 条，2026-12-16 地址校验后为 60 条；2026-12-21 状态查询后为 61 条，契约 v10）。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
-## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门、17 条消息命令、2 条缓存、2 条举报/删除、4 条资料、3 条会员、2 条安全预览与 1 条地址校验命令后为 60 条）
+## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门、17 条消息命令、2 条缓存、2 条举报/删除、4 条资料、3 条会员、2 条安全预览与 1 条地址校验命令后为 60 条；2026-12-21 增补 `account_delete_status` 后为 61 条）
 
 来源：`packages/contracts/src/commands.ts`。请求/响应类型来自同目录 DTO。
 
@@ -94,13 +97,13 @@
 | 20 | `terms_status` | `{}` | `TermsStatus { currentVersion, acceptedVersion?, acceptedAt?, digest? }` | 已进契约；安装级独立 `terms.json`；缺失/损坏视为未接受（fail-closed）；有保险库无记录时内核 grandfather 静默补写 |
 | 21 | `terms_accept` | `{ version, digest? }` | `TermsStatus` | 已进契约；版本不符 `INVALID_INPUT`、写失败 `INTERNAL`；全程不联网 |
 
-> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数 60（`CONTRACT_VERSION` 7）。
+> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数当时为 60（`CONTRACT_VERSION` 当时为 7；2026-12-21 现基线为 61 / v10）。
 
 ### 1.3 会员命令（v4，2026-12-15）
 
 | # | 命令 | 请求 | 响应 | 状态 |
 |---|---|---|---|---|
-| 22 | `membership_status` | `{}` | `MembershipStatus { active, until, tier, source, enforced?, productId?, autoRenew?, pendingProductId? }` | 已进契约；`GET /v1/membership` 是唯一读取路径；`until` 为 Unix 毫秒，无会员行时 `active:false`、`until:0`、`tier`/`source` 为空串；`enforced`（可选）为该请求平台的实时门禁状态（总闸 × 平台策略），缺省时客户端不得本地拦截；`productId?`/`autoRenew?`/`pendingProductId?` 为加性只读字段，仅 active 且 `source=ios` 且已知时返回，省略即未知（不得虚构方案/续订状态），`CONTRACT_VERSION` 保持 9 |
+| 22 | `membership_status` | `{}` | `MembershipStatus { active, until, tier, source, enforced?, productId?, autoRenew?, pendingProductId? }` | 已进契约；`GET /v1/membership` 是唯一读取路径；`until` 为 Unix 毫秒，无会员行时 `active:false`、`until:0`、`tier`/`source` 为空串；`enforced`（可选）为该请求平台的实时门禁状态（总闸 × 平台策略），缺省时客户端不得本地拦截；`productId?`/`autoRenew?`/`pendingProductId?` 为加性只读字段，仅 active 且 `source=ios` 且已知时返回，省略即未知（不得虚构方案/续订状态）；该行冻结时 `CONTRACT_VERSION` 为 9（2026-12-21 现基线为 10 / 61）。 |
 | 23 | `membership_app_account_token` | `{}` | `AppAccountTokenResponse { token }` | 已进契约；服务端按地址幂等签发 `appAccountToken`（限流 10 次/分钟），购买时随 StoreKit 交易带上 |
 | 24 | `membership_submit_appstore` | `{ transactionId? \| originalTransactionId? }`（二选一、trim、≤64 字符） | `MembershipStatus` | 已进契约；服务端调 App Store Server API 校验后返回最新 entitlement；`MEMBERSHIP_CONFLICT`（绑定冲突）、`APPSTORE_UNAVAILABLE`（Apple 暂不可用，带 `retryAfterMs`）；恢复购买提交 `originalTransactionId`；响应包含上述 3 个可选只读字段；iOS 壳命令另收本地 `context?`（`PendingMembershipContext { kind, productId?, fromEntitlement? }`，仅写 pending 摘要，不进入服务端请求体） |
 
@@ -189,7 +192,7 @@
 | ST-01 导出助记词 | `vault_export_mnemonic` | 已有 | `{ password }` → `{ words }` | 导出前再次验证密码 |
 | ST-01 导出主私钥 | `vault_export_wallet_key` | 已有 | `{ password }` → `{ privateKey }` | 不导出通信私钥 |
 | ST-01 删除账号入口 | `account_delete` | 已进契约（2026-12-12） | 见 3.7 | 入口本身不需要 IPC |
-| ST-02 提交删除 | `account_delete` | 已进契约（2026-12-12） | `{ password, deleteServer }` → `{ taskId?, acceptedAt?, alreadyAccepted? }` | `deleteServer=false` 只清本地、不发请求、无 `taskId`；true 时先签名提交再本地擦除；请求前离线只清本地，已发起后失败返回 `NETWORK` 不擦除；`taskId` 仅回执，不展示不轮询（2026-12-12 移除 `account_delete_status`） |
+| ST-02 提交删除 | `account_delete` | 已进契约（2026-12-21 v10 更新） | `{ password, deleteServer }` → `AccountDeleteResponse { taskId?, acceptedAt?, alreadyAccepted?, nonce? }` | 仅显式 `deleteServer=false` 可离线只清本地（不发请求、无 `taskId`/`nonce`）；`deleteServer=true` 先签名提交，受理≠完成，`done` 后才擦本地，两阶段进度期间经 `account_delete_status` 轮询（`POST /v1/account/delete/status`，凭 `(address, nonce)`，无需 access）；`deleteServer=true` 请求前离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级；受理响应含 `nonce`（重试复用同一 nonce）；`pending/running` 期间服务端拦截登录/刷新/鉴权/WS/会员/ASSN/push。详见[契约增量](account-report-v1-draft.md) |
 | ST-04 改密码 | `vault_change_password` | 已有 | `{ oldPassword, newPassword }` → `void` | 新密码不得等于自毁密码 |
 | ST-04 开启自毁 | `vault_enable_duress` | 已有 | `{ password, duressPassword }` → `void` | |
 | ST-04 关闭自毁 | `vault_disable_duress` | 已有（内核已实现，Android/iOS 壳已接线） | `{ password }` → `VaultStatus` | 不动生物识别 wrap；见 [v3 草案](v3-draft.md) 2.14 |
@@ -295,7 +298,8 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `account_delete` | `{ password, deleteServer }` | `{ taskId?, acceptedAt?, alreadyAccepted? }` | 已进契约（2026-12-12） | 默认 `deleteServer=false` 只清本地；true 时先签名提交再本地擦除；请求前离线只清本地，已发起后失败返回 `NETWORK` 不擦除（D11 已定）；`taskId` 仅回执，不展示不轮询；见[契约增量](account-report-v1-draft.md) |
+| `account_delete` | `{ password, deleteServer }` | `{ taskId?, acceptedAt?, alreadyAccepted?, nonce? }` | 已进契约（2026-12-21 v10 更新） | 仅显式 `deleteServer=false` 可离线只清本地；`true` 先签名提交、`done` 后才擦本地（两阶段），`deleteServer=true` 离线/门关返回 `NETWORK` 不擦本地、不静默降级；首次响应含 `nonce`、已受理命中返回该任务 `nonce`（`alreadyAccepted:true`）；状态查询见 `account_delete_status`（无请求参数 → `AccountDeleteStatusResponse`；凭据 `{ address, nonce }` 仅属 HTTP `POST /v1/account/delete/status` body），`pending/running` 期间服务端拦截，`done` 后才擦本地；见[契约增量](account-report-v1-draft.md) |
+| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | 已进契约（2026-12-21 v10，命令 61） | 状态查询（`pending/running/done/failed` 或本地 `unconfirmed`）；服务端端点 `POST /v1/account/delete/status` body `{address, nonce}`，`requiresAccess:false`，按 `(address, nonce)` 查最新 `accepted_at`，限流 120/min/IP，`no-store`；未知/不匹配 HTTP 404 由内核映射 `phase="unconfirmed"`（非命令错误）；两阶段删除期间轮询，`done` 后才擦本地 |
 
 ### 3.8 目录与设置扩展
 
@@ -421,7 +425,7 @@ interface PlatformAdapter {
 |---|---|---|
 | P0 | `conversations_list`、`messages_list`、`message_send`、`messages_ack` | 没有这些就没有可用的聊天闭环 |
 | P0 | `requests_list/accept/reject`、`report_submit`、`block_add/remove/list` | 审核与防骚扰闭环 |
-| P0 | `account_delete` | App Store 5.1.1(v) |
+| P0 | `account_delete`、`account_delete_status` | App Store 5.1.1(v)；两阶段删除与状态轮询（2026-12-21 v10） |
 | P1 | `membership_status`、`membership_submit_appstore`、`membership_purchase` | 会员与审核付费墙 |
 | P1 | `profile_get/set`、`peer_profile_get`、`contact_note_set` | 设置资料页、联系人展示与本地备注 |
 | P1 | `account_get` | 只保留会员/推送/未读聚合；资料已独立为 `profile_*` |
@@ -437,7 +441,7 @@ interface PlatformAdapter {
 | I1 | `requests_list` 是否并入 `conversations_list` | 决定首屏一次调用还是两次 |
 | I2 | `conversation_get` 是否必要 | 列表已带摘要时可省略 |
 | I3 | 图案移除后 `vault_verify_pattern` 的废弃方式 | 已定（2026-12-07）：v3 直接删除三条图案命令与 DTO（D11）；软锁改用 `vault_unlock_biometric` |
-| I4 | 删除账号是否允许离线排队 | 已定（2026-12-07）：离线只清本地；删服务端必须联网并先签名 |
+| I4 | 删除账号是否允许离线排队 | 已定（2026-12-21 更新）：仅显式 `deleteServer=false` 允许离线只清本地；`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级；删服务端必须联网并先签名（最早 2026-12-07 口径已被取代） |
 | I5 | `membership_manage` / `media_pick` 是否进 CoreClient | 架构分层 |
 | I6 | 媒体下载进度用事件还是 channel | 已定：两个进度事件；取消新增 `media_cancel`（2026-12-07） |
 | I7 | 通知预览/声音是否扩展 `settings_update` | 避免命令膨胀；语言不在此列，走 `core_init.locale` |
@@ -454,7 +458,7 @@ interface PlatformAdapter {
 | 产出 | 状态 | 说明 |
 |---|---|---|
 | 本文档（IPC 矩阵） | 建议 / 待确认 | S0a/P0 切片已进契约，其余仍为盘点 |
-| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 60 条（v2 为 22 条，D11 删除 3 条；媒体 4、导入校验 1、关闭自毁 1、消息 MVP 18、缓存 2、举报/删除 2、资料 4、会员 3、安全预览 2、地址校验 1 为新增） |
+| 现有命令盘点 | 已完成（文档） | 当前 TS 契约 61 条（v2 为 22 条，D11 删除 3 条；媒体 4、导入校验 1、关闭自毁 1、消息 MVP 18、缓存 2、举报/删除 2、资料 4、会员 3、安全预览 2、地址校验 1、账号删除状态查询 1 为新增） |
 | 图案命令删除 | 已实现（2026-12-07） | D11：命令与 DTO 已从 Rust/TS 双向契约删除，`CONTRACT_VERSION` 已升 3 |
 | 资料命令（昵称/头像/备注） | 已进契约（2026-12-14） | D12 修订：昵称随加密内层、头像预置池、备注仅本机；4 条命令已落 Rust/TS，内核与双端待接 |
 | 地址校验命令 | 已进契约（2026-12-16） | `address_validate` 已落 Rust/TS 契约、内核与 iOS 壳；Android 壳与 UI 待接；契约升 7、命令数 60 |

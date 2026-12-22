@@ -44,6 +44,7 @@ import androidx.webkit.WebViewFeature
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.fragment.app.FragmentActivity
 import java.lang.ref.WeakReference
 import java.security.KeyStore
@@ -90,8 +91,8 @@ object KeelPlatform {
     @Volatile
     private var activityRef: WeakReference<Activity>? = null
     /** Keeps FLAG_SECURE across an Activity recreate (font/display size). */
-    @Volatile
-    private var secureRequested = false
+    private val secureFlagState = SecureFlagState()
+    private const val SECURE_APPLY_TIMEOUT_MS = 2_000L
     @Volatile
     private var activePrompt: BiometricPrompt? = null
     @Volatile
@@ -261,10 +262,29 @@ object KeelPlatform {
         }
     }
 
+    /**
+     * Pre-draw replay called at the start of Activity.onCreate (before the
+     * WebView is created) so a recreated Activity never paints an export
+     * secret before FLAG_SECURE lands on its new window.
+     */
+    @JvmStatic
+    fun restoreSecure(activity: Activity) {
+        if (!secureFlagState.isRequested) return
+        if (!applySecure(activity, true)) {
+            Log.e("Keel", "FLAG_SECURE pre-draw replay failed")
+        }
+    }
+
     @JvmStatic
     fun attach(activity: Activity) {
         activityRef = WeakReference(activity)
-        applySecure(activity, secureRequested)
+        if (secureFlagState.isRequested) {
+            if (!applySecure(activity, true)) {
+                Log.e("Keel", "FLAG_SECURE attach replay failed")
+            }
+        } else {
+            applySecure(activity, false)
+        }
         // A recreated Activity dispatches its own insets; values from the old
         // window must not shape the new frame. The CSS variable keeps its
         // value until the next dispatch (the doc-start script covers reloads).
@@ -625,19 +645,64 @@ object KeelPlatform {
         }
     }
 
+    /**
+     * Applies FLAG_SECURE to the live window and returns true only after the
+     * window's attributes confirm the requested bit state. No live Activity,
+     * a finishing/destroyed Activity, a timeout or a window error returns
+     * false; `secureRequested` changes only on a confirmed success so a
+     * failed begin can be rolled back by the Rust core.
+     */
     @JvmStatic
-    fun setSecure(secure: Boolean) {
-        secureRequested = secure
-        val activity = activityRef?.get() ?: return
-        activity.runOnUiThread { applySecure(activity, secure) }
+    fun setSecure(secure: Boolean): Boolean {
+        val activity = activityRef?.get() ?: return false
+        if (activity.isFinishing || activity.isDestroyed) return false
+        return secureFlagState.commit(secure) { requested ->
+            applyOnLiveActivity(activity, requested)
+        }
     }
 
-    private fun applySecure(activity: Activity, secure: Boolean) {
-        if (secure) {
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    private fun applyOnLiveActivity(activity: Activity, secure: Boolean): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return applySecureIfCurrent(activity, secure)
         }
+        val latch = CountDownLatch(1)
+        val applied = AtomicBoolean(false)
+        val posted = mainHandler.post {
+            try {
+                applied.set(applySecureIfCurrent(activity, secure))
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!posted) return false
+        if (!latch.await(SECURE_APPLY_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return false
+        return applied.get()
+    }
+
+    private fun applySecureIfCurrent(activity: Activity, secure: Boolean): Boolean {
+        if (activityRef?.get() !== activity) return false
+        if (activity.isFinishing || activity.isDestroyed) return false
+        return applySecure(activity, secure)
+    }
+
+    private fun applySecure(activity: Activity, secure: Boolean): Boolean {
+        return try {
+            val flag = WindowManager.LayoutParams.FLAG_SECURE
+            if (secure) {
+                activity.window.addFlags(flag)
+            } else {
+                activity.window.clearFlags(flag)
+            }
+            val actual = (activity.window.attributes.flags and flag) != 0
+            actual == secure
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @JvmStatic
+    internal fun resetSecureForTest() {
+        secureFlagState.resetForTest()
     }
 
     @JvmStatic
@@ -1811,4 +1876,31 @@ internal fun decideClipboardClear(
         )
     }
     return ClipboardClearStep(clear = true, pending = null)
+}
+
+/** Pure secure-flag request state; unit-testable without Android framework. */
+internal class SecureFlagState {
+    @Volatile
+    private var requested = false
+
+    val isRequested: Boolean
+        get() = requested
+
+    @Synchronized
+    fun commit(secure: Boolean, apply: (Boolean) -> Boolean): Boolean {
+        val applied = try {
+            apply(secure)
+        } catch (_: Throwable) {
+            false
+        }
+        if (applied) {
+            requested = secure
+        }
+        return applied
+    }
+
+    @Synchronized
+    internal fun resetForTest() {
+        requested = false
+    }
 }

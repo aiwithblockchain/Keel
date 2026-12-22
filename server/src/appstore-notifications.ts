@@ -258,7 +258,11 @@ function normalizeTransaction(
 }
 
 function isMembershipConflict(error: unknown): boolean {
-  return error instanceof ApiError && error.code === "membership_conflict";
+  // membership_conflict = 归属冲突；conflict = pending/running 删除拦截（按 orphaned 处理）。
+  return (
+    error instanceof ApiError &&
+    (error.code === "membership_conflict" || error.code === "conflict")
+  );
 }
 
 type ApplyOutcome = "processed" | "orphaned" | "stale-renewal";
@@ -306,7 +310,12 @@ async function resolveAddress(
   if (address === null) return null;
 
   const account = await env.DB.prepare(
-    "SELECT address FROM accounts WHERE address = ?",
+    `SELECT a.address FROM accounts a
+      WHERE a.address = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM deletion_jobs d
+           WHERE d.address = a.address AND d.status IN ('pending', 'running')
+        )`,
   )
     .bind(address)
     .first<{ address: string }>();

@@ -26,15 +26,16 @@
 //! shared contract for the other implementations (the Android shell still
 //! falls back to it for an unknown kind).
 
-#[cfg(any(target_os = "ios", test))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 #[cfg(any(target_os = "ios", test))]
 use std::time::Instant;
 use std::time::Duration;
 
 use serde::{Serialize, Serializer};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::core::CoreState;
 
 /// Why the camera failed. The iOS shell only produces the frame timeout;
 /// `start_failed` stays in the shared contract for the other implementations
@@ -555,6 +556,83 @@ impl Default for SessionSlot {
 }
 
 static ACTIVE: std::sync::OnceLock<Arc<SessionSlot>> = std::sync::OnceLock::new();
+static VAULT_LOCKED: AtomicBool = AtomicBool::new(false);
+static LOCK_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Serializes host tests that touch the process-global scanner lock flag so a
+/// concurrent core test cannot race a lock/unlock transition assertion.
+#[cfg(test)]
+static TEST_SERIAL: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+thread_local! {
+    static TEST_SERIAL_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) struct ScannerTestSerial {
+    guard: Option<MutexGuard<'static, ()>>,
+    owns_serial: bool,
+}
+
+#[cfg(test)]
+impl Drop for ScannerTestSerial {
+    fn drop(&mut self) {
+        if self.owns_serial {
+            TEST_SERIAL_HELD.with(|held| held.set(false));
+            self.guard = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_serial() -> ScannerTestSerial {
+    if TEST_SERIAL_HELD.with(|held| held.get()) {
+        return ScannerTestSerial {
+            guard: None,
+            owns_serial: false,
+        };
+    }
+    let guard = TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    TEST_SERIAL_HELD.with(|held| held.set(true));
+    ScannerTestSerial {
+        guard: Some(guard),
+        owns_serial: true,
+    }
+}
+
+fn with_test_serial<R>(action: impl FnOnce() -> R) -> R {
+    #[cfg(test)]
+    {
+        let _serial = test_serial();
+        action()
+    }
+    #[cfg(not(test))]
+    {
+        action()
+    }
+}
+
+/// Locks scanner starts/torch for a vault lock or invalidation. Callers stop
+/// any running session silently as part of the same transition.
+pub fn lock_vault() {
+    with_test_serial(|| {
+        LOCK_GEN.fetch_add(1, Ordering::SeqCst);
+        VAULT_LOCKED.store(true, Ordering::SeqCst);
+    });
+}
+
+/// Clears the scanner lock after a normal unlock or a successful re-login.
+pub fn unlock_vault() {
+    with_test_serial(|| {
+        VAULT_LOCKED.store(false, Ordering::SeqCst);
+    });
+}
+
+pub fn is_locked() -> bool {
+    VAULT_LOCKED.load(Ordering::SeqCst)
+}
 
 /// The process-wide slot the commands and safety boundaries share.
 pub fn active() -> &'static Arc<SessionSlot> {
@@ -612,7 +690,13 @@ mod imp {
 /// Scanner support as `(supported, torch)`, matching the Android shell's flat
 /// tuple. Read-only and shell-local: it is not part of the shared core contract.
 #[tauri::command]
-pub fn scan_capabilities(app: tauri::AppHandle) -> (bool, bool) {
+pub fn scan_capabilities(
+    app: tauri::AppHandle,
+    state: State<'_, CoreState>,
+) -> (bool, bool) {
+    if state.command_blocked("scan_capabilities") || is_locked() {
+        return (false, false);
+    }
     imp::capabilities(&app)
 }
 
@@ -628,12 +712,33 @@ static START_GATE: Mutex<()> = Mutex::new(());
 /// the bounded teardown wait are not async work.
 #[tauri::command]
 pub async fn scan_start(app: tauri::AppHandle) -> bool {
+    let (blocked, core) = {
+        let state = app.state::<CoreState>();
+        (
+            state.command_blocked("scan_start") || is_locked(),
+            state.inner().clone(),
+        )
+    };
+    if blocked {
+        return false;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if core.command_blocked("scan_start") || is_locked() {
+            return false;
+        }
         let _gate = START_GATE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        imp::start(&app)
+        if is_locked() {
+            return false;
+        }
+        let started = imp::start(&app);
+        if started && is_locked() {
+            stop_silently(StopSource::Lock);
+            return false;
+        }
+        started
     })
     .await
     .unwrap_or(false)
@@ -641,14 +746,20 @@ pub async fn scan_start(app: tauri::AppHandle) -> bool {
 
 /// Stops the camera silently: the overlay is going away, so no event follows.
 #[tauri::command]
-pub fn scan_stop() {
+pub fn scan_stop(state: State<'_, CoreState>) {
+    if state.command_blocked("scan_stop") {
+        return;
+    }
     active().stop_silently(StopSource::Ui);
 }
 
 /// Torch for the installed session. `false` means no torch, no session, or a
 /// failed configuration call.
 #[tauri::command]
-pub async fn scan_torch(on: bool) -> bool {
+pub async fn scan_torch(on: bool, app: tauri::AppHandle) -> bool {
+    if app.state::<CoreState>().command_blocked("scan_torch") || is_locked() {
+        return false;
+    }
     tauri::async_runtime::spawn_blocking(move || imp::set_torch(on))
         .await
         .unwrap_or(false)
@@ -1091,5 +1202,28 @@ mod tests {
         // in-place tracking from the empty frame.
         assert_eq!(diff.accept(Vec::new()), Some(Vec::new()));
         assert_eq!(diff.accept(Vec::new()), None);
+    }
+
+    #[test]
+    fn lock_vault_unlock_vault_state_and_generation_are_processed() {
+        let _serial = test_serial();
+        unlock_vault();
+        assert!(!is_locked());
+        let generation = LOCK_GEN.load(Ordering::SeqCst);
+        lock_vault();
+        assert!(is_locked());
+        assert_eq!(LOCK_GEN.load(Ordering::SeqCst), generation + 1);
+        // A second lock is still idempotent on the lock state but advances the
+        // generation so an in-flight start sees a newer fence.
+        lock_vault();
+        assert!(is_locked());
+        assert_eq!(LOCK_GEN.load(Ordering::SeqCst), generation + 2);
+        unlock_vault();
+        assert!(!is_locked());
+        assert_eq!(LOCK_GEN.load(Ordering::SeqCst), generation + 2);
+        lock_vault();
+        assert!(is_locked());
+        unlock_vault();
+        assert!(!is_locked());
     }
 }

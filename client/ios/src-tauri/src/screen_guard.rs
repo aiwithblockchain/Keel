@@ -1,11 +1,11 @@
 //! iOS screen privacy guard: an opaque cover over the whole window while the
 //! app is resigning active (app switcher snapshots) or while the screen is
-//! being captured during mnemonic preview.
+//! being captured during a mnemonic or export preview.
 //!
 //! Requirements: background/app-switcher snapshots must never show a frame of
-//! content, and a captured screen must not show the recovery phrase. Hardware
-//! screenshots cannot be intercepted on iOS, so no post-hoc detection is
-//! offered.
+//! content, and a captured screen must not show a recovery phrase or exported
+//! key. Hardware screenshots cannot be intercepted on iOS, so no post-hoc
+//! detection is offered.
 //!
 //! The guard is app-wide (onboarding, locked and unlocked) and fails closed:
 //! when the cover cannot be built, the snapshot still happens without it only
@@ -13,13 +13,15 @@
 
 use std::sync::{Arc, OnceLock};
 
-/// Returns whether the vault is currently showing a mnemonic preview.
+/// Returns whether the vault is currently showing a guarded preview
+/// (mnemonic or export).
 pub type PreviewProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 
 static PREVIEW_PROBE: OnceLock<PreviewProbe> = OnceLock::new();
 
-/// Installs the observers once, after the Tauri app is set up. Must be called
-/// on the main thread; the work is scheduled onto the main queue regardless.
+/// Installs the observers once, after the Tauri app is set up. On iOS a call
+/// already on the main thread installs synchronously; otherwise the work is
+/// scheduled onto the main queue.
 pub fn install(probe: PreviewProbe) {
     let _ = PREVIEW_PROBE.set(probe);
     imp::install();
@@ -29,6 +31,17 @@ pub fn install(probe: PreviewProbe) {
 /// from any thread: the UIKit work is dispatched to the main queue.
 pub fn refresh() {
     imp::refresh();
+}
+
+/// Confirms the screen guard is installed and live before export plaintext is
+/// accepted or released. On iOS this requires the observers to be registered
+/// on the main thread, evaluates the cover synchronously on the main thread,
+/// and, while the screen is captured, requires an opaque cover attached to a
+/// live window. A missing probe/observer/window or failed evaluation returns
+/// `false` so the shell fails closed. Host builds mirror the Android test
+/// platform stub and report ready.
+pub fn confirm_export_guard() -> bool {
+    imp::confirm_export_guard()
 }
 
 /// Arms the foreground hold and returns its id. Call before the cover is
@@ -60,6 +73,11 @@ fn previewing() -> bool {
     PREVIEW_PROBE.get().map(|probe| probe()).unwrap_or(false)
 }
 
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn probe_ready() -> bool {
+    PREVIEW_PROBE.get().is_some()
+}
+
 /// The cover policy, kept pure so it is testable off-device.
 ///
 /// `shielded` is set from will-resign-active to did-become-active, so the app
@@ -69,7 +87,12 @@ fn previewing() -> bool {
 /// refuses to show the recovery phrase while the screen is being recorded or
 /// mirrored.
 #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
-pub fn cover_visible(shielded: bool, holding: bool, captured: bool, previewing: bool) -> bool {
+pub fn cover_visible(
+    shielded: bool,
+    holding: bool,
+    captured: bool,
+    previewing: bool,
+) -> bool {
     shielded || holding || (captured && previewing)
 }
 
@@ -165,7 +188,9 @@ fn settle_release(state: &std::sync::atomic::AtomicU64, hold_id: u64) -> bool {
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::ptr::NonNull;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use block2::RcBlock;
     use objc2::rc::Retained;
@@ -182,8 +207,8 @@ mod imp {
     };
 
     use super::{
-        arm_hold, cover_visible, hold_id_of, previewing, settle_keep, settle_release,
-        HOLD_ID_MASK,
+        arm_hold, cover_visible, hold_id_of, previewing, probe_ready, settle_keep,
+        settle_release, HOLD_ID_MASK,
     };
     use crate::log::log_line;
 
@@ -201,6 +226,11 @@ mod imp {
         /// Last evaluated screen-capture state, logged on change.
         static CAPTURED: Cell<bool> = const { Cell::new(false) };
     }
+
+    /// Set only after the main thread registered the notification observers.
+    /// Export begin/confirmation read this fail-closed: an uninstalled or
+    /// not-yet-installed guard must never accept plaintext.
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
 
     /// Packed hold state: 0 while no foreground hold is active; otherwise the
     /// id of the cycle that owns it plus the keep pin bit. Atomic: the shell
@@ -228,6 +258,10 @@ mod imp {
     }
 
     pub fn install() {
+        if MainThreadMarker::new().is_some() {
+            install_on_main();
+            return;
+        }
         let block = RcBlock::new(install_on_main);
         // SAFETY: `mainQueue` is process-wide; the block only runs on the main
         // thread, which is where UIKit state is touched.
@@ -238,6 +272,49 @@ mod imp {
         let block = RcBlock::new(evaluate);
         // SAFETY: same as `install`; `evaluate` asserts the main thread.
         unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+    }
+
+    /// Synchronous protection-layer confirmation for export begin/start/finish.
+    /// On the main thread it evaluates directly; off-main it dispatches to the
+    /// main queue (never while holding the core preview mutex) and waits with a
+    /// bounded timeout. Any failure/timeout returns `false`.
+    pub fn confirm_export_guard() -> bool {
+        if !probe_ready() || !INSTALLED.load(Ordering::SeqCst) {
+            return false;
+        }
+        if MainThreadMarker::new().is_some() {
+            return confirm_export_guard_on_main();
+        }
+        let (tx, rx) = mpsc::channel();
+        let block = RcBlock::new(move || {
+            let _ = tx.send(confirm_export_guard_on_main());
+        });
+        // SAFETY: same as `refresh`; the block only reads UIKit on the main
+        // thread and sends the boolean through the channel.
+        unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+    }
+
+    #[allow(deprecated)]
+    fn confirm_export_guard_on_main() -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        evaluate();
+        if !previewing() {
+            return false;
+        }
+        let windows = UIApplication::sharedApplication(mtm).windows();
+        if windows.is_empty() {
+            log_line("keel: export guard confirmation failed: no live window");
+            return false;
+        }
+        let captured = CAPTURED.with(|captured| captured.get());
+        if captured && !COVER.with(|cover| cover.borrow().is_some()) {
+            log_line("keel: export guard confirmation failed: captured window uncovered");
+            return false;
+        }
+        true
     }
 
     /// Arms a hold and returns its id. A lock decision is the only reason to
@@ -310,6 +387,9 @@ mod imp {
             crate::log::log_line("keel: screen guard skipped outside the main thread");
             return;
         };
+        if INSTALLED.load(Ordering::SeqCst) {
+            return;
+        }
         let center = NSNotificationCenter::defaultCenter();
         // SAFETY: the notification name constants are immutable framework
         // statics; reading them copies the reference.
@@ -321,6 +401,7 @@ mod imp {
         observe(&center, captured, Handler::CapturedChanged);
         // The app may already be backgrounded or captured when setup runs.
         evaluate();
+        INSTALLED.store(true, Ordering::SeqCst);
     }
 
     fn observe(center: &NSNotificationCenter, name: &NSNotificationName, handler: Handler) {
@@ -459,6 +540,10 @@ mod imp {
 
     pub fn refresh() {}
 
+    pub fn confirm_export_guard() -> bool {
+        true
+    }
+
     pub fn hold() -> u64 {
         0
     }
@@ -479,12 +564,17 @@ mod tests {
 
     #[test]
     fn the_cover_follows_the_shield_and_capture_rules() {
-        assert!(!cover_visible(false, false, false, false));
+        assert!(
+            !cover_visible(false, false, false, false),
+            "ordinary page without shield, hold or captured preview must stay uncovered"
+        );
         assert!(
             cover_visible(true, false, false, false),
             "resign-active must always cover, even before the snapshot"
         );
         assert!(cover_visible(true, false, false, true));
+        assert!(cover_visible(true, false, true, false));
+        assert!(cover_visible(true, false, true, true));
         assert!(
             !cover_visible(false, false, true, false),
             "capture alone must not cover an ordinary page"
@@ -493,6 +583,23 @@ mod tests {
             cover_visible(false, false, true, true),
             "a captured recovery phrase must be blocked"
         );
+        assert!(
+            !cover_visible(false, false, false, true),
+            "an uncaptured preview must not be covered by the capture rule"
+        );
+    }
+
+    #[test]
+    fn an_invalidated_unlocked_page_without_shield_hold_or_preview_is_not_covered() {
+        // Regression for the 4409 lock/session-ended screen: the black cover
+        // stays off when no shield, hold or captured preview is active.
+        assert!(!cover_visible(false, false, false, false));
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn host_confirmation_mirrors_the_platform_stub() {
+        assert!(super::confirm_export_guard());
     }
 
     #[test]

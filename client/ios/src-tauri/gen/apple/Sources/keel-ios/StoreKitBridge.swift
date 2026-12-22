@@ -91,6 +91,63 @@ private func encodeJSON<T: Encodable>(_ value: T) -> String? {
     return text
 }
 
+/// Redacted StoreKit diagnostics: stage names, enums, booleans, counts and
+/// elapsed milliseconds only — never transaction ids, receipts, tokens or raw
+/// error descriptions.
+private func iapLog(_ message: String) {
+    NSLog("%@", "keel-ios: iap \(message)")
+}
+
+private func iapElapsedMs(since start: Date) -> Int {
+    max(0, Int(Date().timeIntervalSince(start) * 1000))
+}
+
+private func iapPlanLabel(_ productId: String) -> String {
+    switch productId {
+    case "keel.membership.quarterly":
+        return "quarterly"
+    case "keel.membership.annual":
+        return "annual"
+    default:
+        return "unknown"
+    }
+}
+
+@available(iOS 16.0, *)
+private func iapEnvironmentLabel(_ environment: AppStore.Environment) -> String {
+    switch environment {
+    case .xcode:
+        return "Xcode"
+    case .sandbox:
+        return "Sandbox"
+    case .production:
+        return "Production"
+    default:
+        return "Unknown"
+    }
+}
+
+private func iapVerificationErrorLabel(
+    _ error: VerificationResult<Transaction>.VerificationError
+) -> String {
+    switch error {
+    case .revokedCertificate:
+        return "revoked_certificate"
+    case .invalidCertificateChain:
+        return "invalid_certificate_chain"
+    case .invalidDeviceVerification:
+        return "invalid_device_verification"
+    case .invalidEncoding:
+        return "invalid_encoding"
+    case .invalidSignature:
+        return "invalid_signature"
+    case .missingRequiredProperties:
+        return "missing_required_properties"
+    @unknown default:
+        return "unknown"
+    }
+}
+
 /// Copies `json` into a temporary C string, invokes the Rust callback, and
 /// frees the copy after the callback returns (Rust copies the payload before
 /// returning). `nil` signals a bridge encoding failure to Rust.
@@ -246,21 +303,25 @@ private final class ListenerState {
                 switch update {
                 case .verified(let transaction):
                     PendingTransactionStore.shared.add(transaction)
-                case .unverified(_, _):
+                    iapLog("stage=sk_updates_seen count=1")
+                case .unverified(_, let error):
                     // Failure closed: an unverified update never stows a
                     // transaction for submission.
-                    break
+                    iapLog("stage=sk_updates_unverified reason=\(iapVerificationErrorLabel(error))")
                 }
             }
         }
         Task.detached(priority: .background) {
             // Seed any transaction left unfinished by an earlier process;
             // pending drains also re-read Transaction.unfinished for retry.
+            var seen = 0
             for await result in Transaction.unfinished {
                 if case .verified(let transaction) = result {
                     PendingTransactionStore.shared.add(transaction)
+                    seen += 1
                 }
             }
+            iapLog("stage=sk_unfinished_seen count=\(seen)")
         }
     }
 }
@@ -337,12 +398,16 @@ func keelStoreKitPurchase(
     let productId = productIdPointer.map { String(cString: $0) } ?? ""
     let token = tokenPointer.map { String(cString: $0) } ?? ""
     ensureUpdatesListener()
+    let started = Date()
+    iapLog("stage=sk_purchase_start plan=\(iapPlanLabel(productId))")
 
     guard !productId.isEmpty else {
+        iapLog("stage=sk_purchase_result result=failed elapsed_ms=\(iapElapsedMs(since: started))")
         sendFailure(callback, context, code: "invalid_product")
         return
     }
     guard let uuid = UUID(uuidString: token) else {
+        iapLog("stage=sk_purchase_result result=failed elapsed_ms=\(iapElapsedMs(since: started))")
         sendFailure(callback, context, code: "invalid_token")
         return
     }
@@ -350,10 +415,12 @@ func keelStoreKitPurchase(
     Task {
         do {
             guard let product = try await Product.products(for: [productId]).first else {
+                iapLog("stage=sk_purchase_result result=failed elapsed_ms=\(iapElapsedMs(since: started))")
                 sendFailure(callback, context, code: "product_not_found")
                 return
             }
             guard product.type == .autoRenewable, product.subscription != nil else {
+                iapLog("stage=sk_purchase_result result=failed elapsed_ms=\(iapElapsedMs(since: started))")
                 sendFailure(callback, context, code: "invalid_product")
                 return
             }
@@ -362,6 +429,21 @@ func keelStoreKitPurchase(
             case .success(let verification):
                 switch verification {
                 case .verified(let transaction):
+                    let expired: Bool = {
+                        guard let expiration = transaction.expirationDate else {
+                            return false
+                        }
+                        return expiration <= Date()
+                    }()
+                    let environmentLabel: String
+                    if #available(iOS 16.0, *) {
+                        environmentLabel = iapEnvironmentLabel(transaction.environment)
+                    } else {
+                        environmentLabel = "Unknown"
+                    }
+                    iapLog(
+                        "stage=sk_purchase_verified env=\(environmentLabel) revoked=\(transaction.revocationDate != nil) expired=\(expired)"
+                    )
                     // Deliberately not finished here: Rust finishes only after
                     // the server outcome is recorded (or the id is durably
                     // staged), so a kill/cancel before that cannot lose a paid
@@ -371,26 +453,33 @@ func keelStoreKitPurchase(
                         transactionId: String(transaction.id),
                         originalTransactionId: String(transaction.originalID)
                     )
+                    iapLog("stage=sk_purchase_result result=purchased elapsed_ms=\(iapElapsedMs(since: started))")
                     sendSuccess(callback, context, payload)
-                case .unverified(_, _):
+                case .unverified(_, let error):
+                    iapLog("stage=sk_purchase_unverified reason=\(iapVerificationErrorLabel(error))")
+                    iapLog("stage=sk_purchase_result result=failed elapsed_ms=\(iapElapsedMs(since: started))")
                     sendFailure(callback, context, code: "verification_failed")
                 }
             case .pending:
+                iapLog("stage=sk_purchase_result result=pending elapsed_ms=\(iapElapsedMs(since: started))")
                 sendSuccess(
                     callback,
                     context,
                     BridgePurchaseResult(result: "pending", transactionId: nil, originalTransactionId: nil)
                 )
             case .userCancelled:
+                iapLog("stage=sk_purchase_result result=cancelled elapsed_ms=\(iapElapsedMs(since: started))")
                 sendSuccess(
                     callback,
                     context,
                     BridgePurchaseResult(result: "cancelled", transactionId: nil, originalTransactionId: nil)
                 )
             @unknown default:
+                iapLog("stage=sk_purchase_result result=failed elapsed_ms=\(iapElapsedMs(since: started))")
                 sendFailure(callback, context, code: "purchase_failed")
             }
         } catch {
+            iapLog("stage=sk_purchase_result result=failed elapsed_ms=\(iapElapsedMs(since: started))")
             sendFailure(callback, context, code: "purchase_failed")
         }
     }
@@ -488,6 +577,7 @@ func keelStoreKitPending(
             }
         }
         PendingTransactionStore.shared.markDelivered(seen)
+        iapLog("stage=sk_pending_yield count=\(transactions.count)")
         let payload = transactions.map {
             BridgePendingTransaction(
                 transactionId: String($0.id),
@@ -569,15 +659,19 @@ func keelStoreKitFinish(
     let identifier = identifierPointer.map { String(cString: $0) } ?? ""
     let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, trimmed.count <= 64 else {
+        iapLog("stage=sk_finish_result finished=false target=invalid")
         sendFailure(callback, context, code: "invalid_transaction")
         return
     }
     guard let kind = FinishTargetKind(rawValue: targetKindRaw) else {
+        iapLog("stage=sk_finish_result finished=false target=invalid")
         sendFailure(callback, context, code: "invalid_transaction")
         return
     }
+    let target = kind == .transaction ? "transaction" : "original"
     Task {
         let finished = await finishStoreKitTransaction(trimmed, kind)
+        iapLog("stage=sk_finish_result finished=\(finished) target=\(target)")
         sendSuccess(callback, context, BridgeFinishResult(finished: finished))
     }
 }

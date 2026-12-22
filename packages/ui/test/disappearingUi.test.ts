@@ -15,7 +15,7 @@ test("KeelApp derives vaultInteractive from vaultUi and threads it to ChatScreen
   // unlocked and no hard/soft/failed lock.
   assert.match(
     keel,
-    /const unlockedNow = isNetworkGateUnlocked\(\{\s*bootReady: boot === "ready",\s*vaultState: vaultUi\.vault,\s*locked: vaultUi\.lock !== null,\s*\}\);/,
+    /const unlockedNow =\s*!sessionInvalidated &&\s*!deleteGateBlocking &&\s*isNetworkGateUnlocked\(\{\s*bootReady: boot === "ready",\s*vaultState: vaultUi\.vault,\s*locked: vaultUi\.lock !== null,\s*\}\);/,
   );
   assert.match(keel, /<AppTabs[\s\S]*?vaultInteractive=\{unlockedNow\}[\s\S]*?\/>/);
   // AppTabs accepts it fail-closed and forwards it into ChatScreen.

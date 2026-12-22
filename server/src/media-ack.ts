@@ -13,7 +13,7 @@
 import type { AccessContext } from "./auth";
 import type { Env } from "./config";
 import { base64UrlDecode } from "./encoding";
-import { invalidRequest } from "./errors";
+import { invalidRequest, unauthorized } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
 
 const MEDIA_ID_BYTES = 32;
@@ -22,6 +22,26 @@ const ACK_MAX_IDS = 200;
 const ACK_BATCH_SIZE = 90;
 /** tombstone 多行 VALUES 每行 4 个绑定（state 为字面量）→ 20 行/语句，取 18 留余量。 */
 const TOMBSTONE_BATCH_SIZE = 18;
+
+/** 写行原子守卫：actor 账号存在且无 active（pending/running）删除任务。 */
+const ACTOR_WRITE_GUARD = `EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+  AND NOT EXISTS (
+    SELECT 1 FROM deletion_jobs
+     WHERE address = ? AND status IN ('pending', 'running')
+  )`;
+
+async function actorWriteAllowed(env: Env, address: string): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT EXISTS (SELECT 1 FROM accounts WHERE address = ?) AS account_exists,
+            EXISTS (
+              SELECT 1 FROM deletion_jobs
+               WHERE address = ? AND status IN ('pending', 'running')
+            ) AS deleting`,
+  )
+    .bind(address, address)
+    .first<{ account_exists: number; deleting: number }>();
+  return (row?.account_exists ?? 0) === 1 && (row?.deleting ?? 0) === 0;
+}
 
 interface AckRow {
   media_id: string;
@@ -109,14 +129,23 @@ export async function handleMediaAck(
   if (owned.length > 0) {
     const statements: D1PreparedStatement[] = [];
     for (const batch of chunk(owned, TOMBSTONE_BATCH_SIZE)) {
-      const values = batch.map(() => "(?, 'acked', ?, ?, ?)").join(", ");
+      const values = batch.map(() => "(?, ?)").join(", ");
       statements.push(
         env.DB.prepare(
-          `INSERT INTO media_tombstones
+          `WITH v(media_id, expires_at) AS (VALUES ${values})
+           INSERT INTO media_tombstones
              (media_id, state, acked_at, expires_at, updated_at)
-           VALUES ${values}
+           SELECT v.media_id, 'acked', ?, v.expires_at, ?
+             FROM v
+            WHERE ${ACTOR_WRITE_GUARD}
            ON CONFLICT(media_id) DO NOTHING`,
-        ).bind(...batch.flatMap((row) => [row.media_id, now, row.expires_at, now])),
+        ).bind(
+          ...batch.flatMap((row) => [row.media_id, row.expires_at]),
+          now,
+          now,
+          auth.address,
+          auth.address,
+        ),
       );
     }
     for (const batch of chunk(owned, ACK_BATCH_SIZE)) {
@@ -126,26 +155,37 @@ export async function handleMediaAck(
           `DELETE FROM media_objects
             WHERE media_id IN (${placeholders})
               AND (owner = ? OR recipient = ?)
-              AND state <> 'expired'`,
+              AND state <> 'expired'
+              AND ${ACTOR_WRITE_GUARD}`,
         ).bind(
           ...batch.map((row) => row.media_id),
+          auth.address,
+          auth.address,
           auth.address,
           auth.address,
         ),
       );
     }
-    await env.DB.batch(statements);
-
-    // R2 删除 best-effort：失败只靠 cron/生命周期兜底，不回滚 D1。
-    await Promise.all(
-      owned.map(async (row) => {
-        try {
-          await env.MEDIA.delete(`m/${row.media_id}`);
-        } catch {
-          // best-effort。
-        }
-      }),
+    const results = await env.DB.batch(statements);
+    if (!(await actorWriteAllowed(env, auth.address))) {
+      throw unauthorized();
+    }
+    const writeChanges = results.reduce(
+      (sum, result) => sum + (result.meta.changes ?? 0),
+      0,
     );
+    if (writeChanges > 0) {
+      // R2 删除 best-effort：失败只靠 cron/生命周期兜底，不回滚 D1。
+      await Promise.all(
+        owned.map(async (row) => {
+          try {
+            await env.MEDIA.delete(`m/${row.media_id}`);
+          } catch {
+            // best-effort。
+          }
+        }),
+      );
+    }
   }
 
   return jsonResponse({

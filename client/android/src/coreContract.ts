@@ -22,6 +22,8 @@ export const REQUIRED_CORE_MEMBERS = [
   "networkEnable",
   "networkProbe",
   "openExternal",
+  "pushStatus",
+  "pushSetEnabled",
   "blockAdd",
   "relationsSync",
   "membershipStatus",

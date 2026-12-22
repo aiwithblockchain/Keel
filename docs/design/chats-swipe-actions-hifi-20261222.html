@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-platform="ios">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 对话列表左滑操作高保真（2026-12-22）</title>
+<style>
+  :root {
+    --bg: #0B1220;
+    --surface: #111C2E;
+    --surface-2: #16243A;
+    --surface-3: #1C2C44;
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --text: #E9F4F2;
+    --text-body: #C5D6D6;
+    --text-muted: #8FA6AD;
+    --text-faint: #70878E;
+    --signal: #5EEAD4;
+    --signal-ink: #08251F;
+    --signal-soft: rgba(94, 234, 212, 0.12);
+    --signal-line: rgba(94, 234, 212, 0.36);
+    --danger: #F87171;
+    --danger-solid: #F87171;
+    --on-danger: #0B1220;
+    --danger-ink: #FECACA;
+    --danger-bg: rgba(248, 113, 113, 0.13);
+    --danger-line: rgba(248, 113, 113, 0.36);
+    --warn: #F0B45A;
+    --warn-bg: rgba(240, 180, 90, 0.11);
+    --warn-line: rgba(240, 180, 90, 0.38);
+    --scrim: rgba(11, 18, 32, 0.76);
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+    --focus: #5EEAD4;
+    --act-w: 62px;
+  }
+  html[data-theme="light"] {
+    --bg: #F4F8F7;
+    --surface: #FFFFFF;
+    --surface-2: #EEF5F4;
+    --surface-3: #E3EEEC;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.22);
+    --text: #0B1220;
+    --text-body: #33464E;
+    --text-muted: #5E737A;
+    --text-faint: #6C7E85;
+    --signal: #14B8A6;
+    --signal-ink: #FFFFFF;
+    --signal-soft: rgba(20, 184, 166, 0.10);
+    --signal-line: rgba(11, 110, 102, 0.34);
+    --danger: #B42318;
+    --danger-solid: #B42318;
+    --on-danger: #FFFFFF;
+    --danger-ink: #8F1C13;
+    --danger-bg: #FDECEA;
+    --danger-line: rgba(180, 35, 24, 0.34);
+    --warn: #946200;
+    --warn-bg: #FFF7E8;
+    --warn-line: #E9CC95;
+    --scrim: rgba(11, 18, 32, 0.42);
+    --shadow: 0 20px 60px rgba(11, 18, 32, 0.18);
+    --focus: #0B6E66;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  html[data-lang="zh"] .en { display: none; }
+  html[data-lang="en"] .zh { display: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  header {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    backdrop-filter: blur(12px);
+  }
+  header strong { font-size: 14px; letter-spacing: 0.01em; }
+  header .meta { font-size: 12px; color: var(--text-muted); margin-right: auto; }
+  .toolbar { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+  .group button, .state-tabs button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 999px; padding: 6px 11px; font: inherit; font-size: 12px; cursor: pointer; min-height: 34px;
+  }
+  .group button[aria-pressed="true"], .state-tabs button[aria-selected="true"] {
+    border-color: var(--signal); color: var(--signal); background: var(--signal-soft); font-weight: 650;
+  }
+  main { max-width: 1220px; margin: 0 auto; padding: 28px 24px 64px; }
+  .hero h1 { margin: 0 0 10px; font-size: 32px; line-height: 1.2; letter-spacing: -0.01em; }
+  .hero p { margin: 0; max-width: 920px; color: var(--text-body); font-size: 14px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .pill { border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; font-size: 11px; color: var(--text-muted); }
+  .pill.signal { border-color: var(--signal-line); color: var(--signal); background: var(--signal-soft); }
+  .pill.danger { border-color: var(--danger-line); color: var(--danger-ink); background: var(--danger-bg); }
+  .pill.warn { border-color: var(--warn-line); color: var(--warn); background: var(--warn-bg); }
+  h2.section-title { margin: 34px 0 8px; font-size: 20px; }
+  .section-lede { margin: 0 0 14px; font-size: 13px; color: var(--text-muted); max-width: 900px; }
+  .state-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0 18px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 30px; align-items: start; }
+  @media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .mock-badge {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--warn);
+    border: 1px dashed var(--warn-line); background: var(--warn-bg); border-radius: 999px; padding: 4px 10px;
+  }
+  .phone {
+    width: 392px; max-width: 100%; border-radius: 46px; padding: 9px;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--surface) 72%, var(--text) 8%), var(--surface));
+    border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .screen {
+    width: 100%; height: 844px; background: var(--bg); border-radius: 37px; overflow: hidden;
+    position: relative; display: flex; flex-direction: column;
+  }
+  .statusbar {
+    height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 22px; font-size: 12px; font-weight: 650; background: var(--bg); color: var(--text);
+    position: relative; z-index: 2;
+  }
+  .statusbar .island { width: 92px; height: 24px; background: #05070d; border-radius: 999px; }
+  html[data-theme="light"] .statusbar .island { background: #0B1220; }
+  html[data-platform="android"] .statusbar .island { width: 18px; height: 18px; border-radius: 50%; }
+  .status-right { display: flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: 0.02em; color: var(--text-muted); }
+  .status-right .bars { display: flex; align-items: flex-end; gap: 2px; height: 10px; }
+  .status-right .bars i { display: block; width: 2.5px; background: currentColor; border-radius: 1px; }
+  .status-right .bars i:nth-child(1) { height: 4px; }
+  .status-right .bars i:nth-child(2) { height: 6px; }
+  .status-right .bars i:nth-child(3) { height: 8px; }
+  .status-right .bars i:nth-child(4) { height: 10px; }
+  .status-right .batt { width: 20px; height: 10px; border: 1px solid currentColor; border-radius: 3px; padding: 1px; }
+  .status-right .batt i { display: block; width: 70%; height: 100%; background: currentColor; border-radius: 1px; }
+  .app-head {
+    flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 16px 10px;
+    border-bottom: 1px solid var(--line); background: var(--bg); position: relative; z-index: 2;
+  }
+  .app-head h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; flex: 1; }
+  .icon-btn {
+    width: 40px; height: 40px; border-radius: 12px; border: 1px solid transparent;
+    display: grid; place-items: center; color: var(--text-body); background: transparent;
+  }
+  .icon-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .header-cta {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 11px;
+    border: 1px solid var(--signal-line); border-radius: 999px; color: var(--signal); background: var(--signal-soft);
+    font-size: 12px; font-weight: 650;
+  }
+  .header-cta svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+  .content { flex: 1; min-height: 0; overflow: hidden; padding: 8px 16px 0; position: relative; z-index: 1; }
+  .list { display: flex; flex-direction: column; }
+  .swipe-row { position: relative; overflow: hidden; margin: 0 -16px; }
+  .row-surface {
+    position: relative; z-index: 1; display: flex; align-items: center; gap: 12px;
+    width: 100%; padding: 12px 16px; border-bottom: 1px solid var(--line);
+    background: var(--bg); transition: transform 0.22s cubic-bezier(.2,.8,.2,1);
+  }
+  .swipe-row:first-child .row-surface { border-top: 0; }
+  .avatar {
+    flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%;
+    display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--line);
+    color: var(--text); font-size: 14px; font-weight: 650; letter-spacing: 0.01em;
+  }
+  .avatar.alt-1 { background: var(--signal-soft); color: var(--signal); border-color: var(--signal-line); }
+  .avatar.alt-2 { background: var(--surface-3); color: var(--text-body); }
+  .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .row-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; font-weight: 600; }
+  .row-name-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .pin-mark { flex: 0 0 auto; width: 13px; height: 13px; color: var(--text-muted); }
+  .pin-mark svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; display: block; }
+  .row-sub { min-height: 17px; font-size: 12px; color: var(--text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .row.unread .row-name { font-weight: 700; }
+  .row.unread .row-sub { color: var(--text); }
+  .row.marked .row-name { font-weight: 650; }
+  .row-meta { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+  .row-meta .time { font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .unread-badge {
+    min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--signal); color: var(--signal-ink); font-size: 10px; font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .mark-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--signal); display: inline-block; }
+  .row-actions { position: absolute; z-index: 0; top: 0; right: 0; bottom: 0; display: flex; }
+  .act {
+    width: var(--act-w); border: 0; padding: 6px 2px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 5px; font: inherit; color: var(--text);
+    background: var(--surface-2); border-left: 1px solid var(--line);
+  }
+  .act svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .act span { font-size: 11px; line-height: 1.15; text-align: center; white-space: nowrap; }
+  .act.unread { color: var(--signal); }
+  .act.del { background: var(--danger-solid); color: var(--on-danger); font-weight: 650; border-left-color: transparent; }
+  .screen[data-state="swipe"] .row-demo .row-surface { transform: translateX(calc(-4 * var(--act-w))); }
+  .screen[data-state="swipe"] .row-demo .row-actions { box-shadow: -8px 0 18px rgba(0,0,0,.18); }
+  .group-label {
+    margin: 0 -16px; padding: 9px 16px 4px; display: flex; align-items: center; gap: 6px;
+    color: var(--text-muted); font-size: 12px; font-weight: 600; background: var(--bg);
+  }
+  .group-label svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .group-gap { height: 7px; margin: 0 -16px; background: color-mix(in srgb, var(--surface) 62%, var(--bg)); border-bottom: 1px solid var(--line); }
+  .folded-head {
+    width: calc(100% + 32px); margin: 0 -16px; min-height: 48px; padding: 0 16px;
+    display: flex; align-items: center; gap: 9px; background: var(--bg);
+    border: 0; border-bottom: 1px solid var(--line); border-top: 1px solid var(--line);
+    color: var(--text-body); font: inherit; font-size: 12.5px; text-align: left;
+  }
+  .folded-head .fold-icon { width: 17px; height: 17px; color: var(--text-muted); flex: none; }
+  .folded-head .fold-icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .folded-head .fold-title { font-weight: 650; color: var(--text-body); }
+  .folded-head .fold-count { color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .folded-head .fold-grow { flex: 1; }
+  .folded-head .fold-unread { display: inline-flex; align-items: center; gap: 5px; color: var(--signal); font-size: 11px; font-weight: 650; }
+  .folded-head .chev { width: 15px; height: 15px; color: var(--text-muted); transition: transform .18s ease; }
+  .folded-head .chev svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .screen[data-state="folded"] .folded-head .chev { transform: rotate(180deg); }
+  .folded-rows { display: none; }
+  .screen[data-state="folded"] .folded-rows { display: block; }
+  .folded-rows .row-surface { background: color-mix(in srgb, var(--surface) 34%, var(--bg)); }
+  .folded-rows .row-name { color: var(--text-body); font-weight: 600; }
+  .folded-rows .row-sub { color: var(--text-muted); }
+  .folded-rows .row.unread .row-name { color: var(--text); font-weight: 650; }
+  .folded-rows .row.unread .row-sub { color: var(--text-muted); }
+  .folded-rows .avatar { opacity: 0.86; }
+  .toast {
+    position: absolute; left: 50%; bottom: 92px; transform: translateX(-50%);
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--line-strong);
+    border-radius: 999px; padding: 7px 14px; font-size: 12px; white-space: nowrap;
+    box-shadow: 0 8px 24px rgba(0,0,0,.22); z-index: 3; display: none;
+  }
+  .tabbar {
+    flex: none; display: flex; align-items: stretch; border-top: 1px solid var(--line);
+    background: var(--bg); padding: 4px 12px 0; min-height: 62px; position: relative; z-index: 2;
+  }
+  .tab {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    color: var(--text-faint); font-size: 10px; font-weight: 600; position: relative; min-height: 54px;
+  }
+  .tab svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .tab.active { color: var(--signal); }
+  .tab .tab-badge {
+    position: absolute; top: 5px; left: calc(50% + 8px); min-width: 16px; height: 16px; padding: 0 4px;
+    border-radius: 999px; background: var(--signal); color: var(--signal-ink); font-size: 9px; font-weight: 750;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .home-indicator {
+    position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+    width: 126px; height: 4px; border-radius: 999px; background: var(--text); opacity: 0.36; z-index: 4;
+  }
+  html[data-platform="android"] .home-indicator { width: 68px; height: 3px; bottom: 7px; }
+  .sheet-wrap {
+    position: absolute; inset: 0; z-index: 8; display: none; align-items: flex-end;
+    background: var(--scrim);
+  }
+  .screen[data-state="panel"] .panel-backdrop,
+  .screen[data-state="a11y"] .panel-backdrop,
+  .screen[data-state="confirm"] .confirm-backdrop { display: flex; }
+  .sheet {
+    width: 100%; background: var(--surface); border: 1px solid var(--line-strong);
+    border-bottom: 0; border-radius: 22px 22px 0 0; padding: 8px 16px calc(16px + 14px);
+    box-shadow: 0 -18px 50px rgba(0,0,0,.28);
+    animation: sheet-up .2s ease-out;
+  }
+  .sheet.center { margin: auto 12px 30px; border: 1px solid var(--line-strong); border-radius: 20px; padding-bottom: 16px; }
+  @keyframes sheet-up { from { transform: translateY(14px); opacity: .7; } to { transform: none; opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .sheet, .row-surface, .folded-head .chev { animation: none; transition: none; } }
+  .sheet-handle { width: 36px; height: 4px; border-radius: 999px; background: var(--line-strong); margin: 0 auto 10px; }
+  .sheet h2 { margin: 0 0 6px; font-size: 16px; line-height: 1.35; }
+  .sheet .body { margin: 0 0 12px; color: var(--text-body); font-size: 13px; }
+  .sheet .body.muted { color: var(--text-muted); font-size: 12px; }
+  .sheet-preview { display: flex; align-items: center; gap: 11px; padding: 4px 0 12px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+  .sheet-preview .avatar { width: 38px; height: 38px; font-size: 13px; }
+  .sheet-preview .who { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .sheet-preview .who strong { font-size: 13px; }
+  .sheet-preview .who span { font-size: 11px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .panel-list { display: flex; flex-direction: column; }
+  .panel-item {
+    display: flex; align-items: center; gap: 12px; width: 100%; min-height: 50px; padding: 0 4px;
+    border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text);
+    font: inherit; font-size: 14px; text-align: left;
+  }
+  .panel-item svg { width: 18px; height: 18px; color: var(--text-muted); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .panel-item.unread svg { color: var(--signal); }
+  .panel-item.danger { color: var(--danger); font-weight: 650; border-bottom: 0; }
+  .panel-item.danger svg { color: var(--danger); }
+  .panel-item.focus-ring, .btn.focus-ring { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .sheet-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .btn {
+    min-height: 46px; width: 100%; border-radius: 13px; border: 1px solid var(--line-strong);
+    background: transparent; color: var(--text); font: inherit; font-size: 14px; font-weight: 650;
+  }
+  .btn.primary { background: var(--signal); color: var(--signal-ink); border-color: var(--signal); }
+  .btn.danger { background: var(--danger-solid); color: var(--on-danger); border-color: var(--danger-solid); }
+  .btn.secondary { background: var(--surface-2); }
+  .confirm-row { display: flex; gap: 10px; }
+  .confirm-row .btn { flex: 1; }
+  .keyboard-note {
+    display: none; position: absolute; top: 112px; left: 14px; right: 14px; z-index: 9;
+    border: 1px dashed var(--signal-line); background: color-mix(in srgb, var(--bg) 88%, var(--signal) 12%);
+    color: var(--text-body); border-radius: 12px; padding: 8px 10px; font-size: 11px; line-height: 1.45;
+  }
+  .screen[data-state="a11y"] .keyboard-note { display: block; }
+  .spec-panel { display: flex; flex-direction: column; gap: 14px; }
+  .rule-card {
+    border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; background: color-mix(in srgb, var(--surface) 72%, transparent);
+  }
+  .rule-card h3 { margin: 0 0 8px; font-size: 14px; }
+  .rule-card p, .rule-card li { font-size: 12.5px; color: var(--text-body); }
+  .rule-card p { margin: 0 0 6px; }
+  .rule-card p:last-child { margin-bottom: 0; }
+  .rule-card ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+  .rule-card code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
+  .rule-card .caption { font-size: 11px; color: var(--text-faint); margin-top: 8px; }
+  .state-note { border-color: var(--signal-line); background: var(--signal-soft); }
+  .state-note h3 { color: var(--signal); }
+  .legend-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  .tag { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; color: var(--text-muted); }
+  .tag.signal { color: var(--signal); border-color: var(--signal-line); background: var(--signal-soft); }
+  .tag.danger { color: var(--danger); border-color: var(--danger-line); background: var(--danger-bg); }
+  .tag .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .copy-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+  .copy-table th, .copy-table td { border: 1px solid var(--line); padding: 7px 9px; text-align: left; vertical-align: top; }
+  .copy-table th { background: var(--surface-2); font-size: 11px; color: var(--text-muted); }
+  .copy-table code { font-size: 11px; }
+  footer { margin-top: 36px; font-size: 11px; color: var(--text-faint); }
+</style>
+</head>
+<body>
+<header>
+  <strong>Keel · 对话列表左滑操作</strong>
+  <span class="meta"><span class="zh">高保真交互稿 · 2026-12-22 · 390×844 · 不含实现代码</span><span class="en">Hi-fi interaction spec · 2026-12-22 · 390×844 · no implementation code</span></span>
+  <div class="toolbar">
+    <div class="group" role="group" aria-label="主题 / Theme">
+      <span><span class="zh">主题</span><span class="en">Theme</span></span>
+      <button type="button" data-set-theme="dark" aria-pressed="true"><span class="zh">深色</span><span class="en">Dark</span></button>
+      <button type="button" data-set-theme="light" aria-pressed="false"><span class="zh">浅色</span><span class="en">Light</span></button>
+    </div>
+    <div class="group" role="group" aria-label="语言 / Language">
+      <span><span class="zh">语言</span><span class="en">Lang</span></span>
+      <button type="button" data-set-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+    </div>
+    <div class="group" role="group" aria-label="平台 / Platform">
+      <span><span class="zh">平台</span><span class="en">Platform</span></span>
+      <button type="button" data-set-platform="ios" aria-pressed="true">iOS</button>
+      <button type="button" data-set-platform="android" aria-pressed="false">Android</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">把重要的人留在眼前，把不重要的收进折叠组</span><span class="en">Keep who matters close; fold the rest away</span></h1>
+    <p><span class="zh">私密聊天、无通讯录场景下的列表整理：左滑四个直达动作（置顶 / 未读 / 折叠 / 删除），长按与键盘打开同一动作面板。所有偏好均为本机状态，不上传、不同步，不改变服务端关系和推送机制。高保真内昵称、短地址与时间均为示意数据。</span><span class="en">List triage for private chats with no address book: four direct swipe actions (Pin / Unread / Fold / Delete), with long-press and keyboard opening the same action sheet. All preferences are local — nothing uploaded or synced, no change to server relationships or push transport. Names, short addresses and times are illustrative.</span></p>
+    <div class="pills">
+      <span class="pill signal"><span class="zh">仅 accepted 会话</span><span class="en">Accepted chats only</span></span>
+      <span class="pill"><span class="zh">本机偏好 · 离线可用</span><span class="en">Local preferences · offline-capable</span></span>
+      <span class="pill warn"><span class="zh">折叠 ≠ 免打扰 / 拉黑</span><span class="en">Fold ≠ mute / block</span></span>
+      <span class="pill danger"><span class="zh">左滑不直接删除</span><span class="en">Swipe never deletes directly</span></span>
+    </div>
+  </section>
+
+  <h2 class="section-title"><span class="zh">交互状态（点击切换）</span><span class="en">Interaction states</span></h2>
+  <p class="section-lede"><span class="zh">切换状态查看同一列表行滑开、折叠组展开、长按面板、删除确认与键盘焦点。左侧手机为 390×844 基线；主题、语言与平台开关在顶部。</span><span class="en">Switch states to inspect the same list with a row swiped open, folded group expanded, action sheet, delete confirmation and keyboard focus. The phone is a 390×844 baseline; theme, language and platform toggles live above.</span></p>
+  <div class="state-tabs" role="tablist" aria-label="状态 / State">
+    <button type="button" role="tab" data-set-state="normal" aria-selected="true"><span class="zh">列表常态</span><span class="en">Normal list</span></button>
+    <button type="button" role="tab" data-set-state="swipe" aria-selected="false"><span class="zh">左滑打开</span><span class="en">Row swiped</span></button>
+    <button type="button" role="tab" data-set-state="folded" aria-selected="false"><span class="zh">折叠组展开</span><span class="en">Folded group</span></button>
+    <button type="button" role="tab" data-set-state="panel" aria-selected="false"><span class="zh">长按 / 右键面板</span><span class="en">Action sheet</span></button>
+    <button type="button" role="tab" data-set-state="confirm" aria-selected="false"><span class="zh">删除确认</span><span class="en">Delete confirm</span></button>
+    <button type="button" role="tab" data-set-state="a11y" aria-selected="false"><span class="zh">键盘 / 读屏</span><span class="en">Keyboard / a11y</span></button>
+  </div>
+
+  <div class="layout">
+    <div class="phone-wrap">
+      <span class="mock-badge"><span class="zh">示意数据 · 非真实地址 / 消息</span><span class="en">Illustrative data · not real addresses or messages</span></span>
+      <div class="phone">
+        <div class="screen" id="screen" data-state="normal">
+          <div class="statusbar">
+            <span>14:20</span>
+            <span class="island" aria-hidden="true"></span>
+            <span class="status-right" aria-hidden="true">
+              <span class="bars"><i></i><i></i><i></i><i></i></span>
+              <span class="batt"><i></i></span>
+            </span>
+          </div>
+
+          <div class="app-head">
+            <h1><span class="zh">对话</span><span class="en">Chats</span></h1>
+            <button class="icon-btn" type="button" aria-label="立即锁定"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></button>
+            <button class="header-cta" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="zh">新对话</span><span class="en">New chat</span></button>
+          </div>
+
+          <div class="content">
+            <div class="list">
+              <!-- Weak pinned group label (no card) -->
+              <div class="group-label" role="heading" aria-level="2">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.2 5.2 2.8 2.3v1.5h-6v5.5l-1 2-1-2V13H5v-1.5L7.8 9.2 9 4z"/></svg>
+                <span class="zh">置顶</span><span class="en">Pinned</span>
+              </div>
+              <!-- Pinned row -->
+              <div class="swipe-row">
+                <div class="row-surface row unread pinned" role="button" tabindex="0">
+                  <span class="avatar alt-1" aria-hidden="true">澈</span>
+                  <span class="row-main">
+                    <span class="row-name"><span class="row-name-text"><span class="zh">阿澈</span><span class="en">Che</span></span><span class="pin-mark" aria-label="已置顶" role="img"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.2 5.2 2.8 2.3v1.5h-6v5.5l-1 2-1-2V13H5v-1.5L7.8 9.2 9 4z"/></svg></span></span>
+                    <span class="row-sub"><span class="zh">新消息</span><span class="en">New message</span></span>
+                  </span>
+                  <span class="row-meta"><span class="time">14:20</span><span class="unread-badge" aria-label="1 条未读">1</span></span>
+                </div>
+              </div>
+
+              <div class="group-gap" aria-hidden="true"></div>
+
+              <!-- Normal read row: demo swipe target -->
+              <div class="swipe-row row-demo">
+                <div class="row-actions" id="demoActions" aria-hidden="true">
+                  <button class="act pin" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.2 5.2 2.8 2.3v1.5h-6v5.5l-1 2-1-2V13H5v-1.5L7.8 9.2 9 4z"/></svg><span><span class="zh">置顶</span><span class="en">Pin</span></span></button>
+                  <button class="act unread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg><span><span class="zh">标为未读</span><span class="en">Unread</span></span></button>
+                  <button class="act fold" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M4 10h16M9.5 14h5"/></svg><span><span class="zh">折叠</span><span class="en">Fold</span></span></button>
+                  <button class="act del" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2M8 7l.8 12h6.4L16 7M10 10.5v5M14 10.5v5"/></svg><span><span class="zh">删除</span><span class="en">Delete</span></span></button>
+                </div>
+                <div class="row-surface row" role="button" tabindex="0">
+                  <span class="avatar" aria-hidden="true">夏</span>
+                  <span class="row-main">
+                    <span class="row-name"><span class="row-name-text"><span class="zh">林夏</span><span class="en">Lin Xia</span></span></span>
+                    <span class="row-sub"></span>
+                  </span>
+                  <span class="row-meta"><span class="time">13:30</span></span>
+                </div>
+              </div>
+
+              <!-- Locally marked unread row -->
+              <div class="swipe-row">
+                <div class="row-surface row marked" role="button" tabindex="0">
+                  <span class="avatar alt-2" aria-hidden="true">屿</span>
+                  <span class="row-main">
+                    <span class="row-name"><span class="row-name-text"><span class="zh">周屿</span><span class="en">Zhou Yu</span></span></span>
+                    <span class="row-sub"><span class="zh">标为未读</span><span class="en">Marked as unread</span></span>
+                  </span>
+                  <span class="row-meta"><span class="time">12:40</span><span class="mark-dot" aria-label="标为未读" role="img"></span></span>
+                </div>
+              </div>
+
+              <div class="group-gap" aria-hidden="true"></div>
+
+              <!-- Folded group header -->
+              <button class="folded-head" id="foldedHead" type="button" aria-expanded="false" aria-controls="foldedRows">
+                <span class="fold-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M4 10h16M9.5 14h5"/></svg></span>
+                <span class="fold-title"><span class="zh">已折叠会话</span><span class="en">Folded chats</span></span>
+                <span class="fold-count">(2)</span>
+                <span class="fold-grow"></span>
+                <span class="fold-unread"><span class="mark-dot" aria-hidden="true"></span><span>1</span></span>
+                <span class="chev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></span>
+                <span class="sr-only"><span class="zh">，1 条真实未读</span><span class="en">, 1 real unread</span></span>
+              </button>
+              <div class="folded-rows" id="foldedRows">
+                <div class="swipe-row">
+                  <div class="row-actions" aria-hidden="true">
+                    <button class="act pin" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.2 5.2 2.8 2.3v1.5h-6v5.5l-1 2-1-2V13H5v-1.5L7.8 9.2 9 4z"/></svg><span><span class="zh">置顶</span><span class="en">Pin</span></span></button>
+                    <button class="act unread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg><span><span class="zh">标为已读</span><span class="en">Read</span></span></button>
+                    <button class="act fold" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M4 10h16M9.5 14h5"/></svg><span><span class="zh">取消折叠</span><span class="en">Unfold</span></span></button>
+                    <button class="act del" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2M8 7l.8 12h6.4L16 7M10 10.5v5M14 10.5v5"/></svg><span><span class="zh">删除</span><span class="en">Delete</span></span></button>
+                  </div>
+                  <div class="row-surface row unread folded" role="button" tabindex="0">
+                    <span class="avatar" aria-hidden="true">默</span>
+                    <span class="row-main">
+                      <span class="row-name"><span class="row-name-text"><span class="zh">陈默</span><span class="en">Chen Mo</span></span><span class="sr-only"><span class="zh">，已折叠</span><span class="en">, folded</span></span></span>
+                      <span class="row-sub"><span class="zh">新消息</span><span class="en">New message</span></span>
+                    </span>
+                    <span class="row-meta"><span class="time">11:05</span><span class="mark-dot" aria-label="有新消息" role="img"></span></span>
+                  </div>
+                </div>
+                <div class="swipe-row">
+                  <div class="row-actions" aria-hidden="true">
+                    <button class="act pin" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.2 5.2 2.8 2.3v1.5h-6v5.5l-1 2-1-2V13H5v-1.5L7.8 9.2 9 4z"/></svg><span><span class="zh">置顶</span><span class="en">Pin</span></span></button>
+                    <button class="act unread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg><span><span class="zh">标为未读</span><span class="en">Unread</span></span></button>
+                    <button class="act fold" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M4 10h16M9.5 14h5"/></svg><span><span class="zh">取消折叠</span><span class="en">Unfold</span></span></button>
+                    <button class="act del" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2M8 7l.8 12h6.4L16 7M10 10.5v5M14 10.5v5"/></svg><span><span class="zh">删除</span><span class="en">Delete</span></span></button>
+                  </div>
+                  <div class="row-surface row folded" role="button" tabindex="0">
+                    <span class="avatar alt-2" aria-hidden="true">满</span>
+                    <span class="row-main">
+                      <span class="row-name"><span class="row-name-text"><span class="zh">小满</span><span class="en">Xiaoman</span></span><span class="sr-only"><span class="zh">，已折叠</span><span class="en">, folded</span></span></span>
+                      <span class="row-sub"></span>
+                    </span>
+                    <span class="row-meta"><span class="time"><span class="zh">周一</span><span class="en">Mon</span></span></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="toast" role="status"><span class="zh">已删除</span><span class="en">Deleted</span></div>
+
+          <div class="tabbar">
+            <span class="tab active" aria-current="page">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H10l-4.5 3.5V16A2.5 2.5 0 0 1 4 13.5v-7z"/></svg>
+              <span><span class="zh">对话</span><span class="en">Chats</span></span>
+              <span class="tab-badge" aria-label="1 条未读">1</span>
+            </span>
+            <span class="tab">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4L18 18M18 6l-1.6 1.6M7.6 16.4L6 18"/></svg>
+              <span><span class="zh">设置</span><span class="en">Settings</span></span>
+            </span>
+          </div>
+          <div class="home-indicator" aria-hidden="true"></div>
+
+          <!-- Long-press / keyboard action sheet -->
+          <div class="sheet-wrap panel-backdrop" role="dialog" aria-modal="true" aria-labelledby="panelHeading panelTitle">
+            <div class="sheet">
+              <h2 class="sr-only" id="panelHeading"><span class="zh">会话操作</span><span class="en">Chat actions</span></h2>
+              <div class="sheet-handle" aria-hidden="true"></div>
+              <div class="sheet-preview">
+                <span class="avatar" aria-hidden="true">夏</span>
+                <span class="who">
+                  <strong id="panelTitle"><span class="zh">林夏</span><span class="en">Lin Xia</span></strong>
+                  <span>k1x9…7q2m</span>
+                </span>
+              </div>
+              <div class="panel-list">
+                <button class="panel-item" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l1.2 5.2 2.8 2.3v1.5h-6v5.5l-1 2-1-2V13H5v-1.5L7.8 9.2 9 4z"/></svg><span class="zh">置顶</span><span class="en">Pin</span></button>
+                <button class="panel-item unread" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg><span class="zh">标为未读</span><span class="en">Mark as unread</span></button>
+                <button class="panel-item" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M4 10h16M9.5 14h5"/></svg><span class="zh">折叠</span><span class="en">Fold</span></button>
+                <button class="panel-item danger" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9 7V5h6v2M8 7l.8 12h6.4L16 7M10 10.5v5M14 10.5v5"/></svg><span class="zh">删除本机会话</span><span class="en">Delete chat on this device</span></button>
+              </div>
+              <div class="sheet-actions"><button class="btn secondary panel-cancel" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button></div>
+            </div>
+          </div>
+
+          <!-- Delete confirmation -->
+          <div class="sheet-wrap confirm-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+            <div class="sheet">
+              <div class="sheet-handle" aria-hidden="true"></div>
+              <h2 id="confirmTitle"><span class="zh">删除本机会话？</span><span class="en">Delete this chat on this device?</span></h2>
+              <div class="sheet-preview" style="border-bottom:0; margin-bottom:4px; padding-bottom:4px;">
+                <span class="avatar" aria-hidden="true">夏</span>
+                <span class="who"><strong><span class="zh">林夏</span><span class="en">Lin Xia</span></strong><span>k1x9…7q2m</span></span>
+              </div>
+              <p class="body"><span class="zh">仅删除本机上的聊天记录、媒体、草稿与未发送内容，对方不受影响，也不会收到通知，已接受的关系保留。删除后本机不再显示该好友入口，直到对方发来新消息或你重新用其地址发起会话；此操作不可恢复。</span><span class="en">Deletes chat history, media, drafts and unsent items on this device only. The other person isn’t affected or notified and the accepted relationship stays. The chat entry is removed from this device until they message you again or you start a chat with their address. This can’t be undone.</span></p>
+              <div class="sheet-actions">
+                <button class="btn secondary focus-ring" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                <button class="btn danger" type="button"><span class="zh">删除本机会话</span><span class="en">Delete chat on this device</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="keyboard-note" aria-hidden="true">
+            <span class="zh"><strong>键盘焦点：</strong>默认焦点环在底部「取消」；Tab/方向键移动，Enter 执行，Esc 关闭并回到原行。</span>
+            <span class="en"><strong>Keyboard focus:</strong> default focus ring on the bottom Cancel button; Tab/Arrow to move, Enter to run, Esc closes and returns to the originating row.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="spec-panel">
+      <div class="rule-card state-note">
+        <h3><span class="zh">当前状态要点</span><span class="en">Current state</span></h3>
+        <p id="stateNote"><span class="zh">普通列表：置顶组顶部是 12px muted 弱组头「置顶 / Pinned」（无卡片），置顶行以弱图钉标识；置顶组与普通组之间用 7px 轻间隔分隔，普通组无标题；底部固定折叠组头，显示会话数与聚合未读（1），不计入 Chats tab 数字。</span><span class="en">Normal list: the pinned group starts with a 12px muted “Pinned” label (no card) and rows carry a subtle pin; pinned and normal groups are separated by a 7px light gap, and the normal group has no title. The bottom folded header shows count and aggregate unread (1), excluded from the Chats tab badge.</span></p>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">动作与排序</span><span class="en">Actions &amp; ordering</span></h3>
+        <ul>
+          <li><span class="zh"><strong>左滑 4 动作（行侧 → 屏幕右侧）：</strong>置顶/取消置顶、标为未读/标为已读、折叠/取消折叠、删除（危险红，最外侧）。</span><span class="en"><strong>Four swipe actions (row side → screen edge):</strong> Pin/Unpin, Unread/Read, Fold/Unfold, Delete (danger red at the outer edge).</span></li>
+          <li><span class="zh"><strong>组顺序：</strong>置顶（活动倒序，弱组头 12px muted「置顶 / Pinned」，无卡片）→ 普通（活动倒序，无标题）→ 底部已折叠会话；组间轻分隔保持单列表。置顶与折叠互斥；空组不占位。</span><span class="en"><strong>Group order:</strong> Pinned (activity desc, weak 12px muted “Pinned” header, no card) → Normal (activity desc, no title) → Folded at bottom; light dividers keep one list. Pin and Fold are mutually exclusive; empty groups take no space.</span></li>
+          <li><span class="zh"><strong>不做的动作：</strong>不提供「忽略好友」或拉黑/拒绝入口；关系管理仍在既有 Requests 与会话/联系人页。</span><span class="en"><strong>Not included:</strong> no “Ignore friend” or block/reject entry; relationship controls stay in Requests and chat/contact pages.</span></li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">行状态与可见性</span><span class="en">Row states</span></h3>
+        <ul>
+          <li><span class="zh"><strong>置顶：</strong>名称旁 12–13px 弱图钉 + 无障碍名「已置顶」；不只靠颜色。</span><span class="en"><strong>Pinned:</strong> 12–13px subtle pin beside the name + accessible “Pinned”; never color alone.</span></li>
+          <li><span class="zh"><strong>真实未读：</strong>沿用既有数字 badge 与加粗；折叠组内的真实未读只显示 signal 圆点与弱化行，不显示任何消息内容。</span><span class="en"><strong>Real unread:</strong> existing numeric badge and emphasis; inside the folded group, only a signal dot and muted row, never message content.</span></li>
+          <li><span class="zh"><strong>手动标为未读：</strong>signal 圆点（非数字）+ 固定副文案「标为未读 / Marked as unread」；不改变排序、不计 Chats tab 数字；收到真实新消息后被真实未读取代；进聊天即清。</span><span class="en"><strong>Marked unread:</strong> signal dot (no number) + fixed “Marked as unread” subtitle; no reordering, excluded from Chats tab count; replaced by a real new message; cleared on opening the chat.</span></li>
+          <li><span class="zh"><strong>折叠行：</strong>仅出现在底部折叠组；组内可见未读圆点，不自动展开，不显示消息内容。组头聚合未读<strong>只统计折叠组内真实未读（kernel unread）</strong>，手动「标为未读」不计入聚合，展开后由行内圆点 + 固定副文案「标为未读」体现。</span><span class="en"><strong>Folded rows:</strong> only inside the bottom folded group; dot remains visible, no auto-expand, no message content. Header aggregate unread counts <strong>only real kernel unread inside folded chats</strong>; locally marked unread is excluded and, when expanded, shown by the row dot + fixed “Marked as unread” subtitle.</span></li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">左滑手势规格</span><span class="en">Swipe mechanics</span></h3>
+        <ul>
+          <li><span class="zh">仅列表内容区横向拖动；不从屏幕边缘起手（避开 iOS 左缘返回与 Android 手势导航）。纵向滚动优先取消横滑。</span><span class="en">Horizontal drag in list content only; never from the screen edge (avoids iOS back and Android navigation gestures). Vertical scroll cancels horizontal drag.</span></li>
+          <li><span class="zh">每格宽 <code>clamp(56px, 16vw, 64px)</code>（390 下约 62px×4=248，320 下 4×56=224，仍满足 44/48dp 热区）；行随手指平移、松手吸附；只开一行；滚走、点别处、进入会话、切 tab、锁屏、切后台即收起。</span><span class="en">Cell width <code>clamp(56px, 16vw, 64px)</code> (about 4×62=248 at 390; 4×56=224 at 320, still ≥44/48dp targets); row follows drag and snaps on release; only one open; closes on scroll, outside tap, opening chat, tab switch, lock or background.</span></li>
+          <li><span class="zh">左滑/全滑永不直接触发删除；托盘按钮在行收起时设为 <code>aria-hidden</code>/不可聚焦，触屏仅通过滑动或长按面板操作。</span><span class="en">Swipe or full swipe never triggers Delete directly; tray buttons are <code>aria-hidden</code>/unfocusable while closed; touch reaches actions via swipe or the long-press sheet.</span></li>
+          <li><span class="zh">离线不是禁止态：已渲染列表离线时仍可左滑/长按执行全部本地动作（置顶、未读/已读、折叠、删除本机）；既有连接横幅照常显示。标为已读调用既有本地 <code>conversation_mark_read</code>（DB 事务，无网络），乐观更新后仅本地命令失败才回滚保留未读并通用错误 toast。</span><span class="en">Offline is not a blocked state: rendered lists still allow every swipe/long-press local action (pin, unread/read, fold, local delete) while the existing connection banner stays. Mark-as-read calls the existing local <code>conversation_mark_read</code> (DB transaction, no network); optimistic update rolls back with a generic error toast only if the local command fails.</span></li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">动作面板与删除确认</span><span class="en">Action sheet &amp; delete confirm</span></h3>
+        <ul>
+          <li><span class="zh">移动端长按行、桌面右键 / ContextMenu / Shift+F10 打开同一底部动作面板（4 动作 + 取消）；行预览只显示头像、昵称与短地址，不显示消息内容或完整地址。</span><span class="en">Mobile long-press, desktop right-click / ContextMenu / Shift+F10 opens the same bottom action sheet (4 actions + Cancel); preview shows avatar, nickname and short address only — no message content or full address.</span></li>
+          <li><span class="zh">删除必须先点动作按钮再进确认弹层；确认默认焦点在「取消」，危险色只用于删除按钮；确认后无 Undo，可轻量 toast「已删除」。</span><span class="en">Delete requires tapping the action then a confirmation sheet; default focus on Cancel; danger color only on Delete; no Undo after confirm, optional light “Deleted” toast.</span></li>
+          <li><span class="zh">删除清本机消息/媒体/接收副本/草稿/未完成 outbox，并清除该 peer 的置顶/折叠/标未读；保留已接受关系与联系人资料。隐藏状态 + 删除水位保留至新消息或本机重新发起，重现时回普通组（无置顶/折叠/标未读残留），旧消息不得经 sync 复活；无「忽略好友」或拉黑入口。<strong>入口风险：</strong>无通讯录/搜索，删除后本机不再显示该好友入口，唯一恢复路径为对方新消息或另存完整地址后从 New chat 重发；只少打扰不丢入口请用「折叠」。确认文案已明示此点，不写「仍可在联系人页找到」。</span><span class="en">Delete clears local messages, media, received copies, drafts and unfinished outbox, and removes that peer’s pin/fold/marked-unread flags; the accepted relationship and contact profile stay. Hidden state + deletion watermark persist until a new message or local re-initiation; the chat reappears in the normal group (no lingering pin/fold/marked-unread), and old messages must never resurrect via sync. No “ignore friend” or block entry. <strong>Entry risk:</strong> with no address book or search, the entry is removed from this device; the only ways back are a new message or re-starting from New chat after saving the full address — use Fold to reduce noise without losing the entry. Copy states this and never claims the contact remains reachable from the contacts page.</span></li>
+          <li><span class="zh"><strong>折叠 ≠ 拉黑：</strong>对方仍可发消息；折叠仅把会话收进本机底部折叠组，不承诺屏蔽系统推送/通知。APNs/FCM 仍是服务端通用提醒（无发件人/内容，由 OS 展示），文档与文案不称「免打扰」。</span><span class="en"><strong>Fold ≠ block:</strong> the peer can still message you; folding only moves the chat into the local folded group and does not promise to block system push/notifications. APNs/FCM stay generic server alerts (no sender/content, shown by the OS); copy never calls it “Do Not Disturb”.</span></li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">键盘、读屏与无障碍</span><span class="en">Keyboard, screen reader &amp; a11y</span></h3>
+        <ul>
+          <li><span class="zh">行可聚焦，<code>aria-label</code> 含昵称、置顶/折叠/未读状态与固定副文案；提示可长按/打开操作面板。</span><span class="en">Rows are focusable; <code>aria-label</code> includes nickname, pinned/folded/unread state and fixed subtitle; hints that actions open via long-press.</span></li>
+          <li><span class="zh">面板与确认弹层使用 <code>role="dialog" aria-modal="true"</code> + <code>aria-labelledby</code>；焦点陷阱、关闭后回原行；Esc/返回先关弹层不触发删除。</span><span class="en">Sheet and confirm use <code>role="dialog" aria-modal="true"</code> + <code>aria-labelledby</code>; focus trap, restore focus to row; Esc/back closes without deleting.</span></li>
+          <li><span class="zh">折叠组头是按钮，带 <code>aria-expanded</code> 与 <code>aria-controls</code>，读屏文案含会话数与聚合未读数；展开态仅本次运行内存保留。</span><span class="en">Folded header is a button with <code>aria-expanded</code> and <code>aria-controls</code>; screen-reader text includes chat count and aggregate unread; expanded state is memory-only for this run.</span></li>
+          <li><span class="zh">示例读屏：<code>林夏，k1x9…7q2m，可长按打开操作</code>；置顶行：<code>阿澈，已置顶，1 条未读，新消息，14:20</code>。不做首启 coach mark，不新增行尾常驻「⋯」。</span><span class="en">Sample labels: <code>Lin Xia, k1x9…7q2m, long-press for actions</code>; pinned row: <code>Che, Pinned, 1 unread, New message, 14:20</code>. No first-run coach mark and no persistent row “⋯” button.</span></li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">技术依赖（待架构评审，本阶段不写实现）</span><span class="en">Technical dependencies (no implementation in this phase)</span></h3>
+        <ul>
+          <li><span class="zh">本机 per-peer 会话偏好存储与内核命令：<code>pinned</code> / <code>folded</code> / <code>marked_unread</code> / <code>hidden</code> / <code>deleted_at</code>；按账号隔离，锁屏/重启/重新登录/NextLogin 保留置顶与折叠，NextLogin 清 marked_unread，擦号/重装丢失。</span><span class="en">Local per-peer preference store and kernel commands: <code>pinned</code> / <code>folded</code> / <code>marked_unread</code> / <code>hidden</code> / <code>deleted_at</code>; per-account isolation; pin/fold survive lock/restart/relogin/NextLogin, marked_unread clears on NextLogin, wiped on erase/reinstall.</span></li>
+          <li><span class="zh"><code>ConversationSummary</code> 加性字段、<code>conversation_list</code> 合并/过滤；定向删除本地会话清理（消息/媒体/草稿/outbox/接收副本）与隐藏水位；本地删除后旧消息不得经 sync 复活。</span><span class="en">Additive <code>ConversationSummary</code> fields, <code>conversation_list</code> merge/filter; targeted local chat deletion cleanup (messages/media/drafts/outbox/received copies) and hidden watermark; old messages must not resurrect via sync.</span></li>
+          <li><span class="zh">无服务端/HTTP/WS 协议改动；不上传、不同步偏好元数据；真实未读的「标为已读」沿用既有本地 <code>conversation_mark_read</code>（DB 事务，无网络），失败回滚保留未读；不要写成「同步/通知服务端已读」。</span><span class="en">No server/HTTP/WS protocol changes; no preference metadata uploaded or synced; marking a real unread as read reuses existing local <code>conversation_mark_read</code> (DB transaction, no network), rolling back on failure; never describe it as syncing read state to the server.</span></li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">文案键（完整键表见 md）</span><span class="en">Copy keys (full table in md)</span></h3>
+        <table class="copy-table">
+          <thead><tr><th><span class="zh">场景</span><span class="en">Context</span></th><th><span class="zh">中文</span><span class="en">Chinese</span></th><th>English</th></tr></thead>
+          <tbody>
+            <tr><td><span class="zh">左滑动作</span><span class="en">Swipe</span></td><td>置顶 / 取消置顶<br>标为未读 / 标为已读<br>折叠 / 取消折叠<br>删除</td><td>Pin / Unpin<br>Unread / Read<br>Fold / Unfold<br>Delete</td></tr>
+            <tr><td><span class="zh">行副文案</span><span class="en">Subtitle</span></td><td>标为未读</td><td>Marked as unread</td></tr>
+            <tr><td><span class="zh">折叠组头</span><span class="en">Folded header</span></td><td>已折叠会话（{count}）<br>{count} 条未读</td><td>Folded chats ({count})<br>{count} unread</td></tr>
+            <tr><td><span class="zh">删除确认</span><span class="en">Delete confirm</span></td><td>删除本机会话？<br>取消 / 删除本机会话</td><td>Delete this chat on this device?<br>Cancel / Delete chat on this device</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">与既有设计文档的接口</span><span class="en">Relationship to existing docs</span></h3>
+        <p><span class="zh"><code>docs/design/ui.md §2.11</code> 原「不做滑动、长按、行内更多」条款需随本设计修订为：列表行支持左滑四动作与长按/键盘动作面板；仍不做行内常驻「更多」按钮、不提供关系级忽略/拉黑动作。该文件与验收清单的修订由主 PM 指派单写者，本阶段不改共享规范文档。</span><span class="en"><code>docs/design/ui.md §2.11</code> originally said no swipe, long-press or row overflow; this design revises it to: list rows support four swipe actions and a long-press/keyboard action sheet; still no persistent row “more” button and no relationship-level ignore/block action. The main PM will assign a single writer to update that file and its acceptance checklist; this phase does not edit shared spec docs.</span></p>
+      </div>
+    </aside>
+  </div>
+
+  <footer>
+    <span class="zh">配套规格：<code>docs/design/chats-swipe-actions-ux-20261222.md</code> · 产品口径由总架构师提供（2026-12-22）· 仅设计/原型，不含实现代码、不出安装包、不操作设备；全部昵称、短地址与时间为示意占位。</span>
+    <span class="en">Companion spec: <code>docs/design/chats-swipe-actions-ux-20261222.md</code> · Product rules by the architect (2026-12-22) · Design/prototype only, no implementation code, no installers, no device operations; all names, short addresses and times are illustrative placeholders.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  var screen = document.getElementById("screen");
+  var demoActions = document.getElementById("demoActions");
+  var foldedHead = document.getElementById("foldedHead");
+  var foldedRows = document.getElementById("foldedRows");
+  var tabs = document.querySelectorAll("[data-set-state]");
+  var stateNote = document.getElementById("stateNote");
+  var notes = {
+    normal: [
+      "普通列表：置顶组顶部是 12px muted 弱组头「置顶 / Pinned」（无卡片），置顶行以弱图钉标识；置顶组与普通组之间用 7px 轻间隔分隔，普通组无标题；底部固定折叠组头，显示会话数与聚合未读（1），不计入 Chats tab 数字。",
+      "Normal list: the pinned group starts with a 12px muted “Pinned” label (no card) and rows carry a subtle pin; pinned and normal groups are separated by a 7px light gap, and the normal group has no title. The bottom folded header shows count and aggregate unread (1), excluded from the Chats tab badge."
+    ],
+    swipe: [
+      "左滑打开：行随手指左移，露出 4 个约 62px 动作（置顶、标为未读、折叠、删除）；只开一行，点其他行/滚动/进聊/切 tab/锁屏即收起，左滑与全滑不触发删除。",
+      "Row swiped: the row follows the finger and reveals four ~62px actions (Pin, Unread, Fold, Delete). Only one row stays open; scrolling, tapping elsewhere, opening the chat, switching tabs or locking closes it. Swiping never deletes."
+    ],
+    folded: [
+      "折叠组展开：组头是按钮（aria-expanded），显示会话数 2 与聚合未读 1；聚合未读仅统计折叠组内真实未读（kernel unread），手动标未读不计入；折叠行弱化、无消息内容，真实未读用 signal 圆点；组内仍可左滑取消折叠、置顶或删除。",
+      "Folded group expanded: the header is a button (aria-expanded) showing count 2 and aggregate unread 1; aggregate unread counts only real kernel unread inside folded chats, not locally marked unread. Folded rows are muted with no message content; real unread uses a signal dot. Rows inside still support swipe Unfold, Pin or Delete."
+    ],
+    panel: [
+      "长按 / 右键 / Shift+F10 打开底部动作面板：行预览只显示头像、昵称、短地址；四个动作随当前状态变化，删除为危险色并单独进入确认弹层。",
+      "Long-press / right-click / Shift+F10 opens the bottom action sheet. Preview shows avatar, nickname and short address only. Actions reflect current state; Delete is danger-colored and leads to the confirmation sheet."
+    ],
+    confirm: [
+      "删除确认：标题「删除本机会话？」，正文明确仅删除本机聊天记录/媒体/草稿/未发送内容、不影响对方且不通知、已接受关系保留、删除后本机不再显示该好友入口（直到对方新消息或用其地址重新发起）、不可恢复；默认焦点在「取消」，危险色只用于删除按钮；确认后无 Undo，可轻量 toast「已删除」。",
+      "Delete confirmation: titled “Delete this chat on this device?”, copy covers local-only history/media/drafts/unsent items, peer unaffected and not notified, accepted relationship kept, entry removed until a new message or re-initiation by address, and irreversibility. Default focus is Cancel; danger color only on Delete; no Undo, optional light “Deleted” toast."
+    ],
+    a11y: [
+      "键盘 / 读屏：面板获得焦点陷阱，默认焦点环在底部「取消」；Tab/方向键移动，Enter 执行，Esc 关闭并回到原行；行具备 button 语义与状态可访问名（含置顶、折叠与未读状态）；折叠组头可访问名包含真实未读数与展开/收起语义。",
+      "Keyboard / screen reader: the sheet traps focus and defaults the 2px focus ring to the bottom Cancel button; Tab/Arrows move, Enter runs, Esc closes and returns to the row. Rows have button semantics with state in the accessible name; the folded header name includes real unread count and expand/collapse state."
+    ]
+  };
+  function setState(next) {
+    screen.setAttribute("data-state", next);
+    tabs.forEach(function (tab) {
+      tab.setAttribute("aria-selected", tab.getAttribute("data-set-state") === next ? "true" : "false");
+    });
+    var expanded = next === "folded";
+    foldedHead.setAttribute("aria-expanded", expanded ? "true" : "false");
+    var note = notes[next] || notes.normal;
+    stateNote.innerHTML = '<span class="zh">' + note[0] + '</span><span class="en">' + note[1] + '</span>';
+    var panelCancel = screen.querySelector(".panel-cancel");
+    if (panelCancel) {
+      panelCancel.classList.toggle("focus-ring", next === "a11y");
+    }
+    if (demoActions) {
+      demoActions.setAttribute("aria-hidden", next === "swipe" ? "false" : "true");
+    }
+  }
+  tabs.forEach(function (tab) {
+    tab.addEventListener("click", function () {
+      setState(tab.getAttribute("data-set-state"));
+    });
+  });
+  foldedHead.addEventListener("click", function () {
+    var current = screen.getAttribute("data-state");
+    if (current === "folded") {
+      setState("normal");
+    } else {
+      setState("folded");
+    }
+  });
+  function bindGroup(attr, key, htmlAttr) {
+    var buttons = document.querySelectorAll("[data-set-" + key + "]");
+    buttons.forEach(function (button) {
+      button.addEventListener("click", function () {
+        buttons.forEach(function (other) { other.setAttribute("aria-pressed", "false"); });
+        button.setAttribute("aria-pressed", "true");
+        document.documentElement.setAttribute(htmlAttr, button.getAttribute(attr));
+      });
+    });
+  }
+  bindGroup("data-set-theme", "theme", "data-theme");
+  bindGroup("data-set-lang", "lang", "data-lang");
+  bindGroup("data-set-platform", "platform", "data-platform");
+  setState("normal");
+})();
+</script>
+</body>
+</html>

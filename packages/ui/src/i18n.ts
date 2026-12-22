@@ -225,6 +225,31 @@ export interface Strings {
     lockFailedLede: string;
   };
 
+  /** Full-screen gate after a terminal session end (4409/4403/4401). */
+  sessionEnded: {
+    title: string;
+    body: string;
+    help: string;
+    relogin: string;
+    confirmTitle: string;
+    confirmBody: string;
+    confirmVerifyNote: string;
+    confirm: string;
+    cancel: string;
+    verifyTitle: string;
+    verifyBody: string;
+    unlock: string;
+    useBiometrics: string;
+    busy: string;
+    reloginProgress: string;
+    retry: string;
+    offline: string;
+    failed: string;
+    again: string;
+    expiredTitle: string;
+    expiredBody: string;
+  };
+
   home: {
     lockNow: string;
     settings: string;
@@ -239,6 +264,12 @@ export interface Strings {
       iosFirstUse: string;
       iosPath: string;
       androidPath: string;
+    };
+    onboarding: {
+      title: string;
+      body: string;
+      continue: string;
+      checking: string;
     };
     openSettings: string;
     retry: string;
@@ -271,8 +302,6 @@ export interface Strings {
     rateLimitBody: string;
     rateLimitWait: (clock: string) => string;
     rateLimitRetry: (clock: string) => string;
-    sessionEndedTitle: string;
-    sessionEnded: string;
   };
 
   chat: {
@@ -338,8 +367,6 @@ export interface Strings {
     mediaTooLarge: string;
     mediaFormatUnsupported: string;
     downloadProgress: (percent: string) => string;
-    membersOnlyTitle: string;
-    membersOnlyBody: string;
     membersOnlyShort: string;
     play: string;
     pause: string;
@@ -590,10 +617,31 @@ export interface Strings {
     deleteEntry: string;
     deleteTitle: string;
     consequences: string[];
+    consequenceSubscription: string;
+    subWarningTitle: string;
+    subWarningBody: (store: string) => string;
+    subWarningNote: string;
+    subManage: string;
+    subManageFailed: string;
+    subStoreGuide: string;
+    subAfterDelete: string;
+    cancelSubPromptTitle: string;
+    cancelSubPromptBody: string;
+    cancelSubPromptIos: string;
+    cancelSubPromptAndroid: string;
+    cancelSubPromptStillAvailable: string;
+    cancelSubPromptNow: string;
+    cancelSubPromptLater: string;
+    cancelSubPromptOpening: string;
+    cancelSubPromptOpenFailed: string;
+    cancelSubPromptRetry: string;
+    cancelSubPromptUnavailable: string;
+    cancelSubPromptOffline: string;
     passwordLabel: string;
     passwordPlaceholder: string;
     wrongPassword: string;
-    understand: string;
+    understandLocal: string;
+    understandServer: string;
     choiceLegend: string;
     choiceLocal: string;
     choiceLocalNote: string;
@@ -604,14 +652,24 @@ export interface Strings {
     deleteLocal: string;
     deleteEverywhere: string;
     confirmTitle: string;
-    confirmBody: string;
+    confirmBody: (server: boolean) => string;
+    confirmDeleteAnyway: string;
     confirm: string;
     cancel: string;
-    progressPassword: string;
-    progressLocal: string;
-    progressChecking: string;
-    progressSubmitting: string;
+    progressServerTitle: string;
+    progressServerBody: string;
+    progressLocalTitle: string;
+    progressLocalOnlyTitle: string;
+    progressLocalOnlyBody: string;
+    progressSubscriptionNote: string;
     progressNote: string;
+    deleteErrorTitle: string;
+    deleteErrorBody: string;
+    deleteErrorOffline: string;
+    deleteErrorTimeout: string;
+    deleteErrorRetry: string;
+    deleteErrorRetrying: string;
+    doneLocal: string;
     errorNetwork: string;
     errorInvalid: string;
     errorGeneric: string;
@@ -628,12 +686,18 @@ export interface Strings {
     failed: string;
     exportAction: string;
     warningBar: string;
-    leaveNotice: string;
+    warningRisk: string;
+    autoHideIn: (seconds: number) => string;
+    autoHideImmediate: string;
+    copyHintMnemonic: string;
+    noPasteHint: string;
+    wordLabel: (position: number, word: string) => string;
     manualCopyHint: string;
     copy: string;
     copiedWarning: string;
     copyFailed: string;
     done: string;
+    backAndClear: string;
   };
 
   settings: {
@@ -991,7 +1055,7 @@ const en: Strings = {
           { kind: "heading", text: "Your content" },
           { kind: "paragraph", text: "You are responsible for the messages you send and the profile you set on your device. A nickname you choose travels inside the encrypted message envelope and is visible to a recipient only once the recipient receives your message; the server does not store or log it in readable form. Avatars are chosen from a built-in set of preset images; uploads are not supported, so avatars are not user content. You grant us the limited permission needed to transmit and temporarily store ciphertext so the service can work." },
           { kind: "heading", text: "Account deletion" },
-          { kind: "paragraph", text: "You can delete your account in the app. By default this clears data on your device only; when online, you can also choose to delete your server-side account, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Deleting server-side data is irreversible: even if you keep your recovery phrase, your message history and relationships cannot be restored. Report records are retained as described in our Privacy Policy." },
+          { kind: "paragraph", text: "You can delete your account in the app. By default this clears data on your device only; when online, you can also choose to delete your server-side account, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Deleting server-side data is irreversible: even if you keep your recovery phrase, your message history and relationships cannot be restored. Report records are retained as described in our Privacy Policy. Deleting your account doesn’t cancel an auto-renewing App Store or Google Play subscription; cancel it separately in the store. You can still cancel it in your store subscription settings after deleting your account or uninstalling the app. Deleting your server-side account also removes membership, purchase records and subscription bindings, which can’t be restored; cancel the current subscription in the store before subscribing again. When also deleting the server account, the server deletes first and this device is erased only after the server confirms deletion. Keep the app open during deletion; you can’t go back, sign in, restore purchases or subscribe again while deletion is in progress." },
           { kind: "heading", text: "Availability and changes" },
           { kind: "paragraph", text: "We may update, change, or discontinue features. Undelivered ciphertext, including media, expires after 7 days; delivered ciphertext and media are deleted from the server once the recipient's device confirms receipt." },
           { kind: "heading", text: "Refunds" },
@@ -1043,7 +1107,7 @@ const en: Strings = {
           { kind: "paragraph", text: "IP-based rate-limit counters expire within 48 hours." },
           { kind: "paragraph", text: "Your address, public keys, membership record, message requests, and block list are kept while your server-side identity exists." },
           { kind: "paragraph", text: "Report records (reported address, category, any optional plaintext you choose to attach, a copy of the reported message envelope where applicable, and the reporter's address stored only as a keyed one-way hash) are kept for 180 days and then deleted; reports involving child sexual abuse material are retained long-term and handled separately. Reports are not removed when you delete your account; apart from reports involving child sexual abuse material, they expire on this schedule." },
-          { kind: "paragraph", text: "Payment records are held by Apple or Google under their own rules; our purchase ledger is deleted with your server-side account. Support messages are kept for as long as needed to resolve the request." },
+          { kind: "paragraph", text: "App Store and Google Play subscriptions and charges are handled by Apple or Google under their own rules. Deleting local data or your server-side account doesn’t cancel a store subscription; cancel it in your store subscription settings, even after deleting your account or uninstalling the app. Our purchase ledger is deleted with your server-side account. Support messages are kept for as long as needed to resolve the request." },
           { kind: "heading", text: "Your choices" },
           { kind: "paragraph", text: "You can delete your account in the app. By default, this clears data on your device; you can also choose to delete your server-side data, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Report records are retained as described above. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information, or object to certain processing. Contact us and we may need to verify your identity first." },
           { kind: "heading", text: "Sharing" },
@@ -1108,6 +1172,32 @@ const en: Strings = {
     settings: "Settings",
     networkFailed: "Couldn't connect. Check the network and try again.",
   },
+  sessionEnded: {
+    title: "Signed in elsewhere",
+    body: "This address can stay signed in on one device at a time. This device has been signed out. Sign in again here to sign out the other device.",
+    help: "If this wasn’t you, signing in again will sign them out.",
+    relogin: "Sign in on this device",
+    confirmTitle: "Sign in here and sign out the other device?",
+    confirmBody:
+      "If you continue, the other device will be signed out immediately and this device will resume. If the other device has already signed out, this device resumes directly.",
+    confirmVerifyNote: "You’ll verify your password or biometrics to continue.",
+    confirm: "Continue",
+    cancel: "Cancel",
+    verifyTitle: "Verify it’s you",
+    verifyBody:
+      "Enter your password or use biometrics to sign in here and sign out the other device.",
+    unlock: "Unlock and sign in",
+    useBiometrics: "Use biometrics",
+    busy: "Signing in…",
+    reloginProgress: "Restoring connection, please wait",
+    retry: "Try again",
+    offline: "Couldn’t connect. Check your network and try again.",
+    failed: "Couldn’t sign in. Try again.",
+    again:
+      "Signed in elsewhere again right after you signed in here. This device won’t retry automatically.",
+    expiredTitle: "Session expired",
+    expiredBody: "This device has been signed out. Sign in again to continue.",
+  },
   network: {
     unreachable: {
       title: "Can't connect",
@@ -1118,6 +1208,12 @@ const en: Strings = {
         "Settings → Cellular → Keel → Wireless Data → WLAN & Cellular Data",
       androidPath:
         "Settings → Apps → Keel → Data usage / Network permission (varies by device)",
+    },
+    onboarding: {
+      title: "Turn on network access",
+      body: "Keel needs network access to send messages and sync. Next, the system may ask whether Keel can use wireless data — please allow it. You can change this later in Settings.",
+      continue: "Continue",
+      checking: "Checking network…",
     },
     openSettings: "Open Settings",
     retry: "Retry",
@@ -1150,8 +1246,6 @@ const en: Strings = {
     rateLimitBody: "Keel limited sign-in attempts from this network. This is temporary.",
     rateLimitWait: (clock) => `Retry is available in ${clock}.`,
     rateLimitRetry: (clock) => `Retry in ${clock}`,
-    sessionEndedTitle: "Signed in on another device",
-    sessionEnded: "This device has been signed out. Unlock again to use it here.",
   },
   chat: {
     loading: "Loading messages…",
@@ -1221,8 +1315,6 @@ const en: Strings = {
     mediaFormatUnsupported:
       "This format isn’t supported. Use JPEG, PNG or WebP.",
     downloadProgress: (percent) => `Downloading ${percent}…`,
-    membersOnlyTitle: "Media is for members",
-    membersOnlyBody: "This build can’t send photos or voice messages for this account. Text messages still work.",
     membersOnlyShort: "Members only",
     play: "Play",
     pause: "Pause",
@@ -1480,34 +1572,89 @@ const en: Strings = {
     deleteEntry: "Delete account",
     deleteTitle: "Delete account",
     consequences: [
-      "Keys, wallet, messages and the local database are erased from this device.",
+      "Keys, wallet, chats and local data on this device will be deleted.",
       "This can’t be undone. The only way back is importing your recovery phrase.",
     ],
+    consequenceSubscription:
+      "Deleting won’t cancel store auto-renewal; cancel it in the App Store or Google Play.",
+    subWarningTitle: "Deleting won’t cancel auto-renewal",
+    subWarningBody: (store) =>
+      `Your membership renews through ${store}; deleting your account or local data won’t stop the charges.`,
+    subWarningNote: "Cancel it in the store to confirm; Keel can’t cancel it for you.",
+    subManage: "Manage subscription",
+    subManageFailed:
+      "Couldn’t open store subscription settings. Cancel manually in the App Store or Google Play.",
+    subStoreGuide:
+      "Cancel on iPhone in Settings → your Apple ID → Subscriptions (or App Store → account icon → Subscriptions) or in Google Play → Payments & subscriptions → Subscriptions.",
+    subAfterDelete:
+      "Even after deleting your account or uninstalling the app, you can still cancel Keel in your store subscription settings: on iOS, Settings → your Apple ID → Subscriptions (or App Store → account icon → Subscriptions); on Android, Google Play → Payments & subscriptions → Subscriptions.",
+    cancelSubPromptTitle: "Manage your subscription first?",
+    cancelSubPromptBody:
+      "Deleting your account won’t cancel auto-renewal. You can manage or cancel it in the system subscription settings first.",
+    cancelSubPromptIos:
+      "iOS: on iPhone, Settings → your Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription",
+    cancelSubPromptAndroid:
+      "Android: Google Play → Payments & subscriptions → Subscriptions → cancel",
+    cancelSubPromptStillAvailable:
+      "Even after your account is fully deleted or Keel is uninstalled, you can still cancel via the system settings above; Keel can’t cancel for you and isn’t told automatically when you cancel.",
+    cancelSubPromptNow: "Manage subscription",
+    cancelSubPromptLater: "Not now",
+    cancelSubPromptOpening: "Opening…",
+    cancelSubPromptOpenFailed:
+      "Couldn’t open subscription settings. Cancel in your system settings.",
+    cancelSubPromptRetry: "Try again",
+    cancelSubPromptUnavailable:
+      "Subscription settings can’t be opened on this device. Cancel in your system settings.",
+    cancelSubPromptOffline:
+      "You’re offline and subscription settings can’t be opened.",
     passwordLabel: "Password",
     passwordPlaceholder: "Password",
     wrongPassword: "Incorrect password.",
-    understand: "I understand this can’t be undone.",
+    understandLocal:
+      "I understand local data can’t be restored and auto-renewal isn’t cancelled.",
+    understandServer:
+      "I understand server account deletion can’t be undone and doesn’t cancel auto-renewal.",
     choiceLegend: "What to delete",
     choiceLocal: "Delete from this device only",
-    choiceLocalNote: "The server account and sign-in stay.",
-    choiceServer: "Also delete my account from the server",
+    choiceLocalNote: "Keeps your server account and membership",
+    choiceServer: "Also delete my server account",
     choiceServerNote:
-      "Keel submits a signed request first, then erases this device. The server finishes in the background.",
-    offlineNote:
-      "Offline — only this device can be deleted. Your server account stays and can be restored with your 12 words.",
+      "Includes membership and subscription binding; prompts to manage subscription first",
+    offlineNote: "Offline — only local deletion is available.",
     offlineServerChoiceNote:
-      "You’re offline: only local data will be cleared.",
-    deleteLocal: "Delete from this device",
-    deleteEverywhere: "Delete account everywhere",
+      "Offline — reconnect to delete the server account.",
+    deleteLocal: "Delete local data",
+    deleteEverywhere: "Delete account",
     confirmTitle: "Delete this account?",
-    confirmBody: "Local data will be erased now. This can’t be undone.",
+    confirmBody: (server) =>
+      server
+        ? "The server account, membership and subscription binding will be permanently deleted. Deletion starts immediately and you can’t go back."
+        : "Local data will be erased now and can’t be restored. The server account and membership stay.",
+    confirmDeleteAnyway: "Delete anyway",
     confirm: "Delete",
     cancel: "Cancel",
-    progressPassword: "Password verified",
-    progressLocal: "Local data erased",
-    progressChecking: "Verifying your password and erasing local data…",
-    progressSubmitting: "Submitting the signed delete request…",
-    progressNote: "Keep the app open until this finishes.",
+    progressServerTitle: "Deleting server data…",
+    progressServerBody:
+      "Waiting for the server to confirm deletion. Keep the app open on this screen; you can’t go back, sign in, restore purchases or subscribe again while deletion is in progress.",
+    progressLocalTitle: "Erasing local data…",
+    progressLocalOnlyTitle: "Deleting from this device only…",
+    progressLocalOnlyBody:
+      "Erasing local data on this device now. This deletion is local-only and doesn’t touch server data: the server account and membership stay, and auto-renewal isn’t cancelled.",
+    progressSubscriptionNote:
+      "Any uncancelled auto-renewal keeps charging; cancel it in the store.",
+    progressNote:
+      "Keep the app open on this screen until deletion finishes. You can’t go back, sign in, restore purchases or subscribe again while deletion is in progress. Any uncancelled auto-renewal keeps charging; cancel it in the store.",
+    deleteErrorTitle: "Deletion hasn’t finished",
+    deleteErrorBody:
+      "Deletion hasn’t finished yet. Try again to check the deletion status.",
+    deleteErrorOffline:
+      "You’re offline. Couldn’t confirm the deletion status. Reconnect and try again to check the status.",
+    deleteErrorTimeout:
+      "Timed out checking the deletion status. Deletion may still be in progress. Try again to check the status.",
+    deleteErrorRetry: "Try again",
+    deleteErrorRetrying: "Retrying…",
+    doneLocal:
+      "Local data erased; the server account and membership stay. If a subscription is still active, cancel it in the store.",
     errorNetwork: "Network error. Nothing was erased. Try again.",
     errorInvalid: "That password can’t be used here.",
     errorGeneric: "Deletion didn’t start.",
@@ -1527,12 +1674,20 @@ const en: Strings = {
     failed: "Couldn’t export. Try again.",
     exportAction: "Export",
     warningBar: "Don’t screenshot. Don’t send this to anyone.",
-    leaveNotice: "This page hides after 60 seconds. Leaving clears it immediately.",
+    warningRisk: "Anyone with this can control your identity and wallet.",
+    autoHideIn: (seconds) => `Hides in ${seconds}s`,
+    autoHideImmediate:
+      "Going back, leaving, locking, or switching apps clears this page immediately",
+    copyHintMnemonic:
+      "Copies words only, without numbers. Don’t paste into chats, email, or notes.",
+    noPasteHint: "Don’t paste into chats, email, or notes.",
+    wordLabel: (position, word) => `Word ${position}: ${word}`,
     manualCopyHint: "Use Copy instead of copying it by hand.",
     copy: "Copy",
     copiedWarning: "Copied. Don’t paste it into chats, email, or notes.",
     copyFailed: "Couldn’t copy. Use Copy again.",
-    done: "Done",
+    done: "Done & clear",
+    backAndClear: "Back and clear",
   },
   settings: {
     title: "Settings",
@@ -1683,7 +1838,7 @@ const en: Strings = {
     logout: "Log out",
     logoutConfirmTitle: "Log out?",
     logoutConfirmBody:
-      "Your refresh token is removed from this device. Chats stored here stay; you can sign in again later.",
+      "Your refresh token is removed from this device. Chats stored here stay; you can sign in again later. Your account, membership and subscription aren’t affected.",
     logoutConfirm: "Log out",
     logoutFailed: "Couldn’t log out. Try again.",
     invalidPassword: "The password doesn’t meet the requirements.",
@@ -1923,7 +2078,7 @@ const zhHans: Strings = {
           { kind: "heading", text: "你的内容" },
           { kind: "paragraph", text: "你对自己发送的消息与在设备上设置的资料负责。你选择的昵称随加密消息信封传输，只有对方收到你的消息后才能看到；服务器不会以可读形式存储或记录昵称。头像从应用内置的预置素材中选择，不支持上传，因此头像不属于用户内容。你授予我们为运行服务所必需的有限权限，以传输与暂存密文。" },
           { kind: "heading", text: "账号删除" },
-          { kind: "paragraph", text: "你可以在应用内删除账号。默认只清除设备上的数据；联网时，你也可以选择同时删除服务端账号，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。删除服务端数据后不可恢复：即使你保留助记词，历史消息与关系也无法恢复。举报记录按《隐私政策》所述保留。" },
+          { kind: "paragraph", text: "你可以在应用内删除账号。默认只清除设备上的数据；联网时，你也可以选择同时删除服务端账号，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。删除服务端数据后不可恢复：即使你保留助记词，历史消息与关系也无法恢复。举报记录按《隐私政策》所述保留。删除账号不会取消 App Store 或 Google Play 的自动续订订阅；请另行在商店中取消。即使删除本机与服务端账号或卸载应用，你仍可在系统订阅设置中取消该订阅。删除服务端账号后，会员权益、交易记录与订阅绑定将一并删除且无法恢复；如需再次订阅，请先在商店取消当前订阅。选择同时删除服务端账号时，将先删除服务端数据，服务器确认删除完成后再擦除此设备上的数据；删除期间请保持应用打开，不能返回、重新登录、恢复购买或再次订阅。" },
           { kind: "heading", text: "可用性与变更" },
           { kind: "paragraph", text: "我们可能更新、调整或停止部分功能。未送达的密文与媒体 7 天后过期；已送达的密文与媒体在接收方设备确认后从服务器删除。" },
           { kind: "heading", text: "退款" },
@@ -1975,7 +2130,7 @@ const zhHans: Strings = {
           { kind: "paragraph", text: "基于 IP 的限流计数在 48 小时内过期。" },
           { kind: "paragraph", text: "你的地址、公钥、会员记录、消息请求与拉黑列表在服务端身份存续期间保留。" },
           { kind: "paragraph", text: "举报记录（被举报地址、分类、你选择附带的可选明文、适用时保留的被举报消息信封副本，以及只以带密钥的单向哈希存储的举报人地址）保留 180 天后删除；涉及儿童性虐待内容的举报长期保留并单独处置。举报记录不随账号删除而删除；除涉及儿童性虐待内容的举报外，其余按上述期限到期清除。" },
-          { kind: "paragraph", text: "支付记录由 Apple 或 Google 按其规则保留；我们侧的交易账本随服务端账号删除。客服消息在问题处理所需期间内保留。" },
+          { kind: "paragraph", text: "App Store 或 Google Play 的订阅与扣费由 Apple 或 Google 按其规则处理；删除本机数据或服务端账号不会取消商店订阅，请直接在商店订阅设置中取消（删除账号或卸载应用后仍可取消）。我们侧的交易账本随服务端账号删除。客服消息在问题处理所需期间内保留。" },
           { kind: "heading", text: "你的选择" },
           { kind: "paragraph", text: "你可以在应用内删除账户。默认只清除你设备上的数据；你也可以选择删除服务端数据，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。举报记录按上文所述保留。在适用法律赋予相应权利的情况下，你可以请求访问、更正或删除个人信息，或反对特定处理。请联系我们，我们可能需要先核实你的身份。" },
           { kind: "heading", text: "信息共享" },
@@ -2038,6 +2193,30 @@ const zhHans: Strings = {
     settings: "设置",
     networkFailed: "网络连接失败，请检查网络后重试。",
   },
+  sessionEnded: {
+    title: "已在其它地方登录",
+    body: "同一地址同一时间只能在一台设备上登录。此设备已退出登录，你可以在这里重新登录，并使其他设备上的登录失效。",
+    help: "如非本人操作，可重新登录使其下线。",
+    relogin: "在本机重新登录",
+    confirmTitle: "重新登录并让其他设备下线？",
+    confirmBody:
+      "继续后，其他设备上的登录会立即失效，本机将恢复使用；其他设备已退出时，本机可直接恢复登录。",
+    confirmVerifyNote: "继续后需要验证你的密码或生物识别。",
+    confirm: "继续",
+    cancel: "取消",
+    verifyTitle: "验证身份",
+    verifyBody: "输入密码或使用生物识别，以重新登录并使其他设备下线。",
+    unlock: "解锁并重新登录",
+    useBiometrics: "使用生物识别",
+    busy: "正在重新登录…",
+    reloginProgress: "正在恢复连接，请稍候",
+    retry: "重试",
+    offline: "无法连接网络，请检查网络后重试。",
+    failed: "重新登录失败，请重试。",
+    again: "刚刚重新登录后，又在其他地方登录。本机不会自动重试。",
+    expiredTitle: "登录已失效",
+    expiredBody: "此设备已退出登录，请重新登录以继续使用。",
+  },
   network: {
     unreachable: {
       title: "无法连接网络",
@@ -2045,6 +2224,12 @@ const zhHans: Strings = {
       iosFirstUse: "首次使用时请在系统弹窗中允许 Keel 使用无线数据。",
       iosPath: "设置 → 蜂窝网络 → Keel → 无线数据 → WLAN 与蜂窝网络",
       androidPath: "设置 → 应用 → Keel → 流量使用/网络权限（因机型而异）",
+    },
+    onboarding: {
+      title: "开启网络访问",
+      body: "Keel 需要联网来收发消息和同步。接下来系统可能会询问是否允许 Keel 使用无线数据，请选择允许；你也可以稍后在系统设置中调整。",
+      continue: "继续",
+      checking: "正在检查网络…",
     },
     openSettings: "前往设置",
     retry: "重试",
@@ -2076,8 +2261,6 @@ const zhHans: Strings = {
     rateLimitBody: "该网络的登录尝试次数过多，这是临时限制。",
     rateLimitWait: (clock) => `请在 ${clock} 后重试。`,
     rateLimitRetry: (clock) => `${clock} 后可重试`,
-    sessionEndedTitle: "已在其他设备登录",
-    sessionEnded: "此设备已退出登录，重新解锁后即可继续使用。",
   },
   chat: {
     loading: "正在加载消息…",
@@ -2143,8 +2326,6 @@ const zhHans: Strings = {
     mediaTooLarge: "照片超过 10 MB 上限。",
     mediaFormatUnsupported: "不支持此格式，请使用 JPEG、PNG 或 WebP。",
     downloadProgress: (percent) => `正在下载 ${percent}…`,
-    membersOnlyTitle: "媒体功能仅限会员",
-    membersOnlyBody: "当前账号暂时无法发送图片或语音，文字消息不受影响。",
     membersOnlyShort: "仅限会员",
     play: "播放",
     pause: "暂停",
@@ -2392,33 +2573,87 @@ const zhHans: Strings = {
     deleteEntry: "删除账号",
     deleteTitle: "删除账号",
     consequences: [
-      "此设备上的密钥、钱包、消息与本地数据库将被擦除。",
-      "此操作不可恢复，只能用助记词重新导入。",
+      "本机密钥、钱包、聊天与本地数据将被删除。",
+      "此操作不可恢复，只能通过助记词重新导入。",
     ],
+    consequenceSubscription:
+      "删除不会取消商店自动续订；如需取消，请到 App Store / Google Play 操作。",
+    subWarningTitle: "删除不会取消自动续订",
+    subWarningBody: (store) =>
+      `你的会员由 ${store} 自动续订；删除账号或本机数据都不会停止扣费。`,
+    subWarningNote: "请在商店中确认取消；Keel 不会代为取消。",
+    subManage: "管理订阅",
+    subManageFailed:
+      "无法打开商店订阅管理，请手动前往 App Store / Google Play 取消。",
+    subStoreGuide:
+      "请在 iPhone 设置 → Apple 账户 → 订阅（或 App Store → 头像 → 订阅）或 Google Play → 付款和订阅 → 订阅 中取消。",
+    subAfterDelete:
+      "即使彻底删除账号或卸载应用，仍可在系统订阅管理中取消 Keel 订阅：iOS 打开「设置 → Apple 账户 → 订阅」（或 App Store → 头像 → 订阅）；Android 打开 Google Play →「付款和订阅 → 订阅」。",
+    cancelSubPromptTitle: "要管理订阅吗？",
+    cancelSubPromptBody:
+      "删除账号不会取消自动续订。你可以先前往系统订阅管理取消。",
+    cancelSubPromptIos:
+      "iOS：iPhone「设置 → Apple 账户 → 订阅」（或 App Store → 头像 → 订阅）→ 选择 Keel → 取消订阅",
+    cancelSubPromptAndroid:
+      "Android：Google Play →「付款和订阅 → 订阅」→ 取消",
+    cancelSubPromptStillAvailable:
+      "即使账号已彻底删除或卸载 Keel，仍可通过以上系统设置取消；Keel 不会代为取消，也不会自动得知取消结果。",
+    cancelSubPromptNow: "管理订阅",
+    cancelSubPromptLater: "不去",
+    cancelSubPromptOpening: "正在打开…",
+    cancelSubPromptOpenFailed:
+      "无法打开订阅管理，请在系统设置中取消。",
+    cancelSubPromptRetry: "重试",
+    cancelSubPromptUnavailable:
+      "此设备无法打开订阅管理，请在系统设置中取消。",
+    cancelSubPromptOffline:
+      "当前离线，无法打开订阅管理。",
     passwordLabel: "密码",
     passwordPlaceholder: "密码",
     wrongPassword: "密码错误。",
-    understand: "我明白此操作不可恢复。",
+    understandLocal: "我明白本机数据删除后不可恢复，且不会取消自动续订。",
+    understandServer:
+      "我明白服务端账号删除后不可恢复，且不会取消自动续订。",
     choiceLegend: "删除范围",
-    choiceLocal: "仅清除此设备上的数据",
-    choiceLocalNote: "服务端账号与登录状态保留。",
+    choiceLocal: "仅删除本机数据",
+    choiceLocalNote: "保留服务端账号与会员",
     choiceServer: "同时删除服务端账号",
     choiceServerNote:
-      "先签名提交服务端删除，再擦除本机；服务端在后台完成。",
-    offlineNote:
-      "当前离线 — 只能删除此设备上的数据。服务端账号保留，可用 12 个助记词恢复。",
-    offlineServerChoiceNote: "当前离线：只会清除本地数据。",
-    deleteLocal: "仅删除本机数据",
-    deleteEverywhere: "删除账号（含服务端）",
+      "含会员与订阅绑定；删除前会提示管理订阅",
+    offlineNote: "当前离线，仅可删除本机数据。",
+    offlineServerChoiceNote:
+      "当前离线，联网后才能删除服务端账号。",
+    deleteLocal: "删除本机数据",
+    deleteEverywhere: "删除账号",
     confirmTitle: "确认删除账号？",
-    confirmBody: "本地数据将立即擦除，且不可恢复。",
+    confirmBody: (server) =>
+      server
+        ? "服务端账号、会员与订阅绑定将被删除，且无法恢复。确认后会立即开始删除，期间不可返回。"
+        : "本机数据将立即删除且不可恢复；服务端账号与会员保留。",
+    confirmDeleteAnyway: "仍要删除",
     confirm: "删除",
     cancel: "取消",
-    progressPassword: "密码已验证",
-    progressLocal: "本地数据已擦除",
-    progressChecking: "正在验证密码并擦除本地数据…",
-    progressSubmitting: "正在提交签名删除请求…",
-    progressNote: "完成前请保持应用打开。",
+    progressServerTitle: "服务器数据正在删除…",
+    progressServerBody:
+      "正在等待服务器确认删除完成。请保持应用打开并停留在本页面；删除期间不能返回、重新登录、恢复购买或再次订阅。",
+    progressLocalTitle: "本地数据正在擦除…",
+    progressLocalOnlyTitle: "正在仅删除本机数据…",
+    progressLocalOnlyBody:
+      "正在擦除本机上的本地数据，本次仅在本机删除、不涉及服务器数据；服务端账号与会员保留，删除不会取消自动续订。",
+    progressSubscriptionNote:
+      "未取消的自动续订仍会继续扣费，请在商店中取消。",
+    progressNote:
+      "请保持应用打开并停留在进度页。删除期间不能返回、重新登录、恢复购买或再次订阅。未取消的自动续订仍会扣费，请到商店取消。",
+    deleteErrorTitle: "删除尚未完成",
+    deleteErrorBody: "删除尚未完成，请重试以重新检查删除状态。",
+    deleteErrorOffline:
+      "当前离线，无法确认删除状态。请联网后重试以重新检查状态。",
+    deleteErrorTimeout:
+      "检查删除状态超时，删除可能仍在进行中。请重试以重新检查状态。",
+    deleteErrorRetry: "重试",
+    deleteErrorRetrying: "正在重试…",
+    doneLocal:
+      "本机数据已清除；服务端账号与会员保留。如未取消订阅，请前往商店取消。",
     errorNetwork: "网络错误，未擦除任何数据。请重试。",
     errorInvalid: "此密码无法使用。",
     errorGeneric: "删除未开始。",
@@ -2438,12 +2673,18 @@ const zhHans: Strings = {
     failed: "导出失败，请重试。",
     exportAction: "导出",
     warningBar: "不要截图，不要发给任何人。",
-    leaveNotice: "此页 60 秒后自动隐藏；离开则立即清除。",
+    warningRisk: "任何人拿到这些内容，都能控制你的身份和钱包。",
+    autoHideIn: (seconds) => `${seconds} 秒后自动隐藏`,
+    autoHideImmediate: "返回、离开、锁屏或切到后台会立即清除本页内容",
+    copyHintMnemonic: "仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。",
+    noPasteHint: "不要粘贴到聊天、邮件或笔记。",
+    wordLabel: (position, word) => `第 ${position} 个词：${word}`,
     manualCopyHint: "请用 Copy，不要手动抄写。",
     copy: "复制",
     copiedWarning: "已复制。不要粘贴到聊天、邮件或笔记。",
     copyFailed: "复制失败，请再试一次。",
-    done: "完成",
+    done: "完成并清除",
+    backAndClear: "返回并清除",
   },
   settings: {
     title: "设置",
@@ -2589,7 +2830,7 @@ const zhHans: Strings = {
     logout: "退出登录",
     logoutConfirmTitle: "退出登录？",
     logoutConfirmBody:
-      "将从本机删除刷新令牌；本机聊天记录保留，之后可重新登录。",
+      "将从本机删除刷新令牌；本机聊天记录保留，之后可重新登录。账号、会员与订阅不受影响。",
     logoutConfirm: "退出登录",
     logoutFailed: "退出登录失败，请重试。",
     invalidPassword: "密码不符合要求。",

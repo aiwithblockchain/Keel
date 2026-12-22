@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-size="375">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 会员页 FREE 态重设计 Hi-Fi 定稿（2026-12-21）</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.86);
+    --text-muted: rgba(233, 244, 242, 0.66);
+    --text-faint: rgba(233, 244, 242, 0.5);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --card: rgba(233, 244, 242, 0.055);
+    --shadow: rgba(0, 0, 0, 0.35);
+    --focus-ring: #5eead4;
+    --page-bg: #070c16;
+    --device-shell: #1b2434;
+    --danger-ink: #f87171;
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --warn-ink: #e8b86d;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --warn-border: rgba(232, 184, 109, 0.55);
+    --phone-w: 375px;
+    --phone-h: 812px;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f8f7;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --card: #ffffff;
+    --shadow: rgba(11, 18, 32, 0.12);
+    --focus-ring: #0b6e66;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    --danger-ink: #b42318;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --warn-ink: #8a5a0b;
+    --warn-dim: #f7ebd6;
+    --warn-border: rgba(138, 90, 11, 0.55);
+    color-scheme: light;
+  }
+  :root[data-size="390"] { --phone-w: 390px; --phone-h: 844px; }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  .icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+  .ic.lg { width: 22px; height: 22px; }
+
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-muted); font: inherit;
+    font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px;
+    cursor: pointer; min-height: 36px;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible, button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.08em; }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 0 24px 64px; }
+  .hero { padding: 36px 0 10px; max-width: 980px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.18; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 12px; color: var(--text-body); font-size: 15px; line-height: 1.75; max-width: 78ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .meta-chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 11px; font-size: 12px; color: var(--text-muted); }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .section { padding: 30px 0 8px; }
+  .section > h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 14px; max-width: 84ch; line-height: 1.65; }
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr)); gap: 26px; align-items: start; }
+  .specimen { min-width: 0; }
+  .specimen-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .specimen-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
+  .specimen-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--line); color: var(--text-muted); }
+  .specimen-tag.signal { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-dim); }
+  .specimen-tag.warn { color: var(--danger-ink); border-color: var(--danger-border); }
+  .specimen-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+  .single-phone-wrap { display: flex; justify-content: flex-start; }
+  .phone {
+    width: var(--phone-w); height: var(--phone-h);
+    border-radius: 46px; border: 1px solid var(--line-strong);
+    background: var(--device-shell); padding: 10px;
+    box-shadow: 0 26px 70px var(--shadow); flex: 0 0 auto;
+    transition: width 220ms ease, height 220ms ease;
+  }
+  .screen {
+    width: 100%; height: 100%; border-radius: 36px; overflow: hidden;
+    background: var(--bg); display: flex; flex-direction: column; position: relative;
+    border: 1px solid var(--line);
+  }
+  .statusbar {
+    height: 44px; flex: 0 0 auto; display: grid; grid-template-columns: 1fr auto 1fr;
+    align-items: center; padding: 0 20px; font-size: 12px; font-weight: 650;
+    color: var(--text); padding-top: 4px;
+  }
+  .statusbar .island { width: 92px; height: 25px; border-radius: 16px; background: #05080f; }
+  :root[data-theme="light"] .statusbar .island { background: #0b1220; }
+  .statusbar .sys { justify-self: end; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
+  .appbar {
+    flex: 0 0 auto; display: grid; grid-template-columns: 44px 1fr 44px;
+    align-items: center; padding: 4px 8px 10px; min-height: 52px;
+    border-bottom: 1px solid var(--line);
+  }
+  .appbar h1 { margin: 0; text-align: center; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+  .back-btn { width: 44px; height: 44px; border-radius: 12px; border: 0; background: transparent; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
+  .scroll { flex: 1 1 auto; overflow-y: auto; padding: 14px 16px 28px; overscroll-behavior: contain; }
+  .tabbar {
+    flex: 0 0 auto; display: flex; border-top: 1px solid var(--line);
+    background: var(--bg); padding: 6px 0 12px;
+  }
+  .tabbar span { flex: 1; text-align: center; font-size: 10.5px; color: var(--text-muted); display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .tabbar span.on { color: var(--accent-ink); font-weight: 650; }
+  .tabbar svg { width: 20px; height: 20px; }
+
+  /* Membership page draft components */
+  .m-page { display: flex; flex-direction: column; gap: 14px; }
+  .m-card {
+    display: flex; flex-direction: column; border: 1px solid var(--line);
+    border-radius: 14px; background: var(--surface); padding: 15px;
+  }
+  .m-card.plus { border-color: var(--warn-ink); background: var(--warn-dim); }
+  .m-badge-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .m-badge {
+    padding: 2px 6px; border-radius: 999px; border: 1px solid var(--line-strong);
+    color: var(--text-muted); font-size: 9px; font-weight: 700; letter-spacing: 0.06em;
+    text-transform: uppercase; line-height: 1.6;
+  }
+  .m-badge.plus { border-color: var(--warn-ink); background: var(--warn-dim); color: var(--warn-ink); letter-spacing: 0.08em; }
+  .m-badge.processing { border-color: var(--accent-border); background: var(--accent-dim); color: var(--accent-ink); }
+  .m-status { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .m-status.warn { color: var(--warn-ink); }
+  .m-title { margin: 10px 0 0; font-size: 22px; font-weight: 650; line-height: 1.25; color: var(--text); }
+  .m-card.plus .m-title { color: var(--warn-ink); }
+  .m-lede { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--text-body); }
+  .m-section-title { margin: 0 2px -4px; font-size: 13px; font-weight: 650; color: var(--text); }
+  .m-note { margin: 0 2px; font-size: 11px; line-height: 1.55; color: var(--text-muted); }
+  .m-plans { display: flex; flex-direction: column; gap: 10px; }
+  .m-plan {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; text-align: left; padding: 15px; border: 1px solid var(--line);
+    border-radius: 14px; background: var(--surface);
+  }
+  .m-plan.selected { border-color: var(--warn-ink); background: var(--warn-dim); }
+  .m-plan-main { min-width: 0; }
+  .m-plan-name { display: block; font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 2px; }
+  .m-plan-sub { color: var(--text-muted); font-size: 13px; line-height: 1.45; }
+  .m-price { font-size: 18px; font-weight: 700; color: var(--warn-ink); white-space: nowrap; }
+  .m-tag {
+    display: inline-block; font-size: 11px; font-weight: 600; color: var(--warn-ink);
+    border: 1px solid var(--warn-ink); border-radius: 999px; padding: 0 8px;
+    margin-left: 6px; vertical-align: 2px;
+  }
+  .m-primary {
+    min-height: 44px; width: 100%; border-radius: 12px; border: 1px solid var(--accent);
+    background: var(--accent); color: #0b1220; font: inherit; font-size: 15px; font-weight: 700;
+  }
+  .m-restore { border: 0; background: none; color: var(--accent-ink); font: inherit; font-size: 14px; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; min-height: 44px; cursor: pointer; }
+  .m-restore-hint { margin: -4px 0 0; font-size: 10.5px; color: var(--text-muted); text-align: center; }
+  .m-actions { display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
+  .m-links { display: flex; justify-content: center; gap: 4px; margin: 0; font-size: 11px; color: var(--text-muted); }
+  .m-links u { color: var(--accent-ink); padding: 12px 4px; text-decoration: underline; text-underline-offset: 2px; }
+  .m-sync-card {
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 18px 15px; gap: 8px;
+  }
+  .m-ring { width: 26px; height: 26px; border-radius: 50%; border: 2.5px solid var(--line-strong); border-top-color: var(--accent); }
+  .m-sync-title { margin: 0; font-size: 15px; font-weight: 650; color: var(--text); line-height: 1.4; }
+  .m-sync-sub { margin: 0; font-size: 13px; color: var(--text-body); line-height: 1.55; }
+  .m-sync-hint { margin: 0; font-size: 11px; color: var(--text-muted); line-height: 1.55; }
+  .m-current { border: 1px solid var(--warn-ink); background: var(--warn-dim); border-radius: 14px; padding: 15px; display: flex; flex-direction: column; gap: 6px; }
+  .m-current-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .m-current-label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .m-pill { font-size: 11px; font-weight: 600; color: var(--accent-ink); display: inline-flex; align-items: center; gap: 4px; }
+  .m-pill.off { color: var(--text-muted); }
+  .m-current-plan { margin: 2px 0 0; font-size: 20px; font-weight: 700; color: var(--text); }
+  .m-current-until { margin: 0; font-size: 15px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+  .m-current-remain { margin: 0; font-size: 11px; color: var(--text-muted); }
+  .m-secondary {
+    align-self: flex-start; min-height: 44px; padding: 8px 14px; border-radius: 12px;
+    border: 1px solid var(--line-strong); background: transparent; color: var(--text);
+    font: inherit; font-size: 13px; font-weight: 600;
+  }
+  .m-disabled-primary { min-height: 44px; width: 100%; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--text-muted); font: inherit; font-size: 14px; font-weight: 700; }
+  .m-change-tag { font-size: 11px; font-weight: 600; color: var(--warn-ink); }
+
+  .state-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
+  .state-tabs button {
+    border: 1px solid var(--line); background: var(--surface); color: var(--text-muted);
+    border-radius: 999px; padding: 8px 13px; min-height: 36px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .state-tabs button[aria-selected="true"] { border-color: var(--accent-border); background: var(--accent-dim); color: var(--accent-ink); }
+  .state-panel { display: none; }
+  .state-panel.active { display: block; }
+
+  .issue-box { border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 14px 15px; margin-top: 14px; }
+  .issue-box h4 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+  .issue-box ol { margin: 0; padding-left: 18px; color: var(--text-body); font-size: 12.5px; line-height: 1.7; }
+  .issue-box li { margin-bottom: 4px; }
+  .callout { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 7px; font-size: 10px; font-weight: 700; color: var(--danger-ink); border: 1px solid var(--danger-border); margin-left: 6px; }
+  .decision-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+  .decision-card { border: 1px solid var(--line); background: var(--surface); border-radius: 15px; padding: 14px 15px; }
+  .decision-card .q { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--accent-ink); text-transform: uppercase; margin-bottom: 6px; }
+  .decision-card h4 { margin: 0 0 6px; font-size: 14px; }
+  .decision-card p { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text-body); }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--text-muted); font-weight: 600; background: var(--surface-2); }
+  tr:last-child td { border-bottom: 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+  .foot { padding: 28px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+  @media (max-width: 860px) {
+    .spec-grid { grid-template-columns: 1fr; justify-items: center; }
+    .specimen { width: 100%; max-width: 430px; }
+    .single-phone-wrap { justify-content: center; }
+    .specimen-head, .specimen-note, .issue-box { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.8 4.8l1.7 1.7M17.5 17.5l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.8 19.2l1.7-1.7M17.5 6.5l1.7-1.7"/></symbol>
+</svg>
+
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 会员页 FREE 态重设计<span>2026-12-21 · 已定稿（方案 A）</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+    <button id="themeLight" type="button" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button id="langZh" type="button" aria-pressed="true">中文</button>
+    <button id="langEn" type="button" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Size</span>
+  <div class="seg" role="group" aria-label="Size">
+    <button id="size375" type="button" aria-pressed="true">375×812</button>
+    <button id="size390" type="button" aria-pressed="false">390×844</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">会员页：先讲清当前状态，再谈升级 Plus。</span><span class="en">Membership page: state first, then upgrade to Plus.</span></h1>
+    <p class="zh">用户明确指出：页面当前其实是 FREE，小徽章 <code>FREE</code> 旁却是金色大标题「Plus 会员」和 Plus 权益说明，第一眼容易误认已经拥有会员。本定稿（方案 A）把 hero 还原为「当前权益状态」：FREE 用中性「免费版」+「尚未订阅 Plus」+ 条件式文案；方案区上方单独出现「升级到 Plus」；CHECKING/PROCESSING 也改中性标题，只有已生效 PLUS 保留金色身份。</p>
+    <p class="en">The user reported that the page is actually FREE, yet a tiny <code>FREE</code> badge sits beside a large brass “Plus membership” title and Plus benefit copy — easily misread as an active membership. This draft makes the hero reflect the current entitlement: FREE uses a neutral “Free plan”, “Not subscribed to Plus” and conditional copy; a separate “Upgrade to Plus” heading introduces the plans; CHECKING/PROCESSING also use a neutral title, and only active PLUS keeps the brass identity.</p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>375×812</strong> / <strong>390×844</strong></span>
+      <span class="meta-chip"><span class="zh">浅色 / 深色</span><span class="en">Light / Dark</span></span>
+      <span class="meta-chip"><span class="zh">中文 / English</span><span class="en">English / 中文</span></span>
+      <span class="meta-chip"><span class="zh">共享 UI · iOS / Android 同一实现</span><span class="en">Shared UI · one implementation for iOS / Android</span></span>
+    </div>
+  </section>
+
+  <section class="section" id="compare">
+    <h2><span class="zh">1 · 现状 vs 推荐方案 A（FREE）</span><span class="en">1 · Current vs recommended Plan A (FREE)</span></h2>
+    <p class="lede"><span class="zh">现状：FREE 页 hero 仍是金色「Plus 会员」+ Plus 权益说明，方案直接跟在后面。方案 A：中性「免费版」+「尚未订阅 Plus」+ 条件句，方案区上方增加「升级到 Plus」；方案卡、价格、订阅/恢复按钮与地址绑定说明全部保持既有行为。</span><span class="en">Current: the FREE hero still shows a brass “Plus membership” title and Plus benefit copy, with plans directly below. Plan A: neutral “Free plan” + “Not subscribed to Plus” + conditional copy, with an “Upgrade to Plus” heading above the plans; plan cards, prices, Subscribe/Restore and the address-binding note all keep existing behavior.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag warn">Current</span><h3><span class="zh">现状 FREE（问题示意）</span><span class="en">Current FREE (problems)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row">
+                  <span class="m-badge">FREE</span>
+                </div>
+                <h2 class="m-title" style="color:var(--warn-ink)"><span class="zh">Plus 会员</span><span class="en">Plus membership</span><span class="callout">P1</span></h2>
+                <p class="m-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              </div>
+              <p class="m-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+              <div class="m-plans">
+                <div class="m-plan selected">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="m-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span><span class="m-plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span></span>
+                  <span class="m-price">$359.99<span class="zh"> / 年</span><span class="en"> / year</span></span>
+                </div>
+                <div class="m-plan">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span><span class="m-plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span></span>
+                  <span class="m-price">$105.99<span class="zh"> / 3 个月</span><span class="en"> / 3 months</span></span>
+                </div>
+              </div>
+              <button class="m-primary" type="button"><span class="zh">订阅 — $359.99</span><span class="en">Subscribe — $359.99</span></button>
+              <div class="m-actions">
+                <button class="m-restore" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+                <p class="m-restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+              </div>
+            </div>
+          </div>
+          <div class="tabbar">
+            <span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span>
+            <span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span>
+          </div>
+        </div></div></div>
+        <div class="issue-box">
+          <h4><span class="zh">问题清单</span><span class="en">Issues</span></h4>
+          <ol>
+            <li><span class="zh"><strong>状态与商品名混用</strong>（P1）：金色「Plus 会员」权重远大于 9px 灰色 <code>FREE</code> 徽章。</span><span class="en"><strong>State mixed with product name</strong> (P1): the brass “Plus membership” title outweighs the tiny muted <code>FREE</code> badge.</span></li>
+            <li><span class="zh"><strong>权益文案无条件句</strong>（P1）：直接说「可发送图片与语音消息」「会员跟随此地址」，没有「订阅后」。</span><span class="en"><strong>No condition in benefit copy</strong> (P1): states “Send photos and voice messages” and “Membership follows this address” with no “after subscribing”.</span></li>
+            <li><span class="zh"><strong>无升级过渡</strong>（P1）：hero 后直接出现方案和订阅按钮，缺少「升级到 Plus」分组标题。</span><span class="en"><strong>No upgrade transition</strong> (P1): plans and Subscribe follow the hero directly with no “Upgrade to Plus” heading.</span></li>
+            <li><span class="zh"><strong>CHECKING / PROCESSING 同用金色 Plus 标题</strong>（P2）：状态未定或处理中时也显示 Plus 身份。</span><span class="en"><strong>CHECKING / PROCESSING share the brass Plus title</strong> (P2): Plus identity shows even while status is unknown or pending.</span></li>
+          </ol>
+          <p class="specimen-note" style="margin-top:10px"><span class="zh">来源：v3 规格 §3.2 FREE 线框本身即为「徽标 FREE + 标题 Plus 会员」，实现（<code>MembershipPage.tsx</code> hero 固定 <code>t.plusTitle</code>/<code>t.lede</code>，<code>.membership-title</code> 固定 <code>--warn-ink</code>）与截图一致。属规格层缺陷，需修订规格。</span><span class="en">Source: the v3 §3.2 FREE wireframe itself is “FREE badge + Plus membership title”; the implementation fixes <code>t.plusTitle</code>/<code>t.lede</code> and <code>.membership-title</code> to <code>--warn-ink</code>, matching the screenshot. This is a spec-level defect that needs a spec revision.</span></p>
+        </div>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Recommended · A</span><h3><span class="zh">推荐方案 A（FREE，可交互示意）</span><span class="en">Recommended Plan A (FREE)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row">
+                  <span class="m-badge">FREE</span>
+                  <span class="m-status"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span>
+                </div>
+                <h2 class="m-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+                <p class="m-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
+              </div>
+              <h3 class="m-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
+              <p class="m-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+              <div class="m-plans">
+                <div class="m-plan selected">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="m-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span><span class="m-plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span></span>
+                  <span class="m-price">$359.99<span class="zh"> / 年</span><span class="en"> / year</span></span>
+                </div>
+                <div class="m-plan">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span><span class="m-plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span></span>
+                  <span class="m-price">$105.99<span class="zh"> / 3 个月</span><span class="en"> / 3 months</span></span>
+                </div>
+              </div>
+              <button class="m-primary" type="button"><span class="zh">订阅 — $359.99</span><span class="en">Subscribe — $359.99</span></button>
+              <div class="m-actions">
+                <button class="m-restore" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+                <p class="m-restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+              </div>
+            </div>
+          </div>
+          <div class="tabbar">
+            <span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span>
+            <span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span>
+          </div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">页面第一眼是中性「FREE · 尚未订阅 Plus / 免费版」；金色只留给「升级到 Plus」下的选中方案与价格。</span><span class="en">First glance reads neutral “FREE · Not subscribed to Plus / Free plan”; brass is reserved for the selected plan and price under “Upgrade to Plus”.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="states">
+    <h2><span class="zh">2 · 各状态 hero 对照（可切换）</span><span class="en">2 · Hero across states (switchable)</span></h2>
+    <p class="lede"><span class="zh">hero 只表达当前权益状态：已生效 PLUS 保持金色身份；处理中与检查中使用中性「会员状态」；跨端只读仍为 PLUS 活跃态并显示渠道说明；Android / 桌面无购买 UI 时不出现升级标题。</span><span class="en">The hero reflects the current entitlement only: active PLUS keeps the brass identity; processing and checking use neutral “Membership status”; cross-channel read-only remains active PLUS with a channel note; Android/desktop without purchase UI show no upgrade heading.</span></p>
+    <div class="state-tabs" role="tablist" aria-label="Membership states">
+      <button type="button" role="tab" aria-selected="false" data-target="stProcessing">PROCESSING</button>
+      <button type="button" role="tab" aria-selected="false" data-target="stPlus">PLUS</button>
+      <button type="button" role="tab" aria-selected="false" data-target="stCross">PLUS · <span class="zh">跨端只读</span><span class="en">cross-channel read-only</span></button>
+      <button type="button" role="tab" aria-selected="false" data-target="stChecking">CHECKING</button>
+      <button type="button" role="tab" aria-selected="false" data-target="stAndroid">FREE · Android</button>
+    </div>
+
+    <div class="spec-grid">
+      <article class="specimen state-panel" id="stProcessing" role="tabpanel">
+        <div class="specimen-head"><span class="specimen-tag signal">PROCESSING</span><h3><span class="zh">FREE 层处理中（确认权益）</span><span class="en">FREE-layer processing</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row">
+                  <span class="m-badge processing">PROCESSING</span>
+                  <span class="m-status"><span class="zh">处理中…</span><span class="en">Processing…</span></span>
+                </div>
+                <h2 class="m-title"><span class="zh">会员状态</span><span class="en">Membership status</span></h2>
+              </div>
+              <div class="m-sync-card">
+                <span class="m-ring" aria-hidden="true"></span>
+                <h3 class="m-sync-title"><span class="zh">会员开通成功，正在同步权益…</span><span class="en">Membership activated. Syncing your access…</span></h3>
+                <p class="m-sync-sub"><span class="zh">正在确认，将自动更新，无需重复购买。</span><span class="en">Confirming automatically. No need to purchase again.</span></p>
+                <p class="m-sync-hint"><span class="zh">可以离开此页，同步会在后台继续。</span><span class="en">You can leave this page; syncing continues in the background.</span></p>
+              </div>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">不再显示金色「Plus 会员」或权益说明；具体进度由既有 sync card 承担（购买中/待批准/恢复中/恢复待确认同理）。</span><span class="en">No brass “Plus membership” or benefits copy; the existing sync card carries the specific progress (same for purchasing, pending approval, restoring, restore-staged).</span></p>
+      </article>
+
+      <article class="specimen state-panel" id="stPlus" role="tabpanel">
+        <div class="specimen-head"><span class="specimen-tag signal">PLUS</span><h3><span class="zh">PLUS 已生效（iOS 可管理）</span><span class="en">Active PLUS (managed on iOS)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card plus">
+                <div class="m-badge-row"><span class="m-badge plus">PLUS</span><span class="m-status warn"><span class="zh">会员已生效</span><span class="en">Membership active</span></span></div>
+                <h2 class="m-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+                <p class="m-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              </div>
+              <div class="m-current">
+                <div class="m-current-head"><span class="m-current-label"><span class="zh">当前订阅</span><span class="en">Current subscription</span></span><span class="m-pill"><span aria-hidden="true">●</span><span class="zh">自动续订中</span><span class="en">Auto-renewing</span></span></div>
+                <p class="m-current-plan"><span class="zh">年度订阅 · 12 个月</span><span class="en">Annual · 12 months</span></p>
+                <p class="m-current-until"><span class="zh">会员有效期至 2027-12-20 10:03（UTC+8）</span><span class="en">Member until 2027-12-20 10:03 (UTC+8)</span></p>
+                <p class="m-current-remain"><span class="zh">还剩 365 天</span><span class="en">365 days left</span></p>
+                <button class="m-secondary" type="button"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></button>
+              </div>
+              <div class="m-card">
+                <div class="m-badge-row" style="justify-content:space-between"><strong style="font-size:13px"><span class="zh">变更方案</span><span class="en">Change plan</span></strong><span class="m-change-tag"><span class="zh">切换到季度</span><span class="en">To Quarterly</span></span></div>
+                <button class="m-primary" type="button" style="margin-top:10px"><span class="zh">切换到季度订阅 — $105.99</span><span class="en">Switch to quarterly — $105.99</span></button>
+              </div>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">PLUS 保留既有金色身份、当前订阅卡、管理订阅与唯一变更卡；切换中/待批准/待生效仍叠加在 PLUS 卡上，不降级为 FREE 或中性标题。</span><span class="en">PLUS keeps the brass identity, current subscription card, Manage and the single change card; switching/pending approval/pending change stay layered on PLUS and never downgrade to FREE or the neutral title.</span></p>
+      </article>
+
+      <article class="specimen state-panel" id="stCross" role="tabpanel">
+        <div class="specimen-head"><span class="specimen-tag">PLUS · read-only</span><h3><span class="zh">跨端来源（只读）</span><span class="en">Cross-channel source (read-only)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card plus">
+                <div class="m-badge-row"><span class="m-badge plus">PLUS</span><span class="m-status warn"><span class="zh">会员已生效</span><span class="en">Membership active</span></span></div>
+                <h2 class="m-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
+                <p class="m-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              </div>
+              <p class="m-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+              <div class="m-current">
+                <div class="m-current-head"><span class="m-current-label"><span class="zh">当前订阅</span><span class="en">Current subscription</span></span></div>
+                <p class="m-current-plan"><span class="zh">季度订阅 · 3 个月</span><span class="en">Quarterly · 3 months</span></p>
+                <p class="m-current-until"><span class="zh">会员有效期至 2027-03-20 10:03（UTC+8）</span><span class="en">Member until 2027-03-20 10:03 (UTC+8)</span></p>
+              </div>
+              <p class="m-note"><span class="zh">此会员通过 Google Play 订阅，管理或取消请在 Android 设备的 Google Play 中操作。</span><span class="en">This membership was purchased through Google Play. To manage or cancel it, use Google Play on an Android device.</span></p>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">跨端只读仍为 PLUS 活跃态（金色），不出现免费版/尚未订阅/升级标题/方案/订阅/管理/切换；渠道说明紧邻当前订阅卡。</span><span class="en">Cross-channel read-only stays active PLUS (brass) — no Free plan, Not subscribed, Upgrade heading, plans, Subscribe, Manage or Change — with the channel note right under the current card.</span></p>
+      </article>
+
+      <article class="specimen state-panel" id="stChecking" role="tabpanel">
+        <div class="specimen-head"><span class="specimen-tag">CHECKING</span><h3><span class="zh">检查会员状态</span><span class="en">Checking status</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row"><span class="m-badge">CHECKING</span></div>
+                <h2 class="m-title"><span class="zh">会员状态</span><span class="en">Membership status</span></h2>
+                <p style="margin:10px 0 0;font-size:12px;line-height:1.5;color:var(--text-muted)"><span class="zh">正在检查会员状态…</span><span class="en">Checking membership status…</span></p>
+              </div>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">检查中与检查失败均不显示「Plus 会员」；失败保留既有错误提示与重试按钮。</span><span class="en">Neither checking nor check-failed shows “Plus membership”; check-failed keeps the existing error and Try again button.</span></p>
+      </article>
+
+      <article class="specimen state-panel" id="stAndroid" role="tabpanel">
+        <div class="specimen-head"><span class="specimen-tag">FREE · Android</span><h3><span class="zh">FREE（无购买 UI 平台）</span><span class="en">FREE (no purchase UI on this host)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row"><span class="m-badge">FREE</span><span class="m-status"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></div>
+                <h2 class="m-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+                <p class="m-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
+              </div>
+              <p class="m-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+              <p class="m-note"><span class="zh">会员由 Google Play 管理；本设备仅显示当前状态。</span><span class="en">Membership is managed in Google Play. This device shows the current status only.</span></p>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">无购买入口时不渲染「升级到 Plus」标题、方案、CTA 或恢复购买（桌面 / Web 同理）；既有地址绑定说明与平台说明保留（FREE / PLUS 共用，沿用现有测试约束）。</span><span class="en">With no purchase entry, the “Upgrade to Plus” heading, plans, CTA and Restore are not rendered (same for desktop/web); the existing address-binding note and platform note remain (shared by FREE / PLUS, matching existing test constraints).</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="spec">
+    <h2><span class="zh">3 · 文案与规范摘要</span><span class="en">3 · Copy and spec summary</span></h2>
+    <p class="lede"><span class="zh">新增键同时写入 en 与 zh-Hans；徽标保持英文大写；价格继续由 StoreKit displayPrice 注入。PLUS 既有文案与全部操作逻辑不变。</span><span class="en">New keys ship in both en and zh-Hans; badges stay uppercase; prices still come from StoreKit displayPrice. Existing PLUS copy and all behavior stay unchanged.</span></p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th><span class="zh">键 / 状态</span><span class="en">Key / state</span></th><th>English</th><th>简体中文</th></tr></thead>
+        <tbody>
+          <tr><td><code>freeStatus</code></td><td>Not subscribed to Plus</td><td>尚未订阅 Plus</td></tr>
+          <tr><td><code>freeTitle</code></td><td>Free plan</td><td>免费版</td></tr>
+          <tr><td><code>freeLede</code></td><td>Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</td><td>接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</td></tr>
+          <tr><td><code>statusTitle</code></td><td>Membership status</td><td>会员状态</td></tr>
+          <tr><td><code>upgradeHeading</code></td><td>Upgrade to Plus</td><td>升级到 Plus</td></tr>
+          <tr><td><code>plusTitle</code> / <code>lede</code></td><td>Plus membership / Send photos and voice messages. Receiving is always free. Membership follows this address.</td><td>Plus 会员 / 可发送图片与语音消息。接收永远免费。会员跟随此地址。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th><span class="zh">项</span><span class="en">Item</span></th><th><span class="zh">规范</span><span class="en">Spec</span></th></tr></thead>
+        <tbody>
+          <tr><td><span class="zh">hero 状态分流</span><span class="en">Hero by state</span></td><td><span class="zh">PLUS → 金色 <code>plusTitle</code> + <code>lede</code>；FREE → 中性 <code>freeTitle</code> + <code>freeLede</code> + <code>freeStatus</code>；CHECKING / CHECK_FAILED / PROCESSING → 中性 <code>statusTitle</code>，不显示 lede</span><span class="en">PLUS → brass <code>plusTitle</code> + <code>lede</code>; FREE → neutral <code>freeTitle</code> + <code>freeLede</code> + <code>freeStatus</code>; CHECKING / CHECK_FAILED / PROCESSING → neutral <code>statusTitle</code>, no lede</span></td></tr>
+          <tr><td><span class="zh">升级区标题</span><span class="en">Upgrade heading</span></td><td><span class="zh">仅 iOS FREE 展示方案列表的分支渲染；Android / 桌面 / Web 不渲染；位于方案列表之前</span><span class="en">Rendered only in the iOS FREE branch that shows plans; not on Android / desktop / web; sits above the plan list</span></td></tr>
+          <tr><td><span class="zh">颜色语义</span><span class="en">Color semantics</span></td><td><span class="zh"><code>.membership-title</code> 默认 <code>--text</code>；<code>.membership-card.plus .membership-title</code> 为 <code>--warn-ink</code>；Brass 仅用于 PLUS、选中方案、价格、推荐标签</span><span class="en"><code>.membership-title</code> defaults to <code>--text</code>; <code>.membership-card.plus .membership-title</code> uses <code>--warn-ink</code>; brass only for PLUS, selected plan, price and Recommended tag</span></td></tr>
+          <tr><td><span class="zh">地址绑定说明</span><span class="en">Address-binding note</span></td><td><span class="zh">文案与位置保留（方案列表之前、购买前可见）；FREE 文案不再重复「会员跟随此地址」</span><span class="en">Copy and position kept (before plans, visible before purchase); FREE copy no longer repeats “Membership follows this address”</span></td></tr>
+          <tr><td><span class="zh">操作与状态机</span><span class="en">Actions &amp; state machine</span></td><td><span class="zh">方案、价格、订阅、恢复、管理、切换、待生效、错误与到期提示全部不变；不硬编码价格</span><span class="en">Plans, prices, Subscribe, Restore, Manage, switch, pending change, errors and expiry unchanged; no hardcoded prices</span></td></tr>
+          <tr><td><span class="zh">影响面</span><span class="en">Impact</span></td><td><span class="zh">共享 <code>packages/ui</code> 单实现，iOS / Android 同时生效；仅 <code>MembershipPage.tsx</code> / <code>membership.css</code> / <code>membershipI18n.ts</code> 与相关测试；不改壳、契约、服务端、Paywall、账号页</span><span class="en">One shared <code>packages/ui</code> implementation for iOS and Android; only <code>MembershipPage.tsx</code> / <code>membership.css</code> / <code>membershipI18n.ts</code> and tests; no shell, contracts, server, Paywall or account-page changes</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section" id="decisions">
+    <h2><span class="zh">4 · 用户已确认（2026-12-21）</span><span class="en">4 · User-approved decisions (2026-12-21)</span></h2>
+    <div class="decision-grid">
+      <div class="decision-card">
+        <div class="q">Q1</div>
+        <h4><span class="zh">Q1 采用方案 A（已确认）</span><span class="en">Q1 Plan A approved</span></h4>
+        <p><span class="zh"><strong>定稿 A</strong>：FREE/检查/处理中 hero 中性化 + 独立「升级到 Plus」标题；最小改动 B 未采用。</span><span class="en"><strong>Final A</strong>: neutralize FREE/checking/processing heroes + separate “Upgrade to Plus” heading; minimal B is not adopted.</span></p>
+      </div>
+      <div class="decision-card">
+        <div class="q">Q2</div>
+        <h4><span class="zh">Q2 FREE 文案（已确认）</span><span class="en">Q2 FREE copy approved</span></h4>
+        <p><span class="zh">「尚未订阅 Plus / 免费版 / 接收消息永远免费。订阅 Plus 后可发送图片和语音消息。」；FREE 卡内移除「会员跟随此地址」，由既有地址绑定说明承担。</span><span class="en">“Not subscribed to Plus / Free plan / Receiving messages is always free. Subscribe to Plus to send photos and voice messages.”; “Membership follows this address” is dropped from the FREE hero (covered by the existing address-binding note).</span></p>
+      </div>
+      <div class="decision-card">
+        <div class="q">Q3</div>
+        <h4><span class="zh">Q3 新键 <code>upgradeHeading</code>（已确认）</span><span class="en">Q3 new key <code>upgradeHeading</code> approved</span></h4>
+        <p><span class="zh">新增语义键 <code>upgradeHeading</code>（与账号页按钮 <code>upgrade</code> 解耦）；v4 新增键共 <code>freeStatus</code>、<code>freeTitle</code>、<code>freeLede</code>、<code>statusTitle</code>、<code>upgradeHeading</code> 5 个。</span><span class="en">New semantic key <code>upgradeHeading</code> (decoupled from the account-page button key <code>upgrade</code>); v4 adds five keys: <code>freeStatus</code>, <code>freeTitle</code>, <code>freeLede</code>, <code>statusTitle</code>, <code>upgradeHeading</code>.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="zh">配套评审：<code>docs/design/membership-free-review-20261221.md</code> · 正式规格：<code>docs/design/membership-hifi-20261220.md</code>（v4） · 实现交接：<code>docs/design/membership-v4-handoff-20261221.md</code> · 本文件为只读高保真定稿（用户 2026-12-21 已确认方案 A），不改实现代码。</div>
+    <div class="en">Review: <code>docs/design/membership-free-review-20261221.md</code> · Final spec: <code>docs/design/membership-hifi-20261220.md</code> (v4) · Handoff: <code>docs/design/membership-v4-handoff-20261221.md</code> · Read-only high-fidelity final (Plan A approved 2026-12-21); no implementation code.</div>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const $ = (id) => document.getElementById(id);
+  function press(ids, active) {
+    ids.forEach((id) => $(id).setAttribute("aria-pressed", String(id === active)));
+  }
+  $("themeDark").addEventListener("click", () => { html.dataset.theme = "dark"; press(["themeDark", "themeLight"], "themeDark"); });
+  $("themeLight").addEventListener("click", () => { html.dataset.theme = "light"; press(["themeDark", "themeLight"], "themeLight"); });
+  $("langZh").addEventListener("click", () => { html.dataset.lang = "zh"; html.lang = "zh-Hans"; press(["langZh", "langEn"], "langZh"); });
+  $("langEn").addEventListener("click", () => { html.dataset.lang = "en"; html.lang = "en"; press(["langZh", "langEn"], "langEn"); });
+  $("size375").addEventListener("click", () => { html.dataset.size = "375"; press(["size375", "size390"], "size375"); });
+  $("size390").addEventListener("click", () => { html.dataset.size = "390"; press(["size375", "size390"], "size390"); });
+
+  const params = new URLSearchParams(location.search);
+  const pick = (key, value, id) => { if (params.get(key) === value) $(id).click(); };
+  pick("theme", "light", "themeLight");
+  pick("theme", "dark", "themeDark");
+  pick("lang", "en", "langEn");
+  pick("lang", "zh", "langZh");
+  pick("size", "390", "size390");
+  pick("size", "375", "size375");
+
+  const tabs = Array.from(document.querySelectorAll(".state-tabs button"));
+  const panels = Array.from(document.querySelectorAll(".state-panel"));
+  function selectTab(tab) {
+    tabs.forEach((b) => b.setAttribute("aria-selected", String(b === tab)));
+    panels.forEach((p) => p.classList.toggle("active", p.id === tab.dataset.target));
+  }
+  tabs.forEach((tab) => tab.addEventListener("click", () => selectTab(tab)));
+  selectTab(tabs[0]);
+})();
+</script>
+</body>
+</html>

@@ -45,6 +45,8 @@ pub struct AndroidPlatform {
     sink: Mutex<Option<Arc<dyn LifecycleSink>>>,
     push: Mutex<StubPush>,
     #[cfg(test)]
+    clipboard_text: Mutex<Option<String>>,
+    #[cfg(test)]
     set_enabled_hook: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
     /// Runs before the controller captures its generation, modeling a close
     /// that lands before `request_permission_blocking` starts.
@@ -63,6 +65,21 @@ impl AndroidPlatform {
 
 #[cfg(test)]
 impl AndroidPlatform {
+    fn lock_clipboard(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        match self.clipboard_text.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    pub(crate) fn set_clipboard_text_for_test(&self, text: Option<&str>) {
+        *self.lock_clipboard() = text.map(str::to_owned);
+    }
+
+    pub(crate) fn clipboard_text_for_test(&self) -> Option<String> {
+        self.lock_clipboard().clone()
+    }
+
     pub(crate) fn set_push_permission_for_test(&self, permission: PushPermission) {
         self.lock_push().permission = permission;
     }
@@ -125,11 +142,37 @@ impl AndroidPlatform {
     }
 
     pub fn read_clipboard_text(&self) -> Result<Option<String>, PlatformError> {
-        Ok(None)
+        #[cfg(test)]
+        {
+            return Ok(self.lock_clipboard().clone());
+        }
+        #[cfg(not(test))]
+        {
+            Ok(None)
+        }
     }
 
-    pub fn clear_clipboard_if_hash(&self, _expected: &str) -> Result<bool, PlatformError> {
-        Ok(false)
+    pub fn clear_clipboard_if_hash(&self, expected: &str) -> Result<bool, PlatformError> {
+        #[cfg(test)]
+        {
+            if expected.is_empty() {
+                return Ok(false);
+            }
+            let mut clipboard = self.lock_clipboard();
+            let matches = clipboard.as_deref().is_some_and(|text| {
+                !text.is_empty()
+                    && crate::platform::clipboard_mark_of(Some(text)) == expected
+            });
+            if matches {
+                *clipboard = None;
+            }
+            return Ok(matches);
+        }
+        #[cfg(not(test))]
+        {
+            let _ = expected;
+            Ok(false)
+        }
     }
 
     pub fn permission_state(&self, kind: &str) -> crate::platform::PermissionInfo {

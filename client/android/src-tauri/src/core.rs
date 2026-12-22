@@ -1,11 +1,15 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::fs::OpenOptions;
+use std::io::Write as _;
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
+use keel_contracts::account::{
+    AccountDeletePhase, AccountDeleteRequest, AccountDeleteResponse, AccountDeleteStatusResponse,
+};
 use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
@@ -14,7 +18,7 @@ use keel_contracts::events::{
     APP_LOCKED_EVENT, BIO_INVALIDATED_EVENT, CONNECTION_ERROR_EVENT, MEDIA_DOWNLOAD_PROGRESS_EVENT,
     MEDIA_UPLOAD_PROGRESS_EVENT, MESSAGE_RECEIVED_EVENT, MESSAGES_EXPIRED_EVENT, PUSH_WAKE_EVENT,
     RECEIPT_UPDATED_EVENT, RELATION_UPDATED_EVENT, REQUEST_UPDATED_EVENT, SESSION_UPDATED_EVENT,
-    SOFT_LOCKED_EVENT, WS_STATUS_EVENT,
+    SOFT_LOCKED_EVENT, WS_STATUS_EVENT, WsConnectionState, WsStatusPayload,
 };
 use keel_contracts::events::PushWakePayload;
 use keel_contracts::media::{
@@ -47,17 +51,24 @@ use keel_contracts::vault::{
 };
 use keel_platform::{
     evaluate_lock, BioBlob, BioStatus, BiometricVault, LifecycleEvent, LifecycleSink, LockAction,
-    PlatformError, PlatformErrorCode, PushPermission, PushRegistrar, PushStatus, SecureScreen,
+    PlatformError, PlatformErrorCode, PushPermission, PushRegistrar, PushStatus,
 };
 use keel_session::messaging::clock::{Clock as _, SystemClock};
+use keel_session::messaging::error::TransportError;
 use keel_session::messaging::events::{MessagingEvent, MessagingEventSink};
+use keel_session::messaging::http;
+use keel_session::messaging::membership::account_tag;
 use keel_session::messaging::session::AccountDeleteAccepted;
 #[cfg(not(target_os = "android"))]
 use keel_session::messaging::tokens::MemoryTokenStore;
-use keel_session::messaging::tokens::RefreshTokenStore;
+use keel_session::messaging::tokens::{
+    decode as decode_refresh_credential, CredentialState, RefreshCredential, RefreshTokenStore,
+};
 #[cfg(target_os = "android")]
 use keel_session::messaging::tokens::TokenError;
-use keel_session::messaging::transport::{HttpTransport, ReqwestTransport};
+use keel_session::messaging::transport::{
+    HttpMethod, HttpRequest, HttpTransport, ReqwestTransport,
+};
 use keel_session::messaging::{http_base_url, LoginBoundary, MessagingService, ReadyOrigin};
 use keel_session::AccountDeleteMarker;
 use keel_session::{
@@ -68,12 +79,33 @@ use keel_session::{
 use tauri::Emitter;
 use tauri::Manager;
 use tokio::sync::{watch, Mutex as AsyncMutex};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::clock::{Clock, PlatformClock};
 use crate::error;
 use crate::media::received::received_file_name;
 use crate::platform::{AndroidPlatform, BIO_BLOB_REF};
+
+/// Android's FLAG_SECURE bridge is result-bearing; the shared trait stays
+/// void for portability. The shell calls this checked path so a failed or
+/// unconfirmed window flag update fails closed instead of being swallowed.
+trait CheckedSecureScreen {
+    fn apply_secure_checked(&self, secure: bool) -> Result<(), PlatformError>;
+}
+
+#[cfg(target_os = "android")]
+impl CheckedSecureScreen for AndroidPlatform {
+    fn apply_secure_checked(&self, secure: bool) -> Result<(), PlatformError> {
+        self.set_secure_checked(secure)
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+impl CheckedSecureScreen for AndroidPlatform {
+    fn apply_secure_checked(&self, _secure: bool) -> Result<(), PlatformError> {
+        Ok(())
+    }
+}
 
 /// Unified shell → WebView AppState signals. Payload is always null; only
 /// `"active"` and `"background"` exist. `keel:app-active` follows the
@@ -95,6 +127,9 @@ const SETTINGS_FILE: &str = "settings.json";
 const TERMS_FILE: &str = "terms.json";
 /// Account-delete breakpoint next to the keystore (see [`AccountDeleteMarker`]).
 const ACCOUNT_DELETE_MARKER_FILE: &str = "account-delete.json";
+/// Per-account terminal-session invalidation marker (4401/4403/4409).
+const SESSION_INVALIDATED_MARKER_FILE: &str = "session-invalidated.v1.json";
+const SESSION_INVALIDATION_CLOSE_CODES: [u16; 3] = [4401, 4403, 4409];
 /// Exit cleanup waits at most this long for the storage fence; a busy fence
 /// (erase, build) skips the pass and the next launch's sweep covers it.
 const EXIT_CLEANUP_LEASE_MS: u64 = 1_000;
@@ -115,20 +150,119 @@ enum AccountDeleteMarkerState {
 }
 
 /// Result of the synchronous account-delete preflight: either the erase
-/// already happened (local-only or offline), or the caller must attempt the
-/// signed server request.
+/// already happened, or the caller must submit the signed server request via
+/// the ordinary service or the delete-dedicated direct TLS transport while a
+/// 4409 invalidation gate is active.
 enum AccountDeleteOutcome {
     Local(AccountDeleteResponse),
-    Online(Arc<MessagingService>),
+    Online {
+        service: Arc<MessagingService>,
+        address: String,
+        nonce: String,
+    },
+    Direct {
+        address: String,
+        nonce: String,
+    },
 }
 
 impl std::fmt::Debug for AccountDeleteOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Local(response) => f.debug_tuple("Local").field(response).finish(),
-            Self::Online(_) => f.write_str("Online(<service>)"),
+            Self::Online { .. } => f.write_str("Online(<service>)"),
+            Self::Direct { .. } => f.write_str("Direct"),
         }
     }
+}
+
+enum AccountDeleteStatusStep {
+    Immediate(AccountDeleteStatusResponse),
+    Query {
+        address: String,
+        nonce: String,
+        known_task_id: Option<String>,
+    },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectRefreshResponse {
+    address: String,
+    access_token: String,
+    refresh_token: String,
+    refresh_expires_at: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectDeleteChallenge {
+    challenge_id: String,
+    challenge: String,
+    purpose: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectDeleteAccepted {
+    task_id: String,
+    accepted_at: u64,
+    #[serde(default)]
+    already_accepted: Option<bool>,
+    #[serde(default)]
+    nonce: Option<String>,
+}
+
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn canonical_delete_nonce(nonce: &str) -> Option<Vec<u8>> {
+    let bytes = http::base64url_decode(nonce)?;
+    if !(16..=32).contains(&bytes.len()) || http::base64url_encode(&bytes) != nonce {
+        return None;
+    }
+    Some(bytes)
+}
+
+async fn direct_account_delete_request(
+    transport: &dyn HttpTransport,
+    method: HttpMethod,
+    url: String,
+    bearer: Option<&str>,
+    body: String,
+) -> Result<Vec<u8>, CommandError> {
+    let mut request = HttpRequest::new(method, url);
+    request.bearer = bearer.map(|token| Zeroizing::new(token.to_owned()));
+    request.body = Some(body.into_bytes());
+    request.headers.push((
+        "x-keel-platform".to_owned(),
+        http::client_platform().to_owned(),
+    ));
+    let response = transport
+        .send(request)
+        .await
+        .map_err(CommandError::from)?;
+    if !(200..=299).contains(&response.status) {
+        return Err(CommandError::from(TransportError::server(
+            response.status,
+            None,
+            response.retry_after_ms,
+        )));
+    }
+    Ok(response.body)
 }
 
 fn with_suffix(path: &std::path::Path, suffix: &str) -> PathBuf {
@@ -196,6 +330,335 @@ fn remove_temp_files(dir: &std::path::Path, prefix: &str) -> (u32, bool) {
     }
     (removed, ok)
 }
+/// Strict on-disk shape of the session-invalidation marker. Only the
+/// canonical account tag hash and the terminal close code are persisted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionInvalidationMarker {
+    version: u8,
+    account_tag: Option<String>,
+    close_code: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SessionInvalidationMarkerState {
+    Missing,
+    Valid(SessionInvalidationMarker),
+    Corrupt,
+}
+
+impl SessionInvalidationMarkerState {
+    fn is_active(&self) -> bool {
+        !matches!(self, Self::Missing)
+    }
+}
+
+fn is_valid_account_tag(tag: &str) -> bool {
+    tag.len() == 64
+        && tag
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn parse_session_invalidation_marker(bytes: &[u8]) -> SessionInvalidationMarkerState {
+    if bytes.len() > 4096 {
+        return SessionInvalidationMarkerState::Corrupt;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return SessionInvalidationMarkerState::Corrupt;
+    };
+    let Some(body) = text.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return SessionInvalidationMarkerState::Corrupt;
+    };
+    if body.contains('\\') {
+        return SessionInvalidationMarkerState::Corrupt;
+    }
+    let mut version: Option<u8> = None;
+    let mut account_tag_seen = false;
+    let mut account_tag: Option<String> = None;
+    let mut close_code: Option<u16> = None;
+    for field in body.split(',') {
+        let field = field.trim();
+        if field.is_empty() {
+            return SessionInvalidationMarkerState::Corrupt;
+        }
+        let Some((key, value)) = field.split_once(':') else {
+            return SessionInvalidationMarkerState::Corrupt;
+        };
+        let key = key.trim();
+        let Some(key) = key
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+        else {
+            return SessionInvalidationMarkerState::Corrupt;
+        };
+        let value = value.trim();
+        match key {
+            "version" => {
+                if version.is_some() {
+                    return SessionInvalidationMarkerState::Corrupt;
+                }
+                let Ok(parsed) = value.parse::<u8>() else {
+                    return SessionInvalidationMarkerState::Corrupt;
+                };
+                version = Some(parsed);
+            }
+            "accountTag" => {
+                if account_tag_seen {
+                    return SessionInvalidationMarkerState::Corrupt;
+                }
+                account_tag_seen = true;
+                if value == "null" {
+                    account_tag = None;
+                } else {
+                    let Some(tag) = value
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                    else {
+                        return SessionInvalidationMarkerState::Corrupt;
+                    };
+                    if !is_valid_account_tag(tag) {
+                        return SessionInvalidationMarkerState::Corrupt;
+                    }
+                    account_tag = Some(tag.to_owned());
+                }
+            }
+            "closeCode" => {
+                if close_code.is_some() {
+                    return SessionInvalidationMarkerState::Corrupt;
+                }
+                let Ok(parsed) = value.parse::<u16>() else {
+                    return SessionInvalidationMarkerState::Corrupt;
+                };
+                close_code = Some(parsed);
+            }
+            _ => return SessionInvalidationMarkerState::Corrupt,
+        }
+    }
+    let (Some(version), Some(close_code)) = (version, close_code) else {
+        return SessionInvalidationMarkerState::Corrupt;
+    };
+    if version != 1 || !account_tag_seen || !SESSION_INVALIDATION_CLOSE_CODES.contains(&close_code) {
+        return SessionInvalidationMarkerState::Corrupt;
+    }
+    SessionInvalidationMarkerState::Valid(SessionInvalidationMarker {
+        version,
+        account_tag,
+        close_code,
+    })
+}
+
+fn read_session_invalidation_marker_at(path: &Path) -> SessionInvalidationMarkerState {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            SessionInvalidationMarkerState::Missing
+        }
+        Err(_) => SessionInvalidationMarkerState::Corrupt,
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return SessionInvalidationMarkerState::Corrupt;
+            }
+            match std::fs::read(path) {
+                Ok(bytes) => parse_session_invalidation_marker(&bytes),
+                Err(_) => SessionInvalidationMarkerState::Corrupt,
+            }
+        }
+    }
+}
+
+/// Read-only fail-closed marker probe: a present marker is active even when
+/// corrupt, unreadable or an I/O error occurred; only a missing path is
+/// inactive. Never takes the vault, database or network locks.
+fn session_invalidation_active_at(path: &Path) -> bool {
+    read_session_invalidation_marker_at(path).is_active()
+}
+
+fn fsync_parent_dir(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        match std::fs::File::open(parent) {
+            Ok(dir) => dir.sync_all().is_ok(),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+fn serialize_session_invalidation_marker(marker: &SessionInvalidationMarker) -> Vec<u8> {
+    let tag = match &marker.account_tag {
+        Some(tag) => format!("\"{tag}\""),
+        None => "null".to_owned(),
+    };
+    format!(
+        "{{\"version\":{},\"accountTag\":{},\"closeCode\":{}}}",
+        marker.version, tag, marker.close_code
+    )
+    .into_bytes()
+}
+
+fn write_session_invalidation_marker_at(
+    path: &Path,
+    marker: &SessionInvalidationMarker,
+) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".session-invalidated-{}-{seq}.tmp",
+        std::process::id()
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(&tmp) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let bytes = serialize_session_invalidation_marker(marker);
+    let ok = file.write_all(&bytes).is_ok()
+        && file.sync_all().is_ok()
+        && {
+            drop(file);
+            set_private_file(&tmp);
+            std::fs::rename(&tmp, path).is_ok()
+        };
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    fsync_parent_dir(path)
+}
+
+fn remove_session_invalidation_marker_at(path: &Path) -> bool {
+    let removed = match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    };
+    removed && fsync_parent_dir(path)
+}
+
+/// Process-wide shell invalidation bookkeeping shared by the event sink and
+/// core state. It holds no secrets and never persists the address.
+#[derive(Debug, Default)]
+struct InvalidationShared {
+    /// Terminal invalidation observed in memory (marker write may have failed).
+    pending: AtomicBool,
+    /// Received-only cleanup owed or failed; session_login must not proceed.
+    cleanup_pending: AtomicBool,
+    /// Whether the first received-only cleanup pass has been attempted since
+    /// the invalidation gate became active (cold start included).
+    cleanup_attempted: AtomicBool,
+    /// Advances on every explicit unlock attempt, lock/wipe/erase/invalidate
+    /// and new-vault commit/import; old fresh-unlock proofs stop matching.
+    recovery_epoch: AtomicU64,
+    /// Epoch of the last explicit unlock success while the gate was active.
+    fresh_unlock_verified_epoch: AtomicU64,
+    /// Terminal close code observed in memory (0 = none), used when the
+    /// marker cannot be read/written.
+    terminal_close_code: AtomicU32,
+    /// Single retry task already scheduled.
+    retry_scheduled: AtomicBool,
+    /// Single async forced-lock task already scheduled.
+    force_lock_scheduled: AtomicBool,
+}
+
+impl InvalidationShared {
+    fn bump_epoch(&self) -> u64 {
+        let epoch = self.recovery_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.fresh_unlock_verified_epoch.store(0, Ordering::SeqCst);
+        epoch
+    }
+}
+
+/// Paths needed for the shared received-only cleanup. `startup_maintenance`
+/// clears the kernel view cache and shell `received/` tree only.
+struct InvalidationCleanupContext {
+    db_path: PathBuf,
+    dirs: crate::cache::ShellCacheDirs,
+}
+
+fn shell_cache_dirs_from(data: &Path, files: &Path) -> crate::cache::ShellCacheDirs {
+    let shell = data.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR);
+    crate::cache::ShellCacheDirs {
+        received: shell.join(MEDIA_RECEIVED_DIR),
+        drafts: shell.join(MEDIA_DRAFTS_DIR),
+        shell_root: shell,
+        camera_staging: files.join(CAMERA_STAGING_DIR),
+        legacy: files.join(LEGACY_FILES_MEDIA_DIR),
+        files_root: files.to_path_buf(),
+    }
+}
+
+fn platform_files_dir(data_dir: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    {
+        crate::platform::android::bridge::files_dir().ok()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Some(data_dir.join(FILES_DIR))
+    }
+}
+
+fn cleanup_context_for(data_dir: Option<&Path>) -> Option<InvalidationCleanupContext> {
+    let data = data_dir?;
+    let files = platform_files_dir(data)?;
+    Some(InvalidationCleanupContext {
+        db_path: data.join(MESSAGES_DB_FILE),
+        dirs: shell_cache_dirs_from(data, &files),
+    })
+}
+
+/// Shared received-only cleanup for every marker-active path: lease first,
+/// then `cleanup_ops`, then kernel view cache + shell `received/` only.
+fn run_received_only_cleanup(
+    gate: &Arc<StorageGate>,
+    context: Option<&InvalidationCleanupContext>,
+    lease_timeout: Duration,
+) -> bool {
+    let Some(context) = context else {
+        log_warn("received-only cleanup skipped: cleanup paths unavailable");
+        return false;
+    };
+    match gate.maintenance_lease_timeout(lease_timeout) {
+        Ok(Some(lease)) => {
+            let _guard = crate::cache::lock_cleanup();
+            let outcome = crate::cache::startup_maintenance(&lease, &context.db_path, &context.dirs);
+            let ok = outcome.ok;
+            drop(_guard);
+            drop(lease);
+            if !ok {
+                log_warn("received-only cleanup incomplete");
+            }
+            ok
+        }
+        Ok(None) => {
+            log_warn("received-only cleanup skipped: storage fence busy");
+            false
+        }
+        Err(_) => {
+            log_warn("received-only cleanup skipped: storage fence unavailable");
+            false
+        }
+    }
+}
+
 /// Failed periodic cleanups stay due; retry at most this many times per
 /// process so a broken directory cannot spin on every foreground event.
 const MAX_CLEANUP_RETRIES: u32 = 3;
@@ -474,54 +937,82 @@ pub trait EventSink: Send + Sync {
     fn set_app(&self, _app: tauri::AppHandle) {}
 }
 
+/// Stops the camera barrier silently for a forced invalidation: no
+/// `app-locked` event and no ordinary lock cleanup.
+fn stop_scanner_for_invalidation() {
+    // The barrier closes before the camera stops: `end` is an atomic write
+    // plus a bounded wait for the one publish that may be in flight, so a
+    // successful return means no `scan-result` / `scan-error` can follow,
+    // while the stop itself may block on the main thread for up to its
+    // timeout. A timeout here only logs: the camera still has to stop. The
+    // stop is idempotent (a no-op when nothing scans). This path does not
+    // take the scan command lock — it may itself run on the main thread
+    // that a blocked start is waiting for.
+    crate::scanner::lock_vault();
+    // The stop line is only meaningful when a session was live (or already
+    // settling); an idle lock must not fake a `scan.stop`.
+    let scan_was_live = crate::scanner::is_active() || crate::scanner::stop_pending();
+    let gen = crate::scanner::current_epoch();
+    let barrier = crate::scanner::end();
+    #[cfg(target_os = "android")]
+    let stopped = crate::platform::android::bridge::scan_stop();
+    #[cfg(not(target_os = "android"))]
+    let stopped: Result<(), ()> = Ok(());
+    if scan_was_live {
+        let (source, result) = if stopped.is_err() {
+            ("lock", "camera_error")
+        } else if barrier.is_err() {
+            ("timeout", "gate_timeout")
+        } else {
+            ("lock", "ok")
+        };
+        crate::scanner::log_event(&format!(
+            "scan.stop source={source} result={result} gen={gen}",
+        ));
+    }
+}
+
 /// Production [`EventSink`]: emits to the WebView once the app is attached.
 pub struct TauriEventSink {
     app: OnceLock<tauri::AppHandle>,
     /// The process fence, shared with the core: every hard lock clears the
     /// shell trees on the storage write side (design §5.5).
     gate: Arc<StorageGate>,
+    /// Marker path used to decide whether a lock lands inside an active
+    /// invalidation gate (received-only cleanup) or ordinary lock cleanup.
+    invalidation_marker_path: Option<PathBuf>,
+    invalidation: Option<Arc<InvalidationShared>>,
+    cleanup_context: Option<InvalidationCleanupContext>,
 }
 
 impl EventSink for TauriEventSink {
     fn emit_app_locked(&self, payload: AppLockedPayload) {
         // Every hard lock (manual, timeout, duress, background) funnels through
         // here; unfinished drafts and received display copies must not outlive
-        // the unlocked state.
-        //
-        // The barrier closes before the camera stops: `end` is an atomic write
-        // plus a bounded wait for the one publish that may be in flight, so a
-        // successful return means no `scan-result` / `scan-error` can follow,
-        // while the stop itself may block on the main thread for up to its
-        // timeout. A timeout here only logs: the camera still has to stop. The
-        // stop is idempotent (a no-op when nothing scans). This path does not
-        // take the scan command lock — it may itself run on the main thread
-        // that a blocked start is waiting for.
-        // The vault counts as locked before the scan ends, so a start racing
-        // this path sees the flag under the gate and refuses; the barrier is
-        // closed unconditionally (lock priority), without an epoch check.
-        crate::scanner::lock_vault();
-        // The stop line is only meaningful when a session was live (or already
-        // settling); an idle lock must not fake a `scan.stop`.
-        let scan_was_live = crate::scanner::is_active() || crate::scanner::stop_pending();
-        let gen = crate::scanner::current_epoch();
-        let barrier = crate::scanner::end();
-        #[cfg(target_os = "android")]
-        let stopped = crate::platform::android::bridge::scan_stop();
-        #[cfg(not(target_os = "android"))]
-        let stopped: Result<(), ()> = Ok(());
-        if scan_was_live {
-            let (source, result) = if stopped.is_err() {
-                ("lock", "camera_error")
-            } else if barrier.is_err() {
-                ("timeout", "gate_timeout")
-            } else {
-                ("lock", "ok")
-            };
-            crate::scanner::log_event(&format!(
-                "scan.stop source={source} result={result} gen={gen}",
-            ));
+        // the unlocked state, except inside an active invalidation gate where
+        // drafts are preserved and only received/view cache is cleared.
+        stop_scanner_for_invalidation();
+        let active = self
+            .invalidation_marker_path
+            .as_deref()
+            .is_some_and(session_invalidation_active_at)
+            || self
+                .invalidation
+                .as_ref()
+                .is_some_and(|state| state.pending.load(Ordering::SeqCst));
+        if active {
+            let ok = run_received_only_cleanup(
+                &self.gate,
+                self.cleanup_context.as_ref(),
+                Duration::from_millis(CLEANUP_LEASE_MS),
+            );
+            if let Some(state) = &self.invalidation {
+                state.cleanup_attempted.store(true, Ordering::SeqCst);
+                state.cleanup_pending.store(!ok, Ordering::SeqCst);
+            }
+        } else {
+            cleanup_on_lock(&self.gate, false, self.cleanup_context.as_ref());
         }
-        cleanup_on_lock(&self.gate);
         if let Some(app) = self.app.get() {
             let _ = app.emit(APP_LOCKED_EVENT, payload);
         }
@@ -590,6 +1081,19 @@ pub struct TauriMessagingSink {
     recorded: Mutex<Vec<RecordedSinkEvent>>,
 }
 
+/// Per-service event sink bound to the shell `service_generation` at build
+/// time. Stale generations drop every event before any lock or recording.
+struct ServiceMessagingSink {
+    shared: Arc<TauriMessagingSink>,
+    generation: u64,
+}
+
+impl MessagingEventSink for ServiceMessagingSink {
+    fn emit(&self, event: MessagingEvent) {
+        self.shared.emit_for_generation(self.generation, event);
+    }
+}
+
 impl TauriMessagingSink {
     #[cfg(test)]
     fn record_event(&self, event: &MessagingEvent) {
@@ -631,37 +1135,36 @@ impl TauriMessagingSink {
         let _ = self.core.set(core);
     }
 
-    fn enqueue_expired_media_cleanup(&self, media_ids: Vec<String>) {
-        if media_ids.is_empty() {
-            return;
-        }
+    fn service_sink(self: &Arc<Self>, generation: u64) -> Arc<dyn MessagingEventSink> {
+        Arc::new(ServiceMessagingSink {
+            shared: Arc::clone(self),
+            generation,
+        })
+    }
+
+    fn emit_for_generation(&self, generation: u64, event: MessagingEvent) {
         let Some(core) = self.core.get().and_then(Weak::upgrade) else {
             return;
         };
-        let Some((dir, gate, epoch)) = core.received_cleanup_context() else {
+        // First step, lock-free: a sink from an old service generation drops
+        // every event, including terminal statuses, before recording/forwarding.
+        if generation != core.service_generation.load(Ordering::SeqCst) {
             return;
-        };
-        crate::media::received::enqueue_received_cleanup(dir, gate, epoch, media_ids);
-    }
-}
-
-/// Emits `messages-expired` to the WebView first (raw payload only) and only
-/// then hands the media ids to the shell cleanup hook. Factored out so the
-/// ordering is unit-testable without a Tauri runtime.
-fn deliver_messages_expired(
-    payload: keel_contracts::events::MessagesExpiredPayload,
-    emit: impl FnOnce(&'static str, keel_contracts::events::MessagesExpiredPayload),
-    enqueue: impl FnOnce(Vec<String>),
-) {
-    let media_ids = payload.media_ids.clone();
-    emit(MESSAGES_EXPIRED_EVENT, payload);
-    enqueue(media_ids);
-}
-
-impl MessagingEventSink for TauriMessagingSink {
-    fn emit(&self, event: MessagingEvent) {
+        }
         #[cfg(test)]
         self.record_event(&event);
+        // Terminal invalidation is observed synchronously without taking the
+        // messaging slot lock or touching the database: memory pending plus
+        // the durable marker are written before the event is forwarded.
+        if let MessagingEvent::WsStatus(payload) = &event {
+            if matches!(payload.state, WsConnectionState::Stopped) {
+                if let Some(code) = payload.close_code {
+                    if SESSION_INVALIDATION_CLOSE_CODES.contains(&code) {
+                        core.begin_terminal_invalidation(code);
+                    }
+                }
+            }
+        }
         // A logout or forced invalidation invalidates the shell generation
         // immediately, without taking the messaging slot lock or touching the
         // database: the kernel emits this from `erase_credentials` while the
@@ -669,12 +1172,17 @@ impl MessagingEventSink for TauriMessagingSink {
         // retires the old slot on the next service access.
         if let MessagingEvent::SessionUpdated(payload) = &event {
             if !payload.logged_in {
-                if let Some(core) = self.core.get().and_then(Weak::upgrade) {
-                    core.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
-                    core.stop_messaging_ws();
+                core.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+                core.stop_messaging_ws();
+                if core.invalidation.pending.load(Ordering::SeqCst) {
+                    core.schedule_force_invalidate_lock();
                 }
             }
         }
+        self.forward_event(event);
+    }
+
+    fn forward_event(&self, event: MessagingEvent) {
         match event {
             MessagingEvent::MessagesExpired(payload) => {
                 // UI callback first: raw payload only, never treated as a new
@@ -731,7 +1239,34 @@ impl MessagingEventSink for TauriMessagingSink {
             }
         }
     }
+
+    fn enqueue_expired_media_cleanup(&self, media_ids: Vec<String>) {
+        if media_ids.is_empty() {
+            return;
+        }
+        let Some(core) = self.core.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Some((dir, gate, epoch)) = core.received_cleanup_context() else {
+            return;
+        };
+        crate::media::received::enqueue_received_cleanup(dir, gate, epoch, media_ids);
+    }
 }
+
+/// Emits `messages-expired` to the WebView first (raw payload only) and only
+/// then hands the media ids to the shell cleanup hook. Factored out so the
+/// ordering is unit-testable without a Tauri runtime.
+fn deliver_messages_expired(
+    payload: keel_contracts::events::MessagesExpiredPayload,
+    emit: impl FnOnce(&'static str, keel_contracts::events::MessagesExpiredPayload),
+    enqueue: impl FnOnce(Vec<String>),
+) {
+    let media_ids = payload.media_ids.clone();
+    emit(MESSAGES_EXPIRED_EVENT, payload);
+    enqueue(media_ids);
+}
+
 
 /// The running WS supervisor for the current messaging generation.
 struct MessagingWs {
@@ -835,12 +1370,21 @@ struct CoreInner {
     /// supervisor task, which clears its own slot when the loop ends without
     /// needing the whole `CoreInner`.
     ws: Arc<Mutex<Option<MessagingWs>>>,
-    /// Kernel messaging events → Tauri events.
+    /// Kernel messaging events → Tauri events (shared emitter state; each
+    /// service gets a generation-bound [`ServiceMessagingSink`]).
     messaging_events: Arc<TauriMessagingSink>,
+    /// Active messaging service generation. Independent of
+    /// `login_boundary_gen`; every new build/logout/erase/duress/forced
+    /// invalidation advances it, while login reuse keeps it.
+    service_generation: AtomicU64,
     /// 0 = no pending login boundary; non-zero = generation waiting for a
     /// NewLogin `open_ready` to consume. Monotonic across logout, forced
     /// invalidation, account erase and import.
     login_boundary_gen: AtomicU64,
+    /// Shared terminal invalidation gate/proof/cleanup bookkeeping.
+    invalidation: Arc<InvalidationShared>,
+    /// Canonical account tag hash cached in memory only (never the address).
+    current_account_tag: Mutex<Option<String>>,
     /// Whether a create-flow preview is live. The words exist only in the
     /// shared session and the WebView; this tracks the secure-screen reason.
     preview_active: AtomicBool,
@@ -884,6 +1428,13 @@ struct CoreInner {
     /// while any bit is set, so finishing one preview must not release it for
     /// another (or for a locked vault).
     preview_reasons: AtomicU8,
+    /// Bumped whenever the export preview ends, is cleared by lock/erase, or
+    /// starts a new interval. Export derivation captures it before PBKDF2 and
+    /// rechecks it under `secure_ops` before releasing plaintext.
+    preview_generation: AtomicU64,
+    /// Bumped on every shell lock transition so an export interrupted by a
+    /// lock can report VAULT_LOCKED instead of a generic FORBIDDEN.
+    lock_generation: AtomicU64,
     locked_secure: AtomicBool,
     /// Holds FLAG_SECURE while the vault is uninitialized and the onboarding
     /// pages can paint plaintext (the import phrase in particular) that a
@@ -922,6 +1473,18 @@ struct CoreInner {
     test_after_open_ready: Mutex<Option<Box<dyn FnOnce(&CoreInner) + Send>>>,
     #[cfg(test)]
     open_ready_boundaries: Mutex<Vec<LoginBoundary>>,
+    #[cfg(test)]
+    fail_reset_push_intent: AtomicBool,
+    #[cfg(test)]
+    fail_erase_vault_credentials: AtomicBool,
+    #[cfg(test)]
+    fail_secure_set: AtomicBool,
+    #[cfg(test)]
+    fail_secure_clear: AtomicBool,
+    #[cfg(test)]
+    secure_calls: Mutex<Vec<bool>>,
+    #[cfg(test)]
+    export_test_hook: Mutex<Option<Box<dyn FnOnce(&CoreInner) + Send>>>,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -949,36 +1512,71 @@ fn finish_session_logout(
 /// Shell-tree cleanup as a write-lock segment (design §5.4/§5.5). The lease
 /// is always taken before any deletion; the bound keeps lock, logout and
 /// fail-closed paths responsive while the erase owns the fence.
-fn cleanup_shell_under_lease(gate: &Arc<StorageGate>, received_only: bool) {
+///
+/// `received_only` now always goes through `cache::startup_maintenance`
+/// (kernel view cache + shell `received/` tree) so drafts, camera staging and
+/// orphan trees are never touched. Returns true when the pass ran and reported
+/// ok; busy/unavailable/failed paths return false for fail-closed callers.
+fn cleanup_shell_under_lease(
+    gate: &Arc<StorageGate>,
+    received_only: bool,
+    context: Option<&InvalidationCleanupContext>,
+) -> bool {
+    if received_only {
+        return run_received_only_cleanup(gate, context, Duration::from_millis(CLEANUP_LEASE_MS));
+    }
     match gate.maintenance_lease_timeout(Duration::from_millis(CLEANUP_LEASE_MS)) {
         Ok(Some(lease)) => {
-            if received_only {
-                crate::media::cleanup_received_best_effort();
-            } else {
-                crate::media::cleanup_all_best_effort();
-            }
+            crate::media::cleanup_all_best_effort();
             drop(lease);
+            true
         }
-        Ok(None) => log_warn("shell cleanup skipped: storage fence busy"),
-        Err(_) => log_warn("shell cleanup skipped: storage fence unavailable"),
+        Ok(None) => {
+            log_warn("shell cleanup skipped: storage fence busy");
+            false
+        }
+        Err(_) => {
+            log_warn("shell cleanup skipped: storage fence unavailable");
+            false
+        }
     }
 }
 
 /// Explicit logout keeps drafts — they belong to the next session — and clears
-/// only received display copies (cache-cleanup design §6.2).
-fn cleanup_after_logout(gate: &Arc<StorageGate>) {
-    cleanup_shell_under_lease(gate, true);
+/// only regenerable view cache/received copies via the shared helper.
+fn cleanup_after_logout(
+    gate: &Arc<StorageGate>,
+    context: Option<&InvalidationCleanupContext>,
+) -> bool {
+    cleanup_shell_under_lease(gate, true, context)
 }
 
-/// Lock/exit still clear drafts together with received copies.
-fn cleanup_on_lock(gate: &Arc<StorageGate>) {
-    cleanup_shell_under_lease(gate, false);
+/// Ordinary lock cleanup: inactive paths still clear drafts together with
+/// received copies; inside an active invalidation gate only received copies
+/// and the view cache are cleared.
+fn cleanup_on_lock(
+    gate: &Arc<StorageGate>,
+    active: bool,
+    context: Option<&InvalidationCleanupContext>,
+) {
+    let _ = cleanup_shell_under_lease(gate, active, context);
 }
 
 /// The process-wide storage fence. `lib.rs` creates it during setup; the
 /// WorkManager JNI entry can run in a process where setup never ran, so it
 /// asks for this singleton instead of fencing the same directory twice.
 static PROCESS_STORAGE_GATE: OnceLock<Arc<StorageGate>> = OnceLock::new();
+
+/// Latest core for commands that cannot take Tauri `State` (async non-Result
+/// commands such as voice routing). Used only for the read-only marker probe.
+static PROCESS_INVALIDATION_CORE: Mutex<Option<Weak<CoreInner>>> = Mutex::new(None);
+
+pub(crate) fn process_invalidation_active() -> bool {
+    lock(&PROCESS_INVALIDATION_CORE)
+        .as_ref()
+        .and_then(Weak::upgrade)
+        .is_some_and(|inner| inner.session_invalidation_active())
+}
 
 pub(crate) fn process_storage_gate(data_dir: impl Into<PathBuf>) -> Arc<StorageGate> {
     Arc::clone(PROCESS_STORAGE_GATE.get_or_init(|| Arc::new(StorageGate::new(data_dir))))
@@ -999,17 +1597,25 @@ impl CoreState {
         // construction (tests included) idempotent.
         crate::log::install_kernel_sink();
         let clock: Arc<dyn Clock> = Arc::new(PlatformClock::new(platform.clone()));
+        let data_dir = platform.app_data_dir().ok();
+        let invalidation = Arc::new(InvalidationShared::default());
         let events: Arc<dyn EventSink> = Arc::new(TauriEventSink {
             app: OnceLock::new(),
             gate: Arc::clone(&gate),
+            invalidation_marker_path: data_dir
+                .as_ref()
+                .map(|dir| dir.join(SESSION_INVALIDATED_MARKER_FILE)),
+            invalidation: Some(Arc::clone(&invalidation)),
+            cleanup_context: cleanup_context_for(data_dir.as_deref()),
         });
         let state = Self {
-            inner: Arc::new(CoreInner::new(platform, clock, events, gate)),
+            inner: Arc::new(CoreInner::new(platform, clock, events, gate, invalidation)),
         };
         state
             .inner
             .messaging_events
             .set_core(Arc::downgrade(&state.inner));
+        *lock(&PROCESS_INVALIDATION_CORE) = Some(Arc::downgrade(&state.inner));
         state
     }
 
@@ -1024,6 +1630,70 @@ impl CoreState {
     /// null.
     pub(crate) fn replay_app_state(&self) {
         self.inner.refresh_app_state(true);
+        if self.inner.session_invalidation_active() {
+            self.inner.retry_invalidation_cleanup_once();
+            self.inner.replay_invalidation_ws_status();
+            self.inner.schedule_invalidation_cleanup_retry();
+        }
+    }
+
+    /// Read-only invalidation gate probe used by command wrappers and the
+    /// scanner fast paths.
+    pub(crate) fn invalidation_active(&self) -> bool {
+        self.inner.session_invalidation_active()
+    }
+
+    /// Rejects every non-whitelisted command while a terminal session
+    /// invalidation marker is active. Never runs cleanup or takes vault/DB
+    /// locks.
+    pub(crate) fn guard_not_invalidated(&self) -> Result<(), CommandError> {
+        if self.invalidation_active() {
+            Err(CommandError::new(ErrorCode::VaultLocked))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Onboarding-only commands stay available inside the gate while the
+    /// vault is uninitialized and no account-delete session exists; every
+    /// other state fails closed.
+    pub(crate) fn guard_invalidation_onboarding(&self) -> Result<(), CommandError> {
+        if matches!(
+            self.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(_) | AccountDeleteMarkerState::Suspicious
+        ) {
+            return Err(CommandError::new(ErrorCode::Forbidden));
+        }
+        if !self.invalidation_active() {
+            return Ok(());
+        }
+        match self.inner.vault_status() {
+            Ok(status) if matches!(status.state, VaultState::Uninitialized) => Ok(()),
+            _ => Err(CommandError::new(ErrorCode::VaultLocked)),
+        }
+    }
+
+    /// Ruling 4: while a 4409 gate is active, account_delete is allowed only
+    /// with a valid deletion marker and an unlocked vault; no marker is
+    /// FORBIDDEN and a suspicious marker stays INTERNAL. Outside the gate the
+    /// command keeps its ordinary password-checked path.
+    pub(crate) fn guard_account_delete(&self) -> Result<(), CommandError> {
+        if !self.invalidation_active() {
+            return Ok(());
+        }
+        match self.inner.read_account_delete_marker() {
+            AccountDeleteMarkerState::Suspicious => Err(error::internal()),
+            AccountDeleteMarkerState::Missing => {
+                Err(CommandError::new(ErrorCode::Forbidden))
+            }
+            AccountDeleteMarkerState::Valid(_) => {
+                if self.inner.vault_unlocked() {
+                    Ok(())
+                } else {
+                    Err(CommandError::new(ErrorCode::VaultLocked))
+                }
+            }
+        }
     }
 
     /// Kotlin's live-Activity lifecycle callback (JNI, main thread). Values
@@ -1107,15 +1777,22 @@ impl CoreState {
         app_version: String,
     ) -> Result<CoreInitResponse, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || inner.init(&locale, &app_version))
+        let response = tauri::async_runtime::spawn_blocking(move || inner.init(&locale, &app_version))
             .await
-            .map_err(|_| error::internal())?
+            .map_err(|_| error::internal())??;
+        if self.inner.session_invalidation_active() {
+            self.inner.schedule_invalidation_cleanup_retry();
+        }
+        Ok(response)
     }
 
     /// Opens the P0 network gate. The shared UI calls this on every Home
     /// visit; the kernel stays closed (and returns `enabled: false`) whenever
     /// the vault is not unlocked, so a locked caller cannot open it.
     pub async fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
+        if self.inner.session_invalidation_active() {
+            return Ok(NetworkEnableResponse { enabled: false });
+        }
         let inner = self.inner.clone();
         let response = tauri::async_runtime::spawn_blocking(move || inner.network_enable())
             .await
@@ -1158,24 +1835,146 @@ impl CoreState {
     }
 
     pub async fn session_status(&self) -> Result<SessionStatus, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.session_status())
-            .await
-            .map_err(|_| error::internal())?
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            // Terminal invalidation is authoritative and must never open the
+            // messaging database. A corrupt/unreadable marker still gates,
+            // with synthetic closeCode 4401 and without deleting the marker.
+            // An uninitialized vault keeps the ordinary logged-out shape
+            // without a synthetic stopped close code.
+            if inner.session_invalidation_active() {
+                if inner.vault_is_uninitialized() {
+                    return Ok(CoreInner::logged_out_session_status());
+                }
+                if let Some(status) = inner.synthetic_invalidation_status() {
+                    return Ok(status);
+                }
+            }
+            // Rhea B1: the shared UI awaits sessionStatus right after
+            // coreInit; a cold-start locked/uninitialized vault with no cached
+            // service answers logged-out instead of opening storage.
+            if !inner.is_unlocked() && lock(&inner.messaging).is_none() {
+                return Ok(CoreInner::logged_out_session_status());
+            }
+            let service = inner.messaging()?;
+            service.session_status()
+        })
+        .await
+        .map_err(|_| error::internal())?
     }
 
     pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
-        let service = self.inner.messaging()?;
-        let status = {
+        let preflight_inner = self.inner.clone();
+        let gate_active = match tauri::async_runtime::spawn_blocking(move || {
+            preflight_inner.session_login_preflight()
+        })
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => {
+                self.relock_after_invalidation_login_failure().await;
+                return Err(error::internal());
+            }
+        };
+        // Preflight has passed: only now may the service/database open.
+        let service = match self.inner.messaging() {
+            Ok(service) => service,
+            Err(error) => {
+                if gate_active {
+                    self.relock_after_invalidation_login_failure().await;
+                }
+                return Err(error);
+            }
+        };
+        if gate_active {
+            // The gate blocked after_unlock_ready from opening the kernel
+            // network gate; session_login is the only place that reopens it.
+            let enable_inner = self.inner.clone();
+            let enable = match tauri::async_runtime::spawn_blocking(move || {
+                enable_inner.network_enable_for_session_login()
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    self.relock_after_invalidation_login_failure().await;
+                    return Err(error::internal());
+                }
+            };
+            match enable {
+                Ok(response) if response.enabled => {}
+                Ok(_) => {
+                    self.relock_after_invalidation_login_failure().await;
+                    return Err(CommandError::new(ErrorCode::VaultLocked));
+                }
+                Err(error) => {
+                    self.relock_after_invalidation_login_failure().await;
+                    return Err(error);
+                }
+            }
+        }
+        let login_result = {
             // Kernel login syncs push registration internally; serialize it
             // with every other push command/sync.
             let _push_guard = self.inner.push_lock.lock().await;
             self.inner.settle_late_push_enable();
-            service.session_login(SessionLoginRequest {}).await?
+            service.session_login(SessionLoginRequest {}).await
         };
-        // Tokens are in place: start the supervisor for this generation.
-        self.inner.start_messaging_ws(service);
-        Ok(status)
+        let status = match login_result {
+            Ok(status) => status,
+            Err(error) => {
+                if gate_active {
+                    self.relock_after_invalidation_login_failure().await;
+                }
+                return Err(error);
+            }
+        };
+        if gate_active {
+            let finish_inner = self.inner.clone();
+            let finished = match tauri::async_runtime::spawn_blocking(move || {
+                finish_inner.finish_invalidation_login()
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    self.relock_after_invalidation_login_failure().await;
+                    return Err(error::internal());
+                }
+            };
+            if let Err(error) = finished {
+                self.relock_after_invalidation_login_failure().await;
+                return Err(error);
+            }
+            // Gate cleared, marker deleted and cleanup complete: only now
+            // start the WS supervisor and release the scanner fast path.
+            self.inner.start_messaging_ws(service);
+            crate::scanner::unlock_vault();
+            Ok(status)
+        } else {
+            let active_inner = self.inner.clone();
+            let became_active = tauri::async_runtime::spawn_blocking(move || {
+                active_inner.session_invalidation_active()
+            })
+            .await
+            .map_err(|_| error::internal())?;
+            if became_active {
+                self.relock_after_invalidation_login_failure().await;
+                return Err(CommandError::new(ErrorCode::VaultLocked));
+            }
+            self.inner.update_current_account_tag();
+            // Tokens are in place: start the supervisor for this generation.
+            self.inner.start_messaging_ws(service);
+            Ok(status)
+        }
+    }
+
+    async fn relock_after_invalidation_login_failure(&self) {
+        let inner = self.inner.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            inner.fail_invalidation_login_attempt();
+        })
+        .await;
     }
 
     pub async fn session_logout(&self) -> Result<SessionLogoutResponse, CommandError> {
@@ -1192,10 +1991,17 @@ impl CoreState {
             // Signing out ends the unlocked session; drafts stay for the next
             // session, only received display copies go. The deletion is a
             // write-lock segment (design §5.4), so it runs off the async
-            // worker with a bounded fence wait.
-            let gate = Arc::clone(&self.inner.gate);
-            let _ =
-                tauri::async_runtime::spawn_blocking(move || cleanup_after_logout(&gate)).await;
+            // worker with a bounded fence wait. Explicit logout is a marker
+            // clear hook (invalidation memory/epoch/tag reset too).
+            let inner = self.inner.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = inner.clear_session_invalidation_state();
+                inner.invalidation.bump_epoch();
+                inner.clear_current_account_tag();
+                let context = inner.invalidation_cleanup_context();
+                let _ = cleanup_after_logout(&inner.gate, context.as_ref());
+            })
+            .await;
         }
         result
     }
@@ -1206,9 +2012,9 @@ impl CoreState {
         self.inner.cleanup_residual_account_data();
     }
 
-    /// `account_delete`: verify the password, optionally submit the signed G3
-    /// deletion (only then), and erase locally. A server request that fails
-    /// never falls back to a local-only delete.
+    /// `account_delete`: verify the password, persist/reuse the deletion
+    /// session, submit the signed G3 deletion when requested, and erase local
+    /// data only for explicit local-only or confirmed server completion.
     pub async fn account_delete(
         &self,
         request: AccountDeleteRequest,
@@ -1217,7 +2023,8 @@ impl CoreState {
         // unregister before erasing credentials. Serialize the preflight with
         // every other push/HTTP path so a concurrent sync cannot register or
         // race that unregister; the online preflight only writes its marker and
-        // returns the service, so the lock is not held across the delete HTTP.
+        // returns the submission path, so the lock is not held across the
+        // delete HTTP.
         let push_lock = Arc::clone(&self.inner.push_lock);
         let inner = self.inner.clone();
         let _push_guard = push_lock.lock().await;
@@ -1226,15 +2033,225 @@ impl CoreState {
                 .await
                 .map_err(|_| error::internal())??;
         drop(_push_guard);
-        let service = match outcome {
-            AccountDeleteOutcome::Local(response) => return Ok(response),
-            AccountDeleteOutcome::Online(service) => service,
-        };
-        let accepted = service.delete_account().await?;
+        match outcome {
+            AccountDeleteOutcome::Local(response) => Ok(response),
+            AccountDeleteOutcome::Online {
+                service,
+                address,
+                nonce,
+            } => {
+                let accepted = service.delete_account(&nonce).await?;
+                let inner = self.inner.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    inner.account_delete_finish(address, accepted)
+                })
+                .await
+                .map_err(|_| error::internal())?
+            }
+            AccountDeleteOutcome::Direct { address, nonce } => {
+                let accepted = self
+                    .account_delete_submit_direct(address.clone(), nonce)
+                    .await?;
+                let inner = self.inner.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    inner.account_delete_finish(address, accepted)
+                })
+                .await
+                .map_err(|_| error::internal())?
+            }
+        }
+    }
+
+    /// `account_delete_status`: lockable, DB/service-free polling of the
+    /// persisted deletion session. `done` writes Confirmed and runs phase two
+    /// (local erase) in the same call; `Confirmed` retries only the local erase.
+    pub async fn account_delete_status(
+        &self,
+    ) -> Result<AccountDeleteStatusResponse, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || inner.account_delete_finish(accepted))
-            .await
-            .map_err(|_| error::internal())?
+        let step = tauri::async_runtime::spawn_blocking(move || {
+            inner.account_delete_status_local()
+        })
+        .await
+        .map_err(|_| error::internal())??;
+        let (address, nonce, known_task_id) = match step {
+            AccountDeleteStatusStep::Immediate(response) => return Ok(response),
+            AccountDeleteStatusStep::Query {
+                address,
+                nonce,
+                known_task_id,
+            } => (address, nonce, known_task_id),
+        };
+        let (base_url, transport) = self.inner.account_delete_http()?;
+        let response = keel_session::messaging::session::account_delete_status(
+            &*transport,
+            &base_url,
+            &address,
+            &nonce,
+            known_task_id.as_deref(),
+        )
+        .await?;
+        if !matches!(response.phase, AccountDeletePhase::Done) {
+            return Ok(response);
+        }
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.account_delete_confirm_done(address, nonce, response)
+        })
+        .await
+        .map_err(|_| error::internal())?
+    }
+
+    /// Direct TLS delete submission used only while a 4409 gate is active:
+    /// refreshes the stored refresh credential, fetches a delete challenge,
+    /// signs it with the unlocked vault key, and submits the delete request
+    /// without opening the network gate, messaging service, DB or WS.
+    async fn account_delete_submit_direct(
+        &self,
+        address: String,
+        nonce: String,
+    ) -> Result<AccountDeleteAccepted, CommandError> {
+        let inner = self.inner.clone();
+        let session = inner.session_arc()?;
+        let vault_address = session.chat_address()?;
+        if vault_address != address {
+            return Err(error::internal());
+        }
+        let (base_url, transport) = inner.account_delete_http()?;
+        let token_store = inner.token_store();
+        let expected_address = vault_address.clone();
+        let (refresh_token, prior_encoded) = tauri::async_runtime::spawn_blocking(move || {
+            let encoded = token_store
+                .load()
+                .map_err(|_| error::internal())?
+                .ok_or_else(|| CommandError::new(ErrorCode::AuthFailed))?;
+            match decode_refresh_credential(encoded.as_str()) {
+                CredentialState::Valid(credential) => {
+                    let now = SystemClock::new().now_ms();
+                    if credential.address != expected_address
+                        || credential.refresh_expires_at <= now
+                    {
+                        let _ = token_store.clear();
+                        return Err(CommandError::new(ErrorCode::AuthFailed));
+                    }
+                    Ok((credential.token, encoded.as_str().to_owned()))
+                }
+                _ => {
+                    let _ = token_store.clear();
+                    Err(CommandError::new(ErrorCode::AuthFailed))
+                }
+            }
+        })
+        .await
+        .map_err(|_| error::internal())??;
+
+        let refresh_url = http::url_join(&base_url, "/v1/auth/refresh");
+        let refresh_body = format!(
+            "{{\"refreshToken\":\"{}\"}}",
+            json_escape(refresh_token.as_str())
+        );
+        let refresh_bytes = match direct_account_delete_request(
+            &*transport,
+            HttpMethod::Post,
+            refresh_url,
+            None,
+            refresh_body,
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if error.code == ErrorCode::AuthFailed {
+                    let _ = inner.token_store().clear();
+                }
+                return Err(error);
+            }
+        };
+        let refreshed: DirectRefreshResponse =
+            http::decode_json(&refresh_bytes).map_err(CommandError::from)?;
+        if refreshed.address != vault_address
+            || refreshed.access_token.is_empty()
+            || refreshed.refresh_token.is_empty()
+        {
+            return Err(CommandError::new(ErrorCode::AuthFailed));
+        }
+        let new_credential = RefreshCredential {
+            token: Zeroizing::new(refreshed.refresh_token.clone()),
+            address: vault_address.clone(),
+            refresh_expires_at: refreshed.refresh_expires_at,
+        };
+        let encoded_new = new_credential.encode();
+        let token_store = inner.token_store();
+        let prior = prior_encoded;
+        tauri::async_runtime::spawn_blocking(move || {
+            let current = token_store.load().map_err(|_| error::internal())?;
+            if current.as_deref().map(String::as_str) != Some(prior.as_str()) {
+                return Err(CommandError::new(ErrorCode::AuthFailed));
+            }
+            token_store
+                .store(encoded_new.as_str())
+                .map_err(|_| error::internal())
+        })
+        .await
+        .map_err(|_| error::internal())??;
+
+        let public_key = session.comm_public_key()?;
+        let pk = http::base64url_encode(&public_key);
+        let challenge_body = format!("{{\"pk\":\"{}\",\"purpose\":\"delete\"}}", pk);
+        let challenge_url = http::url_join(&base_url, "/v1/auth/challenge");
+        let challenge_bytes = direct_account_delete_request(
+            &*transport,
+            HttpMethod::Post,
+            challenge_url,
+            None,
+            challenge_body,
+        )
+        .await?;
+        let challenge: DirectDeleteChallenge =
+            http::decode_json(&challenge_bytes).map_err(CommandError::from)?;
+        if challenge.purpose != "delete" {
+            return Err(error::internal());
+        }
+        let challenge_bytes =
+            http::base64url_decode(&challenge.challenge).ok_or_else(error::internal)?;
+        if challenge_bytes.len() != 32 {
+            return Err(error::internal());
+        }
+        let nonce_bytes = canonical_delete_nonce(&nonce)
+            .ok_or_else(|| CommandError::new(ErrorCode::InvalidInput))?;
+        let signature = session.sign_account_delete(&challenge_bytes, &nonce_bytes)?;
+        let delete_body = format!(
+            "{{\"challengeId\":\"{}\",\"nonce\":\"{}\",\"sig\":\"{}\"}}",
+            json_escape(&challenge.challenge_id),
+            json_escape(&nonce),
+            http::base64url_encode(&signature),
+        );
+        let delete_url = http::url_join(&base_url, "/v1/account/delete");
+        let delete_bytes = direct_account_delete_request(
+            &*transport,
+            HttpMethod::Post,
+            delete_url,
+            Some(refreshed.access_token.as_str()),
+            delete_body,
+        )
+        .await?;
+        let accepted: DirectDeleteAccepted = http::decode_json(&delete_bytes)
+            .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?;
+        if accepted.task_id.is_empty() {
+            return Err(CommandError::new(ErrorCode::InvalidInput));
+        }
+        let server_nonce = accepted
+            .nonce
+            .ok_or_else(|| CommandError::new(ErrorCode::InvalidInput))?;
+        if canonical_delete_nonce(&server_nonce).is_none() {
+            return Err(CommandError::new(ErrorCode::InvalidInput));
+        }
+        Ok(AccountDeleteAccepted {
+            task_id: accepted.task_id,
+            accepted_at: accepted.accepted_at,
+            already_accepted: accepted.already_accepted,
+            nonce: server_nonce,
+        })
     }
 
     /// Forwards the typed report to the kernel, whose fail-closed network gate
@@ -1274,6 +2291,7 @@ impl CoreState {
         tauri::async_runtime::spawn_blocking(move || {
             inner.startup_maintenance();
             inner.schedule_periodic_cleanup();
+            inner.schedule_invalidation_cleanup_retry();
         });
     }
 
@@ -1285,6 +2303,7 @@ impl CoreState {
     /// maintenance.
     pub fn cleanup_drafts_on_startup(&self) {
         self.inner.cleanup_drafts_on_startup();
+        self.inner.schedule_invalidation_cleanup_retry();
     }
 
     /// Exit cleanup, bounded so it never blocks shutdown: the fence is taken
@@ -1468,6 +2487,11 @@ impl CoreState {
         &self,
         result: Result<T, CommandError>,
     ) -> Result<T, CommandError> {
+        // The invalidation gate runs before the ordinary vault guard and
+        // never triggers fail_closed_cleanup (drafts must survive).
+        if self.guard_not_invalidated().is_err() {
+            return Err(CommandError::new(ErrorCode::VaultLocked));
+        }
         if self.inner.gate.erase_latched() {
             self.fail_closed_cleanup();
             return Err(CommandError::new(ErrorCode::VaultLocked));
@@ -1482,9 +2506,27 @@ impl CoreState {
 
     /// Wipes drafts and received copies for [`guard_unlocked`] on the bounded
     /// storage write side; never bumps the epoch — this path clears the shell
-    /// trees only, it is not an erase.
+    /// trees only, it is not an erase. Inside an active invalidation gate the
+    /// pass is received-only and never deletes drafts.
     fn fail_closed_cleanup(&self) {
-        cleanup_shell_under_lease(&self.inner.gate, false);
+        if self.inner.session_invalidation_active() {
+            let context = self.inner.invalidation_cleanup_context();
+            let ok = run_received_only_cleanup(
+                &self.inner.gate,
+                context.as_ref(),
+                Duration::from_millis(CLEANUP_LEASE_MS),
+            );
+            self.inner
+                .invalidation
+                .cleanup_attempted
+                .store(true, Ordering::SeqCst);
+            self.inner
+                .invalidation
+                .cleanup_pending
+                .store(!ok, Ordering::SeqCst);
+        } else {
+            cleanup_shell_under_lease(&self.inner.gate, false, None);
+        }
     }
 
     /// The shell's base dir, matching Kotlin: `getDataDir()/media-tmp/shell`.
@@ -1859,11 +2901,17 @@ impl CoreState {
     }
 
     pub async fn unlock(&self, password: String) -> Result<VaultStatus, CommandError> {
+        // Every explicit unlock attempt invalidates any older fresh-unlock
+        // proof before the blocking attempt starts; this attempt's epoch is
+        // captured once and passed through so the inner step never re-bumps.
+        let attempt_epoch = self.inner.invalidation.bump_epoch();
         let inner = self.inner.clone();
         let password = Zeroizing::new(password);
-        let outcome = tauri::async_runtime::spawn_blocking(move || inner.unlock(&password))
-            .await
-            .map_err(|_| error::internal())?;
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            inner.unlock_with_attempt_epoch(&password, attempt_epoch)
+        })
+        .await
+        .map_err(|_| error::internal())?;
         match &outcome {
             // The inner blocking task already built the service, opened the
             // gate and started the supervisor on success (v7.1).
@@ -1884,10 +2932,12 @@ impl CoreState {
         self.inner.clear_preview();
     }
 
-    /// Idempotent: marks an export screen as showing a secret; FLAG_SECURE
-    /// stays on until [`Self::secret_preview_end`].
-    pub fn secret_preview_begin(&self) {
-        self.inner.engage_export_preview();
+    /// Idempotent on success: marks an export screen as showing a secret and
+    /// confirms FLAG_SECURE on the live window. A failed platform apply rolls
+    /// the export reason back and returns an error so the UI never believes
+    /// the screen is protected when it is not.
+    pub fn secret_preview_begin(&self) -> Result<(), CommandError> {
+        self.inner.engage_export_preview()
     }
 
     /// Idempotent: ends only the export reason; other reasons still hold.
@@ -1982,9 +3032,17 @@ impl CoreState {
     ) -> Result<VaultExportMnemonicResponse, CommandError> {
         let inner = self.inner.clone();
         let password = Zeroizing::new(password);
-        tauri::async_runtime::spawn_blocking(move || inner.session()?.export_mnemonic(&password))
-            .await
-            .map_err(|_| error::internal())?
+        tauri::async_runtime::spawn_blocking(move || {
+            let guard = inner.export_preview_start()?;
+            #[cfg(test)]
+            if let Some(hook) = lock(&inner.export_test_hook).take() {
+                hook(&inner);
+            }
+            let result = inner.session()?.export_mnemonic(&password);
+            inner.finish_export_preview(guard, result, wipe_export_mnemonic)
+        })
+        .await
+        .map_err(|_| error::internal())?
     }
 
     /// Exports the wallet private key as lowercase hex after the session
@@ -1996,9 +3054,17 @@ impl CoreState {
     ) -> Result<VaultExportWalletKeyResponse, CommandError> {
         let inner = self.inner.clone();
         let password = Zeroizing::new(password);
-        tauri::async_runtime::spawn_blocking(move || inner.session()?.export_wallet_key(&password))
-            .await
-            .map_err(|_| error::internal())?
+        tauri::async_runtime::spawn_blocking(move || {
+            let guard = inner.export_preview_start()?;
+            #[cfg(test)]
+            if let Some(hook) = lock(&inner.export_test_hook).take() {
+                hook(&inner);
+            }
+            let result = inner.session()?.export_wallet_key(&password);
+            inner.finish_export_preview(guard, result, wipe_export_wallet_key)
+        })
+        .await
+        .map_err(|_| error::internal())?
     }
 
     pub async fn enable_biometric(
@@ -2044,6 +3110,7 @@ impl CoreState {
     }
 
     pub async fn unlock_biometric(&self) -> Result<VaultStatus, CommandError> {
+        let attempt_epoch = self.inner.invalidation.bump_epoch();
         let _permit = self.acquire_bio_permit().await?;
         let inner = self.inner.clone();
         let blob_inner = inner.clone();
@@ -2092,10 +3159,11 @@ impl CoreState {
         };
 
         let unlock_inner = inner.clone();
-        let result =
-            tauri::async_runtime::spawn_blocking(move || unlock_inner.unlock_biometric(mwk))
-                .await
-                .map_err(|_| error::internal())?;
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            unlock_inner.unlock_biometric_with_attempt_epoch(mwk, attempt_epoch)
+        })
+        .await
+        .map_err(|_| error::internal())?;
         if let Err(error) = &result {
             if error.code == ErrorCode::BiometricKeyInvalidated {
                 inner.emit_bio_invalidated();
@@ -2205,15 +3273,23 @@ impl CoreState {
     /// only after the vault, login, intent and network-gate checks hold.
     #[allow(dead_code)]
     pub(crate) async fn on_push_token_refreshed(&self) {
+        if self.inner.session_invalidation_active() {
+            return;
+        }
         let inner = self.inner.clone();
-        let unlocked = tauri::async_runtime::spawn_blocking(move || inner.vault_unlocked())
-            .await
-            .unwrap_or(false);
-        if !unlocked {
+        let unlocked = tauri::async_runtime::spawn_blocking(move || {
+            !inner.session_invalidation_active() && inner.vault_unlocked()
+        })
+        .await
+        .unwrap_or(false);
+        if !unlocked || self.inner.session_invalidation_active() {
             return;
         }
         if let Ok(service) = self.inner.messaging() {
             let _push_guard = self.inner.push_lock.lock().await;
+            if self.inner.session_invalidation_active() {
+                return;
+            }
             self.inner.settle_late_push_enable();
             service.on_push_token_refreshed().await;
         }
@@ -2258,6 +3334,7 @@ impl CoreInner {
         clock: Arc<dyn Clock>,
         events: Arc<dyn EventSink>,
         gate: Arc<StorageGate>,
+        invalidation: Arc<InvalidationShared>,
     ) -> Self {
         let data_dir = platform.app_data_dir();
         Self {
@@ -2280,7 +3357,10 @@ impl CoreInner {
                 #[cfg(test)]
                 recorded: Mutex::new(Vec::new()),
             }),
+            service_generation: AtomicU64::new(0),
             login_boundary_gen: AtomicU64::new(1),
+            invalidation,
+            current_account_tag: Mutex::new(None),
             preview_active: AtomicBool::new(false),
             preview_ops: Mutex::new(()),
             secure_ops: Mutex::new(()),
@@ -2292,6 +3372,8 @@ impl CoreInner {
             bio_ops: Arc::new(BioOpsGate::new()),
             secure: AtomicBool::new(false),
             preview_reasons: AtomicU8::new(0),
+            preview_generation: AtomicU64::new(0),
+            lock_generation: AtomicU64::new(0),
             locked_secure: AtomicBool::new(false),
             onboarding_secure: AtomicBool::new(false),
             background_at_ms: Mutex::new(None),
@@ -2314,6 +3396,18 @@ impl CoreInner {
             test_after_open_ready: Mutex::new(None),
             #[cfg(test)]
             open_ready_boundaries: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            fail_reset_push_intent: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_erase_vault_credentials: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_secure_set: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_secure_clear: AtomicBool::new(false),
+            #[cfg(test)]
+            secure_calls: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            export_test_hook: Mutex::new(None),
         }
     }
 
@@ -2405,7 +3499,14 @@ impl CoreInner {
             }
         }
         let response = self.session()?.core_init(locale, app_version)?;
-        let (locked_secure, onboarding_secure) = secure_reasons(response.vault.state);
+        let (mut locked_secure, onboarding_secure) = secure_reasons(response.vault.state);
+        // A gate-active explicit unlock is proof-only and keeps FLAG_SECURE on
+        // until session_login succeeds; a page reload must not release it.
+        if matches!(response.vault.state, VaultState::Unlocked)
+            && self.session_invalidation_active()
+        {
+            locked_secure = true;
+        }
         self.set_locked_secure(locked_secure);
         // The onboarding flow (including the import page's plaintext phrase)
         // is reachable only while the vault is uninitialized; keep the flag on
@@ -2427,12 +3528,24 @@ impl CoreInner {
         // notification-click wake now (one pending wake, never replayed).
         self.ui_ready.store(true, Ordering::SeqCst);
         self.flush_pending_push_wake();
+        // Terminal invalidation hydration: run the first received-only pass
+        // and replay the synthetic stopped status after listeners exist so the
+        // third screen is driven without a visible flash of AppTabs.
+        if self.session_invalidation_active() {
+            let _ = self.retry_invalidation_cleanup_once();
+            self.replay_invalidation_ws_status();
+        }
         Ok(response)
     }
 
     fn on_push_wake(&self) {
+        if self.session_invalidation_active() {
+            return;
+        }
         if self.ui_ready.load(Ordering::SeqCst) {
-            self.events.emit_push_wake();
+            if !self.session_invalidation_active() {
+                self.events.emit_push_wake();
+            }
             return;
         }
         self.pending_push_wake.store(true, Ordering::SeqCst);
@@ -2443,6 +3556,10 @@ impl CoreInner {
     }
 
     fn flush_pending_push_wake(&self) {
+        if self.session_invalidation_active() {
+            self.pending_push_wake.store(false, Ordering::SeqCst);
+            return;
+        }
         if self.pending_push_wake.swap(false, Ordering::SeqCst) {
             self.events.emit_push_wake();
         }
@@ -2471,6 +3588,25 @@ impl CoreInner {
             .get()
             .map(Arc::clone)
             .ok_or_else(error::internal)
+    }
+
+    fn reset_push_intent_for_cleanup(&self) -> Result<(), PlatformError> {
+        #[cfg(test)]
+        if self.fail_reset_push_intent.load(Ordering::SeqCst) {
+            return Err(PlatformError::new(PlatformErrorCode::Internal));
+        }
+        self.platform.reset_push_intent()
+    }
+
+    fn erase_vault_credentials_for_cleanup(&self) -> bool {
+        #[cfg(test)]
+        if self.fail_erase_vault_credentials.load(Ordering::SeqCst) {
+            return false;
+        }
+        match self.session_arc() {
+            Ok(session) => session.erase_vault_credentials().is_ok(),
+            Err(_) => false,
+        }
     }
 
     /// Opens the settings file on first use. Missing, unreadable or corrupt
@@ -2609,6 +3745,19 @@ impl CoreInner {
     /// `maintenance_lease`, so it takes no `cleanup_ops`; add that lock only if
     /// a future cleanup path ever holds `cleanup_ops` alone.
     fn cleanup_drafts_on_startup(&self) {
+        if self.account_delete_marker_blocks_cleanup() {
+            log_warn("startup draft sweep skipped: account-delete marker active");
+            return;
+        }
+        // Inside an active invalidation gate drafts, camera staging and
+        // orphan trees must survive; cold start runs only the shared
+        // received-only maintenance and records cleanup_pending on failure.
+        if self.session_invalidation_active() {
+            if !self.retry_invalidation_cleanup_once() {
+                log_warn("startup received-only cleanup incomplete");
+            }
+            return;
+        }
         let Ok(lease) = self.gate.maintenance_lease() else {
             log_warn("startup draft sweep skipped: storage fence unavailable");
             return;
@@ -2631,15 +3780,47 @@ impl CoreInner {
     /// failures only warn. The storage write side comes first, then
     /// `cleanup_ops` (fixed order).
     fn startup_maintenance(&self) {
+        if self.account_delete_marker_blocks_cleanup() {
+            log_warn("cache startup maintenance skipped: account-delete marker active");
+            return;
+        }
+        let active = self.session_invalidation_active();
         let Ok(lease) = self.gate.maintenance_lease() else {
+            if active && !self.invalidation.cleanup_attempted.load(Ordering::SeqCst) {
+                self.invalidation
+                    .cleanup_attempted
+                    .store(true, Ordering::SeqCst);
+                self.invalidation
+                    .cleanup_pending
+                    .store(true, Ordering::SeqCst);
+            }
             log_warn("cache startup maintenance skipped: storage fence unavailable");
             return;
         };
         let _guard = crate::cache::lock_cleanup();
         let (Ok(db_path), Ok(dirs)) = (self.messaging_db_path(), self.shell_cache_dirs()) else {
+            if active && !self.invalidation.cleanup_attempted.load(Ordering::SeqCst) {
+                self.invalidation
+                    .cleanup_attempted
+                    .store(true, Ordering::SeqCst);
+                self.invalidation
+                    .cleanup_pending
+                    .store(true, Ordering::SeqCst);
+            }
             return;
         };
         let outcome = crate::cache::startup_maintenance(&lease, &db_path, &dirs);
+        if active
+            && (!self.invalidation.cleanup_attempted.load(Ordering::SeqCst)
+                || self.invalidation.cleanup_pending.load(Ordering::SeqCst))
+        {
+            self.invalidation
+                .cleanup_attempted
+                .store(true, Ordering::SeqCst);
+            self.invalidation
+                .cleanup_pending
+                .store(!outcome.ok, Ordering::SeqCst);
+        }
         if !outcome.ok {
             log_warn("cache startup maintenance incomplete");
         }
@@ -2651,19 +3832,41 @@ impl CoreInner {
     /// exit. `Ok(None)` (fence busy) and a latched gate both skip the pass;
     /// the next launch's startup sweep removes the same whitelisted residue.
     fn exit_cleanup(&self) {
+        if self.account_delete_marker_blocks_cleanup() {
+            log_warn("exit cleanup skipped: account-delete marker active");
+            return;
+        }
         match self
             .gate
             .maintenance_lease_timeout(Duration::from_millis(EXIT_CLEANUP_LEASE_MS))
         {
             Ok(Some(lease)) => {
-                // Kernel view cache through the locked entry: the lease is the
-                // proof of the write side, so nothing is re-acquired.
-                if let Ok(db_path) = self.messaging_db_path() {
-                    let _ = keel_session::cache_view_clear_locked(&lease, &db_path);
+                // Both branches take lease then cleanup_ops in the fixed order.
+                let _guard = crate::cache::lock_cleanup();
+                if self.session_invalidation_active() {
+                    let (Ok(db_path), Ok(dirs)) =
+                        (self.messaging_db_path(), self.shell_cache_dirs())
+                    else {
+                        log_warn("exit cleanup skipped: paths unavailable; marker preserved");
+                        drop(_guard);
+                        drop(lease);
+                        return;
+                    };
+                    let outcome = crate::cache::startup_maintenance(&lease, &db_path, &dirs);
+                    if !outcome.ok {
+                        log_warn("exit cleanup: received-only maintenance incomplete");
+                    }
+                } else {
+                    // Kernel view cache through the locked entry: the lease is
+                    // the proof of the write side, so nothing is re-acquired.
+                    if let Ok(db_path) = self.messaging_db_path() {
+                        let _ = keel_session::cache_view_clear_locked(&lease, &db_path);
+                    }
+                    if crate::media::cleanup_all().is_err() {
+                        log_warn("exit cleanup: shell media could not be cleared");
+                    }
                 }
-                if crate::media::cleanup_all().is_err() {
-                    log_warn("exit cleanup: shell media could not be cleared");
-                }
+                drop(_guard);
                 drop(lease);
             }
             Ok(None) => log_warn("exit cleanup skipped: storage fence busy"),
@@ -2796,12 +3999,23 @@ impl CoreInner {
     /// record the run. A partial failure stays due for later, capped per
     /// process so a broken directory cannot loop.
     fn cleanup_if_due(&self) {
+        if self.account_delete_marker_blocks_cleanup() {
+            return;
+        }
+        // Terminal invalidation owns its own received-only cleanup/retry; the
+        // periodic due check must not run or take the cleanup fence.
+        if self.session_invalidation_active() {
+            return;
+        }
         // Fixed order: storage write side, then `cleanup_ops` (design §5.4).
         let Ok(lease) = self.gate.maintenance_lease() else {
             log_warn("cache cleanup skipped: storage fence unavailable");
             return;
         };
         let _guard = crate::cache::lock_cleanup();
+        if self.session_invalidation_active() {
+            return;
+        }
         if self.cleanup_failures.load(Ordering::Relaxed) >= MAX_CLEANUP_RETRIES {
             return;
         }
@@ -2839,6 +4053,465 @@ impl CoreInner {
             return Err(error::internal());
         }
         Ok(())
+    }
+
+    fn session_invalidation_marker_path(&self) -> Option<PathBuf> {
+        self.data_dir
+            .as_ref()
+            .ok()
+            .map(|dir| dir.join(SESSION_INVALIDATED_MARKER_FILE))
+    }
+
+    fn session_invalidation_marker_state(&self) -> SessionInvalidationMarkerState {
+        match self.session_invalidation_marker_path() {
+            Some(path) => read_session_invalidation_marker_at(&path),
+            None => SessionInvalidationMarkerState::Missing,
+        }
+    }
+
+    /// Marker existence (including corrupt/unreadable/I/O errors) or an
+    /// in-memory pending invalidation makes the gate active. Read-only: never
+    /// takes vault, database or network locks.
+    fn session_invalidation_active(&self) -> bool {
+        self.invalidation.pending.load(Ordering::SeqCst)
+            || self.session_invalidation_marker_state().is_active()
+    }
+
+    fn invalidation_cleanup_context(&self) -> Option<InvalidationCleanupContext> {
+        cleanup_context_for(self.data_dir.as_ref().ok().map(|dir| dir.as_path()))
+    }
+
+    fn run_invalidation_received_cleanup(&self, lease_timeout: Duration) -> bool {
+        let context = self.invalidation_cleanup_context();
+        run_received_only_cleanup(&self.gate, context.as_ref(), lease_timeout)
+    }
+
+    fn marker_for_terminal_close(&self, close_code: u16) -> SessionInvalidationMarker {
+        SessionInvalidationMarker {
+            version: 1,
+            account_tag: lock(&self.current_account_tag).clone(),
+            close_code,
+        }
+    }
+
+    /// Called synchronously from the messaging sink on an active terminal
+    /// stopped event: memory pending first, then the durable marker. No
+    /// messaging slot lock or database access.
+    fn begin_terminal_invalidation(&self, close_code: u16) {
+        self.invalidation.pending.store(true, Ordering::SeqCst);
+        self.invalidation
+            .terminal_close_code
+            .store(close_code as u32, Ordering::SeqCst);
+        self.invalidation.bump_epoch();
+        let marker = self.marker_for_terminal_close(close_code);
+        let write_needed = match self.session_invalidation_marker_state() {
+            SessionInvalidationMarkerState::Valid(existing) => existing != marker,
+            SessionInvalidationMarkerState::Missing
+            | SessionInvalidationMarkerState::Corrupt => true,
+        };
+        if write_needed {
+            match self.session_invalidation_marker_path() {
+                Some(path) => {
+                    if !write_session_invalidation_marker_at(&path, &marker) {
+                        log_warn("session invalidation marker could not be persisted");
+                    }
+                }
+                None => log_warn("session invalidation marker path unavailable"),
+            }
+        }
+    }
+
+    fn schedule_force_invalidate_lock(self: &Arc<Self>) {
+        if self
+            .invalidation
+            .force_lock_scheduled
+            .swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            let Some(core) = weak.upgrade() else {
+                return;
+            };
+            let task_core = Arc::clone(&core);
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                // A successful login can clear the gate before this task runs;
+                // never lock an already recovered session.
+                if task_core.session_invalidation_active() {
+                    let result = task_core.force_invalidate_lock();
+                    if let Err(error) = result {
+                        log_warn(&format!(
+                            "forced invalidation lock failed ({:?}); gate stays fail-closed",
+                            error.code
+                        ));
+                        task_core
+                            .invalidation
+                            .cleanup_pending
+                            .store(true, Ordering::SeqCst);
+                    }
+                }
+                task_core
+                    .invalidation
+                    .force_lock_scheduled
+                    .store(false, Ordering::SeqCst);
+            })
+            .await;
+        });
+    }
+
+    /// Force-locks for a terminal 4401/4403/4409 session. Reuses the kernel's
+    /// dedicated invalidation transition and never emits `app-locked` or runs
+    /// ordinary draft-deleting cleanup.
+    fn force_invalidate_lock(&self) -> Result<VaultStatus, CommandError> {
+        let result = {
+            let _ops = lock(&self.lock_ops);
+            if !self.session_invalidation_active() {
+                return self.session()?.status();
+            }
+            self.invalidation.pending.store(true, Ordering::SeqCst);
+            self.invalidation.bump_epoch();
+            self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+            let result = self
+                .session()
+                .and_then(|session| session.lock_session_invalidated());
+            self.soft_locked.store(false, Ordering::SeqCst);
+            // Keep FLAG_SECURE on even if the kernel reports an error: the
+            // invalidation gate remains fail-closed until explicit recovery.
+            self.set_locked_secure(true);
+            result
+        };
+        stop_scanner_for_invalidation();
+        let _ = crate::voice_route::release();
+        crate::voice_route::set_proximity(false);
+        self.stop_messaging_ws();
+        if let Some(old) = lock(&self.messaging).take() {
+            old.db().close();
+            drop(old);
+        }
+        self.service_generation.fetch_add(1, Ordering::SeqCst);
+        self.clear_all_previews();
+        self.refresh_app_state(false);
+        let ok = self.run_invalidation_received_cleanup(Duration::from_millis(CLEANUP_LEASE_MS));
+        self.invalidation
+            .cleanup_attempted
+            .store(true, Ordering::SeqCst);
+        self.invalidation
+            .cleanup_pending
+            .store(!ok, Ordering::SeqCst);
+        match result {
+            Ok((status, _)) => Ok(status),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn invalidation_cleanup_needed(&self) -> bool {
+        self.session_invalidation_active()
+            && (self.invalidation.cleanup_pending.load(Ordering::SeqCst)
+                || !self.invalidation.cleanup_attempted.load(Ordering::SeqCst))
+    }
+
+    fn retry_invalidation_cleanup_once(&self) -> bool {
+        if !self.session_invalidation_active() {
+            return true;
+        }
+        if self.invalidation.cleanup_attempted.load(Ordering::SeqCst)
+            && !self.invalidation.cleanup_pending.load(Ordering::SeqCst)
+        {
+            return true;
+        }
+        let ok = self.run_invalidation_received_cleanup(Duration::from_millis(CLEANUP_LEASE_MS));
+        self.invalidation
+            .cleanup_attempted
+            .store(true, Ordering::SeqCst);
+        self.invalidation
+            .cleanup_pending
+            .store(!ok, Ordering::SeqCst);
+        ok
+    }
+
+    fn schedule_invalidation_cleanup_retry(self: &Arc<Self>) {
+        if !self.invalidation_cleanup_needed() {
+            return;
+        }
+        if self
+            .invalidation
+            .retry_scheduled
+            .swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tauri::async_runtime::spawn_blocking(move || {
+            const DELAYS_MS: [u64; 6] = [500, 1_000, 2_000, 4_000, 8_000, 10_000];
+            let mut attempt = 0usize;
+            loop {
+                let Some(core) = weak.upgrade() else {
+                    break;
+                };
+                if !core.invalidation_cleanup_needed() {
+                    break;
+                }
+                let delay = DELAYS_MS[attempt.min(DELAYS_MS.len() - 1)];
+                std::thread::sleep(Duration::from_millis(delay));
+                if !core.invalidation_cleanup_needed() {
+                    break;
+                }
+                if core.retry_invalidation_cleanup_once() {
+                    break;
+                }
+                attempt += 1;
+            }
+            if let Some(core) = weak.upgrade() {
+                core.invalidation
+                    .retry_scheduled
+                    .store(false, Ordering::SeqCst);
+                if core.invalidation_cleanup_needed() {
+                    core.schedule_invalidation_cleanup_retry();
+                }
+            }
+        });
+    }
+
+    fn clear_invalidation_memory(&self) {
+        self.invalidation.pending.store(false, Ordering::SeqCst);
+        self.invalidation
+            .terminal_close_code
+            .store(0, Ordering::SeqCst);
+        self.invalidation
+            .cleanup_pending
+            .store(false, Ordering::SeqCst);
+        self.invalidation
+            .cleanup_attempted
+            .store(false, Ordering::SeqCst);
+    }
+
+    /// Removes the marker and clears memory invalidation state only after the
+    /// file is gone. Returns false (fail-closed) when removal fails.
+    fn clear_session_invalidation_state(&self) -> bool {
+        let Some(path) = self.session_invalidation_marker_path() else {
+            return false;
+        };
+        if !remove_session_invalidation_marker_at(&path) {
+            return false;
+        }
+        self.clear_invalidation_memory();
+        true
+    }
+
+    fn vault_is_uninitialized(&self) -> bool {
+        matches!(
+            self.vault_status(),
+            Ok(VaultStatus {
+                state: VaultState::Uninitialized,
+                ..
+            })
+        )
+    }
+
+    fn logged_out_session_status() -> SessionStatus {
+        SessionStatus {
+            address: None,
+            logged_in: false,
+            access_expires_at: None,
+            refresh_expires_at: None,
+            connection_error: None,
+            connection: None,
+        }
+    }
+
+    fn synthetic_invalidation_status(&self) -> Option<SessionStatus> {
+        if !self.session_invalidation_active() {
+            return None;
+        }
+        // An uninitialized vault (onboarding) is never represented as a
+        // terminal stopped session; the marker stays active for onboarding
+        // gating only and must not be deleted.
+        if self.vault_is_uninitialized() {
+            return None;
+        }
+        let close_code = match self.session_invalidation_marker_state() {
+            SessionInvalidationMarkerState::Valid(marker) => marker.close_code,
+            SessionInvalidationMarkerState::Corrupt => 4401,
+            SessionInvalidationMarkerState::Missing => {
+                let pending = self.invalidation.terminal_close_code.load(Ordering::SeqCst) as u16;
+                if SESSION_INVALIDATION_CLOSE_CODES.contains(&pending) {
+                    pending
+                } else {
+                    4401
+                }
+            }
+        };
+        Some(SessionStatus {
+            address: None,
+            logged_in: false,
+            access_expires_at: None,
+            refresh_expires_at: None,
+            connection_error: None,
+            connection: Some(WsStatusPayload {
+                state: WsConnectionState::Stopped,
+                attempt: None,
+                retry_in_ms: None,
+                close_code: Some(close_code),
+            }),
+        })
+    }
+
+    fn replay_invalidation_ws_status(&self) {
+        let Some(status) = self.synthetic_invalidation_status() else {
+            return;
+        };
+        if let (Some(app), Some(connection)) = (self.app.get(), status.connection) {
+            let _ = app.emit(WS_STATUS_EVENT, connection);
+        }
+    }
+
+    fn update_current_account_tag(&self) {
+        let tag = self
+            .session()
+            .and_then(|session| session.chat_address())
+            .ok()
+            .map(|address| account_tag(&address));
+        *lock(&self.current_account_tag) = tag;
+    }
+
+    fn clear_current_account_tag(&self) {
+        *lock(&self.current_account_tag) = None;
+    }
+
+    fn fresh_unlock_proof_epoch(&self) -> Option<u64> {
+        let epoch = self.invalidation.recovery_epoch.load(Ordering::SeqCst);
+        let verified = self
+            .invalidation
+            .fresh_unlock_verified_epoch
+            .load(Ordering::SeqCst);
+        (verified != 0 && verified == epoch).then_some(verified)
+    }
+
+    fn fresh_unlock_proof_valid(&self) -> bool {
+        self.fresh_unlock_proof_epoch().is_some()
+    }
+
+    /// Consumes only the proof validated by the caller's attempt epoch; a
+    /// concurrent attempt that already wrote a newer proof must keep it.
+    /// Returns whether this call actually consumed the proof.
+    fn consume_fresh_unlock_proof(&self, expected_epoch: u64) -> bool {
+        let verified = self
+            .invalidation
+            .fresh_unlock_verified_epoch
+            .load(Ordering::SeqCst);
+        verified != 0
+            && verified == expected_epoch
+            && self
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .compare_exchange(verified, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+    }
+
+    fn consume_current_fresh_unlock_proof(&self) {
+        if let Some(epoch) = self.fresh_unlock_proof_epoch() {
+            self.consume_fresh_unlock_proof(epoch);
+        }
+    }
+
+    fn session_login_preflight(&self) -> Result<bool, CommandError> {
+        // Ruling 4: any valid or suspicious account-delete marker blocks
+        // session_login before kernel/network/WS. On an active 4409 gate use
+        // the same proof-consume + relock rejection path and keep both markers.
+        if matches!(
+            self.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(_) | AccountDeleteMarkerState::Suspicious
+        ) {
+            self.consume_current_fresh_unlock_proof();
+            if self.session_invalidation_active() {
+                let _ = self.force_invalidate_lock();
+            }
+            return Err(CommandError::new(ErrorCode::Forbidden));
+        }
+        if !self.session_invalidation_active() {
+            return Ok(false);
+        }
+        if self.invalidation_cleanup_needed() {
+            let _ = self.retry_invalidation_cleanup_once();
+        }
+        if self.invalidation_cleanup_needed() {
+            self.consume_current_fresh_unlock_proof();
+            let _ = self.force_invalidate_lock();
+            return Err(CommandError::new(ErrorCode::VaultLocked));
+        }
+        let Some(proof_epoch) = self.fresh_unlock_proof_epoch() else {
+            self.consume_current_fresh_unlock_proof();
+            let _ = self.force_invalidate_lock();
+            return Err(CommandError::new(ErrorCode::VaultLocked));
+        };
+        if let SessionInvalidationMarkerState::Valid(marker) =
+            self.session_invalidation_marker_state()
+        {
+            if let Some(expected) = marker.account_tag.as_deref() {
+                if lock(&self.current_account_tag).as_deref() != Some(expected) {
+                    self.consume_fresh_unlock_proof(proof_epoch);
+                    let _ = self.force_invalidate_lock();
+                    return Err(CommandError::new(ErrorCode::Forbidden));
+                }
+            }
+        }
+        if !self.consume_fresh_unlock_proof(proof_epoch) {
+            let _ = self.force_invalidate_lock();
+            return Err(CommandError::new(ErrorCode::VaultLocked));
+        }
+        Ok(true)
+    }
+
+    fn network_enable_for_session_login(&self) -> Result<NetworkEnableResponse, CommandError> {
+        self.session()?.network_enable()
+    }
+
+    /// Post-login checks for a gated login: tag binding, cleanup completion,
+    /// and the atomic marker delete. Any failure keeps the marker and lets the
+    /// caller relock without starting the supervisor.
+    fn finish_invalidation_login(&self) -> Result<(), CommandError> {
+        let outcome = {
+            let _ops = lock(&self.lock_ops);
+            if !self.session_invalidation_active() || !self.is_unlocked() {
+                Err(CommandError::new(ErrorCode::VaultLocked))
+            } else {
+                let mismatch = match self.session_invalidation_marker_state() {
+                    SessionInvalidationMarkerState::Valid(marker) => {
+                        match marker.account_tag.as_deref() {
+                            Some(expected) => {
+                                lock(&self.current_account_tag).as_deref() != Some(expected)
+                            }
+                            None => false,
+                        }
+                    }
+                    _ => false,
+                };
+                if mismatch {
+                    Err(CommandError::new(ErrorCode::Forbidden))
+                } else if self.invalidation_cleanup_needed() {
+                    Err(CommandError::new(ErrorCode::VaultLocked))
+                } else if !self.clear_session_invalidation_state() {
+                    Err(error::internal())
+                } else {
+                    self.invalidation.bump_epoch();
+                    // Recovery login is the only gate-active path that releases
+                    // the forced-invalidation FLAG_SECURE reason. Preview and
+                    // onboarding reasons still hold the flag independently.
+                    self.set_locked_secure(false);
+                    Ok(())
+                }
+            }
+        };
+        if outcome.is_ok() {
+            self.update_current_account_tag();
+        }
+        outcome
+    }
+
+    fn fail_invalidation_login_attempt(&self) {
+        self.consume_current_fresh_unlock_proof();
+        let _ = self.force_invalidate_lock();
     }
 
     /// Returns the messaging service, rebuilding it after a lock closed its
@@ -2961,7 +4634,12 @@ impl CoreInner {
         };
         #[cfg(test)]
         lock(&self.open_ready_boundaries).push(boundary);
-        let events: Arc<dyn MessagingEventSink> = Arc::clone(&self.messaging_events) as _;
+        // A new build supersedes the previous generation: stop its supervisor,
+        // advance the active generation and bind a per-service sink so every
+        // late event from the old service is dropped lock-free.
+        self.stop_messaging_ws();
+        let generation = self.service_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let events: Arc<dyn MessagingEventSink> = self.messaging_events.service_sink(generation);
         let service = match MessagingService::open_ready(
             session,
             db_path,
@@ -3020,6 +4698,7 @@ impl CoreInner {
             drop(old);
         }
         self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+        self.service_generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Starts the WS supervisor once per messaging generation. Without a
@@ -3129,6 +4808,16 @@ impl CoreInner {
         }
     }
 
+    /// Any valid or suspicious account-delete marker keeps local data
+    /// untouched and blocks startup/background destructive cleanup until the
+    /// two-phase flow completes.
+    fn account_delete_marker_blocks_cleanup(&self) -> bool {
+        matches!(
+            self.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(_) | AccountDeleteMarkerState::Suspicious
+        )
+    }
+
     /// Atomically publishes the marker (tmp + rename) with owner-only mode.
     /// Android's app-private storage has no `FileProtectionComplete`
     /// equivalent; the file lives under the app's private data directory and
@@ -3142,7 +4831,12 @@ impl CoreInner {
         let path = self.account_delete_marker_path()?;
         let dir = path.parent().ok_or_else(error::internal)?;
         std::fs::create_dir_all(dir).map_err(|_| error::internal())?;
-        let tmp = dir.join(format!(".account-delete-{}.tmp", std::process::id()));
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(
+            ".account-delete-{}-{seq}.tmp",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&tmp);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -3158,6 +4852,9 @@ impl CoreInner {
         drop(file);
         if std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
+            return Err(error::internal());
+        }
+        if !fsync_parent_dir(&path) {
             return Err(error::internal());
         }
         Ok(())
@@ -3185,105 +4882,308 @@ impl CoreInner {
 
     /// Synchronous preflight: verify the password (duress is rejected like a
     /// wrong one inside the kernel), then either erase locally (deleteServer
-    /// false, or the network gate is already closed) or write the `intent`
-    /// marker and hand back the service for the signed request.
+    /// false) or persist/reuse the intent marker and hand back the submission
+    /// path. Only an explicit local-only request or a confirmed server
+    /// completion may erase local data.
     fn account_delete_begin(
         &self,
         request: AccountDeleteRequest,
     ) -> Result<AccountDeleteOutcome, CommandError> {
+        let marker_state = self.read_account_delete_marker();
+        let invalidation_active = self.session_invalidation_active();
+        if invalidation_active {
+            match &marker_state {
+                AccountDeleteMarkerState::Suspicious => {
+                    log_warn("account delete: suspicious marker blocks retry");
+                    return Err(error::internal());
+                }
+                AccountDeleteMarkerState::Missing => {
+                    return Err(CommandError::new(ErrorCode::Forbidden));
+                }
+                AccountDeleteMarkerState::Valid(_) => {
+                    if !self.vault_unlocked() {
+                        return Err(CommandError::new(ErrorCode::VaultLocked));
+                    }
+                }
+            }
+        }
         // Deliberately no `ensure_erase_settled` here: this command is the
         // remediation entry, and an incomplete or suspicious erase is exactly
         // what it repairs. Every other entry stays behind the gate.
         let session = self.session_arc()?;
         session.verify_delete_password(&request.password)?;
-        // An accepted marker means the server already took the deletion and
-        // only the local erase is owed. Finish that here and never resend:
-        // clearing the marker first and then failing on the network would
-        // lose the only evidence that the account is gone server-side.
-        if let AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
-            task_id,
-            accepted_at,
-        }) = self.read_account_delete_marker()
-        {
-            self.erase_local_data()?;
-            if !self.remove_account_delete_marker() {
-                log_warn("account delete: accepted marker removal failed; new vaults stay blocked");
-                self.erase_failed.store(true, Ordering::SeqCst);
-                return Err(error::internal());
-            }
-            return Ok(AccountDeleteOutcome::Local(AccountDeleteResponse {
-                task_id: Some(task_id),
-                accepted_at: Some(accepted_at),
-                already_accepted: Some(true),
-            }));
-        }
-        if !request.delete_server || !session.network_enabled() {
-            if session.network_enabled() {
-                // Local-only erase still owes the same bounded best-effort push
-                // unregister as logout before the credentials disappear; a
-                // failure or closed gate never blocks the erase.
-                if let Ok(service) = self.messaging_for_remediation() {
-                    service.push_unregister_before_local_erase();
+
+        if !request.delete_server {
+            match marker_state {
+                AccountDeleteMarkerState::Suspicious => {
+                    log_warn("account delete: suspicious marker blocks local-only delete");
+                    return Err(error::internal());
+                }
+                AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. })
+                | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted { .. }) => {
+                    return Err(CommandError::new(ErrorCode::InvalidInput));
+                }
+                AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. }) => {
+                    self.erase_confirmed_local()?;
+                    return Ok(AccountDeleteOutcome::Local(AccountDeleteResponse::default()));
+                }
+                AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { .. })
+                | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent)
+                | AccountDeleteMarkerState::Missing => {
+                    if session.network_enabled() {
+                        // Local-only erase still owes the same bounded best-effort
+                        // push unregister as logout before the credentials
+                        // disappear; a failure or closed gate never blocks the erase.
+                        if let Ok(service) = self.messaging_for_remediation() {
+                            service.push_unregister_before_local_erase();
+                        }
+                    }
+                    self.erase_local_data()?;
+                    if !self.remove_account_delete_marker() {
+                        log_warn(
+                            "account delete: marker removal failed; new vaults stay blocked",
+                        );
+                        self.erase_failed.store(true, Ordering::SeqCst);
+                        return Err(error::internal());
+                    }
+                    return Ok(AccountDeleteOutcome::Local(AccountDeleteResponse::default()));
                 }
             }
-            self.erase_local_data()?;
-            // A stale intent from an earlier failed attempt must not outlive
-            // the local erase; an accepted marker would erase a future
-            // account's data at the next startup. A marker that survives the
-            // erase means the app is not actually clean, so the command must
-            // report failure instead of letting the UI claim success.
-            if !self.remove_account_delete_marker() {
-                log_warn("account delete: stale marker removal failed; new vaults stay blocked");
-                self.erase_failed.store(true, Ordering::SeqCst);
+        }
+
+        let (address, nonce) = match marker_state {
+            AccountDeleteMarkerState::Suspicious => {
+                log_warn("account delete: suspicious marker blocks online delete");
                 return Err(error::internal());
             }
-            return Ok(AccountDeleteOutcome::Local(AccountDeleteResponse::default()));
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed {
+                nonce,
+                task_id,
+                accepted_at,
+                ..
+            }) => {
+                self.erase_confirmed_local()?;
+                return Ok(AccountDeleteOutcome::Local(AccountDeleteResponse {
+                    task_id,
+                    accepted_at: Some(accepted_at),
+                    already_accepted: Some(true),
+                    nonce: Some(nonce),
+                }));
+            }
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { address, nonce }) => {
+                if session.chat_address()? != address {
+                    log_warn("account delete: intent marker address does not match the vault");
+                    return Err(error::internal());
+                }
+                (address, nonce)
+            }
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address, nonce, ..
+            }) => {
+                if session.chat_address()? != address {
+                    log_warn("account delete: accepted marker address does not match the vault");
+                    return Err(error::internal());
+                }
+                (address, nonce)
+            }
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent)
+            | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted { .. })
+            | AccountDeleteMarkerState::Missing => {
+                let address = session.chat_address()?;
+                let nonce = keel_session::generate_account_delete_nonce()?;
+                self.write_account_delete_marker(&AccountDeleteMarker::Intent {
+                    address: address.clone(),
+                    nonce: nonce.clone(),
+                })?;
+                (address, nonce)
+            }
+        };
+        if !invalidation_active && !session.network_enabled() {
+            return Err(CommandError::new(ErrorCode::Network));
         }
-        // The server path needs the signing key; surface VAULT_LOCKED before
-        // any marker exists.
-        session.comm_public_key()?;
-        // A marker left as a directory (or any other shape) would make the
-        // rename below fail, so an online retry could never get past the
-        // preflight. Clear whatever the safe rules allow first, before the
-        // service opens the database; a non-empty directory or a failing
-        // unlink keeps the app latched and sends no request. The accepted
-        // marker was already handled above and never reaches this point.
-        if !self.remove_account_delete_marker() {
-            log_warn("account delete: marker could not be cleared; online retry stays blocked");
-            self.erase_failed.store(true, Ordering::SeqCst);
-            return Err(error::internal());
+        if invalidation_active {
+            Ok(AccountDeleteOutcome::Direct { address, nonce })
+        } else {
+            let service = self.messaging_for_remediation()?;
+            Ok(AccountDeleteOutcome::Online {
+                service,
+                address,
+                nonce,
+            })
         }
-        // The service must exist before the marker: a build failure means no
-        // request was sent, so no breakpoint is left behind. The delete path
-        // uses the remediation accessor for the same reason as above.
-        let service = self.messaging_for_remediation()?;
-        self.write_account_delete_marker(&AccountDeleteMarker::Intent)?;
-        Ok(AccountDeleteOutcome::Online(service))
     }
 
-    /// Runs after a 2xx. The accepted marker is published before the erase and
-    /// only removed once the erase completed; a removal failure blocks new
-    /// vaults and fails the command (the marker would otherwise erase a future
-    /// account's data).
+    /// Runs after a 2xx. The accepted marker is published before returning;
+    /// the local erase happens only after the server reports `done`.
     fn account_delete_finish(
         &self,
+        address: String,
         accepted: AccountDeleteAccepted,
     ) -> Result<AccountDeleteResponse, CommandError> {
         self.write_account_delete_marker(&AccountDeleteMarker::Accepted {
+            address,
+            nonce: accepted.nonce.clone(),
             task_id: accepted.task_id.clone(),
             accepted_at: accepted.accepted_at,
         })?;
-        self.erase_local_data()?;
-        if !self.remove_account_delete_marker() {
-            log_warn("account delete: marker removal failed; new vaults stay blocked");
-            self.erase_failed.store(true, Ordering::SeqCst);
-            return Err(error::internal());
-        }
         Ok(AccountDeleteResponse {
             task_id: Some(accepted.task_id),
             accepted_at: Some(accepted.accepted_at),
             already_accepted: accepted.already_accepted,
+            nonce: Some(accepted.nonce),
         })
+    }
+
+    fn erase_confirmed_local(&self) -> Result<(), CommandError> {
+        self.erase_local_data()?;
+        if !self.remove_account_delete_marker() {
+            log_warn(
+                "account delete: confirmed marker removal failed; new vaults stay blocked",
+            );
+            self.erase_failed.store(true, Ordering::SeqCst);
+            return Err(error::internal());
+        }
+        Ok(())
+    }
+
+    fn complete_confirmed_account_delete(
+        &self,
+        task_id: Option<String>,
+        accepted_at: u64,
+        updated_at: u64,
+        completed_at: Option<u64>,
+    ) -> Result<AccountDeleteStatusResponse, CommandError> {
+        self.erase_confirmed_local()?;
+        Ok(AccountDeleteStatusResponse {
+            phase: AccountDeletePhase::Done,
+            task_id,
+            accepted_at: Some(accepted_at),
+            updated_at: Some(updated_at),
+            completed_at,
+        })
+    }
+
+    fn account_delete_status_local(&self) -> Result<AccountDeleteStatusStep, CommandError> {
+        match self.read_account_delete_marker() {
+            AccountDeleteMarkerState::Missing => Ok(AccountDeleteStatusStep::Immediate(
+                AccountDeleteStatusResponse {
+                    phase: AccountDeletePhase::None,
+                    task_id: None,
+                    accepted_at: None,
+                    updated_at: None,
+                    completed_at: None,
+                },
+            )),
+            AccountDeleteMarkerState::Suspicious => {
+                log_warn("account delete status: suspicious marker; staying fail-closed");
+                Err(error::internal())
+            }
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent) => {
+                Ok(AccountDeleteStatusStep::Immediate(
+                    AccountDeleteStatusResponse {
+                        phase: AccountDeletePhase::Unconfirmed,
+                        task_id: None,
+                        accepted_at: None,
+                        updated_at: None,
+                        completed_at: None,
+                    },
+                ))
+            }
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted {
+                task_id,
+                accepted_at,
+            }) => Ok(AccountDeleteStatusStep::Immediate(
+                AccountDeleteStatusResponse {
+                    phase: AccountDeletePhase::Unconfirmed,
+                    task_id: Some(task_id),
+                    accepted_at: Some(accepted_at),
+                    updated_at: None,
+                    completed_at: None,
+                },
+            )),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed {
+                task_id,
+                accepted_at,
+                updated_at,
+                completed_at,
+                ..
+            }) => Ok(AccountDeleteStatusStep::Immediate(
+                self.complete_confirmed_account_delete(
+                    task_id,
+                    accepted_at,
+                    updated_at,
+                    completed_at,
+                )?,
+            )),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { address, nonce }) => {
+                Ok(AccountDeleteStatusStep::Query {
+                    address,
+                    nonce,
+                    known_task_id: None,
+                })
+            }
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address,
+                nonce,
+                task_id,
+                ..
+            }) => Ok(AccountDeleteStatusStep::Query {
+                address,
+                nonce,
+                known_task_id: Some(task_id),
+            }),
+        }
+    }
+
+    fn account_delete_confirm_done(
+        &self,
+        address: String,
+        nonce: String,
+        response: AccountDeleteStatusResponse,
+    ) -> Result<AccountDeleteStatusResponse, CommandError> {
+        let accepted_at = response.accepted_at.ok_or_else(error::internal)?;
+        let updated_at = response.updated_at.ok_or_else(error::internal)?;
+        self.write_account_delete_marker(&AccountDeleteMarker::Confirmed {
+            address,
+            nonce,
+            task_id: response.task_id.clone(),
+            accepted_at,
+            updated_at,
+            completed_at: response.completed_at,
+        })?;
+        self.complete_confirmed_account_delete(
+            response.task_id,
+            accepted_at,
+            updated_at,
+            response.completed_at,
+        )
+    }
+
+    /// Direct TLS transport for account-delete status/submit while the vault
+    /// is locked or a 4409 gate is active: no vault, token, network gate,
+    /// messaging service, database or WS is opened here.
+    fn account_delete_http(&self) -> Result<(String, Arc<dyn HttpTransport>), CommandError> {
+        let base_url = self.messaging_base_url()?;
+        #[cfg(target_os = "android")]
+        if is_https_url(&base_url) && !crate::platform::android::tls::tls_ready() {
+            log_warn("TLS verifier unavailable; account delete HTTP stays closed");
+            return Err(error::internal());
+        }
+        #[cfg(test)]
+        let injected = lock(&self.test_http).clone();
+        #[cfg(not(test))]
+        let injected: Option<Arc<dyn HttpTransport>> = None;
+        let transport: Arc<dyn HttpTransport> = match injected {
+            Some(http) => http,
+            None => match ReqwestTransport::new() {
+                Ok(http) => Arc::new(http),
+                Err(_) => {
+                    log_warn("account delete HTTP transport unavailable");
+                    return Err(error::internal());
+                }
+            },
+        };
+        Ok((base_url, transport))
     }
 
     /// Account-deletion erase, shell side. The caller must have verified the
@@ -3294,8 +5194,18 @@ impl CoreInner {
     /// data. A keystore failure latches the session closed; other failures are
     /// logged and retried by the startup residual cleanup. The WebView clear
     /// is best effort and never blocks the erase.
+    fn has_erase_continuation_evidence(&self, keystore: &Path) -> bool {
+        self.erase_failed.load(Ordering::SeqCst)
+            || with_suffix(keystore, ".wipe-pending").exists()
+            || matches!(
+                self.read_account_delete_marker(),
+                AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. })
+            )
+    }
+
     fn erase_local_data(&self) -> Result<(), CommandError> {
         let _guard = lock(&self.erase_ops);
+        self.invalidation.bump_epoch();
         // Stay blocked from the first step; only a fully complete erase may
         // lift the block (and a restart retries whatever failed).
         self.erase_failed.store(true, Ordering::SeqCst);
@@ -3318,6 +5228,7 @@ impl CoreInner {
         // The erased account must never reuse a cached generation: the next
         // build is a NewLogin boundary that also retires any stale slot.
         self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+        self.service_generation.fetch_add(1, Ordering::SeqCst);
         // Reset the threshold before dropping the settings cache. A resume
         // decision landing between the two statements judges against the new
         // default while the cache still reads the old tier — a brief "locks
@@ -3427,9 +5338,43 @@ impl CoreInner {
         } else if removed_marker_temps > 0 {
             log_warn("account erase: stale account-delete temp files removed");
         }
+        // Explicit erase is a marker clear hook, but only after every other
+        // deletion succeeded: a failed erase keeps the 4409 marker and latch.
+        if complete {
+            if let Some(marker_path) = self.session_invalidation_marker_path() {
+                if !remove_session_invalidation_marker_at(&marker_path) {
+                    log_warn("account erase: session invalidation marker could not be removed");
+                    complete = false;
+                }
+            } else {
+                complete = false;
+            }
+            if complete {
+                let (removed_inv_temps, inv_temps_ok) =
+                    remove_temp_files(dir, ".session-invalidated-");
+                if !inv_temps_ok {
+                    log_warn(
+                        "account erase: a stale invalidation marker temp file could not be removed",
+                    );
+                    complete = false;
+                } else if removed_inv_temps > 0 {
+                    log_warn("account erase: stale invalidation marker temp files removed");
+                }
+            }
+        } else {
+            log_warn("account erase: incomplete; session invalidation marker preserved");
+        }
         if complete {
             // Clear the latch before releasing the write side: the process may
             // build storage again only after a fully complete erase.
+            lease.clear_erase_latched();
+        } else if matches!(
+            self.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. })
+        ) {
+            // Confirmed server deletion stays retryable in-process via
+            // account_delete_status; the shell erase_failed latch and both
+            // markers remain set until a complete phase two succeeds.
             lease.clear_erase_latched();
         }
         drop(lease);
@@ -3438,6 +5383,11 @@ impl CoreInner {
         // latch set): a new vault must not be minted on top of the residue.
         // A restart's startup sweep retries the deletions.
         self.erase_failed.store(!complete, Ordering::SeqCst);
+        if complete {
+            self.clear_invalidation_memory();
+            self.invalidation.bump_epoch();
+            self.clear_current_account_tag();
+        }
         self.refresh_app_state(false);
         if complete {
             Ok(())
@@ -3473,6 +5423,28 @@ impl CoreInner {
             return;
         };
         let keystore = dir.join(KEYSTORE_FILE);
+        // An uninitialized vault behind an active invalidation marker is the
+        // onboarding path: the marker, drafts and any other user residue must
+        // survive until explicit onboarding recovery clears the gate. Only a
+        // genuine erase continuation, or the suspicious-marker no-keystore
+        // anti-deadlock exception, may pass through.
+        let suspicious_without_keystore = matches!(
+            self.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        ) && matches!(
+            std::fs::symlink_metadata(&keystore),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        if self.session_invalidation_active()
+            && self.vault_is_uninitialized()
+            && !self.has_erase_continuation_evidence(&keystore)
+            && !suspicious_without_keystore
+        {
+            log_warn(
+                "residual cleanup skipped: invalidation gate active on uninitialized vault",
+            );
+            return;
+        }
         // A server-accepted deletion is completed locally exactly once; the
         // marker is removed only after the erase finished, and startup never
         // resends the request. An `intent` marker is left untouched: the UI
@@ -3495,37 +5467,52 @@ impl CoreInner {
                     return;
                 }
             },
-            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. }) => {
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. }) => {
                 if self.erase_local_data().is_err() {
                     log_warn(
-                        "accepted account delete: local erase incomplete; staying fail-closed",
+                        "confirmed account delete: local erase incomplete; staying fail-closed",
                     );
                     return;
                 }
                 if !self.remove_account_delete_marker() {
                     log_warn(
-                        "accepted account delete: marker removal failed; new vaults stay blocked",
+                        "confirmed account delete: marker removal failed; new vaults stay blocked",
                     );
                     self.erase_failed.store(true, Ordering::SeqCst);
+                    return;
                 }
             }
-            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
-            | AccountDeleteMarkerState::Missing => {}
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { .. })
+            | AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. })
+            | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent)
+            | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted { .. }) => {
+                // Only Confirmed may trigger an erase; keep the marker and
+                // every local file untouched until the server reports done.
+                log_warn(
+                    "account delete marker is not confirmed; residual cleanup skipped",
+                );
+                return;
+            }
+            AccountDeleteMarkerState::Missing => {}
         }
+        let preserve_session_invalidation_marker = clear_marker_after_cleanup;
+        // Failures before the whitelist sweep starts must survive the
+        // suspicious-marker success branch below: a cleanup that could not
+        // clear push state is not complete and may not lift the latch or
+        // remove the marker.
+        let mut latched = false;
         // A persisted wipe marker proves an erase started and did not finish.
         // Retrying it here is the only force-delete entry outside the account
         // flow; regular vault operations keep refusing to load that keystore.
         if with_suffix(&keystore, ".wipe-pending").exists() {
             // A wipe attempt starts the next vault from disabled even if the
             // retry fails closed.
-            if self.platform.reset_push_intent().is_err() {
+            if self.reset_push_intent_for_cleanup().is_err() {
                 log_warn("residual cleanup: push intent could not be cleared");
                 self.erase_failed.store(true, Ordering::SeqCst);
+                latched = true;
             }
-            let retried = match self.session_arc() {
-                Ok(session) => session.erase_vault_credentials().is_ok(),
-                Err(_) => false,
-            };
+            let retried = self.erase_vault_credentials_for_cleanup();
             if !retried {
                 log_warn("residual cleanup: keystore wipe retry failed; staying fail-closed");
                 self.erase_failed.store(true, Ordering::SeqCst);
@@ -3537,17 +5524,15 @@ impl CoreInner {
                 // The keystore is absent (first run or interrupted erase):
                 // no vault may inherit an earlier push intent, pending
                 // unregister marker or registered hint.
-                if self.platform.reset_push_intent().is_err() {
+                if self.reset_push_intent_for_cleanup().is_err() {
                     log_warn("residual cleanup: push intent could not be cleared");
                     self.erase_failed.store(true, Ordering::SeqCst);
+                    latched = true;
                 }
-                let cleared = match self.session_arc() {
-                    Ok(session) => session.erase_vault_credentials().is_ok(),
-                    Err(_) => false,
-                };
-                if !cleared {
+                if !self.erase_vault_credentials_for_cleanup() {
                     log_warn("residual cleanup: kernel push state could not be cleared");
                     self.erase_failed.store(true, Ordering::SeqCst);
+                    latched = true;
                 }
             }
             Ok(metadata) => {
@@ -3626,7 +5611,37 @@ impl CoreInner {
         if !marker_temps_ok {
             complete = false;
         }
-        if complete {
+        // Residual erase is an explicit erase continuation, except the
+        // suspicious-marker no-keystore recovery path must leave the 4409
+        // marker untouched, and an incomplete/latched cleanup must preserve it
+        // fail-closed.
+        if preserve_session_invalidation_marker {
+            log_warn(
+                "residual cleanup: suspicious account-delete recovery leaves 4409 marker untouched",
+            );
+        } else if complete && !latched {
+            if let Some(marker_path) = self.session_invalidation_marker_path() {
+                if marker_path.exists() {
+                    removed += 1;
+                }
+                if !remove_session_invalidation_marker_at(&marker_path) {
+                    complete = false;
+                }
+            } else {
+                complete = false;
+            }
+            let (removed_inv_temps, inv_temps_ok) =
+                remove_temp_files(dir, ".session-invalidated-");
+            removed += removed_inv_temps;
+            if !inv_temps_ok {
+                complete = false;
+            }
+        } else {
+            log_warn(
+                "residual cleanup incomplete; session invalidation marker preserved",
+            );
+        }
+        if complete && !latched {
             // Clear the latch before releasing the write side; a failure keeps
             // it set, so nothing may build storage on the residue.
             lease.clear_erase_latched();
@@ -3641,8 +5656,13 @@ impl CoreInner {
             // No keystore protects this marker: a complete residual cleanup
             // plus a clearable marker means the account is gone. Anything
             // short of that stays fail-closed.
-            if complete && self.remove_account_delete_marker() {
+            if complete && !latched && self.remove_account_delete_marker() {
                 self.erase_failed.store(false, Ordering::SeqCst);
+                self.clear_invalidation_memory();
+                self.invalidation.bump_epoch();
+                self.clear_current_account_tag();
+                self.service_generation.fetch_add(1, Ordering::SeqCst);
+                self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
                 log_warn("suspicious account delete marker cleared after residual cleanup");
             } else {
                 self.erase_failed.store(true, Ordering::SeqCst);
@@ -3652,10 +5672,16 @@ impl CoreInner {
             }
             return;
         }
-        if !complete {
+        if !complete || latched {
             // Residue is still reachable: no new vault may be created on it.
             self.erase_failed.store(true, Ordering::SeqCst);
             log_warn("residual cleanup incomplete; account creation stays blocked");
+        } else {
+            self.clear_invalidation_memory();
+            self.invalidation.bump_epoch();
+            self.clear_current_account_tag();
+            self.service_generation.fetch_add(1, Ordering::SeqCst);
+            self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -3692,6 +5718,9 @@ impl CoreInner {
     }
 
     fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
+        if self.session_invalidation_active() {
+            return Ok(NetworkEnableResponse { enabled: false });
+        }
         self.session()?.network_enable()
     }
 
@@ -3710,39 +5739,58 @@ impl CoreInner {
         Ok(response)
     }
 
-    fn commit(&self, request: VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
-        self.ensure_erase_settled()?;
-        let address = self.session()?.commit(request)?;
-        self.finish_preview();
-        // Design v7.1: onboarding builds readiness only — no network gate, no
-        // WS; onboarding stays offline until Home's `network_enable`. A build
-        // failure must not fail a vault that now exists.
+    /// Shared tail for a newly created/imported vault: clear the invalidation
+    /// marker (only a successful clear releases the scanner fast path), bump
+    /// the recovery epoch and build messaging readiness when the gate is gone.
+    fn finish_new_vault(&self) -> Result<(), CommandError> {
+        self.invalidation.bump_epoch();
+        if !self.clear_session_invalidation_state() {
+            log_warn("new vault marker clear failed; invalidation gate stays active");
+            self.set_locked_secure(true);
+            return Err(error::internal());
+        }
+        self.invalidation.bump_epoch();
+        self.update_current_account_tag();
+        crate::scanner::unlock_vault();
         if self
             .messaging_with_origin(ReadyOrigin::CommitOrImport)
             .is_err()
         {
-            log_warn("messaging build after commit failed; messaging stays closed");
+            log_warn("messaging build after new vault failed; messaging stays closed");
         }
+        Ok(())
+    }
+
+    fn commit(&self, request: VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
+        self.ensure_erase_settled()?;
+        self.invalidation.bump_epoch();
+        let address = self.session()?.commit(request)?;
+        self.finish_preview();
+        // Design v7.1: onboarding builds readiness only — no network gate, no
+        // WS; onboarding stays offline until Home's `network_enable`. A build
+        // failure must not fail a vault that now exists; a marker clear
+        // failure is fail-closed and does fail the command.
+        let finished = self.finish_new_vault();
         self.refresh_app_state(false);
+        finished?;
         Ok(address)
     }
 
     fn import(&self, request: VaultImportRequest) -> Result<VaultAddressResponse, CommandError> {
         self.ensure_erase_settled()?;
+        self.invalidation.bump_epoch();
         let address = self.session()?.import(request)?;
         self.finish_preview();
         // Same as `commit`: readiness only, no gate, no WS.
-        if self
-            .messaging_with_origin(ReadyOrigin::CommitOrImport)
-            .is_err()
-        {
-            log_warn("messaging build after import failed; messaging stays closed");
+        let finished = self.finish_new_vault();
+        if finished.is_ok() {
+            // A successful import leaves a fresh login boundary pending: the
+            // readiness build above may have consumed the previous one, and
+            // the next service access must still pass through NewLogin.
+            self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         }
-        // A successful import leaves a fresh login boundary pending: the
-        // readiness build above may have consumed the previous one, and the
-        // next service access must still pass through NewLogin.
-        self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         self.refresh_app_state(false);
+        finished?;
         Ok(address)
     }
 
@@ -3837,36 +5885,58 @@ impl CoreInner {
         self.session()?.discard_biometric()
     }
 
-    fn unlock_biometric(&self, mwk: Zeroizing<Vec<u8>>) -> Result<VaultStatus, CommandError> {
-        let (was_unlocked, outcome, locked_secure) = {
+    fn unlock_biometric_with_attempt_epoch(
+        &self,
+        mwk: Zeroizing<Vec<u8>>,
+        attempt_epoch: u64,
+    ) -> Result<VaultStatus, CommandError> {
+        let (was_unlocked, outcome, locked_secure, gate_active, wiped) = {
             let _ops = lock(&self.lock_ops);
             let was_unlocked = self.is_unlocked();
             let outcome = self
                 .session()
                 .and_then(|session| session.unlock_biometric(mwk));
-            let (locked_secure, onboarding_secure) = match &outcome {
+            let gate_active = self.session_invalidation_active();
+            let (mut locked_secure, onboarding_secure, wiped) = match &outcome {
                 Ok(status) => {
                     self.soft_locked.store(false, Ordering::SeqCst);
-                    secure_reasons(status.state)
+                    let (locked, onboarding) = secure_reasons(status.state);
+                    (locked, onboarding, false)
                 }
-                Err(_) => {
-                    let (locked, onboarding, _) = self.vault_secure_fail_closed();
-                    (locked, onboarding)
-                }
+                Err(_) => self.vault_secure_fail_closed(),
             };
+            if matches!(&outcome, Ok(status) if matches!(status.state, VaultState::Unlocked)) {
+                if gate_active {
+                    // The invalidation gate keeps FLAG_SECURE on even though
+                    // the vault is unlocked; only session_login clears it.
+                    locked_secure = true;
+                    if self.invalidation.recovery_epoch.load(Ordering::SeqCst) == attempt_epoch
+                    {
+                        self.invalidation
+                            .fresh_unlock_verified_epoch
+                            .store(attempt_epoch, Ordering::SeqCst);
+                    }
+                }
+                self.update_current_account_tag();
+            }
             // Turn a reason on before clearing the other so FLAG_SECURE never
             // blinks off in the middle of a state transition.
             self.set_onboarding_secure(onboarding_secure);
             self.set_locked_secure(locked_secure);
-            (was_unlocked, outcome, locked_secure)
+            (was_unlocked, outcome, locked_secure, gate_active, wiped)
         };
         match outcome {
             Ok(status) => {
-                self.after_unlock_ready(&status);
+                if !gate_active {
+                    self.after_unlock_ready(&status);
+                }
                 self.refresh_app_state(false);
                 Ok(status)
             }
             Err(error) => {
+                if wiped {
+                    self.handle_duress_wipe_shell();
+                }
                 if was_unlocked && locked_secure {
                     self.emit_app_locked(UNLOCK_FAILURE_LOCK_REASON);
                 }
@@ -3874,6 +5944,27 @@ impl CoreInner {
                 Err(error)
             }
         }
+    }
+
+    /// Shell-side state after a duress wipe: clear the marker (best effort,
+    /// fail-closed if removal fails), advance epochs/generations and run the
+    /// ordinary draft-deleting cleanup reserved for explicit erase/duress.
+    fn handle_duress_wipe_shell(&self) {
+        let cleared = self.clear_session_invalidation_state();
+        if !cleared {
+            log_warn("duress wipe: invalidation marker could not be cleared");
+        }
+        self.invalidation.bump_epoch();
+        self.clear_current_account_tag();
+        self.stop_messaging_ws();
+        if let Some(old) = lock(&self.messaging).take() {
+            old.db().close();
+            drop(old);
+        }
+        self.service_generation.fetch_add(1, Ordering::SeqCst);
+        self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+        self.clear_all_previews();
+        cleanup_on_lock(&self.gate, false, None);
     }
 
     /// Design v7.1 for both unlock paths: the blocking task that unlocked is
@@ -3884,6 +5975,13 @@ impl CoreInner {
     /// is logged and never fails the unlock; Home's `network_enable` retries.
     fn after_unlock_ready(&self, status: &VaultStatus) {
         if !matches!(status.state, VaultState::Unlocked) {
+            return;
+        }
+        // Inside an active invalidation gate the explicit unlock records only
+        // the fresh-unlock proof: no service build, no kernel network_enable,
+        // no WS, no push sync, no NextLogin/WebView cleanup and no marker
+        // deletion. session_login performs those after its own preflight.
+        if self.session_invalidation_active() {
             return;
         }
         match self.messaging_with_origin(ReadyOrigin::Unlock) {
@@ -3921,19 +6019,29 @@ impl CoreInner {
     }
 
     fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
+        let attempt_epoch = self.invalidation.bump_epoch();
+        self.unlock_with_attempt_epoch(password, attempt_epoch)
+    }
+
+    fn unlock_with_attempt_epoch(
+        &self,
+        password: &str,
+        attempt_epoch: u64,
+    ) -> Result<VaultStatus, CommandError> {
         // Read the pre-attempt state, run the attempt, and commit the secure
         // flag under one shell lock: a concurrent `lock_with_reason` must not
         // slip between any two of them. Otherwise an unlock holding a stale
         // `Ok(Unlocked)` could clear the flag that a lock which won the race
         // just set. The session clears the in-memory key before checking the
         // password, so any failure leaves the vault locked.
-        let (was_unlocked, outcome, locked_secure, wiped) = {
+        let (was_unlocked, outcome, locked_secure, gate_active, wiped) = {
             let _ops = lock(&self.lock_ops);
             let was_unlocked = self.is_unlocked();
             let outcome = self.session().and_then(|session| session.unlock(password));
+            let gate_active = self.session_invalidation_active();
             // Derive the flags from this attempt's own session result while
             // still under `lock_ops`; a failed state read fails closed.
-            let (locked_secure, onboarding_secure, wiped) = match &outcome {
+            let (mut locked_secure, onboarding_secure, wiped) = match &outcome {
                 Ok(status) => {
                     // Drop the soft lock inside this same critical section, so
                     // init's re-assert can never announce after a success.
@@ -3943,6 +6051,20 @@ impl CoreInner {
                 }
                 Err(_) => self.vault_secure_fail_closed(),
             };
+            if matches!(&outcome, Ok(status) if matches!(status.state, VaultState::Unlocked)) {
+                if gate_active {
+                    // Explicit unlock under the invalidation gate records the
+                    // fresh-unlock proof only and keeps FLAG_SECURE on.
+                    locked_secure = true;
+                    if self.invalidation.recovery_epoch.load(Ordering::SeqCst) == attempt_epoch
+                    {
+                        self.invalidation
+                            .fresh_unlock_verified_epoch
+                            .store(attempt_epoch, Ordering::SeqCst);
+                    }
+                }
+                self.update_current_account_tag();
+            }
             // A duress unlock wipes the vault and reports AUTH_FAILED; the
             // status turns uninitialized and the UI falls back to onboarding
             // in the same process, without a reload or `init`. Apply the same
@@ -3951,15 +6073,20 @@ impl CoreInner {
             // the lock reason so the flag never blinks off mid-transition.
             self.set_onboarding_secure(onboarding_secure);
             self.set_locked_secure(locked_secure);
-            (was_unlocked, outcome, locked_secure, wiped)
+            (was_unlocked, outcome, locked_secure, gate_active, wiped)
         };
         match outcome {
             Ok(status) => {
-                self.after_unlock_ready(&status);
+                if !gate_active {
+                    self.after_unlock_ready(&status);
+                }
                 self.refresh_app_state(false);
                 Ok(status)
             }
             Err(error) => {
+                if wiped {
+                    self.handle_duress_wipe_shell();
+                }
                 // A failed attempt that takes an unlocked session to locked is
                 // the one transition this path owes the UI. An already-locked
                 // vault produces no event, so a foreground/manual lock that
@@ -4021,9 +6148,16 @@ impl CoreInner {
         // still off, and an in-flight unlock's pre-attempt read stays ordered.
         let (status, was_unlocked) = {
             let _ops = lock(&self.lock_ops);
+            // Every lock advances the recovery epoch and invalidates any old
+            // fresh-unlock proof; an active invalidation marker is preserved.
+            self.invalidation.bump_epoch();
+            let gate_active = self.session_invalidation_active();
             let (status, was_unlocked) = self.session()?.lock_with_transition()?;
+            self.lock_generation.fetch_add(1, Ordering::SeqCst);
             self.soft_locked.store(false, Ordering::SeqCst);
-            self.set_locked_secure(matches!(status.state, VaultState::Locked));
+            self.set_locked_secure(
+                matches!(status.state, VaultState::Locked) || gate_active,
+            );
             (status, was_unlocked)
         };
         if was_unlocked {
@@ -4209,8 +6343,11 @@ impl CoreInner {
     }
 
     async fn reconcile_push_foreground(&self) {
+        if self.session_invalidation_active() {
+            return;
+        }
         self.platform.clear_late_push_enable_on_denial();
-        if !self.vault_unlocked() {
+        if self.session_invalidation_active() || !self.vault_unlocked() {
             return;
         }
         let Ok(service) = self.messaging() else {
@@ -4221,6 +6358,9 @@ impl CoreInner {
         // platform's set_enabled: the kernel decides unregister/re-register
         // from the current gated state.
         let _push_guard = self.push_lock.lock().await;
+        if self.session_invalidation_active() {
+            return;
+        }
         self.settle_late_push_enable();
         service.sync_push_registration().await;
     }
@@ -4311,6 +6451,13 @@ impl CoreInner {
     }
 
     fn on_native_resume(self: &Arc<Self>) {
+        if self.invalidation_cleanup_needed() {
+            let core = Arc::clone(self);
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = core.retry_invalidation_cleanup_once();
+                core.schedule_invalidation_cleanup_retry();
+            });
+        }
         let generation = {
             let mut state = lock(&self.app_lifecycle);
             state.native_observed = true;
@@ -4434,17 +6581,91 @@ impl CoreInner {
         self.clear_all_previews_locked();
     }
 
-    /// Idempotent export-reason entry: the decision and FLAG_SECURE apply in
-    /// one `secure_ops` section.
-    fn engage_export_preview(&self) {
+    /// Export-reason entry: sets the bit and confirms the live window flag
+    /// before returning Ok. A platform failure rolls the bit back and leaves
+    /// the caller with an error instead of a false sense of protection.
+    fn engage_export_preview(&self) -> Result<(), CommandError> {
         let _ops = lock(&self.secure_ops);
-        self.engage_preview_secure_locked(PREVIEW_EXPORT);
+        let was_set =
+            self.preview_reasons.fetch_or(PREVIEW_EXPORT, Ordering::SeqCst) & PREVIEW_EXPORT != 0;
+        if self.apply_platform_secure(true).is_err() {
+            log_warn("export preview: FLAG_SECURE could not be enabled; rolling back");
+            self.secure.store(false, Ordering::SeqCst);
+            self.preview_reasons.fetch_and(!PREVIEW_EXPORT, Ordering::SeqCst);
+            self.preview_generation.fetch_add(1, Ordering::SeqCst);
+            let _ = self.sync_secure_locked();
+            return Err(error::internal());
+        }
+        self.secure.store(true, Ordering::SeqCst);
+        if !was_set {
+            self.preview_generation.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     /// Idempotent export-reason exit; other reasons keep the flag on.
     fn release_export_preview(&self) {
         let _ops = lock(&self.secure_ops);
         self.release_preview_secure_locked(PREVIEW_EXPORT);
+    }
+
+    /// Pre-derivation export gate: the export reason must be live and
+    /// FLAG_SECURE confirmed on the live window. Returns the preview/lock
+    /// generations captured without holding `secure_ops` during PBKDF2.
+    fn export_preview_start(&self) -> Result<(u64, u64), CommandError> {
+        let _ops = lock(&self.secure_ops);
+        let active = self.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT != 0;
+        if !active || !self.secure.load(Ordering::SeqCst) {
+            return Err(CommandError::new(ErrorCode::Forbidden));
+        }
+        if self.apply_platform_secure(true).is_err() {
+            self.secure.store(false, Ordering::SeqCst);
+            log_warn("export: FLAG_SECURE confirmation failed; export refused");
+            return Err(CommandError::new(ErrorCode::Forbidden));
+        }
+        Ok((
+            self.preview_generation.load(Ordering::SeqCst),
+            self.lock_generation.load(Ordering::SeqCst),
+        ))
+    }
+
+    /// Post-derivation export gate: rechecks the export reason, preview
+    /// generation and live FLAG_SECURE under the same lock before plaintext
+    /// leaves the shell. On any mismatch the derived value is zeroized.
+    fn finish_export_preview<T>(
+        &self,
+        guard: (u64, u64),
+        result: Result<T, CommandError>,
+        wipe: impl FnOnce(T),
+    ) -> Result<T, CommandError> {
+        let (generation, lock_generation) = guard;
+        let _ops = lock(&self.secure_ops);
+        let active = self.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT != 0;
+        let same_generation = self.preview_generation.load(Ordering::SeqCst) == generation;
+        let secure_on = self.secure.load(Ordering::SeqCst);
+        let platform_ok = if active && same_generation && secure_on {
+            match self.apply_platform_secure(true) {
+                Ok(()) => true,
+                Err(_) => {
+                    self.secure.store(false, Ordering::SeqCst);
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if !active || !same_generation || !secure_on || !platform_ok {
+            if let Ok(response) = result {
+                wipe(response);
+            }
+            let locked = self.lock_generation.load(Ordering::SeqCst) != lock_generation;
+            return Err(CommandError::new(if locked {
+                ErrorCode::VaultLocked
+            } else {
+                ErrorCode::Forbidden
+            }));
+        }
+        result
     }
 
     /// Turns one reason on. The caller holds `secure_ops` (and `preview_ops`
@@ -4457,14 +6678,20 @@ impl CoreInner {
     /// Drops one reason; other reasons and the lock reason still hold. The
     /// caller holds `secure_ops`.
     fn release_preview_secure_locked(&self, reason: u8) {
-        self.preview_reasons.fetch_and(!reason, Ordering::SeqCst);
+        let previous = self.preview_reasons.fetch_and(!reason, Ordering::SeqCst);
+        if reason == PREVIEW_EXPORT && previous & PREVIEW_EXPORT != 0 {
+            self.preview_generation.fetch_add(1, Ordering::SeqCst);
+        }
         self.sync_secure_locked();
     }
 
     /// Drops every preview reason (lock and erase paths). The caller holds
     /// `secure_ops`.
     fn clear_all_previews_locked(&self) {
-        self.preview_reasons.store(0, Ordering::SeqCst);
+        let previous = self.preview_reasons.swap(0, Ordering::SeqCst);
+        if previous & PREVIEW_EXPORT != 0 {
+            self.preview_generation.fetch_add(1, Ordering::SeqCst);
+        }
         self.sync_secure_locked();
     }
 
@@ -4480,20 +6707,56 @@ impl CoreInner {
         self.sync_secure_locked();
     }
 
+    fn apply_platform_secure(&self, secure: bool) -> Result<(), PlatformError> {
+        #[cfg(test)]
+        {
+            lock(&self.secure_calls).push(secure);
+            if secure && self.fail_secure_set.load(Ordering::SeqCst) {
+                return Err(PlatformError::new(PlatformErrorCode::Internal));
+            }
+            if !secure && self.fail_secure_clear.load(Ordering::SeqCst) {
+                return Err(PlatformError::new(PlatformErrorCode::Internal));
+            }
+        }
+        self.platform.apply_secure_checked(secure)
+    }
+
     /// FLAG_SECURE is on while any reason holds; only this core ever clears
     /// the flag it set. Reading every reason and applying the decision happen
     /// in one `secure_ops` critical section, so two reasons changing
-    /// concurrently cannot lose a release or a hold.
-    fn sync_secure_locked(&self) {
+    /// concurrently cannot lose a release or a hold. The cached `secure` bit
+    /// changes only after the platform confirms the window flag operation.
+    fn sync_secure_locked(&self) -> bool {
         let want = self.preview_reasons.load(Ordering::SeqCst) != 0
             || self.locked_secure.load(Ordering::SeqCst)
             || self.onboarding_secure.load(Ordering::SeqCst);
         if want {
-            if !self.secure.swap(true, Ordering::SeqCst) {
-                SecureScreen::set_secure(&*self.platform, true);
+            if self.secure.load(Ordering::SeqCst) {
+                return true;
             }
-        } else if self.secure.swap(false, Ordering::SeqCst) {
-            SecureScreen::set_secure(&*self.platform, false);
+            match self.apply_platform_secure(true) {
+                Ok(()) => {
+                    self.secure.store(true, Ordering::SeqCst);
+                    true
+                }
+                Err(_) => {
+                    log_warn("secure screen: FLAG_SECURE could not be enabled");
+                    false
+                }
+            }
+        } else if self.secure.load(Ordering::SeqCst) {
+            match self.apply_platform_secure(false) {
+                Ok(()) => {
+                    self.secure.store(false, Ordering::SeqCst);
+                    true
+                }
+                Err(_) => {
+                    log_warn("secure screen: FLAG_SECURE could not be cleared");
+                    false
+                }
+            }
+        } else {
+            true
         }
     }
 
@@ -4594,6 +6857,13 @@ impl LifecycleSink for LifecycleBridge {
                 // claims elapsed and registers the in-flight decision with
                 // native resume. It never authorizes AppState on its own.
                 let _ = inner.claim_tauri_resume(monotonic_ms);
+                if inner.invalidation_cleanup_needed() {
+                    let core = Arc::clone(&inner);
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = core.retry_invalidation_cleanup_once();
+                        core.schedule_invalidation_cleanup_retry();
+                    });
+                }
             }
             // `ManualLock` currently has no producer: the UI's manual lock goes
             // through the `vault_lock` command, so only this fallback remains.
@@ -4665,6 +6935,14 @@ fn map_biometric(status: BioStatus) -> (BiometricAvailability, bool) {
         BioStatus::Available { strong } => (BiometricAvailability::Available, strong),
         _ => (BiometricAvailability::Unsupported, false),
     }
+}
+
+fn wipe_export_mnemonic(mut response: VaultExportMnemonicResponse) {
+    response.zeroize();
+}
+
+fn wipe_export_wallet_key(mut response: VaultExportWalletKeyResponse) {
+    response.zeroize();
 }
 
 /// FLAG_SECURE reasons implied by a vault state: `(locked, onboarding)`.
@@ -5193,6 +7471,7 @@ mod tests {
             Arc::new(NoClock),
             events.clone(),
             gate,
+            Arc::new(InvalidationShared::default()),
         );
         inner.data_dir = Ok(dir.clone());
         inner
@@ -5223,6 +7502,7 @@ mod tests {
             Arc::new(TestClock::new(0)),
             events.clone(),
             gate,
+            Arc::new(InvalidationShared::default()),
         );
         inner.data_dir = Err(PlatformError::new(
             keel_platform::PlatformErrorCode::Internal,
@@ -5422,18 +7702,26 @@ mod tests {
 
     #[test]
     fn logout_clears_only_received_media() {
-        use crate::media::test_recording::{take_current_thread, CleanupKind};
-        let gate = Arc::new(StorageGate::new(temp_dir("logout-cleanup")));
-        // Drain anything an earlier test on this thread left behind.
-        let _ = take_current_thread();
+        let dir = temp_dir("logout-cleanup");
+        let shell = dir.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR);
+        let received = shell.join(MEDIA_RECEIVED_DIR);
+        let drafts = shell.join(MEDIA_DRAFTS_DIR);
+        let staging = dir.join(FILES_DIR).join(CAMERA_STAGING_DIR);
+        write_file(&received.join("received.jpg"), b"r");
+        write_file(&drafts.join("draft.jpg"), b"d");
+        write_file(&staging.join("staging.jpg"), b"s");
+        let gate = Arc::new(StorageGate::new(dir.clone()));
+        let context = cleanup_context_for(Some(&dir)).expect("cleanup context");
 
-        cleanup_after_logout(&gate);
+        cleanup_after_logout(&gate, Some(&context));
 
-        assert_eq!(
-            take_current_thread(),
-            vec![CleanupKind::Received],
-            "logout must keep drafts and clear only received copies"
+        assert!(!received.join("received.jpg").exists(), "received copies go");
+        assert!(drafts.join("draft.jpg").exists(), "drafts must survive logout");
+        assert!(
+            staging.join("staging.jpg").exists(),
+            "camera staging must survive logout"
         );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5442,7 +7730,7 @@ mod tests {
         let gate = Arc::new(StorageGate::new(temp_dir("lock-cleanup")));
         let _ = take_current_thread();
 
-        cleanup_on_lock(&gate);
+        cleanup_on_lock(&gate, false, None);
 
         assert_eq!(
             take_current_thread(),
@@ -5460,8 +7748,8 @@ mod tests {
         // A read holder on this thread makes the write side unavailable
         // without waiting: both lock and logout cleanups must skip.
         let read = gate.read().expect("read guard");
-        cleanup_on_lock(&gate);
-        cleanup_after_logout(&gate);
+        cleanup_on_lock(&gate, false, None);
+        cleanup_after_logout(&gate, None);
         drop(read);
 
         assert!(
@@ -5997,6 +8285,105 @@ mod tests {
             .expect("stale mark"));
     }
 
+    #[test]
+    fn clipboard_clear_is_cas_only_whitelist_while_invalidation_active() {
+        let dir = temp_dir("clipboard-invalidation-whitelist");
+        let _address = locked_vault_fixture(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        write_marker_file(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(state.invalidation_active());
+
+        state
+            .platform()
+            .set_clipboard_text_for_test(Some("KL1 export secret"));
+        let mark = state.clipboard_mark().expect("mark");
+        assert_eq!(mark.len(), 64, "full lowercase SHA-256 marker");
+
+        // Empty and mismatched marks never authorize a clear.
+        assert!(!crate::commands::clipboard_clear_if_unchanged_impl(&state, "")
+            .expect("empty mark"));
+        assert!(!crate::commands::clipboard_clear_if_unchanged_impl(&state, "deadbeef")
+            .expect("mismatch"));
+        assert_eq!(
+            state.platform().clipboard_text_for_test().as_deref(),
+            Some("KL1 export secret")
+        );
+
+        // Matching mark clears; the command stays allowed under 4409.
+        assert!(crate::commands::clipboard_clear_if_unchanged_impl(&state, &mark)
+            .expect("matching mark"));
+        assert_eq!(state.platform().clipboard_text_for_test(), None);
+
+        // Other protected commands remain behind the invalidation gate.
+        assert_eq!(
+            crate::commands::clipboard_mark_impl(&state)
+                .expect_err("clipboard_mark stays protected")
+                .code,
+            ErrorCode::VaultLocked
+        );
+        assert_eq!(
+            state
+                .guard_not_invalidated()
+                .expect_err("protected command gate")
+                .code,
+            ErrorCode::VaultLocked
+        );
+        assert_eq!(
+            state
+                .guard_unlocked(Ok::<(), CommandError>(()))
+                .expect_err("unlocked command gate")
+                .code,
+            ErrorCode::VaultLocked
+        );
+        assert_eq!(
+            state
+                .guard_invalidation_onboarding()
+                .expect_err("onboarding command gate")
+                .code,
+            ErrorCode::VaultLocked
+        );
+
+        // The vault and the 4409 marker are untouched by the clipboard CAS.
+        assert!(dir.join(KEYSTORE_FILE).exists());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(state.invalidation_active());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clipboard_clear_if_unchanged_normal_state_keeps_cas_behavior() {
+        let dir = temp_dir("clipboard-normal-cas");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(!state.invalidation_active());
+        state
+            .platform()
+            .set_clipboard_text_for_test(Some("KL1 normal clipboard"));
+        let mark = state.clipboard_mark().expect("mark");
+
+        assert!(!crate::commands::clipboard_clear_if_unchanged_impl(&state, "")
+            .expect("empty mark"));
+        assert!(!crate::commands::clipboard_clear_if_unchanged_impl(&state, "deadbeef")
+            .expect("mismatch"));
+        assert_eq!(
+            state.platform().clipboard_text_for_test().as_deref(),
+            Some("KL1 normal clipboard")
+        );
+        assert!(crate::commands::clipboard_clear_if_unchanged_impl(&state, &mark)
+            .expect("matching mark"));
+        assert_eq!(state.platform().clipboard_text_for_test(), None);
+        assert_eq!(
+            crate::commands::clipboard_mark_impl(&state).expect("mark command"),
+            ""
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("keel-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6074,6 +8461,7 @@ mod tests {
             clock.clone(),
             events.clone(),
             gate,
+            Arc::new(InvalidationShared::default()),
         );
         inner.data_dir = Ok(data_dir);
         (inner, clock, events)
@@ -6255,7 +8643,13 @@ mod tests {
         let clock = Arc::new(TestClock::new(0));
         let events = Arc::new(RecordingSink::default());
         let gate = Arc::new(StorageGate::new(dir.clone()));
-        let mut inner = CoreInner::new(platform.clone(), clock, events, gate);
+        let mut inner = CoreInner::new(
+            platform.clone(),
+            clock,
+            events,
+            gate,
+            Arc::new(InvalidationShared::default()),
+        );
         inner.data_dir = Ok(dir.clone());
         let state = CoreState {
             inner: Arc::new(inner),
@@ -7863,7 +10257,7 @@ mod tests {
         let dir = temp_dir("export-reason-coexist");
         let (inner, _clock, _events) = test_core_ports(dir.clone());
 
-        inner.engage_export_preview();
+        inner.engage_export_preview().expect("export preview");
         assert_eq!(
             inner.preview_reasons.load(Ordering::SeqCst),
             PREVIEW_EXPORT
@@ -7893,10 +10287,388 @@ mod tests {
     }
 
     #[test]
+    fn export_commands_require_an_active_export_preview() {
+        let (dir, inner, _clock, _events) = imported_core("export-requires-preview");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+
+        assert_eq!(
+            tauri::async_runtime::block_on(state.export_mnemonic(PASSWORD.to_string()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Unlocked,
+            "a rejected export must not change the vault state"
+        );
+
+        state.secret_preview_begin().expect("preview begin");
+        assert_ne!(
+            state.inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
+            0
+        );
+        state.secret_preview_end();
+        assert_eq!(
+            state.inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
+            0
+        );
+
+        assert_eq!(
+            tauri::async_runtime::block_on(state.export_mnemonic(PASSWORD.to_string()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+
+        // A locked vault still refuses without the export preview.
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(
+            tauri::async_runtime::block_on(state.export_mnemonic(PASSWORD.to_string()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_preview_begin_failure_rolls_back_reason_and_blocks_exports() {
+        let (dir, inner, _clock, _events) = imported_core("export-begin-fail");
+        inner.fail_secure_set.store(true, Ordering::SeqCst);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            state.secret_preview_begin().unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            state.inner.preview_reasons.load(Ordering::SeqCst),
+            0,
+            "a failed platform apply rolls the export reason back"
+        );
+        assert!(!state.inner.secure.load(Ordering::SeqCst));
+        assert_eq!(*lock(&state.inner.secure_calls), vec![true]);
+        assert_eq!(
+            tauri::async_runtime::block_on(state.export_mnemonic(PASSWORD.to_string()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_results_are_zeroized_and_rejected_when_preview_is_invalidated() {
+        #[derive(Clone, Copy)]
+        enum Invalidation {
+            PreviewEnd,
+            ClearAll,
+            Lock,
+        }
+        for (name, invalidation) in [
+            ("preview-end", Invalidation::PreviewEnd),
+            ("clear-all", Invalidation::ClearAll),
+            ("lock", Invalidation::Lock),
+        ] {
+            let dir = temp_dir(&format!("export-invalidate-{name}"));
+            let inner = test_core(dir.clone());
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .expect("import");
+            inner.engage_export_preview().expect("export preview");
+            let guard = inner.export_preview_start().expect("export guard");
+            match invalidation {
+                Invalidation::PreviewEnd => inner.release_export_preview(),
+                Invalidation::ClearAll => inner.clear_all_previews(),
+                Invalidation::Lock => {
+                    inner
+                        .lock_with_reason(VaultLockReason::Manual)
+                        .expect("lock");
+                }
+            }
+            let wiped = AtomicBool::new(false);
+            let response = VaultExportMnemonicResponse {
+                words: phrase_words(),
+            };
+            let error = inner
+                .finish_export_preview(guard, Ok(response), |response| {
+                    wipe_export_mnemonic(response);
+                    wiped.store(true, Ordering::SeqCst);
+                })
+                .expect_err("invalidated preview must reject plaintext");
+            assert_eq!(
+                error.code,
+                if matches!(invalidation, Invalidation::Lock) {
+                    ErrorCode::VaultLocked
+                } else {
+                    ErrorCode::Forbidden
+                },
+                "{name}"
+            );
+            assert!(wiped.load(Ordering::SeqCst), "{name}: result zeroized");
+
+            // Wallet key follows the same gate.
+            inner.engage_export_preview().expect("export preview again");
+            let guard = inner.export_preview_start().expect("export guard again");
+            inner.release_export_preview();
+            let wiped = AtomicBool::new(false);
+            let response = VaultExportWalletKeyResponse {
+                private_key: "deadbeef".to_string(),
+            };
+            let error = inner
+                .finish_export_preview(guard, Ok(response), |response| {
+                    wipe_export_wallet_key(response);
+                    wiped.store(true, Ordering::SeqCst);
+                })
+                .expect_err("invalidated preview must reject wallet key");
+            assert_eq!(error.code, ErrorCode::Forbidden);
+            assert!(wiped.load(Ordering::SeqCst), "{name}: wallet key zeroized");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // The wipe helpers actually clear the secret strings.
+        let mut mnemonic = VaultExportMnemonicResponse {
+            words: phrase_words(),
+        };
+        zeroize::Zeroize::zeroize(&mut mnemonic);
+        assert!(mnemonic.words.iter().all(|word| word.is_empty()));
+        let mut wallet = VaultExportWalletKeyResponse {
+            private_key: "deadbeef".to_string(),
+        };
+        zeroize::Zeroize::zeroize(&mut wallet);
+        assert!(wallet.private_key.is_empty());
+    }
+
+    #[test]
+    fn export_commands_reject_when_preview_is_invalidated_mid_derivation() {
+        #[derive(Clone, Copy)]
+        enum Invalidation {
+            PreviewEnd,
+            ClearAll,
+            Lock,
+        }
+        for (name, invalidation) in [
+            ("preview-end", Invalidation::PreviewEnd),
+            ("clear-all", Invalidation::ClearAll),
+            ("lock", Invalidation::Lock),
+        ] {
+            for wallet in [false, true] {
+                let (dir, inner, _clock, _events) = imported_core(&format!(
+                    "export-mid-{name}-{}",
+                    if wallet { "wallet" } else { "mnemonic" }
+                ));
+                let state = CoreState {
+                    inner: Arc::new(inner),
+                };
+                state.secret_preview_begin().expect("export preview");
+                *lock(&state.inner.export_test_hook) = Some(Box::new(move |inner| match invalidation {
+                    Invalidation::PreviewEnd => inner.release_export_preview(),
+                    Invalidation::ClearAll => inner.clear_all_previews(),
+                    Invalidation::Lock => {
+                        inner
+                            .lock_with_reason(VaultLockReason::Manual)
+                            .expect("lock");
+                    }
+                }));
+                let error = if wallet {
+                    tauri::async_runtime::block_on(
+                        state.export_wallet_key(PASSWORD.to_string()),
+                    )
+                    .expect_err("invalidated preview must reject wallet key")
+                } else {
+                    tauri::async_runtime::block_on(
+                        state.export_mnemonic(PASSWORD.to_string()),
+                    )
+                    .expect_err("invalidated preview must reject mnemonic")
+                };
+                assert_eq!(
+                    error.code,
+                    if matches!(invalidation, Invalidation::Lock) {
+                        ErrorCode::VaultLocked
+                    } else {
+                        ErrorCode::Forbidden
+                    },
+                    "{name}/{}",
+                    if wallet { "wallet" } else { "mnemonic" }
+                );
+                assert_eq!(
+                    state.inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
+                    0
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    #[test]
+    fn export_preview_survives_background_and_foreground_but_hard_lock_clears_it() {
+        let (dir, inner, clock, _events) = imported_core("export-background");
+        inner.engage_export_preview().expect("export preview");
+        assert_ne!(
+            inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
+            0
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        inner.on_backgrounded(clock.now_ms());
+        assert_ne!(
+            inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
+            0,
+            "background must not clear the export reason"
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert_eq!(*lock(&inner.secure_calls), vec![true]);
+
+        clock.advance(30_000);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("background interval");
+        inner.apply_resume(elapsed);
+        assert_ne!(
+            inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
+            0,
+            "foreground without lock keeps the export reason"
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert!(
+            !lock(&inner.secure_calls).contains(&false),
+            "background/foreground must not clear FLAG_SECURE"
+        );
+
+        inner.on_backgrounded(clock.now_ms());
+        clock.advance(DEFAULT_HARD_LOCK_MS + 1);
+        let elapsed = inner
+            .on_foregrounded(clock.now_ms())
+            .expect("hard-lock interval");
+        inner.apply_resume(elapsed);
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(
+            inner.secure.load(Ordering::SeqCst),
+            "hard lock clears previews but locked_secure keeps FLAG_SECURE"
+        );
+        assert!(
+            !lock(&inner.secure_calls).contains(&false),
+            "the locked reason must not clear the flag"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_preview_reasons_coexist_end_idempotently_and_clear_on_erase() {
+        let dir = temp_dir("export-reasons-matrix");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.engage_export_preview().expect("export preview");
+        let _preview = inner.begin_preview().expect("mnemonic preview");
+        assert_eq!(
+            inner.preview_reasons.load(Ordering::SeqCst),
+            PREVIEW_MNEMONIC | PREVIEW_EXPORT
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        inner.release_export_preview();
+        assert_eq!(
+            inner.preview_reasons.load(Ordering::SeqCst),
+            PREVIEW_MNEMONIC
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+        inner.release_export_preview();
+        assert_eq!(
+            inner.preview_reasons.load(Ordering::SeqCst),
+            PREVIEW_MNEMONIC,
+            "explicit end is idempotent"
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+
+        // release_secure_if_idle only owns the mnemonic reason.
+        inner.clear_preview();
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(!inner.secure.load(Ordering::SeqCst));
+        inner.engage_export_preview().expect("export preview");
+        inner.preview_active.store(false, Ordering::SeqCst);
+        inner.release_secure_if_idle();
+        assert_eq!(
+            inner.preview_reasons.load(Ordering::SeqCst),
+            PREVIEW_EXPORT,
+            "release_secure_if_idle must not release the export reason"
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Account erase clears every preview reason.
+        let (dir, inner, _clock, _events) = imported_core("export-reasons-erase");
+        inner.engage_export_preview().expect("export preview");
+        inner.erase_local_data().expect("erase");
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(!inner.secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A failed platform clear keeps the flag fail-closed and an
+        // idempotent end retries the clear once the platform recovers.
+        let (dir, inner, _clock, _events) = imported_core("export-clear-failure");
+        inner.engage_export_preview().expect("export preview");
+        inner.fail_secure_clear.store(true, Ordering::SeqCst);
+        inner.release_export_preview();
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(
+            inner.secure.load(Ordering::SeqCst),
+            "an unconfirmed clear keeps the flag state fail-closed"
+        );
+        inner.fail_secure_clear.store(false, Ordering::SeqCst);
+        inner.release_export_preview();
+        assert!(!inner.secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_lock_clears_an_export_reason() {
         let (dir, inner, _clock, _events) = imported_core("lock-clears-export");
 
-        inner.engage_export_preview();
+        inner.engage_export_preview().expect("export preview");
         assert_eq!(
             inner.preview_reasons.load(Ordering::SeqCst),
             PREVIEW_EXPORT
@@ -7917,7 +10689,7 @@ mod tests {
     fn an_unlock_leaves_a_lock_cleared_export_reason_dead() {
         let (dir, inner, _clock, _events) = imported_core("unlock-keeps-export-dead");
 
-        inner.engage_export_preview();
+        inner.engage_export_preview().expect("export preview");
         assert!(inner.secure.load(Ordering::SeqCst));
 
         inner
@@ -8447,6 +11219,9 @@ mod tests {
         let sink = TauriEventSink {
             app: OnceLock::new(),
             gate: Arc::new(StorageGate::new(std::env::temp_dir())),
+            invalidation_marker_path: None,
+            invalidation: None,
+            cleanup_context: None,
         };
         // Before attach_app the event is dropped, matching the old
         // `if let Some(app) = self.app.get()` behavior.
@@ -8706,7 +11481,7 @@ mod tests {
             ReadyOrigin::Unlock,
             LoginBoundary::NewLogin,
             inner.settings_store().expect("settings"),
-            Arc::clone(&inner.messaging_events) as Arc<dyn MessagingEventSink>,
+            inner.messaging_events.service_sink(inner.service_generation.load(Ordering::SeqCst)),
         )
         .expect("messaging service");
         Arc::new(service)
@@ -8825,12 +11600,17 @@ mod tests {
         let inner = test_core(dir.clone());
         let path = inner.account_delete_marker_path().expect("path");
 
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        let intent = AccountDeleteMarker::Intent {
+            address: "addr-test".into(),
+            nonce: nonce.clone(),
+        };
         inner
-            .write_account_delete_marker(&AccountDeleteMarker::Intent)
+            .write_account_delete_marker(&intent)
             .expect("intent");
         assert_eq!(
             inner.read_account_delete_marker(),
-            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
+            AccountDeleteMarkerState::Valid(intent)
         );
         #[cfg(unix)]
         {
@@ -8840,6 +11620,8 @@ mod tests {
         }
 
         let accepted = AccountDeleteMarker::Accepted {
+            address: "addr-test".into(),
+            nonce: nonce.clone(),
             task_id: "task-1".into(),
             accepted_at: 7,
         };
@@ -8849,6 +11631,21 @@ mod tests {
         assert_eq!(
             inner.read_account_delete_marker(),
             AccountDeleteMarkerState::Valid(accepted)
+        );
+        let confirmed = AccountDeleteMarker::Confirmed {
+            address: "addr-test".into(),
+            nonce,
+            task_id: Some("task-1".into()),
+            accepted_at: 7,
+            updated_at: 8,
+            completed_at: Some(9),
+        };
+        inner
+            .write_account_delete_marker(&confirmed)
+            .expect("confirmed");
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(confirmed)
         );
         assert!(inner.remove_account_delete_marker());
         assert_eq!(
@@ -8887,7 +11684,10 @@ mod tests {
         // A stale intent from an earlier failed online attempt must not
         // outlive the local-only choice.
         inner
-            .write_account_delete_marker(&AccountDeleteMarker::Intent)
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address: "stale-address".into(),
+                nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+            })
             .expect("stale intent");
         let outcome = inner
             .account_delete_begin(AccountDeleteRequest {
@@ -8897,7 +11697,9 @@ mod tests {
             .expect("delete");
         let response = match outcome {
             AccountDeleteOutcome::Local(response) => response,
-            AccountDeleteOutcome::Online(_) => panic!("local delete must not go online"),
+            AccountDeleteOutcome::Online { .. } | AccountDeleteOutcome::Direct { .. } => {
+                panic!("local delete must not go online")
+            }
         };
         assert_eq!(response, AccountDeleteResponse::default());
         assert!(!dir.join(KEYSTORE_FILE).exists());
@@ -8913,21 +11715,56 @@ mod tests {
     }
 
     #[test]
-    fn account_delete_with_a_closed_network_gate_erases_locally() {
+    fn account_delete_online_offline_returns_network_without_erasing_locally() {
         let (dir, inner, _clock, _events) = imported_core("delete-offline");
         assert!(!inner.session().expect("session").network_enabled());
-        let outcome = inner
-            .account_delete_begin(AccountDeleteRequest {
-                password: PASSWORD.to_string(),
-                delete_server: true,
-            })
-            .expect("delete");
-        assert!(matches!(outcome, AccountDeleteOutcome::Local(_)));
-        assert!(!dir.join(KEYSTORE_FILE).exists());
         assert_eq!(
-            inner.read_account_delete_marker(),
-            AccountDeleteMarkerState::Missing
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Network
         );
+        assert!(dir.join(KEYSTORE_FILE).exists(), "offline must not erase");
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+        let expected_address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let first_nonce = match inner.read_account_delete_marker() {
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { address, nonce }) => {
+                assert_eq!(address, expected_address);
+                assert!(canonical_delete_nonce(&nonce).is_some());
+                nonce
+            }
+            other => panic!("offline must persist Intent before returning NETWORK: {other:?}"),
+        };
+        // A second offline retry reuses the persisted nonce and still never
+        // downgrades to a local erase.
+        assert_eq!(
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Network
+        );
+        assert!(matches!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { address, nonce })
+                if address == expected_address && nonce == first_nonce
+        ));
+        assert!(dir.join(KEYSTORE_FILE).exists());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8982,14 +11819,24 @@ mod tests {
     }
 
     #[test]
-    fn account_delete_finish_writes_accepted_erases_and_clears_the_marker() {
+    fn account_delete_finish_writes_accepted_without_erasing() {
         let (dir, inner, _clock, _events) = imported_core("delete-finish");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
         let response = inner
-            .account_delete_finish(AccountDeleteAccepted {
-                task_id: "task-1".into(),
-                accepted_at: 7,
-                already_accepted: Some(true),
-            })
+            .account_delete_finish(
+                address.clone(),
+                AccountDeleteAccepted {
+                    task_id: "task-1".into(),
+                    accepted_at: 7,
+                    already_accepted: Some(true),
+                    nonce: nonce.clone(),
+                },
+            )
             .expect("finish");
         assert_eq!(
             response,
@@ -8997,74 +11844,94 @@ mod tests {
                 task_id: Some("task-1".into()),
                 accepted_at: Some(7),
                 already_accepted: Some(true),
+                nonce: Some(nonce.clone()),
             }
         );
-        assert!(!dir.join(KEYSTORE_FILE).exists());
-        assert_eq!(
-            inner.read_account_delete_marker(),
-            AccountDeleteMarkerState::Missing
+        assert!(
+            dir.join(KEYSTORE_FILE).exists(),
+            "acceptance must not erase local data"
         );
         assert_eq!(
             inner.vault_status().expect("status").state,
-            VaultState::Uninitialized
-        );
-
-        // A repeated accepted branch (crash-recovery replay) is idempotent.
-        let replay = inner
-            .account_delete_finish(AccountDeleteAccepted {
-                task_id: "task-1".into(),
-                accepted_at: 7,
-                already_accepted: Some(true),
-            })
-            .expect("replay");
-        assert_eq!(replay.task_id.as_deref(), Some("task-1"));
-        assert_eq!(
-            inner.read_account_delete_marker(),
-            AccountDeleteMarkerState::Missing
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn account_delete_finish_keeps_the_accepted_marker_when_the_erase_fails() {
-        let (dir, inner, _clock, _events) = imported_core("delete-finish-fail");
-        let keystore = dir.join(KEYSTORE_FILE);
-        std::fs::remove_file(&keystore).unwrap();
-        std::fs::create_dir(&keystore).unwrap();
-
-        assert_eq!(
-            inner
-                .account_delete_finish(AccountDeleteAccepted {
-                    task_id: "task-1".into(),
-                    accepted_at: 7,
-                    already_accepted: None,
-                })
-                .unwrap_err()
-                .code,
-            ErrorCode::Internal
+            VaultState::Unlocked
         );
         assert_eq!(
             inner.read_account_delete_marker(),
             AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address: address.clone(),
+                nonce: nonce.clone(),
                 task_id: "task-1".into(),
                 accepted_at: 7,
-            }),
-            "the accepted marker survives so the next startup finishes the erase"
+            })
         );
-        assert!(inner.erase_failed.load(Ordering::SeqCst));
+
+        // A repeated acceptance (alreadyAccepted replay) is idempotent.
+        let replay = inner
+            .account_delete_finish(
+                address,
+                AccountDeleteAccepted {
+                    task_id: "task-1".into(),
+                    accepted_at: 7,
+                    already_accepted: Some(true),
+                    nonce,
+                },
+            )
+            .expect("replay");
+        assert_eq!(replay.task_id.as_deref(), Some("task-1"));
+        assert!(dir.join(KEYSTORE_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_accepted_marker_finishes_locally_without_a_request() {
+    fn account_delete_finish_keeps_existing_state_when_marker_write_fails() {
+        let (dir, inner, _clock, _events) = imported_core("delete-finish-fail");
+        let marker = inner.account_delete_marker_path().expect("marker path");
+        std::fs::create_dir(&marker).unwrap();
+        write_file(&marker.join("leftover.bin"), b"x");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+
+        assert_eq!(
+            inner
+                .account_delete_finish(
+                    address,
+                    AccountDeleteAccepted {
+                        task_id: "task-1".into(),
+                        accepted_at: 7,
+                        already_accepted: None,
+                        nonce,
+                    },
+                )
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert!(dir.join(KEYSTORE_FILE).exists(), "nothing is erased");
+        assert!(marker.is_dir(), "the unclearable marker path is left alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_accepted_marker_is_reused_without_erasing_or_sending() {
         let (dir, inner, _clock, _events) = imported_core("delete-accepted-local");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
         inner
             .write_account_delete_marker(&AccountDeleteMarker::Accepted {
+                address: address.clone(),
+                nonce: nonce.clone(),
                 task_id: "task-9".into(),
                 accepted_at: 42,
             })
             .expect("accepted");
-        // The gate is open, so only the accepted branch can keep this local.
         inner
             .session()
             .expect("session")
@@ -9076,31 +11943,31 @@ mod tests {
                 password: PASSWORD.to_string(),
                 delete_server: true,
             })
-            .expect("the accepted marker finishes locally");
-        let response = match outcome {
-            AccountDeleteOutcome::Local(response) => response,
-            AccountDeleteOutcome::Online(_) => {
-                panic!("an accepted deletion must never be resent")
+            .expect("the accepted marker is reused for the retry");
+        match outcome {
+            AccountDeleteOutcome::Online {
+                address: out_address,
+                nonce: out_nonce,
+                ..
+            } => {
+                assert_eq!(out_address, address);
+                assert_eq!(out_nonce, nonce);
             }
-        };
-        assert_eq!(
-            response,
-            AccountDeleteResponse {
-                task_id: Some("task-9".into()),
-                accepted_at: Some(42),
-                already_accepted: Some(true),
+            AccountDeleteOutcome::Local(_) | AccountDeleteOutcome::Direct { .. } => {
+                panic!("an accepted marker must not erase locally before done")
             }
-        );
-        assert!(!dir.join(KEYSTORE_FILE).exists());
+        }
+        assert!(dir.join(KEYSTORE_FILE).exists(), "no early local erase");
         assert_eq!(
             inner.read_account_delete_marker(),
-            AccountDeleteMarkerState::Missing
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address,
+                nonce,
+                task_id: "task-9".into(),
+                accepted_at: 42,
+            })
         );
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
-        assert!(
-            lock(&inner.messaging).is_none(),
-            "no messaging service was built, so no request could have been sent"
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9155,25 +12022,75 @@ mod tests {
         let db = dir.join(MESSAGES_DB_FILE);
         write_file(&db, &[1]);
 
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
         inner
-            .write_account_delete_marker(&AccountDeleteMarker::Intent)
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address: address.clone(),
+                nonce: nonce.clone(),
+            })
             .expect("intent");
         inner.cleanup_residual_account_data();
         assert!(keystore.exists(), "an intent marker never erases by itself");
         assert!(db.exists());
-        assert_eq!(
+        assert!(matches!(
             inner.read_account_delete_marker(),
-            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
-        );
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { .. })
+        ));
 
         inner
             .write_account_delete_marker(&AccountDeleteMarker::Accepted {
+                address: address.clone(),
+                nonce: nonce.clone(),
                 task_id: "task-1".into(),
                 accepted_at: 7,
             })
             .expect("accepted");
         inner.cleanup_residual_account_data();
-        assert!(!keystore.exists(), "accepted erases at startup");
+        assert!(
+            keystore.exists(),
+            "accepted alone never erases before server done"
+        );
+        assert!(db.exists());
+        assert!(matches!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. })
+        ));
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::LegacyAccepted {
+                task_id: "legacy-task".into(),
+                accepted_at: 6,
+            })
+            .expect("legacy accepted");
+        inner.cleanup_residual_account_data();
+        assert!(keystore.exists(), "legacy accepted stays fail-closed");
+        assert!(db.exists());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted {
+                task_id: "legacy-task".into(),
+                accepted_at: 6,
+            })
+        );
+
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Confirmed {
+                address,
+                nonce,
+                task_id: Some("task-1".into()),
+                accepted_at: 7,
+                updated_at: 8,
+                completed_at: Some(9),
+            })
+            .expect("confirmed");
+        inner.cleanup_residual_account_data();
+        assert!(!keystore.exists(), "confirmed erases at startup");
         assert!(!db.exists());
         assert_eq!(
             inner.read_account_delete_marker(),
@@ -9266,6 +12183,10 @@ mod tests {
             assert!(
                 !inner.erase_failed.load(Ordering::SeqCst),
                 "{name}: a complete residual cleanup lifts the deadlock"
+            );
+            assert!(
+                !inner.gate.erase_latched(),
+                "{name}: a complete residual cleanup releases the storage erase latch"
             );
             assert_eq!(
                 inner.read_account_delete_marker(),
@@ -9364,16 +12285,22 @@ mod tests {
                 delete_server: true,
             })
             .expect("the online preflight reaches the service");
-        assert!(matches!(outcome, AccountDeleteOutcome::Online(_)));
-        assert_eq!(
+        assert!(matches!(outcome, AccountDeleteOutcome::Online { .. }));
+        let expected_address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        assert!(matches!(
             inner.read_account_delete_marker(),
-            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
-        );
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { address, nonce })
+                if address == expected_address && !nonce.is_empty()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_online_retry_clears_a_directory_marker_and_writes_intent() {
+    fn account_delete_suspicious_marker_fails_closed_without_clearing() {
         let (dir, inner, _clock, _events) = imported_core("delete-online-dir-marker");
         let marker = inner.account_delete_marker_path().expect("marker path");
         std::fs::create_dir(&marker).unwrap();
@@ -9385,21 +12312,24 @@ mod tests {
             .expect("session")
             .network_enable()
             .expect("network gate");
+        let boundaries_before = lock(&inner.open_ready_boundaries).len();
 
-        let outcome = inner
-            .account_delete_begin(AccountDeleteRequest {
-                password: PASSWORD.to_string(),
-                delete_server: true,
-            })
-            .expect("an online retry must get past the preflight");
-        assert!(matches!(outcome, AccountDeleteOutcome::Online(_)));
         assert_eq!(
-            inner.read_account_delete_marker(),
-            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent)
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
         );
-        assert!(
-            marker.is_file(),
-            "the directory was replaced by the intent file"
+        assert!(marker.is_dir(), "suspicious marker must not be cleared");
+        assert!(dir.join(KEYSTORE_FILE).exists());
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).len(),
+            boundaries_before,
+            "suspicious marker fails before opening a service"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -9528,7 +12458,7 @@ mod tests {
                 ReadyOrigin::Unlock,
                 LoginBoundary::NewLogin,
                 inner.settings_store().expect("settings"),
-                Arc::clone(&inner.messaging_events) as Arc<dyn MessagingEventSink>,
+                inner.messaging_events.service_sink(inner.service_generation.load(Ordering::SeqCst)),
             )
             .expect("service"),
         );
@@ -9949,7 +12879,7 @@ mod tests {
 
     #[test]
     fn nl2_cold_start_consumes_new_login_with_real_sink_and_caches() {
-        let (dir, state, _http, _tokens, _ws) = nl2_state("nl2-cold-start");
+        let (dir, state, http, _tokens, _ws) = nl2_state("nl2-cold-start");
         let inner = Arc::clone(&state.inner);
         assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 1);
         let vault = inner.session().expect("session");
@@ -9977,12 +12907,16 @@ mod tests {
         );
         assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
         assert!(service.db().is_open());
-        assert!(!ciphertext.exists(), "ciphertext removed by boundary Phase B");
-        assert!(nl2_wait_until(Duration::from_secs(2), || !received.exists()));
-        assert!(nl2_message_content_cleared(service.db(), "m-old-1"));
-        assert_eq!(nl2_media_object_count(service.db()), 0);
-        let events = nl2_sink_events(&inner);
-        nl2_assert_expired_event(&events, "m-old-1", "media-old-1");
+        // NextLogin(0) cleanup is deferred to an explicit successful login;
+        // open_ready only consumes the boundary and keeps local data.
+        assert!(ciphertext.exists(), "open_ready must not run NextLogin cleanup");
+        assert!(received.exists());
+        assert!(nl2_message_alive(service.db(), "m-old-1"));
+        assert_eq!(nl2_media_object_count(service.db()), 1);
+        assert!(!nl2_sink_events(&inner).iter().any(|event| matches!(
+            event,
+            RecordedSinkEvent::MessagesExpired { .. }
+        )));
 
         let again = inner.messaging().expect("cached service");
         assert!(Arc::ptr_eq(&service, &again));
@@ -9992,6 +12926,18 @@ mod tests {
             "cache hit must not re-run open_ready"
         );
         drop(again);
+
+        // Successful login runs the deferred NextLogin cleanup before Ok.
+        inner.network_enable().expect("network gate");
+        nl2_push_login(&http, &peer);
+        let status = tauri::async_runtime::block_on(state.session_login()).expect("login");
+        assert!(status.logged_in);
+        assert!(!ciphertext.exists(), "deferred cleanup removed ciphertext");
+        assert!(nl2_wait_until(Duration::from_secs(2), || !received.exists()));
+        assert!(nl2_message_content_cleared(service.db(), "m-old-1"));
+        assert_eq!(nl2_media_object_count(service.db()), 0);
+        let events = nl2_sink_events(&inner);
+        nl2_assert_expired_event(&events, "m-old-1", "media-old-1");
         drop(service);
         nl2_shutdown(&inner);
         let _ = std::fs::remove_dir_all(&dir);
@@ -10212,7 +13158,7 @@ mod tests {
                 None,
             )
             .expect("seeded");
-            let temp_plain = write_file(
+            let _temp_plain = write_file(
                 &h.dir.join(MEDIA_ROOT_DIR).join("kernel").join("plain.tmp"),
                 &[7, 8, 9],
             );
@@ -10221,7 +13167,18 @@ mod tests {
             let status = h.state.session_login().await.expect("login");
             assert!(status.logged_in);
             nl2_wait_for_ws_connect(&h, 1);
-            assert!(nl2_message_alive(&service_db(&inner), "m-logout-1"));
+            // Deferred NextLogin(0) cleanup runs on successful login.
+            assert!(!ciphertext.exists(), "login cleanup removed ciphertext");
+            assert!(nl2_wait_until(Duration::from_secs(2), || {
+                !received.exists()
+            }));
+            assert!(nl2_message_content_cleared(
+                &service_db(&inner),
+                "m-logout-1"
+            ));
+            assert_eq!(nl2_media_object_count(&service_db(&inner)), 0);
+            let events = nl2_sink_events(&inner);
+            nl2_assert_expired_event(&events, "m-logout-1", "media-logout-1");
 
             let old = lock(&inner.messaging)
                 .as_ref()
@@ -10244,9 +13201,27 @@ mod tests {
             )));
             drop(old);
 
-            // The message survived logout; the next login's first messaging()
-            // runs NewLogin cleanup before the network call, and a failed
-            // network login still leaves local data cleared and gen consumed.
+            // Seed fresh data after logout: a failed network login builds the
+            // NewLogin service but must NOT run deferred cleanup (no verified
+            // credentials), so local data survives the failed attempt.
+            std::thread::sleep(Duration::from_millis(50));
+            let db_path = inner.messaging_db_path().expect("db path");
+            let db = MessageDb::open(&db_path).expect("db for seed");
+            let (ciphertext2, received2) = nl2_seed_message(
+                &db,
+                &h.dir,
+                &address,
+                "m-after-logout",
+                Some("media-after-logout"),
+                1,
+                None,
+            )
+            .expect("seeded2");
+            drop(db);
+            let _temp_plain2 = write_file(
+                &h.dir.join(MEDIA_ROOT_DIR).join("kernel").join("plain2.tmp"),
+                &[1, 2],
+            );
             inner.messaging_events.clear_recorded_events();
             h.http.push_error(TransportError::Offline);
             let err = match h.state.session_login().await {
@@ -10259,16 +13234,15 @@ mod tests {
                 lock(&inner.open_ready_boundaries).last(),
                 Some(&LoginBoundary::NewLogin)
             );
-            assert!(!ciphertext.exists(), "boundary cleanup removed ciphertext");
-            assert!(nl2_wait_until(Duration::from_secs(2), || {
-                !received.exists()
-            }));
-            assert!(!temp_plain.exists(), "kernel temp plaintext cleared");
+            assert!(ciphertext2.exists(), "failed login must not clean up");
+            assert!(received2.exists());
             let rebuilt = inner.messaging().expect("cached rebuilt service");
-            assert!(nl2_message_content_cleared(rebuilt.db(), "m-logout-1"));
-            assert_eq!(nl2_media_object_count(rebuilt.db()), 0);
-            let events = nl2_sink_events(&inner);
-            nl2_assert_expired_event(&events, "m-logout-1", "media-logout-1");
+            assert!(nl2_message_alive(rebuilt.db(), "m-after-logout"));
+            assert_eq!(nl2_media_object_count(rebuilt.db()), 1);
+            assert!(!nl2_sink_events(&inner).iter().any(|event| matches!(
+                event,
+                RecordedSinkEvent::MessagesExpired { .. }
+            )));
             let boundaries_before_success = lock(&inner.open_ready_boundaries).len();
             drop(rebuilt);
             inner.messaging_events.clear_recorded_events();
@@ -10281,6 +13255,17 @@ mod tests {
                 boundaries_before_success,
                 "successful login reuses the cached service"
             );
+            assert!(!ciphertext2.exists(), "successful login cleaned ciphertext");
+            assert!(nl2_wait_until(Duration::from_secs(2), || {
+                !received2.exists()
+            }));
+            assert!(nl2_message_content_cleared(
+                &service_db(&inner),
+                "m-after-logout"
+            ));
+            assert_eq!(nl2_media_object_count(&service_db(&inner)), 0);
+            let events = nl2_sink_events(&inner);
+            nl2_assert_expired_event(&events, "m-after-logout", "media-after-logout");
             assert!(nl2_sink_events(&inner).iter().any(|event| matches!(
                 event,
                 RecordedSinkEvent::SessionUpdated { logged_in: true }
@@ -10383,8 +13368,9 @@ mod tests {
                 .expect("cached service");
             inner.messaging_events.clear_recorded_events();
 
-            // Authenticated request 401 -> refresh 401 -> end_session() emits
-            // SessionUpdated{logged_in:false} through the real sink.
+            // Authenticated request 401 -> refresh 401 -> stopped(4401) then
+            // SessionUpdated{logged_in:false}: the sink writes the marker and
+            // schedules the forced invalidation lock.
             h.http.push(401, b"{}".to_vec());
             h.http.push(401, b"{}".to_vec());
             let err = h
@@ -10393,37 +13379,93 @@ mod tests {
                 .await
                 .expect_err("refresh 401 ends the session");
             assert_eq!(err.code, ErrorCode::AuthFailed);
-            assert_ne!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
-            assert!(lock(&inner.ws).is_none(), "sink stopped the old WS");
+            assert!(
+                inner.session_invalidation_active(),
+                "terminal stopped activates the gate synchronously"
+            );
+            let marker_path = inner
+                .session_invalidation_marker_path()
+                .expect("marker path");
+            match read_session_invalidation_marker_at(&marker_path) {
+                SessionInvalidationMarkerState::Valid(marker) => {
+                    assert_eq!(marker.close_code, 4401);
+                    assert!(marker.account_tag.is_some());
+                }
+                other => panic!("expected valid marker, got {other:?}"),
+            }
+            assert!(nl2_wait_until(Duration::from_secs(3), || {
+                lock(&inner.messaging).is_none()
+            }));
+            assert!(!old.db().is_open(), "forced lock closed the old database");
+            assert!(lock(&inner.ws).is_none(), "old WS supervisor stopped");
             nl2_wait_for_ws_close(&h, 1);
             assert!(nl2_sink_events(&inner).iter().any(|event| matches!(
                 event,
                 RecordedSinkEvent::SessionUpdated { logged_in: false }
             )));
-            // The synchronous sink callback must not lock messaging or close
-            // the database; the old service is retired by cache defense.
-            assert!(Arc::ptr_eq(
-                &old,
-                lock(&inner.messaging)
-                    .as_ref()
-                    .expect("old slot still cached")
-            ));
-            assert!(old.db().is_open());
-            inner.messaging_events.clear_recorded_events();
-
-            let rebuilt = inner.messaging().expect("rebuild NewLogin");
-            assert!(!Arc::ptr_eq(&old, &rebuilt));
-            assert!(!old.db().is_open(), "cache defense closed old database");
-            assert!(rebuilt.db().is_open());
-            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
             assert_eq!(
-                lock(&inner.open_ready_boundaries).last(),
-                Some(&LoginBoundary::NewLogin)
+                inner.vault_status().expect("status").state,
+                VaultState::Locked
             );
-            assert!(!ciphertext.exists());
+            // Message/media ciphertext survive; only the received display
+            // copy and view cache are cleared.
+            assert!(ciphertext.exists(), "ciphertext preserved by force lock");
             assert!(nl2_wait_until(Duration::from_secs(2), || {
                 !received.exists()
             }));
+            let db_path = inner.messaging_db_path().expect("db path");
+            {
+                let db = MessageDb::open(&db_path).expect("read db after force lock");
+                assert!(nl2_message_alive(&db, "m-invalidated-1"));
+                assert_eq!(nl2_media_object_count(&db), 1);
+            }
+
+            let status = h.state.session_status().await.expect("synthetic status");
+            assert!(!status.logged_in);
+            assert!(status.address.is_none());
+            let connection = status.connection.expect("synthetic stopped");
+            assert!(matches!(connection.state, WsConnectionState::Stopped));
+            assert_eq!(connection.close_code, Some(4401));
+
+            // Explicit unlock under the active gate records only the fresh
+            // proof: no service build, no network gate, no WS, no marker clear.
+            let unlocked = h
+                .state
+                .unlock(PASSWORD.to_string())
+                .await
+                .expect("explicit unlock");
+            assert!(matches!(unlocked.state, VaultState::Unlocked));
+            assert!(inner.session_invalidation_active());
+            assert!(lock(&inner.messaging).is_none());
+            assert!(!inner.session().expect("session").network_enabled());
+            assert!(lock(&inner.ws).is_none());
+            assert!(marker_path.exists(), "unlock must not delete the marker");
+            let status = h
+                .state
+                .session_status()
+                .await
+                .expect("synthetic after unlock");
+            assert_eq!(status.connection.expect("stopped").close_code, Some(4401));
+
+            // session_login preflight passes, opens the kernel gate, runs the
+            // deferred NextLogin cleanup and clears the marker only at the tail.
+            inner.messaging_events.clear_recorded_events();
+            nl2_push_login(&h.http, &address);
+            let status = h.state.session_login().await.expect("recovery login");
+            assert!(status.logged_in);
+            assert!(!inner.session_invalidation_active());
+            assert!(!marker_path.exists(), "marker removed on login success");
+            assert_eq!(
+                inner.vault_status().expect("status").state,
+                VaultState::Unlocked
+            );
+            assert!(lock(&inner.ws).is_some(), "WS starts after marker clear");
+            assert!(!ciphertext.exists(), "deferred cleanup removed ciphertext");
+            let rebuilt = lock(&inner.messaging)
+                .as_ref()
+                .cloned()
+                .expect("rebuilt service");
+            assert!(!Arc::ptr_eq(&old, &rebuilt));
             assert!(nl2_message_content_cleared(
                 rebuilt.db(),
                 "m-invalidated-1"
@@ -10431,11 +13473,14 @@ mod tests {
             assert_eq!(nl2_media_object_count(rebuilt.db()), 0);
             let events = nl2_sink_events(&inner);
             nl2_assert_expired_event(&events, "m-invalidated-1", "media-invalidated-1");
-            assert!(nl2_wait_until(Duration::from_secs(3), || {
-                Arc::strong_count(&old) == 1
-            }));
-            drop(old);
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).last(),
+                Some(&LoginBoundary::NewLogin)
+            );
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
             drop(rebuilt);
+            drop(old);
+            let _ = h.state.session_logout().await;
             nl2_shutdown(&inner);
             let _ = std::fs::remove_dir_all(&h.dir);
         });
@@ -10609,5 +13654,2131 @@ mod tests {
         drop(rebuilt);
         nl2_shutdown(&inner);
         let _ = std::fs::remove_dir_all(&h.dir);
+    }
+
+    fn invalidation_marker_path_for(dir: &Path) -> PathBuf {
+        dir.join(SESSION_INVALIDATED_MARKER_FILE)
+    }
+
+    fn write_marker_file(dir: &Path, tag: Option<&str>, close_code: u16) {
+        let marker = SessionInvalidationMarker {
+            version: 1,
+            account_tag: tag.map(str::to_owned),
+            close_code,
+        };
+        assert!(
+            write_session_invalidation_marker_at(
+                &invalidation_marker_path_for(dir),
+                &marker
+            ),
+            "marker write"
+        );
+    }
+
+    fn seed_invalidation_media(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let shell = dir.join(MEDIA_ROOT_DIR).join(MEDIA_SHELL_DIR);
+        let received = write_file(&shell.join(MEDIA_RECEIVED_DIR).join("received.jpg"), b"r");
+        let draft = write_file(&shell.join(MEDIA_DRAFTS_DIR).join("draft.jpg"), b"d");
+        let view = write_file(
+            &dir.join(MEDIA_ROOT_DIR).join("kernel").join("view.tmp"),
+            b"v",
+        );
+        let staging = write_file(
+            &dir.join(FILES_DIR).join(CAMERA_STAGING_DIR).join("stage.jpg"),
+            b"s",
+        );
+        let legacy = write_file(
+            &dir.join(FILES_DIR).join(LEGACY_FILES_MEDIA_DIR).join("legacy.jpg"),
+            b"l",
+        );
+        (received, draft, view, staging, legacy)
+    }
+
+    fn locked_vault_fixture(dir: &Path) -> String {
+        let mnemonic = Mnemonic::parse(PHRASE).unwrap();
+        let vault = Vault::create(&mnemonic, PASSWORD).unwrap();
+        let address = vault.address().unwrap();
+        write_file(&dir.join(KEYSTORE_FILE), &vault.to_bytes().unwrap());
+        address
+    }
+
+    #[test]
+    fn invalidation_marker_parse_is_strict_and_fail_closed() {
+        let valid_null = br#"{"version":1,"accountTag":null,"closeCode":4409}"#;
+        assert_eq!(
+            parse_session_invalidation_marker(valid_null),
+            SessionInvalidationMarkerState::Valid(SessionInvalidationMarker {
+                version: 1,
+                account_tag: None,
+                close_code: 4409,
+            })
+        );
+        let tag = "a".repeat(64);
+        let valid_tag = format!(
+            "{{\"version\":1,\"accountTag\":\"{tag}\",\"closeCode\":4401}}"
+        );
+        assert_eq!(
+            parse_session_invalidation_marker(valid_tag.as_bytes()),
+            SessionInvalidationMarkerState::Valid(SessionInvalidationMarker {
+                version: 1,
+                account_tag: Some(tag.clone()),
+                close_code: 4401,
+            })
+        );
+        for bad in [
+            br#"{"version":2,"accountTag":null,"closeCode":4409}"#.as_slice(),
+            br#"{"version":1,"accountTag":null,"closeCode":4400}"#,
+            br#"{"version":1,"accountTag":null,"closeCode":"4409"}"#,
+            br#"{"version":1,"accountTag":null,"closeCode":4409,"extra":1}"#,
+            br#"{"version":1,"closeCode":4409}"#,
+            br#"{"version":1,"accountTag":"ABC","closeCode":4409}"#,
+            br#"{"version":1,"accountTag":null,"accountTag":null,"closeCode":4409}"#,
+            b"not json",
+            b"",
+        ] {
+            assert_eq!(
+                parse_session_invalidation_marker(bad),
+                SessionInvalidationMarkerState::Corrupt,
+                "must fail closed: {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn invalidation_marker_read_write_is_private_atomic_and_fail_closed() {
+        let dir = temp_dir("marker-io");
+        let path = invalidation_marker_path_for(&dir);
+        assert_eq!(
+            read_session_invalidation_marker_at(&path),
+            SessionInvalidationMarkerState::Missing
+        );
+        assert!(!session_invalidation_active_at(&path));
+
+        write_marker_file(&dir, None, 4403);
+        assert!(session_invalidation_active_at(&path));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "marker must be owner-only");
+        }
+        assert!(matches!(
+            read_session_invalidation_marker_at(&path),
+            SessionInvalidationMarkerState::Valid(SessionInvalidationMarker {
+                close_code: 4403,
+                ..
+            })
+        ));
+        // No temp files remain after a successful write.
+        assert!(!dir
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".session-invalidated-")));
+
+        // Symlink and directory shapes are corrupt/active, never followed.
+        let target = write_file(&dir.join("target.json"), &serialize_session_invalidation_marker(
+            &SessionInvalidationMarker {
+                version: 1,
+                account_tag: None,
+                close_code: 4409,
+            },
+        ));
+        let link = dir.join("link-marker.json");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(
+            read_session_invalidation_marker_at(&link),
+            SessionInvalidationMarkerState::Corrupt
+        );
+        assert!(session_invalidation_active_at(&link));
+        let dir_marker = dir.join("dir-marker");
+        std::fs::create_dir_all(&dir_marker).unwrap();
+        assert_eq!(
+            read_session_invalidation_marker_at(&dir_marker),
+            SessionInvalidationMarkerState::Corrupt
+        );
+        assert!(session_invalidation_active_at(&dir_marker));
+
+        std::fs::write(&path, b"corrupt").unwrap();
+        assert_eq!(
+            read_session_invalidation_marker_at(&path),
+            SessionInvalidationMarkerState::Corrupt
+        );
+        assert!(session_invalidation_active_at(&path));
+        assert!(remove_session_invalidation_marker_at(&path));
+        assert!(!path.exists());
+        assert_eq!(
+            read_session_invalidation_marker_at(&path),
+            SessionInvalidationMarkerState::Missing
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_cleanup_active_marker_keeps_drafts_and_clears_received_and_view() {
+        let dir = temp_dir("exit-active");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let (received, draft, view, staging, _legacy) = seed_invalidation_media(&dir);
+        write_marker_file(&dir, None, 4409);
+
+        inner.exit_cleanup();
+        assert!(!received.exists(), "received copy cleared under valid marker");
+        assert!(!view.exists(), "kernel view cache cleared under valid marker");
+        assert!(draft.exists(), "drafts preserved under active marker");
+        assert!(staging.exists(), "camera staging preserved under active marker");
+        assert!(invalidation_marker_path_for(&dir).exists());
+
+        // Corrupt marker is equally active and preserved.
+        std::fs::write(invalidation_marker_path_for(&dir), b"corrupt").unwrap();
+        let (received2, draft2, view2, _, _) = seed_invalidation_media(&dir);
+        inner.exit_cleanup();
+        assert!(!received2.exists());
+        assert!(!view2.exists());
+        assert!(draft2.exists());
+        assert_eq!(
+            std::fs::read(invalidation_marker_path_for(&dir)).unwrap(),
+            b"corrupt",
+            "corrupt marker must not be auto-deleted"
+        );
+
+        // Missing marker restores ordinary cleanup_all behavior.
+        std::fs::remove_file(invalidation_marker_path_for(&dir)).unwrap();
+        use crate::media::test_recording::{take_current_thread, CleanupKind};
+        let _ = take_current_thread();
+        let (_received3, _draft3, view3, _, _) = seed_invalidation_media(&dir);
+        inner.exit_cleanup();
+        assert!(!view3.exists());
+        assert_eq!(take_current_thread(), vec![CleanupKind::All]);
+
+        // Busy fence skips the active pass and preserves everything.
+        write_marker_file(&dir, None, 4409);
+        let (received4, draft4, view4, _, _) = seed_invalidation_media(&dir);
+        let read = inner.gate.read().expect("read guard");
+        inner.exit_cleanup();
+        drop(read);
+        assert!(received4.exists());
+        assert!(view4.exists());
+        assert!(draft4.exists());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        inner.exit_cleanup();
+        assert!(!received4.exists());
+        assert!(!view4.exists());
+        assert!(draft4.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cold_start_with_marker_skips_draft_sweep_and_preserves_orphans() {
+        let dir = temp_dir("startup-marker");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let (received, draft, view, staging, legacy) = seed_invalidation_media(&dir);
+        write_marker_file(&dir, None, 4409);
+
+        inner.cleanup_drafts_on_startup();
+        assert!(!received.exists(), "received-only pass clears received");
+        assert!(!view.exists(), "received-only pass clears kernel view cache");
+        assert!(draft.exists(), "drafts preserved on cold start with marker");
+        assert!(staging.exists(), "camera staging preserved");
+        assert!(legacy.exists(), "legacy orphan media preserved");
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(inner.invalidation.cleanup_attempted.load(Ordering::SeqCst));
+        assert!(!inner.invalidation.cleanup_pending.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn emit_app_locked_inside_marker_gate_preserves_drafts() {
+        let dir = temp_dir("emit-lock-marker");
+        let (received, draft, view, staging, _) = seed_invalidation_media(&dir);
+        write_marker_file(&dir, None, 4409);
+        let gate = Arc::new(StorageGate::new(dir.clone()));
+        let invalidation = Arc::new(InvalidationShared::default());
+        let sink = TauriEventSink {
+            app: OnceLock::new(),
+            gate: Arc::clone(&gate),
+            invalidation_marker_path: Some(invalidation_marker_path_for(&dir)),
+            invalidation: Some(Arc::clone(&invalidation)),
+            cleanup_context: cleanup_context_for(Some(&dir)),
+        };
+        sink.emit_app_locked(AppLockedPayload {
+            reason: VaultLockReason::Manual,
+        });
+        assert!(!received.exists());
+        assert!(!view.exists());
+        assert!(draft.exists());
+        assert!(staging.exists());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(invalidation.cleanup_attempted.load(Ordering::SeqCst));
+        assert!(!invalidation.cleanup_pending.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_not_invalidated_precedes_vault_guard_without_cleanup() {
+        let dir = temp_dir("guard-invalidated");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let (received, draft, view, _, _) = seed_invalidation_media(&dir);
+        write_marker_file(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(state.guard_not_invalidated().is_err());
+        let err = state
+            .guard_unlocked(Ok::<(), CommandError>(()))
+            .expect_err("active gate rejects");
+        assert_eq!(err.code, ErrorCode::VaultLocked);
+        assert!(received.exists(), "guard must not run fail_closed cleanup");
+        assert!(view.exists());
+        assert!(draft.exists());
+
+        state.fail_closed_cleanup();
+        assert!(!received.exists());
+        assert!(!view.exists());
+        assert!(draft.exists(), "fail-closed cleanup is received-only");
+        assert!(invalidation_marker_path_for(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onboarding_guard_allows_only_uninitialized_under_marker() {
+        let dir = temp_dir("onboarding-marker");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        write_marker_file(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(state.guard_invalidation_onboarding().is_ok());
+        assert!(state.guard_not_invalidated().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("onboarding-marker-locked");
+        let _address = locked_vault_fixture(&dir);
+        write_marker_file(&dir, None, 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(state.guard_invalidation_onboarding().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn residual_cleanup_preserves_marker_and_drafts_on_uninitialized_gate() {
+        let dir = temp_dir("residual-uninitialized-marker");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let (received, draft, view, staging, _) = seed_invalidation_media(&dir);
+        write_marker_file(&dir, None, 4409);
+        inner.cleanup_residual_account_data();
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(draft.exists(), "drafts survive uninitialized + marker active");
+        assert!(staging.exists());
+        assert!(received.exists());
+        assert!(view.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_status_cold_start_short_circuits_and_synthesizes_invalidation() {
+        // Cold-start locked vault with no cached service and no marker.
+        let dir = temp_dir("session-status-locked");
+        let address = locked_vault_fixture(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let status = tauri::async_runtime::block_on(state.session_status()).expect("status");
+        assert!(!status.logged_in);
+        assert!(status.address.is_none());
+        assert!(status.access_expires_at.is_none());
+        assert!(status.refresh_expires_at.is_none());
+        assert!(status.connection_error.is_none());
+        assert!(status.connection.is_none());
+        assert!(lock(&state.inner.messaging).is_none());
+        assert!(!dir.join(MESSAGES_DB_FILE).exists());
+
+        // Valid marker on a locked vault preserves the original close code.
+        write_marker_file(&dir, Some(&account_tag(&address)), 4409);
+        let status = tauri::async_runtime::block_on(state.session_status()).expect("status");
+        assert!(!status.logged_in);
+        assert!(status.address.is_none());
+        let connection = status.connection.expect("synthetic stopped");
+        assert!(matches!(connection.state, WsConnectionState::Stopped));
+        assert_eq!(connection.close_code, Some(4409));
+        assert!(invalidation_marker_path_for(&dir).exists());
+
+        // Corrupt marker synthesizes 4401 and never deletes the marker.
+        std::fs::write(invalidation_marker_path_for(&dir), b"broken").unwrap();
+        let status = tauri::async_runtime::block_on(state.session_status()).expect("status");
+        assert_eq!(status.connection.expect("stopped").close_code, Some(4401));
+        assert_eq!(
+            std::fs::read(invalidation_marker_path_for(&dir)).unwrap(),
+            b"broken"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Uninitialized + active marker: ordinary logged-out shape, no
+        // synthetic stopped, marker kept, onboarding init succeeds.
+        let dir = temp_dir("session-status-uninit");
+        write_marker_file(&dir, None, 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let status = tauri::async_runtime::block_on(state.session_status()).expect("status");
+        assert!(!status.logged_in);
+        assert!(status.connection.is_none());
+        assert!(status.address.is_none());
+        assert!(state.inner.synthetic_invalidation_status().is_none());
+        assert!(state.invalidation_active());
+        let init = tauri::async_runtime::block_on(state.init("en-US".into(), "0.1.0".into()))
+            .expect("init");
+        assert!(matches!(init.vault.state, VaultState::Uninitialized));
+        assert!(invalidation_marker_path_for(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_unlock_under_invalidation_gate_records_proof_only() {
+        let dir = temp_dir("unlock-gate");
+        let address = locked_vault_fixture(&dir);
+        write_marker_file(&dir, Some(&account_tag(&address)), 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        let state = CoreState {
+            inner: Arc::clone(&inner),
+        };
+
+        let epoch_before = inner.invalidation.recovery_epoch.load(Ordering::SeqCst);
+        let status = tauri::async_runtime::block_on(state.unlock(PASSWORD.to_string()))
+            .expect("explicit unlock");
+        assert!(matches!(status.state, VaultState::Unlocked));
+        assert_eq!(
+            inner.invalidation.recovery_epoch.load(Ordering::SeqCst),
+            epoch_before + 1,
+            "one explicit attempt bumps the recovery epoch exactly once"
+        );
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            epoch_before + 1,
+            "success records the captured attempt epoch without re-bumping"
+        );
+        assert!(inner.session_invalidation_active());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(lock(&inner.messaging).is_none(), "no service build under gate");
+        assert!(!inner.session().expect("session").network_enabled());
+        assert!(lock(&inner.ws).is_none());
+        assert!(lock(&inner.open_ready_boundaries).is_empty());
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst), "FLAG_SECURE stays on");
+        inner.init("en-US", "0.1.0").expect("init under gate");
+        assert!(
+            inner.locked_secure.load(Ordering::SeqCst),
+            "page-load init must not release gate FLAG_SECURE"
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert!(inner.fresh_unlock_proof_valid());
+        assert_eq!(
+            lock(&inner.current_account_tag).clone(),
+            Some(account_tag(&address))
+        );
+
+        // A failed explicit attempt invalidates the old proof; the gate and
+        // FLAG_SECURE remain active.
+        let epoch_before_failure = inner.invalidation.recovery_epoch.load(Ordering::SeqCst);
+        let err = tauri::async_runtime::block_on(state.unlock("wrong-pass".to_string()))
+            .expect_err("wrong password");
+        assert_eq!(err.code, ErrorCode::AuthFailed);
+        assert_eq!(
+            inner.invalidation.recovery_epoch.load(Ordering::SeqCst),
+            epoch_before_failure + 1,
+            "failed attempt bumps once"
+        );
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            0
+        );
+        assert!(!inner.fresh_unlock_proof_valid());
+        assert!(inner.session_invalidation_active());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_during_unlock_attempt_window_invalidates_proof() {
+        let dir = temp_dir("unlock-lock-window");
+        let address = locked_vault_fixture(&dir);
+        write_marker_file(&dir, Some(&account_tag(&address)), 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        let attempt_epoch = inner.invalidation.bump_epoch();
+        assert_eq!(
+            inner.invalidation.recovery_epoch.load(Ordering::SeqCst),
+            attempt_epoch
+        );
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock during prompt window");
+        assert!(inner.invalidation.recovery_epoch.load(Ordering::SeqCst) > attempt_epoch);
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            0
+        );
+        let status = inner
+            .unlock_with_attempt_epoch(PASSWORD, attempt_epoch)
+            .expect("late unlock after lock");
+        assert!(matches!(status.state, VaultState::Unlocked));
+        assert!(inner.session_invalidation_active());
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            0,
+            "an attempt interrupted by a lock bump must not write proof"
+        );
+        assert!(!inner.fresh_unlock_proof_valid());
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_unlock_attempts_preserve_newer_proof_and_consume_only_expected() {
+        let dir = temp_dir("unlock-concurrent-proof");
+        let address = locked_vault_fixture(&dir);
+        write_marker_file(&dir, Some(&account_tag(&address)), 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        let attempt_a = inner.invalidation.bump_epoch();
+        let attempt_b = inner.invalidation.bump_epoch();
+        let status_b = inner
+            .unlock_with_attempt_epoch(PASSWORD, attempt_b)
+            .expect("newer unlock");
+        assert!(matches!(status_b.state, VaultState::Unlocked));
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            attempt_b
+        );
+        let status_a = inner
+            .unlock_with_attempt_epoch(PASSWORD, attempt_a)
+            .expect("older unlock finishes late");
+        assert!(matches!(status_a.state, VaultState::Unlocked));
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            attempt_b,
+            "an older attempt cannot overwrite the newer proof"
+        );
+        assert!(inner.fresh_unlock_proof_valid());
+
+        let attempt_c = inner.invalidation.bump_epoch();
+        let status_c = inner
+            .unlock_with_attempt_epoch(PASSWORD, attempt_c)
+            .expect("newest unlock");
+        assert!(matches!(status_c.state, VaultState::Unlocked));
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            attempt_c
+        );
+        assert!(
+            !inner.consume_fresh_unlock_proof(attempt_b),
+            "an old preflight consume must not consume a newer proof"
+        );
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            attempt_c,
+            "an old preflight consume must not clear a newer proof"
+        );
+        assert!(inner.fresh_unlock_proof_valid());
+        assert!(inner.consume_fresh_unlock_proof(attempt_c));
+        assert_eq!(
+            inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            0
+        );
+        assert!(!inner.fresh_unlock_proof_valid());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_and_foreground_paths_skip_while_invalidation_active() {
+        let (dir, state, inner, _http, _tokens, _ws, _address) =
+            invalidation_login_fixture("active-push-skip", None, 4409);
+        let unlocked = tauri::async_runtime::block_on(state.unlock(PASSWORD.to_string()))
+            .expect("explicit unlock");
+        assert!(matches!(unlocked.state, VaultState::Unlocked));
+        assert!(inner.session_invalidation_active());
+        assert!(lock(&inner.messaging).is_none());
+        assert!(lock(&inner.open_ready_boundaries).is_empty());
+
+        tauri::async_runtime::block_on(state.on_push_token_refreshed());
+        assert!(
+            lock(&inner.messaging).is_none(),
+            "push token refresh must not build a service under the gate"
+        );
+        assert!(lock(&inner.open_ready_boundaries).is_empty());
+        assert!(lock(&inner.ws).is_none());
+
+        tauri::async_runtime::block_on(inner.reconcile_push_foreground());
+        assert!(
+            lock(&inner.messaging).is_none(),
+            "foreground reconcile must not build a service under the gate"
+        );
+        assert!(lock(&inner.open_ready_boundaries).is_empty());
+        assert!(lock(&inner.ws).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_wake_and_cleanup_if_due_skip_while_invalidation_active() {
+        let dir = temp_dir("active-wake-cleanup");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        write_marker_file(&dir, None, 4409);
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        inner.on_push_wake();
+        assert_eq!(events.push_wake.load(Ordering::SeqCst), 0);
+        inner.ui_ready.store(false, Ordering::SeqCst);
+        inner.pending_push_wake.store(true, Ordering::SeqCst);
+        inner.flush_pending_push_wake();
+        assert_eq!(events.push_wake.load(Ordering::SeqCst), 0);
+        assert!(!inner.pending_push_wake.load(Ordering::SeqCst));
+
+        let view = dir.join(MEDIA_ROOT_DIR).join("kernel").join("view.bin");
+        std::fs::create_dir_all(view.parent().unwrap()).unwrap();
+        std::fs::write(&view, b"v").unwrap();
+        assert!(inner
+            .settings_store()
+            .unwrap()
+            .cleanup_due(SystemClock::new().now_ms()));
+        inner.cleanup_if_due();
+        assert!(view.exists(), "active gate skips cleanup_if_due");
+        assert!(inner
+            .settings_store()
+            .unwrap()
+            .cleanup_due(SystemClock::new().now_ms()));
+
+        std::fs::remove_file(invalidation_marker_path_for(&dir)).unwrap();
+        inner.cleanup_if_due();
+        assert!(!view.exists(), "inactive due check clears the view cache");
+        assert!(!inner
+            .settings_store()
+            .unwrap()
+            .cleanup_due(SystemClock::new().now_ms()));
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        inner.on_push_wake();
+        assert_eq!(
+            events.push_wake.load(Ordering::SeqCst),
+            1,
+            "inactive push wake still emits"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn force_invalidate_lock_never_emits_app_locked_and_preserves_drafts() {
+        let (dir, inner, _clock, events) = imported_core("force-invalidate");
+        let (received, draft, view, staging, _) = seed_invalidation_media(&dir);
+        inner.messaging_events.clear_recorded_events();
+        inner.begin_terminal_invalidation(4409);
+        let marker_path = invalidation_marker_path_for(&dir);
+        match read_session_invalidation_marker_at(&marker_path) {
+            SessionInvalidationMarkerState::Valid(marker) => {
+                assert_eq!(marker.close_code, 4409);
+                assert!(marker.account_tag.is_some());
+            }
+            other => panic!("expected valid marker, got {other:?}"),
+        }
+        let before_boundary = inner.login_boundary_gen.load(Ordering::SeqCst);
+        let before_generation = inner.service_generation.load(Ordering::SeqCst);
+        let status = inner.force_invalidate_lock().expect("force lock");
+        assert!(matches!(status.state, VaultState::Locked));
+        assert!(lock(&events.app_locked).is_empty(), "no app-locked event");
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(!received.exists(), "received display copy cleared");
+        assert!(!view.exists(), "view cache cleared");
+        assert!(draft.exists(), "drafts preserved");
+        assert!(staging.exists(), "camera staging preserved");
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert_ne!(inner.login_boundary_gen.load(Ordering::SeqCst), before_boundary);
+        assert!(inner.service_generation.load(Ordering::SeqCst) > before_generation);
+        assert!(inner.invalidation.cleanup_attempted.load(Ordering::SeqCst));
+        assert!(!inner.invalidation.cleanup_pending.load(Ordering::SeqCst));
+        let synthetic = inner.synthetic_invalidation_status().expect("stopped");
+        assert_eq!(synthetic.connection.expect("connection").close_code, Some(4409));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_scanner_for_invalidation_ends_live_scan_without_cleanup_or_app_locked() {
+        let _command = crate::scanner::command_lock();
+        crate::scanner::unlock_vault();
+        assert!(crate::scanner::begin().is_some());
+        assert!(crate::scanner::is_active());
+        let dir = temp_dir("scanner-invalidation-stop");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        let (received, draft, view, staging, _) = seed_invalidation_media(&dir);
+        write_marker_file(&dir, None, 4409);
+        stop_scanner_for_invalidation();
+        assert!(!crate::scanner::is_active());
+        assert!(lock(&events.app_locked).is_empty());
+        assert!(received.exists());
+        assert!(view.exists());
+        assert!(draft.exists(), "stop helper must not delete drafts");
+        assert!(staging.exists(), "stop helper must not delete camera staging");
+        assert!(invalidation_marker_path_for(&dir).exists());
+        let _ = inner;
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::scanner::unlock_vault();
+    }
+
+    fn invalidation_login_fixture(
+        name: &str,
+        marker_tag: Option<&str>,
+        marker_close_code: u16,
+    ) -> (
+        PathBuf,
+        CoreState,
+        Arc<CoreInner>,
+        Arc<MockHttp>,
+        Arc<Nl2TokenStore>,
+        Arc<Nl2WsConnector>,
+        String,
+    ) {
+        let (dir, state, http, tokens, ws) = nl2_state(name);
+        let address = locked_vault_fixture(&dir);
+        write_marker_file(&dir, marker_tag, marker_close_code);
+        let inner = Arc::clone(&state.inner);
+        (dir, state, inner, http, tokens, ws, address)
+    }
+
+    #[test]
+    fn session_login_requires_fresh_proof_and_consumes_it() {
+        let (dir, state, inner, _http, _tokens, _ws, _address) =
+            invalidation_login_fixture("login-no-proof", None, 4409);
+        let err = tauri::async_runtime::block_on(state.session_login())
+            .expect_err("no fresh proof");
+        assert_eq!(err.code, ErrorCode::VaultLocked);
+        assert!(inner.session_invalidation_active());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(lock(&inner.messaging).is_none());
+        assert!(lock(&inner.open_ready_boundaries).is_empty());
+        assert!(!inner.session().expect("session").network_enabled());
+        assert!(lock(&inner.ws).is_none());
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_login_preflight_tag_mismatch_is_forbidden_without_kernel() {
+        let other_tag = "a".repeat(64);
+        let (dir, state, inner, _http, _tokens, _ws, _address) =
+            invalidation_login_fixture("login-tag-mismatch", Some(&other_tag), 4409);
+        let unlocked = tauri::async_runtime::block_on(state.unlock(PASSWORD.to_string()))
+            .expect("explicit unlock");
+        assert!(matches!(unlocked.state, VaultState::Unlocked));
+        assert!(inner.fresh_unlock_proof_valid());
+        let err = tauri::async_runtime::block_on(state.session_login())
+            .expect_err("tag mismatch");
+        assert_eq!(err.code, ErrorCode::Forbidden);
+        assert!(invalidation_marker_path_for(&dir).exists());
+        match read_session_invalidation_marker_at(&invalidation_marker_path_for(&dir)) {
+            SessionInvalidationMarkerState::Valid(marker) => {
+                assert_eq!(marker.account_tag.as_deref(), Some(other_tag.as_str()));
+            }
+            other => panic!("expected preserved marker, got {other:?}"),
+        }
+        assert!(!inner.fresh_unlock_proof_valid(), "proof consumed");
+        assert!(lock(&inner.messaging).is_none(), "no service build");
+        assert!(lock(&inner.open_ready_boundaries).is_empty());
+        assert!(!inner.session().expect("session").network_enabled());
+        assert!(lock(&inner.ws).is_none());
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_login_success_clears_marker_only_at_tail_and_starts_ws() {
+        let (dir, state, inner, http, _tokens, ws, address) =
+            invalidation_login_fixture("login-success", None, 4409);
+        // Replace the fixture's null tag with the real account tag.
+        write_marker_file(&dir, Some(&account_tag(&address)), 4409);
+        let unlocked = tauri::async_runtime::block_on(state.unlock(PASSWORD.to_string()))
+            .expect("explicit unlock");
+        assert!(matches!(unlocked.state, VaultState::Unlocked));
+        assert!(inner.session_invalidation_active());
+        assert!(lock(&inner.messaging).is_none());
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst), "gate keeps FLAG_SECURE");
+
+        nl2_push_login(&http, &address);
+        let status = tauri::async_runtime::block_on(state.session_login())
+            .expect("recovery login");
+        assert!(status.logged_in);
+        assert!(!inner.session_invalidation_active());
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(
+            !inner.locked_secure.load(Ordering::SeqCst),
+            "recovery login releases the invalidation lock reason"
+        );
+        assert!(!inner.secure.load(Ordering::SeqCst), "FLAG_SECURE released");
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+        assert!(inner.session().expect("session").network_enabled());
+        assert!(lock(&inner.messaging).is_some());
+        assert!(lock(&inner.ws).is_some());
+        assert!(nl2_wait_until(Duration::from_secs(3), || ws.connects() >= 1));
+        assert!(!inner.fresh_unlock_proof_valid(), "proof consumed");
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).last(),
+            Some(&LoginBoundary::NewLogin)
+        );
+        assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        let normal = tauri::async_runtime::block_on(state.session_status())
+            .expect("normal status after recovery");
+        assert!(normal.logged_in);
+        let _ = tauri::async_runtime::block_on(state.session_logout());
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_login_marker_delete_failure_relocks_and_returns_internal() {
+        let (dir, state, inner, http, _tokens, ws, address) =
+            invalidation_login_fixture("login-delete-fail", None, 4409);
+        let marker_path = invalidation_marker_path_for(&dir);
+        std::fs::remove_file(&marker_path).unwrap();
+        std::fs::create_dir_all(marker_path.join("child")).unwrap();
+        write_file(&marker_path.join("child").join("keep"), b"k");
+        assert!(inner.session_invalidation_active());
+        let unlocked = tauri::async_runtime::block_on(state.unlock(PASSWORD.to_string()))
+            .expect("explicit unlock");
+        assert!(matches!(unlocked.state, VaultState::Unlocked));
+        assert!(inner.fresh_unlock_proof_valid());
+        nl2_push_login(&http, &address);
+        let err = tauri::async_runtime::block_on(state.session_login())
+            .expect_err("marker delete fails");
+        assert_eq!(err.code, ErrorCode::Internal);
+        assert!(inner.session_invalidation_active());
+        assert!(marker_path.exists(), "marker directory preserved");
+        assert!(marker_path.join("child").join("keep").exists());
+        assert!(!inner.fresh_unlock_proof_valid());
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        assert!(lock(&inner.messaging).is_none());
+        assert!(lock(&inner.ws).is_none());
+        assert_eq!(ws.connects(), 0, "WS never started on failed tail");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_invalidation_login_rechecks_marker_tag_after_kernel_login() {
+        let dir = temp_dir("login-post-tag");
+        let address = locked_vault_fixture(&dir);
+        write_marker_file(&dir, Some(&account_tag(&address)), 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let status = inner.unlock(PASSWORD).expect("explicit unlock");
+        assert!(matches!(status.state, VaultState::Unlocked));
+        assert!(inner.fresh_unlock_proof_valid());
+        let other_tag = "b".repeat(64);
+        write_marker_file(&dir, Some(&other_tag), 4409);
+        let err = inner
+            .finish_invalidation_login()
+            .expect_err("post-check mismatch");
+        assert_eq!(err.code, ErrorCode::Forbidden);
+        match read_session_invalidation_marker_at(&invalidation_marker_path_for(&dir)) {
+            SessionInvalidationMarkerState::Valid(marker) => {
+                assert_eq!(marker.account_tag.as_deref(), Some(other_tag.as_str()));
+            }
+            other => panic!("expected preserved marker, got {other:?}"),
+        }
+        inner.fail_invalidation_login_attempt();
+        assert!(!inner.fresh_unlock_proof_valid());
+        assert!(inner.session_invalidation_active());
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_vault_import_clears_marker_or_fails_closed() {
+        // Clearable marker: import clears it and releases the gate.
+        let dir = temp_dir("import-clears-marker");
+        write_marker_file(&dir, None, 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(!inner.session_invalidation_active());
+        assert!(lock(&inner.messaging).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Unremovable marker (directory): import fails closed and keeps gate.
+        let dir = temp_dir("import-marker-fail");
+        let marker_path = invalidation_marker_path_for(&dir);
+        std::fs::create_dir_all(marker_path.join("child")).unwrap();
+        write_file(&marker_path.join("child").join("keep"), b"k");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let err = inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect_err("marker clear failure fails closed");
+        assert_eq!(err.code, ErrorCode::Internal);
+        assert!(inner.session_invalidation_active());
+        assert!(marker_path.join("child").join("keep").exists());
+        assert!(lock(&inner.messaging).is_none());
+        assert!(lock(&inner.open_ready_boundaries).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erase_and_duress_clear_marker_and_advance_generation() {
+        let (dir, inner, _clock, _events) = imported_core("erase-marker");
+        write_marker_file(&dir, None, 4409);
+        let before = inner.service_generation.load(Ordering::SeqCst);
+        inner.erase_local_data().expect("erase");
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(!inner.session_invalidation_active());
+        assert!(inner.service_generation.load(Ordering::SeqCst) > before);
+        assert!(lock(&inner.current_account_tag).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("duress-marker");
+        let mnemonic = Mnemonic::parse(PHRASE).unwrap();
+        let mut vault = Vault::create(&mnemonic, PASSWORD).unwrap();
+        assert!(vault.enable_duress(PASSWORD, "duress12345").unwrap().is_none());
+        write_file(&dir.join(KEYSTORE_FILE), &vault.to_bytes().unwrap());
+        write_marker_file(&dir, None, 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let before = inner.service_generation.load(Ordering::SeqCst);
+        let err = inner.unlock("duress12345").expect_err("duress wipe");
+        assert_eq!(err.code, ErrorCode::AuthFailed);
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(!inner.session_invalidation_active());
+        assert!(inner.service_generation.load(Ordering::SeqCst) > before);
+        assert!(lock(&inner.current_account_tag).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    fn clear_messaging_slot(inner: &CoreInner) {
+        if let Some(old) = lock(&inner.messaging).take() {
+            old.db().close();
+            drop(old);
+        }
+    }
+
+    #[test]
+    fn account_delete_local_only_respects_marker_rules() {
+        // Accepted / LegacyAccepted reject local-only without erasing.
+        for legacy in [false, true] {
+            let name = if legacy {
+                "delete-local-legacy-accepted"
+            } else {
+                "delete-local-accepted"
+            };
+            let (dir, inner, _clock, _events) = imported_core(name);
+            let marker = if legacy {
+                AccountDeleteMarker::LegacyAccepted {
+                    task_id: "task-1".into(),
+                    accepted_at: 7,
+                }
+            } else {
+                AccountDeleteMarker::Accepted {
+                    address: inner
+                        .session()
+                        .expect("session")
+                        .chat_address()
+                        .expect("address"),
+                    nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+                    task_id: "task-1".into(),
+                    accepted_at: 7,
+                }
+            };
+            inner.write_account_delete_marker(&marker).expect("marker");
+            assert_eq!(
+                inner
+                    .account_delete_begin(AccountDeleteRequest {
+                        password: PASSWORD.to_string(),
+                        delete_server: false,
+                    })
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidInput
+            );
+            assert!(dir.join(KEYSTORE_FILE).exists());
+            assert_eq!(
+                inner.read_account_delete_marker(),
+                AccountDeleteMarkerState::Valid(marker)
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // LegacyIntent and Confirmed are allowed explicit local-only erases.
+        for (name, marker) in [
+            ("delete-local-legacy-intent", AccountDeleteMarker::LegacyIntent),
+            (
+                "delete-local-confirmed",
+                AccountDeleteMarker::Confirmed {
+                    address: "addr".into(),
+                    nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+                    task_id: None,
+                    accepted_at: 7,
+                    updated_at: 8,
+                    completed_at: Some(9),
+                },
+            ),
+        ] {
+            let (dir, inner, _clock, _events) = imported_core(name);
+            inner.write_account_delete_marker(&marker).expect("marker");
+            let outcome = inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: false,
+                })
+                .expect("local-only erase");
+            assert!(matches!(outcome, AccountDeleteOutcome::Local(_)));
+            assert!(!dir.join(KEYSTORE_FILE).exists());
+            assert_eq!(
+                inner.read_account_delete_marker(),
+                AccountDeleteMarkerState::Missing
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // Suspicious stays fail-closed and untouched.
+        let (dir, inner, _clock, _events) = imported_core("delete-local-suspicious");
+        let marker = inner.account_delete_marker_path().expect("path");
+        std::fs::create_dir(&marker).unwrap();
+        assert_eq!(
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: false,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert!(marker.is_dir());
+        assert!(dir.join(KEYSTORE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_status_legacy_markers_are_local_unconfirmed() {
+        let (dir, inner, _clock, _events) = imported_core("delete-status-legacy");
+        let mock = Arc::new(MockHttp::new());
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::LegacyIntent)
+            .expect("legacy intent");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let response = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect("legacy intent status");
+        assert_eq!(response.phase, AccountDeletePhase::Unconfirmed);
+        assert_eq!(response.task_id, None);
+        assert_eq!(response.accepted_at, None);
+        assert_eq!(response.updated_at, None);
+        assert_eq!(response.completed_at, None);
+        assert!(mock.requests().is_empty(), "legacy must not touch the network");
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent)
+        );
+        assert!(dir.join(KEYSTORE_FILE).exists());
+
+        state
+            .inner
+            .write_account_delete_marker(&AccountDeleteMarker::LegacyAccepted {
+                task_id: "legacy-task".into(),
+                accepted_at: 55,
+            })
+            .expect("legacy accepted");
+        let response = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect("legacy accepted status");
+        assert_eq!(response.phase, AccountDeletePhase::Unconfirmed);
+        assert_eq!(response.task_id.as_deref(), Some("legacy-task"));
+        assert_eq!(response.accepted_at, Some(55));
+        assert_eq!(response.updated_at, None);
+        assert_eq!(response.completed_at, None);
+        assert!(mock.requests().is_empty());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted {
+                task_id: "legacy-task".into(),
+                accepted_at: 55,
+            })
+        );
+        assert!(dir.join(KEYSTORE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_status_polls_locked_without_service_and_preserves_marker() {
+        let (dir, inner, _clock, _events) = imported_core("delete-status-locked");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Accepted {
+                address: address.clone(),
+                nonce: nonce.clone(),
+                task_id: "task-9".into(),
+                accepted_at: 7,
+            })
+            .expect("accepted");
+        clear_messaging_slot(&inner);
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let mock = Arc::new(MockHttp::new());
+        mock.push(
+            200,
+            br#"{"status":"pending","acceptedAt":10,"updatedAt":20}"#.to_vec(),
+        );
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        let boundaries_before = lock(&inner.open_ready_boundaries).len();
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let response = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect("status while locked");
+        assert_eq!(response.phase, AccountDeletePhase::Pending);
+        assert_eq!(response.task_id.as_deref(), Some("task-9"));
+        assert_eq!(response.accepted_at, Some(10));
+        assert_eq!(response.updated_at, Some(20));
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, HttpMethod::Post);
+        assert!(requests[0].url.ends_with("/v1/account/delete/status"));
+        assert!(requests[0].bearer.is_none());
+        let body = String::from_utf8(requests[0].body.clone().unwrap_or_default()).unwrap();
+        assert!(body.contains(&address));
+        assert!(body.contains(&nonce));
+        assert!(body.contains("\"address\""));
+        assert!(body.contains("\"nonce\""));
+        assert_eq!(lock(&state.inner.open_ready_boundaries).len(), boundaries_before);
+        assert!(lock(&state.inner.messaging).is_none());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address,
+                nonce,
+                task_id: "task-9".into(),
+                accepted_at: 7,
+            })
+        );
+        assert!(dir.join(KEYSTORE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_status_done_writes_confirmed_erases_and_clears_both_markers() {
+        let (dir, inner, _clock, _events) = imported_core("delete-status-done");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Accepted {
+                address: address.clone(),
+                nonce: nonce.clone(),
+                task_id: "task-9".into(),
+                accepted_at: 7,
+            })
+            .expect("accepted");
+        write_marker_file(&dir, None, 4409);
+        write_file(&dir.join(SETTINGS_FILE), br#"{"theme":"dark"}"#);
+        clear_messaging_slot(&inner);
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let mock = Arc::new(MockHttp::new());
+        mock.push(
+            200,
+            br#"{"status":"done","acceptedAt":10,"updatedAt":20,"completedAt":30}"#.to_vec(),
+        );
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let response = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect("status done");
+        assert_eq!(response.phase, AccountDeletePhase::Done);
+        assert_eq!(response.task_id.as_deref(), Some("task-9"));
+        assert_eq!(response.accepted_at, Some(10));
+        assert_eq!(response.updated_at, Some(20));
+        assert_eq!(response.completed_at, Some(30));
+        assert_eq!(mock.requests().len(), 1);
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        assert!(!dir.join(MESSAGES_DB_FILE).exists());
+        assert!(!dir.join(SETTINGS_FILE).exists());
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_status_done_from_intent_uses_optional_task_id() {
+        let (dir, inner, _clock, _events) = imported_core("delete-status-intent-done");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address: address.clone(),
+                nonce: nonce.clone(),
+            })
+            .expect("intent");
+        clear_messaging_slot(&inner);
+        let mock = Arc::new(MockHttp::new());
+        mock.push(
+            200,
+            br#"{"status":"done","acceptedAt":10,"updatedAt":20}"#.to_vec(),
+        );
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let response = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect("intent done");
+        assert_eq!(response.phase, AccountDeletePhase::Done);
+        assert_eq!(response.task_id, None);
+        assert_eq!(response.accepted_at, Some(10));
+        assert_eq!(response.updated_at, Some(20));
+        assert_eq!(response.completed_at, None);
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_status_confirmed_failure_keeps_markers_and_retries_locally() {
+        let (dir, inner, _clock, _events) = imported_core("delete-status-confirmed-retry");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Confirmed {
+                address: address.clone(),
+                nonce: nonce.clone(),
+                task_id: Some("task-9".into()),
+                accepted_at: 10,
+                updated_at: 20,
+                completed_at: Some(30),
+            })
+            .expect("confirmed");
+        write_marker_file(&dir, None, 4409);
+        clear_messaging_slot(&inner);
+        // Force the local erase to fail after the keystore wipe by making the
+        // database path an unremovable non-empty directory.
+        let db = dir.join(MESSAGES_DB_FILE);
+        let _ = std::fs::remove_file(&db);
+        std::fs::create_dir(&db).unwrap();
+        write_file(&db.join("blocker.bin"), b"x");
+        let mock = Arc::new(MockHttp::new());
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let error = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect_err("erase failure");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(matches!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. })
+        ));
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "failed erase keeps both markers"
+        );
+        assert!(mock.requests().is_empty(), "no server poll for Confirmed");
+
+        std::fs::remove_dir_all(&db).unwrap();
+        let response = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect("local retry succeeds");
+        assert_eq!(response.phase, AccountDeletePhase::Done);
+        assert_eq!(response.task_id.as_deref(), Some("task-9"));
+        assert_eq!(response.accepted_at, Some(10));
+        assert_eq!(response.updated_at, Some(20));
+        assert_eq!(response.completed_at, Some(30));
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(mock.requests().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_under_4409_gate_uses_marker_guard_and_direct_begin() {
+        // Valid marker + unlocked vault + 4409 gate: allowed, no service/DB/WS.
+        let (dir, inner, _clock, _events) = imported_core("delete-gate-direct-begin");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address: address.clone(),
+                nonce: nonce.clone(),
+            })
+            .expect("intent");
+        write_marker_file(&dir, None, 4409);
+        clear_messaging_slot(&inner);
+        let boundaries_before = lock(&inner.open_ready_boundaries).len();
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(state.guard_account_delete().is_ok());
+        let outcome = state
+            .inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            })
+            .expect("direct preflight");
+        match outcome {
+            AccountDeleteOutcome::Direct {
+                address: out_address,
+                nonce: out_nonce,
+            } => {
+                assert_eq!(out_address, address);
+                assert_eq!(out_nonce, nonce);
+            }
+            other => panic!("expected Direct under 4409, got {other:?}"),
+        }
+        assert_eq!(
+            lock(&state.inner.open_ready_boundaries).len(),
+            boundaries_before
+        );
+        assert!(lock(&state.inner.messaging).is_none());
+        assert!(!state.inner.session().expect("session").network_enabled());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent {
+                address: address.clone(),
+                nonce: nonce.clone(),
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Missing marker under 4409: FORBIDDEN.
+        let (dir, inner, _clock, _events) = imported_core("delete-gate-missing");
+        write_marker_file(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            state.guard_account_delete().unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            state
+                .inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Locked vault + valid marker under 4409: VAULT_LOCKED.
+        let (dir, inner, _clock, _events) = imported_core("delete-gate-locked");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address,
+                nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+            })
+            .expect("intent");
+        write_marker_file(&dir, None, 4409);
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            state.guard_account_delete().unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        assert_eq!(
+            state
+                .inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::VaultLocked
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Suspicious marker under 4409: INTERNAL, marker untouched.
+        let (dir, inner, _clock, _events) = imported_core("delete-gate-suspicious");
+        let marker = inner.account_delete_marker_path().expect("path");
+        std::fs::create_dir(&marker).unwrap();
+        write_marker_file(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            state.guard_account_delete().unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert!(marker.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_direct_under_4409_submits_via_tls_without_service() {
+        let (dir, inner, _clock, _events) = imported_core("delete-direct-tls");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address: address.clone(),
+                nonce: nonce.clone(),
+            })
+            .expect("intent");
+        write_marker_file(&dir, None, 4409);
+        clear_messaging_slot(&inner);
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let credential = RefreshCredential {
+            token: Zeroizing::new("refresh-1".into()),
+            address: address.clone(),
+            refresh_expires_at: 4_000_000_000_000,
+        };
+        tokens.store(credential.encode().as_str()).expect("token");
+        *lock(&inner.test_tokens) = Some(Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>);
+        let mock = Arc::new(MockHttp::new());
+        let refresh_body = format!(
+            "{{\"address\":\"{}\",\"accessToken\":\"access-1\",\"accessExpiresAt\":4000000000000,\"refreshToken\":\"refresh-2\",\"refreshExpiresAt\":4000000000000}}",
+            address
+        );
+        mock.push(200, refresh_body.into_bytes());
+        let challenge = base64url_encode(&[9u8; 32]);
+        let challenge_body = format!(
+            "{{\"challengeId\":\"ch-1\",\"challenge\":\"{}\",\"purpose\":\"delete\"}}",
+            challenge
+        );
+        mock.push(200, challenge_body.into_bytes());
+        let delete_body = format!(
+            "{{\"taskId\":\"task-direct\",\"acceptedAt\":123,\"nonce\":\"{}\"}}",
+            nonce
+        );
+        mock.push(200, delete_body.into_bytes());
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        let boundaries_before = lock(&inner.open_ready_boundaries).len();
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let response = tauri::async_runtime::block_on(state.account_delete(
+            AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            },
+        ))
+        .expect("direct delete acceptance");
+        assert_eq!(response.task_id.as_deref(), Some("task-direct"));
+        assert_eq!(response.accepted_at, Some(123));
+        assert_eq!(response.already_accepted, None);
+        assert_eq!(response.nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address,
+                nonce: nonce.clone(),
+                task_id: "task-direct".into(),
+                accepted_at: 123,
+            })
+        );
+        assert!(dir.join(KEYSTORE_FILE).exists(), "acceptance must not erase");
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(!state.inner.session().expect("session").network_enabled());
+        assert!(lock(&state.inner.messaging).is_none());
+        assert_eq!(
+            lock(&state.inner.open_ready_boundaries).len(),
+            boundaries_before,
+            "direct delete must not open a messaging service/DB"
+        );
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].url.ends_with("/v1/auth/refresh"));
+        assert!(requests[0].bearer.is_none());
+        assert!(requests[1].url.ends_with("/v1/auth/challenge"));
+        assert!(requests[1].bearer.is_none());
+        assert!(requests[2].url.ends_with("/v1/account/delete"));
+        assert_eq!(
+            requests[2].bearer.as_deref().map(String::as_str),
+            Some("access-1")
+        );
+        let refreshed = tokens.load().expect("load").expect("stored");
+        assert!(refreshed.contains("refresh-2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_marker_online_retry_writes_new_intent_before_offline_return() {
+        let (dir, inner, _clock, _events) = imported_core("delete-legacy-retry-offline");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::LegacyAccepted {
+                task_id: "legacy-task".into(),
+                accepted_at: 55,
+            })
+            .expect("legacy accepted");
+        assert!(!inner.session().expect("session").network_enabled());
+        assert_eq!(
+            inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: true,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Network
+        );
+        let expected_address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        match inner.read_account_delete_marker() {
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { address, nonce }) => {
+                assert_eq!(address, expected_address);
+                assert!(canonical_delete_nonce(&nonce).is_some());
+            }
+            other => panic!("legacy retry must write a new Intent marker: {other:?}"),
+        }
+        assert!(dir.join(KEYSTORE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_marker_blocks_session_login_and_onboarding_whitelist() {
+        let (dir, inner, _clock, _events) = imported_core("delete-session-login-block");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::LegacyIntent)
+            .expect("marker");
+        clear_messaging_slot(&inner);
+        let boundaries_before = lock(&inner.open_ready_boundaries).len();
+        assert_eq!(
+            inner.session_login_preflight().unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).len(),
+            boundaries_before
+        );
+        assert!(lock(&inner.messaging).is_none());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent)
+        );
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            state.guard_invalidation_onboarding().unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suspicious_marker_recovery_without_keystore_leaves_4409_marker_untouched() {
+        let dir = temp_dir("delete-suspicious-keep-4409");
+        let inner = test_core(dir.clone());
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        write_marker_file(&dir, None, 4409);
+        let marker = inner.account_delete_marker_path().expect("path");
+        std::fs::create_dir(&marker).unwrap();
+        inner.cleanup_residual_account_data();
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(
+            !inner.gate.erase_latched(),
+            "complete recovery releases the storage erase latch"
+        );
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!db.exists(), "residual cleanup still clears account data");
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "suspicious recovery must not remove the 4409 marker"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn suspicious_marker_recovery_stays_latched_when_push_intent_reset_fails() {
+        let dir = temp_dir("delete-suspicious-reset-push-fail");
+        let inner = test_core(dir.clone());
+        write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        write_marker_file(&dir, None, 4409);
+        let marker = inner.account_delete_marker_path().expect("path");
+        std::fs::create_dir(&marker).unwrap();
+        inner.fail_reset_push_intent.store(true, Ordering::SeqCst);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        state.inner.invalidation.pending.store(true, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .terminal_close_code
+            .store(4409, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .cleanup_pending
+            .store(true, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .cleanup_attempted
+            .store(true, Ordering::SeqCst);
+        let epoch_before = state
+            .inner
+            .invalidation
+            .recovery_epoch
+            .load(Ordering::SeqCst);
+        state.inner.cleanup_residual_account_data();
+        assert!(
+            state.inner.erase_failed.load(Ordering::SeqCst),
+            "a failed push-intent reset must keep the app latched"
+        );
+        assert!(state.inner.invalidation.pending.load(Ordering::SeqCst));
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .terminal_close_code
+                .load(Ordering::SeqCst),
+            4409
+        );
+        assert!(
+            state
+                .inner
+                .invalidation
+                .cleanup_pending
+                .load(Ordering::SeqCst)
+        );
+        assert!(
+            state
+                .inner
+                .invalidation
+                .cleanup_attempted
+                .load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .recovery_epoch
+                .load(Ordering::SeqCst),
+            epoch_before,
+            "the invalidation success branch must not run"
+        );
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(marker.is_dir());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert_eq!(
+            state.guard_invalidation_onboarding().unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            state
+                .inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            state
+                .inner
+                .commit(VaultCommitRequest {
+                    confirm: Vec::new(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suspicious_marker_recovery_stays_latched_when_kernel_push_state_clear_fails() {
+        let dir = temp_dir("delete-suspicious-clear-kernel-fail");
+        let inner = test_core(dir.clone());
+        write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        write_marker_file(&dir, None, 4409);
+        let marker = inner.account_delete_marker_path().expect("path");
+        std::fs::create_dir(&marker).unwrap();
+        inner
+            .fail_erase_vault_credentials
+            .store(true, Ordering::SeqCst);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        state.inner.invalidation.pending.store(true, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .terminal_close_code
+            .store(4409, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .cleanup_pending
+            .store(true, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .cleanup_attempted
+            .store(true, Ordering::SeqCst);
+        let epoch_before = state
+            .inner
+            .invalidation
+            .recovery_epoch
+            .load(Ordering::SeqCst);
+        state.inner.cleanup_residual_account_data();
+        assert!(
+            state.inner.erase_failed.load(Ordering::SeqCst),
+            "a failed kernel push-state clear must keep the app latched"
+        );
+        assert!(state.inner.invalidation.pending.load(Ordering::SeqCst));
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .terminal_close_code
+                .load(Ordering::SeqCst),
+            4409
+        );
+        assert!(
+            state
+                .inner
+                .invalidation
+                .cleanup_pending
+                .load(Ordering::SeqCst)
+        );
+        assert!(
+            state
+                .inner
+                .invalidation
+                .cleanup_attempted
+                .load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .recovery_epoch
+                .load(Ordering::SeqCst),
+            epoch_before,
+            "the invalidation success branch must not run"
+        );
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(marker.is_dir());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert_eq!(
+            state.guard_invalidation_onboarding().unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            state
+                .inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            state
+                .inner
+                .commit(VaultCommitRequest {
+                    confirm: Vec::new(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suspicious_marker_recovery_stays_latched_when_wipe_pending_reset_fails() {
+        let dir = temp_dir("delete-suspicious-wipe-reset-fail");
+        let inner = test_core(dir.clone());
+        write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        write_marker_file(&dir, None, 4409);
+        let keystore = dir.join(KEYSTORE_FILE);
+        write_file(&with_suffix(&keystore, ".wipe-pending"), b"wipe");
+        let marker = inner.account_delete_marker_path().expect("path");
+        std::fs::create_dir(&marker).unwrap();
+        inner.fail_reset_push_intent.store(true, Ordering::SeqCst);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        state.inner.invalidation.pending.store(true, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .terminal_close_code
+            .store(4409, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .cleanup_pending
+            .store(true, Ordering::SeqCst);
+        state
+            .inner
+            .invalidation
+            .cleanup_attempted
+            .store(true, Ordering::SeqCst);
+        let epoch_before = state
+            .inner
+            .invalidation
+            .recovery_epoch
+            .load(Ordering::SeqCst);
+        state.inner.cleanup_residual_account_data();
+        assert!(state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(state.inner.invalidation.pending.load(Ordering::SeqCst));
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .terminal_close_code
+                .load(Ordering::SeqCst),
+            4409
+        );
+        assert!(
+            state
+                .inner
+                .invalidation
+                .cleanup_pending
+                .load(Ordering::SeqCst)
+        );
+        assert!(
+            state
+                .inner
+                .invalidation
+                .cleanup_attempted
+                .load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .recovery_epoch
+                .load(Ordering::SeqCst),
+            epoch_before,
+            "the invalidation success branch must not run"
+        );
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(marker.is_dir());
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert_eq!(
+            state
+                .inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn residual_cleanup_preserves_4409_marker_when_latched() {
+        let dir = temp_dir("residual-4409-latched");
+        let inner = test_core(dir.clone());
+        write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        write_marker_file(&dir, None, 4409);
+        inner.erase_failed.store(true, Ordering::SeqCst);
+        inner.fail_reset_push_intent.store(true, Ordering::SeqCst);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        state.inner.cleanup_residual_account_data();
+        assert!(state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(state.inner.gate.erase_latched());
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "a latched cleanup must preserve the 4409 marker"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn residual_cleanup_preserves_4409_marker_when_incomplete() {
+        let dir = temp_dir("residual-4409-incomplete");
+        let inner = test_core(dir.clone());
+        std::fs::create_dir(dir.join(MESSAGES_DB_FILE)).unwrap();
+        write_marker_file(&dir, None, 4409);
+        inner.erase_failed.store(true, Ordering::SeqCst);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        state.inner.cleanup_residual_account_data();
+        assert!(state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(state.inner.gate.erase_latched());
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "an incomplete cleanup must preserve the 4409 marker"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_wipe_preserves_account_delete_marker_and_status_works_without_vault() {
+        let (dir, inner, _clock, _events) = imported_core("delete-duress-preserve");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS_PASSWORD.to_string(),
+            })
+            .expect("duress");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Accepted {
+                address: address.clone(),
+                nonce: nonce.clone(),
+                task_id: "task-duress".into(),
+                accepted_at: 7,
+            })
+            .expect("accepted");
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(
+            inner.unlock(DURESS_PASSWORD).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address: address.clone(),
+                nonce: nonce.clone(),
+                task_id: "task-duress".into(),
+                accepted_at: 7,
+            })
+        );
+        let mock = Arc::new(MockHttp::new());
+        mock.push(
+            200,
+            br#"{"status":"pending","acceptedAt":10,"updatedAt":20}"#.to_vec(),
+        );
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let response = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect("status after duress wipe");
+        assert_eq!(response.phase, AccountDeletePhase::Pending);
+        assert_eq!(response.task_id.as_deref(), Some("task-duress"));
+        assert_eq!(mock.requests().len(), 1);
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address,
+                nonce,
+                task_id: "task-duress".into(),
+                accepted_at: 7,
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_status_suspicious_marker_fails_closed() {
+        let (dir, inner, _clock, _events) = imported_core("delete-status-suspicious");
+        let marker = inner.account_delete_marker_path().expect("path");
+        std::fs::create_dir(&marker).unwrap();
+        let mock = Arc::new(MockHttp::new());
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            tauri::async_runtime::block_on(state.account_delete_status())
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert!(marker.is_dir());
+        assert!(mock.requests().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn account_delete_confirmed_under_4409_erases_and_clears_both_markers() {
+        let (dir, inner, _clock, _events) = imported_core("delete-gate-confirmed");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Confirmed {
+                address: address.clone(),
+                nonce: nonce.clone(),
+                task_id: Some("task-9".into()),
+                accepted_at: 10,
+                updated_at: 20,
+                completed_at: Some(30),
+            })
+            .expect("confirmed");
+        write_marker_file(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(state.guard_account_delete().is_ok());
+        let outcome = state
+            .inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            })
+            .expect("confirmed local erase");
+        match outcome {
+            AccountDeleteOutcome::Local(response) => {
+                assert_eq!(response.task_id.as_deref(), Some("task-9"));
+                assert_eq!(response.accepted_at, Some(10));
+                assert_eq!(response.already_accepted, Some(true));
+                assert_eq!(response.nonce.as_deref(), Some(nonce.as_str()));
+            }
+            other => panic!("expected Local, got {other:?}"),
+        }
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

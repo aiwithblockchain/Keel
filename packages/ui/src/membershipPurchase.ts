@@ -49,6 +49,48 @@ import {
 
 export { PENDING_DRAIN_RETRY_DELAYS_MS } from "./membershipState.ts";
 
+/** Redacted IAP diagnostics: stage names, enums, booleans, counts and ms. */
+function iapLog(message: string): void {
+  try {
+    console.log(`[keel] iap ${message}`);
+  } catch {
+    // Logging must never affect purchase or confirmation state.
+  }
+}
+
+function iapSafeCode(code: string): string {
+  const known = new Set([
+    "INVALID_INPUT",
+    "VAULT_UNINITIALIZED",
+    "VAULT_LOCKED",
+    "AUTH_FAILED",
+    "AUTH_BACKOFF",
+    "BIOMETRIC_UNAVAILABLE",
+    "BIOMETRIC_CANCELLED",
+    "BIOMETRIC_KEY_INVALIDATED",
+    "BIOMETRIC_LOCKOUT",
+    "PUSH_UNAVAILABLE",
+    "NOTIFICATION_DENIED",
+    "NETWORK",
+    "MEMBERSHIP_REQUIRED",
+    "NOT_FOUND",
+    "FORBIDDEN",
+    "RATE_LIMITED",
+    "CONFLICT",
+    "MEDIA_TOO_LARGE",
+    "MEDIA_FORMAT_UNSUPPORTED",
+    "MEDIA_EXPIRED",
+    "MEMBERSHIP_CONFLICT",
+    "APPSTORE_UNAVAILABLE",
+    "INTERNAL",
+  ]);
+  return known.has(code) ? code : "INTERNAL";
+}
+
+function iapErrorCode(error: unknown): string {
+  return iapSafeCode(membershipErrorCode(error));
+}
+
 /**
  * Purchase/restore flow orchestration and the shared membership controller.
  *
@@ -325,17 +367,29 @@ async function submitOne(
   retryAfterMs?: number;
 }> {
   const submit = requireSubmit(core);
+  const origin = context?.origin ?? "manual";
+  const kind = context?.kind ?? "none";
+  iapLog(`stage=js_submit_begin origin=${origin} kind=${kind}`);
   try {
     const status =
       context === undefined
         ? await submit(request)
         : await submit(request, context);
+    iapLog(`stage=js_submit_ok origin=${origin}`);
     return { status, pendingConfirmation: false };
   } catch (error) {
-    if (isPermanentMembershipError(error)) {
+    const permanent = isPermanentMembershipError(error);
+    const code = iapErrorCode(error);
+    if (permanent) {
+      iapLog(
+        `stage=js_submit_err permanent=true code=${code} pending_confirmation=false retry_ms=0`,
+      );
       throw error;
     }
     const retryAfterMs = membershipRetryAfterMs(error);
+    iapLog(
+      `stage=js_submit_err permanent=false code=${code} pending_confirmation=true retry_ms=${retryAfterMs ?? 0}`,
+    );
     events?.onRetryable?.(error, { retryAfterMs });
     return {
       status: null,
@@ -410,9 +464,13 @@ export async function purchaseMembershipPlan(
     };
     const issued: AppAccountTokenResponse = await token();
     let outcome: Awaited<ReturnType<PurchaseAdapter["purchase"]>>;
+    const purchaseStartedAt = Date.now();
     try {
       outcome = await purchases.purchase(productId, issued.token);
     } catch (error) {
+      iapLog(
+        `stage=js_purchase_result result=failed elapsed_ms=${Date.now() - purchaseStartedAt} plan=${plan}`,
+      );
       // StoreKit/payment failures use the dedicated retryable purchase copy;
       // no server call or local entitlement change happens here.
       throw new MembershipFlowError(
@@ -420,6 +478,9 @@ export async function purchaseMembershipPlan(
         membershipRetryAfterMs(error),
       );
     }
+    iapLog(
+      `stage=js_purchase_result result=${outcome.result} elapsed_ms=${Date.now() - purchaseStartedAt} plan=${plan}`,
+    );
     if (outcome.result === "cancelled") {
       return { result: "cancelled" };
     }
@@ -489,6 +550,8 @@ async function drainPending(
       )),
     origin: confirm ? "auto" : "manual",
   };
+  const drainOrigin = context.origin ?? "manual";
+  iapLog(`stage=js_drain_items count=${pending.length} origin=${drainOrigin}`);
   const seen = new Set<string>();
   let submitted = 0;
   let pendingConfirmation = false;
@@ -503,6 +566,7 @@ async function drainPending(
     if (autoDrain?.shouldSkip(transactionId)) {
       continue;
     }
+    iapLog(`stage=js_drain_submit origin=${drainOrigin}`);
     try {
       const outcome = await submitOne(
         deps.core,
@@ -521,6 +585,9 @@ async function drainPending(
         throw error;
       }
       const code = membershipErrorCode(error);
+      iapLog(
+        `stage=${drainOrigin === "auto" ? "js_auto_drain_permanent" : "js_manual_drain_permanent"} code=${iapSafeCode(code)}`,
+      );
       autoDrain?.recordPermanentFailure(transactionId, code);
       if (errorCode === undefined) {
         errorCode = code;
@@ -1116,6 +1183,10 @@ export class MembershipController {
 
   /** Session-scoped dedupe for automatic background StoreKit drains. */
   shouldSkipAutoDrainTransaction(transactionId: string): boolean {
+    if (this.#flowBusy) {
+      iapLog("stage=js_auto_drain_skipped reason=manual_flow");
+      return true;
+    }
     const id = transactionId.trim();
     return id.length > 0 && this.#autoDrainRejected.has(id);
   }
@@ -1124,6 +1195,7 @@ export class MembershipController {
     if (code !== "INVALID_INPUT" && code !== "MEMBERSHIP_CONFLICT") {
       return;
     }
+    iapLog(`stage=js_auto_drain_permanent code=${iapSafeCode(code)}`);
     const id = transactionId.trim();
     if (id.length > 0) {
       this.#autoDrainRejected.add(id);
@@ -1157,6 +1229,14 @@ export class MembershipController {
       }
       this.handlePendingEvent();
     }
+    const action = outcome.errorCode
+      ? "refresh"
+      : outcome.pendingConfirmation || outcome.submitted > 0
+        ? "confirming"
+        : "none";
+    iapLog(
+      `stage=js_drain_outcome submitted=${outcome.submitted} pending=${outcome.pendingConfirmation} error_code=${outcome.errorCode ? iapSafeCode(outcome.errorCode) : "none"} action=${action}`,
+    );
   }
 
   /**
@@ -1289,6 +1369,7 @@ export class MembershipController {
         origin: "local",
       });
       const context = defaultContext(kind, targetProductId, fromEntitlement);
+      let retryableErrorCode: string | undefined;
       const outcome = await purchaseMembershipPlan(plan, {
         core: this.#core,
         platform: { purchases: this.#platform.purchases },
@@ -1305,6 +1386,8 @@ export class MembershipController {
             ) {
               return;
             }
+            const fromPhase = (store.operation as MembershipOperation | null)?.phase ?? "none";
+            iapLog("stage=js_on_verified to=confirming");
             store.updateOperation({
               phase: "CONFIRMING",
               kind,
@@ -1312,9 +1395,13 @@ export class MembershipController {
               targetProductId,
               origin: "local",
             });
+            iapLog(
+              `stage=js_operation_phase from=${fromPhase} to=CONFIRMING reason=verified`,
+            );
             this.startQuickPolling();
           },
           onRetryable: (error) => {
+            retryableErrorCode = iapErrorCode(error);
             if (
               store.epoch !== epoch ||
               generation !== this.#sessionGeneration
@@ -1356,6 +1443,7 @@ export class MembershipController {
         return outcome;
       }
       if (outcome.pendingConfirmation) {
+        const fromPhase = (store.operation as MembershipOperation | null)?.phase ?? "none";
         store.updateOperation({
           phase: "CONFIRMING",
           origin: "local",
@@ -1363,10 +1451,28 @@ export class MembershipController {
             ? { retryAfterMs: outcome.retryAfterMs }
             : {}),
         });
+        iapLog(
+          `stage=js_operation_phase from=${fromPhase} to=CONFIRMING reason=pending_confirmation`,
+        );
         if (!this.#poll) {
           this.startQuickPolling();
         }
-        void this.loadPendingSummary("refresh");
+        const confirmingOperation = store.operation as MembershipOperation | null;
+        const summary = await this.loadPendingSummary("refresh");
+        if (
+          typeof this.#platform.purchases?.pendingMembership === "function" &&
+          summary !== null &&
+          summary.pending === false &&
+          !summary.lastError
+        ) {
+          this.#settleRetryableWithoutPending(
+            confirmingOperation,
+            epoch,
+            generation,
+            retryableErrorCode,
+            "purchase",
+          );
+        }
         return outcome;
       }
       if (outcome.status) {
@@ -1388,6 +1494,8 @@ export class MembershipController {
       if (store.epoch !== epoch || generation !== this.#sessionGeneration) {
         return null;
       }
+      const fromPhase = (store.operation as MembershipOperation | null)?.phase ?? "none";
+      const beforeTop = membershipTopState(store, this.#now());
       this.stopQuickPolling();
       store.clearOperation();
       const code = membershipErrorCode(failure);
@@ -1400,6 +1508,15 @@ export class MembershipController {
           scope: "purchase",
           code,
         });
+      }
+      iapLog(
+        `stage=js_operation_phase from=${fromPhase} to=none reason=permanent_error code=${iapSafeCode(code)}`,
+      );
+      const afterTop = membershipTopState(store, this.#now());
+      if (beforeTop !== afterTop) {
+        iapLog(
+          `stage=ui_state old=${beforeTop} new=${afterTop} reason=permanent_error`,
+        );
       }
       // Authoritative refresh: a failed switch keeps the old PLUS snapshot.
       void this.refreshNow().finally(() => this.#reconcile());
@@ -1465,6 +1582,7 @@ export class MembershipController {
     });
     try {
       const context = defaultContext("restore", undefined, "free");
+      let retryableErrorCode: string | undefined;
       const outcome = await restoreMembershipPurchases({
         core: this.#core,
         platform: { purchases: this.#platform.purchases },
@@ -1480,15 +1598,21 @@ export class MembershipController {
             ) {
               return;
             }
+            const fromPhase = (store.operation as MembershipOperation | null)?.phase ?? "none";
+            iapLog("stage=js_on_verified to=confirming kind=restore");
             store.updateOperation({
               phase: "CONFIRMING",
               kind: "restore",
               fromEntitlement: "free",
               origin: "local",
             });
+            iapLog(
+              `stage=js_operation_phase from=${fromPhase} to=CONFIRMING reason=verified kind=restore`,
+            );
             this.startQuickPolling();
           },
           onRetryable: (error) => {
+            retryableErrorCode = iapErrorCode(error);
             if (
               store.epoch !== epoch ||
               generation !== this.#sessionGeneration
@@ -1511,6 +1635,7 @@ export class MembershipController {
         return outcome;
       }
       if (outcome.pendingConfirmation) {
+        const fromPhase = (store.operation as MembershipOperation | null)?.phase ?? "none";
         store.updateOperation({
           phase: "CONFIRMING",
           kind: "restore",
@@ -1520,10 +1645,28 @@ export class MembershipController {
             ? { retryAfterMs: outcome.retryAfterMs }
             : {}),
         });
+        iapLog(
+          `stage=js_operation_phase from=${fromPhase} to=CONFIRMING reason=pending_confirmation kind=restore`,
+        );
         if (!this.#poll) {
           this.startQuickPolling();
         }
-        void this.loadPendingSummary("refresh");
+        const confirmingOperation = store.operation as MembershipOperation | null;
+        const summary = await this.loadPendingSummary("refresh");
+        if (
+          typeof this.#platform.purchases?.pendingMembership === "function" &&
+          summary !== null &&
+          summary.pending === false &&
+          !summary.lastError
+        ) {
+          this.#settleRetryableWithoutPending(
+            confirmingOperation,
+            epoch,
+            generation,
+            retryableErrorCode,
+            "restore",
+          );
+        }
         return outcome;
       }
       if (outcome.status) {
@@ -1583,12 +1726,24 @@ export class MembershipController {
       if (store.epoch !== epoch || generation !== this.#sessionGeneration) {
         return null;
       }
+      const fromPhase = (store.operation as MembershipOperation | null)?.phase ?? "none";
+      const beforeTop = membershipTopState(store, this.#now());
       this.stopQuickPolling();
       store.clearOperation();
+      const code = membershipErrorCode(failure);
       store.setError({
         scope: "restore",
-        code: membershipErrorCode(failure),
+        code,
       });
+      iapLog(
+        `stage=js_operation_phase from=${fromPhase} to=none reason=permanent_error code=${iapSafeCode(code)} kind=restore`,
+      );
+      const afterTop = membershipTopState(store, this.#now());
+      if (beforeTop !== afterTop) {
+        iapLog(
+          `stage=ui_state old=${beforeTop} new=${afterTop} reason=permanent_error`,
+        );
+      }
       void this.refreshNow();
       return null;
     } finally {
@@ -2272,6 +2427,8 @@ export class MembershipController {
     banner: "welcome" | "restored" | "active" | null,
   ): void {
     const store = this.#store;
+    const fromPhase = (store.operation as MembershipOperation | null)?.phase ?? "none";
+    const beforeTop = membershipTopState(store, this.#now());
     this.#pendingCleared = null;
     store.clearOperation();
     this.stopQuickPolling();
@@ -2283,6 +2440,17 @@ export class MembershipController {
       store.setBanner(banner);
     }
     store.setNotice(null);
+    if (fromPhase !== "none") {
+      iapLog(
+        `stage=js_operation_phase from=${fromPhase} to=none reason=server_status`,
+      );
+    }
+    const afterTop = membershipTopState(store, this.#now());
+    if (beforeTop !== afterTop) {
+      iapLog(
+        `stage=ui_state old=${beforeTop} new=${afterTop} reason=server_status`,
+      );
+    }
   }
 
   #lastErrorIdentity(
@@ -2412,11 +2580,56 @@ export class MembershipController {
     void this.refreshNow();
   }
 
+  /**
+   * A retryable submit error normally means the shell durably staged a
+   * pending entry for replay. When the shell authoritatively reports no
+   * pending entry and no retained failure (store write failure, cap reached,
+   * invalid id or fail-closed supersede), staying in CONFIRMING would be a
+   * fake PROCESSING state with nothing to replay; settle with the existing
+   * generic failure copy instead. A null summary (read failure) never clears
+   * the operation.
+   */
+  #settleRetryableWithoutPending(
+    operation: MembershipOperation | null,
+    epoch: number,
+    generation: number,
+    errorCode: string | undefined,
+    scope: "purchase" | "restore",
+  ): void {
+    if (
+      !operation ||
+      operation.phase !== "CONFIRMING" ||
+      operation.origin !== "local" ||
+      this.#store.epoch !== epoch ||
+      generation !== this.#sessionGeneration ||
+      this.#store.operation !== operation
+    ) {
+      return;
+    }
+    const fromPhase = operation.phase;
+    const beforeTop = membershipTopState(this.#store, this.#now());
+    this.stopQuickPolling();
+    this.#store.clearOperation();
+    const code = iapSafeCode(errorCode ?? "INTERNAL");
+    this.#store.setError({ scope, code });
+    iapLog(
+      `stage=js_operation_phase from=${fromPhase} to=none reason=no_pending_error code=${code}`,
+    );
+    const afterTop = membershipTopState(this.#store, this.#now());
+    if (beforeTop !== afterTop) {
+      iapLog(
+        `stage=ui_state old=${beforeTop} new=${afterTop} reason=no_pending_error`,
+      );
+    }
+  }
+
   #finalizeClearedPending(
     operation: MembershipOperation,
     failureCode: PendingMembershipErrorCode | undefined,
   ): void {
     this.#pendingCleared = null;
+    const fromPhase = operation.phase;
+    const beforeTop = membershipTopState(this.#store, this.#now());
     const snapshot = this.#store.getSnapshot();
     if (snapshot && membershipPhase(snapshot, this.#now()) === "active") {
       if (
@@ -2432,6 +2645,15 @@ export class MembershipController {
         }
         this.#store.clearOperation();
         this.stopQuickPolling();
+        iapLog(
+          `stage=js_operation_phase from=${fromPhase} to=none reason=pending_cleared`,
+        );
+        const afterTop = membershipTopState(this.#store, this.#now());
+        if (beforeTop !== afterTop) {
+          iapLog(
+            `stage=ui_state old=${beforeTop} new=${afterTop} reason=pending_cleared`,
+          );
+        }
       } else {
         this.#completeOperationSuccess(
           operation.kind === "restore" ? "restore" : "purchase",
@@ -2449,6 +2671,15 @@ export class MembershipController {
     }
     this.#store.clearOperation();
     this.stopQuickPolling();
+    iapLog(
+      `stage=js_operation_phase from=${fromPhase} to=none reason=pending_cleared`,
+    );
+    const afterTop = membershipTopState(this.#store, this.#now());
+    if (beforeTop !== afterTop) {
+      iapLog(
+        `stage=ui_state old=${beforeTop} new=${afterTop} reason=pending_cleared`,
+      );
+    }
   }
 
   async #handlePendingCleared(

@@ -1,51 +1,65 @@
 /**
- * 账号删除异步任务执行器（契约 account-report-v1 §2.2/§2.3）。
- * `POST /v1/account/delete` 受理后只写 pending `deletion_jobs`；本模块由 cron
- * 调用，按受理时间处理最多 `ACCOUNT_DELETE_JOB_BATCH` 个到期任务：
- * - 先断开该地址的已认证 WS（`sessionReplaced`，失败不阻塞数据删除），随后吊销
- *   access/refresh token 与挑战，再删其余数据；
- * - 删除目录/会员、设备、消息与回执、请求、拉黑、序列计数、媒体元数据与 R2
- *   对象（`m/<mediaId>`、头像 `avatar_key`），StoreKit 交易账本与
- *   appAccountToken 映射也随账号删除，最后删 `accounts`；
- * - **保留**举报与访问日志（含 `reports/` 证据）、`app_store_notifications`
- *   （无地址、180 天自然过期）与 `deletion_jobs` 本身；
- * - 成功置 done；失败 attempts+1、记录 last_error 并保持 pending，退避
- *   `min(attempts × 5min, 60min)` 后在 7 天内持续重试，不设 attempts 上限；
- * - pending 超过 accepted_at+7d 置 failed；done/failed 再等一个 cron 周期
- *   （5 分钟宽限）后才清理，保证 failed 状态在下一轮前可观察。
+ * 账号删除异步任务执行器（契约 account-report-v1 §2.2/§2.3/§3）。
  *
- * 客户端在受理后已本地擦除、不轮询任务状态；客户端启动时**不自动重发**删除
- * 请求。受理失败或失联后的重试由用户在 UI 主动触发（重试删除 / 仅清本机数据），
- * 复用同一 nonce；服务端仅在同地址存在 pending 任务时幂等返回同一 taskId。
- * 因此**没有**状态查询端点。
+ * `POST /v1/account/delete` 受理后写 pending `deletion_jobs`，并在同一请求的
+ * `ctx.waitUntil` 中调用 `runClaimedJob` 立即推进；cron 每 5 分钟兜底：
+ * - 先回收租约过期的 `running`（置回 `pending`），再按 `updated_at + min(attempts×5min, 60min)`
+ *   选到期 `pending` 任务（每轮最多 `ACCOUNT_DELETE_JOB_BATCH` 个）；
+ * - claim：仅 `WHERE task_id=? AND status='pending'` 条件更新为 `running`，写
+ *   `lease_owner` / `lease_until`（15 分钟），`changes===1` 才执行；
+ * - 终态/失败更新都带 `status='running' AND lease_owner=?` 条件，绝不覆盖 `done`/`failed`；
+ *   失败 `attempts+1`、记录脱敏 `last_error`、退回 `pending` 继续退避重试，不设 attempts 上限；
+ * - 取消「pending 超 7 天转 failed」：active 任务持续重试直到成功；`failed` 仅保留运维/不可恢复
+ *   终态，不自动产生；
+ * - 仅清理 `done`/`failed` 且 `COALESCE(completed_at, updated_at, accepted_at)` 早于
+ *   30 天（`ACCOUNT_DELETE_RECEIPT_RETENTION_MS`）的回执；`pending`/`running` 永不按龄清理；
+ * - 删除顺序：先踢已认证 WS（`sessionReplaced`，best-effort）→ 吊销鉴权面（access /
+ *   refresh / refresh_rotations / challenges）→ 头像 R2 → 媒体 R2（≤1000 keys/批、限制并发，
+ *   失败抛错；确认 R2 删除成功后再删对应 D1 media_objects/media_tombstones）→ 消息/回执/
+ *   关系/设备/推送/StoreKit/会员/accounts → 全表补扫 → 残留校验（任一关键表仍有行则抛错重试）；
+ * - **保留**举报与访问日志（含 `reports/` 证据）、`app_store_notifications`（无地址、180 天
+ *   自然过期）与 `deletion_jobs` 本身。
  *
- * 媒体 R2 删除为 best-effort（行已删，对象最坏成为孤儿）；头像删除失败会令任务
- * 重试，保证账号真正清空。
+ * pending/running 期间通过 `isAccountDeleting` 供 auth/membership/ASSN/push 拦截。
  */
 import {
   ACCOUNT_DELETE_JOB_BATCH,
-  ACCOUNT_DELETE_RETENTION_MS,
+  ACCOUNT_DELETE_LEASE_MS,
+  ACCOUNT_DELETE_RECEIPT_RETENTION_MS,
   WS_HUB_NAME,
 } from "./config";
 import type { Env } from "./config";
 import { sha256Hex } from "./tokens";
 
-interface DeletionJobRow {
+export interface DeletionJobRow {
   task_id: string;
   address: string;
-  attempts: number;
+  nonce: string | null;
+  status: string;
+  accepted_at: number;
   updated_at: number | null;
+  completed_at: number | null;
+  attempts: number;
+  lease_until: number | null;
+  lease_owner: string | null;
+  last_error: string | null;
 }
 
 const DELETE_ROW_BATCH = 90;
+const R2_DELETE_BATCH = 1000;
+const R2_DELETE_CONCURRENCY = 4;
+const MEDIA_PAGE_SIZE = 1000;
 /** 失败退避：attempts × 5 分钟，封顶 1 小时。 */
 const RETRY_BASE_DELAY_MS = 5 * 60 * 1000;
 const RETRY_MAX_DELAY_MS = 60 * 60 * 1000;
-/** done/failed 清理相对 7 天保留期的宽限：先置 failed 并留一轮 cron 可观察。 */
-const RETENTION_PURGE_GRACE_MS = 5 * 60 * 1000;
 
 function attemptDelayMs(attempts: number): number {
   return Math.min(attempts * RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS);
+}
+
+function isDue(row: DeletionJobRow, now: number): boolean {
+  const anchor = row.updated_at ?? row.accepted_at ?? 0;
+  return anchor + attemptDelayMs(row.attempts) <= now;
 }
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -56,7 +70,22 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
-async function deleteFreshFamilies(env: Env, address: string): Promise<void> {
+/** 该地址是否存在 active（pending/running）删除任务；用于 pending 期间拦截。 */
+export async function isAccountDeleting(env: Env, address: string): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS found FROM deletion_jobs
+      WHERE address = ? AND status IN ('pending', 'running') LIMIT 1`,
+  )
+    .bind(address)
+    .first<{ found: number }>();
+  return row !== null;
+}
+
+/**
+ * 吊销地址鉴权面：refresh_rotations（按 family）→ refresh_tokens → access_tokens → challenges。
+ * 幂等；失败向上抛错（受理侧 fail-closed，worker 侧任务失败重试）。
+ */
+export async function revokeAuthTables(env: Env, address: string): Promise<void> {
   const families = await env.DB.prepare(
     "SELECT DISTINCT family_id FROM refresh_tokens WHERE address = ?",
   )
@@ -76,103 +105,112 @@ async function deleteFreshFamilies(env: Env, address: string): Promise<void> {
   await env.DB.prepare("DELETE FROM refresh_tokens WHERE address = ?")
     .bind(address)
     .run();
+  await env.DB.prepare("DELETE FROM access_tokens WHERE address = ?")
+    .bind(address)
+    .run();
+  await env.DB.prepare("DELETE FROM challenges WHERE address = ?")
+    .bind(address)
+    .run();
+}
+
+/** 批量删 R2：≤1000 keys/批、最多 4 批并发；任一批 reject 即抛错。 */
+async function deleteR2Keys(env: Env, keys: readonly string[]): Promise<void> {
+  const unique = [...new Set(keys)];
+  if (unique.length === 0) return;
+  const batches = chunk(unique, R2_DELETE_BATCH);
+  for (let index = 0; index < batches.length; index += R2_DELETE_CONCURRENCY) {
+    const wave = batches.slice(index, index + R2_DELETE_CONCURRENCY);
+    const results = await Promise.allSettled(
+      wave.map((batch) => env.MEDIA.delete(batch)),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        const reason: unknown = result.reason;
+        throw reason instanceof Error ? reason : new Error(String(reason));
+      }
+    }
+  }
+}
+
+async function deleteAvatarObjects(
+  env: Env,
+  address: string,
+  avatarKey: string | null,
+): Promise<void> {
+  const keys = new Set<string>();
+  // 只删本服务写入的 `avatars/` 前缀对象；其他形状跳过（不当通用 R2 删除器）。
+  if (avatarKey !== null && avatarKey.startsWith("avatars/")) {
+    keys.add(avatarKey);
+  }
+  // 旧头像 key 若按 `avatars/<address>.` 或 `avatars/<address>-` 命名，按前缀分页枚举一并清。
+  // 地址字符集不含 `.`/`-`，这两个前缀不会命中其他地址。
+  for (const prefix of [`avatars/${address}.`, `avatars/${address}-`]) {
+    let cursor: string | undefined;
+    for (;;) {
+      const options: R2ListOptions = { prefix, limit: 1000 };
+      if (cursor !== undefined) options.cursor = cursor;
+      const listed = await env.MEDIA.list(options);
+      for (const object of listed.objects) keys.add(object.key);
+      if (!listed.truncated || listed.cursor === undefined) break;
+      cursor = listed.cursor;
+    }
+  }
+  await deleteR2Keys(env, [...keys]);
 }
 
 async function deleteMessagesAndReceipts(env: Env, address: string): Promise<void> {
-  const ids = await env.DB.prepare(
-    "SELECT id FROM messages WHERE sender = ? OR recipient = ?",
-  )
-    .bind(address, address)
-    .all<{ id: string }>();
-
-  // 回执按发送方与关联消息 id 删除：既清自己发出的，也清别人发给自己消息的回执。
-  for (const batch of chunk(
-    ids.results.map((row) => row.id),
-    DELETE_ROW_BATCH,
-  )) {
-    const placeholders = batch.map(() => "?").join(", ");
+  // 不使用 `.all()` 全量取 id（行数受限）：每轮先删「本地址发出的回执 + 涉及本地址
+  // 消息的回执」，再删消息；循环直到消息无残留，最后补删一次本地址发出的回执。
+  for (;;) {
     await env.DB.prepare(
-      `DELETE FROM message_receipts WHERE sender = ? OR id IN (${placeholders})`,
+      `DELETE FROM message_receipts
+        WHERE sender = ?
+           OR id IN (SELECT id FROM messages WHERE sender = ? OR recipient = ?)`,
     )
-      .bind(address, ...batch)
+      .bind(address, address, address)
       .run();
+    const deleted = await env.DB.prepare(
+      "DELETE FROM messages WHERE sender = ? OR recipient = ?",
+    )
+      .bind(address, address)
+      .run();
+    if ((deleted.meta.changes ?? 0) === 0) break;
   }
   await env.DB.prepare("DELETE FROM message_receipts WHERE sender = ?")
     .bind(address)
     .run();
-
-  await env.DB.prepare("DELETE FROM messages WHERE sender = ? OR recipient = ?")
-    .bind(address, address)
-    .run();
 }
 
 async function deleteMedia(env: Env, address: string): Promise<void> {
-  const media = await env.DB.prepare(
-    "SELECT media_id FROM media_objects WHERE owner = ? OR recipient = ?",
-  )
-    .bind(address, address)
-    .all<{ media_id: string }>();
-  const mediaIds = media.results.map((row) => row.media_id);
+  // 分页取 media_objects；先确认对应 R2 对象批量删除成功，再删 D1 行（失败时行保留可重试）。
+  for (;;) {
+    const media = await env.DB.prepare(
+      `SELECT media_id FROM media_objects
+        WHERE owner = ? OR recipient = ?
+        ORDER BY media_id LIMIT ?`,
+    )
+      .bind(address, address, MEDIA_PAGE_SIZE)
+      .all<{ media_id: string }>();
+    const mediaIds = media.results.map((row) => row.media_id);
+    if (mediaIds.length === 0) return;
 
-  for (const batch of chunk(mediaIds, DELETE_ROW_BATCH)) {
-    const placeholders = batch.map(() => "?").join(", ");
-    await env.DB.batch([
-      env.DB.prepare(
-        `DELETE FROM media_tombstones WHERE media_id IN (${placeholders})`,
-      ).bind(...batch),
-      env.DB.prepare(
-        `DELETE FROM media_objects WHERE media_id IN (${placeholders})`,
-      ).bind(...batch),
-    ]);
-  }
+    await deleteR2Keys(env, mediaIds.map((mediaId) => `m/${mediaId}`));
 
-  if (mediaIds.length > 0) {
-    await Promise.allSettled(
-      mediaIds.map((mediaId) => env.MEDIA.delete(`m/${mediaId}`)),
-    );
+    for (const batch of chunk(mediaIds, DELETE_ROW_BATCH)) {
+      const placeholders = batch.map(() => "?").join(", ");
+      await env.DB.batch([
+        env.DB.prepare(
+          `DELETE FROM media_tombstones WHERE media_id IN (${placeholders})`,
+        ).bind(...batch),
+        env.DB.prepare(
+          `DELETE FROM media_objects WHERE media_id IN (${placeholders})`,
+        ).bind(...batch),
+      ]);
+    }
   }
 }
 
-/** 删除单个地址的全部服务端数据（幂等；失败由任务重试）。 */
-async function deleteAccountData(env: Env, address: string): Promise<void> {
-  // 先踢已建连接（4409）：关闭失败不影响数据删除（连接可从 D1 重建，后续请求也会被拒）。
-  const addressTag = (await sha256Hex(address)).slice(0, 16);
-  try {
-    const hub = env.MAILBOX.get(env.MAILBOX.idFromName(WS_HUB_NAME));
-    await hub.sessionReplaced(address, Date.now());
-  } catch (error) {
-    // best-effort：失败只记日志，便于排查「旧连接未被踢下线」；不含 token 或地址全文。
-    const message = (error instanceof Error ? error.message : String(error)).replace(
-      /\s+/g,
-      " ",
-    );
-    console.warn(
-      `[keel-server] session_replaced_failed scope=account_delete hub=${WS_HUB_NAME} address_sha256_16=${addressTag} error=${message}`,
-    );
-  }
-
-  // 顺序红线：先吊销鉴权面（access/refresh/challenge），再删业务数据。
-  await env.DB.prepare("DELETE FROM access_tokens WHERE address = ?")
-    .bind(address)
-    .run();
-  await deleteFreshFamilies(env, address);
-  await env.DB.prepare("DELETE FROM challenges WHERE address = ?")
-    .bind(address)
-    .run();
-
-  const account = await env.DB.prepare(
-    "SELECT avatar_key FROM accounts WHERE address = ?",
-  )
-    .bind(address)
-    .first<{ avatar_key: string | null }>();
-  // 只删本服务写入的 `avatars/` 前缀对象；其他形状跳过（不当通用 R2 删除器）。
-  if (account?.avatar_key?.startsWith("avatars/")) {
-    await env.MEDIA.delete(account.avatar_key);
-  }
-
-  await deleteMedia(env, address);
-  await deleteMessagesAndReceipts(env, address);
-
+async function deleteAuxTables(env: Env, address: string): Promise<void> {
   await env.DB.prepare(
     "DELETE FROM requests WHERE from_address = ? OR to_address = ?",
   )
@@ -186,18 +224,30 @@ async function deleteAccountData(env: Env, address: string): Promise<void> {
     .run();
   // 限流 key 形如 `<address>` 或 `<ip>|<address>`（举报单侧、挑战等）。
   // 不用 LIKE：D1 对长绑定模式报 "LIKE pattern too complex"。
+  // 也覆盖 `ws_auth` 的 `<address>|<ip>` 前缀形式；IP 侧 key（如状态查询限流）不归本地址。
   await env.DB.prepare(
-    "DELETE FROM rate_counters WHERE key = ? OR substr(key, -?) = ?",
+    `DELETE FROM rate_counters
+      WHERE key = ?
+         OR substr(key, -?) = ?
+         OR substr(key, 1, ?) = ?`,
   )
-    .bind(address, address.length + 1, `|${address}`)
+    .bind(
+      address,
+      address.length + 1,
+      `|${address}`,
+      address.length + 1,
+      `${address}|`,
+    )
     .run();
-
   await env.DB.prepare("DELETE FROM devices WHERE address = ?")
     .bind(address)
     .run();
   await env.DB.prepare("DELETE FROM push_tokens WHERE address = ?")
     .bind(address)
     .run();
+}
+
+async function deleteMembershipTables(env: Env, address: string): Promise<void> {
   await env.DB.prepare("DELETE FROM app_store_transactions WHERE address = ?")
     .bind(address)
     .run();
@@ -210,88 +260,283 @@ async function deleteAccountData(env: Env, address: string): Promise<void> {
   await env.DB.prepare("DELETE FROM memberships WHERE address = ?")
     .bind(address)
     .run();
+}
+
+/** 完成前残留校验：按 address 可查的关键表必须全部为 0，否则抛错交重试。 */
+async function assertNoResidual(env: Env, address: string): Promise<void> {
+  const row = await env.DB.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM accounts WHERE address = ?) AS accounts,
+       (SELECT COUNT(*) FROM access_tokens WHERE address = ?) AS access_tokens,
+       (SELECT COUNT(*) FROM refresh_tokens WHERE address = ?) AS refresh_tokens,
+       (SELECT COUNT(*) FROM challenges WHERE address = ?) AS challenges,
+       (SELECT COUNT(*) FROM push_tokens WHERE address = ?) AS push_tokens,
+       (SELECT COUNT(*) FROM devices WHERE address = ?) AS devices,
+       (SELECT COUNT(*) FROM memberships WHERE address = ?) AS memberships,
+       (SELECT COUNT(*) FROM app_store_transactions WHERE address = ?) AS app_store_transactions,
+       (SELECT COUNT(*) FROM app_store_renewal_state WHERE address = ?) AS app_store_renewal_state,
+       (SELECT COUNT(*) FROM app_account_tokens WHERE address = ?) AS app_account_tokens,
+       (SELECT COUNT(*) FROM messages WHERE sender = ? OR recipient = ?) AS messages,
+       (SELECT COUNT(*) FROM message_receipts
+         WHERE sender = ?
+            OR id IN (SELECT id FROM messages WHERE sender = ? OR recipient = ?)) AS message_receipts,
+       (SELECT COUNT(*) FROM requests WHERE from_address = ? OR to_address = ?) AS requests,
+       (SELECT COUNT(*) FROM blocks WHERE blocker = ? OR blocked = ?) AS blocks,
+       (SELECT COUNT(*) FROM seq_counters WHERE address = ?) AS seq_counters,
+       (SELECT COUNT(*) FROM rate_counters
+         WHERE key = ?
+            OR substr(key, -?) = ?
+            OR substr(key, 1, ?) = ?) AS rate_counters,
+       (SELECT COUNT(*) FROM media_objects WHERE owner = ? OR recipient = ?) AS media_objects`,
+  )
+    .bind(
+      // 10 张单地址表 + messages 2 + message_receipts 3 + requests 2 + blocks 2
+      // + seq_counters 1 + rate_counters 5（key/后缀/前缀）+ media_objects 2 = 27。
+      address,
+      address,
+      address,
+      address,
+      address,
+      address,
+      address,
+      address,
+      address,
+      address,
+      // messages 2
+      address,
+      address,
+      // message_receipts 3（sender + 子查询 messages sender/recipient）
+      address,
+      address,
+      address,
+      // requests 2
+      address,
+      address,
+      // blocks 2
+      address,
+      address,
+      // seq_counters 1
+      address,
+      // rate_counters key + suffix len/suffix + prefix len/prefix
+      address,
+      address.length + 1,
+      `|${address}`,
+      address.length + 1,
+      `${address}|`,
+      // media_objects 2
+      address,
+      address,
+    )
+    .first<Record<string, number>>();
+  if (row === null) {
+    throw new Error("account delete residual check failed");
+  }
+  const residual = Object.entries(row)
+    .filter(([, count]) => Number(count) > 0)
+    .map(([table]) => table);
+  if (residual.length > 0) {
+    throw new Error(`account delete residual: ${residual.join(",")}`);
+  }
+}
+
+/** 删除单个地址的全部服务端数据（幂等；失败由任务重试）。 */
+async function deleteAccountData(env: Env, address: string): Promise<void> {
+  // 先踢已建连接（4409）：关闭失败不影响数据删除（连接可从 D1 重建，后续请求也会被拒）。
+  const addressTag = (await sha256Hex(address)).slice(0, 16);
+  try {
+    const hub = env.MAILBOX.get(env.MAILBOX.idFromName(WS_HUB_NAME));
+    await hub.sessionReplaced(address, Date.now());
+  } catch (error) {
+    // best-effort：失败只记日志，便于排查「旧连接未被踢下线」；不含 token/地址全文/nonce。
+    const message = redactErrorMessage(error, address);
+    console.warn(
+      `[keel-server] session_replaced_failed scope=account_delete hub=${WS_HUB_NAME} address_sha256_16=${addressTag} error=${message}`,
+    );
+  }
+
+  // 顺序红线：先吊销鉴权面（access/refresh/challenge），再删业务数据。
+  await revokeAuthTables(env, address);
+
+  const account = await env.DB.prepare(
+    "SELECT avatar_key FROM accounts WHERE address = ?",
+  )
+    .bind(address)
+    .first<{ avatar_key: string | null }>();
+  await deleteAvatarObjects(env, address, account?.avatar_key ?? null);
+
+  await deleteMedia(env, address);
+  await deleteMessagesAndReceipts(env, address);
+  await deleteAuxTables(env, address);
+  await deleteMembershipTables(env, address);
 
   // 目录最后删：失败重试时仍能读到 avatar_key。
   await env.DB.prepare("DELETE FROM accounts WHERE address = ?")
     .bind(address)
     .run();
 
-  // 删除期间若有新登录写入 token/challenge 或新注册推送 token，补扫一次（幂等、低成本）。
-  await env.DB.prepare("DELETE FROM access_tokens WHERE address = ?")
+  // 补扫全表：覆盖删除期间可能新写入的 token/challenge/推送/消息/媒体/会员行。
+  // 保留项：reports/report_access_log、app_store_notifications，以及 address_enforcement
+  // （全局举报处置，不随账号删除以免删号绕过；保留至 until，到期自动清理）。
+  await revokeAuthTables(env, address);
+  await deleteMedia(env, address);
+  await deleteMessagesAndReceipts(env, address);
+  await deleteAuxTables(env, address);
+  await deleteMembershipTables(env, address);
+  await env.DB.prepare("DELETE FROM accounts WHERE address = ?")
     .bind(address)
     .run();
-  await env.DB.prepare("DELETE FROM challenges WHERE address = ?")
-    .bind(address)
-    .run();
-  await env.DB.prepare("DELETE FROM push_tokens WHERE address = ?")
-    .bind(address)
-    .run();
-  await env.DB.prepare("DELETE FROM app_store_renewal_state WHERE address = ?")
-    .bind(address)
-    .run();
+
+  await assertNoResidual(env, address);
 }
 
-async function runJob(env: Env, job: DeletionJobRow, now: number): Promise<void> {
+interface ClaimedJob {
+  taskId: string;
+  address: string;
+  attempts: number;
+  owner: string;
+}
+
+async function claimPendingJob(
+  env: Env,
+  row: DeletionJobRow,
+  now: number,
+): Promise<ClaimedJob | null> {
+  const owner = crypto.randomUUID();
+  const leaseUntil = now + ACCOUNT_DELETE_LEASE_MS;
+  const result = await env.DB.prepare(
+    `UPDATE deletion_jobs
+        SET status = 'running', lease_owner = ?, lease_until = ?, updated_at = ?
+      WHERE task_id = ? AND status = 'pending'
+        AND COALESCE(updated_at, accepted_at, 0) + MIN(attempts * ?, ?) <= ?`,
+  )
+    .bind(
+      owner,
+      leaseUntil,
+      now,
+      row.task_id,
+      RETRY_BASE_DELAY_MS,
+      RETRY_MAX_DELAY_MS,
+      now,
+    )
+    .run();
+  if ((result.meta.changes ?? 0) !== 1) return null;
+  return { taskId: row.task_id, address: row.address, attempts: row.attempts, owner };
+}
+
+/** 错误摘要统一脱敏：替换地址全文、压缩空白、截断 200 字符；不记录 nonce/响应体。 */
+export function redactErrorMessage(error: unknown, address: string): string {
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : "Error";
+  return raw.replaceAll(address, "[address]").replace(/\s+/g, " ").slice(0, 200);
+}
+
+async function executeClaimedJob(
+  env: Env,
+  claimed: ClaimedJob,
+  now: number,
+): Promise<void> {
   try {
-    await deleteAccountData(env, job.address);
+    await deleteAccountData(env, claimed.address);
     await env.DB.prepare(
       `UPDATE deletion_jobs
-          SET status = 'done', completed_at = ?, updated_at = ?, last_error = NULL
-        WHERE task_id = ?`,
+          SET status = 'done', completed_at = ?, updated_at = ?, last_error = NULL,
+              lease_owner = NULL, lease_until = NULL
+        WHERE task_id = ? AND status = 'running' AND lease_owner = ?`,
     )
-      .bind(now, now, job.task_id)
+      .bind(now, now, claimed.taskId, claimed.owner)
       .run();
   } catch (error) {
-    // 7 天内持续重试：不因 attempts 置 failed，退避由调度侧按 attempts 计算。
-    const attempts = job.attempts + 1;
-    const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    // active 任务持续退避重试：不因 attempts 置 failed；仅租约 owner 可写失败状态，绝不覆盖 done/failed。
+    const message = redactErrorMessage(error, claimed.address);
     await env.DB.prepare(
       `UPDATE deletion_jobs
-          SET attempts = ?, last_error = ?, updated_at = ?
-        WHERE task_id = ?`,
+          SET status = 'pending', attempts = attempts + 1, last_error = ?, updated_at = ?,
+              lease_owner = NULL, lease_until = NULL
+        WHERE task_id = ? AND status = 'running' AND lease_owner = ?`,
     )
-      .bind(attempts, message.slice(0, 200), now, job.task_id)
+      .bind(message, now, claimed.taskId, claimed.owner)
       .run();
   }
 }
 
-/** cron 入口：处理到期的 pending 任务，并清理完成/失败超过 7 天的任务。 */
+/**
+ * 受理后 waitUntil 入口：自行 claim 并执行单个任务。
+ * 任务不存在/已是 running(done/failed) 或尚未到退避期时直接返回；任何异常不逃逸。
+ */
+export async function runClaimedJob(
+  env: Env,
+  taskId: string,
+  now: number = Date.now(),
+): Promise<void> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT task_id, address, nonce, status, accepted_at, updated_at, completed_at,
+              attempts, lease_until, lease_owner, last_error
+         FROM deletion_jobs WHERE task_id = ?`,
+    )
+      .bind(taskId)
+      .first<DeletionJobRow>();
+    if (row === null || row.status !== "pending" || !isDue(row, now)) return;
+    const claimed = await claimPendingJob(env, row, now);
+    if (claimed === null) return;
+    await executeClaimedJob(env, claimed, now);
+  } catch (error) {
+    console.error(
+      "[keel-server] account_delete_task_failed",
+      error instanceof Error ? error.name : "Error",
+    );
+  }
+}
+
+/** cron 入口：回收过期租约、处理到期 pending 任务，并清理 30 天前的 done/failed 回执。 */
 export async function runAccountDeletionJobs(
   env: Env,
   now: number = Date.now(),
 ): Promise<void> {
-  const retentionCutoff = now - ACCOUNT_DELETE_RETENTION_MS;
-  // pending 超过 7 天不再重试（契约：只在 7 天内退避重试）。
+  // 租约过期的 running 回收为 pending（下一个到期判断沿用原 updated_at + 退避）。
   await env.DB.prepare(
     `UPDATE deletion_jobs
-        SET status = 'failed', updated_at = ?,
-            last_error = COALESCE(last_error, 'retention expired')
-      WHERE status = 'pending' AND accepted_at <= ?`,
+        SET status = 'pending', lease_owner = NULL, lease_until = NULL
+      WHERE status = 'running' AND COALESCE(lease_until, 0) <= ?`,
   )
-    .bind(now, retentionCutoff)
+    .bind(now)
     .run();
 
-  // 退避按任务 attempts 计算，因此取一页候选后在内存过滤到期者。
+  // 到期条件：updated_at + min(attempts×5min, 60min) <= now（初始 attempts=0 立即到期）。
   const pending = await env.DB.prepare(
-    `SELECT task_id, address, attempts, updated_at FROM deletion_jobs
+    `SELECT task_id, address, nonce, status, accepted_at, updated_at, completed_at,
+            attempts, lease_until, lease_owner, last_error
+       FROM deletion_jobs
       WHERE status = 'pending'
-      ORDER BY accepted_at ASC LIMIT 100`,
-  ).all<DeletionJobRow>();
-  const due = pending.results
-    .filter(
-      (job) =>
-        (job.updated_at ?? 0) + attemptDelayMs(job.attempts) <= now,
+        AND COALESCE(updated_at, accepted_at, 0) + MIN(attempts * ?, ?) <= ?
+      ORDER BY accepted_at ASC LIMIT ?`,
+  )
+    .bind(
+      RETRY_BASE_DELAY_MS,
+      RETRY_MAX_DELAY_MS,
+      now,
+      ACCOUNT_DELETE_JOB_BATCH,
     )
-    .slice(0, ACCOUNT_DELETE_JOB_BATCH);
+    .all<DeletionJobRow>();
 
-  for (const job of due) {
-    await runJob(env, job, now);
+  for (const job of pending.results) {
+    try {
+      const claimed = await claimPendingJob(env, job, now);
+      if (claimed === null) continue;
+      await executeClaimedJob(env, claimed, now);
+    } catch (error) {
+      console.error(
+        "[keel-server] account_delete_job_failed",
+        error instanceof Error ? error.name : "Error",
+      );
+    }
   }
 
+  // 仅清理 done/failed 回执（30 天）；pending/running 永不按龄清理。
   await env.DB.prepare(
     `DELETE FROM deletion_jobs
-      WHERE status IN ('done', 'failed') AND accepted_at <= ?`,
+      WHERE status IN ('done', 'failed')
+        AND COALESCE(completed_at, updated_at, accepted_at) <= ?`,
   )
-    .bind(retentionCutoff - RETENTION_PURGE_GRACE_MS)
+    .bind(now - ACCOUNT_DELETE_RECEIPT_RETENTION_MS)
     .run();
 }

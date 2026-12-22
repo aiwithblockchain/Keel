@@ -44,6 +44,7 @@ import {
   invalidRequest,
   membershipRequired,
   payloadTooLarge,
+  unauthorized,
 } from "./errors";
 import { jsonResponse } from "./http";
 import {
@@ -202,6 +203,39 @@ async function deleteObjectQuietly(env: Env, key: string): Promise<void> {
   }
 }
 
+/**
+ * 上传写守卫：owner 账号必须存在，且 owner/recipient 均无 active 删除任务。
+ * 已知边界（方案 A 不做延迟二次扫描）：上传契约不校验 recipient 账号是否存在，
+ * 因此 recipient 从未注册不受限；若 recipient 删除任务已结束（done/failed）且账号行
+ * 已删，在途上传仍可能落库，按方案 A 裁决作为已知边界接受。
+ */
+async function uploadWriteAllowed(
+  env: Env,
+  owner: string,
+  recipient: string,
+): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT EXISTS (SELECT 1 FROM accounts WHERE address = ?) AS owner_exists,
+            EXISTS (
+              SELECT 1 FROM deletion_jobs
+               WHERE address IN (?, ?) AND status IN ('pending', 'running')
+            ) AS deleting`,
+  )
+    .bind(owner, owner, recipient)
+    .first<{ owner_exists: number; deleting: number }>();
+  return (row?.owner_exists ?? 0) === 1 && (row?.deleting ?? 0) === 0;
+}
+
+async function assertUploadWriteAllowed(
+  env: Env,
+  owner: string,
+  recipient: string,
+): Promise<void> {
+  if (!(await uploadWriteAllowed(env, owner, recipient))) {
+    throw unauthorized();
+  }
+}
+
 export async function handleMediaUpload(
   request: Request,
   env: Env,
@@ -257,6 +291,8 @@ export async function handleMediaUpload(
     return uploadResponse(existing);
   }
 
+  await assertUploadWriteAllowed(env, auth.address, recipient);
+
   const mediaId = base64UrlEncode(
     crypto.getRandomValues(new Uint8Array(MEDIA_ID_BYTES)),
   );
@@ -271,7 +307,12 @@ export async function handleMediaUpload(
       `INSERT INTO media_objects
          (media_id, owner, upload_id, ciphertext_size, ciphertext_sha256,
           created_at, expires_at, message_id, recipient, state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'active')
+       SELECT ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'active'
+        WHERE EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+          AND NOT EXISTS (
+                SELECT 1 FROM deletion_jobs
+                 WHERE address IN (?, ?) AND status IN ('pending', 'running')
+              )
        ON CONFLICT(owner, upload_id) DO NOTHING`,
     )
       .bind(
@@ -282,6 +323,9 @@ export async function handleMediaUpload(
         sha256,
         now,
         expiresAt,
+        recipient,
+        auth.address,
+        auth.address,
         recipient,
       )
       .run();
@@ -299,7 +343,12 @@ export async function handleMediaUpload(
         `UPDATE media_objects
             SET media_id = ?, ciphertext_size = ?, ciphertext_sha256 = ?, created_at = ?,
                 expires_at = ?, message_id = NULL, recipient = ?, state = 'active'
-          WHERE owner = ? AND upload_id = ? AND state <> 'active'`,
+          WHERE owner = ? AND upload_id = ? AND state <> 'active'
+            AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+            AND NOT EXISTS (
+                  SELECT 1 FROM deletion_jobs
+                   WHERE address IN (?, ?) AND status IN ('pending', 'running')
+                )`,
       )
         .bind(
           mediaId,
@@ -310,6 +359,9 @@ export async function handleMediaUpload(
           recipient,
           auth.address,
           headers.uploadId,
+          auth.address,
+          auth.address,
+          recipient,
         )
         .run();
       replacedChanges = replaced.meta.changes ?? 0;
@@ -329,9 +381,14 @@ export async function handleMediaUpload(
       });
     }
 
-    // 并发同 uploadId：本次写的对象是孤儿，以先提交的行为准。
-    const winner = await findByIdempotency(env, auth.address, headers.uploadId);
+    // 守卫失败或并发同 uploadId：本次写的对象是孤儿，先删 R2 再判定。
+    const allowed = await uploadWriteAllowed(env, auth.address, recipient);
     await deleteObjectQuietly(env, key);
+    if (!allowed) {
+      throw unauthorized();
+    }
+    // 并发同 uploadId：以先提交的行为准。
+    const winner = await findByIdempotency(env, auth.address, headers.uploadId);
     if (winner === null) {
       throw new Error("media insert produced no row");
     }

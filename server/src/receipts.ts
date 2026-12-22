@@ -19,6 +19,13 @@ export const RECEIPT_RETAIN_MS = 7 * 24 * 60 * 60 * 1000;
 /** D1 单语句绑定上限约 100；批量写/查按 90 分块。 */
 const RECEIPT_BATCH_SIZE = 90;
 
+/** 写行原子守卫：actor 账号存在且无 active（pending/running）删除任务。 */
+const ACTOR_WRITE_GUARD = `EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+  AND NOT EXISTS (
+    SELECT 1 FROM deletion_jobs
+     WHERE address = ? AND status IN ('pending', 'running')
+  )`;
+
 /** 单次 status 查询的 id 上限（契约 §1：≤200）。 */
 export const STATUS_MAX_IDS = 200;
 
@@ -28,12 +35,29 @@ export function receiptStatement(
   id: string,
   status: DeliveryStatus,
   now: number,
+  guardAddress: string,
 ): D1PreparedStatement {
   return env.DB.prepare(
     `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
-     VALUES (?, ?, ?, ?, ?)
+     SELECT ?, ?, ?, ?, ?
+      WHERE ${ACTOR_WRITE_GUARD}
+        AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+        AND NOT EXISTS (
+              SELECT 1 FROM deletion_jobs
+               WHERE address = ? AND status IN ('pending', 'running')
+            )
      ON CONFLICT(sender, id) DO NOTHING`,
-  ).bind(sender, id, status, now, now + RECEIPT_RETAIN_MS);
+  ).bind(
+    sender,
+    id,
+    status,
+    now,
+    now + RECEIPT_RETAIN_MS,
+    guardAddress,
+    guardAddress,
+    sender,
+    sender,
+  );
 }
 
 export interface ReceiptEntry {
@@ -50,19 +74,28 @@ export function deliveredReceiptsStatement(
   env: Env,
   entries: ReadonlyArray<{ sender: string; id: string }>,
   now: number,
+  guardAddress: string,
 ): D1PreparedStatement {
-  const placeholders = entries.map(() => "(?, ?, 'delivered', ?, ?)").join(", ");
+  const values = entries.map(() => "(?, ?)").join(", ");
   return env.DB.prepare(
-    `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
-     VALUES ${placeholders}
+    `WITH v(sender, id) AS (VALUES ${values})
+     INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
+     SELECT v.sender, v.id, 'delivered', ?, ?
+       FROM v
+      WHERE ${ACTOR_WRITE_GUARD}
+        AND EXISTS (SELECT 1 FROM accounts a WHERE a.address = v.sender)
+        AND NOT EXISTS (
+              SELECT 1 FROM deletion_jobs d
+               WHERE d.address = v.sender
+                 AND d.status IN ('pending', 'running')
+            )
      ON CONFLICT(sender, id) DO NOTHING`,
   ).bind(
-    ...entries.flatMap((entry) => [
-      entry.sender,
-      entry.id,
-      now,
-      now + RECEIPT_RETAIN_MS,
-    ]),
+    ...entries.flatMap((entry) => [entry.sender, entry.id]),
+    now,
+    now + RECEIPT_RETAIN_MS,
+    guardAddress,
+    guardAddress,
   );
 }
 
@@ -75,13 +108,29 @@ export function expiredReceiptStatement(
   sender: string,
   id: string,
   now: number,
+  guardAddress: string,
 ): D1PreparedStatement {
   return env.DB.prepare(
     `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
-     VALUES (?, ?, 'expired', ?, ?)
+     SELECT ?, ?, 'expired', ?, ?
+      WHERE ${ACTOR_WRITE_GUARD}
+        AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+        AND NOT EXISTS (
+              SELECT 1 FROM deletion_jobs
+               WHERE address = ? AND status IN ('pending', 'running')
+            )
      ON CONFLICT(sender, id) DO NOTHING
      RETURNING sender, id`,
-  ).bind(sender, id, now, now + RECEIPT_RETAIN_MS);
+  ).bind(
+    sender,
+    id,
+    now,
+    now + RECEIPT_RETAIN_MS,
+    guardAddress,
+    guardAddress,
+    sender,
+    sender,
+  );
 }
 
 /**
@@ -94,8 +143,16 @@ export function expiredMessagesReceiptsStatement(
 ): D1PreparedStatement {
   return env.DB.prepare(
     `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
-     SELECT sender, id, 'expired', ?, ?
-       FROM messages WHERE expire_at <= ?
+     SELECT messages.sender, messages.id, 'expired', ?, ?
+       FROM messages
+      WHERE messages.expire_at <= ?
+        AND EXISTS (SELECT 1 FROM accounts a WHERE a.address = messages.sender)
+        AND EXISTS (SELECT 1 FROM accounts r WHERE r.address = messages.recipient)
+        AND NOT EXISTS (
+          SELECT 1 FROM deletion_jobs d
+           WHERE d.address IN (messages.sender, messages.recipient)
+             AND d.status IN ('pending', 'running')
+        )
      ON CONFLICT(sender, id) DO NOTHING
      RETURNING sender, id`,
   ).bind(now, now + RECEIPT_RETAIN_MS, now);
@@ -115,6 +172,13 @@ export function expiredRequestsReceiptsStatement(
         AND r.to_address = m.recipient
         AND r.message_id = m.id
       WHERE r.state = 'requested' AND r.expires_at <= ?
+        AND EXISTS (SELECT 1 FROM accounts a WHERE a.address = m.sender)
+        AND EXISTS (SELECT 1 FROM accounts rc WHERE rc.address = m.recipient)
+        AND NOT EXISTS (
+          SELECT 1 FROM deletion_jobs d
+           WHERE d.address IN (m.sender, m.recipient)
+             AND d.status IN ('pending', 'running')
+        )
      ON CONFLICT(sender, id) DO NOTHING
      RETURNING sender, id`,
   ).bind(now, now + RECEIPT_RETAIN_MS, now);
@@ -130,6 +194,7 @@ export function expiredPendingPairReceiptsStatement(
   a: string,
   b: string,
   now: number,
+  guardAddress: string,
 ): D1PreparedStatement {
   return env.DB.prepare(
     `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
@@ -141,8 +206,25 @@ export function expiredPendingPairReceiptsStatement(
         AND r.message_id = m.id
       WHERE ((r.from_address = ? AND r.to_address = ?)
           OR (r.from_address = ? AND r.to_address = ?))
+        AND ${ACTOR_WRITE_GUARD}
+        AND EXISTS (SELECT 1 FROM accounts a WHERE a.address = m.sender)
+        AND EXISTS (SELECT 1 FROM accounts rc WHERE rc.address = m.recipient)
+        AND NOT EXISTS (
+              SELECT 1 FROM deletion_jobs d
+               WHERE d.status IN ('pending', 'running')
+                 AND d.address IN (m.sender, m.recipient)
+            )
      ON CONFLICT(sender, id) DO NOTHING`,
-  ).bind(now, now + RECEIPT_RETAIN_MS, a, b, b, a);
+  ).bind(
+    now,
+    now + RECEIPT_RETAIN_MS,
+    a,
+    b,
+    b,
+    a,
+    guardAddress,
+    guardAddress,
+  );
 }
 
 /**

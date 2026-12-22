@@ -217,13 +217,20 @@ pub fn elapsed_realtime_ms() -> Result<u64, PlatformError> {
 pub fn set_secure(secure: bool) -> Result<(), PlatformError> {
     with_env(|env, context| {
         let class = platform_class(env, &context)?;
-        call_static_void(
-            env,
-            &class,
-            "setSecure",
-            "(Z)V",
-            &[JValue::Bool(u8::from(secure))],
-        )
+        let applied = env
+            .call_static_method(
+                &class,
+                "setSecure",
+                "(Z)Z",
+                &[JValue::Bool(u8::from(secure))],
+            )
+            .and_then(|value| value.z())
+            .map_err(|_| jni_failure())?;
+        if applied {
+            Ok(())
+        } else {
+            Err(jni_failure())
+        }
     })
 }
 

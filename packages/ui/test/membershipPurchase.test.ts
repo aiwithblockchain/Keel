@@ -5,6 +5,7 @@ import test from "node:test";
 import type {
   AppStoreVerifyRequest,
   MembershipStatus,
+  PendingMembershipContext,
   PendingPurchaseTransaction,
   PlatformAdapter,
   PurchaseAdapter,
@@ -723,20 +724,23 @@ test("settings wires purchase, restore, management and staged notices", () => {
   assert.match(settings, /membershipT\.processingValue/);
 });
 
-test("the paywall uses the shared controller flow and ChatScreen keeps no dead handlers", () => {
+test("the paywall uses read-only props and ChatScreen keeps no dead handlers", () => {
   assert.doesNotMatch(chat, /purchaseMembershipPlan\(/);
   assert.doesNotMatch(chat, /restoreMembershipPurchases\(/);
   assert.doesNotMatch(chat, /purchaseFromPaywall|restoreFromPaywall|retryPaywallMembership/);
   assert.doesNotMatch(chat, /paywallBusy|paywallError|paywallCheck\w*Failed|paywallRetrying/);
-  assert.match(chat, /product=\{paywallProducts\?\.annual \?\? null\}/);
-  assert.match(chat, /canPurchase=\{membershipCanPurchase\}/);
-  assert.match(chat, /offline=\{!online\}/);
-  assert.match(chat, /onUpgrade=\{membershipCanPurchase \? \(\) => undefined : undefined\}/);
-  assert.match(chat, /onRestore=\{/);
-  assert.match(chat, /membershipT\.purchasePendingNotice/);
-  assert.match(chat, /membershipT\.purchaseStagedNotice/);
-  assert.match(chat, /membershipT\.restoreStagedNotice/);
-  assert.match(chat, /membership\.banner/);
+  assert.doesNotMatch(
+    chat,
+    /paywallProducts|paywallProductsRequested|paywallResultRef|onUpgrade=|onRestore=|product=/,
+  );
+  assert.match(
+    chat,
+    /<MembershipPaywall[\s\S]*?platform=\{platform\.kind\}[\s\S]*?canViewPlans=\{membershipCanPurchase\}[\s\S]*?onOpenMembership=\{onOpenMembership\}[\s\S]*?onClose=\{\(\) => setPaywallOpen\(false\)\}/,
+  );
+  assert.doesNotMatch(
+    paywall,
+    /controller\s*\.(purchase|restore|loadProducts)\(|productsView\(\)|purchaseMembershipPlan\(|restoreMembershipPurchases\(/,
+  );
 });
 
 test("account block shows tier/expiry and gates upgrade to purchasable hosts", () => {
@@ -796,10 +800,14 @@ test("pending drain controller covers unlock events and failed-drain backoff", (
   );
 });
 
-test("paywall product loading retries when connectivity returns", () => {
-  assert.match(
+test("the paywall never prefetches products or requests transactions", () => {
+  assert.doesNotMatch(
     chat,
-    /\}, \[membershipCanPurchase, online, paywallOpen, platform\]\);/,
+    /paywallProducts|paywallProductsRequested|indexMembershipProducts|purchases\.products\(\)/,
+  );
+  assert.doesNotMatch(
+    paywall,
+    /controller\s*\.purchase|controller\s*\.restore\(|loadProducts|productsView|purchaseMembershipPlan|restoreMembershipPurchases/,
   );
 });
 
@@ -901,4 +909,47 @@ test("automatic drain tags origin auto while manual restore and purchase context
       origin: "manual",
     },
   ]);
+});
+
+test("a VAULT_LOCKED manual submit is retryable and keeps the manual origin context", async () => {
+  const contexts: Array<{
+    request: AppStoreVerifyRequest;
+    context?: PendingMembershipContext;
+  }> = [];
+  let retryable = 0;
+  const adapter = fakeAdapter({
+    purchase: async () => ({
+      result: "purchased",
+      transactionId: "tx-vault",
+      originalTransactionId: "orig-vault",
+    }),
+  });
+  const core = {
+    membershipAppAccountToken: async () => ({ token: "app-token" }),
+    membershipSubmitAppstore: async (
+      request: AppStoreVerifyRequest,
+      context?: PendingMembershipContext,
+    ) => {
+      contexts.push({ request, context });
+      throw { code: "VAULT_LOCKED" };
+    },
+    membershipStatus: async () => status(),
+  };
+  const outcome = await purchaseMembershipPlan("annual", {
+    core,
+    platform: fakePlatform(adapter),
+    events: {
+      onRetryable: () => {
+        retryable += 1;
+      },
+    },
+  });
+  assert.equal(outcome.result, "purchased");
+  if (outcome.result === "purchased") {
+    assert.equal(outcome.pendingConfirmation, true);
+  }
+  assert.equal(retryable, 1);
+  assert.equal(contexts.length, 1);
+  assert.equal(contexts[0]?.context?.origin, "manual");
+  assert.equal(contexts[0]?.request.transactionId, "tx-vault");
 });

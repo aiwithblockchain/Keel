@@ -76,8 +76,9 @@ pub const MEDIA_CANCEL: &str = "media_cancel";
 pub const REPORT_SUBMIT: &str = "report_submit";
 
 pub const ACCOUNT_DELETE: &str = "account_delete";
+pub const ACCOUNT_DELETE_STATUS: &str = "account_delete_status";
 
-pub const COMMANDS: [&str; 60] = [
+pub const COMMANDS: [&str; 61] = [
     CORE_INIT,
     ADDRESS_VALIDATE,
     VAULT_STATUS,
@@ -138,6 +139,7 @@ pub const COMMANDS: [&str; 60] = [
     MEDIA_CANCEL,
     REPORT_SUBMIT,
     ACCOUNT_DELETE,
+    ACCOUNT_DELETE_STATUS,
 ];
 
 #[cfg(test)]

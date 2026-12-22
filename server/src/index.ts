@@ -12,7 +12,7 @@
  *   `invalid_transaction`、`membership_conflict`、`appstore_unavailable`）
  */
 import { handleAck } from "./ack";
-import { handleAccountDelete } from "./account-delete";
+import { handleAccountDelete, handleAccountDeleteStatus } from "./account-delete";
 import { runAccountDeletionJobs } from "./account-delete-worker";
 import { handleChallenge, handleRefresh, handleVerify, resolveAccessToken, resolveLatestAccessToken } from "./auth";
 import type { AccessContext } from "./auth";
@@ -90,6 +90,11 @@ interface Route {
   requiresAccess: boolean;
   /** D31：仅接受该地址当前最新签发的 access token（旧 access 401）。 */
   latestAccess?: boolean;
+  /**
+   * membership submit / push 路由：pending/running 删除期间放行到 handler，
+   * 由 handler 返回 409 conflict（其余 access 路由由 resolveAccessToken 返回 401）。
+   */
+  allowDeleting?: boolean;
   handler: Handler;
 }
 
@@ -277,6 +282,7 @@ const routes: Route[] = [
     method: "POST",
     pattern: /^\/v1\/membership\/appstore$/,
     requiresAccess: true,
+    allowDeleting: true,
     handler: ({ request, env, auth }) =>
       handleSubmitAppStoreTransaction(request, env, auth!),
   },
@@ -296,13 +302,21 @@ const routes: Route[] = [
     method: "POST",
     pattern: /^\/v1\/account\/delete$/,
     requiresAccess: true,
-    handler: ({ request, env, auth }) => handleAccountDelete(request, env, auth!),
+    handler: ({ request, env, ctx, auth }) =>
+      handleAccountDelete(request, env, auth!, ctx),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/account\/delete\/status$/,
+    requiresAccess: false,
+    handler: ({ request, env }) => handleAccountDeleteStatus(request, env),
   },
   {
     method: "POST",
     pattern: /^\/v1\/devices\/push$/,
     requiresAccess: true,
     latestAccess: true,
+    allowDeleting: true,
     handler: ({ request, env, auth }) => handleRegisterPushDevice(request, env, auth!),
   },
 ];
@@ -338,8 +352,12 @@ async function dispatch(
 
   const auth = route.requiresAccess
     ? await (route.latestAccess === true
-        ? resolveLatestAccessToken(request, env)
-        : resolveAccessToken(request, env))
+        ? resolveLatestAccessToken(request, env, {
+            allowDeleting: route.allowDeleting === true,
+          })
+        : resolveAccessToken(request, env, {
+            allowDeleting: route.allowDeleting === true,
+          }))
     : undefined;
 
   return route.handler({
@@ -460,7 +478,7 @@ export default {
     // 到期处置（throttle/block）随定时任务清理，避免表无限增长。
     await cleanupExpiredEnforcement(env, now);
 
-    // 账号删除任务：按受理顺序执行 pending，并清理完成超过 7 天的任务。
+    // 账号删除任务：执行到期 pending、回收过期租约，并清理超过 30 天的 done/failed 回执（active 永不按龄清理）。
     await runAccountDeletionJobs(env, now);
 
     // 契约定值：已消费 challenge 与过期 access token 保留 24h 后清理。

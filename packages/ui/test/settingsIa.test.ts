@@ -983,5 +983,37 @@ test("Appearance is enabled end-to-end with the switch on by default", () => {
   assert.equal((sections.match(/export const APPEARANCE_SETTING_ENABLED\b/g) ?? []).length, 1);
 });
 
+test("paywall membership entry opens Settings membership once and focuses the title", () => {
+  assert.match(settings, /membershipEntry\?: \{ token: number \} \| null;/);
+  assert.match(
+    settings,
+    /const lastMembershipTokenRef = useRef<number \| null>\(null\);/,
+  );
+  assert.match(
+    settings,
+    /const token = membershipEntry\?\.token;\s*if \(token === undefined \|\| lastMembershipTokenRef\.current === token\) \{\s*return;\s*\}/,
+    "duplicate renders of the same token are ignored",
+  );
+  assert.match(
+    settings,
+    /lastMembershipTokenRef\.current = token;[\s\S]*?accountFromShareRef\.current = false;[\s\S]*?setAskingPassword\(false\);[\s\S]*?setPassword\(""\);[\s\S]*?setError\(""\);[\s\S]*?pendingMembershipFocusRef\.current = true;[\s\S]*?setPage\("membership"\);/,
+  );
+  assert.match(settings, /\}, \[membershipEntry\?\.token\]\);/);
+  assert.match(
+    settings,
+    /if \(page !== "membership" \|\| !pendingMembershipFocusRef\.current\) \{\s*return;\s*\}\s*pendingMembershipFocusRef\.current = false;\s*settingsTitleRef\.current\?\.focus\(\);/,
+  );
+  assert.match(settings, /<span ref=\{settingsTitleRef\} tabIndex=\{-1\}>/);
+  // Membership back still returns to the Settings root.
+  assert.deepEqual(settingsBackAction("membership"), {
+    type: "page",
+    page: "root",
+  });
+  assert.match(
+    settings,
+    /else if \(page === "membership"\) \{[\s\S]*?setPage\("root"\);/,
+  );
+});
+
 
 

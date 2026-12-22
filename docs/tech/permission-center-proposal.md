@@ -1,10 +1,11 @@
 # 权限中心与首次联网 · 设计提案（只读分析）
 
-> 2026-12-09　依据：`docs/tech/messaging-mvp-plan.md` P0 节（:31-47，da234f6 用户拍板）、`docs/design/ui.md` §6.4（:534-554）、`docs/contract/v3-draft.md` 2.10（:221-250）、`docs/contract/ipc-matrix.md` 3.10/5.1（:245-271, :313）。**2026-12-09 按用户补充口径修订：一律按需请求、Face ID 不预取、首批只做文字/语音/图片相关权限的框架、范围收窄。** 同日用户拍板：接受 iOS 系统键盘弹窗为 OS 例外，首批约 3–4 人天。本轮未改任何实现代码。
+> 2026-12-09　依据：`docs/tech/messaging-mvp-plan.md` P0 节（:31-47，da234f6 用户拍板）、`docs/design/ui.md` §6.4、`docs/contract/v3-draft.md` 2.10（:221-250）、`docs/contract/ipc-matrix.md` 3.10/5.1（:245-271, :313）。**2026-12-09 按用户补充口径修订：一律按需请求、Face ID 不预取、首批只做文字/语音/图片相关权限的框架、范围收窄。** 同日用户拍板：接受 iOS 系统键盘弹窗为 OS 例外，首批约 3–4 人天。本轮未改任何实现代码。
 >
 > **2026-12-20 口径更新**：权限中心设计与系统真实权限对齐以 [`docs/design/ui.md`](../design/ui.md) §2.17 / §6.4 及 [`docs/design/permissions-hifi-20261220.md`](../design/permissions-hifi-20261220.md) 为准；设置根页移除独立 Notifications 入口，`App permissions` 为单张卡片普通权限列表（图标 + 权限名 + 右侧简短状态文字；可操作行可点；无 legend/footnote/彩色胶囊/自造标签/长说明/副文案）：iOS 行 Notifications、Photos 说明行、Recording & microphone、Camera、Network（CoreTelephony 只读）、Face ID（只读 + 管理）；Android 行 Notifications、Photos 说明行、Recording & microphone、Camera、Network 只读说明行「无应用权限」；相册仅说明「使用系统照片选择器选择照片」+「无需授权」；相机/麦克风未询问可请求触发系统请求，通知经 D31 门控，其余未允许/不可请求整行跳系统设置对应页并返回重检；不设应用级通知开关、分区或说明文案。本文早期关于“权限页未允许只跳设置/不触发请求”“不能深链单个开关”等描述已被上述最新设计覆盖；面向用户术语改为「自毁密码 / Self-destruct password」（内部 duress 不改）。
 >
 > **2026-12-21 0.3.40 更新**：权限页移除网络行——iOS 行 Notifications、Photos 说明行、Recording & microphone、Camera、Face ID（只读 + 管理）；Android 行 Notifications、Photos 说明行、Recording & microphone、Camera（不渲染 Face ID/网络）；底层 `cellularData` 权限读取、契约与联网门控保留；本文正文历史提案内容不变。
+> **2026-12-22 口径收窄（Bug 1 · iOS 引导期一次性网络探针例外）**：旧 2026-12-09「引导期零网络/零权限」绝对口径已收窄——冷启动静默请求仍禁止；iOS 接受条款后第一次选择创建/导入时，先展示一次性应用内说明，点「继续」仅调用一次既有 `core.networkProbe()`（固定 `GET /v1/health`，无 body/鉴权/敏感参数，不 await、不阻断本地创建，不开 `network_enable`、不登录、不建 WS、不注册 push）以触发系统无线数据弹窗；「稍后」不调用并继续本地流程；拒绝/未作答/不可达/超时给中性失败层（前往设置/重试/稍后）且不阻断本地创建；Wi-Fi-only/无 SIM 不卡；Android 引导期仍零网络、不显示 iOS 文案；权限中心/Face ID/其余按需请求不变。本文顶部及 §0/§3.1/§6/§7.1 已补覆盖说明，历史原文保留并标注为历史口径。详见 `docs/design/network-permission-ux.md` §14。
 
 ## 0. 结论摘要
 
@@ -12,11 +13,11 @@
 - **一律按需请求（2026-12-09 用户补充）**：任何页面（包括权限中心）进入时都**不得自动弹系统权限框**；只有用户明确动作（点 Not asked 行、点发送/录音/选图）或功能实际使用时才请求。权限中心的状态查询不算请求，不弹框。
 - **Face ID 不预取（2026-12-09 用户补充）**：权限中心不调用任何会触发认证的 API；仅当用户**在设置中开启生物识别**时，系统才弹出 Face ID 认证提示（用户动作触发的认证，不是预取，也不是权限申请）。权限中心该行只展示状态 + Manage，不提供第二个请求入口。
 - **首批范围（2026-12-09 用户拍板）**：网络门（`keel-session`）+ 共享 UI 在 Home 首次联网触发 + 权限页骨架（通知、Face ID、无线数据的展示/跳转/管理，**未实现的行不渲染**）+ 返回前台重检。相机/相册/麦克风的原生桥不在 P0 首批，随 S6 媒体功能落地。
-- **首次联网**：在 `keel-session` 增加一个默认关闭的 **网络门**（`network_enable`），由共享 UI 在**首次进入 Home** 时打开；`core_init`、引导、锁定态一律不碰网络。push 注册同样受此门约束。
+- **首次联网**：在 `keel-session` 增加一个默认关闭的 **网络门**（`network_enable`），由共享 UI 在**首次进入 Home** 时打开；`core_init`、锁定态不碰网络。**2026-12-22 生效**：引导期默认仍不开门/不联网，唯 iOS 用户明确动作后的一次性 `GET /v1/health` 探针例外（§7.1 / `network-permission-ux.md` §14）不经过门、不开门、不登录/不建 WS/不注册 push。push 注册仍受此门约束。历史口径（2026-12-09）：引导期零网络、不碰网络。
 - **状态模型**：`notDetermined | granted | denied | restricted | limited | unknown` + `supported`/`canRequest`；`supported=false` 表示该端/该批次不提供此行（未实现或平台不适用），UI 不渲染。iOS 无线数据恒为 `unknown`、`canRequest=false`。
 - **iOS 两个诚实边界**：无线数据无状态 API、无开关深链，只能控制首次触发时机并在文案里给手动路径；Face ID 没有独立的「权限查询」，权限中心只展示状态并链到既有 Biometrics 流程。
-- **OS 例外（2026-12-09 用户拍板）**：iOS 中文系统键盘在首次输入时触发的无线数据弹窗**不拦截**；验收口径为「应用进程零网络、零权限申请」，系统键盘与 Face ID 认证提示都列为 OS 例外。真实根因见 §7.3：`kbd` 进程发起 QuickType/语言资产请求，同一时刻 `Keel(CFNetwork)` 为零。
-- **P0 的零网络出口**：当前 App 没有任何网络实现，P0 只能证明「门已就位 + 应用自身路径无网络」；真正的端到端零网络证据要等 S2 的网络层落地后复验。网络门只约束应用自身请求，**不声称能消除系统键盘弹窗**。
+- **OS 例外（2026-12-09 用户拍板）**：iOS 中文系统键盘在首次输入时触发的无线数据弹窗**不拦截**；验收口径原为「应用进程零网络、零权限申请」，系统键盘与 Face ID 认证提示列为 OS 例外。**2026-12-22 生效**：iOS 引导期经用户明确点的「继续」发起的一次性 `/v1/health` 探针是**应用进程请求**，不再计入「引导期零请求」；验收改为「冷启动/未明确动作无请求、引导期除该一次性探针外零网络、Android 引导期零网络」。历史根因见 §7.3。
+- **P0 的零网络出口**：当前 App 已具备网络层与探针；**2026-12-22 生效**：P0 出口口径收窄为「门默认关 + 冷启动静默零请求 + 引导期除 iOS 一次性 `/v1/health` 探针外零网络 + 权限中心/Face ID 按需且不变」；历史口径（2026-12-09）：引导期零网络、零权限申请，S2 前无应用网络代码。
 - **首批工作量**：约 **3–4 人天**（见 §8）。
 
 ---
@@ -25,12 +26,14 @@
 
 ### 1.1 网络
 
+> **历史盘点（2026-12-09）**：以下「仓库没有任何应用网络代码」为当时现状盘点；2026-12-22 起已具备网络层与探针，且 iOS 允许用户明确动作后引导期一次性 `/v1/health` 例外（§7.1）；现行口径以 §7.1 为准。
+
 当前仓库**没有任何应用网络代码**：`crates/` 与双端壳里没有 `URLSession` / `reqwest` / WebSocket / `http(s)://` 调用（`keel-session` 无 HTTP/WS 依赖，双端壳只注册 vault 命令）。因此今天不存在「引导期应用联网」的现成路径。
 
 - iOS 调试构建也**内嵌前端资源**：`client/ios/package.json:12` 的 `tauri:ios:debug` 是 `tauri ios build --debug`，`tauri.debug.conf.json` 只覆盖 `beforeBuildCommand`，没有 `devUrl`；设备包（Xcode archive/export）二进制内嵌 `/assets/index-*.js`，`syslog` 中 `localhost:1420` 出现 0 次。`tauri.conf.json` 的 CSP 只允许 `self`/`ipc`（`client/ios/src-tauri/tauri.conf.json:22`），IPC 走 `ipc://localhost` 自定义 scheme（`tauri-2.12.7/src/ipc/protocol.rs:611`）。
 - push 是桩：iOS `PushRegistrar::status` 恒 `Undetermined`、`set_enabled` 恒 `NotConfigured`（`crates/keel-platform-ios/src/lib.rs:368-386`）；Android 同样是桩，且注释明确「OS notification permission is not queried yet」（`client/android/src-tauri/src/platform/android/mod.rs:103-129`）。`core_init` 只返回 push 状态（`client/ios/src-tauri/src/core.rs:562`、`session_env.rs:55`），不注册、不联网。
 - 双端都没有 tauri-plugin-http / notification / updater 之类的插件（`Cargo.toml` 无匹配）。Tauri 内部只有嵌入资源加载。
-- 结论：仓库没有应用网络；今天观察到的 iOS 无线数据弹窗**不是应用请求**，而是系统键盘 `kbd` 的 QuickType/语言资产请求（§7.3），同一时刻 `Keel(CFNetwork)` 为零。应用自身的首次网络仍将在消息 MVP 第一次真实请求时出现；P0 要落地的是「应用请求必须在 Home 之后」的门，并接受系统键盘弹窗为 OS 例外。
+- 结论：仓库没有应用网络；今天观察到的 iOS 无线数据弹窗**不是应用请求**，而是系统键盘 `kbd` 的 QuickType/语言资产请求（§7.3），同一时刻 `Keel(CFNetwork)` 为零。应用自身的首次网络仍将在消息 MVP 第一次真实请求时出现；P0 要落地的是「应用请求必须在 Home 之后」的门，并接受系统键盘弹窗为 OS 例外。**2026-12-22 收窄（历史口径 2026-12-09）**：iOS 接受条款后第一次选择创建/导入、用户点「继续」后的单次固定 `/v1/health` 探针不受「Home 之后」限制（§7.1）。
 
 ### 1.2 现有权限入口
 
@@ -48,7 +51,7 @@ Android manifest 目前只有 `INTERNET`、`USE_BIOMETRIC`、`USE_FINGERPRINT`�
 ### 1.3 盘点结论
 
 - 首批不是「给已有权限加页面」：通知需要从 WebView 假状态换成原生状态并支持用户动作请求；Face ID 复用现有；无线数据只做展示/跳转。**相机/相册/麦克风不在首批**，避免为未落地的媒体功能提前接原生桥。
-- 「引导期零网络」在今天是因为没有应用网络，而不是因为有门。P0 必须把门做成显式契约，否则 S2 一接网络就会重新引入问题。
+- 「引导期零网络」在今天是因为没有应用网络，而不是因为有门。P0 必须把门做成显式契约，否则 S2 一接网络就会重新引入问题。**2026-12-22 备注**：上方为 2026-12-09 历史盘点；现行口径为门默认关 + 冷启动零静默请求 + iOS 引导期仅用户明确「继续」后的一次性 `/v1/health` 探针例外（Android 仍零网络，§7.1）。
 - 基础聊天（文字/语音/图片）所需权限：文字无需权限；语音在录音时请求麦克风；图片在选择/拍摄时请求相册/相机——这些按需请求与原生桥随 S6 媒体功能落地，首批只留接口与行位。
 
 ---
@@ -94,10 +97,10 @@ Android manifest 目前只有 `INTERNET`、`USE_BIOMETRIC`、`USE_FINGERPRINT`�
 ### 3.1 门放在 `keel-session`，由 UI 在 Home 打开
 
 - 在 `keel-session` 增加一个显式的网络门（建议命令名 `network_enable`，返回 `{ enabled: boolean }` 或 `VaultStatus`），默认 **关闭**：
-  - `core_init`、`status`、引导期所有命令都不启动任何 HTTP/WS/push 注册。
+  - `core_init`、`status` 不启动任何 HTTP/WS/push 注册；引导期默认零网络（**2026-12-22 生效**：iOS 引导说明卡「继续」仅调用一次 `core.networkProbe()` 固定 `GET /v1/health` 探针，不经过也不打开本网络门、不登录/不建 WS/不注册 push；Android 引导期仍零网络；历史口径（2026-12-09）：引导期所有命令都不联网）。
   - 所有网络出口（后续的 auth、directory、messages、WS 连接、sync_pull、push token 注册）在发请求前检查门；门关时返回 `NETWORK`（或专门的 not-enabled 错误），**不开 socket**。
   - `lock` / duress / 擦除时把门关掉并断开 WS；解锁回到 Home 再打开。
-- 触发点：共享 UI 在**首次渲染 Home**（创建/导入完成点 Start 之后，或解锁后进入 Home）调用 `network_enable`。调用前先显示一次性的应用内说明（见 §6）。
+- 触发点：共享 UI 在**首次渲染 Home**（创建/导入完成点 Start 之后，或解锁后进入 Home）调用 `network_enable`。调用前先显示一次性的应用内说明（见 §6）。**2026-12-22 生效**：iOS 引导期另有一次独立的一次性网络说明卡（接受条款后首次选择创建/导入；详见 §6.1 第 6 项与 `network-permission-ux.md` §14），其「继续」只触发 `/v1/health` 系统无线数据探针，不调用 `network_enable`；Home 仍按原逻辑开闸。
 - 为什么不在 `commit/import/unlock` 成功时自动开：创建完成到点 Start 之间仍停留在引导页（"You're set"/地址页），自动开会在输入/展示页触发系统弹窗；解锁成功到 Home 之间也有一个过渡。**「Home 已显示」只有 UI 知道**，所以由 UI 发信号最可靠。
 - 为什么不在壳启动时开：冷启动可能直接落在锁屏或引导页。
 - 门只约束**应用自身**的网络；iOS 系统键盘的蜂窝请求发生在 App 进程之外，不受此门影响（§7.3）。2026-12-09 用户拍板：接受该弹窗为 OS 例外，**不拦截**；网络门不声称能消除它。
@@ -191,7 +194,7 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 
 ## 6. UI 与交互
 
-### 6.1 与设计基线 6.4 的差异（`docs/design/ui.md:534-554`）
+### 6.1 与设计基线 6.4 的差异（`docs/design/ui.md` §6.4）
 
 现有 6.4 覆盖相机/相册/麦克风/通知四态、只读状态 + Open Settings、返回重检。首批按以下口径落地：
 
@@ -200,7 +203,8 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 3. **无线数据行（iOS）**：普通行「网络」右侧显示 CoreTelephony 只读状态（已允许/受限/未知）；整行点击打开本应用设置页（只能到应用设置页，不能深链到 Cellular），无 spoof 开关、无长说明。**不得**画成应用内开关。
 4. **通知行**：Not asked 时显示一行，**点按是用户明确动作**才弹系统框；被拒/受限时显示 System notifications off + Open Settings；进入页面本身不弹框。原生状态替换现在的 WebView 状态。
 5. **首次联网说明**：Home 首次出现时一张**非模态** inline 卡：说明联网用途（送达消息/同步），按钮 Continue；点后调用 `network_enable` 并发首个请求。只出现一次（本地持久化“已说明”标记），后续启动在 Home 直接静默 enable。它不是权限弹窗，不拦路。
-6. **按需请求**：录音/选图/拍照的权限请求随 S6 在对应操作入口触发；首批不提前请求，也不在权限页做「预授权」。
+6. **引导期一次性网络探针（2026-12-22，Bug 1，仅 iOS）**：用户接受条款后**第一次**选择创建/导入时，先展示一次性应用内说明卡（`network.onboarding.title/body`；继续 / 稍后）；点「继续」关闭说明并调用既有 `core.networkProbe()`（固定 `GET /v1/health`，无 body/鉴权/敏感参数，单飞/5 s 超时，不 await、不阻塞本地创建/导入）以触发系统无线数据弹窗；点「稍后」不调用探针并继续本地创建/导入；拒绝/未作答/不可达/超时显示中性失败层（前往设置/重试/稍后）且不阻断本地创建；Wi-Fi-only/无 SIM 不卡；Android 不显示该说明/不发探针、保持零网络。不开启 `network_enable`/不登录/不建 WS/不注册 push。历史口径（2026-12-09）：引导期零网络、不调用探针。实现边界（2026-12-22）：一次性为 `Onboarding` 挂载内存态、不跨进程持久化（强杀重开可能再次出现）；UI 与内核各自 5 s deadline，UI 超时不取消底层 IPC，极短窗口重试最多两条无害 `GET /v1/health`；active 时仍在 `probing`、随后失败落 `unreachable` 不会自动补检，需手动重试。
+7. **按需请求**：录音/选图/拍照的权限请求随 S6 在对应操作入口触发；首批不提前请求，也不在权限页做「预授权」。
 
 ### 6.2 Android-first 切分
 
@@ -212,13 +216,16 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 
 ## 7. 测试与验收
 
-### 7.1 「引导期零网络」
+### 7.1 引导期网络口径（2026-12-22 收窄：iOS 一次性探针例外；原「引导期零网络」）
 
-- **验收口径（2026-12-09 用户拍板）**：以「应用进程零网络、零权限申请」为准；iOS 中文系统键盘的无线数据弹窗与 Face ID 认证提示列为 **OS 例外**，不拦截、不据此判失败；证据用应用进程的 `CFNetwork`/`WebKit.Networking` 请求为 0，不用「系统弹窗为 0」。
-- **P0 可证明的部分**：门默认关；`core_init`/引导命令不调用 push 注册/网络；现有仓库无应用网络代码，设备包内嵌前端（`tauri.debug.conf.json` 无 `devUrl`；二进制含 `/assets/index-*.js`；syslog 无 `localhost:1420`）。用单元/集成测试断言门关闭时网络层拒绝且不开 socket；服务端访问日志在引导期为空。
-- **真正端到端**：等 S2 的网络层落地后复验——本地服务器访问日志从 Home 的 `network_enable` 之后才有第一条；此前为零。P0 的完成定义应写成「门与契约就位 + 现有路径零网络」，不要写成「已证明未来网络不会提前」。
-- **iOS 真机的正常路径**：应用自身的首次网络在 Home（`network_enable` 后）；证据用应用进程的请求日志与服务端首条请求时间戳。系统键盘可能在首次输入时先弹一次系统级无线数据提示，按 OS 例外记录、不判失败（§7.3）；若需观察应用触发的无线数据提示，可另做关 Wi-Fi 开蜂窝 + 全新安装的一次性验证（可选，不作为判据）。
-- **Android**：没有等价弹窗；用服务器访问日志 + `adb shell dumpsys netstats`（必要时）证明 Home 前无流量。
+> 历史口径（2026-12-09，已被 2026-12-22 收窄）：以「应用进程零网络、零权限申请」为准，引导期所有命令不联网；系统键盘无线数据弹窗与 Face ID 认证提示列为 OS 例外。
+>
+> **2026-12-22 生效（Bug 1）**：冷启动/无用户明确动作的静默请求仍为零；**iOS 唯一例外**——接受条款后第一次选择创建/导入 → 一次性应用内说明卡 → 用户点「继续」→ 仅调用一次 `core.networkProbe()`（固定 `GET /v1/health`，无 body/鉴权/敏感参数，单飞/5 s 超时，不 await、不阻塞本地创建/导入，不开 `network_enable`、不登录、不建 WS、不注册 push）以触发系统无线数据弹窗；「稍后」不调用并继续本地流程；拒绝/未作答/不可达/超时给中性失败层（前往设置/重试/稍后）且不阻断本地创建；Wi-Fi-only/无 SIM 不卡；Android 引导期仍零网络、不显示 iOS 文案。验收改为：冷启动与未点「继续」时应用进程请求为 0；iOS 引导期仅该一次性 `/v1/health` 探针；Android 引导期请求为 0；系统键盘/Face ID 仍为 OS 例外。
+
+- **验收口径（2026-12-22 生效）**：冷启动/未明确动作零请求；iOS 引导期只允许用户点「继续」后的一次性固定 `/v1/health` 探针（无 body/鉴权/敏感参数、不开门/不登录/不 WS/push）；Android 引导期零网络；权限中心/Face ID/其余按需请求不变。历史口径（2026-12-09）：应用进程零网络、零权限申请（系统键盘与 Face ID 为 OS 例外）。
+- **可验证部分**：门默认关；`core_init`/`status` 不注册 push、不发起业务网络；引导期除 iOS 一次性探针外无 HTTP/WS/push；设备包内嵌前端（`tauri.debug.conf.json` 无 `devUrl`，二进制含 `/assets/index-*.js`，syslog 无 `localhost:1420`）；单测覆盖冷启动不调用、Android 不渲染/不调用、iOS「稍后」不调用、iOS「继续」只调用一次且不 await；本地服务器日志中业务首条请求仍从 Home 的 `network_enable` 之后开始。
+- **iOS 真机正常路径**：接受条款后首次选择创建/导入出现一次性说明卡；点「继续」触发系统无线数据弹窗（探针不阻塞本地创建/导入）；拒绝/未作答/不可达/超时显示中性失败层可前往设置/重试/稍后；「稍后」直接进入本地流程且无探针请求。Home 首次联网仍按原逻辑 `network_enable`。
+- **Android**：不显示 iOS 说明卡，引导期网络请求为 0；用服务器访问日志 + `adb shell dumpsys netstats`（必要时）验证。
 
 ### 7.2 权限各状态（首批）
 
@@ -230,13 +237,13 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 
 ### 7.3 iOS「允许 Keel 使用无线数据？」弹窗的实际触发源（run1/2/8/9）
 
-**结论：不是应用网络，也不是 dev server；是 iOS 系统键盘进程 `kbd`（中文拼音）在输入框聚焦/开始输入时发起的 QuickType/语言资产请求，iOS 把系统键盘的蜂窝数据归因给前台应用 Keel。** 2026-12-09 用户拍板：接受为 OS 例外，不拦截；验收按「应用进程零网络、零权限申请」计。
+**结论：不是应用网络，也不是 dev server；是 iOS 系统键盘进程 `kbd`（中文拼音）在输入框聚焦/开始输入时发起的 QuickType/语言资产请求，iOS 把系统键盘的蜂窝数据归因给前台应用 Keel。** 2026-12-09 用户拍板：接受为 OS 例外，不拦截；验收按「应用进程零网络、零权限申请」计。（**历史口径 2026-12-09 键盘归因分析**；现行验收按 §7.1：冷启动与未点「继续」时应用进程请求为 0、iOS 引导期仅该一次性 `/v1/health`、Android 0。）
 
 - **构建方式排除 dev**：设备包由 Xcode archive + export 生成（`client/ios/src-tauri/gen/apple/build/Packaging.log:1-20`，`ExportOptions.plist` 的 `method=debugging`）；IPA 二进制内嵌 `/assets/index-*.js`；`tauri.debug.conf.json` 只有 `beforeBuildCommand`，无 `devUrl`；syslog 全文件 `localhost:1420` 出现 **0** 次；IPC 走 `ipc://localhost`（`tauri-2.12.7/src/ipc/protocol.rs:611`）；前端 bundle 无外部 URL。
 - **触发时刻（run9，弹窗 16:11:29.295）**：16:11:29.215 `kbd(TextInputCore)` 复用 `zh_Hans-Pinyin`；29.242 `kbd(CFNetwork)` 启动 URLSession；29.261 `kbd(InputContext)` 报 `ProactiveQuickType`；29.269–29.293 `kbd(DataDeliveryServices)` 查询 `com.apple.MobileAsset.LinguisticData`；29.291 CommCenter `NEPathEvent Wi-Fi Blocked for com.huaxia.keel`；29.295 `Showing alert for bundle id: com.huaxia.keel`；SpringBoard 呈现该弹窗。更早 run8 的 16:10:18 同型。
 - **应用进程无请求**：同一时段 16:11:26–31，`Keel(CFNetwork)` **零条**；整个 syslog 的 `Keel(CFNetwork)` 只出现在启动时 WebKit 初始化。
 - **为什么之前没发现**：弹窗每次安装/重装后只出现一次（蜂窝权限状态重置）；出现在输入框聚焦/开始输入时，不是启动或页面加载时；设备当时走蜂窝（`Wi-Fi Blocked for com.huaxia.keel`）。
-- **对 P0 的含义**：`keel-session` 的门管的是应用自身 HTTP/WS/push，覆盖不到系统键盘；壳层 devUrl/ATS/Info.plist 也无法消除；恢复短语 textarea 已设 `autoComplete="off"`、`autoCapitalize="none"`、`spellCheck={false}`（`packages/ui/src/Onboarding.tsx:649-655`），本次仍触发，不能依赖属性关闭。用户拍板接受为 OS 例外、不拦截；验收证据用「应用进程请求为 0」，稳定跑测可临时连 Wi-Fi 或先允许蜂窝（不是判据）。
+- **对 P0 的含义**：`keel-session` 的门管的是应用自身 HTTP/WS/push，覆盖不到系统键盘；壳层 devUrl/ATS/Info.plist 也无法消除；恢复短语 textarea 已设 `autoComplete="off"`、`autoCapitalize="none"`、`spellCheck={false}`（`packages/ui/src/Onboarding.tsx:649-655`），本次仍触发，不能依赖属性关闭。用户拍板接受为 OS 例外、不拦截；验收证据用「应用进程请求为 0」，稳定跑测可临时连 Wi-Fi 或先允许蜂窝（不是判据）。（**历史口径 2026-12-09**；现行验收见 §7.1，iOS 引导期用户点「继续」后的单次固定 `/v1/health` 探针除外。）
 
 ### 7.4 S6 媒体权限（预留）
 
@@ -253,7 +260,7 @@ Android 没有 `restricted`；没有「无线数据」运行时权限（`INTERNE
 - **无线数据不可检测**：只能 `unknown` + 手动路径；文案不能暗示 App 内可控。
 - **系统版本差异**：Android 13 `POST_NOTIFICATIONS`；通知设置在低版本用 `areNotificationsEnabled`；厂商对通知权限的差异。
 - **权限被系统重置**：重装/设置内重置后，本地标记与 OS 状态可能不一致；以 OS 查询为准。
-- **调试构建**：若用 `tauri dev` 跑真机，WebView 会走 dev server（局域网），会在启动时触发本地网络权限并破坏「引导期零网络」；验收必须用内嵌资源的 build（现有 `tauri:ios:debug` 即如此）。
+- **调试构建**：若用 `tauri dev` 跑真机，WebView 会走 dev server（局域网），会在启动时触发本地网络权限并破坏引导期零静默网络；验收必须用内嵌资源的 build（现有 `tauri:ios:debug` 即如此）。2026-12-22 口径下，iOS 引导期仅允许用户明确「继续」后的一次性 `/v1/health` 探针，其他隐式请求仍禁止；Android 仍零网络。
 - **通知权限与 push token 耦合**：必须拆开，否则权限中心的一次请求可能顺带注册 token（网络），在引导期/锁屏时违反门。
 - **首批范围**：先不接媒体桥，避免为 S6 提前引入 AVFoundation/Photos 依赖；S6 再接时补 plist/manifest 与按需入口。
 

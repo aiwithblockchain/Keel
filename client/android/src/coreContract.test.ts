@@ -72,6 +72,8 @@ test("the Android shell asserts every optional member it implements", () => {
     "networkEnable",
     "networkProbe",
     "openExternal",
+    "pushStatus",
+    "pushSetEnabled",
     "blockAdd",
     "relationsSync",
     "membershipStatus",
@@ -187,6 +189,8 @@ function optionalMembers(source: string, interfaceName: string): string[] {
 
   const names = new Set<string>();
   let memberDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
   for (let index = 0; index < body.length; index += 1) {
     const char = body[index];
     if (char === "{") {
@@ -197,7 +201,28 @@ function optionalMembers(source: string, interfaceName: string): string[] {
       memberDepth -= 1;
       continue;
     }
-    if (memberDepth !== 0 || char !== "?") {
+    if (char === "(") {
+      parenDepth += 1;
+      continue;
+    }
+    if (char === ")") {
+      parenDepth -= 1;
+      continue;
+    }
+    if (char === "[") {
+      bracketDepth += 1;
+      continue;
+    }
+    if (char === "]") {
+      bracketDepth -= 1;
+      continue;
+    }
+    if (
+      memberDepth !== 0 ||
+      parenDepth !== 0 ||
+      bracketDepth !== 0 ||
+      char !== "?"
+    ) {
       continue;
     }
     const match = /([A-Za-z_$][\w$]*)\s*$/.exec(body.slice(0, index));

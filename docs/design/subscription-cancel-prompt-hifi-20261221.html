@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 删除服务器账号：取消订阅提示界面（2026-12-21）</title>
+<style>
+  :root {
+    --bg: #0B1220;
+    --surface: #111C2E;
+    --surface-2: #16243A;
+    --line: rgba(233, 244, 242, 0.12);
+    --text: #E9F4F2;
+    --text-body: #C5D6D6;
+    --text-muted: #8FA6AD;
+    --signal: #5EEAD4;
+    --signal-ink: #08251F;
+    --warn: #F0B45A;
+    --warn-bg: rgba(240, 180, 90, 0.10);
+    --warn-line: rgba(240, 180, 90, 0.34);
+    --danger: #FF8A8A;
+    --danger-bg: rgba(255, 138, 138, 0.09);
+    --danger-line: rgba(255, 138, 138, 0.34);
+    --scrim: rgba(3, 8, 16, 0.62);
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+    --radius: 18px;
+  }
+  html[data-theme="light"] {
+    --bg: #F4F8F7;
+    --surface: #FFFFFF;
+    --surface-2: #EEF5F4;
+    --line: rgba(11, 18, 32, 0.12);
+    --text: #0B1220;
+    --text-body: #33464E;
+    --text-muted: #5E737A;
+    --signal: #14B8A6;
+    --signal-ink: #FFFFFF;
+    --warn: #946200;
+    --warn-bg: #FFF7E8;
+    --warn-line: #E9CC95;
+    --danger: #B42B2B;
+    --danger-bg: #FFF1F1;
+    --danger-line: #E6B4B4;
+    --scrim: rgba(11, 18, 32, 0.38);
+    --shadow: 0 20px 60px rgba(11, 18, 32, 0.18);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  html[data-lang="zh"] .en { display: none; }
+  html[data-lang="en"] .zh { display: none; }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    backdrop-filter: blur(12px);
+  }
+  header strong { font-size: 14px; letter-spacing: 0.01em; }
+  header .meta { font-size: 12px; color: var(--text-muted); margin-right: auto; }
+  .toolbar { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+  .group button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 9px; padding: 6px 10px; font: inherit; cursor: pointer;
+    min-height: 32px;
+  }
+  .group button[aria-pressed="true"] {
+    border-color: var(--signal); color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent);
+    font-weight: 650;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
+  .hero h1 { margin: 0 0 10px; font-size: 32px; line-height: 1.2; letter-spacing: -0.01em; }
+  .hero p { margin: 0; max-width: 840px; color: var(--text-body); font-size: 14px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .pill {
+    border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px;
+    font-size: 11px; color: var(--text-muted);
+  }
+  .pill.accent { border-color: var(--warn-line); color: var(--warn); background: var(--warn-bg); }
+  h2.section-title { margin: 34px 0 8px; font-size: 20px; }
+  .section-lede { margin: 0 0 16px; font-size: 13px; color: var(--text-muted); max-width: 860px; }
+  .state-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 18px; }
+  .state-tabs button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 12px; cursor: pointer;
+    min-height: 36px;
+  }
+  .state-tabs button[aria-selected="true"] {
+    border-color: var(--signal); color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent); font-weight: 650;
+  }
+  .state-panel { display: none; }
+  .state-panel.active { display: block; }
+  .layout { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 28px; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .phone-wrap { display: flex; justify-content: center; }
+  .phone {
+    width: 390px; max-width: 100%; border-radius: 46px; padding: 10px;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--surface) 75%, var(--text) 8%), var(--surface));
+    border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .screen { width: 100%; height: 812px; background: var(--bg); border-radius: 36px; overflow: hidden; position: relative; display: flex; flex-direction: column; }
+  .statusbar { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 12px; font-weight: 650; flex: none; }
+  .statusbar .island { width: 92px; height: 24px; background: #05070d; border-radius: 999px; }
+  html[data-theme="light"] .statusbar .island { background: #0B1220; }
+  .appbar { display: flex; align-items: center; gap: 8px; padding: 8px 18px 10px; font-size: 17px; font-weight: 650; flex: none; }
+  .appbar .back { color: var(--text-muted); font-size: 20px; line-height: 1; }
+  .page-content { padding: 8px 18px 20px; overflow: hidden; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+  .consequences { margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-body); line-height: 1.6; }
+  .warn-card {
+    border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--text-body);
+    border-radius: 14px; padding: 10px 12px; font-size: 12px; line-height: 1.55;
+  }
+  .warn-card strong { display: block; color: var(--warn); font-size: 12px; margin-bottom: 2px; }
+  .warn-card .manage {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 36px; margin-top: 8px;
+    padding: 0 12px; border-radius: 10px; border: 1px solid var(--warn-line); background: transparent; color: var(--text); font: inherit; font-weight: 650;
+  }
+  .warn-card .small { display: block; margin-top: 6px; color: var(--text-muted); font-size: 11px; }
+  fieldset { border: 0; padding: 0; margin: 0; }
+  legend { font-size: 12px; font-weight: 650; color: var(--text-muted); padding: 0 0 6px; }
+  .radio-card {
+    display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line);
+    border-radius: 14px; padding: 10px 12px; margin-bottom: 8px; background: var(--surface);
+  }
+  .radio-card.selected { border-color: var(--signal); background: color-mix(in srgb, var(--signal) 7%, var(--surface)); }
+  .dot { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--text-muted); flex: none; margin-top: 2px; position: relative; }
+  .radio-card.selected .dot { border-color: var(--signal); }
+  .radio-card.selected .dot::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--signal); }
+  .radio-card strong { display: block; font-size: 13px; }
+  .radio-card small { display: block; color: var(--text-muted); font-size: 11px; line-height: 1.5; margin-top: 2px; }
+  .field label { display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 5px; }
+  .field .input {
+    height: 44px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+    display: flex; align-items: center; padding: 0 12px; font-size: 14px; color: var(--text); letter-spacing: 0.14em;
+  }
+  .check { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--text-body); line-height: 1.5; }
+  .check .box { width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--text-muted); flex: none; margin-top: 1px; display: grid; place-items: center; font-size: 12px; color: var(--signal-ink); }
+  .check.checked .box { background: var(--signal); border-color: var(--signal); color: #08251F; }
+  .actions { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
+  .btn { min-height: 46px; border-radius: 13px; font: inherit; font-size: 14px; font-weight: 650; border: 1px solid transparent; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 14px; }
+  .btn.primary { background: var(--signal); color: var(--signal-ink); }
+  .btn.secondary { background: transparent; border-color: var(--line); color: var(--text); }
+  .btn.danger { background: var(--danger); color: #fff; }
+  .btn.disabled, .btn:disabled { opacity: 0.48; }
+  html[data-theme="light"] .btn.danger { color: #fff; }
+  .hint { margin: 0; font-size: 11px; color: var(--text-muted); line-height: 1.55; }
+  .offline-note, .error-note {
+    border-radius: 12px; padding: 8px 10px; font-size: 11px; line-height: 1.5;
+    border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--text-body);
+  }
+  .error-note { border-color: var(--danger-line); background: var(--danger-bg); color: var(--danger); }
+
+  .scrim { position: absolute; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .sheet {
+    width: 100%; max-height: calc(100% - 16px); overflow-y: auto;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 22px;
+    padding: 18px; box-shadow: var(--shadow);
+  }
+  .sheet h2 { margin: 0 0 6px; font-size: 18px; line-height: 1.3; }
+  .sheet .body { margin: 0; font-size: 12px; color: var(--text-body); line-height: 1.6; }
+  .path-box {
+    margin-top: 12px; border: 1px solid var(--line); background: var(--surface-2);
+    border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .path-box h3 { margin: 0; font-size: 11px; color: var(--text-muted); font-weight: 650; }
+  .path-row { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; line-height: 1.55; color: var(--text-body); }
+  .path-tag {
+    flex: none; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 6px;
+    border: 1px solid var(--line); color: var(--text); background: var(--surface); margin-top: 1px;
+  }
+  .path-row.current .path-tag { border-color: var(--signal); color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent); }
+  .sheet .after-delete { margin: 10px 0 0; font-size: 11px; color: var(--text-muted); line-height: 1.55; }
+  .sheet .error-note, .sheet .offline-note { margin-top: 10px; }
+  .sheet .actions { margin-top: 14px; gap: 8px; }
+  .sheet .btn { min-height: 44px; }
+  .specimen {
+    border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; background: var(--surface);
+  }
+  .specimen h3 { margin: 0 0 8px; font-size: 15px; }
+  .specimen p, .specimen li { font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  .specimen ul { margin: 8px 0 0; padding-left: 18px; }
+  .specimen .tag { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; padding: 3px 7px; border-radius: 7px; border: 1px solid var(--line); color: var(--text-muted); margin-bottom: 8px; }
+  .specimen .tag.warn { border-color: var(--warn-line); color: var(--warn); background: var(--warn-bg); }
+  .specimen .tag.signal { border-color: var(--signal); color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent); }
+  .specimen code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text); }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+  .flow-steps { display: grid; gap: 8px; margin-top: 10px; }
+  .flow-step { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface-2); }
+  .flow-step strong { display: block; font-size: 12px; margin-bottom: 2px; }
+  .flow-step span { font-size: 11px; color: var(--text-muted); line-height: 1.55; display: block; }
+  .copy-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
+  .copy-table th, .copy-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .copy-table th { color: var(--text-muted); font-weight: 650; font-size: 11px; }
+  .copy-table code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+  .decisions { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 14px; }
+  .decision { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; background: var(--surface); }
+  .decision.done { border-color: var(--signal); }
+  .decision .q { font-size: 11px; letter-spacing: 0.06em; color: var(--warn); margin-bottom: 6px; }
+  .decision.done .q { color: var(--signal); }
+  .decision h3 { margin: 0 0 8px; font-size: 14px; }
+  .decision p { margin: 0; font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  footer { margin-top: 30px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-muted); line-height: 1.6; }
+  @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header>
+  <strong><span class="zh">Keel · 删除服务器账号：取消订阅提示</span><span class="en">Keel · Server deletion: cancel-subscription prompt</span></strong>
+  <span class="meta">2026-12-21 · <span class="zh">评审高保真 · 产品已确认 · 技术依赖已出</span><span class="en">Review hi-fi · product confirmed · tech dependencies resolved</span></span>
+  <div class="toolbar">
+    <div class="group"><span>THEME</span>
+      <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+      <button id="themeLight" type="button" aria-pressed="false">Light</button>
+    </div>
+    <div class="group"><span>LANG</span>
+      <button id="langZh" type="button" aria-pressed="true">中文</button>
+      <button id="langEn" type="button" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">选择「同时删除服务器账号」时，先问：要现在取消订阅吗？</span><span class="en">Choosing “Also delete my account from the server” asks: Cancel your subscription now?</span></h1>
+    <p><span class="zh">删除服务器账号不会取消 Apple / Google 的自动续订。用户在删除页选中服务端删除时，立刻弹出专用提示界面：展示完整 iOS / Android 取消路径；「现在取消」复用现有系统订阅管理跳转（不新增 API、不谎报已取消），「稍后，继续删除」关闭提示并保留表单与原密码/勾选/最终确认流程。从系统页返回不自动删除；仅清除本机不弹此提示。</span><span class="en">Deleting a server account doesn’t cancel Apple / Google auto-renewal. Selecting server deletion opens a dedicated prompt with the full iOS / Android cancel paths: Cancel now reuses existing store subscription management (no new API, never claims cancelled); Later, continue deleting closes the prompt and preserves the form and existing password / checkbox / final-confirm flow. Returning from the store never auto-deletes; local-only doesn’t show this prompt.</span></p>
+    <div class="pills">
+      <span class="pill accent"><span class="zh">仅选择服务端删除触发</span><span class="en">Only when server deletion is selected</span></span>
+      <span class="pill"><span class="zh">现在取消 → 系统订阅管理</span><span class="en">Cancel now → store subscriptions</span></span>
+      <span class="pill"><span class="zh">稍后 → 不阻断删除</span><span class="en">Later → deletion not blocked</span></span>
+      <span class="pill"><span class="zh">复用 manageSubscriptions</span><span class="en">Reuse manageSubscriptions</span></span>
+      <span class="pill"><span class="zh">iOS 44pt / Android 48dp</span><span class="en">iOS 44pt / Android 48dp</span></span>
+    </div>
+  </section>
+
+  <h2 class="section-title"><span class="zh">提示界面与状态</span><span class="en">Prompt interface and states</span></h2>
+  <p class="section-lede"><span class="zh">默认态展示完整 iOS/Android 路径与两项选择；同时覆盖离线、打开失败、桌面无管理入口、稍后返回表单、仅清除本机（不弹提示）。</span><span class="en">Default shows both store paths and the two choices; also covers offline, open failure, desktop without store management, returning to the form after Later, and local-only (no prompt).</span></p>
+
+  <div class="state-tabs" role="tablist" aria-label="States">
+    <button type="button" data-target="p-default" aria-selected="true"><span class="zh">默认提示</span><span class="en">Default prompt</span></button>
+    <button type="button" data-target="p-offline" aria-selected="false"><span class="zh">离线</span><span class="en">Offline</span></button>
+    <button type="button" data-target="p-failed" aria-selected="false"><span class="zh">打开失败</span><span class="en">Open failed</span></button>
+    <button type="button" data-target="p-desktop" aria-selected="false"><span class="zh">桌面无入口</span><span class="en">Desktop unavailable</span></button>
+    <button type="button" data-target="p-later" aria-selected="false"><span class="zh">稍后返回表单</span><span class="en">Later → form</span></button>
+    <button type="button" data-target="p-local" aria-selected="false"><span class="zh">仅清除本机</span><span class="en">Local only</span></button>
+  </div>
+
+  <!-- Default prompt (iOS current platform highlighted) -->
+  <div class="state-panel active" id="p-default">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="back">‹</span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="page-content" aria-hidden="true">
+          <ul class="consequences">
+            <li><span class="zh">此设备上的密钥、钱包、消息与本地数据库将被擦除。</span><span class="en">Keys, wallet, messages and the local database are erased from this device.</span></li>
+            <li><span class="zh">删除不会取消自动续订的商店订阅；如已订阅，仍需在商店取消。</span><span class="en">Deleting won’t cancel an auto-renewing store subscription; cancel it in the store if subscribed.</span></li>
+          </ul>
+          <div class="radio-card"><span class="dot"></span><div><strong><span class="zh">仅清除此设备上的数据</span><span class="en">Delete from this device only</span></strong><small><span class="zh">服务端账号、会员与订阅绑定保留……</span><span class="en">Server account, membership and subscription binding stay…</span></small></div></div>
+          <div class="radio-card selected"><span class="dot"></span><div><strong><span class="zh">同时删除服务端账号</span><span class="en">Also delete my account from the server</span></strong><small><span class="zh">会员、交易记录与订阅绑定随账号删除……</span><span class="en">Membership, purchase records and bindings are deleted…</span></small></div></div>
+          <div class="field"><label><span class="zh">密码</span><span class="en">Password</span></label><div class="input">••••••••</div></div>
+          <div class="check checked"><span class="box">✓</span><span><span class="zh">我明白服务端账号删除后不可恢复，且未取消的自动续订仍会扣费。</span><span class="en">I understand server deletion can’t be undone and uncancelled auto-renewal keeps charging.</span></span></div>
+        </div>
+        <div class="scrim">
+          <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="d-title">
+            <h2 id="d-title"><span class="zh">要现在取消订阅吗？</span><span class="en">Cancel your subscription now?</span></h2>
+            <p class="body"><span class="zh">删除服务器账号不会取消自动续订。你可以现在前往系统订阅管理取消，也可以稍后自行取消；选择「稍后」不会阻止删除。</span><span class="en">Deleting your server account won’t cancel auto-renewal. Cancel now in your store subscription settings, or cancel later yourself; choosing Later won’t stop deletion.</span></p>
+            <div class="path-box">
+              <h3><span class="zh">稍后取消方式（删除后仍可用）</span><span class="en">Cancel later (still available after deletion)</span></h3>
+              <div class="path-row current"><span class="path-tag">iOS</span><span><span class="zh">iPhone「设置 → Apple 账户 → 订阅」（或 App Store → 头像 → 订阅）→ 选择 Keel → 取消订阅</span><span class="en">iPhone Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription</span></span></div>
+              <div class="path-row"><span class="path-tag">Android</span><span><span class="zh">Google Play → 付款和订阅 → 订阅 → 取消</span><span class="en">Google Play → Payments &amp; subscriptions → Subscriptions → cancel</span></span></div>
+            </div>
+            <p class="after-delete"><span class="zh">即使账号已彻底删除或卸载 Keel，仍可通过以上系统设置取消；Keel 不会代为取消，也不会自动得知取消结果。</span><span class="en">Even after your account is fully deleted or Keel is uninstalled, you can still cancel via these system settings. Keel can’t cancel for you and isn’t told automatically when you cancel.</span></p>
+            <div class="actions">
+              <button class="btn primary" type="button"><span class="zh">现在取消</span><span class="en">Cancel now</span></button>
+              <button class="btn secondary" type="button"><span class="zh">稍后，继续删除</span><span class="en">Later, continue deleting</span></button>
+            </div>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag signal"><span class="zh">推荐 · 默认</span><span class="en">Recommended · default</span></span>
+          <h3><span class="zh">选择服务端删除即弹出</span><span class="en">Opens on server selection</span></h3>
+          <p><span class="zh">用户把删除范围切到「同时删除服务器账号」时立即弹出；背景表单保留密码/勾选，不提交删除。当前平台对应路径优先高亮，另一平台仍完整可见。</span><span class="en">Shown immediately when scope switches to server deletion; background form keeps password/checkbox and no deletion is submitted. Current-platform path is highlighted; the other stays fully visible.</span></p>
+          <ul>
+            <li><span class="zh"><strong>现在取消</strong>：调用既有 <code>openMembershipManagement()</code> → <code>manageSubscriptions</code> 跳系统订阅页；不新增取消 API、不谎报已取消；打开中禁用显示「正在打开…」。</span><span class="en"><strong>Cancel now</strong>: calls existing <code>openMembershipManagement()</code> → <code>manageSubscriptions</code>; no cancel API, never claims cancelled; disabled with “Opening…” while running.</span></li>
+            <li><span class="zh"><strong>稍后，继续删除</strong>：关闭提示，保留服务端档与表单；不提交、不跳过密码/勾选/最终确认。</span><span class="en"><strong>Later, continue deleting</strong>: closes prompt, preserves server scope and form; no submit, no skipping password/checkbox/final confirm.</span></li>
+            <li><span class="zh"><strong>返回 / Esc / 遮罩</strong>：与「稍后」等价；焦点回服务端单选；Android 返回键先关提示。</span><span class="en"><strong>Back / Esc / scrim</strong>: same as Later; focus returns to server radio; Android back closes prompt first.</span></li>
+          </ul>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">焦点与无障碍</span><span class="en">Focus &amp; accessibility</span></span>
+          <p><span class="zh"><code>role="dialog"</code> <code>aria-modal="true"</code> <code>aria-labelledby</code>；沿用 <code>useDialogFocus</code> 焦点陷阱；错误 <code>role="alert"</code>；按钮热区 iOS ≥44pt / Android ≥48dp；中英文完整；屏幕阅读器读出两条路径。</span><span class="en"><code>role="dialog"</code> <code>aria-modal="true"</code> <code>aria-labelledby</code>; reuse <code>useDialogFocus</code> trap; errors <code>role="alert"</code>; touch targets iOS ≥44pt / Android ≥48dp; complete zh/en; screen readers read both paths.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Offline -->
+  <div class="state-panel" id="p-offline">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="back">‹</span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="page-content" aria-hidden="true">
+          <ul class="consequences">
+            <li><span class="zh">此设备上的密钥、钱包、消息与本地数据库将被擦除。</span><span class="en">Keys, wallet, messages and the local database are erased from this device.</span></li>
+          </ul>
+          <div class="radio-card"><span class="dot"></span><div><strong><span class="zh">仅清除此设备上的数据</span><span class="en">Delete from this device only</span></strong></div></div>
+          <div class="radio-card selected"><span class="dot"></span><div><strong><span class="zh">同时删除服务端账号</span><span class="en">Also delete my account from the server</span></strong></div></div>
+        </div>
+        <div class="scrim">
+          <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o-title">
+            <h2 id="o-title"><span class="zh">要现在取消订阅吗？</span><span class="en">Cancel your subscription now?</span></h2>
+            <p class="body"><span class="zh">删除服务器账号不会取消自动续订。你可以现在前往系统订阅管理取消，也可以稍后自行取消；选择「稍后」不会阻止删除。</span><span class="en">Deleting your server account won’t cancel auto-renewal. Cancel now in your store subscription settings, or cancel later yourself; choosing Later won’t stop deletion.</span></p>
+            <div class="path-box">
+              <h3><span class="zh">稍后取消方式（删除后仍可用）</span><span class="en">Cancel later (still available after deletion)</span></h3>
+              <div class="path-row current"><span class="path-tag">iOS</span><span><span class="zh">iPhone「设置 → Apple 账户 → 订阅」（或 App Store → 头像 → 订阅）→ 选择 Keel → 取消订阅</span><span class="en">iPhone Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription</span></span></div>
+              <div class="path-row"><span class="path-tag">Android</span><span><span class="zh">Google Play → 付款和订阅 → 订阅 → 取消</span><span class="en">Google Play → Payments &amp; subscriptions → Subscriptions → cancel</span></span></div>
+            </div>
+            <p class="after-delete"><span class="zh">即使账号已彻底删除或卸载 Keel，仍可通过以上系统设置取消；Keel 不会代为取消，也不会自动得知取消结果。</span><span class="en">Even after your account is fully deleted or Keel is uninstalled, you can still cancel via these system settings. Keel can’t cancel for you and isn’t told automatically when you cancel.</span></p>
+            <div class="offline-note" role="status"><span class="zh">当前离线，无法打开系统订阅管理。请稍后在系统订阅设置中取消，或点「稍后，继续删除」。</span><span class="en">You’re offline and store subscription settings can’t be opened. Cancel later in your store subscription settings, or choose “Later, continue deleting”.</span></div>
+            <div class="actions">
+              <button class="btn primary disabled" type="button" disabled><span class="zh">现在取消</span><span class="en">Cancel now</span></button>
+              <button class="btn secondary" type="button"><span class="zh">稍后，继续删除</span><span class="en">Later, continue deleting</span></button>
+            </div>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag warn"><span class="zh">离线</span><span class="en">Offline</span></span>
+          <h3><span class="zh">禁用「现在取消」，不发起无效跳转</span><span class="en">Disable “Cancel now”, never fake a jump</span></h3>
+          <p><span class="zh">离线时提示保持打开，显示离线说明并禁用「现在取消」；完整系统路径仍展示；「稍后，继续删除」可用。关闭后表单沿用既有 <code>effectiveDeleteServer</code>：离线仅清除本机并显示离线说明。不谎报已取消、不自动重试。</span><span class="en">Offline keeps the prompt open with a note and disables “Cancel now”; paths stay visible; Later works. After closing, the form keeps existing <code>effectiveDeleteServer</code>: offline only clears local data with the offline note. Never claims cancelled and never auto-retries.</span></p>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">在线恢复</span><span class="en">Back online</span></span>
+          <p><span class="zh">网络恢复后提示可重新启用「现在取消」（或用户点「稍后」继续并手动取消）；不自动打开系统页。</span><span class="en">When connection returns, “Cancel now” can re-enable (or user chooses Later and cancels manually); never opens the store automatically.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Open failed -->
+  <div class="state-panel" id="p-failed">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="back">‹</span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="page-content" aria-hidden="true">
+          <ul class="consequences">
+            <li><span class="zh">此设备上的密钥、钱包、消息与本地数据库将被擦除。</span><span class="en">Keys, wallet, messages and the local database are erased from this device.</span></li>
+          </ul>
+          <div class="radio-card selected"><span class="dot"></span><div><strong><span class="zh">同时删除服务端账号</span><span class="en">Also delete my account from the server</span></strong></div></div>
+        </div>
+        <div class="scrim">
+          <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="f-title">
+            <h2 id="f-title"><span class="zh">要现在取消订阅吗？</span><span class="en">Cancel your subscription now?</span></h2>
+            <p class="body"><span class="zh">删除服务器账号不会取消自动续订。你可以现在前往系统订阅管理取消，也可以稍后自行取消；选择「稍后」不会阻止删除。</span><span class="en">Deleting your server account won’t cancel auto-renewal. Cancel now in your store subscription settings, or cancel later yourself; choosing Later won’t stop deletion.</span></p>
+            <div class="path-box">
+              <h3><span class="zh">稍后取消方式（删除后仍可用）</span><span class="en">Cancel later (still available after deletion)</span></h3>
+              <div class="path-row current"><span class="path-tag">iOS</span><span><span class="zh">iPhone「设置 → Apple 账户 → 订阅」（或 App Store → 头像 → 订阅）→ 选择 Keel → 取消订阅</span><span class="en">iPhone Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription</span></span></div>
+              <div class="path-row"><span class="path-tag">Android</span><span><span class="zh">Google Play → 付款和订阅 → 订阅 → 取消</span><span class="en">Google Play → Payments &amp; subscriptions → Subscriptions → cancel</span></span></div>
+            </div>
+            <p class="after-delete"><span class="zh">即使账号已彻底删除或卸载 Keel，仍可通过以上系统设置取消；Keel 不会代为取消，也不会自动得知取消结果。</span><span class="en">Even after your account is fully deleted or Keel is uninstalled, you can still cancel via these system settings. Keel can’t cancel for you and isn’t told automatically when you cancel.</span></p>
+            <div class="error-note" role="alert"><span class="zh">无法打开系统订阅管理。请按上方路径手动取消，或点「稍后，继续删除」。</span><span class="en">Couldn’t open store subscription settings. Cancel manually using the paths above, or choose “Later, continue deleting”.</span></div>
+            <div class="actions">
+              <button class="btn primary" type="button"><span class="zh">重试打开</span><span class="en">Try opening again</span></button>
+              <button class="btn secondary" type="button"><span class="zh">稍后，继续删除</span><span class="en">Later, continue deleting</span></button>
+            </div>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag warn"><span class="zh">打开失败</span><span class="en">Open failed</span></span>
+          <h3><span class="zh">留在提示内重试，不谎报已取消</span><span class="en">Stay in prompt to retry; never claim cancelled</span></h3>
+          <p><span class="zh">系统订阅管理不可用或抛错时，提示保持打开并显示 <code>role="alert"</code> 错误，保留两条系统路径；主按钮变「重试打开」，「稍后，继续删除」始终可用。不会提交删除、不会标记取消成功。</span><span class="en">If store subscription management is unavailable or throws, the prompt stays open with a <code>role="alert"</code> error and both paths; primary becomes “Try opening again”; Later stays available. No deletion, no false cancelled state.</span></p>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">返回前台</span><span class="en">Returning to foreground</span></span>
+          <p><span class="zh">若打开成功并跳到系统页，返回 App 时<strong>不自动删除、不自动提交、不自动重开提示</strong>；保留服务端选项、密码与勾选在内存中的状态（密码不落盘），用户可继续最终确认或点取消。若期间锁屏/被杀，绝不提交且密码不持久化。</span><span class="en">If opening succeeds, returning from the store <strong>never auto-deletes, auto-submits, or reopens the prompt</strong>; server selection, password and checkbox remain in memory (password never persisted) so the user can continue to final confirm or cancel. If locked/killed meanwhile, nothing is submitted and no password is persisted.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Desktop unavailable -->
+  <div class="state-panel" id="p-desktop">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="back">‹</span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="page-content" aria-hidden="true">
+          <ul class="consequences">
+            <li><span class="zh">此设备上的密钥、钱包、消息与本地数据库将被擦除。</span><span class="en">Keys, wallet, messages and the local database are erased from this device.</span></li>
+          </ul>
+          <div class="radio-card selected"><span class="dot"></span><div><strong><span class="zh">同时删除服务端账号</span><span class="en">Also delete my account from the server</span></strong></div></div>
+        </div>
+        <div class="scrim">
+          <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="u-title">
+            <h2 id="u-title"><span class="zh">要现在取消订阅吗？</span><span class="en">Cancel your subscription now?</span></h2>
+            <p class="body"><span class="zh">删除服务器账号不会取消自动续订。你可以现在前往系统订阅管理取消，也可以稍后自行取消；选择「稍后」不会阻止删除。</span><span class="en">Deleting your server account won’t cancel auto-renewal. Cancel now in your store subscription settings, or cancel later yourself; choosing Later won’t stop deletion.</span></p>
+            <div class="path-box">
+              <h3><span class="zh">稍后取消方式（删除后仍可用）</span><span class="en">Cancel later (still available after deletion)</span></h3>
+              <div class="path-row"><span class="path-tag">iOS</span><span><span class="zh">iPhone「设置 → Apple 账户 → 订阅」（或 App Store → 头像 → 订阅）→ 选择 Keel → 取消订阅</span><span class="en">iPhone Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription</span></span></div>
+              <div class="path-row"><span class="path-tag">Android</span><span><span class="zh">Google Play → 付款和订阅 → 订阅 → 取消</span><span class="en">Google Play → Payments &amp; subscriptions → Subscriptions → cancel</span></span></div>
+            </div>
+            <p class="after-delete"><span class="zh">即使账号已彻底删除或卸载 Keel，仍可通过以上系统设置取消；Keel 不会代为取消，也不会自动得知取消结果。</span><span class="en">Even after your account is fully deleted or Keel is uninstalled, you can still cancel via these system settings. Keel can’t cancel for you and isn’t told automatically when you cancel.</span></p>
+            <div class="offline-note" role="status"><span class="zh">此设备无法打开系统订阅管理，请在 iPhone 或 Android 设备上按上方路径取消。</span><span class="en">Store subscription settings can’t be opened on this device. Cancel using the paths above on an iPhone or Android device.</span></div>
+            <div class="actions">
+              <button class="btn primary disabled" type="button" disabled><span class="zh">现在取消</span><span class="en">Cancel now</span></button>
+              <button class="btn secondary" type="button"><span class="zh">稍后，继续删除</span><span class="en">Later, continue deleting</span></button>
+            </div>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag"><span class="zh">桌面 / 无管理入口</span><span class="en">Desktop / no manage entry</span></span>
+          <h3><span class="zh">展示系统路径，不发起无效跳转</span><span class="en">Show store paths; never fake a jump</span></h3>
+          <p><span class="zh">无购买 adapter / <code>manageSubscriptions</code> 不可用时，禁用「现在取消」并附说明，完整展示 iOS 与 Android 路径；「稍后，继续删除」可用，用户仍可完成删除。</span><span class="en">When there is no purchases adapter or <code>manageSubscriptions</code> is unavailable, disable “Cancel now” with an explanation and show both iOS/Android paths; Later stays available so deletion can continue.</span></p>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">不新增 API</span><span class="en">No new API</span></span>
+          <p><span class="zh">复用既有 <code>openMembershipManagement()</code> / <code>PurchaseAdapter.manageSubscriptions()</code>；不在 Keel 侧调用取消接口，不轮询商店状态，也不知道用户是否取消。</span><span class="en">Reuses existing <code>openMembershipManagement()</code> / <code>PurchaseAdapter.manageSubscriptions()</code>; Keel never calls a cancel API, never polls store state and never knows whether the user cancelled.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Later returns to form -->
+  <div class="state-panel" id="p-later">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="back">‹</span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="page-content">
+          <ul class="consequences">
+            <li><span class="zh">此设备上的密钥、钱包、消息与本地数据库将被擦除。</span><span class="en">Keys, wallet, messages and the local database are erased from this device.</span></li>
+            <li><span class="zh">此操作不可恢复，只能用助记词重新导入。</span><span class="en">This can’t be undone. The only way back is importing your recovery phrase.</span></li>
+            <li><span class="zh">删除不会取消自动续订的商店订阅；如已订阅，仍需在商店取消。</span><span class="en">Deleting won’t cancel an auto-renewing store subscription; cancel it in the store if subscribed.</span></li>
+          </ul>
+          <fieldset>
+            <legend><span class="zh">删除范围</span><span class="en">What to delete</span></legend>
+            <div class="radio-card"><span class="dot"></span><div><strong><span class="zh">仅清除此设备上的数据</span><span class="en">Delete from this device only</span></strong><small><span class="zh">服务端账号与登录状态保留；会员与订阅绑定保留，可用同一助记词恢复会员。</span><span class="en">Server account and sign-in stay. Membership and its subscription binding stay; the same phrase restores membership.</span></small></div></div>
+            <div class="radio-card selected"><span class="dot"></span><div><strong><span class="zh">同时删除服务端账号</span><span class="en">Also delete my account from the server</span></strong><small><span class="zh">会员、交易记录与订阅绑定随账号删除，不可恢复；未取消的自动续订仍会扣费，再订阅前请先在商店取消当前订阅。</span><span class="en">Membership, purchase records and subscription binding are deleted and can’t be restored. Uncancelled auto-renewal keeps charging; cancel before subscribing again.</span></small></div></div>
+          </fieldset>
+          <div class="field"><label><span class="zh">密码</span><span class="en">Password</span></label><div class="input">••••••••</div></div>
+          <div class="check checked"><span class="box">✓</span><span><span class="zh">我明白服务端账号删除后不可恢复，且未取消的自动续订仍会扣费。</span><span class="en">I understand server deletion can’t be undone and uncancelled auto-renewal keeps charging.</span></span></div>
+          <div class="actions">
+            <button class="btn danger" type="button"><span class="zh">删除账号（含服务端）</span><span class="en">Delete account everywhere</span></button>
+            <button class="btn secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag signal"><span class="zh">稍后 / 返回表单</span><span class="en">Later / back to form</span></span>
+          <h3><span class="zh">关闭提示，表单状态原样保留</span><span class="en">Close prompt; form state preserved</span></h3>
+          <p><span class="zh">选「稍后，继续删除」后关闭提示：服务端档已选，密码与勾选状态保留，焦点回表单；<strong>不提交删除、不跳过密码/勾选/最终确认</strong>。用户仍可修改范围或点「取消」；点删除仍进入最终确认弹层（不再有管理订阅次按钮，仍含范围标签、订阅提醒与系统取消路径）。</span><span class="en">Choosing “Later, continue deleting” closes the prompt with server scope selected and password/checkbox preserved; <strong>no deletion is submitted and password/checkbox/final confirm are not skipped</strong>. User can change scope or Cancel; tapping Delete still opens the final confirm sheet (no manage secondary button; still shows scope tag, subscription reminder and store paths).</span></p>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">从系统页返回</span><span class="en">Returning from store</span></span>
+          <p><span class="zh">从系统订阅页返回 App 时呈现同一表单状态：<strong>不自动删除、不自动提交、不自动重开提示</strong>。若期间锁屏/被杀，则不提交、密码不落盘，用户回来重新开始。</span><span class="en">Returning from store shows the same preserved form: <strong>never auto-deletes, auto-submits or reopens prompt</strong>. If locked/killed meanwhile, nothing is submitted and password isn’t persisted.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local only -->
+  <div class="state-panel" id="p-local">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="back">‹</span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="page-content">
+          <ul class="consequences">
+            <li><span class="zh">此设备上的密钥、钱包、消息与本地数据库将被擦除。</span><span class="en">Keys, wallet, messages and the local database are erased from this device.</span></li>
+            <li><span class="zh">此操作不可恢复，只能用助记词重新导入。</span><span class="en">This can’t be undone. The only way back is importing your recovery phrase.</span></li>
+            <li><span class="zh">删除不会取消自动续订的商店订阅；如已订阅，仍需在商店取消。</span><span class="en">Deleting won’t cancel an auto-renewing store subscription; cancel it in the store if subscribed.</span></li>
+          </ul>
+          <div class="warn-card">
+            <strong><span class="zh">删除不会取消自动续订</span><span class="en">Deleting won’t cancel auto-renewal</span></strong>
+            <span><span class="zh">你的会员由 App Store 自动续订；删除账号或本机数据都不会停止扣费。</span><span class="en">Your membership renews through the App Store; deleting your account or local data won’t stop the charges.</span></span>
+            <button class="manage" type="button"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></button>
+            <span class="small"><span class="zh">请在商店中确认取消；Keel 不会代为取消。删除后仍可取消：设置 → Apple 账户 → 订阅（或 App Store → 头像 → 订阅）。</span><span class="en">Cancel it in the store to confirm; Keel can’t cancel for you. Still cancellable after deletion: Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions).</span></span>
+          </div>
+          <fieldset>
+            <legend><span class="zh">删除范围</span><span class="en">What to delete</span></legend>
+            <div class="radio-card selected"><span class="dot"></span><div><strong><span class="zh">仅清除此设备上的数据</span><span class="en">Delete from this device only</span></strong><small><span class="zh">服务端账号与登录状态保留；会员与订阅绑定保留，可用同一助记词恢复会员。自动续订仍需在商店另行取消。</span><span class="en">Server account and sign-in stay. Membership and its subscription binding stay; the same phrase restores membership. Auto-renewal still needs to be cancelled in the store.</span></small></div></div>
+            <div class="radio-card"><span class="dot"></span><div><strong><span class="zh">同时删除服务端账号</span><span class="en">Also delete my account from the server</span></strong><small><span class="zh">会员、交易记录与订阅绑定随账号删除，不可恢复；未取消的自动续订仍会扣费，再订阅前请先在商店取消当前订阅。</span><span class="en">Membership, purchase records and subscription binding are deleted and can’t be restored. Uncancelled auto-renewal keeps charging; cancel before subscribing again.</span></small></div></div>
+          </fieldset>
+          <div class="field"><label><span class="zh">密码</span><span class="en">Password</span></label><div class="input"></div></div>
+          <div class="check"><span class="box"></span><span><span class="zh">我明白本机数据删除后不可恢复，且删除不会取消自动续订。</span><span class="en">I understand local deletion can’t be undone and doesn’t cancel auto-renewal.</span></span></div>
+          <div class="actions">
+            <button class="btn primary disabled" type="button" disabled><span class="zh">仅删除本机数据</span><span class="en">Delete from this device</span></button>
+            <button class="btn secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag"><span class="zh">仅清除本机</span><span class="en">Local only</span></span>
+          <h3><span class="zh">不弹「现在 / 稍后」二选一</span><span class="en">No now/later prompt</span></h3>
+          <p><span class="zh">选择「仅清除此设备上的数据」不触发专用提示；页面仍保留后果第 3 条、有订阅时的订阅高亮卡与「管理订阅」入口，以及「删除后仍可取消」系统路径。勾选文案随范围切换为本地版本。</span><span class="en">Choosing local-only never opens the dedicated prompt; the page keeps the third consequence, the subscription card with Manage subscription when subscribed, and the post-delete store paths. Checkbox copy switches to the local-only version.</span></p>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">仅本机 / 服务端对照</span><span class="en">Local vs server</span></span>
+          <p><span class="zh">服务端档：会员、交易记录与订阅绑定随删不可恢复/不可重绑，删除中勿重登/恢复/购买，未取消仍扣费；仅本机：服务端账号与会员/订阅绑定保留，可同助记词恢复，订阅仍扣费需商店另行取消。</span><span class="en">Server scope: membership, purchase records and binding are deleted, not restorable/re-bindable; don’t sign in/restore/buy during deletion; uncancelled renewal keeps charging. Local scope: server account, membership and binding stay; same phrase restores membership; auto-renewal still charges until cancelled in the store.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2 class="section-title"><span class="zh">交互流程</span><span class="en">Interaction flow</span></h2>
+  <div class="specimen">
+    <div class="flow-steps">
+      <div class="flow-step"><strong><span class="zh">1 · 选择「同时删除服务器账号」</span><span class="en">1 · Select “Also delete my account from the server”</span></strong><span><span class="zh">立即弹出「要现在取消订阅吗？」提示；展示 iOS/Android 始终可用的系统取消路径；不提交删除。</span><span class="en">Immediately opens “Cancel your subscription now?” with store paths that remain available; no deletion submitted.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">2A · 现在取消</span><span class="en">2A · Cancel now</span></strong><span><span class="zh">复用既有 <code>openMembershipManagement</code> / <code>manageSubscriptions</code> 跳系统页；不可用/离线/失败给路径与重试；不新增 API、不谎报已取消。</span><span class="en">Reuses existing <code>openMembershipManagement</code> / <code>manageSubscriptions</code>; unavailable/offline/failure shows paths and retry; no new API and no false cancelled claim.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">2B · 从系统页返回</span><span class="en">2B · Return from store</span></strong><span><span class="zh">不自动删除、不自动提交、不自动重开提示；保留服务端选择、密码与勾选（仅内存，不落盘），用户继续或取消。</span><span class="en">Never auto-deletes, auto-submits or reopens prompt; server selection, password and checkbox stay in memory only; user continues or cancels.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">2C · 稍后，继续删除 / 返回 / Esc / 遮罩</span><span class="en">2C · Later, continue deleting / Back / Esc / scrim</span></strong><span><span class="zh">关闭提示，保留表单状态；必须继续完成密码、勾选与最终确认弹层，才真正删除账号。</span><span class="en">Closes prompt and preserves form; deletion only happens after password, checkbox and final confirm sheet.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">3 · 仅清除本机</span><span class="en">3 · Local only</span></strong><span><span class="zh">不弹二选一；保留删除页订阅提示、高亮卡与「管理订阅」入口。</span><span class="en">No now/later prompt; keeps deletion-page reminder, subscription card and Manage subscription.</span></span></div>
+    </div>
+  </div>
+
+  <h2 class="section-title"><span class="zh">文案键（新增）</span><span class="en">Copy keys (new)</span></h2>
+  <div class="specimen">
+    <table class="copy-table">
+      <thead><tr><th><span class="zh">键</span><span class="en">Key</span></th><th><span class="zh">中文</span><span class="en">Chinese</span></th><th>English</th></tr></thead>
+      <tbody>
+        <tr><td><code>account.cancelSubPromptTitle</code></td><td>要现在取消订阅吗？</td><td>Cancel your subscription now?</td></tr>
+        <tr><td><code>account.cancelSubPromptBody</code></td><td>删除服务器账号不会取消自动续订。你可以现在前往系统订阅管理取消，也可以稍后自行取消；选择「稍后」不会阻止删除。</td><td>Deleting your server account won’t cancel auto-renewal. You can cancel now in your store subscription settings, or cancel later yourself; choosing Later won’t stop deletion.</td></tr>
+        <tr><td><code>account.cancelSubPromptIos</code></td><td>iOS：iPhone「设置 → Apple 账户 → 订阅」（或 App Store → 头像 → 订阅）→ 选择 Keel → 取消订阅</td><td>iOS: on iPhone, Settings → your Apple ID → Subscriptions (or App Store → your account → Subscriptions) → Keel → Cancel Subscription</td></tr>
+        <tr><td><code>account.cancelSubPromptAndroid</code></td><td>Android：Google Play →「付款和订阅 → 订阅」→ 取消</td><td>Android: Google Play → Payments &amp; subscriptions → Subscriptions → cancel</td></tr>
+        <tr><td><code>account.cancelSubPromptStillAvailable</code></td><td>即使账号已彻底删除或卸载 Keel，仍可通过以上系统设置取消；Keel 不会代为取消，也不会自动得知取消结果。</td><td>Even after your account is fully deleted or Keel is uninstalled, you can still cancel via the system settings above; Keel can’t cancel for you and isn’t told automatically when you cancel.</td></tr>
+        <tr><td><code>account.cancelSubPromptNow</code></td><td>现在取消</td><td>Cancel now</td></tr>
+        <tr><td><code>account.cancelSubPromptLater</code></td><td>稍后，继续删除</td><td>Later, continue deleting</td></tr>
+        <tr><td><code>account.cancelSubPromptOpening</code></td><td>正在打开…</td><td>Opening…</td></tr>
+        <tr><td><code>account.cancelSubPromptOpenFailed</code></td><td>无法打开系统订阅管理。请按上方路径手动取消，或点「稍后，继续删除」。</td><td>Couldn’t open store subscription settings. Cancel manually using the paths above, or choose “Later, continue deleting”.</td></tr>
+        <tr><td><code>account.cancelSubPromptRetry</code></td><td>重试打开</td><td>Try opening again</td></tr>
+        <tr><td><code>account.cancelSubPromptUnavailable</code></td><td>此设备无法打开系统订阅管理，请在 iPhone 或 Android 设备上按上方路径取消。</td><td>Store subscription settings can’t be opened on this device. Cancel using the paths above on an iPhone or Android device.</td></tr>
+        <tr><td><code>account.cancelSubPromptOffline</code></td><td>当前离线，无法打开系统订阅管理。请稍后在系统订阅设置中取消，或点「稍后，继续删除」。</td><td>You’re offline and store subscription settings can’t be opened. Cancel later in your store subscription settings, or choose “Later, continue deleting”.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="section-title"><span class="zh">已确认与技术依赖</span><span class="en">Decisions &amp; tech dependencies</span></h2>
+  <div class="decisions">
+    <div class="decision done">
+      <div class="q">Q2 · <span class="zh">已定稿</span><span class="en">Final</span></div>
+      <h3><span class="zh">选择服务端删除时的专用取消订阅提示</span><span class="en">Dedicated cancel prompt on server deletion</span></h3>
+      <p><span class="zh">含系统路径 +「现在取消」→ 系统订阅管理 +「稍后，继续删除」→ 关闭保留表单继续原流程；返回不自动删除；仅本机不弹；确认弹层不再放管理订阅次按钮。</span><span class="en">Store paths + Cancel now → store subscriptions + Later, continue deleting → close preserving form; returning never auto-deletes; local-only doesn’t show it; confirm sheet drops the manage secondary button.</span></p>
+    </div>
+    <div class="decision done">
+      <div class="q">Q1 · <span class="zh">已确认</span><span class="en">Confirmed</span></div>
+      <h3><span class="zh">仅本机 / 删除页提示力度</span><span class="en">Local-only / deletion-page reminder strength</span></h3>
+      <p><span class="zh">用户已确认：删除页始终一行提醒（覆盖未知/孤儿订阅）+ 有订阅风险时高亮卡 +「管理订阅」入口；仅本机不弹二选一提示。</span><span class="en">User confirmed: always-on line (covers unknown/orphan subscriptions) + highlighted card when at risk + Manage subscription; no now/later prompt for local-only.</span></p>
+    </div>
+    <div class="decision done">
+      <div class="q">Q3 · <span class="zh">已确认按推荐执行</span><span class="en">Confirmed as recommended</span></div>
+      <h3><span class="zh">恢复购买 / 409 / 条款隐私</span><span class="en">Restore / 409 / legal</span></h3>
+      <p><span class="zh">中英文同步更新 conflict、地址绑定、恢复无结果与条款/隐私：原账号已删需先在商店取消当前订阅再重新订阅；删号后恢复购买不可用；删除不取消自动续订。</span><span class="en">Update conflict, address binding, restore-none and terms/privacy in zh/en: deleted original account must cancel the current subscription before resubscribing; restore is unavailable after server deletion; deletion doesn’t cancel auto-renewal.</span></p>
+    </div>
+    <div class="decision cancelled">
+      <div class="q">Q4 · <span class="zh">已取消/定稿</span><span class="en">Cancelled / final</span></div>
+      <h3><span class="zh">本地延迟提醒已取消</span><span class="en">Local deferred reminder cancelled</span></h3>
+      <p><span class="zh">用户要求改为先服务端删除确认完成、再擦除本地并回引导；不做本地延迟提醒或引导页横幅。两阶段进度/错误状态见配套进度高保真。</span><span class="en">Per user, wait for server deletion confirmation, then erase local data and return to onboarding; no local deferred reminder or onboarding banner. See the companion progress hi-fi for the two-stage progress/error states.</span></p>
+    </div>
+  </div>
+
+  <footer>
+    <span class="zh">配套设计稿：<code>docs/design/subscription-delete-data-ux-20261221.md</code> · 配套进度高保真：<code>docs/design/subscription-delete-progress-hifi-20261221.html</code> · 本文件为评审高保真（Q1/Q2/Q3 已确认、Q4 已取消/定稿；两阶段流程技术依赖结论已补入设计稿 §3.4.4/§8，套餐已确认 Workers Paid，无需升级），只设计不改代码、不操作设备；复用现有 <code>openMembershipManagement</code> / <code>manageSubscriptions</code>，不新增取消订阅 API。</span>
+    <span class="en">Companion design doc: <code>docs/design/subscription-delete-data-ux-20261221.md</code> · Progress hi-fi: <code>docs/design/subscription-delete-progress-hifi-20261221.html</code> · Review-only hi-fi (Q1/Q2/Q3 confirmed, Q4 cancelled/final; two-stage flow tech dependencies added to design doc §3.4.4/§8, Workers Paid confirmed with no upgrade needed); design only, no code or device operations; reuses existing <code>openMembershipManagement</code> / <code>manageSubscriptions</code>, no new cancel API.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const $ = (id) => document.getElementById(id);
+  function press(ids, active) {
+    ids.forEach((id) => $(id).setAttribute("aria-pressed", String(id === active)));
+  }
+  $("themeDark").addEventListener("click", () => { html.dataset.theme = "dark"; press(["themeDark", "themeLight"], "themeDark"); });
+  $("themeLight").addEventListener("click", () => { html.dataset.theme = "light"; press(["themeDark", "themeLight"], "themeLight"); });
+  $("langZh").addEventListener("click", () => { html.dataset.lang = "zh"; html.lang = "zh-Hans"; press(["langZh", "langEn"], "langZh"); });
+  $("langEn").addEventListener("click", () => { html.dataset.lang = "en"; html.lang = "en"; press(["langZh", "langEn"], "langEn"); });
+
+  const params = new URLSearchParams(location.search);
+  const pick = (key, value, id) => { if (params.get(key) === value) $(id).click(); };
+  pick("theme", "light", "themeLight");
+  pick("theme", "dark", "themeDark");
+  pick("lang", "en", "langEn");
+  pick("lang", "zh", "langZh");
+
+  const tabs = Array.from(document.querySelectorAll(".state-tabs button"));
+  const panels = Array.from(document.querySelectorAll(".state-panel"));
+  function selectTab(tab) {
+    tabs.forEach((b) => b.setAttribute("aria-selected", String(b === tab)));
+    panels.forEach((p) => p.classList.toggle("active", p.id === tab.dataset.target));
+  }
+  tabs.forEach((tab) => tab.addEventListener("click", () => selectTab(tab)));
+  const wanted = params.get("state");
+  const initial = tabs.find((tab) => tab.dataset.target === wanted) ?? tabs[0];
+  selectTab(initial);
+})();
+</script>
+</body>
+</html>

@@ -332,11 +332,14 @@ test("UI surfaces and KeelApp wire the provider and registrations", () => {
   const lock = source("LockScreen.tsx");
   const scan = source("ScanOverlay.tsx");
   const viewer = source("MediaViewer.tsx");
+  const sessionEnded = source("SessionEndedScreen.tsx");
   assert.match(lock, /useSystemBarsSurface\("lock"\)/);
+  assert.match(sessionEnded, /useSystemBarsSurface\("lock"\)/);
   assert.match(scan, /useSystemBarsSurface\("scan"\)/);
   assert.match(viewer, /useSystemBarsSurface\("viewer"\)/);
   for (const [name, text, call] of [
     ["LockScreen.tsx", lock, 'useSystemBarsSurface("lock")'],
+    ["SessionEndedScreen.tsx", sessionEnded, 'useSystemBarsSurface("lock")'],
     ["ScanOverlay.tsx", scan, 'useSystemBarsSurface("scan")'],
     ["MediaViewer.tsx", viewer, 'useSystemBarsSurface("viewer")'],
   ] as const) {
@@ -364,7 +367,7 @@ test("UI surfaces and KeelApp wire the provider and registrations", () => {
   );
   assert.match(
     keelApp,
-    /\{locked \? \(\s*<LockScreen/,
-    "lock and AppTabs/MediaViewer are mutually exclusive branches",
+    /\{deleteGateBlocking \? \(\s*<AccountDeletionGate[\s\S]*?\) : vault === "uninitialized" \? \(\s*<Onboarding[\s\S]*?\) : sessionInvalidated && sessionInvalidation \? \(\s*<SessionEndedScreen[\s\S]*?\) : locked \? \(\s*<LockScreen[\s\S]*?\) : termsStale[\s\S]*?<AppTabs/,
+    "root priority is deletion gate > onboarding > invalidated gate > lock > terms/AppTabs",
   );
 });

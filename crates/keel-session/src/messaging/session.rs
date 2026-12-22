@@ -9,14 +9,17 @@
 //! HTTP client, so it fetches the challenge, signs it, and verifies it itself.
 //! Nothing caller-supplied is ever trusted.
 
+use std::fmt;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use keel_contracts::error::CommandError;
+use keel_contracts::account::{AccountDeletePhase, AccountDeleteStatusResponse};
+use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::events::SessionUpdatedPayload;
 use keel_contracts::messaging::{
     ConnectionError, SessionLoginRequest, SessionLogoutResponse, SessionStatus,
 };
+use keel_contracts::ws::WS_CLOSE_AUTH_FAILED;
 use serde::Deserialize;
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -25,11 +28,15 @@ use super::error::TransportError;
 use super::events::MessagingEvent;
 use super::http;
 use super::tokens::{AccessToken, CredentialState, RefreshCredential, decode};
-use super::transport::{HttpMethod, RequestClass};
+use super::transport::{HttpMethod, HttpTransport, RequestClass};
 use super::{MessagingService, auth_failed, internal_error};
 
 /// Access tokens this close to expiry are refreshed before use.
 const ACCESS_SKEW_MS: u64 = 30_000;
+
+fn invalid_input() -> CommandError {
+    CommandError::new(ErrorCode::InvalidInput)
+}
 
 /// Login state; cleared by logout and by the kernel lock hook.
 #[derive(Default)]
@@ -72,21 +79,126 @@ struct DeleteChallengeResponse {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeleteAcceptedResponse {
     task_id: String,
     accepted_at: u64,
     #[serde(default)]
     already_accepted: Option<bool>,
+    #[serde(default)]
+    nonce: Option<String>,
 }
 
 /// A 2xx `POST /v1/account/delete` acceptance. The local erase may only run
-/// after this value exists.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// after this value exists and the server confirms `done`; `nonce` is the
+/// server-returned canonical nonce (the matched job's nonce on
+/// `alreadyAccepted`).
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountDeleteAccepted {
     pub task_id: String,
     pub accepted_at: u64,
     pub already_accepted: Option<bool>,
+    pub nonce: String,
+}
+
+impl fmt::Debug for AccountDeleteAccepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountDeleteAccepted")
+            .field("task_id", &self.task_id)
+            .field("accepted_at", &self.accepted_at)
+            .field("already_accepted", &self.already_accepted)
+            .field("nonce", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Polls `POST /v1/account/delete/status` with the persisted `(address, nonce)`
+/// credentials. Deliberately free of [`MessagingService`], vault, token store,
+/// and the network gate so the shell can poll while the vault is locked. Never
+/// logs the address or nonce.
+pub async fn account_delete_status(
+    transport: &dyn HttpTransport,
+    base_url: &str,
+    address: &str,
+    nonce: &str,
+    known_task_id: Option<&str>,
+) -> Result<AccountDeleteStatusResponse, CommandError> {
+    if address.is_empty() {
+        return Err(invalid_input());
+    }
+    let nonce_bytes = crate::decode_account_delete_nonce(nonce).ok_or_else(invalid_input)?;
+    let body = json!({
+        "address": address,
+        "nonce": http::base64url_encode(&nonce_bytes),
+    });
+    let url = http::url_join(base_url, "/v1/account/delete/status");
+    match http::request_json(transport, HttpMethod::Post, url, None, Some(&body)).await {
+        Ok(bytes) => parse_account_delete_status(&bytes, known_task_id),
+        Err(TransportError::Server { status: 404, .. }) => Ok(AccountDeleteStatusResponse {
+            phase: AccountDeletePhase::Unconfirmed,
+            task_id: known_task_id.map(str::to_owned),
+            accepted_at: None,
+            updated_at: None,
+            completed_at: None,
+        }),
+        Err(TransportError::Server { status: 400, .. }) => Err(invalid_input()),
+        Err(TransportError::Server {
+            status: 429,
+            retry_after_ms,
+            ..
+        }) => {
+            let mut error = CommandError::new(ErrorCode::RateLimited);
+            error.retry_after_ms = retry_after_ms;
+            Err(error)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn parse_account_delete_status(
+    bytes: &[u8],
+    known_task_id: Option<&str>,
+) -> Result<AccountDeleteStatusResponse, CommandError> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid_input())?;
+    let object = value.as_object().ok_or_else(invalid_input)?;
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "status" | "acceptedAt" | "updatedAt" | "completedAt"
+        )
+    }) {
+        return Err(invalid_input());
+    }
+    let status = object
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(invalid_input)?;
+    let phase = match status {
+        "pending" => AccountDeletePhase::Pending,
+        "running" => AccountDeletePhase::Running,
+        "done" => AccountDeletePhase::Done,
+        "failed" => AccountDeletePhase::Failed,
+        _ => return Err(invalid_input()),
+    };
+    let accepted_at = object
+        .get("acceptedAt")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(invalid_input)?;
+    let updated_at = object
+        .get("updatedAt")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(invalid_input)?;
+    let completed_at = match object.get("completedAt") {
+        Some(value) => Some(value.as_u64().ok_or_else(invalid_input)?),
+        None => None,
+    };
+    Ok(AccountDeleteStatusResponse {
+        phase,
+        task_id: known_task_id.map(str::to_owned),
+        accepted_at: Some(accepted_at),
+        updated_at: Some(updated_at),
+        completed_at,
+    })
 }
 
 impl MessagingService {
@@ -209,6 +321,10 @@ impl MessagingService {
         self.require_network()?;
         self.apply_credentials(credentials, started_epoch, None)?;
         drop(_guard);
+        // Deferred NextLogin cleanup (setting 0) runs only after the verified
+        // login stored its credentials and released the refresh guard. It is
+        // best effort and never rolls back the login or closes the live DB.
+        self.run_post_login_boundary_cleanup();
         let push_store = self.vault.push_store();
         push_store.set_registered(false);
         // Verify clears every push token for this address server-side and the
@@ -222,10 +338,13 @@ impl MessagingService {
     /// sign `{act:"delete",pk,ch,nonce}` with the communication key, submit
     /// `POST /v1/account/delete`, and return the 2xx acceptance.
     ///
-    /// Any transport failure (including NETWORK) is returned as-is. The caller
-    /// must only erase local data after an `Ok` value and must never downgrade
-    /// a failed request to a local-only delete.
-    pub async fn delete_account(&self) -> Result<AccountDeleteAccepted, CommandError> {
+    /// The caller generates and persists `nonce` (canonical base64url, 16..=32
+    /// bytes) before calling and reuses it on retries. Any transport failure
+    /// (including NETWORK) is returned as-is. The caller must only erase local
+    /// data after the server confirms `done` and must never downgrade a failed
+    /// request to a local-only delete.
+    pub async fn delete_account(&self, nonce: &str) -> Result<AccountDeleteAccepted, CommandError> {
+        let nonce_bytes = crate::decode_account_delete_nonce(nonce).ok_or_else(invalid_input)?;
         self.require_network()?;
         let public_key = self.vault.comm_public_key()?;
         let challenge_body = json!({
@@ -251,26 +370,34 @@ impl MessagingService {
         if challenge_bytes.len() != 32 {
             return Err(internal_error());
         }
-        let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce).map_err(|_| internal_error())?;
-        let signature = self.vault.sign_account_delete(&challenge_bytes, &nonce)?;
+        let signature = self
+            .vault
+            .sign_account_delete(&challenge_bytes, &nonce_bytes)?;
 
         // A lock may have landed while the challenge was in flight.
         self.require_network()?;
         let delete_body = json!({
             "challengeId": challenge.challenge_id,
-            "nonce": http::base64url_encode(&nonce),
+            "nonce": http::base64url_encode(&nonce_bytes),
             "sig": http::base64url_encode(&signature),
         });
         let bytes = self
             .authorized_json(HttpMethod::Post, "/v1/account/delete", Some(&delete_body))
             .await?;
         let accepted: DeleteAcceptedResponse =
-            http::decode_json(&bytes).map_err(CommandError::from)?;
+            serde_json::from_slice(&bytes).map_err(|_| invalid_input())?;
+        if accepted.task_id.is_empty() {
+            return Err(invalid_input());
+        }
+        let server_nonce = accepted.nonce.ok_or_else(invalid_input)?;
+        if crate::decode_account_delete_nonce(&server_nonce).is_none() {
+            return Err(invalid_input());
+        }
         Ok(AccountDeleteAccepted {
             task_id: accepted.task_id,
             accepted_at: accepted.accepted_at,
             already_accepted: accepted.already_accepted,
+            nonce: server_nonce,
         })
     }
 
@@ -602,7 +729,12 @@ impl MessagingService {
         {
             Ok(bytes) => bytes,
             Err(TransportError::Server { status: 401, .. }) => {
-                self.end_session();
+                // Publish the terminal close code before clearing the session
+                // so the UI learns 4401 before `session-updated`; the once
+                // marker keeps the supervisor from publishing/ending again.
+                if self.publish_terminal_stop_once(WS_CLOSE_AUTH_FAILED) {
+                    self.end_session();
+                }
                 return Err(auth_failed());
             }
             Err(error) => return Err(error.into()),
@@ -677,6 +809,7 @@ impl MessagingService {
         state.refresh_expires_at = Some(credentials.refresh_expires_at);
         state.connection_error = None;
         drop(state);
+        self.terminal_stop.store(0, Ordering::SeqCst);
         self.emit(MessagingEvent::SessionUpdated(SessionUpdatedPayload {
             logged_in: true,
             access_expires_at: Some(access_expires_at),
@@ -734,7 +867,7 @@ impl MessagingService {
         }));
     }
 
-    fn session_epoch(&self) -> u64 {
+    pub(super) fn session_epoch(&self) -> u64 {
         self.session_epoch.load(Ordering::SeqCst)
     }
 
@@ -791,7 +924,7 @@ mod tests {
     use keel_contracts::events::{WsConnectionState, WsStatusPayload};
     use keel_contracts::messaging::DirectoryLookupRequest;
     use keel_contracts::push::{NotificationPermission, PushState};
-    use keel_contracts::vault::{BiometricAvailability, VaultImportRequest};
+    use keel_contracts::vault::{BiometricAvailability, VaultImportRequest, VaultState};
     use keel_core::Mnemonic;
     use serde_json::{Value, json};
 
@@ -805,12 +938,14 @@ mod tests {
         HttpFuture, HttpRequest, HttpResponse, HttpTransport, MockHttp,
     };
     use crate::store::FileStore;
-    use crate::{BiometricSnapshot, SessionEnv, VaultSession};
+    use crate::{AccountDeleteMarker, BiometricSnapshot, SessionEnv, VaultSession};
 
     const PASSWORD: &str = "correct horse battery staple";
     const CHALLENGE: [u8; 32] = [0x5A; 32];
     const IAT: u64 = 1_700_000_000;
     const FAR_FUTURE: u64 = 4_000_000_000_000;
+    /// G3 fixed-vector canonical 16-byte nonce (bytes 0x00..0x0f).
+    const DELETE_NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
     /// Canonical address from the keel-core reference vectors.
     const PEER_ADDRESS: &str = "kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0";
 
@@ -943,6 +1078,43 @@ mod tests {
         })
         .to_string()
         .into_bytes()
+    }
+
+    fn delete_challenge_body() -> Vec<u8> {
+        json!({
+            "challengeId": "delete-1",
+            "challenge": http::base64url_encode(&CHALLENGE),
+            "expiresAt": FAR_FUTURE,
+            "purpose": "delete",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    async fn logged_in_harness(name: &str) -> Harness {
+        let harness = harness(name, true);
+        harness.mock.push(200, challenge_body());
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-1", "refresh-1"),
+        );
+        harness
+            .service
+            .session_login(login_request())
+            .await
+            .expect("login");
+        harness
+    }
+
+    struct LogRestore(Option<keel_core::log::LogSink>);
+
+    impl Drop for LogRestore {
+        fn drop(&mut self) {
+            let _ = keel_core::log::clear_sink();
+            if let Some(previous) = self.0.take() {
+                let _ = keel_core::log::set_sink(previous);
+            }
+        }
     }
 
     fn credentials_body(address: &str, access: &str, refresh: &str) -> Vec<u8> {
@@ -1203,44 +1375,34 @@ mod tests {
 
     #[tokio::test]
     async fn delete_account_signs_the_delete_challenge_and_returns_acceptance() {
-        let harness = harness("delete-account", true);
-        harness.mock.push(200, challenge_body());
-        harness.mock.push(
-            200,
-            credentials_body(&harness.address, "access-1", "refresh-1"),
-        );
-        harness
-            .service
-            .session_login(login_request())
-            .await
-            .expect("login");
+        let harness = logged_in_harness("delete-account").await;
         let public_key = harness.vault.comm_public_key().expect("key");
 
-        let delete_challenge = json!({
-            "challengeId": "delete-1",
-            "challenge": http::base64url_encode(&CHALLENGE),
-            "expiresAt": FAR_FUTURE,
-            "purpose": "delete",
-        })
-        .to_string()
-        .into_bytes();
-        harness.mock.push(200, delete_challenge);
+        harness.mock.push(200, delete_challenge_body());
         harness.mock.push(
             200,
-            json!({"taskId": "task-1", "acceptedAt": 123})
+            json!({"taskId": "task-1", "acceptedAt": 123, "nonce": DELETE_NONCE})
                 .to_string()
                 .into_bytes(),
         );
 
-        let accepted = harness.service.delete_account().await.expect("delete");
+        let accepted = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect("delete");
         assert_eq!(
             accepted,
             AccountDeleteAccepted {
                 task_id: "task-1".into(),
                 accepted_at: 123,
                 already_accepted: None,
+                nonce: DELETE_NONCE.into(),
             }
         );
+        let debug = format!("{accepted:?}");
+        assert!(!debug.contains(DELETE_NONCE), "nonce leaked: {debug}");
+        assert!(debug.contains("<redacted>"), "missing redaction: {debug}");
 
         let requests = harness.mock.requests();
         assert_eq!(requests.len(), 4);
@@ -1254,8 +1416,9 @@ mod tests {
         let body: Value = serde_json::from_slice(requests[3].body.as_deref().expect("body"))
             .expect("delete json");
         assert_eq!(body["challengeId"].as_str(), Some("delete-1"));
-        let nonce = http::base64url_decode(body["nonce"].as_str().expect("nonce")).expect("nonce");
-        assert_eq!(nonce.len(), 16);
+        assert_eq!(body["nonce"].as_str(), Some(DELETE_NONCE));
+        let nonce = http::base64url_decode(DELETE_NONCE).expect("nonce");
+        assert_eq!(nonce, (0u8..16).collect::<Vec<_>>());
         let signature = http::base64url_decode(body["sig"].as_str().expect("sig")).expect("sig");
         let signature: [u8; 64] = signature.try_into().expect("64 bytes");
         assert!(keel_core::sign::verify_account_delete(
@@ -1264,40 +1427,723 @@ mod tests {
             &nonce,
             &signature
         ));
+        // G3 signing input is unchanged: signing the decoded nonce directly
+        // produces the same deterministic signature.
+        let expected_signature = harness
+            .vault
+            .sign_account_delete(&CHALLENGE, &nonce)
+            .expect("direct sign");
+        assert_eq!(signature, expected_signature);
+    }
+
+    #[test]
+    fn g3_fixed_vector_signing_input_is_unchanged() {
+        fn hex(text: &str) -> Vec<u8> {
+            text.as_bytes()
+                .chunks_exact(2)
+                .map(|pair| {
+                    let byte = std::str::from_utf8(pair).expect("hex text");
+                    u8::from_str_radix(byte, 16).expect("hex byte")
+                })
+                .collect()
+        }
+
+        let public_key: [u8; 33] =
+            hex("034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa")
+                .try_into()
+                .expect("33-byte public key");
+        let challenge = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        let nonce = http::base64url_decode(DELETE_NONCE).expect("nonce");
+        let signing_bytes =
+            keel_core::sign::account_delete_signing_bytes(&public_key, &challenge, &nonce);
+        assert_eq!(
+            signing_bytes,
+            hex(
+                "6b65656c2f6163636f756e742f763100a46263685820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f62706b5821034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa636163746664656c657465656e6f6e636550000102030405060708090a0b0c0d0e0f"
+            )
+        );
+        let signature: [u8; 64] = hex(
+            "72508c475ce00afc4d5f8be630dd3bf90e749738c4b6b4383d6c9866c5fc08ae73cb4305ee6a3e82d7794a56da1bf4282cbebf0e075ae369e32b7485e8a33f21",
+        )
+        .try_into()
+        .expect("64-byte signature");
+        assert!(keel_core::sign::verify_account_delete(
+            &public_key,
+            &challenge,
+            &nonce,
+            &signature
+        ));
+    }
+
+    #[tokio::test]
+    async fn delete_account_retry_reuses_the_same_nonce_and_signature_input() {
+        let harness = logged_in_harness("delete-retry").await;
+        for _ in 0..2 {
+            harness.mock.push(200, delete_challenge_body());
+            harness.mock.push(
+                200,
+                json!({"taskId": "task-1", "acceptedAt": 123, "nonce": DELETE_NONCE})
+                    .to_string()
+                    .into_bytes(),
+            );
+        }
+
+        let first = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect("first delete");
+        let second = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect("retry delete");
+        assert_eq!(first, second);
+
+        let requests = harness.mock.requests();
+        assert_eq!(requests.len(), 6);
+        let mut signatures = Vec::new();
+        for index in [3usize, 5usize] {
+            let body: Value =
+                serde_json::from_slice(requests[index].body.as_deref().expect("body"))
+                    .expect("delete json");
+            assert_eq!(body["nonce"].as_str(), Some(DELETE_NONCE));
+            signatures.push(body["sig"].as_str().expect("sig").to_owned());
+        }
+        assert_eq!(
+            signatures[0], signatures[1],
+            "same challenge and nonce keep the same G3 signature"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_account_accepts_a_new_canonical_nonce_for_legacy_migration() {
+        // Only legacy-marker migration generates a fresh nonce; new markers
+        // retry with their persisted nonce. The kernel accepts any canonical
+        // nonce from the caller without enforcing its origin.
+        let harness = logged_in_harness("delete-new-nonce").await;
+        let new_nonce = http::base64url_encode(&[0x33u8; 16]);
+        assert_ne!(new_nonce, DELETE_NONCE);
+        harness.mock.push(200, delete_challenge_body());
+        harness.mock.push(
+            200,
+            json!({"taskId": "task-new", "acceptedAt": 789, "nonce": new_nonce})
+                .to_string()
+                .into_bytes(),
+        );
+
+        let accepted = harness
+            .service
+            .delete_account(&new_nonce)
+            .await
+            .expect("delete with a fresh canonical nonce");
+        assert_eq!(accepted.task_id, "task-new");
+        assert_eq!(accepted.nonce, new_nonce);
+
+        let requests = harness.mock.requests();
+        let body: Value = serde_json::from_slice(requests[3].body.as_deref().expect("body"))
+            .expect("delete json");
+        assert_eq!(body["nonce"].as_str(), Some(new_nonce.as_str()));
+        let nonce_bytes = http::base64url_decode(&new_nonce).expect("nonce bytes");
+        let signature = http::base64url_decode(body["sig"].as_str().expect("sig")).expect("sig");
+        let signature: [u8; 64] = signature.try_into().expect("64 bytes");
+        assert!(keel_core::sign::verify_account_delete(
+            &harness.vault.comm_public_key().expect("key"),
+            &CHALLENGE,
+            &nonce_bytes,
+            &signature
+        ));
+    }
+
+    #[tokio::test]
+    async fn delete_account_already_accepted_returns_the_server_nonce() {
+        let harness = logged_in_harness("delete-already-accepted").await;
+        let server_nonce = http::base64url_encode(&[0x22u8; 16]);
+        assert_ne!(server_nonce, DELETE_NONCE);
+        harness.mock.push(200, delete_challenge_body());
+        harness.mock.push(
+            200,
+            json!({
+                "taskId": "task-2",
+                "acceptedAt": 456,
+                "alreadyAccepted": true,
+                "nonce": server_nonce,
+            })
+            .to_string()
+            .into_bytes(),
+        );
+
+        let accepted = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect("delete");
+        assert_eq!(accepted.task_id, "task-2");
+        assert_eq!(accepted.accepted_at, 456);
+        assert_eq!(accepted.already_accepted, Some(true));
+        assert_eq!(accepted.nonce, server_nonce);
+        assert_ne!(accepted.nonce, DELETE_NONCE);
+        let debug = format!("{accepted:?}");
+        assert!(!debug.contains(&server_nonce), "nonce leaked: {debug}");
+        assert!(debug.contains("<redacted>"));
+
+        let requests = harness.mock.requests();
+        let body: Value = serde_json::from_slice(requests[3].body.as_deref().expect("body"))
+            .expect("delete json");
+        assert_eq!(
+            body["nonce"].as_str(),
+            Some(DELETE_NONCE),
+            "request keeps the local retry nonce"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_account_rejects_invalid_nonce_without_network() {
+        let open = harness("delete-invalid-nonce", true);
+        let invalid = [
+            String::new(),
+            "AAECAwQFBgcICQoLDA0ODx".to_owned(),
+            "AAECAwQFBgcICQoLDA0ODw==".to_owned(),
+            http::base64url_encode(&[0xABu8; 15]),
+            http::base64url_encode(&[0xABu8; 33]),
+            "not-base64url!".to_owned(),
+        ];
+        for nonce in invalid {
+            let error = open
+                .service
+                .delete_account(&nonce)
+                .await
+                .expect_err("invalid nonce must fail");
+            assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+        assert!(open.mock.requests().is_empty());
+
+        let gated = harness("delete-invalid-nonce-gated", false);
+        let error = gated
+            .service
+            .delete_account("AAECAwQFBgcICQoLDA0ODx")
+            .await
+            .expect_err("invalid nonce must win over a closed gate");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(gated.mock.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_account_requires_the_network_gate_before_any_request() {
+        let harness = harness("delete-gate", false);
+        let error = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect_err("closed gate must fail");
+        assert_eq!(error.code, ErrorCode::Network);
+        assert!(harness.mock.requests().is_empty());
+        assert!(harness.service.tokens().load().expect("load").is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_account_rejects_malformed_acceptance_fail_closed() {
+        let harness = logged_in_harness("delete-malformed-acceptance").await;
+        let valid_nonce = json!(DELETE_NONCE);
+        let malformed = [
+            json!({"taskId": "task-1", "acceptedAt": 123}).to_string(),
+            json!({"taskId": "task-1", "acceptedAt": 123, "nonce": ""}).to_string(),
+            json!({"taskId": "task-1", "acceptedAt": 123, "nonce": "AAECAwQFBgcICQoLDA0ODx"})
+                .to_string(),
+            json!({"taskId": "task-1", "acceptedAt": 123, "nonce": "AAECAwQFBgcICQoLDA0ODw=="})
+                .to_string(),
+            json!({"taskId": "task-1", "acceptedAt": 123, "nonce": 7}).to_string(),
+            json!({"acceptedAt": 123, "nonce": valid_nonce}).to_string(),
+            json!({"taskId": "", "acceptedAt": 123, "nonce": valid_nonce}).to_string(),
+            json!({"taskId": "task-1", "nonce": valid_nonce}).to_string(),
+            json!({"taskId": "task-1", "acceptedAt": "123", "nonce": valid_nonce}).to_string(),
+            json!({
+                "taskId": "task-1",
+                "acceptedAt": 123,
+                "nonce": valid_nonce,
+                "alreadyAccepted": "yes",
+            })
+            .to_string(),
+            json!({
+                "taskId": "task-1",
+                "acceptedAt": 123,
+                "nonce": valid_nonce,
+                "extra": true,
+            })
+            .to_string(),
+            "not json".to_owned(),
+        ];
+        for body in malformed {
+            harness.mock.push(200, delete_challenge_body());
+            harness.mock.push(200, body.into_bytes());
+            let error = harness
+                .service
+                .delete_account(DELETE_NONCE)
+                .await
+                .expect_err("malformed 2xx must fail closed");
+            assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+        assert!(
+            harness.service.tokens().load().expect("load").is_some(),
+            "a rejected response must not clear the credentials"
+        );
     }
 
     #[tokio::test]
     async fn delete_account_network_failure_returns_network_and_keeps_the_session() {
-        let harness = harness("delete-network", true);
-        harness.mock.push(200, challenge_body());
-        harness.mock.push(
-            200,
-            credentials_body(&harness.address, "access-1", "refresh-1"),
-        );
-        harness
-            .service
-            .session_login(login_request())
-            .await
-            .expect("login");
-        let delete_challenge = json!({
-            "challengeId": "delete-1",
-            "challenge": http::base64url_encode(&CHALLENGE),
-            "expiresAt": FAR_FUTURE,
-            "purpose": "delete",
-        })
-        .to_string()
-        .into_bytes();
-        harness.mock.push(200, delete_challenge);
+        let harness = logged_in_harness("delete-network").await;
+        harness.mock.push(200, delete_challenge_body());
         harness.mock.push_error(TransportError::NotSent {
             stage: NotSentStage::Dns,
         });
 
-        let error = harness.service.delete_account().await.unwrap_err();
+        let error = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, ErrorCode::Network);
         assert!(
             harness.service.tokens().load().expect("load").is_some(),
             "a failed request must not clear the credentials"
         );
+    }
+
+    #[tokio::test]
+    async fn account_delete_status_maps_all_phases_and_backfills_task_id() {
+        let mock = MockHttp::new();
+        let cases = [
+            ("pending", AccountDeletePhase::Pending, None),
+            ("running", AccountDeletePhase::Running, None),
+            ("done", AccountDeletePhase::Done, Some(300)),
+            ("failed", AccountDeletePhase::Failed, None),
+        ];
+        for (status, phase, completed) in cases {
+            let mut payload = json!({
+                "status": status,
+                "acceptedAt": 100,
+                "updatedAt": 200,
+            });
+            if let Some(completed) = completed {
+                payload["completedAt"] = json!(completed);
+            }
+            mock.push(200, payload.to_string().into_bytes());
+            let response = account_delete_status(
+                &mock,
+                "https://api.test/",
+                "kl1statusaddress",
+                DELETE_NONCE,
+                Some("task-9"),
+            )
+            .await
+            .expect("status");
+            assert_eq!(
+                response,
+                AccountDeleteStatusResponse {
+                    phase,
+                    task_id: Some("task-9".into()),
+                    accepted_at: Some(100),
+                    updated_at: Some(200),
+                    completed_at: completed,
+                }
+            );
+        }
+
+        mock.push(
+            200,
+            json!({
+                "status": "done",
+                "acceptedAt": 100,
+                "updatedAt": 200,
+                "completedAt": 300,
+            })
+            .to_string()
+            .into_bytes(),
+        );
+        let done_without_task = account_delete_status(
+            &mock,
+            "https://api.test/",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            None,
+        )
+        .await
+        .expect("done status without known task id");
+        assert_eq!(
+            done_without_task,
+            AccountDeleteStatusResponse {
+                phase: AccountDeletePhase::Done,
+                task_id: None,
+                accepted_at: Some(100),
+                updated_at: Some(200),
+                completed_at: Some(300),
+            }
+        );
+
+        // A lost acceptance leaves Intent; the shell can still build a
+        // taskId-less Confirmed marker from Intent + done status.
+        let intent = AccountDeleteMarker::Intent {
+            address: "kl1statusaddress".to_owned(),
+            nonce: DELETE_NONCE.to_owned(),
+        };
+        let AccountDeleteMarker::Intent { address, nonce } = intent else {
+            panic!("intent marker");
+        };
+        let confirmed = AccountDeleteMarker::Confirmed {
+            address,
+            nonce,
+            task_id: done_without_task.task_id.clone(),
+            accepted_at: done_without_task.accepted_at.expect("acceptedAt"),
+            updated_at: done_without_task.updated_at.expect("updatedAt"),
+            completed_at: done_without_task.completed_at,
+        };
+        assert_eq!(
+            AccountDeleteMarker::from_bytes(&confirmed.to_bytes()),
+            Some(confirmed)
+        );
+
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 5);
+        for request in requests {
+            assert_eq!(request.method, HttpMethod::Post);
+            assert_eq!(request.url, "https://api.test/v1/account/delete/status");
+            assert!(request.bearer.is_none());
+            let body: Value =
+                serde_json::from_slice(request.body.as_deref().expect("body")).expect("json");
+            assert_eq!(
+                body,
+                json!({"address": "kl1statusaddress", "nonce": DELETE_NONCE})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn account_delete_status_maps_http_and_network_errors() {
+        let mock = MockHttp::new();
+
+        mock.push(404, br#"{"error":{"code":"not_found"}}"#.to_vec());
+        let response = account_delete_status(
+            &mock,
+            "https://api.test",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            Some("task-9"),
+        )
+        .await
+        .expect("404 maps to unconfirmed");
+        assert_eq!(
+            response,
+            AccountDeleteStatusResponse {
+                phase: AccountDeletePhase::Unconfirmed,
+                task_id: Some("task-9".into()),
+                accepted_at: None,
+                updated_at: None,
+                completed_at: None,
+            }
+        );
+
+        mock.push(404, br#"{"error":{"code":"not_found"}}"#.to_vec());
+        let response = account_delete_status(
+            &mock,
+            "https://api.test",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            None,
+        )
+        .await
+        .expect("404 without known task");
+        assert_eq!(response.phase, AccountDeletePhase::Unconfirmed);
+        assert_eq!(response.task_id, None);
+
+        for body in [
+            br#"{"error":{"code":"invalid_request"}}"#.as_slice(),
+            br#"{"error":{"code":"mystery"}}"#.as_slice(),
+        ] {
+            mock.push(400, body.to_vec());
+            let error = account_delete_status(
+                &mock,
+                "https://api.test",
+                "kl1statusaddress",
+                DELETE_NONCE,
+                Some("task-9"),
+            )
+            .await
+            .expect_err("400 must map to invalid input");
+            assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+
+        mock.push(
+            429,
+            br#"{"error":{"code":"rate_limited","retryAfterMs":1234}}"#.to_vec(),
+        );
+        let error = account_delete_status(
+            &mock,
+            "https://api.test",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            Some("task-9"),
+        )
+        .await
+        .expect_err("429 must map to rate limited");
+        assert_eq!(error.code, ErrorCode::RateLimited);
+        assert_eq!(error.retry_after_ms, Some(1234));
+
+        mock.push_response(HttpResponse {
+            status: 429,
+            body: br#"{"error":{"code":"rate_limited"}}"#.to_vec(),
+            retry_after_ms: Some(2500),
+        });
+        let error = account_delete_status(
+            &mock,
+            "https://api.test",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            Some("task-9"),
+        )
+        .await
+        .expect_err("429 header fallback");
+        assert_eq!(error.code, ErrorCode::RateLimited);
+        assert_eq!(error.retry_after_ms, Some(2500));
+
+        mock.push_error(TransportError::NotSent {
+            stage: NotSentStage::Dns,
+        });
+        let error = account_delete_status(
+            &mock,
+            "https://api.test",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            Some("task-9"),
+        )
+        .await
+        .expect_err("network failure");
+        assert_eq!(error.code, ErrorCode::Network);
+
+        mock.push(500, br#"{"error":{"code":"internal"}}"#.to_vec());
+        let error = account_delete_status(
+            &mock,
+            "https://api.test",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            Some("task-9"),
+        )
+        .await
+        .expect_err("500 must fail closed");
+        assert_eq!(error.code, ErrorCode::Internal);
+
+        mock.push(503, br#"{"error":{"code":"unavailable"}}"#.to_vec());
+        let error = account_delete_status(
+            &mock,
+            "https://api.test",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            Some("task-9"),
+        )
+        .await
+        .expect_err("503 must map to network");
+        assert_eq!(error.code, ErrorCode::Network);
+    }
+
+    #[tokio::test]
+    async fn account_delete_status_rejects_malformed_200_fail_closed() {
+        let mock = MockHttp::new();
+        let malformed = [
+            "not json".to_owned(),
+            "[]".to_owned(),
+            json!({}).to_string(),
+            json!({"status":"unknown","acceptedAt":1,"updatedAt":2}).to_string(),
+            json!({"status":"pending","updatedAt":2}).to_string(),
+            json!({"status":"pending","acceptedAt":1}).to_string(),
+            json!({"status":"pending","acceptedAt":"1","updatedAt":2}).to_string(),
+            json!({"status":"pending","acceptedAt":1,"updatedAt":null}).to_string(),
+            json!({"status":"pending","acceptedAt":1,"updatedAt":2,"completedAt":"3"}).to_string(),
+            json!({"status":"pending","acceptedAt":1,"updatedAt":2,"completedAt":null}).to_string(),
+            json!({"status":"pending","acceptedAt":1,"updatedAt":2,"extra":1}).to_string(),
+        ];
+        for body in malformed {
+            mock.push(200, body.into_bytes());
+            let error = account_delete_status(
+                &mock,
+                "https://api.test",
+                "kl1statusaddress",
+                DELETE_NONCE,
+                None,
+            )
+            .await
+            .expect_err("malformed 200 must fail closed");
+            assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+    }
+
+    #[tokio::test]
+    async fn account_delete_status_rejects_invalid_local_inputs_without_network() {
+        let mock = MockHttp::new();
+        let error =
+            account_delete_status(&mock, "https://api.test", "", DELETE_NONCE, Some("task-9"))
+                .await
+                .expect_err("empty address must fail");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+
+        let invalid_nonces = [
+            String::new(),
+            "AAECAwQFBgcICQoLDA0ODx".to_owned(),
+            "AAECAwQFBgcICQoLDA0ODw==".to_owned(),
+            http::base64url_encode(&[0xABu8; 15]),
+            http::base64url_encode(&[0xABu8; 33]),
+            "not-base64url!".to_owned(),
+        ];
+        for nonce in invalid_nonces {
+            let error = account_delete_status(
+                &mock,
+                "https://api.test",
+                "kl1statusaddress",
+                &nonce,
+                Some("task-9"),
+            )
+            .await
+            .expect_err("invalid nonce must fail");
+            assert_eq!(error.code, ErrorCode::InvalidInput);
+        }
+        assert!(mock.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn account_delete_status_works_while_vault_is_locked_without_auth() {
+        let harness = harness("status-locked", true);
+        harness.vault.lock().expect("lock");
+        harness
+            .service
+            .tokens()
+            .store("refresh-still")
+            .expect("store");
+        let mock = MockHttp::new();
+        mock.push(
+            200,
+            json!({"status":"running","acceptedAt":10,"updatedAt":20})
+                .to_string()
+                .into_bytes(),
+        );
+
+        let response = account_delete_status(
+            &mock,
+            "https://api.test",
+            &harness.address,
+            DELETE_NONCE,
+            Some("task-1"),
+        )
+        .await
+        .expect("locked status poll");
+        assert_eq!(response.phase, AccountDeletePhase::Running);
+        assert_eq!(response.task_id.as_deref(), Some("task-1"));
+
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url, "https://api.test/v1/account/delete/status");
+        assert!(requests[0].bearer.is_none());
+        assert_eq!(
+            harness
+                .service
+                .tokens()
+                .load()
+                .expect("load")
+                .as_deref()
+                .map(String::as_str),
+            Some("refresh-still")
+        );
+        assert_eq!(
+            harness.vault.status().expect("status").state,
+            VaultState::Locked
+        );
+    }
+
+    #[tokio::test]
+    async fn account_delete_status_works_with_an_uninitialized_vault() {
+        let dir = TestDir::new("status-uninitialized");
+        let vault = VaultSession::new(
+            FileStore::new(dir.path().join("keystore.v1")),
+            Arc::new(Env),
+        );
+        assert_eq!(
+            vault.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        let mock = MockHttp::new();
+        mock.push(
+            200,
+            json!({"status":"pending","acceptedAt":1,"updatedAt":2})
+                .to_string()
+                .into_bytes(),
+        );
+
+        let response = account_delete_status(
+            &mock,
+            "https://api.test",
+            "kl1statusaddress",
+            DELETE_NONCE,
+            None,
+        )
+        .await
+        .expect("status poll without a vault");
+        assert_eq!(response.phase, AccountDeletePhase::Pending);
+        assert_eq!(response.task_id, None);
+        assert_eq!(mock.requests().len(), 1);
+        assert_eq!(
+            vault.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+    }
+
+    #[tokio::test]
+    async fn account_delete_flows_do_not_log_nonce_or_address() {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let captured = Arc::clone(&lines);
+        let previous = keel_core::log::set_sink(Arc::new(move |line: &str| {
+            captured
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(line.to_owned());
+        }));
+        let _restore = LogRestore(previous);
+
+        let nonce = crate::generate_account_delete_nonce().expect("nonce");
+        let address = "kl1uniquelogaddress";
+        let mock = MockHttp::new();
+        mock.push(
+            200,
+            json!({"status":"pending","acceptedAt":1,"updatedAt":2})
+                .to_string()
+                .into_bytes(),
+        );
+        let _ = account_delete_status(&mock, "https://api.test", address, &nonce, Some("task-log"))
+            .await
+            .expect("status");
+
+        let harness = logged_in_harness("delete-no-log").await;
+        harness.mock.push(200, delete_challenge_body());
+        harness.mock.push(
+            200,
+            json!({"taskId":"task-log","acceptedAt":123,"nonce":nonce})
+                .to_string()
+                .into_bytes(),
+        );
+        let accepted = harness
+            .service
+            .delete_account(&nonce)
+            .await
+            .expect("delete");
+        assert_eq!(accepted.nonce, nonce);
+
+        let lines = lines
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for line in lines.iter() {
+            assert!(!line.contains(&nonce), "nonce logged: {line}");
+            assert!(!line.contains(address), "address logged: {line}");
+            assert!(
+                !line.contains(&harness.address),
+                "vault address logged: {line}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1395,11 +2241,57 @@ mod tests {
         assert!(harness.service.tokens().load().expect("load").is_none());
         let status = harness.service.session_status().expect("status");
         assert!(!status.logged_in);
+        // The terminal 4401 snapshot is published before the logout state is
+        // cleared, and survives the cold session_status read.
+        assert_eq!(harness.service.terminal_stop_code(), Some(4401));
+        let connection = status.connection.expect("stopped snapshot");
+        assert_eq!(connection.state, WsConnectionState::Stopped);
+        assert_eq!(connection.close_code, Some(4401));
         // Signed out, but the unlocked vault still reports the account address.
         assert_eq!(
             status.address.as_deref(),
             Some(harness.vault.chat_address().expect("address").as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_require_network_failure_ends_session_without_4401_stop() {
+        let h = gated_harness("refresh-require-network", Gate::Refresh);
+        h.service
+            .session_login(login_request())
+            .await
+            .expect("login");
+        h.service.state().access = Some(AccessToken::new("stale".to_owned(), 1));
+        let refresh = h.service.access_token_for_ws();
+        tokio::pin!(refresh);
+        let mut seen = h.gate_seen;
+        tokio::select! {
+            seen = &mut seen => seen.expect("refresh reached the transport"),
+            _ = &mut refresh => panic!("refresh finished before the gate"),
+        }
+        h.service.vault().lock().expect("lock closes the network gate");
+        h.gate_release.send(()).expect("release");
+        let error = refresh.await.expect_err("locked gate rejects the refresh");
+        assert_eq!(error.code, ErrorCode::Network);
+        assert_eq!(h.service.terminal_stop_code(), None);
+        assert!(h.service.ws_status().is_none());
+        assert!(h.service.tokens().load().expect("load").is_none());
+        assert!(!h.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn http_authorized_local_credential_failure_returns_auth_failed_without_4401_stop() {
+        let harness = store_harness("http-legacy-no-stop");
+        let service = harness.service();
+        harness.store.store("refresh-1").expect("store legacy token");
+        let error = service
+            .authorized_json(HttpMethod::Get, "/v1/directory/x", None)
+            .await
+            .expect_err("legacy credential fails closed");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert_eq!(service.terminal_stop_code(), None);
+        assert!(service.ws_status().is_none());
+        assert!(harness.mock.requests().is_empty());
     }
 
     #[tokio::test]
@@ -2435,6 +3327,8 @@ mod tests {
         let error = service.access_token_for_ws().await.unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthFailed);
         assert!(harness.store.load().expect("load").is_none());
+        assert_eq!(service.terminal_stop_code(), None);
+        assert!(service.ws_status().is_none());
         assert!(
             harness.mock.requests().is_empty(),
             "an unusable credential is never sent"
@@ -2474,6 +3368,8 @@ mod tests {
         let error = service.access_token_for_ws().await.unwrap_err();
         assert_eq!(error.code, ErrorCode::AuthFailed);
         assert!(harness.store.load().expect("load").is_none());
+        assert_eq!(service.terminal_stop_code(), None);
+        assert!(service.ws_status().is_none());
         assert!(
             harness.mock.requests().is_empty(),
             "an unusable credential never leaves the device"
@@ -2497,6 +3393,8 @@ mod tests {
             harness.store.load().expect("load").is_none(),
             "the refresh precheck clears an expired credential"
         );
+        assert_eq!(service.terminal_stop_code(), None);
+        assert!(service.ws_status().is_none());
         assert!(harness.mock.requests().is_empty());
     }
 

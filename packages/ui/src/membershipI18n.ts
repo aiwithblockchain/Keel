@@ -10,6 +10,10 @@ import { resolveLocale, type Locale } from "./i18n.ts";
 export interface MembershipStrings {
   locale: Locale;
   pageTitle: string;
+  freeStatus: string;
+  freeTitle: string;
+  freeLede: string;
+  statusTitle: string;
   plusTitle: string;
   lede: string;
   badgeFree: string;
@@ -116,14 +120,18 @@ export interface MembershipStrings {
   manageNote: string;
   manageNoteAutoRenewOff: string;
   manageClose: string;
+  close: string;
   manageInStore: string;
   purchaseUnavailable: string;
   purchasePendingNotice: string;
   purchaseStagedNotice: string;
   upgrade: string;
+  upgradeHeading: string;
   paywallTitle: string;
   paywallBody: string;
-  paywallRestore: string;
+  paywallViewPlans: string;
+  paywallViewStatus: string;
+  paywallRedirectNote: string;
   paywallNotNow: string;
   voiceDraftPlay: string;
   voiceDraftDelete: string;
@@ -141,6 +149,11 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
   en: {
     locale: "en",
     pageTitle: "Membership",
+    freeStatus: "Not subscribed to Plus",
+    freeTitle: "Free plan",
+    freeLede:
+      "Receiving messages is always free. Subscribe to Plus to send photos and voice messages.",
+    statusTitle: "Membership status",
     plusTitle: "Plus membership",
     lede: "Send photos and voice messages. Receiving is always free. Membership follows this address.",
     badgeFree: "FREE",
@@ -206,7 +219,8 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     restoring: "Restoring…",
     restored: "Membership restored.",
     restoreActive: "Membership active.",
-    restoreNone: "No purchases to restore.",
+    restoreNone:
+      "No purchases to restore. If the original account was deleted, cancel the current subscription in the store and subscribe again.",
     restoreUnavailable: "Restore purchases is unavailable on this device.",
     restoreStagedNotice:
       "Restore started. Confirmation will retry automatically.",
@@ -248,7 +262,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     privacyLink: "Privacy Policy",
     statusActive: (date) => `Active until ${date}`,
     addressBindingNote:
-      "Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.",
+      "Subscription benefits are bound to this address. After deleting your server account or changing addresses, the original subscription can’t be restored or used; cancel it in the store before subscribing again.",
     appStoreChannelNote:
       "This membership was purchased through the App Store. To manage or cancel it, use the App Store on an iOS device.",
     googlePlayChannelNote:
@@ -267,15 +281,20 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     manageNoteAutoRenewOff:
       "Auto-renew is off. Re-enable it in the App Store. Plan changes and cancellation are handled by the App Store; access continues until the end of the current paid period.",
     manageClose: "Close",
+    close: "Close",
     manageInStore: "Manage in App Store",
     purchaseUnavailable: "Purchases aren’t available in this build yet.",
     purchasePendingNotice: "Purchase pending approval",
     purchaseStagedNotice: "Membership activated. Syncing your access…",
     upgrade: "Upgrade to Plus",
-    paywallTitle: "Membership required",
+    upgradeHeading: "Upgrade to Plus",
+    paywallTitle: "Plus membership required",
     paywallBody:
-      "Sending photos or voice messages requires membership. Membership is an auto-renewing subscription; manage or cancel it in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
-    paywallRestore: "Restore purchases",
+      "Receiving messages and sending text are always free. Sending photos or voice messages requires Plus membership.",
+    paywallViewPlans: "View membership plans",
+    paywallViewStatus: "View membership status",
+    paywallRedirectNote:
+      "Choose a plan or restore purchases on the membership page.",
     paywallNotNow: "Not now",
     voiceDraftPlay: "Play voice message",
     voiceDraftDelete: "Delete draft",
@@ -285,7 +304,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     membershipEnded:
       "Your membership has ended. You can subscribe again.",
     errorConflict:
-      "This subscription is linked to another account. Sign in with that account or restore purchases.",
+      "This subscription is linked to another account and can’t be moved here. If the original account was deleted, cancel this subscription in the App Store first, then subscribe again. Otherwise, sign in with the original account or restore purchases.",
     errorValidation:
       "Purchase validation failed. Subscribe again or restore purchases.",
     errorUnavailable: "The App Store is unavailable right now. Try again later.",
@@ -296,6 +315,10 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
   "zh-Hans": {
     locale: "zh-Hans",
     pageTitle: "会员",
+    freeStatus: "尚未订阅 Plus",
+    freeTitle: "免费版",
+    freeLede: "接收消息永远免费。订阅 Plus 后可发送图片和语音消息。",
+    statusTitle: "会员状态",
     plusTitle: "Plus 会员",
     lede: "可发送图片与语音消息。接收永远免费。会员跟随此地址。",
     badgeFree: "FREE",
@@ -362,7 +385,8 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     restoring: "正在恢复…",
     restored: "会员已恢复。",
     restoreActive: "会员已生效。",
-    restoreNone: "没有可恢复的购买。",
+    restoreNone:
+      "没有可恢复的购买。若原账号已删除，请在商店取消当前订阅后重新订阅。",
     restoreUnavailable: "此设备暂时无法恢复购买。",
     restoreStagedNotice: "已开始恢复购买，确认将自动重试。",
     restoreStagedSub:
@@ -399,7 +423,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     privacyLink: "隐私政策",
     statusActive: (date) => `有效期至 ${date}`,
     addressBindingNote:
-      "订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅",
+      "订阅权益绑定当前地址；删除服务端账号或更换地址后，原订阅无法恢复或使用；再订阅前请先在商店取消当前订阅。",
     appStoreChannelNote:
       "此会员通过 App Store 订阅，管理或取消请在 iOS 设备的 App Store 中操作。",
     googlePlayChannelNote:
@@ -415,22 +439,27 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     manageNoteAutoRenewOff:
       "自动续订已关闭；如需重新开启，请在 App Store 中管理。更改方案与取消由 App Store 处理；当前已付费周期内仍可继续使用。",
     manageClose: "关闭",
+    close: "关闭",
     manageInStore: "在 App Store 中管理",
     purchaseUnavailable: "此版本暂不支持购买。",
     purchasePendingNotice: "购买正在等待批准",
     purchaseStagedNotice: "会员开通成功，正在同步权益…",
     upgrade: "升级到 Plus",
-    paywallTitle: "需要会员",
+    upgradeHeading: "升级到 Plus",
+    paywallTitle: "需要 Plus 会员",
     paywallBody:
-      "发送图片或语音消息需要会员。会员为自动续订订阅，可在 App Store 或 Google Play 订阅设置中管理或取消；取消后当前已付费周期内仍可继续使用。",
-    paywallRestore: "恢复购买",
+      "接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。",
+    paywallViewPlans: "查看会员方案",
+    paywallViewStatus: "查看会员状态",
+    paywallRedirectNote: "可在会员页选择方案或恢复购买。",
     paywallNotNow: "暂不",
     voiceDraftPlay: "播放语音",
     voiceDraftDelete: "删除草稿",
     voiceDraftNeedsMembership: "语音已保留，发送需要会员。",
     purchaseFailed: "购买未完成，请重试。",
     membershipEnded: "会员已到期，可重新订阅。",
-    errorConflict: "该订阅已绑定其他账号，请用原账号登录或恢复购买。",
+    errorConflict:
+      "该订阅已绑定另一个账号，无法迁移到当前账号。若原账号已删除，请先在 App Store 取消当前订阅，再重新订阅；否则请用原账号登录或恢复购买。",
     errorValidation: "交易校验失败，请重新订阅或恢复购买。",
     errorUnavailable: "App Store 暂时不可用，请稍后重试。",
     errorNetwork: "无法连接服务器，请检查网络后重试。",

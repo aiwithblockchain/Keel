@@ -1,26 +1,284 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
-import type { CommandError } from "@keel/contracts";
+import type {
+  AccountDeleteStatusResponse,
+  CommandError,
+  PlatformAdapter,
+} from "@keel/contracts";
 
 import {
+  ACCOUNT_DELETE_MAX_TRANSIENT_RETRIES,
+  accountDeleteFailureReason,
+  accountDeleteGateFromFailure,
+  accountDeleteRetryDelay,
+  accountDeleteStatusErrorText,
+  accountDeleteStatusOutcome,
+  classifyAccountDeleteStatusFailure,
   deletionErrorText,
-  effectiveDeleteServer,
+  isValidAccountDeleteStatus,
+  nextAccountDeletePollDelay,
   readOnline,
+  type AccountDeleteGate,
+  type AccountDeleteStatusFailureClass,
+  type AccountDeletionFailureReason,
 } from "./accountDeletion.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
+import { openMembershipManagement } from "./membershipPurchase.ts";
+import { usePlatform } from "./PlatformProvider.tsx";
+import { useSystemBarsSurface } from "./SystemBarsProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
 import { clearVoicePlayed } from "./voicePlayed.ts";
 
-type Phase = "form" | "progress" | "done";
+type Phase = "form" | "progress" | "error" | "done";
+type PromptError = "" | "openFailed" | "unavailable" | "offline";
+
+type DeleteError = {
+  reason: AccountDeletionFailureReason;
+  retryMode: "status" | "submit";
+};
+
+function errorCode(failure: unknown): string | undefined {
+  return (failure as CommandError | null | undefined)?.code;
+}
+
+function useAppForeground(
+  platform: PlatformAdapter,
+  onForeground: () => void,
+) {
+  const callbackRef = useRef(onForeground);
+  callbackRef.current = onForeground;
+  useEffect(() => {
+    let active = platform.getAppState() === "active";
+    return platform.subscribeAppState((state) => {
+      const next = state === "active";
+      if (next && !active) {
+        callbackRef.current();
+      }
+      active = next;
+    });
+  }, [platform]);
+}
 
 /**
- * Account deletion (design §2.5, requirements 10.8). Step 1 takes the local
- * password, step 2 picks the scope (local only by default; the server request
- * is optional and only offered online), step 3 shows local erasure progress
- * only — the kernel owns the ordering and the client never polls a server
- * task. A failure closes the call without erasing anything and returns to the
- * form for a retry.
+ * Status polling: immediate read, then 1s → 2s → 4s → 8s (capped). Transient
+ * network/429 failures retry up to three times with the same backoff before
+ * the page falls back to a manual retry; they never erase or skip confirmation.
+ */
+function useAccountDeleteStatusPoll({
+  core,
+  active,
+  onStatus,
+  onFailure,
+}: {
+  core: VaultCoreClient;
+  active: boolean;
+  onStatus: (status: AccountDeleteStatusResponse) => void;
+  onFailure: (classification: AccountDeleteStatusFailureClass) => void;
+}): () => void {
+  const handlersRef = useRef({ onStatus, onFailure });
+  handlersRef.current = { onStatus, onFailure };
+  const [refreshToken, setRefreshToken] = useState(0);
+  const refresh = useCallback(() => {
+    setRefreshToken((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let completedPolls = 0;
+    let transientFailures = 0;
+
+    const schedule = (delay: number) => {
+      if (cancelled) {
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        void poll();
+      }, delay);
+    };
+
+    const poll = async () => {
+      if (cancelled) {
+        return;
+      }
+      try {
+        const status = await core.accountDeleteStatus();
+        if (cancelled) {
+          return;
+        }
+        if (!isValidAccountDeleteStatus(status)) {
+          handlersRef.current.onFailure({
+            kind: "fatal",
+            reason: "internal",
+          });
+          return;
+        }
+        transientFailures = 0;
+        handlersRef.current.onStatus(status);
+        if (status.phase === "pending" || status.phase === "running") {
+          completedPolls += 1;
+          schedule(nextAccountDeletePollDelay(completedPolls));
+        }
+      } catch (failure) {
+        if (cancelled) {
+          return;
+        }
+        const classification = classifyAccountDeleteStatusFailure(failure);
+        if (
+          classification.kind === "transient" &&
+          transientFailures < ACCOUNT_DELETE_MAX_TRANSIENT_RETRIES
+        ) {
+          transientFailures += 1;
+          schedule(accountDeleteRetryDelay(failure, transientFailures));
+          return;
+        }
+        handlersRef.current.onFailure(classification);
+      }
+    };
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }, [active, core, refreshToken]);
+
+  return refresh;
+}
+
+/** Fixed subscription reminder for progress and error states (no 7-day copy). */
+function DeletionSubscriptionReminder({ t }: { t: Strings }) {
+  return (
+    <div className="account-sub-card account-sub-reminder">
+      <div className="account-sub-head">
+        <span className="account-sub-icon" aria-hidden="true">
+          !
+        </span>
+        <h3>{t.account.subWarningTitle}</h3>
+      </div>
+      <p>{t.account.progressSubscriptionNote}</p>
+    </div>
+  );
+}
+
+function DeletionProgressView({
+  t,
+  localOnly = false,
+}: {
+  t: Strings;
+  localOnly?: boolean;
+}) {
+  return (
+    <div
+      className="account-progress account-progress-screen"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    >
+      <div className="progress-content">
+        <div className="progress-head">
+          <span className="account-spinner" aria-hidden="true" />
+          <h2>
+            {localOnly
+              ? t.account.progressLocalOnlyTitle
+              : t.account.progressServerTitle}
+          </h2>
+        </div>
+        <p className="hint">
+          {localOnly
+            ? t.account.progressLocalOnlyBody
+            : t.account.progressServerBody}
+        </p>
+        {!localOnly ? (
+          <div className="account-steps">
+            <div className="account-step active">
+              <span aria-hidden="true">●</span>
+              {t.account.progressServerTitle}
+            </div>
+            <div className="account-step">
+              <span aria-hidden="true" />
+              {t.account.progressLocalTitle}
+            </div>
+          </div>
+        ) : null}
+        <p className="hint">{t.account.progressNote}</p>
+        <DeletionSubscriptionReminder t={t} />
+      </div>
+    </div>
+  );
+}
+
+function DeletionErrorView({
+  t,
+  reason,
+  retrying,
+  onRetry,
+  retryLabel,
+  retryDisabled = false,
+  children,
+}: {
+  t: Strings;
+  reason: AccountDeletionFailureReason;
+  retrying: boolean;
+  onRetry: () => void;
+  retryLabel?: string;
+  retryDisabled?: boolean;
+  children?: ReactNode;
+}) {
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  useEffect(() => {
+    titleRef.current?.focus();
+  }, [reason]);
+  return (
+    <div className="account-progress account-error-state">
+      <div className="error-card" role="alert">
+        <div className="error-head">
+          <span className="error-badge" aria-hidden="true">
+            !
+          </span>
+          <h2 ref={titleRef} tabIndex={-1}>
+            {t.account.deleteErrorTitle}
+          </h2>
+        </div>
+        <p>{accountDeleteStatusErrorText(t, reason)}</p>
+        {children}
+        <div className="settings-actions">
+          <button
+            className="primary"
+            type="button"
+            disabled={retrying || retryDisabled}
+            onClick={onRetry}
+          >
+            {retrying
+              ? t.account.deleteErrorRetrying
+              : retryLabel ?? t.account.deleteErrorRetry}
+          </button>
+        </div>
+      </div>
+      <DeletionSubscriptionReminder t={t} />
+    </div>
+  );
+}
+
+/**
+ * Account deletion (two-phase, design §3.1–§3.4). Server deletion persists an
+ * Intent/Accepted marker and never erases local data until the status endpoint
+ * confirms done; the shell runs the local erase and returns done only after it
+ * succeeds. Failures stay on a retryable error screen (with the subscription
+ * reminder) and never fall back to local-only deletion.
  */
 export function AccountDeletionPage({
   core,
@@ -31,13 +289,14 @@ export function AccountDeletionPage({
 }: {
   core: VaultCoreClient;
   t: Strings;
-  /** Lets the account page close the confirm dialog from the system back key. */
+  /** Lets the account page close dialogs and block back while deleting. */
   backRef: { current: (() => boolean) | null };
   /** Returns to the account page. */
   onBack: () => void;
   /** The vault was erased; the app resets to onboarding. */
   onDone: () => void;
 }) {
+  const platform = usePlatform();
   const [phase, setPhase] = useState<Phase>("form");
   const [password, setPassword] = useState("");
   const [understood, setUnderstood] = useState(false);
@@ -46,18 +305,50 @@ export function AccountDeletionPage({
     readOnline(typeof navigator === "undefined" ? null : navigator),
   );
   const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState("");
+  const [cancelPromptOpen, setCancelPromptOpen] = useState(false);
+  const [cancelPromptOpening, setCancelPromptOpening] = useState(false);
+  const [cancelPromptError, setCancelPromptError] =
+    useState<PromptError>("");
+  const [formError, setFormError] = useState("");
   const [submittedServer, setSubmittedServer] = useState(false);
+  const [pollReady, setPollReady] = useState(false);
+  const [deleteError, setDeleteError] = useState<DeleteError | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const promptDialogRef = useRef<HTMLDivElement | null>(null);
   const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  // A Confirmed-marker retry through account_delete erases local data and
+  // clears both markers while returning an alreadyAccepted receipt; the next
+  // status read is legitimately `none` and completes the flow.
+  const receiptAlreadyAcceptedRef = useRef(false);
+
+  const promptErrorText = !online
+    ? t.account.cancelSubPromptOffline
+    : !platform.purchases
+      ? t.account.cancelSubPromptUnavailable
+      : cancelPromptError === "openFailed"
+        ? t.account.cancelSubPromptOpenFailed
+        : cancelPromptError === "offline"
+          ? t.account.cancelSubPromptOffline
+          : cancelPromptError === "unavailable"
+            ? t.account.cancelSubPromptUnavailable
+            : "";
 
   function closeConfirm() {
     setConfirming(false);
     deleteButtonRef.current?.focus();
   }
 
-  useDialogFocus(confirming, dialogRef, closeConfirm);
+  function closeCancelPrompt() {
+    setCancelPromptOpen(false);
+    setCancelPromptOpening(false);
+    setCancelPromptError("");
+    deleteButtonRef.current?.focus();
+  }
+
+  useDialogFocus(confirming, dialogRef, closeConfirm, ".account-confirm-cancel");
+  useDialogFocus(cancelPromptOpen, promptDialogRef, () => closeCancelPrompt());
 
   useEffect(() => {
     function update() {
@@ -71,15 +362,19 @@ export function AccountDeletionPage({
     };
   }, []);
 
-  // The system back key closes the dialog first; a wipe in flight cannot be
-  // interrupted. Anything else falls through to the account page.
+  // The system back key closes a dialog first; a deletion in flight or its
+  // error screen cannot be left. The form falls through to the account page.
   useEffect(() => {
     backRef.current = () => {
       if (confirming) {
         closeConfirm();
         return true;
       }
-      if (phase === "progress") {
+      if (cancelPromptOpen) {
+        closeCancelPrompt();
+        return true;
+      }
+      if (phase === "progress" || phase === "error" || phase === "done") {
         return true;
       }
       return false;
@@ -87,63 +382,281 @@ export function AccountDeletionPage({
     return () => {
       backRef.current = null;
     };
-  }, [backRef, confirming, phase]);
+  }, [backRef, confirming, cancelPromptOpen, phase]);
 
-  const server = effectiveDeleteServer(online, wantServer);
+  function handleScopeChange(server: boolean) {
+    setWantServer(server);
+  }
 
-  async function submit() {
-    if (phase !== "form" || !password.trim()) {
+  async function openCancelPromptManagement() {
+    if (cancelPromptOpening) {
       return;
     }
-    setConfirming(false);
-    setError("");
-    setSubmittedServer(server);
-    setPhase("progress");
+    if (!online) {
+      setCancelPromptError("offline");
+      return;
+    }
+    if (!platform.purchases) {
+      setCancelPromptError("unavailable");
+      return;
+    }
+    setCancelPromptError("");
+    setCancelPromptOpening(true);
     try {
-      await core.accountDelete({ password, deleteServer: server });
-      clearVoicePlayed();
-      setPhase("done");
-      onDone();
-    } catch (failure) {
-      // Close-fail: nothing was erased, so the form comes back for a retry.
-      setPhase("form");
-      setPassword("");
-      setError(deletionErrorText(failure as CommandError, t));
+      await openMembershipManagement({ purchases: platform.purchases });
+      setCancelPromptOpening(false);
+      closeCancelPrompt();
+    } catch {
+      setCancelPromptOpening(false);
+      setCancelPromptError("openFailed");
     }
   }
 
-  if (phase === "progress" || phase === "done") {
-    return (
-      <div className="account-progress" role="status" aria-live="polite">
-        {phase === "done" ? (
-          <>
-            <div className="account-step done">
-              <span aria-hidden="true">✓</span>
-              {t.account.progressPassword}
-            </div>
-            <div className="account-step done">
-              <span aria-hidden="true">✓</span>
-              {t.account.progressLocal}
-            </div>
-          </>
-        ) : (
-          <>
-            {/* In flight: no check mark until the call actually succeeds. */}
-            <div className="account-step">
-              <span aria-hidden="true">…</span>
-              {t.account.progressChecking}
-            </div>
-            {submittedServer ? (
-              <div className="account-step">
-                <span aria-hidden="true">…</span>
-                {t.account.progressSubmitting}
-              </div>
-            ) : null}
-          </>
-        )}
-        <p className="hint">{t.account.progressNote}</p>
-      </div>
+  function openConfirm() {
+    if (!password.trim() || !understood || phase !== "form") {
+      return;
+    }
+    setSubmittedServer(wantServer);
+    setConfirming(true);
+  }
+
+  function handleDeleteClick() {
+    if (!password.trim() || !understood || phase !== "form") {
+      return;
+    }
+    if (wantServer) {
+      setCancelPromptError("");
+      setCancelPromptOpen(true);
+      return;
+    }
+    openConfirm();
+  }
+
+  function continueAfterCancelPrompt() {
+    setCancelPromptOpen(false);
+    setCancelPromptOpening(false);
+    setCancelPromptError("");
+    openConfirm();
+  }
+
+  function handleStatus(status: AccountDeleteStatusResponse) {
+    if (status.phase === "done") {
+      clearVoicePlayed();
+      setPhase("done");
+      onDone();
+      return;
+    }
+    const outcome = accountDeleteStatusOutcome(
+      status,
+      receiptAlreadyAcceptedRef.current,
     );
+    if (outcome.kind === "active") {
+      receiptAlreadyAcceptedRef.current = false;
+      setPollReady(true);
+      return;
+    }
+    setPollReady(false);
+    if (
+      outcome.kind === "completed" ||
+      outcome.kind === "receipt-completed"
+    ) {
+      clearVoicePlayed();
+      setPhase("done");
+      onDone();
+      return;
+    }
+    if (outcome.kind === "failed") {
+      receiptAlreadyAcceptedRef.current = false;
+      setDeleteError({ reason: "generic", retryMode: "submit" });
+      setPhase("error");
+      return;
+    }
+    // An accepted deletion never becomes `none` while this page is active
+    // without a receipt; fail closed instead of treating it as completion.
+    setDeleteError({ reason: "generic", retryMode: "status" });
+    setPhase("error");
+  }
+
+  function handleStatusFailure(
+    classification: AccountDeleteStatusFailureClass,
+  ) {
+    setPollReady(false);
+    setDeleteError({ reason: classification.reason, retryMode: "status" });
+    setPhase("error");
+  }
+
+  const refreshPoll = useAccountDeleteStatusPoll({
+    core,
+    active: phase === "progress" && submittedServer && pollReady,
+    onStatus: handleStatus,
+    onFailure: handleStatusFailure,
+  });
+
+  async function submit() {
+    if (phase !== "form" || !password.trim() || retrying) {
+      return;
+    }
+    const server = submittedServer;
+    setConfirming(false);
+    setFormError("");
+    setDeleteError(null);
+    setRetrying(true);
+    receiptAlreadyAcceptedRef.current = false;
+    if (!server) {
+      setPhase("progress");
+      try {
+        await core.accountDelete({ password, deleteServer: false });
+        clearVoicePlayed();
+        setRetrying(false);
+        setPhase("done");
+        onDone();
+      } catch (failure) {
+        // Close-fail: local-only deletion did not start, back to the form.
+        setRetrying(false);
+        setPhase("form");
+        setPassword("");
+        setFormError(deletionErrorText(failure as CommandError, t));
+      }
+      return;
+    }
+
+    // UI-first: show phase one immediately while the signed request is sent.
+    setPhase("progress");
+    setPollReady(false);
+    try {
+      const receipt = await core.accountDelete({
+        password,
+        deleteServer: true,
+      });
+      receiptAlreadyAcceptedRef.current = receipt.alreadyAccepted === true;
+      setRetrying(false);
+      setPollReady(true);
+    } catch (failure) {
+      setRetrying(false);
+      const code = errorCode(failure);
+      if (code === "NETWORK" || code === "RATE_LIMITED" || code === "INTERNAL") {
+        setDeleteError({
+          reason: accountDeleteFailureReason(failure),
+          retryMode: "submit",
+        });
+        setPhase("error");
+        return;
+      }
+      setPhase("form");
+      setPassword("");
+      setFormError(deletionErrorText(failure as CommandError, t));
+    }
+  }
+
+  async function retrySubmit() {
+    if (retrying) {
+      return;
+    }
+    setRetrying(true);
+    setFormError("");
+    receiptAlreadyAcceptedRef.current = false;
+    try {
+      const receipt = await core.accountDelete({
+        password,
+        deleteServer: true,
+      });
+      receiptAlreadyAcceptedRef.current = receipt.alreadyAccepted === true;
+      setRetrying(false);
+      setDeleteError(null);
+      setPhase("progress");
+      setPollReady(true);
+    } catch (failure) {
+      setRetrying(false);
+      const code = errorCode(failure);
+      if (code === "NETWORK" || code === "RATE_LIMITED" || code === "INTERNAL") {
+        setDeleteError({
+          reason: accountDeleteFailureReason(failure),
+          retryMode: "submit",
+        });
+        return;
+      }
+      setDeleteError(null);
+      setPhase("form");
+      setPassword("");
+      setFormError(deletionErrorText(failure as CommandError, t));
+    }
+  }
+
+  async function retryFromError() {
+    if (!deleteError || retrying) {
+      return;
+    }
+    if (deleteError.retryMode === "status") {
+      setDeleteError(null);
+      setPhase("progress");
+      setPollReady(true);
+      return;
+    }
+    await retrySubmit();
+  }
+
+  useAppForeground(platform, () => {
+    if (phase === "progress" && submittedServer && pollReady) {
+      refreshPoll();
+      return;
+    }
+    if (phase !== "error" || retrying) {
+      return;
+    }
+    void core
+      .accountDeleteStatus()
+      .then((status) => {
+        if (!isValidAccountDeleteStatus(status)) {
+          return;
+        }
+        const outcome = accountDeleteStatusOutcome(
+          status,
+          receiptAlreadyAcceptedRef.current,
+        );
+        if (outcome.kind === "active") {
+          receiptAlreadyAcceptedRef.current = false;
+          setDeleteError(null);
+          setPhase("progress");
+          setPollReady(true);
+        } else if (
+          outcome.kind === "completed" ||
+          outcome.kind === "receipt-completed"
+        ) {
+          clearVoicePlayed();
+          setPhase("done");
+          onDone();
+        } else if (
+          outcome.kind === "failed" &&
+          deleteError?.retryMode === "submit"
+        ) {
+          setDeleteError({ reason: "generic", retryMode: "submit" });
+        }
+      })
+      .catch(() => undefined);
+  });
+
+  if (phase === "progress") {
+    return (
+      <DeletionProgressView
+        t={t}
+        localOnly={!submittedServer}
+      />
+    );
+  }
+
+  if (phase === "error" && deleteError) {
+    return (
+      <DeletionErrorView
+        t={t}
+        reason={deleteError.reason}
+        retrying={retrying}
+        onRetry={() => void retryFromError()}
+      />
+    );
+  }
+
+  if (phase === "done") {
+    return <div className="account-progress" role="status" aria-live="polite" />;
   }
 
   return (
@@ -152,6 +665,7 @@ export function AccountDeletionPage({
         {t.account.consequences.map((line) => (
           <li key={line}>{line}</li>
         ))}
+        <li>{t.account.consequenceSubscription}</li>
       </ul>
 
       {!online ? (
@@ -162,28 +676,28 @@ export function AccountDeletionPage({
 
       <fieldset className="account-choice">
         <legend>{t.account.choiceLegend}</legend>
-        <label className="account-radio">
+        <label className={`account-radio${!wantServer ? " selected" : ""}`}>
           <input
             type="radio"
             name="keel-account-delete-scope"
             checked={!wantServer}
-            onChange={() => setWantServer(false)}
+            onChange={() => handleScopeChange(false)}
           />
-          <span>
-            {t.account.choiceLocal}
-            <span className="hint"> {t.account.choiceLocalNote}</span>
+          <span className="account-radio-copy">
+            <span className="account-radio-title">{t.account.choiceLocal}</span>
+            <span className="hint">{t.account.choiceLocalNote}</span>
           </span>
         </label>
-        <label className="account-radio">
+        <label className={`account-radio${wantServer ? " selected" : ""}`}>
           <input
             type="radio"
             name="keel-account-delete-scope"
             checked={wantServer}
-            onChange={() => setWantServer(true)}
+            onChange={() => handleScopeChange(true)}
           />
-          <span>
-            {t.account.choiceServer}
-            <span className="hint"> {t.account.choiceServerNote}</span>
+          <span className="account-radio-copy">
+            <span className="account-radio-title">{t.account.choiceServer}</span>
+            <span className="hint">{t.account.choiceServerNote}</span>
           </span>
         </label>
       </fieldset>
@@ -209,7 +723,7 @@ export function AccountDeletionPage({
           onChange={(event) => setPassword(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && password.trim() && understood) {
-              setConfirming(true);
+              handleDeleteClick();
             }
           }}
         />
@@ -221,12 +735,16 @@ export function AccountDeletionPage({
           checked={understood}
           onChange={(event) => setUnderstood(event.target.checked)}
         />
-        <span>{t.account.understand}</span>
+        <span>
+          {wantServer
+            ? t.account.understandServer
+            : t.account.understandLocal}
+        </span>
       </label>
 
-      {error ? (
+      {formError ? (
         <p className="lock-error" role="alert">
-          {error} {t.account.retryHint}
+          {formError} {t.account.retryHint}
         </p>
       ) : null}
 
@@ -235,10 +753,10 @@ export function AccountDeletionPage({
           ref={deleteButtonRef}
           className="primary"
           type="button"
-          disabled={!password.trim() || !understood}
-          onClick={() => setConfirming(true)}
+          disabled={!password.trim() || !understood || retrying}
+          onClick={handleDeleteClick}
         >
-          {server ? t.account.deleteEverywhere : t.account.deleteLocal}
+          {wantServer ? t.account.deleteEverywhere : t.account.deleteLocal}
         </button>
         <button className="secondary" type="button" onClick={onBack}>
           {t.account.cancel}
@@ -250,23 +768,39 @@ export function AccountDeletionPage({
           className="sheet-wrap show"
           role="dialog"
           aria-modal="true"
-          aria-label={t.account.confirmTitle}
+          aria-labelledby="keel-account-delete-confirm-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              closeConfirm();
+            }
+          }}
         >
-          <div className="sheet" ref={dialogRef}>
+          <div
+            className="sheet"
+            ref={dialogRef}
+            onClick={(event) => event.stopPropagation()}
+          >
             <div className="sheet-head">
-              <h2>{t.account.confirmTitle}</h2>
+              <h2 id="keel-account-delete-confirm-title">
+                {t.account.confirmTitle}
+              </h2>
             </div>
-            <p className="hint">{t.account.confirmBody}</p>
+            <p className="account-confirm-scope">
+              {submittedServer
+                ? t.account.deleteEverywhere
+                : t.account.deleteLocal}
+            </p>
+            <p className="hint">{t.account.confirmBody(submittedServer)}</p>
             <div className="settings-actions">
               <button
-                className="primary"
+                className="primary account-confirm-danger"
                 type="button"
                 onClick={() => void submit()}
               >
                 {t.account.confirm}
               </button>
               <button
-                className="secondary"
+                className="secondary account-confirm-cancel"
                 type="button"
                 onClick={closeConfirm}
               >
@@ -276,6 +810,376 @@ export function AccountDeletionPage({
           </div>
         </div>
       ) : null}
+
+      {cancelPromptOpen ? (
+        <div
+          className="sheet-wrap show"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="keel-account-delete-cancel-sub-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              closeCancelPrompt();
+            }
+          }}
+        >
+          <div
+            className="sheet account-sub-prompt"
+            ref={promptDialogRef}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="sheet-head">
+              <h2 id="keel-account-delete-cancel-sub-title">
+                {t.account.cancelSubPromptTitle}
+              </h2>
+            </div>
+            <p>{t.account.cancelSubPromptBody}</p>
+            {promptErrorText ? (
+              <p className="lock-error" role="alert">
+                {promptErrorText}
+              </p>
+            ) : null}
+            <div className="settings-actions">
+              <button
+                className="primary"
+                type="button"
+                disabled={
+                  cancelPromptOpening || !online || !platform.purchases
+                }
+                onClick={() => void openCancelPromptManagement()}
+              >
+                {cancelPromptOpening
+                  ? t.account.cancelSubPromptOpening
+                  : cancelPromptError === "openFailed"
+                    ? t.account.cancelSubPromptRetry
+                    : t.account.cancelSubPromptNow}
+              </button>
+              <button
+                className="secondary"
+                type="button"
+                disabled={cancelPromptOpening}
+                onClick={continueAfterCancelPrompt}
+              >
+                {t.account.cancelSubPromptLater}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </>
   );
+}
+
+type GateView =
+  | { kind: "checking" }
+  | {
+      kind: "active";
+      status: AccountDeleteStatusResponse;
+    }
+  | {
+      kind: "error";
+      reason: AccountDeletionFailureReason;
+      retrySubmit: boolean;
+      hadStatus: boolean;
+      status?: AccountDeleteStatusResponse;
+    };
+
+function gateViewFromInitial(gate: AccountDeleteGate): GateView | null {
+  if (gate.kind === "idle") {
+    return { kind: "checking" };
+  }
+  if (gate.kind === "active") {
+    return { kind: "active", status: gate.status };
+  }
+  if (gate.kind === "recovery") {
+    const retrySubmit =
+      gate.reason === "failed" || gate.reason === "unconfirmed";
+    const reason: AccountDeletionFailureReason =
+      gate.reason === "offline"
+        ? "offline"
+        : gate.reason === "timeout"
+          ? "timeout"
+          : gate.reason === "internal"
+            ? "internal"
+            : "generic";
+    return {
+      kind: "error",
+      reason,
+      retrySubmit,
+      hadStatus: gate.hadStatus,
+      ...(gate.status ? { status: gate.status } : {}),
+    };
+  }
+  return null;
+}
+
+async function accountDeleteWithUnlock(
+  core: VaultCoreClient,
+  password: string,
+) {
+  try {
+    return await core.accountDelete({ password, deleteServer: true });
+  } catch (failure) {
+    if (errorCode(failure) !== "VAULT_LOCKED") {
+      throw failure;
+    }
+    // Recovery can start with a locked vault. The user explicitly entered the
+    // password here; the shell's normal unlock path handles it (duress stays
+    // the shell's decision and never clears the deletion marker).
+    await core.vaultUnlock(password);
+    return await core.accountDelete({ password, deleteServer: true });
+  }
+}
+
+/**
+ * Root deletion gate: cold-start/foreground/killed recovery and in-flight
+ * progress. It renders above onboarding, 4409 session-ended, lock and terms,
+ * stays full-screen with no back/close, and consumes only account_delete_status
+ * (plus an explicit password resubmit for failed/unconfirmed markers).
+ */
+export function AccountDeletionGate({
+  core,
+  t,
+  initialGate,
+  onCompleted,
+  onIdle,
+}: {
+  core: VaultCoreClient;
+  t: Strings;
+  initialGate: AccountDeleteGate;
+  onCompleted: () => void;
+  onIdle: () => void;
+}) {
+  useSystemBarsSurface("lock");
+  const platform = usePlatform();
+  const [view, setView] = useState<GateView | null>(() =>
+    gateViewFromInitial(initialGate),
+  );
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  useEffect(() => {
+    const next = gateViewFromInitial(initialGate);
+    setView(next);
+  }, [initialGate]);
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [retrying, setRetrying] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const receiptAlreadyAcceptedRef = useRef(false);
+
+  function applyGateStatus(status: AccountDeleteStatusResponse) {
+    const outcome = accountDeleteStatusOutcome(
+      status,
+      receiptAlreadyAcceptedRef.current,
+    );
+    if (outcome.kind === "active") {
+      receiptAlreadyAcceptedRef.current = false;
+      setSubmitError("");
+      setView({ kind: "active", status: outcome.status });
+      return;
+    }
+    if (
+      outcome.kind === "completed" ||
+      outcome.kind === "receipt-completed"
+    ) {
+      clearVoicePlayed();
+      onCompleted();
+      return;
+    }
+    if (outcome.kind === "failed") {
+      receiptAlreadyAcceptedRef.current = false;
+      setView({
+        kind: "error",
+        reason: "generic",
+        retrySubmit: true,
+        hadStatus: true,
+        status: outcome.status,
+      });
+      return;
+    }
+    const current = viewRef.current;
+    if (current?.kind === "error" && !current.hadStatus) {
+      onIdle();
+      return;
+    }
+    // Never treat a missing marker after a known deletion session as done.
+    setView({
+      kind: "error",
+      reason: "generic",
+      retrySubmit: false,
+      hadStatus: true,
+    });
+  }
+
+  function handleGateStatusFailure(
+    classification: AccountDeleteStatusFailureClass,
+  ) {
+    setView({
+      kind: "error",
+      reason: classification.reason,
+      retrySubmit: false,
+      hadStatus: true,
+    });
+  }
+
+  const refreshPoll = useAccountDeleteStatusPoll({
+    core,
+    active: view?.kind === "active",
+    onStatus: applyGateStatus,
+    onFailure: handleGateStatusFailure,
+  });
+
+  async function retryGateStatus() {
+    if (retrying) {
+      return;
+    }
+    setRetrying(true);
+    setSubmitError("");
+    try {
+      const status = await core.accountDeleteStatus();
+      setRetrying(false);
+      if (!isValidAccountDeleteStatus(status)) {
+        setView({
+          kind: "error",
+          reason: "internal",
+          retrySubmit: false,
+          hadStatus:
+            viewRef.current?.kind === "error" && viewRef.current.hadStatus,
+        });
+        return;
+      }
+      applyGateStatus(status);
+    } catch (failure) {
+      setRetrying(false);
+      const current = viewRef.current;
+      const gate = accountDeleteGateFromFailure(failure);
+      const reason: AccountDeletionFailureReason =
+        gate.kind === "recovery" && gate.reason === "offline"
+          ? "offline"
+          : gate.kind === "recovery" && gate.reason === "timeout"
+            ? "timeout"
+            : gate.kind === "recovery" && gate.reason === "internal"
+              ? "internal"
+              : "generic";
+      setView({
+        kind: "error",
+        reason,
+        retrySubmit:
+          current?.kind === "error" ? current.retrySubmit : false,
+        hadStatus:
+          current?.kind === "error" ? current.hadStatus : true,
+      });
+    }
+  }
+
+  async function retryGateSubmit() {
+    if (retrying || !recoveryPassword.trim()) {
+      return;
+    }
+    setRetrying(true);
+    setSubmitError("");
+    receiptAlreadyAcceptedRef.current = false;
+    try {
+      const receipt = await accountDeleteWithUnlock(core, recoveryPassword);
+      receiptAlreadyAcceptedRef.current = receipt.alreadyAccepted === true;
+      setRetrying(false);
+      setRecoveryPassword("");
+      setView({
+        kind: "active",
+        status: { phase: "pending" },
+      });
+    } catch (failure) {
+      setRetrying(false);
+      const code = errorCode(failure);
+      if (code === "NETWORK" || code === "RATE_LIMITED" || code === "INTERNAL") {
+        setSubmitError(
+          accountDeleteStatusErrorText(
+            t,
+            accountDeleteFailureReason(failure),
+          ),
+        );
+      } else {
+        setSubmitError(deletionErrorText(failure as CommandError, t));
+      }
+    }
+  }
+
+  useAppForeground(platform, () => {
+    if (retrying) {
+      return;
+    }
+    if (viewRef.current?.kind === "active") {
+      refreshPoll();
+    } else if (viewRef.current?.kind === "error") {
+      void retryGateStatus();
+    }
+  });
+
+  if (!view) {
+    return null;
+  }
+
+  if (view.kind === "checking") {
+    return (
+      <div className="account-gate">
+        <div
+          className="account-progress account-progress-screen"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="progress-content">
+            <div className="progress-head">
+              <span className="account-spinner" aria-hidden="true" />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const content =
+    view.kind === "active" ? (
+      <DeletionProgressView t={t} />
+    ) : (
+      <DeletionErrorView
+        t={t}
+        reason={view.reason}
+        retrying={retrying}
+        onRetry={() => {
+          if (view.retrySubmit) {
+            void retryGateSubmit();
+          } else {
+            void retryGateStatus();
+          }
+        }}
+        retryDisabled={view.retrySubmit && !recoveryPassword.trim()}
+      >
+        {view.retrySubmit ? (
+          <>
+            <div className="field">
+              <label htmlFor="keel-account-delete-recovery-password">
+                {t.account.passwordLabel}
+              </label>
+              <input
+                id="keel-account-delete-recovery-password"
+                type="password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={recoveryPassword}
+                placeholder={t.account.passwordPlaceholder}
+                autoComplete="off"
+                onChange={(event) => setRecoveryPassword(event.target.value)}
+              />
+            </div>
+            {submitError ? (
+              <p className="lock-error" role="alert">
+                {submitError}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+      </DeletionErrorView>
+    );
+
+  return <div className="account-gate">{content}</div>;
 }

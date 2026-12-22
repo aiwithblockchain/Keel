@@ -21,15 +21,21 @@ import { randomBytes } from "node:crypto";
 import {
   adb,
   alive,
+  backgroundHome,
   ensureHome,
+  foreground,
   freshProcess,
   invoke,
   log,
   logcatClear,
+  lumaOf,
   reloadPage,
   runScenario,
   saveJson,
+  saveScreenshot,
   saveText,
+  screenshotError,
+  secureWindowInfo,
   sleep,
   status,
   testPassword,
@@ -68,6 +74,14 @@ async function exportMnemonic(conn, password) {
 
 async function exportWalletKey(conn, password) {
   return invoke(conn, "vault_export_wallet_key", { password }, 120000);
+}
+
+async function beginExportPreview(conn) {
+  return invoke(conn, "vault_secret_preview_begin", null, 30000);
+}
+
+async function endExportPreview(conn) {
+  return invoke(conn, "vault_secret_preview_end", null, 30000);
 }
 
 /**
@@ -126,6 +140,77 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     unlocked?.ok === true && unlocked.value?.state === "unlocked",
   );
 
+  // --- 0. fail-closed without an export preview ------------------------
+  const noPreviewMnemonic = await exportMnemonic(conn, testPassword());
+  const noPreviewKey = await exportWalletKey(conn, testPassword());
+  step(
+    "export without an active preview fails closed with FORBIDDEN",
+    { mnemonic: "FORBIDDEN", walletKey: "FORBIDDEN" },
+    {
+      mnemonic: noPreviewMnemonic?.error?.code ?? null,
+      walletKey: noPreviewKey?.error?.code ?? null,
+    },
+    noPreviewMnemonic?.ok === false &&
+      noPreviewMnemonic?.error?.code === "FORBIDDEN" &&
+      noPreviewKey?.ok === false &&
+      noPreviewKey?.error?.code === "FORBIDDEN",
+  );
+
+  // --- 0b. preview begin raises FLAG_SECURE and survives background -----
+  const begun = await beginExportPreview(conn);
+  await sleep(300);
+  const revealSecure = secureWindowInfo();
+  saveText(dir, "dumpsys-window-export-reveal.txt", revealSecure.dump);
+  const revealPng = saveScreenshot(dir, "export-reveal.png", { strict: false });
+  let revealLuma = null;
+  if (revealPng) {
+    try {
+      revealLuma = lumaOf(revealPng);
+    } catch (error) {
+      revealLuma = { error: String(error) };
+    }
+  }
+  const revealBlocked =
+    revealPng === null ||
+    (typeof revealLuma?.meanLuma === "number" && revealLuma.meanLuma < 16) ||
+    (typeof revealLuma?.blackRatio === "number" && revealLuma.blackRatio > 0.95);
+  step(
+    "preview begin succeeds and FLAG_SECURE is set on the Keel window",
+    { beginOk: true, secure: true },
+    {
+      beginOk: begun?.ok === true,
+      secure: revealSecure.secure,
+      windowLine: revealSecure.windowLine,
+    },
+    begun?.ok === true && revealSecure.secure === true,
+  );
+  step(
+    "screencap during the export preview is black or refused (no plaintext leak)",
+    { blocked: true },
+    {
+      blocked: revealBlocked,
+      png: revealPng,
+      luma: revealLuma,
+      screenshotError: screenshotError() ?? null,
+    },
+    revealBlocked,
+  );
+
+  backgroundHome();
+  await sleep(1200);
+  const bgSecure = secureWindowInfo();
+  await foreground();
+  await sleep(500);
+  const fgSecure = secureWindowInfo();
+  saveText(dir, "dumpsys-window-export-background.txt", bgSecure.dump);
+  saveText(dir, "dumpsys-window-export-foreground.txt", fgSecure.dump);
+  step(
+    "FLAG_SECURE stays set across background/recents and foreground",
+    { background: true, foreground: true },
+    { background: bgSecure.secure, foreground: fgSecure.secure },
+    bgSecure.secure === true && fgSecure.secure === true,
+  );
+
   // --- 1. unlocked, correct password -----------------------------------
   let after = Date.now();
   const m1 = await exportMnemonic(conn, testPassword());
@@ -179,16 +264,51 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     k1Key !== null && k1Key === k2Key,
   );
 
-  // --- 2. locked, correct password -------------------------------------
+  // --- 1b. explicit preview end clears the flag -------------------------
+  const endedUnlocked = await endExportPreview(conn);
+  await sleep(300);
+  const afterEndSecure = secureWindowInfo();
+  step(
+    "explicit preview end clears FLAG_SECURE when no other reason holds",
+    { endOk: true, secure: false },
+    { endOk: endedUnlocked?.ok === true, secure: afterEndSecure.secure },
+    endedUnlocked?.ok === true && afterEndSecure.secure === false,
+  );
+
+  // --- 2. lock clears previews but locked_secure keeps FLAG_SECURE ------
+  const reBegun = await beginExportPreview(conn);
   const locked = await invoke(conn, "vault_lock", { reason: "manual" }, 30000);
   const lockedState = await status(conn);
+  const lockedSecure = secureWindowInfo();
+  const afterLockExport = await exportMnemonic(conn, testPassword());
+  saveText(dir, "dumpsys-window-export-locked.txt", lockedSecure.dump);
   step(
     "the vault locks before the locked-state exports",
     "locked",
     { state: lockedState?.value?.state ?? null },
-    locked?.ok === true &&
+    reBegun?.ok === true &&
+      locked?.ok === true &&
       lockedState?.ok === true &&
       lockedState.value?.state === "locked",
+  );
+  step(
+    "lock clears the preview reason but locked_secure keeps FLAG_SECURE",
+    { secure: true, exportWithoutPreview: "FORBIDDEN" },
+    {
+      secure: lockedSecure.secure,
+      exportWithoutPreview: afterLockExport?.error?.code ?? null,
+    },
+    lockedSecure.secure === true &&
+      afterLockExport?.ok === false &&
+      afterLockExport?.error?.code === "FORBIDDEN",
+  );
+
+  const lockedBegun = await beginExportPreview(conn);
+  step(
+    "preview begin succeeds while locked",
+    true,
+    { ok: lockedBegun?.ok === true },
+    lockedBegun?.ok === true,
   );
 
   after = Date.now();
@@ -284,6 +404,16 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     stateAfterWrong?.ok === true && stateAfterWrong.value?.state === "locked",
   );
 
+  const endedLocked = await endExportPreview(conn);
+  await sleep(300);
+  const afterLockedEndSecure = secureWindowInfo();
+  step(
+    "preview end while locked keeps FLAG_SECURE through locked_secure",
+    { endOk: true, secure: true },
+    { endOk: endedLocked?.ok === true, secure: afterLockedEndSecure.secure },
+    endedLocked?.ok === true && afterLockedEndSecure.secure === true,
+  );
+
   // --- 4. restore the usable unlocked state on Home ---------------------
   const relogin = await invoke(
     conn,
@@ -294,6 +424,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
   const next = await reloadPage(conn);
   const homeReady = await waitForSelector(next, ".chats, .home-placeholder", 60000);
   const finalStatus = await statusReady(next);
+  const afterUnlockSecure = secureWindowInfo();
   step(
     "the vault is left unlocked and Home is reachable",
     { state: "unlocked", home: true },
@@ -302,6 +433,12 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
       finalStatus?.ok === true &&
       finalStatus.value?.state === "unlocked" &&
       homeReady === true,
+  );
+  step(
+    "FLAG_SECURE clears after unlock when no preview reason remains",
+    { secure: false },
+    { secure: afterUnlockSecure.secure },
+    afterUnlockSecure.secure === false,
   );
 
   // --- 5. no plaintext credentials in logcat ---------------------------

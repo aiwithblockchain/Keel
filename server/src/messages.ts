@@ -59,6 +59,7 @@ import {
   mailboxFull,
   payloadTooLarge,
   rateLimited,
+  unauthorized,
 } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject, MESSAGE_JSON_BODY_LIMIT_BYTES } from "./http";
 import {
@@ -285,6 +286,16 @@ export function messageInsertStatement(
   input: MessageInsert,
 ): D1PreparedStatement {
   const conditions = [
+    `EXISTS (SELECT 1 FROM accounts WHERE address = ?)`,
+    `NOT EXISTS (
+       SELECT 1 FROM deletion_jobs
+        WHERE address = ? AND status IN ('pending', 'running')
+     )`,
+    `EXISTS (SELECT 1 FROM accounts WHERE address = ?)`,
+    `NOT EXISTS (
+       SELECT 1 FROM deletion_jobs
+        WHERE address = ? AND status IN ('pending', 'running')
+     )`,
     `NOT EXISTS (
        SELECT 1 FROM blocks b
         WHERE ((b.blocker = ? AND b.blocked = ?) OR (b.blocker = ? AND b.blocked = ?))
@@ -292,6 +303,10 @@ export function messageInsertStatement(
      )`,
   ];
   const guards: Array<string | number> = [
+    input.sender,
+    input.sender,
+    input.recipient,
+    input.recipient,
     input.sender,
     input.recipient,
     input.recipient,
@@ -356,6 +371,30 @@ export function messageInsertStatement(
     MAX_SERVER_SEQ,
     ...guards,
   );
+}
+
+async function assertMessageWriteAllowed(
+  env: Env,
+  sender: string,
+  recipient: string,
+): Promise<void> {
+  const row = await env.DB.prepare(
+    `SELECT EXISTS (SELECT 1 FROM accounts WHERE address = ?) AS sender_exists,
+            EXISTS (SELECT 1 FROM accounts WHERE address = ?) AS recipient_exists,
+            EXISTS (
+              SELECT 1 FROM deletion_jobs
+               WHERE address IN (?, ?) AND status IN ('pending', 'running')
+            ) AS deleting`,
+  )
+    .bind(sender, recipient, sender, recipient)
+    .first<{ sender_exists: number; recipient_exists: number; deleting: number }>();
+  if (
+    (row?.sender_exists ?? 0) !== 1 ||
+    (row?.recipient_exists ?? 0) !== 1 ||
+    (row?.deleting ?? 0) !== 0
+  ) {
+    throw unauthorized();
+  }
 }
 
 async function hasActiveBlock(
@@ -560,6 +599,17 @@ function mediaClaimStatements(
             AND EXISTS (
               SELECT 1 FROM messages m
                WHERE m.sender = ? AND m.id = ? AND m.received_at = ?
+            )
+            AND EXISTS (
+              SELECT 1 FROM accounts a WHERE a.address = media_objects.owner
+            )
+            AND EXISTS (
+              SELECT 1 FROM accounts a WHERE a.address = media_objects.recipient
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM deletion_jobs d
+               WHERE d.status IN ('pending', 'running')
+                 AND d.address IN (media_objects.owner, media_objects.recipient)
             )`,
       ).bind(
         claim.messageId,
@@ -590,7 +640,17 @@ function mediaClaimStatements(
                  WHERE m.sender = ? AND m.id = ? AND m.received_at = ?
               )
           AND (SELECT COUNT(*) FROM media_objects
-                WHERE message_id = ? AND owner = ? AND state = 'active') <> ?`,
+                WHERE message_id = ? AND owner = ? AND state = 'active') <> ?
+          AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+          AND NOT EXISTS (
+                SELECT 1 FROM deletion_jobs
+                 WHERE address = ? AND status IN ('pending', 'running')
+              )
+          AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+          AND NOT EXISTS (
+                SELECT 1 FROM deletion_jobs
+                 WHERE address = ? AND status IN ('pending', 'running')
+              )`,
     ).bind(
       claim.sender,
       claim.messageId,
@@ -598,6 +658,10 @@ function mediaClaimStatements(
       claim.messageId,
       claim.sender,
       claim.mediaIds.length,
+      claim.sender,
+      claim.sender,
+      claim.recipient,
+      claim.recipient,
     ),
   );
   return statements;
@@ -799,15 +863,51 @@ export async function handleSendMessage(
           AND NOT EXISTS (
             SELECT 1 FROM messages
              WHERE sender = ? AND id = ? AND expire_at > ?
-          )`,
-    ).bind(auth.address, header.id, auth.address, header.id, now),
+          )
+          AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+          AND NOT EXISTS (
+                SELECT 1 FROM deletion_jobs
+                 WHERE address = ? AND status IN ('pending', 'running')
+              )`,
+    ).bind(
+      auth.address,
+      header.id,
+      auth.address,
+      header.id,
+      now,
+      auth.address,
+      auth.address,
+    ),
     env.DB.prepare(
-      "DELETE FROM messages WHERE sender = ? AND id = ? AND expire_at <= ?",
-    ).bind(auth.address, header.id, now),
+      `DELETE FROM messages
+        WHERE sender = ? AND id = ? AND expire_at <= ?
+          AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+          AND NOT EXISTS (
+                SELECT 1 FROM deletion_jobs
+                 WHERE address = ? AND status IN ('pending', 'running')
+              )`,
+    ).bind(auth.address, header.id, now, auth.address, auth.address),
     env.DB.prepare(
-      `INSERT INTO seq_counters (address, next_seq) VALUES (?, 1)
+      `INSERT INTO seq_counters (address, next_seq)
+       SELECT ?, 1
+        WHERE EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+          AND NOT EXISTS (
+                SELECT 1 FROM deletion_jobs
+                 WHERE address = ? AND status IN ('pending', 'running')
+              )
+          AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+          AND NOT EXISTS (
+                SELECT 1 FROM deletion_jobs
+                 WHERE address = ? AND status IN ('pending', 'running')
+              )
        ON CONFLICT(address) DO NOTHING`,
-    ).bind(header.to),
+    ).bind(
+      header.to,
+      auth.address,
+      auth.address,
+      header.to,
+      header.to,
+    ),
     messageInsertStatement(env, {
       sender: auth.address,
       recipient: header.to,
@@ -823,8 +923,24 @@ export async function handleSendMessage(
     }),
     env.DB.prepare(
       `UPDATE seq_counters SET next_seq = next_seq + 1
-       WHERE address = ? AND changes() = 1`,
-    ).bind(header.to),
+       WHERE address = ? AND changes() = 1
+         AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+         AND NOT EXISTS (
+               SELECT 1 FROM deletion_jobs
+                WHERE address = ? AND status IN ('pending', 'running')
+             )
+         AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+         AND NOT EXISTS (
+               SELECT 1 FROM deletion_jobs
+                WHERE address = ? AND status IN ('pending', 'running')
+             )`,
+    ).bind(
+      header.to,
+      auth.address,
+      auth.address,
+      header.to,
+      header.to,
+    ),
   ];
   const insertIndex = 3;
 
@@ -868,6 +984,9 @@ export async function handleSendMessage(
   const results = await env.DB.batch(statements);
 
   const insertChanges = results[insertIndex]?.meta.changes ?? 0;
+  if (insertChanges === 0) {
+    await assertMessageWriteAllowed(env, auth.address, header.to);
+  }
   const sumClaimChanges = (batchResults: D1Result[]): number => {
     let sum = 0;
     for (let index = claimStart; index < claimStart + claimCount; index += 1) {
@@ -921,7 +1040,11 @@ export async function handleSendMessage(
       }
       // 都未命中：重试一次，仍失败则 500 失败关闭。
       const retried = await env.DB.batch(statements);
-      inserted = (retried[insertIndex]?.meta.changes ?? 0) === 1;
+      const retriedInsertChanges = retried[insertIndex]?.meta.changes ?? 0;
+      if (retriedInsertChanges === 0) {
+        await assertMessageWriteAllowed(env, auth.address, header.to);
+      }
+      inserted = retriedInsertChanges === 1;
       claimChanges = claimCount > 0 ? sumClaimChanges(retried) : 0;
       row = retried[selectIndex]?.results?.[0] as InsertedRow | undefined;
       if (row === undefined) {

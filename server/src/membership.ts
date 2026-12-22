@@ -16,6 +16,7 @@
  * - 续订元数据（autoRenew / pendingProductId）存于 `app_store_renewal_state`，
  *   按 original_transaction_id 独立、字段级 signedDate 单调。
  */
+import { isAccountDeleting } from "./account-delete-worker";
 import type { AccessContext } from "./auth";
 import {
   AppStoreInvalidTransactionError,
@@ -37,6 +38,7 @@ import {
 import type { ClientPlatform, Env } from "./config";
 import {
   appstoreUnavailable,
+  conflict,
   invalidRequest,
   invalidTransaction,
   membershipConflict,
@@ -45,6 +47,32 @@ import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
 import { enforceRateLimit } from "./ratelimit";
 
 export { MEMBERSHIP_PRODUCTS, membershipTierForProduct, type MembershipTier };
+
+const ACTIVE_DELETE_SQL = `NOT EXISTS (
+  SELECT 1 FROM deletion_jobs WHERE address = ? AND status IN ('pending', 'running')
+)`;
+const ACCOUNT_EXISTS_SQL = `EXISTS (SELECT 1 FROM accounts WHERE address = ?)`;
+
+/**
+ * 写库守卫失败后的判定：active 删除任务或 accounts 行不存在时抛 `conflict()`。
+ * HTTP 侧映射 409；ASSN 侧按 orphaned 处理。
+ */
+async function assertMembershipWriteAllowed(
+  env: Env,
+  address: string,
+): Promise<void> {
+  if (await isAccountDeleting(env, address)) {
+    throw conflict();
+  }
+  const account = await env.DB.prepare(
+    "SELECT 1 AS found FROM accounts WHERE address = ? LIMIT 1",
+  )
+    .bind(address)
+    .first<{ found: number }>();
+  if (account === null) {
+    throw conflict();
+  }
+}
 
 export interface MembershipState {
   active: boolean;
@@ -168,6 +196,9 @@ export async function ensureAppAccountToken(
   address: string,
   now: number = Date.now(),
 ): Promise<string> {
+  if (await isAccountDeleting(env, address)) {
+    throw conflict();
+  }
   const existing = await env.DB.prepare(
     "SELECT token FROM app_account_tokens WHERE address = ? ORDER BY created_at LIMIT 1",
   )
@@ -176,12 +207,12 @@ export async function ensureAppAccountToken(
   if (existing !== null) return existing.token;
 
   const token = crypto.randomUUID();
-  await env.DB.prepare(
-    `INSERT INTO app_account_tokens (token, address, created_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT DO NOTHING`,
+  const inserted = await env.DB.prepare(
+    `INSERT OR IGNORE INTO app_account_tokens (token, address, created_at)
+     SELECT ?, ?, ?
+      WHERE ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}`,
   )
-    .bind(token, address, now)
+    .bind(token, address, now, address, address)
     .run();
 
   // 并发下可能被另一请求先写入；再读一次返回权威值。
@@ -190,7 +221,16 @@ export async function ensureAppAccountToken(
   )
     .bind(address)
     .first<{ token: string }>();
+  if ((inserted.meta.changes ?? 0) !== 1) {
+    if (row !== null) {
+      await assertMembershipWriteAllowed(env, address);
+      return row.token;
+    }
+    await assertMembershipWriteAllowed(env, address);
+    throw new Error("app account token write failed");
+  }
   if (row === null) {
+    await assertMembershipWriteAllowed(env, address);
     throw new Error("app account token write failed");
   }
   return row.token;
@@ -270,6 +310,9 @@ export async function updateRenewalState(
   meta: AppStoreRenewalMeta,
   now: number = Date.now(),
 ): Promise<boolean> {
+  if (await isAccountDeleting(env, address)) {
+    throw conflict();
+  }
   const signed = meta.renewalSignedDate ?? null;
   if (signed === null) return false;
 
@@ -311,11 +354,12 @@ export async function updateRenewalState(
 
   // 字段级单调比较直接放进 ON CONFLICT CASE：即使并发读到旧值，也不会用更旧
   // signedDate 覆盖较新的列；address 绑定同样由 WHERE 兜底。
-  await env.DB.prepare(
+  const renewalResult = await env.DB.prepare(
     `INSERT INTO app_store_renewal_state
        (original_transaction_id, address, auto_renew, auto_renew_signed_date,
         auto_renew_product_id, auto_renew_product_signed_date, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+     SELECT ?, ?, ?, ?, ?, ?, ?
+      WHERE ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}
      ON CONFLICT(original_transaction_id) DO UPDATE SET
        auto_renew = CASE
          WHEN excluded.auto_renew IS NOT NULL
@@ -342,7 +386,8 @@ export async function updateRenewalState(
          THEN excluded.auto_renew_product_signed_date
          ELSE app_store_renewal_state.auto_renew_product_signed_date END,
        updated_at = excluded.updated_at
-     WHERE app_store_renewal_state.address = excluded.address`,
+     WHERE app_store_renewal_state.address = excluded.address
+       AND ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}`,
   )
     .bind(
       originalTransactionId,
@@ -352,8 +397,15 @@ export async function updateRenewalState(
       metaProduct,
       metaProduct === null ? null : signed,
       now,
+      address,
+      address,
+      address,
+      address,
     )
     .run();
+  if ((renewalResult.meta.changes ?? 0) === 0) {
+    await assertMembershipWriteAllowed(env, address);
+  }
   return true;
 }
 
@@ -373,6 +425,9 @@ export async function applyAppStoreTransaction(
   now: number = Date.now(),
   options: AppStoreTransactionOptions = {},
 ): Promise<void> {
+  if (await isAccountDeleting(env, address)) {
+    throw conflict();
+  }
   const tier = membershipTierForProduct(transaction.productId);
   if (tier === null) {
     throw invalidTransaction();
@@ -389,10 +444,10 @@ export async function applyAppStoreTransaction(
   if (transaction.appAccountToken !== null) {
     statements.push(
       env.DB.prepare(
-        `INSERT INTO app_account_tokens (token, address, created_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT DO NOTHING`,
-      ).bind(transaction.appAccountToken, address, now),
+        `INSERT OR IGNORE INTO app_account_tokens (token, address, created_at)
+         SELECT ?, ?, ?
+          WHERE ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}`,
+      ).bind(transaction.appAccountToken, address, now, address, address),
     );
   }
   statements.push(
@@ -401,7 +456,8 @@ export async function applyAppStoreTransaction(
          (transaction_id, original_transaction_id, address, product_id, environment,
           purchase_date, expires_date, revocation_date, revocation_reason,
           app_account_token, raw_sha256, updated_at, effective, is_upgraded)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}
        ON CONFLICT(transaction_id) DO UPDATE SET
          original_transaction_id = excluded.original_transaction_id,
          address = excluded.address,
@@ -428,7 +484,8 @@ export async function applyAppStoreTransaction(
            WHEN excluded.is_upgraded = 1 THEN 1
            ELSE app_store_transactions.is_upgraded
          END
-       WHERE app_store_transactions.address = excluded.address`,
+       WHERE app_store_transactions.address = excluded.address
+         AND ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}`,
     ).bind(
       transaction.transactionId,
       transaction.originalTransactionId,
@@ -444,11 +501,19 @@ export async function applyAppStoreTransaction(
       now,
       effectiveFlag,
       isUpgradedFlag,
+      address,
+      address,
       clearFlag,
       clearFlag,
+      address,
+      address,
     ),
   );
   await env.DB.batch(statements);
+
+  // 批次写完立即复查 active/账号存在：并发删除开始或账号已删时 fail-closed，
+  // 绝不继续写 markUpgraded / memberships。
+  await assertMembershipWriteAllowed(env, address);
 
   // 并发窗口兜底：地址归属永不被改写（WHERE 不满足时更新跳过，这里读回校验）。
   const stored = await env.DB.prepare(
@@ -485,12 +550,13 @@ export async function applyAppStoreTransaction(
     transaction.expiresDate > now &&
     transaction.purchaseDate <= now
   ) {
-    await env.DB.prepare(
+    const marked = await env.DB.prepare(
       `UPDATE app_store_transactions
           SET is_upgraded = 1, updated_at = ?
         WHERE address = ? AND original_transaction_id = ?
           AND effective = 1 AND is_upgraded = 0
-          AND transaction_id <> ? AND purchase_date <= ?`,
+          AND transaction_id <> ? AND purchase_date <= ?
+          AND ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}`,
     )
       .bind(
         now,
@@ -498,8 +564,13 @@ export async function applyAppStoreTransaction(
         transaction.originalTransactionId,
         transaction.transactionId,
         transaction.purchaseDate,
+        address,
+        address,
       )
       .run();
+    if ((marked.meta.changes ?? 0) === 0) {
+      await assertMembershipWriteAllowed(env, address);
+    }
   }
 
   await recomputeMembership(env, address, now);
@@ -558,20 +629,37 @@ async function recomputeMembership(
     nextChain = existing.subscription_original_id;
   }
 
-  await env.DB.prepare(
+  const membershipResult = await env.DB.prepare(
     `INSERT INTO memberships
        (address, until, tier, source, updated_at, product_id, subscription_original_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+     SELECT ?, ?, ?, ?, ?, ?, ?
+      WHERE ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}
      ON CONFLICT(address) DO UPDATE SET
        until = excluded.until,
        tier = excluded.tier,
        source = excluded.source,
        updated_at = excluded.updated_at,
        product_id = excluded.product_id,
-       subscription_original_id = excluded.subscription_original_id`,
+       subscription_original_id = excluded.subscription_original_id
+     WHERE ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}`,
   )
-    .bind(address, nextUntil, nextTier, nextSource, now, nextProductId, nextChain)
+    .bind(
+      address,
+      nextUntil,
+      nextTier,
+      nextSource,
+      now,
+      nextProductId,
+      nextChain,
+      address,
+      address,
+      address,
+      address,
+    )
     .run();
+  if ((membershipResult.meta.changes ?? 0) === 0) {
+    await assertMembershipWriteAllowed(env, address);
+  }
 }
 
 /**
@@ -596,11 +684,14 @@ export async function markUpgradedTransactions(
         SET is_upgraded = 1, updated_at = ?
       WHERE address = ? AND original_transaction_id = ?
         AND effective = 1 AND is_upgraded = 0
-        AND transaction_id IN (${placeholders})`,
+        AND transaction_id IN (${placeholders})
+        AND ${ACCOUNT_EXISTS_SQL} AND ${ACTIVE_DELETE_SQL}`,
   )
-    .bind(now, address, originalTransactionId, ...ids)
+    .bind(now, address, originalTransactionId, ...ids, address, address)
     .run();
-  if ((result.meta.changes ?? 0) > 0) {
+  if ((result.meta.changes ?? 0) === 0) {
+    await assertMembershipWriteAllowed(env, address);
+  } else {
     await recomputeMembership(env, address, now);
   }
 }
@@ -625,6 +716,9 @@ export async function handleGetAppAccountToken(
     MEMBERSHIP_TOKEN_RATE_LIMIT,
     RATE_LIMIT_MINUTE_WINDOW_MS,
   );
+  if (await isAccountDeleting(env, auth.address)) {
+    throw conflict();
+  }
   const token = await ensureAppAccountToken(env, auth.address);
   return jsonResponse({ token });
 }
@@ -681,6 +775,9 @@ export async function handleSubmitAppStoreTransaction(
     MEMBERSHIP_VERIFY_RATE_LIMIT,
     RATE_LIMIT_MINUTE_WINDOW_MS,
   );
+  if (await isAccountDeleting(env, auth.address)) {
+    throw conflict();
+  }
 
   const now = Date.now();
   const isTransactionIdPath = transactionId !== "";

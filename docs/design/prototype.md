@@ -2,9 +2,11 @@
 
 > 状态：**原型进行中**（2026-12-20：原型文件已按用户指示删除，本文仅作历史留档）。首启、锁定/解锁与「解锁中」已在应用代码与原型中验收；CH-00 会话列表设计基线已确认（2026-12-08），其余页面继续迭代。本文只验证操作过程——页面流转、点击数、状态分支——不是高保真视觉稿，也不代表已实现。
 
+> **2026-12-22 对话列表左滑操作（覆盖本文旧「行只点击进入、不做滑动/长按」条款）**：CH-00 会话行支持左滑四动作（置顶/取消置顶、未读/已读、折叠/取消折叠、删除）与长按/右键/Shift+F10 底部动作面板；左滑/全滑永不直接删除，删除必须点删除动作后在确认弹层确认（默认焦点取消）；Pending/Request expired 行不支持；分组为置顶组→普通组→底部已折叠组；折叠非拉黑，不提供关系级忽略；删除清本机消息/媒体/接收副本/草稿/outbox 与 pin/fold/marked_unread，保留 accepted 关系与联系人资料，不通知对方不删服务端，删除后本机不再显示该好友入口直到对方新消息或用其地址重新发起（仅降噪用折叠）；离线可执行本地动作。完整规格见 [chats-swipe-actions-ux-20261222.md](chats-swipe-actions-ux-20261222.md) 与 [chats-swipe-actions-hifi-20261222.html](chats-swipe-actions-hifi-20261222.html)。本文原型文件已删除，仅保留历史流转记录并同步交互口径。
+
 > **2026-12-20 权限中心高保真与术语更新（覆盖本文旧独立 Notifications 入口、旧四态与旧“不可深链”口径）**：Settings 根页移除独立 `Notifications / 通知` 行与子页；`App permissions / 应用权限` 为唯一权限中心，按系统设置普通列表呈现：单张卡片、每行图标 + 权限名 + 右侧简短状态文字（已允许/未询问/已拒绝/受限/未知；英文 Allowed/Not asked/Denied/Restricted/Unknown），可操作行带 chevron；无 legend/footnote/胶囊/自造标签/长说明/副文案，不设应用级通知开关或分区。iOS 行：通知（经 D31 门控申请）、相册说明行、录音与麦克风、相机、Face ID（只读 + 管理）；Android 行：通知、相册说明行、录音与麦克风、相机（不渲染 Face ID/网络；0.3.40 起两端权限页均不展示网络行，底层联网门控保留）。**相册两端用系统照片选择器（PHPicker / Android Photo Picker），无需/不存在相册系统权限，仅普通说明行「使用系统照片选择器选择照片」+「无需授权」，无请求/开关/跳转/Limited**；未允许行按平台官方入口跳转（不承诺直达相机/麦克风开关，禁用私有 URL），返回 App 自动重检。D31 强/弱提示变体见高保真 §4。高保真见 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html)，交互基线以 [ui.md](ui.md) §2.17 / §6.4 为准。面向用户术语统一为 **自毁密码 / Self-destruct password**（原旧称谓停用；内部 duress 不改）；ST-04 行名同步。
 >
-> **2026-12-20 原型已按用户指示删除**：`prototype/`（旧 `prototype/index.html`、README、assets）已删除，避免与最新高保真混淆误用；本文保留为历史操作与流转记录，不再提供可交互原型文件。会员页 v3 设计以 [membership-hifi-20261220.md](membership-hifi-20261220.md)、[membership-hifi-20261220.html](membership-hifi-20261220.html) 与 [ui.md](ui.md) §6.3 为准；权限中心以 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html) 与 `ui.md` §6.4 为准；其他界面以 [ui.md](ui.md) 为设计基线。
+> **2026-12-20 原型已按用户指示删除**：`prototype/`（旧 `prototype/index.html`、README、assets）已删除，避免与最新高保真混淆误用；本文保留为历史操作与流转记录，不再提供可交互原型文件。会员页 v4 设计以 [membership-hifi-20261220.md](membership-hifi-20261220.md)（v4，2026-12-21）、[membership-free-hifi-20261221.html](membership-free-hifi-20261221.html)、[membership-hifi-20261220.html](membership-hifi-20261220.html) 与 [ui.md](ui.md) §6.3 为准（实现交接 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md)）；权限中心以 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html) 与 `ui.md` §6.4 为准；其他界面以 [ui.md](ui.md) 为设计基线。
 >
 > **2026-12-16 整体 IA 改版（用户已确认高保真设计，主 PM review 通过，进入 0.3.10 实施，版本 bump 0.3.10；待 Nova 实现稿设计验收）**：原型与本文已更新为：移动端 2 个 tab（Chats / Settings）；New chat 作为 Chats 页头主操作并作为全屏子页（真实返回，返回/Android 系统返回均回 Chats）；Chats 空态给 `New chat`（主）与 `Share your address`（次，只跳账号页既有 Copy / Show QR）；New chat 页也提供 `Share your address` 跳账号页入口（不新增展示面、不放新 Show QR 弹层，返回保留草稿）；消息请求语义显性化（Address + First message + Send request + 等待说明）。**Settings 四组（Membership / General / Security / Help & legal）、会员行只显示 Free / Member until / Ends in N days（不显示价格，价格只在会员页）、Notifications 只展示系统权限状态不做假开关已按用户拍板写入。** 共享 UI 当前仍为 3-tab + 五组；高保真原型已获用户确认、主 PM review 通过并进入 0.3.10 实施（版本 bump 0.3.10），由 Nova 单写者在语音路由共享 UI 之后串行实现；实现完成后由 iOS/Android PM 发 Steven 做设计验收（按 ui.md §13.1 15 项清单与原型），验收三项：语音路由、各类条款、最新布局设计。
 > **2026-12-17 Chats / New chat 方案确认（用户已确认，Vera 复核 PASS；设计文档已同步，实现已完成，待设计验收）**：Chats 行名称 **13px/600**（预览 12px、未读预览 `--ice`、头像 40px、时间 11px muted 右对齐）；`Pending` 徽标改 **Signal 青绿状态色**（非中性、非 Brass），`Request expired` 保持中性；请求条 / 错误卡 / 检查条统一 **Settings 卡片语言**（`--line` 描边、`--card` 底、radius 14/12；`Review ›` 为 `--ice`）；`.chats` gap 12，页头/内容 16px 同轨，分隔线通栏、首行无顶线。New chat 改为**两步向导（Step 1 Find address → Step 2 Send message）** + 顶部 2 步步骤条 + 字段 `Required` + CTA 下方 18px 动态提示槽 + Step 1 底部 `Share your address` 并行替代块（描边胶囊按钮，跳账号页 Copy/Show QR）；Step 2 收件人摘要仅短地址（`shortAddress` 既有口径）；原单页方案 B 不采纳。原型 `prototype/index.html` 已同步；`ui.md` §2.1 / §2.11 / §13.3 为准。
@@ -12,7 +14,7 @@
 > **2026-12-17 高保真收尾 4 项（先改原型、后分配实现；Vera 只读评审后修订）**：原型当前 hash `216d268a95be6324110519fbd8e35a739c12046d3dc27a54d254277012e0a410`（`shasum -a 256`）。① 会员页（ST-06）自动续订订阅口径（**旧版描述，已被 2026-12-20 v3 取代**：最新价格为年度 `US$359.99` / 季度 `US$105.99`，FREE / PROCESSING / PLUS 与季度↔年度双向切换见文首 2026-12-20 条与 §4.6）；`CHECKING` 中性检查态（不显示 FREE、购买/恢复禁用）；购买确认弹层按平台显示自动续订订阅；Terms/Privacy 热区 44。② 文档页（ST-07/08）结构化长文：14px/1.7、限宽 68ch、`h3` 15/650、Licenses 组件/许可清单、移除原型占位。③ Message requests（CH-01）：三列等宽动作区，普通卡 `Accept / Report / Reject`（Report 在拒绝前），过滤卡 `Show / Report / Block`；过滤引文中性 `--muted`；引文 6 行截断；loading 176px 卡片骨架、error 卡片 + Retry + 错误编号、empty；离线动作禁用。④ 边缘态：离线统一全局连接横幅 `Can't connect. Pull to reconnect`（保留缓存列表与请求计数、写操作禁用、NETWORK Retry 走探测）；基础 `.primary` / `.secondary` min-height 44（Android 48）；skeleton / checking dot 支持 reduced-motion；Requests 子页底部安全区；Chats 刷新失败保留缓存列表 + 错误/连接提示（无缓存冷启失败才整卡错误）。原型控制台新增 Requests states（Ready / Empty / Loading / Error）与 Simulate: checking membership。**评审回填口径**：文档页正文/许可清单真源为 `i18n.ts` 与官网，原型 `docEntries` 仅版式样例（Licenses 12 项为样式占位，不替换现有 MIT 全文；真实依赖清单为发布前门禁）；会员页本批只收敛文案/结构（`canPurchase=false`，不接 StoreKit/Play Billing），当前档位记录在 `S.membership.plan`，当前档卡标 `Current plan`、同档 `Renew` / 异档 `Switch to`、Manage 弹层按已订阅档位；Settings 根页 checking 时账号卡 `CHECKING`、会员行 `Checking…`、不显示 FREE；Requests 离线仅写操作 Accept/Report/Reject/Block 禁用，`Show` 本地展开离线可用；Requests 在线错误文案 `Network error. Nothing was changed.`、离线 `Can't connect. Check your connection, then retry.`；引文 6 行截断不提供整段展开；离线横幅原型为近似，实现沿用现有全局 `.connection-banner` 规格（直撇）。
 > **2026-12-17 NL-3 Disappearing 5 选项与 C-17 文件名展示（设计稿 rev4 `2743fea6…` + 契约 v9 `cc7cc95`）**：原型 `prototype/index.html` 更新为 `216d268a95be6324110519fbd8e35a739c12046d3dc27a54d254277012e0a410`（`shasum -a 256`）；Settings → Security → Disappearing messages 面板改为 5 项固定顺序 `Off` / `Next sign-in` / `1 day` / `3 days` / `7 days`，双说明（关闭不清理、1/3/7 天到期自动清理；下次登录每次冷启动/重登解锁清除本机消息内容与媒体、保留会话列表、不影响对方）；实现侧 `MESSAGE_EXPIRY_OPTIONS` 单源常量、`0` 为合法设置值不得真值判断、`86400` 显示 1 天；C-17 文件名在 `MediaViewer` 顶部显示 `MessageAttachment.filename`，无则回退 `Photo`。实现与评审状态见 `ui.md` 顶部 NL-3 blockquote 与 §13。
 > 交互基线见 [交互设计](ui.md)，配色见 [品牌](brand.md)，产品需求见 [产品需求](../product/requirements.md)。
-> 可交互文件：旧 `prototype/index.html` 已按用户指示删除（2026-12-20）；会员页 v3 可交互高保真见 [`membership-hifi-20261220.html`](membership-hifi-20261220.html)；权限中心可交互高保真见 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html)。
+> 可交互文件：旧 `prototype/index.html` 已按用户指示删除（2026-12-20）；会员页 v4 可交互高保真见 [`membership-free-hifi-20261221.html`](membership-free-hifi-20261221.html)（状态 hero 专用）与 [`membership-hifi-20261220.html`](membership-hifi-20261220.html)（全量状态原型）；权限中心可交互高保真见 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html)。
 
 ## 1. 目的与范围
 
@@ -61,7 +63,7 @@
 | ST-05 | Blocked accounts | 黑名单管理 | ST-00 Security 组 → Blocked accounts | Unblock → 原页 | 空 / 列表 |
 | ST-10 | App permissions | 唯一权限中心，普通列表：单张卡片、每行图标 + 权限名 + 右侧简短状态文字（已允许/未询问/已拒绝/受限/未知），可操作行带 chevron；无 legend/footnote/胶囊/自造标签/副文案，不设应用级通知开关或分区。iOS：新消息通知（Not asked 可请求且 push 能力可用时经 D31 门控 `pushSetEnabled(true)` 请求并同步意图；能力缺失回退 platform.requestPermission；其余未允许整行跳通知设置页）/ Photos（普通说明行「使用系统照片选择器选择照片」+「无需授权」，嵌套 `{ name, pickerNote }`，无动作/箭头/请求/Limited）/ Recording & microphone / Camera / Face ID（仅 iOS 只读状态 granted/notDetermined/restricted + 状态文字与「管理」，跳 Lock & password，不弹认证框）；Android：Notifications / Photos 说明行 / Recording & microphone / Camera（不渲染 Face ID/网络）。相机/麦克风 Not asked 可请求 → 整行系统请求，其余未允许/不可请求 → 按平台官方入口跳系统设置/应用详情并返回自动重检；0.3.40 起权限页不展示网络行（底层联网门控保留） | ST-00 General 组 → App permissions | 整行点击触发 D31 门控/系统请求/跳系统设置；返回前台重检；管理 → Lock & password；无系统权限行内 switch | Allowed / Not asked / Denied / Restricted / Unknown + Photos「无需授权」说明文字；高保真见 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) 含 D31 强/弱提示 |
 | ST-11 | Storage | 缓存统计与清理（S7） | ST-00 | 返回 → ST-00 | 正常 / 清理中 / 清理失败 |
-| ST-06 | Membership | v3 两层状态（FREE / PROCESSING / PLUS）：FREE 权益说明 + 两档方案（年度默认推荐 US$359.99、季度 US$105.99）+ 单一订阅 + 恢复购买文字入口；PLUS 当前订阅卡（具体到期日期时间 + 时区、自动续订状态、管理订阅、无订阅/同档按钮、唯一定向异档的切换入口）；PROCESSING 轻量同步态（购买确认中 / 恢复待确认 / 待批准）；恢复购买全状态；异常与到期 | ST-00 | App Store / Google Play；Web/桌面无购买入口；返回 | Free / PROCESSING（购买确认中 / 恢复待确认 / 待批准）/ Plus（年度 / 季度 / autoRenew 开 / 关 / 未知 / 待生效 / 切换同步中）/ 检查中与失败 / 支付失败 / 校验失败 / 账号冲突 / 到期 / 离线 |
+| ST-06 | Membership | v4 两层状态（FREE / PROCESSING / PLUS）：FREE hero 为中性「免费版 / Free plan」+ 状态「尚未订阅 Plus / Not subscribed to Plus」+ 条件式说明（无金色「Plus 会员」、无「会员跟随此地址」）+ 升级区标题「升级到 Plus / Upgrade to Plus」（仅 iOS 购买分支）+ 两档方案（年度默认推荐 US$359.99、季度 US$105.99）+ 单一订阅 + 恢复购买文字入口；PLUS 金色「Plus 会员」hero + 当前订阅卡（具体到期日期时间 + 时区、自动续订状态、管理订阅、无订阅/同档按钮、唯一定向异档的切换入口），跨端只读保持 PLUS 活跃态 + 渠道说明；CHECKING / PROCESSING 中性标题「会员状态 / Membership status」（无 lede/金色 Plus 身份），PROCESSING 轻量同步态（购买中 / 购买确认中 / 恢复中 / 恢复待确认 / 待批准）；恢复购买全状态；异常与到期 | ST-00 | App Store / Google Play；Web/桌面无购买入口；返回 | Free / PROCESSING（购买确认中 / 恢复待确认 / 待批准）/ Plus（年度 / 季度 / autoRenew 开 / 关 / 未知 / 待生效 / 切换同步中）/ 检查中与失败 / 支付失败 / 校验失败 / 账号冲突 / 到期 / 离线 |
 | ST-07 | Help & legal | Support/Abuse、社区准则、Terms of Service、Privacy Policy、举报说明；文档页结构化长文（14px/1.7、68ch、h3 标题） | ST-00 Help & legal 组；首启第 1 步 | 邮件/文档/链接 | 正常；邮箱待运营配置 |
 | ST-08 | About | 版本、Licenses（组件/许可清单）、What Keel is（Terms/Privacy 已移到 Help & legal 组） | ST-00 Help & legal 组 → About Keel | 文档弹层/返回 | 正常 |
 | ST-09 | Demo mode | 演示说明、重启、重置 | 内部调试入口（设置与关于页不设 Demo 行；不进设置） | Restart → OB-01；Reset → CH-00 | 仅演示包可见 |
@@ -81,7 +83,7 @@
 | soft lock | 后台 ≥2 分钟且已启用生物识别 | 生物识别遮罩 LK-02 | 生物识别、Use password | 查看会话列表内容、切 tab |
 | request pending | 首条消息（Message request）已发 | 输入区禁用 + “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.” | 查看、返回 Chats（行带 Pending）、设置、锁定 | 继续发送、发附件、取消请求 |
 | membership expired | entitlement 过期 | 会员页提示 + 升级入口 | 读、发文字、续费 | 发媒体 |
-| non-member | 无有效会员 | composer `+` 与内嵌麦克风可见、虚线边 + Brass 会员点；原型点击只提示 “Members only”，不打开升级页/选择器/录音（实现口径：iOS 点击直达付费墙、Android/桌面 `Members only` 短 toast；原型 toast 即 Android/桌面行为，C-8 裁定保留实现，未决项关闭） | 读、发文字、接收媒体 | 发媒体、打开选择器、开始录音 |
+| non-member | 无有效会员 | composer `+` 与内嵌麦克风可见、虚线边 + Brass 会员点；2026-12-21 媒体门禁方案 A（主 PM 审阅通过）定稿：点击统一打开说明型门槛弹窗——iOS FREE「需要 Plus 会员」+ 新正文 +「查看会员方案」（关闭弹窗 → 设置 Tab → 会员页）/「暂不」；Android/桌面同标题/正文 + `androidNote`/`desktopNote` + 单一「关闭」，无购买 CTA/恢复/价格/跳会员页；弹窗不加载商品、不下单；旧「Members Only」inline notice 退役，`membersOnlyShort` 保留。旧原型 toast 仅作历史演示，不再作为实现口径。 | 读、发文字、接收媒体；关闭弹窗 | 发媒体、打开选择器、开始录音；弹窗内购买/恢复 |
 | media uploading | 已选图片并点 Send / 多图入队 | 图片气泡内进度 `Sending N%` + 进度条 + Cancel；多图逐张上传 | 取消 | 重复发送、伪装已发送 |
 | media upload failed | 上传失败 | “Upload failed” + Retry | Retry、取消 | 伪装成功 |
 | media downloading | 收到图片/语音，尚未下载 | 占位 + “Downloading…” / “Loading voice…” | 等待 | 查看/播放 |
@@ -103,14 +105,14 @@
 
 | 状态 | 触发 | 可见表现 | 可做 | 不可做 |
 |---|---|---|---|---|
-| ready | 已解锁，`conversations_list` 返回列表或缓存 | 页头 = 标题 Chats + Lock now + New chat 主操作（无返回）；会话按最近活动倒序；行 = 头像（40px）+ 昵称（13/600）+ 时间（11px muted 右对齐）+ 未读数（18×18）；有未读时第二行为 “New message”，无未读只显示时间（不显示任何消息内容）；待处理请求 > 0 时顶部显示 Message requests 入口（卡片语言） | 打开会话、打开请求入口、New chat、切 tab、锁定 | 滑动/长按行、取消发送方请求、列表内搜索 |
+| ready | 已解锁，`conversations_list` 返回列表或缓存 | 页头 = 标题 Chats + Lock now + New chat 主操作（无返回）；显示顺序：置顶组（活动倒序）→ 普通组（无标题，活动倒序）→ 底部已折叠组（默认收起，展开态仅本次运行内存）；置顶与折叠互斥，空组不占位；行 = 头像（40px）+ 昵称（13/600）+ 时间（11px muted 右对齐）+ 未读数字（18×18，真实未读）；有真实未读时第二行为 “New message”，无未读只显示时间（不显示任何消息内容）；手动标为未读为 signal 圆点 + 固定「标为未读 / Marked as unread」；折叠组内真实未读为圆点 + 「新消息」弱化行（不显示消息内容）；待处理请求 > 0 时顶部显示 Message requests 入口（卡片语言） | 打开会话、打开请求入口、New chat、切 tab、锁定；左滑/长按会话行四动作（置顶/未读/折叠/删除）与确认弹层（Pending/Request expired 行不支持左滑/动作面板） | 取消发送方请求、列表内搜索、滑动拉黑/忽略关系 |
 | loading | 首次进入或点 Retry 后拉取 `conversations_list` | 4 行骨架 + “Loading conversations…”；不显示请求入口 | 切 tab、锁定、New chat | 打开行、重复拉取、发送 |
 | checking | `push-wake` 到达且已有列表缓存 | 保留当前列表，顶部一行 “Checking for messages…”；不显示内容、发件人、类型或条数 | 读缓存、打开会话、New chat | 把检查提示当成新消息、展示推送内容 |
 | empty | 无会话行且无待处理请求 | “No conversations yet” + 机制说明 + 主操作 New chat + 次操作 Share your address；不展示地址或二维码 | 新建、分享地址（跳账号页既有 Copy/Show QR）、切 tab、锁定 | 显示假会话、在空态展示完整地址或二维码 |
 | empty with requests | 无会话行，但请求入口计数 > 0 | 顶部请求入口 + 同样的空态（New chat + Share your address）；空态不重复请求操作 | Review、New chat、分享地址、切 tab | 把未接受请求塞进主列表、在空态展示地址或二维码 |
 | error | `conversations_list` 返回 `NETWORK` / `INTERNAL` | 错误卡（Settings 卡片语言：`--line` 描边、`--card` 底、radius 14）+ Retry + 错误编号；不把旧数据当成最新；离线时 Retry 仍可触发重连探测 | Retry、切 tab、锁定 | 伪装成功、把未读清零、重复提交 |
-| offline | 网络断开 | 顶部全局连接横幅（`Can't connect. Pull to reconnect`；终态 `Can't connect`）；保留已加载的缓存列表与请求计数 | 读缓存、打开会话、设置、锁定 | 发送、举报提交、删除服务端账号 |
-| unread | 已接受会话未读 > 0 | 行内数字徽标 + Chats tab 数字徽标；打开会话即清零；应用图标无角标 | 打开会话、切 tab | 只在应用图标显示角标、只用颜色表达未读 |
+| offline | 网络断开 | 顶部全局连接横幅（`Can't connect. Pull to reconnect`；终态 `Can't connect`）；保留已加载的缓存列表与请求计数；网络写操作禁用；已渲染列表离线可执行本地动作（离线不是禁止态，2026-12-22） | 读缓存、打开会话、本机列表动作（置顶/未读/折叠/删除本机）、设置、锁定 | 发送、举报提交、删除服务端账号 |
+| unread | 已接受会话未读 > 0 | 行内数字徽标 + Chats tab 数字徽标；打开会话即清零；应用图标无角标。2026-12-22 另：手动标为未读为 signal 圆点 + 固定「标为未读 / Marked as unread」（非数字、不计 Chats tab 数字）；折叠组内真实未读仅圆点 + 「新消息」弱化行，计入折叠组头聚合（只计真实未读，手动未读不计入），不计 Chats tab 数字 | 打开会话、切 tab；本地标为未读/已读（不调服务端） | 只在应用图标显示角标、只用颜色表达未读 |
 | outgoing pending | 首条陌生消息已发出 | 会话留在 CH-00，行内显示 “Pending” 徽标（Signal 青绿状态色：`--signal` 字 + `--signal-dim` 底 + 42% 青绿边；弱于实心未读数字）；不显示已发文字或投递/已读状态（Pending 保留） | 打开查看、设置、锁定 | 继续发送、发附件、取消请求 |
 | request expired | requested 且最后一条消息 expired | `Pending` 位置改为 “Request expired” 徽标（中性色：`--line-strong` 边 + `--card-2` 底 + muted 字）；同级样式、无新图标；仍不显示投递状态 | 打开查看、设置、锁定 | 显示投递状态、取消请求 |
 | incoming request | 收到陌生首条消息 | 不进入主列表；只在顶部 Message requests 入口与 Chats tab 计数中出现 | 进入 CH-01 接受/拒绝/举报 | 在主列表直接打开未接受会话 |
@@ -261,7 +263,7 @@ flowchart TD
 - 进度页按选择展示：仅本地为“密码验证 → 本地擦除”；含服务端为“密码验证 → 签名提交 → 本地擦除 → 服务端后台继续”。
 - 与自毁口令严格区分：自毁静默、仅本地；账号删除显式，可选含服务端。
 
-### 4.6 会员 → 购买 / 恢复购买（v3，2026-12-20）
+### 4.6 会员 → 购买 / 恢复购买（v4，2026-12-21；v3 2026-12-20 基础上修订）
 
 ```mermaid
 flowchart TD
@@ -288,9 +290,9 @@ flowchart TD
 
 - 点击预算：Settings（1）→ Membership（1）→ Subscribe/Restore（1）= 3 次点击。
 - **两层状态**：权益层 `CHECKING / FREE / PLUS`（服务端权威，`MembershipStatus`）+ 操作层（购买 `PURCHASING / AWAITING_APPROVAL / CONFIRMING`、恢复 `RESTORING / CONFIRMING`、切换 `CONFIRMING / AWAITING_APPROVAL`）。`FREE + 操作` 显示 `PROCESSING` 轻量同步态（无方案卡、无订阅/恢复/管理按钮）；`PLUS` 切换期间保留 PLUS 当前方案卡、到期与「Manage subscription」，只叠加同步中/待批准提示，不得降级为 FREE 或顶层 PROCESSING。
-- **FREE 页**：权益说明 + 两档方案——年度 `US$359.99 / year`（默认选中、标 `Recommended`、副文案 `12 months · Auto-renews yearly`）、季度 `US$105.99 / 3 months`（`3 months · Auto-renews every 3 months`）+ 单一主按钮 `Subscribe — {price}` + 文字入口 `Restore purchases` 与小字 `Verified by the App Store with your Apple ID` + 自动续订小字 + Terms/Privacy 链接。`No purchases to restore.` 仅在恢复结果为空时显示，**不默认常驻**。取消系统页静默回 FREE；支付失败页内 `role="alert"`「Purchase didn’t complete. Please try again.」且主按钮可重试；不进入 PROCESSING。
-- **PROCESSING**：徽标 `PROCESSING` + 轻量同步卡——购买确认中「Membership activated. Syncing your access…」+「Confirming automatically. No need to purchase again.」；恢复待确认「Restore started. Confirmation will retry automatically.」+「Once confirmed, the active membership page opens automatically — no need to restore or purchase again.」；Ask to Buy「Purchase pending approval」+ `Dismiss` 提示关闭不会取消请求。后台提交重试 + `GET /v1/membership` 轮询，服务端 active 即自动 PLUS 并显示一次性横幅「Welcome to Keel Plus」/「Membership restored.」。
-- **PLUS 页**：徽标 `PLUS` + 当前订阅卡——当前方案（Annual · 12 months / Quarterly · 3 months）、具体到期时间 `YYYY-MM-DD HH:mm`（本地时区 + 时区标注，与 Settings 根页/账号块/管理弹层同一 helper；Settings/账号块省略时区但保留日期时分）+ 辅助剩余时长（天/小时/分钟）；自动续订状态：`autoRenew=true`「Auto-renewing」、`false`「Auto-renew off」、未知**不显示任何 pill** 且底部使用通用说明「Renewal and cancellation are managed by the App Store.」；`Manage subscription` 打开管理弹层（当前方案、具体到期、说明、`Manage in App Store`、`Close`；`autoRenew=false` 用关闭变体文案；不提供站内取消/降级/重新开启）。PLUS 页**永不出现**订阅按钮、同档方案卡/同档切换、恢复购买；仅一个异档变更入口：「Change plan」卡（年度→ `Switch to quarterly — US$105.99`；季度→ `Switch to annual — US$359.99`）+ Apple 订阅组规则说明。点击后系统订阅页→返回仍显示 PLUS 当前卡 + 同步卡「Switching to Annual. Syncing your access…」/「Switching to Quarterly. Syncing your access…」；取消/支付失败/最终失败回原方案 PLUS。降级延后生效显示「Plan change requested · Pending」+ 具体生效时间 + 禁用按钮「Change pending」。
+- **FREE 页（v4）**：hero 为中性「免费版 / Free plan」+ 状态「尚未订阅 Plus / Not subscribed to Plus」+ 条件式说明「接收消息永远免费。订阅 Plus 后可发送图片和语音消息。」/ `Receiving messages is always free. Subscribe to Plus to send photos and voice messages.`（`freeLede`；不写「会员跟随此地址」）；iOS 方案区上方「升级到 Plus / Upgrade to Plus」标题（`upgradeHeading`）；Android / 桌面 / Web 无购买 UI 不渲染升级标题/方案/CTA/恢复购买；两档方案——年度 `US$359.99 / year`（默认选中、标 `Recommended`、副文案 `12 months · Auto-renews yearly`）、季度 `US$105.99 / 3 months`（`3 months · Auto-renews every 3 months`）+ 单一主按钮 `Subscribe — {price}` + 文字入口 `Restore purchases` 与小字 `Verified by the App Store with your Apple ID` + 自动续订小字 + Terms/Privacy 链接。`No purchases to restore.` 仅在恢复结果为空时显示，**不默认常驻**。取消系统页静默回 FREE；支付失败页内 `role="alert"`「Purchase didn’t complete. Please try again.」且主按钮可重试；不进入 PROCESSING。
+- **PROCESSING（v4 hero）**：徽标 `PROCESSING` + 中性标题「会员状态 / Membership status」+「处理中…」+ 轻量同步卡（无 lede、无金色 Plus 身份；覆盖 PURCHASING / AWAITING_APPROVAL / CONFIRMING / RESTORING / 恢复待确认）——购买确认中「Membership activated. Syncing your access…」+「Confirming automatically. No need to purchase again.」；恢复待确认「Restore started. Confirmation will retry automatically.」+「Once confirmed, the active membership page opens automatically — no need to restore or purchase again.」；Ask to Buy「Purchase pending approval」+ `Dismiss` 提示关闭不会取消请求。后台提交重试 + `GET /v1/membership` 轮询，服务端 active 即自动 PLUS 并显示一次性横幅「Welcome to Keel Plus」/「Membership restored.」。
+- **PLUS 页（v4 hero）**：`PLUS` 徽标 +「会员已生效」+ 金色「Plus 会员 / Plus membership」+ 既有 `lede`（跨端只读同样保持金色 PLUS 活跃 hero + 当前订阅卡 + 渠道说明，不出现免费版/升级标题/方案/订阅/恢复/管理/切换）+ 当前订阅卡——当前方案（Annual · 12 months / Quarterly · 3 months）、具体到期时间 `YYYY-MM-DD HH:mm`（本地时区 + 时区标注，与 Settings 根页/账号块/管理弹层同一 helper；Settings/账号块省略时区但保留日期时分）+ 辅助剩余时长（天/小时/分钟）；自动续订状态：`autoRenew=true`「Auto-renewing」、`false`「Auto-renew off」、未知**不显示任何 pill** 且底部使用通用说明「Renewal and cancellation are managed by the App Store.」；`Manage subscription` 打开管理弹层（当前方案、具体到期、说明、`Manage in App Store`、`Close`；`autoRenew=false` 用关闭变体文案；不提供站内取消/降级/重新开启）。PLUS 页**永不出现**订阅按钮、同档方案卡/同档切换、恢复购买；仅一个异档变更入口：「Change plan」卡（年度→ `Switch to quarterly — US$105.99`；季度→ `Switch to annual — US$359.99`）+ Apple 订阅组规则说明。点击后系统订阅页→返回仍显示 PLUS 当前卡 + 同步卡「Switching to Annual. Syncing your access…」/「Switching to Quarterly. Syncing your access…」；取消/支付失败/最终失败回原方案 PLUS。降级延后生效显示「Plan change requested · Pending」+ 具体生效时间 + 禁用按钮「Change pending」。
 - **恢复购买**：仅 FREE 文字入口。认证中显示 `Restoring…` 禁用、方案卡禁用与 Apple 账户验证预期小字；取消系统认证静默回 FREE（无提示/无报错）；成功 → PLUS +「Membership restored.」；服务端已 active 无新交易 → PLUS +「Membership active.」；无购买 → FREE +「No purchases to restore.」；503/超时/429 → PROCESSING「Restore started. Confirmation will retry automatically.」；网络失败/409 → FREE + 对应错误。
 - **异常与边界**：CHECKING 失败（无缓存）显示 `CHECKING` +「Couldn’t check membership status. Check your connection and try again.」+ `Try again`，不显示 FREE/方案/订阅；400 校验失败与 409 账号冲突显示对应错误并停止重试该交易（409 恢复入口仍可用）；到期/退款/撤销自动回 FREE + 中性提示「Your membership has ended. You can subscribe again.」（不用红色）；离线禁用购买/恢复并说明；Web/桌面只显示状态与说明。
 - **语言与主题**：原型会员页支持英文 / 简体中文（侧栏 `Language` 切换）与深色 / 浅色（`Theme` 切换），文案与 [membership-hifi-20261220.md](membership-hifi-20261220.md) §4 逐字一致；徽标 `FREE / PLUS / PROCESSING / CHECKING` 不本地化。价格取 `displayPrice`，原型占位 `US$359.99 / US$105.99`，不写死在文案逻辑中。
@@ -335,7 +337,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  C[CH-02 Chat] -->|非会员点 + / 麦克风| G[原型 toast Members only；不进入选择器/录音]
+  C[CH-02 Chat] -->|非会员点 + / 麦克风| G[会员门槛说明弹窗（iOS 可查看会员方案→会员页；Android/桌面平台说明+关闭）；不进入选择器/录音]
   C -->|会员点 +| A[CH-09 Attach photo sheet]
   A -->|Photo library| Q{相册权限}
   Q -->|未决定| SYS[系统权限弹窗演示] -->|Allow| P[CH-09a Choose photos]
@@ -359,7 +361,7 @@ flowchart TD
   D -->|失败| RF[加载失败 + Retry]
 ```
 
-- 入口：composer 左侧 `+`（`Attach photo`）与输入 pill 内嵌麦克风；请求被接受前不可用；非会员可见但禁用（虚线边 + Brass 会员点），原型点击只提示 “Members only”，不打开升级页、相册/相机，也不开始录音；升级统一走 Settings → Membership（实现 iOS 点击直达付费墙、Android/桌面 `Members only` 短 toast；原型 toast 即 Android/桌面行为，C-8 裁定保留实现，见 `ui.md` §13.4）。接收方不受限制。
+- 入口：composer 左侧 `+`（`Attach photo`）与输入 pill 内嵌麦克风；请求被接受前不可用；非会员可见但禁用（虚线边 + Brass 会员点），点击不打开相册/相机、不开始录音，统一打开说明型会员门槛弹窗（2026-12-21 方案 A 已确认）：iOS FREE 为「需要 Plus 会员 / Plus membership required」+「接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。」+「可在会员页选择方案或恢复购买。」+「查看会员方案」/「暂不」，主 CTA 关闭弹窗 → 切设置 Tab 并打开会员页；Android/桌面同标题/正文 + 既有 `androidNote`/`desktopNote` + 单一「关闭」，无购买 CTA/恢复/价格/跳会员页；弹窗不加载商品、不发起购买/恢复。旧 C-8「iOS 直达付费墙 / Android·桌面 Members only 提示 + `membersOnlyTitle/Body` inline notice」口径已由方案 A 取代，`membersOnlyShort` 保留用于 composer 锁标记/短 toast，详见 `ui.md` §6.3 与 `membership-paywall-review-20261221.md`。购买、恢复、管理统一在 Settings → Membership。接收方不受限制。
 - **Attach photo sheet**：`.sheet-dock` 标题 `Attach photo` + Close；`Photo library`（副标题 `JPEG, PNG or WebP`，拒绝/受限态 `Denied — Open Settings` / `Restricted — Open Settings`）与 `Take a photo`（副标题 `Camera`）；底部隐私说明 `Photos up to 10 MB, up to 9 per send. Server copies are deleted 7 days after sending, or sooner once the recipient confirms receipt.`。点选项先走权限：未决定弹 `system-permission`（`System prompt · demo`），已拒绝/受限弹 `permission-blocked`（标题 + 说明 + 系统路径 + `Open Settings` / `Not now`），`Open Settings` 打开 `system-settings-demo`（模拟返回有权限 / 无权限），返回后重检并继续原动作。
 - **Choose photos**：说明 `Up to 9 images per send`；文件行 `.dock-option` 多选（选中 `.selected` + ✓ + `aria-pressed="true"`）；不合法文件（>10 MB 或非 JPEG/PNG/WebP）与超过 9 张就地 `--danger` `role="alert"` 报错且不选中；未选禁用主按钮；1 张 → `Preview photo`；2–9 张 → `Add N photos to send`，按序加入发送队列并 toast `N photos added to send queue`。
 - **Preview**：单图宽预览 + 名称/大小行 + `Send photo` + `Cancel` + 同一隐私说明；无选中草稿显示 `No photo selected.`；发送后生成图片气泡（`Sending N%` + 进度条 + Cancel；失败 `Upload failed` + Retry；接收侧失败 `Couldn’t load image` + Retry）。单张 ≤10 MB（按明文计量）；首期格式 JPEG / PNG / WebP（**2026-12-07 已确认**）；发送前统一转 JPEG 并压缩（口径见 `ui.md` §2.10）。
@@ -406,7 +408,7 @@ flowchart TD
 - 返回前台自动重检所有系统权限与推送状态并就地刷新；功能入口返回且已允许时继续原待办（选图/拍照继续；语音回输入区提示「按住录音」，不自动开始）。
 - App permissions 页只保留系统权限行与只读说明行，不设应用级通知开关或分区。D31 强/弱提示变体（强提示底部弹层；弱提示 undetermined / denied iOS / denied Android 冷却后重试）见高保真 §4，所有申请走 D31 门控；弱提示不恢复应用级提醒开关。
 - 通知业务入口与强/弱提示保留既有频控与触发语境（不在首启/首次进 Settings 自动弹）；App permissions 系统权限行点击语义按本节。
-- 会员门槛先于权限：非会员点媒体入口只提示 “Members only”，不进入系统权限流程。
+- 会员门槛先于权限：非会员点媒体入口打开统一会员门槛说明弹窗（iOS FREE 说明 +「查看会员方案」→ 关闭弹窗 → 设置 Tab 会员页 /「暂不」；Android/桌面同文案 + `androidNote`/`desktopNote` +「关闭」；无购买/恢复/价格/商品加载），不进入系统权限流程。旧「Members only」toast/inline notice 口径由 2026-12-21 方案 A 取代，`membersOnlyShort` 保留用于锁标记/短 toast。
 
 ### 4.11 会话列表（CH-00）
 
@@ -428,13 +430,13 @@ flowchart TD
 
 - 入口：首启完成后进入；解锁后回到锁定前的页面；底部 Chats tab；再次点击 Chats tab 回到本页。页头右侧为 Lock now 与 New chat 主操作，无返回箭头。
 - 空态：`No conversations yet` + 机制说明 + 主操作 `New chat`（进入 CH-03 子页）+ 次操作 `Share your address`（进入账号页既有 Copy / Show QR 入口，返回 CH-00 空态）；空态不显示完整地址或二维码。
-- 排序：已接受会话与发送方待接受会话按最近活动（最后消息或请求发送时间）倒序；收到或发出新消息后置顶。未接受的陌生请求不进入本列表。
-- 行构成：头像（预置头像或地址派生默认头像，40px）、昵称（13px/600，无昵称用短地址；未读行 700）、时间（11px muted 右对齐）、未读数（18×18 / 10px/700）；昵称旁可带 `Pending` 或 `Request expired` 徽标。**不显示任何消息内容、片段或投递/已读状态**：有未读时第二行固定 “New message”（预览 12px，未读 `--ice`），无未读只显示时间（2026-12-10 确认）；空态正文 14px muted。列表只显示请求状态（`Pending` / `Request expired`），投递状态只在聊天页。
+- 排序：已接受会话与发送方待接受会话按最近活动（最后消息或请求发送时间）倒序；收到或发出新消息后置顶。未接受的陌生请求不进入本列表。2026-12-22：置顶会话固定在最上（置顶组活动倒序），普通组无标题，已折叠会话默认收在底部折叠组（展开态仅本次运行内存）；置顶与折叠互斥；空组不占位。
+- 行构成：头像（预置头像或地址派生默认头像，40px）、昵称（13px/600，无昵称用短地址；未读行 700）、时间（11px muted 右对齐）、未读数（18×18 / 10px/700）；昵称旁可带 `Pending` 或 `Request expired` 徽标。**不显示任何消息内容、片段或投递/已读状态**：有未读时第二行固定 “New message”（预览 12px，未读 `--ice`），无未读只显示时间（2026-12-10 确认）；空态正文 14px muted。列表只显示请求状态（`Pending` / `Request expired`），投递状态只在聊天页。**2026-12-22**：手动标为未读为例外——signal 圆点 + 固定副文案「标为未读 / Marked as unread」；折叠组内真实未读为圆点 + 「新消息」弱化行（不显示消息内容）。
 - 视觉与卡片语言（2026-12-17 裁定）：`.chats` 纵向 flex + gap 12，页头/内容统一 16px 同轨，行全宽、内距 16px、分隔线通栏、首行无顶线；请求入口 `.request-banner`、错误卡 `.chats-error`、检查条 `.refresh-strip` 统一 Settings 卡片语言（`border: 1px solid --line`、`--card` 底、radius 14/12；`request-banner` strong 13/650、`Review ›` 为 `--ice`；错误卡 padding 16、strong 16/650、hint 11px、错误引用 10px `--muted`）；骨架高 64px、圆角 12。基础 `.badge` 9px/600 / letter-spacing .06em；`.tab-label` 统一 11px；`.settings-group-head` 保持 11/600 大写 Signal。
-- 未读：只出现在行内数字与 Chats tab 数字；打开会话清零；应用图标不显示数字角标。数字封顶 99+（**2026-12-08 已确认**）。
+- 未读：真实未读出现在行内数字与 Chats tab 数字；打开会话清零；应用图标不显示数字角标。数字封顶 99+（**2026-12-08 已确认**）。**2026-12-22**：手动标为未读为 signal 圆点 + 固定「标为未读 / Marked as unread」，不计 Chats tab 数字；折叠组内真实未读计入折叠组头聚合（只统计折叠组内真实未读，手动未读不计入），不计 Chats tab 数字；Chats tab 数字仅统计非折叠真实未读 + 待处理请求。
 - 消息请求入口：固定在列表上方，仅当待处理请求数 > 0 时显示；显示数量并进入 CH-01；过滤折叠的请求仍计入入口数量（**2026-12-08 已确认**）。
 - 待接受请求：发送方行显示 `Pending`（Signal 青绿状态色：`--signal` 字 + `--signal-dim` 底 + 42% 青绿边；非 Brass），不提供取消；requested 且最后一条消息 expired 时徽标改为 `Request expired`（中性色 `--line-strong` / `--card-2`，同级样式、无新图标）；首条只允许文字；附件入口在会话内禁用。Brass 仅会员相关，常规界面无 Brass。
-- 交互：行只点击进入；不做滑动、长按、行内更多菜单；不做下拉刷新（2026-12-10 Q7 例外：下拉仅重拉头像/昵称资料缓存，不重拉消息、不改未读、不显示骨架；本轮原型未实现该手势）、搜索、悬浮按钮；错误只提供 Retry。
+- 交互：会话行支持左滑四动作（置顶/未读/折叠/删除；左滑/全滑不直接删除，删除必须确认弹层）与长按/右键/键盘底部动作面板（2026-12-22；Pending/expired 行不支持）；不做行内常驻更多菜单、搜索、悬浮按钮、滑动拉黑/忽略关系；不做下拉刷新（2026-12-10 Q7 例外：下拉仅重拉头像/昵称资料缓存，不重拉消息、不改未读、不显示骨架；本轮原型未实现该手势）；错误只提供 Retry。历史口径（2026-12-21 前）：行只点击进入，不做滑动、长按、行内更多菜单。
 - 错误：`NETWORK` 可重试（离线时 Retry 仍走重连探测，顶部连接横幅同步提示）；`INTERNAL` 显示错误编号/引用；已有缓存列表刷新失败时保留列表 + 错误/连接提示，仅无缓存冷启失败显示整卡错误。原型以 `NETWORK` 展示错误卡，`INTERNAL` 共用同一布局并显示编号。
 - 数据来源：`conversations_list` 提供未读数、最后活动时间与 pending 状态（列表不再需要内容摘要）；`requests_list` 提供请求计数（或由 `conversations_list` 一并返回，待契约确认）；`conversation_mark_read` 清零未读；`profile_get` 取昵称与头像。契约待决：`ConversationSummary` 的最后消息摘要字段与 `MessageRequest.preview` 是否保留，只记录、不改冻结契约。
 - 7 天过期：未处理请求 7 天后由请求列表移除，入口计数减少；发送方会话行在最后一条消息 expired 时显示 `Request expired`（不再显示 `Pending`）；发送方可经 New chat 重新发起新请求（受全局限流，CH-01/协议负责，CH-00 不展示首条内容），不可 Retry 原消息。
@@ -482,7 +484,7 @@ flowchart TD
 | 查看图片（查看器分页） | 会话 | 1 点击 / 每页 1 点击 | 点图片气泡打开；`Previous photo` / `Next photo` 或 1x 横滑；关闭 1 点击 |
 | 发送语音 | 会话 | 1 次按住手势 | 按住麦克风、松手发送；上滑 ≥60px 或点 Cancel 取消 |
 | 取消录音 | 会话 | 1 点击 / 1 手势 | rec-panel 的 `Cancel` 按钮，或上移 ≥60px 后松手 |
-| 非会员点媒体入口 | 会话 | 1 点击 | 入口可见但禁用（虚线边 + Brass 会员点）；原型只提示 “Members only” 短 toast（即 Android/桌面行为），不进入升级页/选择器/录音 |
+| 非会员点媒体入口 | 会话 | 1 点击 | 入口可见但禁用（虚线边 + Brass 会员点）；打开统一会员门槛说明弹窗（iOS FREE 可「查看会员方案」→ 会员页；Android/桌面平台说明 +「关闭」；弹窗内无价格/订阅/恢复），不进入选择器/录音 |
 | 打开 App permissions | Settings | 2 点击 | Settings → General → App permissions（用户已确认）；去系统设置再 +1 |
 | 拉黑 | 会话 | 4 点击 | `⋯` → Block → 确认 Block |
 | 解除拉黑 | Chats | 4 点击 | 设置路径：Settings → Blocked accounts → Unblock |

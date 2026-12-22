@@ -592,6 +592,128 @@ test("an empty own nickname falls back to the shared peer title", () => {
   assert.doesNotMatch(account, /t\.settings\.account\.you/);
 });
 
+test("Onboarding shows the iOS network explanation before create/import after consent", () => {
+  assert.match(
+    onboarding,
+    /onboardingNetworkPromptAvailable\(platform\.kind, probe\)/,
+  );
+  const promptSetup = between(
+    onboarding,
+    "const networkPrompt = useMemo(() => {",
+    "}, [core, platform.kind]);",
+  );
+  assert.match(
+    promptSetup,
+    /createOnboardingNetworkPromptController\(\{\s*probe: \(\) => probe\.call\(core\),\s*\}\)/,
+  );
+  const proceed = between(
+    onboarding,
+    "function proceedToMode(next: Mode) {",
+    "\n  }\n\n  function choose",
+  );
+  assert.match(
+    proceed,
+    /if \(!networkPrompt\) \{\s*void enterMode\(next\);\s*return;\s*\}/,
+  );
+  assert.match(
+    proceed,
+    /if \(networkPrompt\.getState\(\) === "intro"\) \{\s*pendingNetworkActionRef\.current = \(\) => void enterMode\(next\);\s*return;\s*\}/,
+  );
+  assert.match(
+    proceed,
+    /if \(networkPrompt\.requestIntro\(\)\) \{\s*pendingNetworkActionRef\.current = \(\) => void enterMode\(next\);\s*return;\s*\}/,
+  );
+  const choose = between(
+    onboarding,
+    "function choose(next: Mode) {",
+    "\n  }\n\n  // A successful acceptance",
+  );
+  assert.match(
+    choose,
+    /if \(!canEnterFlow\(consent\)\) \{[\s\S]*?setGateOpen\(true\);\s*return;\s*\}\s*proceedToMode\(next\);/,
+  );
+  const accept = between(
+    onboarding,
+    "async function acceptGate() {",
+    "\n  }\n\n  function declineGate",
+  );
+  assert.match(accept, /if \(next\) \{\s*proceedToMode\(next\);\s*\}/);
+  assert.doesNotMatch(accept, /enterMode\(/);
+});
+
+test("Onboarding Continue starts the probe without awaiting while Later enters locally without one", () => {
+  const cont = between(
+    onboarding,
+    "function continueNetworkPrompt() {",
+    "\n  }\n\n  function retryNetworkPrompt",
+  );
+  assert.match(
+    cont,
+    /networkPrompt\.continueFromIntro\(\);\s*runPendingNetworkAction\(\);/,
+  );
+  assert.doesNotMatch(cont, /await|networkProbe|continueFromIntro\(\).*await/);
+  const later = between(
+    onboarding,
+    "function laterNetworkPrompt() {",
+    "\n  }\n\n  function runPendingNetworkAction",
+  );
+  assert.match(
+    later,
+    /networkPrompt\.later\(\);\s*if \(state === "intro"\) \{\s*runPendingNetworkAction\(\);\s*\}/,
+  );
+  assert.doesNotMatch(later, /networkProbe|continueFromIntro/);
+  const effect = between(
+    onboarding,
+    "const sync = () => setNetworkPromptState",
+    "}, [networkPrompt, platform]);",
+  );
+  assert.match(
+    effect,
+    /platform\.subscribeAppState\(\(state\) => \{\s*networkPrompt\.onAppState\(state\);/,
+  );
+  assert.match(effect, /networkPrompt\.onAppState\(platform\.getAppState\(\)\);/);
+  assert.match(effect, /networkPrompt\.dispose\(\);/);
+  assert.doesNotMatch(
+    effect,
+    /requestIntro|continueFromIntro|\.retry\(|networkProbe/,
+  );
+  assert.match(
+    onboarding,
+    /\{networkPrompt && networkPromptPanel \? \(\s*<OnboardingNetworkPrompt\s+state=\{networkPromptPanel\}/,
+  );
+});
+
+test("the password-step fallback shows the explanation before local commit without touching the transaction", () => {
+  const submit = between(
+    onboarding,
+    "async function submitPassword() {",
+    "\n  }\n\n  function nicknameHelperText",
+  );
+  const addressAt = submit.indexOf("if (address) {");
+  const gateAt = submit.indexOf("networkPrompt.requestIntro()");
+  const submitGenerationAt = submit.indexOf(
+    "const submitGeneration = generation.current;",
+  );
+  const commitAt = submit.indexOf("await core.vaultCommit");
+  const importAt = submit.indexOf("await core.vaultImport");
+  assert.ok(addressAt >= 0 && addressAt < gateAt);
+  assert.ok(
+    gateAt < submitGenerationAt &&
+      submitGenerationAt < commitAt &&
+      submitGenerationAt < importAt,
+  );
+  assert.match(
+    submit,
+    /if \(\s*networkPrompt &&\s*!submitGateBypassRef\.current &&\s*networkPrompt\.requestIntro\(\)\s*\) \{/,
+  );
+  assert.match(
+    submit,
+    /pendingNetworkActionRef\.current = \(\) => \{\s*submitGateBypassRef\.current = true;\s*try \{\s*void submitPassword\(\);\s*\} finally \{\s*submitGateBypassRef\.current = false;\s*\}\s*\};/,
+  );
+  assert.doesNotMatch(submit, /networkProbe/);
+  assert.doesNotMatch(onboarding, /await\s+core\.networkProbe|core\.networkProbe\(\s*\)/);
+});
+
 test("onboarding Back buttons sit in the footer action bar as 44px ghost controls", () => {
   // Steps 2 (import / mnemonic / confirm), 3 and 4 each have one footer bar;
   // step 1 has none (no previous step).

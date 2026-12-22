@@ -461,6 +461,8 @@ export class MediaSession {
   private activeUploadId: string | null = null;
   /** True while draft files may exist in `shell/drafts`. */
   private draftsDirty = false;
+  /** Terminal invalidation preserves drafts across disposal. */
+  private preserveDrafts = false;
   /** Set while a cleanup is running so a new pick waits for it. */
   private cleanupInFlight: Promise<void> | null = null;
   private progressUnlisten: (() => void) | null = null;
@@ -758,7 +760,7 @@ export class MediaSession {
    * clears nothing) while a clip waits for retry, whose file Retry needs.
    */
   async clearDrafts(): Promise<boolean> {
-    if (this.voice) {
+    if (this.voice || this.preserveDrafts) {
       return false;
     }
     await this.cleanupDrafts();
@@ -781,7 +783,7 @@ export class MediaSession {
   }
 
   private async cleanupDrafts(): Promise<void> {
-    if (!this.draftsDirty) {
+    if (!this.draftsDirty || this.preserveDrafts) {
       return;
     }
     if (
@@ -1063,8 +1065,13 @@ export class MediaSession {
   /**
    * Leaving the chat: stop any recorder and drop unfinished drafts. Received
    * display copies are kept; they fall to the shell's lock/logout/exit sweep.
+   * Terminal invalidation passes `preserveDrafts` so drafts survive while the
+   * task is still cancelled and the recorder still stops.
    */
-  async dispose(): Promise<void> {
+  async dispose(options: { preserveDrafts?: boolean } = {}): Promise<void> {
+    if (options.preserveDrafts === true) {
+      this.preserveDrafts = true;
+    }
     this.disposed = true;
     this.progressUnlisten?.();
     this.progressUnlisten = null;
@@ -1076,6 +1083,9 @@ export class MediaSession {
     if (this.recording) {
       this.recording = null;
       await quiet(() => this.adapter.recordCancel());
+    }
+    if (this.preserveDrafts) {
+      return;
     }
     await this.cleanupDrafts();
   }

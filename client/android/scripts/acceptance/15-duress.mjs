@@ -304,6 +304,19 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     recorder?.ok === true,
   );
 
+  const exportPreviewBeforeWipe = await invoke(
+    conn,
+    "vault_secret_preview_begin",
+    null,
+    30000,
+  );
+  step(
+    "export preview is active before the duress wipe",
+    { ok: true },
+    { ok: exportPreviewBeforeWipe?.ok === true },
+    exportPreviewBeforeWipe?.ok === true,
+  );
+
   const submitted = await submitLockPassword(conn, DURESS_PASSWORD);
   step("the duress password is submitted", true, submitted, submitted?.ok === true);
 
@@ -339,6 +352,25 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     false,
     keystoreExists(),
     keystoreExists() === false,
+  );
+
+  const exportAfterWipe = await invoke(
+    conn,
+    "vault_export_mnemonic",
+    { password: testPassword() },
+    30000,
+  );
+  const secureAfterWipe = secureWindowInfo();
+  step(
+    "the duress wipe clears the export preview while FLAG_SECURE stays set",
+    { exportCode: "FORBIDDEN", secure: true },
+    {
+      exportCode: exportAfterWipe?.error?.code ?? null,
+      secure: secureAfterWipe.secure,
+    },
+    exportAfterWipe?.ok === false &&
+      exportAfterWipe?.error?.code === "FORBIDDEN" &&
+      secureAfterWipe.secure === true,
   );
 
   const normalUnlock = await invoke(

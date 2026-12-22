@@ -1,4 +1,6 @@
-use keel_contracts::account::{AccountDeleteRequest, AccountDeleteResponse};
+use keel_contracts::account::{
+    AccountDeleteRequest, AccountDeleteResponse, AccountDeleteStatusResponse,
+};
 use keel_contracts::address::{AddressValidateRequest, AddressValidateResponse};
 use keel_contracts::cache::{CacheClearRequest, CacheClearResponse, CacheStatsResponse};
 use keel_contracts::core::CoreInitResponse;
@@ -38,7 +40,7 @@ use crate::permissions;
 use crate::purchases::{
     PacedSubmitOutcome, PendingAttempt, PendingMembershipContext, PendingMembershipSummary,
     PendingPurchaseTransaction, PendingStoreUpdate, PurchaseProduct, PurchaseRestoreResult,
-    PurchaseResult,
+    PurchaseResult, SupersededDecision,
 };
 
 /// Bridge payload for `media_pick_image`: path, preview path, mime, width,
@@ -99,6 +101,7 @@ pub fn terms_accept(
     state: State<'_, CoreState>,
     request: TermsAcceptRequest,
 ) -> Result<TermsStatus, CommandError> {
+    state.guard_invalidation_onboarding()?;
     state.terms_accept(request)
 }
 
@@ -106,6 +109,7 @@ pub fn terms_accept(
 pub async fn membership_status(
     state: State<'_, CoreState>,
 ) -> Result<MembershipStatus, CommandError> {
+    state.guard_command("membership_status")?;
     state.membership_status().await
 }
 
@@ -113,6 +117,7 @@ pub async fn membership_status(
 pub async fn membership_app_account_token(
     state: State<'_, CoreState>,
 ) -> Result<AppAccountTokenResponse, CommandError> {
+    state.guard_command("membership_app_account_token")?;
     state.membership_app_account_token().await
 }
 
@@ -122,10 +127,25 @@ pub async fn membership_submit_appstore(
     request: AppStoreVerifyRequest,
     context: Option<PendingMembershipContext>,
 ) -> Result<MembershipStatus, CommandError> {
+    state.guard_command("membership_submit_appstore")?;
     // `context` is shell-local pending metadata only; it is never added to the
     // request body forwarded to the kernel/server. Its `origin` (auto/manual)
     // is used only when recording the outcome below.
     let context = crate::purchases::validate_pending_context(context)?;
+    let origin = context
+        .as_ref()
+        .and_then(|context| context.origin)
+        .unwrap_or_default();
+    let origin_label = crate::purchases::iap_origin_label(origin);
+    let kind_label = match context.as_ref().map(|context| context.kind) {
+        Some(crate::purchases::PendingMembershipKind::Purchase) => "purchase",
+        Some(crate::purchases::PendingMembershipKind::Restore) => "restore",
+        Some(crate::purchases::PendingMembershipKind::Switch) => "switch",
+        None => "none",
+    };
+    crate::log::log_line(&format!(
+        "keel-ios: iap stage=rust_submit_begin origin={origin_label} kind={kind_label}"
+    ));
     // Capture the account tag, replay generation and wipe epoch when the
     // submission starts so a logout/switch/wipe during the await can never
     // attribute the outcome to a new account or resurrect a wiped store.
@@ -154,7 +174,58 @@ pub async fn membership_submit_appstore(
     {
         PacedSubmitOutcome::Done(outcome) => outcome,
         PacedSubmitOutcome::Superseded => {
-            return Err(CommandError::new(ErrorCode::VaultLocked));
+            let generation_changed =
+                crate::purchases::replay_generation() != expected_generation;
+            let current_account_tag = state.current_account_tag().await;
+            let reason = if generation_changed {
+                "generation"
+            } else {
+                "account"
+            };
+            let now_ms = keel_session::messaging::clock::SystemClock::new().now_ms();
+            match crate::purchases::record_superseded_submission(
+                data_dir.as_deref(),
+                &request,
+                account_tag.as_deref(),
+                current_account_tag.as_deref(),
+                context.as_ref(),
+                now_ms,
+                wipe_epoch,
+            ) {
+                SupersededDecision::FailClosed => {
+                    crate::log::log_line(&format!(
+                        "keel-ios: iap stage=rust_submit_superseded reason={reason} decision=fail_closed origin={origin_label} record=no_record"
+                    ));
+                    return Err(CommandError::new(ErrorCode::VaultLocked));
+                }
+                SupersededDecision::Recorded { outcome, record } => {
+                    if record.is_err() {
+                        crate::core::log_warn("membership pending store update failed");
+                    }
+                    let record_label = match &record {
+                        Ok(PendingStoreUpdate::Staged) => "staged",
+                        Ok(PendingStoreUpdate::Cleared) => "cleared",
+                        Ok(PendingStoreUpdate::Unchanged) => "unchanged",
+                        Err(_) => "err",
+                    };
+                    crate::log::log_line(&format!(
+                        "keel-ios: iap stage=rust_submit_superseded reason={reason} decision=record_retryable origin={origin_label} record={record_label}"
+                    ));
+                    let finish_outcome: Result<(), CommandError> = Err(outcome.clone());
+                    let finish =
+                        crate::purchases::should_finish_submission(&finish_outcome, &record);
+                    crate::log::log_line(&format!(
+                        "keel-ios: iap stage=rust_finish_decision finish={finish}"
+                    ));
+                    if finish {
+                        crate::purchases::finish_submission(&request).await;
+                    }
+                    if matches!(record, Ok(PendingStoreUpdate::Staged)) {
+                        crate::purchases::schedule_replay(state.inner().clone());
+                    }
+                    return Err(outcome);
+                }
+            }
         }
     };
     let record = match data_dir.as_deref() {
@@ -177,10 +248,32 @@ pub async fn membership_submit_appstore(
     if record.is_err() {
         crate::core::log_warn("membership pending store update failed");
     }
+    let record_label = match &record {
+        Ok(PendingStoreUpdate::Staged) => "staged",
+        Ok(PendingStoreUpdate::Cleared) => "cleared",
+        Ok(PendingStoreUpdate::Unchanged) => "unchanged",
+        Err(_) => "err",
+    };
+    let outcome_label = match &outcome {
+        Ok(_) => "ok",
+        Err(error) if crate::purchases::submission_is_retryable(error) => "retryable",
+        Err(_) => "permanent",
+    };
+    let outcome_code = match &outcome {
+        Ok(_) => "OK",
+        Err(error) => error.code.as_str(),
+    };
+    crate::log::log_line(&format!(
+        "keel-ios: iap stage=rust_submit_record outcome={outcome_label} code={outcome_code} origin={origin_label} record={record_label}"
+    ));
+    let finish = crate::purchases::should_finish_submission(&outcome, &record);
+    crate::log::log_line(&format!(
+        "keel-ios: iap stage=rust_finish_decision finish={finish}"
+    ));
     // Finish only after the server outcome is known and the pending store is
     // consistent (entry cleared, or retryable failure durably staged); any
     // store failure leaves the transaction unfinished for StoreKit redelivery.
-    if crate::purchases::should_finish_submission(&outcome, &record) {
+    if finish {
         crate::purchases::finish_submission(&request).await;
     }
     if matches!(record, Ok(PendingStoreUpdate::Staged)) {
@@ -196,6 +289,7 @@ pub async fn purchases_products(
     state: State<'_, CoreState>,
     product_ids: Option<Vec<String>>,
 ) -> Result<Vec<PurchaseProduct>, CommandError> {
+    state.guard_command("purchases_products")?;
     state.ensure_purchases_available()?;
     crate::purchases::products(product_ids).await
 }
@@ -222,6 +316,7 @@ pub async fn purchases_purchase(
     product_id: String,
     app_account_token: String,
 ) -> Result<PurchaseResult, CommandError> {
+    state.guard_command("purchases_purchase")?;
     state.ensure_purchases_available()?;
     clear_pending_last_error(state.inner()).await;
     crate::purchases::purchase(product_id, Zeroizing::new(app_account_token)).await
@@ -234,6 +329,7 @@ pub async fn purchases_purchase(
 pub async fn purchases_restore(
     state: State<'_, CoreState>,
 ) -> Result<PurchaseRestoreResult, CommandError> {
+    state.guard_command("purchases_restore")?;
     state.ensure_purchases_available()?;
     clear_pending_last_error(state.inner()).await;
     let result = crate::purchases::restore().await?;
@@ -243,7 +339,8 @@ pub async fn purchases_restore(
 
 /// Opens the App Store manage-subscriptions page through `open_external`.
 #[tauri::command]
-pub async fn purchases_manage() -> Result<(), CommandError> {
+pub async fn purchases_manage(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.guard_command("purchases_manage")?;
     crate::purchases::manage_subscriptions().await
 }
 
@@ -254,6 +351,7 @@ pub async fn purchases_manage() -> Result<(), CommandError> {
 pub async fn purchases_pending_transactions(
     state: State<'_, CoreState>,
 ) -> Result<Vec<PendingPurchaseTransaction>, CommandError> {
+    state.guard_command("purchases_pending_transactions")?;
     state.ensure_purchases_available()?;
     crate::purchases::pending_transactions().await
 }
@@ -265,6 +363,7 @@ pub async fn purchases_pending_transactions(
 pub async fn purchases_pending_membership(
     state: State<'_, CoreState>,
 ) -> Result<PendingMembershipSummary, CommandError> {
+    state.guard_command("purchases_pending_membership")?;
     let summary = state.purchases_pending_membership().await?;
     if summary.pending {
         crate::purchases::request_replay(state.inner().clone());
@@ -281,6 +380,7 @@ pub async fn session_login(state: State<'_, CoreState>) -> Result<SessionStatus,
 pub async fn session_logout(
     state: State<'_, CoreState>,
 ) -> Result<SessionLogoutResponse, CommandError> {
+    state.guard_command("session_logout")?;
     state.session_logout().await
 }
 
@@ -289,7 +389,15 @@ pub async fn account_delete(
     state: State<'_, CoreState>,
     request: AccountDeleteRequest,
 ) -> Result<AccountDeleteResponse, CommandError> {
+    state.guard_account_delete()?;
     state.account_delete(request).await
+}
+
+#[tauri::command]
+pub async fn account_delete_status(
+    state: State<'_, CoreState>,
+) -> Result<AccountDeleteStatusResponse, CommandError> {
+    state.account_delete_status().await
 }
 
 #[tauri::command]
@@ -297,6 +405,7 @@ pub async fn directory_lookup(
     state: State<'_, CoreState>,
     request: DirectoryLookupRequest,
 ) -> Result<DirectoryLookupResponse, CommandError> {
+    state.guard_command("directory_lookup")?;
     state.directory_lookup(request).await
 }
 
@@ -304,7 +413,16 @@ pub async fn directory_lookup(
 /// address is an answer (`valid: false`), not a command error; `canonical` is
 /// the lowercase form and never a display transformation.
 #[tauri::command]
-pub fn address_validate(request: AddressValidateRequest) -> AddressValidateResponse {
+pub fn address_validate(
+    state: State<'_, CoreState>,
+    request: AddressValidateRequest,
+) -> AddressValidateResponse {
+    if state.command_blocked("address_validate") {
+        return AddressValidateResponse {
+            valid: false,
+            canonical: None,
+        };
+    }
     keel_session::address::validate(&request)
 }
 
@@ -325,6 +443,7 @@ pub async fn message_send(
     state: State<'_, CoreState>,
     request: MessageSendRequest,
 ) -> Result<MessageSendResponse, CommandError> {
+    state.guard_command("message_send")?;
     let started = std::time::Instant::now();
     let result = state.message_send(request).await;
     profile_command("message_send", started, result.is_ok());
@@ -336,6 +455,7 @@ pub async fn message_retry(
     state: State<'_, CoreState>,
     request: MessageRetryRequest,
 ) -> Result<MessageRetryResponse, CommandError> {
+    state.guard_command("message_retry")?;
     state.message_retry(request).await
 }
 
@@ -344,6 +464,7 @@ pub async fn message_ack(
     state: State<'_, CoreState>,
     request: MessageAckRequest,
 ) -> Result<MessageAckResponse, CommandError> {
+    state.guard_command("message_ack")?;
     state.message_ack(request).await
 }
 
@@ -352,6 +473,7 @@ pub async fn message_list(
     state: State<'_, CoreState>,
     request: MessageListRequest,
 ) -> Result<MessageListResponse, CommandError> {
+    state.guard_command("message_list")?;
     state.message_list(request).await
 }
 
@@ -359,6 +481,7 @@ pub async fn message_list(
 pub async fn conversation_list(
     state: State<'_, CoreState>,
 ) -> Result<ConversationListResponse, CommandError> {
+    state.guard_command("conversation_list")?;
     state.conversation_list().await
 }
 
@@ -367,6 +490,7 @@ pub async fn conversation_mark_read(
     state: State<'_, CoreState>,
     address: String,
 ) -> Result<ConversationMarkReadResponse, CommandError> {
+    state.guard_command("conversation_mark_read")?;
     state.conversation_mark_read(address).await
 }
 
@@ -375,6 +499,7 @@ pub async fn report_submit(
     state: State<'_, CoreState>,
     request: ReportSubmitRequest,
 ) -> Result<ReportSubmitResponse, CommandError> {
+    state.guard_command("report_submit")?;
     state.report_submit(request).await
 }
 
@@ -383,6 +508,7 @@ pub async fn sync_pull(
     state: State<'_, CoreState>,
     request: SyncPullRequest,
 ) -> Result<SyncPullResponse, CommandError> {
+    state.guard_command("sync_pull")?;
     state.sync_pull(request).await
 }
 
@@ -390,6 +516,7 @@ pub async fn sync_pull(
 pub async fn request_list(
     state: State<'_, CoreState>,
 ) -> Result<RequestListResponse, CommandError> {
+    state.guard_command("request_list")?;
     state.request_list().await
 }
 
@@ -398,6 +525,7 @@ pub async fn request_accept(
     state: State<'_, CoreState>,
     request: RequestAcceptRequest,
 ) -> Result<ConversationSummary, CommandError> {
+    state.guard_command("request_accept")?;
     state.request_accept(request).await
 }
 
@@ -406,6 +534,7 @@ pub async fn request_reject(
     state: State<'_, CoreState>,
     request: RequestRejectRequest,
 ) -> Result<RequestRejectResponse, CommandError> {
+    state.guard_command("request_reject")?;
     state.request_reject(request).await
 }
 
@@ -414,6 +543,7 @@ pub async fn block_add(
     state: State<'_, CoreState>,
     request: BlockRequest,
 ) -> Result<BlockedAddress, CommandError> {
+    state.guard_command("block_add")?;
     state.block_add(request).await
 }
 
@@ -422,16 +552,19 @@ pub async fn block_remove(
     state: State<'_, CoreState>,
     request: BlockRequest,
 ) -> Result<BlockRemoveResponse, CommandError> {
+    state.guard_command("block_remove")?;
     state.block_remove(request).await
 }
 
 #[tauri::command]
 pub async fn block_list(state: State<'_, CoreState>) -> Result<BlockListResponse, CommandError> {
+    state.guard_command("block_list")?;
     state.block_list().await
 }
 
 #[tauri::command]
 pub async fn profile_get(state: State<'_, CoreState>) -> Result<ProfileGetResponse, CommandError> {
+    state.guard_command("profile_get")?;
     state.profile_get().await
 }
 
@@ -440,6 +573,7 @@ pub async fn profile_set(
     state: State<'_, CoreState>,
     request: ProfileSetRequest,
 ) -> Result<ProfileSetResponse, CommandError> {
+    state.guard_command("profile_set")?;
     state.profile_set(request).await
 }
 
@@ -448,6 +582,7 @@ pub async fn peer_profile_get(
     state: State<'_, CoreState>,
     request: PeerProfileGetRequest,
 ) -> Result<PeerProfileGetResponse, CommandError> {
+    state.guard_command("peer_profile_get")?;
     state.peer_profile_get(request).await
 }
 
@@ -456,6 +591,7 @@ pub async fn contact_note_set(
     state: State<'_, CoreState>,
     request: ContactNoteSetRequest,
 ) -> Result<ContactNoteSetResponse, CommandError> {
+    state.guard_command("contact_note_set")?;
     state.contact_note_set(request).await
 }
 
@@ -464,11 +600,13 @@ pub async fn relations_sync(
     state: State<'_, CoreState>,
     request: RelationsSyncRequest,
 ) -> Result<RelationsSyncResponse, CommandError> {
+    state.guard_command("relations_sync")?;
     state.relations_sync(request).await
 }
 
 #[tauri::command]
 pub async fn settings_get(state: State<'_, CoreState>) -> Result<Settings, CommandError> {
+    state.guard_command("settings_get")?;
     state.settings_get().await
 }
 
@@ -477,6 +615,7 @@ pub async fn settings_update(
     state: State<'_, CoreState>,
     request: SettingsUpdateRequest,
 ) -> Result<Settings, CommandError> {
+    state.guard_command("settings_update")?;
     state.settings_update(request).await
 }
 
@@ -484,6 +623,7 @@ pub async fn settings_update(
 pub async fn cache_stats_get(
     state: State<'_, CoreState>,
 ) -> Result<CacheStatsResponse, CommandError> {
+    state.guard_command("cache_stats_get")?;
     state.cache_stats_get().await
 }
 
@@ -492,6 +632,7 @@ pub async fn cache_clear(
     state: State<'_, CoreState>,
     request: CacheClearRequest,
 ) -> Result<CacheClearResponse, CommandError> {
+    state.guard_command("cache_clear")?;
     state.cache_clear(request).await
 }
 
@@ -499,22 +640,25 @@ pub async fn cache_clear(
 pub fn vault_preview_mnemonic(
     state: State<'_, CoreState>,
 ) -> Result<MnemonicPreviewResponse, CommandError> {
+    state.guard_invalidation_onboarding()?;
     state.preview_mnemonic()
 }
 
 #[tauri::command]
 pub fn vault_cancel_preview(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.guard_invalidation_onboarding()?;
     state.cancel_preview()
 }
 
 #[tauri::command]
 pub fn vault_secret_preview_begin(state: State<'_, CoreState>) -> Result<(), CommandError> {
-    state.secret_preview_begin();
-    Ok(())
+    state.guard_command("vault_secret_preview_begin")?;
+    state.secret_preview_begin()
 }
 
 #[tauri::command]
 pub fn vault_secret_preview_end(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.guard_command("vault_secret_preview_end")?;
     state.secret_preview_end();
     Ok(())
 }
@@ -524,6 +668,7 @@ pub fn vault_validate_mnemonic(
     state: State<'_, CoreState>,
     words: Vec<String>,
 ) -> Result<VaultValidateMnemonicResponse, CommandError> {
+    state.guard_invalidation_onboarding()?;
     state.validate_mnemonic(VaultValidateMnemonicRequest { words })
 }
 
@@ -533,6 +678,7 @@ pub async fn vault_commit(
     password: String,
     confirm: Vec<MnemonicConfirmation>,
 ) -> Result<VaultAddressResponse, CommandError> {
+    state.guard_invalidation_onboarding()?;
     state.commit(VaultCommitRequest { password, confirm }).await
 }
 
@@ -542,6 +688,7 @@ pub async fn vault_import(
     words: Vec<String>,
     password: String,
 ) -> Result<VaultAddressResponse, CommandError> {
+    state.guard_invalidation_onboarding()?;
     state.import(VaultImportRequest { words, password }).await
 }
 
@@ -556,7 +703,7 @@ pub async fn vault_unlock(
     password: String,
 ) -> Result<VaultStatus, CommandError> {
     let status = state.unlock(password).await?;
-    if matches!(status.state, VaultState::Unlocked) {
+    if matches!(status.state, VaultState::Unlocked) && !state.is_invalidation_active() {
         crate::purchases::request_replay(state.inner().clone());
         crate::purchases::emit_pending_event();
     }
@@ -568,6 +715,7 @@ pub async fn vault_lock(
     state: State<'_, CoreState>,
     reason: VaultLockReason,
 ) -> Result<VaultStatus, CommandError> {
+    state.guard_command("vault_lock")?;
     state.lock(reason).await
 }
 
@@ -576,6 +724,7 @@ pub async fn vault_change_password(
     state: State<'_, CoreState>,
     request: VaultChangePasswordRequest,
 ) -> Result<VaultStatus, CommandError> {
+    state.guard_invalidation_onboarding()?;
     state.change_password(request).await
 }
 
@@ -584,6 +733,7 @@ pub async fn vault_enable_duress(
     state: State<'_, CoreState>,
     request: VaultEnableDuressRequest,
 ) -> Result<VaultStatus, CommandError> {
+    state.guard_command("vault_enable_duress")?;
     state.enable_duress(request).await
 }
 
@@ -592,6 +742,7 @@ pub async fn vault_disable_duress(
     state: State<'_, CoreState>,
     request: PasswordRequest,
 ) -> Result<VaultStatus, CommandError> {
+    state.guard_command("vault_disable_duress")?;
     state.disable_duress(request).await
 }
 
@@ -600,6 +751,7 @@ pub async fn vault_export_mnemonic(
     state: State<'_, CoreState>,
     password: String,
 ) -> Result<VaultExportMnemonicResponse, CommandError> {
+    state.guard_command("vault_export_mnemonic")?;
     state.export_mnemonic(password).await
 }
 
@@ -608,6 +760,7 @@ pub async fn vault_export_wallet_key(
     state: State<'_, CoreState>,
     password: String,
 ) -> Result<VaultExportWalletKeyResponse, CommandError> {
+    state.guard_command("vault_export_wallet_key")?;
     state.export_wallet_key(password).await
 }
 
@@ -616,6 +769,7 @@ pub async fn vault_enable_biometric(
     state: State<'_, CoreState>,
     request: PasswordRequest,
 ) -> Result<VaultStatus, CommandError> {
+    state.guard_command("vault_enable_biometric")?;
     state.enable_biometric(request).await
 }
 
@@ -624,6 +778,7 @@ pub async fn vault_disable_biometric(
     state: State<'_, CoreState>,
     request: PasswordRequest,
 ) -> Result<VaultStatus, CommandError> {
+    state.guard_command("vault_disable_biometric")?;
     state.disable_biometric(request).await
 }
 
@@ -632,7 +787,7 @@ pub async fn vault_unlock_biometric(
     state: State<'_, CoreState>,
 ) -> Result<VaultStatus, CommandError> {
     let status = state.unlock_biometric().await?;
-    if matches!(status.state, VaultState::Unlocked) {
+    if matches!(status.state, VaultState::Unlocked) && !state.is_invalidation_active() {
         crate::purchases::request_replay(state.inner().clone());
         crate::purchases::emit_pending_event();
     }
@@ -646,6 +801,7 @@ pub async fn permission_get(
     state: State<'_, CoreState>,
     kind: String,
 ) -> Result<(String, String, bool, bool), CommandError> {
+    state.guard_command("permission_get")?;
     let biometric = state.permission_biometric();
     tauri::async_runtime::spawn_blocking(move || {
         permissions::get_permission(&kind, biometric).into_tuple()
@@ -663,6 +819,7 @@ pub async fn permission_request(
     state: State<'_, CoreState>,
     kind: String,
 ) -> Result<(String, String, bool, bool), CommandError> {
+    state.guard_command("permission_request")?;
     let biometric = state.permission_biometric();
     // This shell registers `push_set_enabled` in both handler lists, so the
     // D31-gated push command is always the sole notification prompt entry.
@@ -676,6 +833,7 @@ pub async fn permission_request(
 
 #[tauri::command]
 pub async fn push_status(state: State<'_, CoreState>) -> Result<PushState, CommandError> {
+    state.guard_command("push_status")?;
     Ok(state.push_state())
 }
 
@@ -684,6 +842,7 @@ pub async fn push_set_enabled(
     state: State<'_, CoreState>,
     enabled: bool,
 ) -> Result<PushState, CommandError> {
+    state.guard_command("push_set_enabled")?;
     state.set_push_enabled(enabled).await
 }
 
@@ -695,7 +854,12 @@ const BIOMETRY_KIND_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// Reads the device's biometric modality without prompting. Never fails:
 /// unsupported, failed and timed-out probes return `"none"`.
 #[tauri::command]
-pub async fn biometry_kind() -> Result<String, CommandError> {
+pub async fn biometry_kind(state: State<'_, CoreState>) -> Result<String, CommandError> {
+    state.guard_command("biometry_kind")?;
+    biometry_kind_impl().await
+}
+
+async fn biometry_kind_impl() -> Result<String, CommandError> {
     let kind = tokio::time::timeout(
         BIOMETRY_KIND_TIMEOUT,
         tauri::async_runtime::spawn_blocking(permissions::biometry_kind),
@@ -712,7 +876,11 @@ pub async fn biometry_kind() -> Result<String, CommandError> {
 /// everything else uses the app settings page). `true` means the page opened,
 /// not that the permission changed.
 #[tauri::command]
-pub async fn open_app_settings(target: Option<String>) -> Result<bool, CommandError> {
+pub async fn open_app_settings(
+    state: State<'_, CoreState>,
+    target: Option<String>,
+) -> Result<bool, CommandError> {
+    state.guard_command("open_app_settings")?;
     tauri::async_runtime::spawn_blocking(move || permissions::open_settings(target.as_deref()))
         .await
         .map_err(|_| crate::error::internal())
@@ -721,7 +889,15 @@ pub async fn open_app_settings(target: Option<String>) -> Result<bool, CommandEr
 /// Opens a whitelisted http/https/mailto link in the system browser. Any other
 /// scheme fails closed as `INVALID_INPUT` before the OS is asked.
 #[tauri::command]
-pub async fn open_external(url: String) -> Result<(), CommandError> {
+pub async fn open_external(
+    state: State<'_, CoreState>,
+    url: String,
+) -> Result<(), CommandError> {
+    state.guard_command("open_external")?;
+    open_external_impl(url).await
+}
+
+async fn open_external_impl(url: String) -> Result<(), CommandError> {
     if !permissions::is_allowed_external_url(&url) {
         return Err(crate::error::invalid_input());
     }
@@ -751,7 +927,9 @@ mod tests {
             "https",
             "",
         ] {
-            let error = super::open_external(url.to_string()).await.unwrap_err();
+            let error = super::open_external_impl(url.to_string())
+                .await
+                .unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidInput, "url {url:?}");
         }
     }
@@ -760,7 +938,7 @@ mod tests {
     /// failure instead of claiming success.
     #[tokio::test]
     async fn open_external_maps_a_refused_open_to_an_error() {
-        let error = super::open_external("https://example.com".to_string())
+        let error = super::open_external_impl("https://example.com".to_string())
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Internal);
@@ -768,7 +946,7 @@ mod tests {
 
     #[tokio::test]
     async fn biometry_kind_defaults_to_none_when_unavailable() {
-        assert_eq!(super::biometry_kind().await.unwrap(), "none");
+        assert_eq!(super::biometry_kind_impl().await.unwrap(), "none");
     }
 }
 
@@ -777,6 +955,7 @@ mod tests {
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub fn debug_advance_clock(state: State<'_, CoreState>, ms: i64) -> Result<(), CommandError> {
+    state.guard_command("debug_advance_clock")?;
     state.advance_debug_clock(ms);
     Ok(())
 }
@@ -784,7 +963,8 @@ pub fn debug_advance_clock(state: State<'_, CoreState>, ms: i64) -> Result<(), C
 /// Clears the system clipboard after the shared mnemonic copy timer. Best
 /// effort: the native side may refuse and the UI has nothing to act on.
 #[tauri::command]
-pub async fn clipboard_clear() -> Result<(), CommandError> {
+pub async fn clipboard_clear(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.guard_command("clipboard_clear")?;
     tauri::async_runtime::spawn_blocking(crate::clipboard::clear_clipboard)
         .await
         .map_err(|_| crate::error::internal())
@@ -793,7 +973,10 @@ pub async fn clipboard_clear() -> Result<(), CommandError> {
 /// Reads the system clipboard for the import screen's Paste button. The UI
 /// calls this only on an explicit click; null means "nothing usable".
 #[tauri::command]
-pub async fn clipboard_read_text() -> Result<Option<String>, CommandError> {
+pub async fn clipboard_read_text(
+    state: State<'_, CoreState>,
+) -> Result<Option<String>, CommandError> {
+    state.guard_command("clipboard_read_text")?;
     tauri::async_runtime::spawn_blocking(crate::clipboard::read_clipboard_text)
         .await
         .map_err(|_| crate::error::internal())
@@ -802,7 +985,8 @@ pub async fn clipboard_read_text() -> Result<Option<String>, CommandError> {
 /// Returns the pasteboard's change marker for the export page's 60-second
 /// clear. Read-only: `changeCount` never raises the paste prompt.
 #[tauri::command]
-pub async fn clipboard_mark() -> Result<String, CommandError> {
+pub async fn clipboard_mark(state: State<'_, CoreState>) -> Result<String, CommandError> {
+    state.guard_command("clipboard_mark")?;
     tauri::async_runtime::spawn_blocking(crate::clipboard::clipboard_mark)
         .await
         .map_err(|_| crate::error::internal())
@@ -811,7 +995,11 @@ pub async fn clipboard_mark() -> Result<String, CommandError> {
 /// Clears the pasteboard only when its change marker still equals `mark`, so
 /// the export timer never wipes text the user copied since.
 #[tauri::command]
-pub async fn clipboard_clear_if_unchanged(mark: String) -> Result<bool, CommandError> {
+pub async fn clipboard_clear_if_unchanged(
+    state: State<'_, CoreState>,
+    mark: String,
+) -> Result<bool, CommandError> {
+    state.guard_command("clipboard_clear_if_unchanged")?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::clipboard::clipboard_clear_if_unchanged(&mark)
     })
@@ -832,7 +1020,10 @@ const SHELL_LOG_MAX_BYTES: usize = 256;
 /// boundary. Errors are swallowed on purpose: a log forward must never affect
 /// the caller.
 #[tauri::command]
-pub fn shell_log(line: String) {
+pub fn shell_log(state: State<'_, CoreState>, line: String) {
+    if state.command_blocked("shell_log") {
+        return;
+    }
     let cleaned: String = line
         .chars()
         .filter(|ch| !ch.is_control() && *ch != '\u{2028}' && *ch != '\u{2029}')
@@ -855,6 +1046,7 @@ pub async fn media_pick_image(
     state: State<'_, CoreState>,
     source: String,
 ) -> Result<Option<PickedImageTuple>, CommandError> {
+    state.guard_command("media_pick_image")?;
     // Never open the system picker/camera over a locked app.
     state.ensure_unlocked()?;
     let data_dir = state.media_data_dir()?;
@@ -875,6 +1067,7 @@ pub async fn media_pick_images(
     state: State<'_, CoreState>,
     source: String,
 ) -> Result<(Vec<PickedImageTuple>, usize), CommandError> {
+    state.guard_command("media_pick_images")?;
     // Never open the system picker over a locked app.
     state.ensure_unlocked()?;
     let data_dir = state.media_data_dir()?;
@@ -898,6 +1091,7 @@ pub async fn media_image_to_jpeg(
     state: State<'_, CoreState>,
     path: String,
 ) -> Result<(String, String, u32, u32, u64), CommandError> {
+    state.guard_command("media_image_to_jpeg")?;
     let started = std::time::Instant::now();
     let data_dir = state.media_data_dir()?;
     let gate = state.storage_gate();
@@ -914,6 +1108,7 @@ pub async fn media_image_to_jpeg(
 
 #[tauri::command]
 pub async fn media_record_start(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.guard_command("media_record_start")?;
     // A locked app must not start the microphone or show its prompt.
     state.ensure_unlocked()?;
     let data_dir = state.media_data_dir()?;
@@ -930,6 +1125,7 @@ pub async fn media_record_start(state: State<'_, CoreState>) -> Result<(), Comma
 pub async fn media_record_stop(
     state: State<'_, CoreState>,
 ) -> Result<(String, String, u64, u64), CommandError> {
+    state.guard_command("media_record_stop")?;
     let gate = state.storage_gate();
     let result = tauri::async_runtime::spawn_blocking(move || {
         crate::media::record_stop(&gate).map(|r| r.into_tuple())
@@ -940,7 +1136,8 @@ pub async fn media_record_stop(
 }
 
 #[tauri::command]
-pub async fn media_record_cancel() -> Result<(), CommandError> {
+pub async fn media_record_cancel(state: State<'_, CoreState>) -> Result<(), CommandError> {
+    state.guard_command("media_record_cancel")?;
     tauri::async_runtime::spawn_blocking(crate::media::record_cancel)
         .await
         .map_err(|_| crate::error::internal())?
@@ -951,6 +1148,7 @@ pub async fn media_record_cancel() -> Result<(), CommandError> {
 /// the delete cannot interleave with a two-phase adopt (design §5.4).
 #[tauri::command]
 pub async fn media_cleanup_temp(state: State<'_, CoreState>) -> Result<u32, CommandError> {
+    state.guard_command("media_cleanup_temp")?;
     state.media_cleanup_temp().await
 }
 
@@ -961,6 +1159,7 @@ pub async fn media_upload(
     state: State<'_, CoreState>,
     request: MediaUploadRequest,
 ) -> Result<MediaUploadResponse, CommandError> {
+    state.guard_command("media_upload")?;
     let started = std::time::Instant::now();
     let result = state.media_upload(request).await;
     profile_command("media_upload", started, result.is_ok());
@@ -974,6 +1173,7 @@ pub async fn media_download(
     state: State<'_, CoreState>,
     request: MediaDownloadRequest,
 ) -> Result<MediaDownloadResponse, CommandError> {
+    state.guard_command("media_download")?;
     let started = std::time::Instant::now();
     let result = state.media_download(request).await;
     profile_command("media_download", started, result.is_ok());
@@ -985,6 +1185,7 @@ pub async fn media_ack(
     state: State<'_, CoreState>,
     request: MediaAckRequest,
 ) -> Result<MediaAckResponse, CommandError> {
+    state.guard_command("media_ack")?;
     state.media_ack(request).await
 }
 
@@ -993,5 +1194,6 @@ pub fn media_cancel(
     state: State<'_, CoreState>,
     request: MediaCancelRequest,
 ) -> Result<MediaCancelResponse, CommandError> {
+    state.guard_command("media_cancel")?;
     state.media_cancel(request)
 }

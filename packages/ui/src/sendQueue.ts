@@ -91,6 +91,11 @@ export interface SendQueueOptions {
   probeNetwork?: () => Promise<boolean | null>;
   /** N1 cleanup gate: a pick/preview draft still holds files in the temp root. */
   draftActive?: () => boolean;
+  /**
+   * Terminal invalidation preserves drafts: when true, the idle sweep skips
+   * cleanupTemp without latching idleCleaned, so ordinary cycles resume after.
+   */
+  suppressTempCleanup?: () => boolean;
   /** Text sender; ChatScreen injects `core.messageSend`. */
   sendText?: (input: {
     to: string;
@@ -151,6 +156,7 @@ export class SendQueue {
   private readonly newId: () => string | null;
   private readonly probeNetwork: (() => Promise<boolean | null>) | null;
   private readonly draftActive: () => boolean;
+  private readonly suppressTempCleanup: () => boolean;
   private readonly sendText:
     | SendQueueOptions["sendText"]
     | undefined;
@@ -198,6 +204,7 @@ export class SendQueue {
     this.newId = options.newId ?? newClientId;
     this.probeNetwork = options.probeNetwork ?? null;
     this.draftActive = options.draftActive ?? (() => false);
+    this.suppressTempCleanup = options.suppressTempCleanup ?? (() => false);
     this.sendText = options.sendText;
     this.retryStored = options.retryStored;
     this.loadMessages = options.loadMessages;
@@ -1046,8 +1053,10 @@ export class SendQueue {
       if (this.wasBusy) {
         this.wasBusy = false;
         if (!this.idleCleaned) {
-          this.idleCleaned = true;
-          void this.adapter.cleanupTemp().catch(() => 0);
+          if (!this.suppressTempCleanup()) {
+            this.idleCleaned = true;
+            void this.adapter.cleanupTemp().catch(() => 0);
+          }
           this.callbacks.onAllIdle?.();
         }
       }

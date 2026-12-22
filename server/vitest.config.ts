@@ -66,6 +66,9 @@ export default defineConfig({
           DEV_REQUEST_TTL_SECONDS: "604800",
           // 本地 .dev.vars 若放开 WS_IP_RATE_LIMIT（双设备联调），不得影响测试。
           WS_IP_RATE_LIMIT: "10",
+          // 测试默认关闭受理后的 waitUntil 立即推进，保证既有 pending/幂等用例确定性；
+          // 需要覆盖立即推进的用例直接调用 handler 并注入 ctx。
+          ACCOUNT_DELETE_EAGER_KICK: "false",
         },
       },
     })),

@@ -6,6 +6,7 @@ import {
   UI_EVENTS,
   type AccountDeleteRequest,
   type AccountDeleteResponse,
+  type AccountDeleteStatusResponse,
   type AutoLockMinutes,
   type BlockedAddress,
   type BlockListResponse,
@@ -334,6 +335,85 @@ export function createDevCoreClient(): DevCoreClient {
   }
   let devNextId = 1;
   const devClientIds = new Map<string, string>();
+  type DevDeleteMarker =
+    | { kind: "intent"; nonce: string }
+    | {
+        kind: "accepted";
+        nonce: string;
+        taskId: string;
+        acceptedAt: number;
+        updatedAt: number;
+        polls: number;
+      }
+    | {
+        kind: "confirmed";
+        nonce: string;
+        taskId?: string;
+        acceptedAt: number;
+        updatedAt: number;
+        completedAt?: number;
+      };
+  let deleteMarker: DevDeleteMarker | null = null;
+  const testValue = (name: string): unknown =>
+    typeof window !== "undefined"
+      ? (window as unknown as Record<string, unknown>)[name]
+      : undefined;
+  const testFlag = (name: string): boolean => testValue(name) === true;
+  const testText = (name: string): string | undefined => {
+    const value = testValue(name);
+    return typeof value === "string" ? value : undefined;
+  };
+  const legacyDeleteMarker = (): "intent" | "accepted" | null => {
+    const value = testText("__keelTestLegacyAccountDelete");
+    if (value === "accepted" || value === "legacy-accepted") {
+      return "accepted";
+    }
+    if (value === "intent" || value === "legacy-intent") {
+      return "intent";
+    }
+    return null;
+  };
+  const clearDeleteTestMarkers = () => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const flags = window as unknown as Record<string, unknown>;
+    delete flags.__keelTestLegacyAccountDelete;
+    delete flags.__keelTestSuspiciousAccountDelete;
+  };
+  const eraseDevLocalVault = () => {
+    initialized = false;
+    unlocked = false;
+    signedIn = false;
+    vaultPassword = "";
+    duressPassword = null;
+    preview = null;
+    conversations.length = 0;
+    requests.length = 0;
+    blocked.length = 0;
+    messageStore.clear();
+    peerProfiles.clear();
+    peerNotes.clear();
+    profileNickname = null;
+    profileAvatarId = null;
+  };
+  const completeConfirmedDelete = (
+    marker: Extract<DevDeleteMarker, { kind: "confirmed" }>,
+  ): AccountDeleteStatusResponse => {
+    if (testFlag("__keelTestFailAccountDeleteLocalErase")) {
+      throw { code: "INTERNAL" } satisfies CommandError;
+    }
+    eraseDevLocalVault();
+    deleteMarker = null;
+    clearDeleteTestMarkers();
+    return {
+      phase: "done",
+      ...(marker.taskId !== undefined ? { taskId: marker.taskId } : {}),
+      acceptedAt: marker.acceptedAt,
+      updatedAt: marker.updatedAt,
+      completedAt: marker.completedAt ?? Date.now(),
+    };
+  };
 
   const messageStore = new Map<string, Message[]>();
   {
@@ -1042,42 +1122,208 @@ export function createDevCoreClient(): DevCoreClient {
       if (!unlocked) {
         throw { code: "VAULT_LOCKED" } satisfies CommandError;
       }
+      // The kernel rejects the wrong password, including the duress password,
+      // before reading or touching any deletion marker.
       if (request.password !== vaultPassword) {
         throw { code: "AUTH_FAILED" } satisfies CommandError;
       }
-      const devFlag = (name: string): boolean =>
-        typeof window !== "undefined" &&
-        (window as unknown as Record<string, boolean | undefined>)[name] ===
-          true;
-      // Dev-only fault injection, mirroring __keelTestFailReport.
-      if (devFlag("__keelTestFailAccountDelete")) {
+      if (testFlag("__keelTestSuspiciousAccountDelete")) {
+        throw { code: "INTERNAL" } satisfies CommandError;
+      }
+      const legacy = legacyDeleteMarker();
+      if (!request.deleteServer) {
+        if (legacy === "accepted") {
+          throw { code: "INVALID_INPUT" } satisfies CommandError;
+        }
+        if (deleteMarker?.kind === "accepted") {
+          throw { code: "INVALID_INPUT" } satisfies CommandError;
+        }
+        if (deleteMarker?.kind === "confirmed") {
+          if (testFlag("__keelTestFailAccountDeleteLocalErase")) {
+            throw { code: "INTERNAL" } satisfies CommandError;
+          }
+          eraseDevLocalVault();
+          deleteMarker = null;
+          clearDeleteTestMarkers();
+          return {};
+        }
+        if (testFlag("__keelTestFailAccountDeleteLocalErase")) {
+          throw { code: "INTERNAL" } satisfies CommandError;
+        }
+        // Intent, legacy intent and missing markers may erase explicitly.
+        eraseDevLocalVault();
+        deleteMarker = null;
+        clearDeleteTestMarkers();
+        return {};
+      }
+
+      if (deleteMarker?.kind === "confirmed") {
+        if (testFlag("__keelTestFailAccountDeleteLocalErase")) {
+          throw { code: "INTERNAL" } satisfies CommandError;
+        }
+        const receipt: AccountDeleteResponse = {
+          ...(deleteMarker.taskId !== undefined
+            ? { taskId: deleteMarker.taskId }
+            : {}),
+          acceptedAt: deleteMarker.acceptedAt,
+          alreadyAccepted: true,
+          nonce: deleteMarker.nonce,
+        };
+        eraseDevLocalVault();
+        deleteMarker = null;
+        clearDeleteTestMarkers();
+        return receipt;
+      }
+
+      let nonce: string;
+      let alreadyAccepted = false;
+      if (deleteMarker?.kind === "intent") {
+        nonce = deleteMarker.nonce;
+      } else if (deleteMarker?.kind === "accepted") {
+        nonce = deleteMarker.nonce;
+        alreadyAccepted = true;
+      } else {
+        // Missing, legacy intent and legacy accepted start a new flow with a
+        // newly generated nonce; Intent is persisted before any network step.
+        nonce = `dev-delete-nonce-${devNextId++}-${Date.now()}`;
+        if (legacy !== null && typeof window !== "undefined") {
+          delete (window as unknown as Record<string, unknown>)
+            .__keelTestLegacyAccountDelete;
+        }
+        deleteMarker = { kind: "intent", nonce };
+      }
+
+      // Offline, closed gate or a failed submission keeps Intent; it never
+      // falls back to local-only deletion.
+      if (
+        testFlag("__keelTestOffline") ||
+        testFlag("__keelTestFailAccountDelete")
+      ) {
         throw { code: "NETWORK" } satisfies CommandError;
       }
-      // A closed network gate never sends; only local data is wiped.
-      const server = request.deleteServer && !devFlag("__keelTestOffline");
-      const receipt: AccountDeleteResponse = server
-        ? {
-            taskId: `dev-delete-${devNextId++}`,
-            acceptedAt: Date.now(),
-            alreadyAccepted: false,
-          }
-        : {};
-      // The kernel erases the vault after the signed request is accepted.
-      initialized = false;
-      unlocked = false;
-      signedIn = false;
-      vaultPassword = "";
-      duressPassword = null;
-      preview = null;
-      conversations.length = 0;
-      requests.length = 0;
-      blocked.length = 0;
-      messageStore.clear();
-      peerProfiles.clear();
-      peerNotes.clear();
-      profileNickname = null;
-      profileAvatarId = null;
-      return receipt;
+      const now = Date.now();
+      const taskId = `dev-delete-${devNextId++}`;
+      deleteMarker = {
+        kind: "accepted",
+        nonce,
+        taskId,
+        acceptedAt: now,
+        updatedAt: now,
+        polls: 0,
+      };
+      // The 2xx acceptance only records the task; local data stays until the
+      // status endpoint reports done.
+      return {
+        taskId,
+        acceptedAt: now,
+        alreadyAccepted,
+        nonce,
+      };
+    },
+
+    async accountDeleteStatus(): Promise<AccountDeleteStatusResponse> {
+      const injectedFailure = testValue("__keelTestFailAccountDeleteStatus");
+      if (injectedFailure) {
+        if (typeof injectedFailure === "string") {
+          throw {
+            code: injectedFailure as CommandError["code"],
+          } satisfies CommandError;
+        }
+        if (typeof injectedFailure === "object") {
+          const details = injectedFailure as {
+            code?: string;
+            retryAfterMs?: number;
+          };
+          throw {
+            code: (details.code ?? "NETWORK") as CommandError["code"],
+            ...(typeof details.retryAfterMs === "number"
+              ? { retryAfterMs: details.retryAfterMs }
+              : {}),
+          } satisfies CommandError;
+        }
+        throw { code: "NETWORK" } satisfies CommandError;
+      }
+      if (testFlag("__keelTestSuspiciousAccountDelete")) {
+        throw { code: "INTERNAL" } satisfies CommandError;
+      }
+      const legacy = legacyDeleteMarker();
+      if (deleteMarker === null) {
+        if (legacy === "accepted") {
+          return {
+            phase: "unconfirmed",
+            taskId: "dev-legacy-task",
+            acceptedAt: 1_700_000_000_000,
+          };
+        }
+        if (legacy === "intent") {
+          return { phase: "unconfirmed" };
+        }
+        return { phase: "none" };
+      }
+      if (deleteMarker.kind === "confirmed") {
+        return completeConfirmedDelete(deleteMarker);
+      }
+      if (deleteMarker.kind === "intent") {
+        const forced = testText("__keelTestAccountDeleteStatusPhase");
+        if (forced === "failed" || forced === "unconfirmed") {
+          return { phase: forced };
+        }
+        return { phase: "unconfirmed" };
+      }
+
+      const forced = testText("__keelTestAccountDeleteStatusPhase");
+      if (forced === "done") {
+        const confirmed: Extract<DevDeleteMarker, { kind: "confirmed" }> = {
+          kind: "confirmed",
+          nonce: deleteMarker.nonce,
+          taskId: deleteMarker.taskId,
+          acceptedAt: deleteMarker.acceptedAt,
+          updatedAt: deleteMarker.updatedAt,
+          completedAt: Date.now(),
+        };
+        deleteMarker = confirmed;
+        return completeConfirmedDelete(confirmed);
+      }
+      if (forced === "failed" || forced === "unconfirmed") {
+        return { phase: forced, taskId: deleteMarker.taskId, acceptedAt: deleteMarker.acceptedAt };
+      }
+      if (forced === "pending" || forced === "running") {
+        return {
+          phase: forced,
+          taskId: deleteMarker.taskId,
+          acceptedAt: deleteMarker.acceptedAt,
+          updatedAt: deleteMarker.updatedAt,
+        };
+      }
+      if (forced === "none") {
+        return { phase: "none" };
+      }
+      deleteMarker.polls += 1;
+      const phase =
+        testFlag("__keelTestAccountDeleteStayPending") ||
+        deleteMarker.polls <= 1
+          ? "pending"
+          : deleteMarker.polls === 2
+            ? "running"
+            : "done";
+      if (phase !== "done") {
+        return {
+          phase,
+          taskId: deleteMarker.taskId,
+          acceptedAt: deleteMarker.acceptedAt,
+          updatedAt: deleteMarker.updatedAt,
+        };
+      }
+      const confirmed: Extract<DevDeleteMarker, { kind: "confirmed" }> = {
+        kind: "confirmed",
+        nonce: deleteMarker.nonce,
+        taskId: deleteMarker.taskId,
+        acceptedAt: deleteMarker.acceptedAt,
+        updatedAt: deleteMarker.updatedAt,
+        completedAt: Date.now(),
+      };
+      deleteMarker = confirmed;
+      return completeConfirmedDelete(confirmed);
     },
 
     async termsStatus(): Promise<TermsStatus> {

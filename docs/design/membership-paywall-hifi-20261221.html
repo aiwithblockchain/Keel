@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-size="375">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 会话内会员门槛弹窗重设计 Hi-Fi 已确认稿（2026-12-21）</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.86);
+    --text-muted: rgba(233, 244, 242, 0.66);
+    --text-faint: rgba(233, 244, 242, 0.5);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --danger-ink: #f87171;
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --warn-ink: #e8b86d;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --dialog-bg: #111c2f;
+    --dialog-scrim: rgba(4, 8, 16, 0.66);
+    --shadow: rgba(0, 0, 0, 0.35);
+    --focus-ring: #5eead4;
+    --page-bg: #070c16;
+    --device-shell: #1b2434;
+    --phone-w: 375px;
+    --phone-h: 812px;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f8f7;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --danger-ink: #b42318;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --warn-ink: #8a5a0b;
+    --warn-dim: #f7ebd6;
+    --dialog-bg: #ffffff;
+    --dialog-scrim: rgba(11, 18, 32, 0.42);
+    --shadow: rgba(11, 18, 32, 0.12);
+    --focus-ring: #0b6e66;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    color-scheme: light;
+  }
+  :root[data-size="390"] { --phone-w: 390px; --phone-h: 844px; }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  .icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+  .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+  button { font: inherit; }
+
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-muted);
+    font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px;
+    cursor: pointer; min-height: 36px;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible, button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.08em; }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 0 24px 64px; }
+  .hero { padding: 36px 0 10px; max-width: 980px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.18; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 12px; color: var(--text-body); font-size: 15px; line-height: 1.75; max-width: 78ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .meta-chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 11px; font-size: 12px; color: var(--text-muted); }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .meta-chip.pending { border-color: var(--warn-ink); color: var(--warn-ink); background: var(--warn-dim); }
+  .section { padding: 30px 0 8px; }
+  .section > h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 14px; max-width: 88ch; line-height: 1.65; }
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr)); gap: 26px; align-items: start; }
+  .specimen { min-width: 0; }
+  .specimen-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .specimen-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
+  .specimen-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--line); color: var(--text-muted); }
+  .specimen-tag.signal { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-dim); }
+  .specimen-tag.warn { color: var(--danger-ink); border-color: var(--danger-border); }
+  .specimen-tag.pending { color: var(--warn-ink); border-color: var(--warn-ink); background: var(--warn-dim); }
+  .specimen-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+  .single-phone-wrap { display: flex; justify-content: flex-start; }
+  .phone {
+    width: var(--phone-w); height: var(--phone-h);
+    border-radius: 46px; border: 1px solid var(--line-strong);
+    background: var(--device-shell); padding: 10px;
+    box-shadow: 0 26px 70px var(--shadow); flex: 0 0 auto;
+    transition: width 220ms ease, height 220ms ease;
+  }
+  .screen {
+    width: 100%; height: 100%; border-radius: 36px; overflow: hidden;
+    background: var(--bg); display: flex; flex-direction: column; position: relative;
+    border: 1px solid var(--line);
+  }
+  .statusbar {
+    height: 44px; flex: 0 0 auto; display: grid; grid-template-columns: 1fr auto 1fr;
+    align-items: center; padding: 0 20px; font-size: 12px; font-weight: 650;
+    color: var(--text); padding-top: 4px;
+  }
+  .statusbar .island { width: 92px; height: 25px; border-radius: 16px; background: #05080f; }
+  :root[data-theme="light"] .statusbar .island { background: #0b1220; }
+  .statusbar .sys { justify-self: end; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; }
+  .appbar {
+    flex: 0 0 auto; display: grid; grid-template-columns: 44px 1fr 44px;
+    align-items: center; padding: 4px 8px 10px; min-height: 52px;
+    border-bottom: 1px solid var(--line);
+  }
+  .appbar h1 { margin: 0; text-align: center; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  .appbar-meta { display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0; }
+  .appbar-meta small { font-size: 9.5px; font-weight: 600; color: var(--text-muted); }
+  .back-btn { width: 44px; height: 44px; border-radius: 12px; border: 0; background: transparent; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
+  .appbar-icon { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-muted); }
+  .scroll { flex: 1 1 auto; overflow-y: auto; padding: 14px 16px 28px; overscroll-behavior: contain; }
+  .tabbar {
+    flex: 0 0 auto; display: flex; border-top: 1px solid var(--line);
+    background: var(--bg); padding: 6px 0 12px;
+  }
+  .tabbar span { flex: 1; text-align: center; font-size: 10.5px; color: var(--text-muted); display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .tabbar span.on { color: var(--accent-ink); font-weight: 650; }
+  .tabbar svg { width: 20px; height: 20px; }
+
+  /* Chat backdrop */
+  .chat-body { flex: 1 1 auto; overflow: hidden; padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 10px; }
+  .chat-day { align-self: center; font-size: 10px; color: var(--text-muted); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; }
+  .bubble { max-width: 78%; border-radius: 15px; padding: 9px 12px; font-size: 14px; line-height: 1.45; border: 1px solid var(--line); }
+  .bubble.in { align-self: flex-start; background: var(--surface); color: var(--text-body); border-bottom-left-radius: 5px; }
+  .bubble.out { align-self: flex-end; background: var(--accent-dim); border-color: var(--accent-border); color: var(--text); border-bottom-right-radius: 5px; }
+  .bubble small { display: block; margin-top: 3px; font-size: 9.5px; color: var(--text-muted); }
+  .composer {
+    flex: 0 0 auto; border-top: 1px solid var(--line); padding: 9px 12px 14px;
+    display: flex; align-items: center; gap: 8px; background: var(--bg);
+  }
+  .compose-circle {
+    width: 40px; height: 40px; flex: 0 0 auto; border-radius: 50%;
+    border: 1px dashed var(--warn-ink); background: transparent; color: var(--warn-ink);
+    display: inline-flex; align-items: center; justify-content: center; position: relative;
+  }
+  .compose-circle .member-dot { position: absolute; top: -3px; right: -3px; width: 12px; height: 12px; border-radius: 50%; background: var(--warn-ink); border: 2px solid var(--bg); }
+  .compose-pill {
+    flex: 1 1 auto; min-height: 40px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--surface); display: flex; align-items: center; padding: 0 14px;
+    color: var(--text-muted); font-size: 13px; gap: 8px;
+  }
+  .compose-pill .mic { margin-left: auto; display: inline-flex; color: var(--text-muted); }
+
+  /* Modal */
+  .modal-wrap {
+    position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: var(--dialog-scrim);
+  }
+  .dialog {
+    width: 100%; border: 1px solid var(--line-strong); border-radius: 16px;
+    background: var(--dialog-bg); padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    box-shadow: 0 22px 54px var(--shadow);
+  }
+  .dialog h2 { margin: 0; font-size: 17px; line-height: 1.35; color: var(--text); }
+  .dialog p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-muted); }
+  .dialog .dialog-note { font-size: 11px; line-height: 1.5; color: var(--text-muted); }
+  .dialog-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+  .dialog-actions button {
+    width: 100%; min-height: 44px; border-radius: 12px; cursor: pointer; font-size: 14px; font-weight: 650;
+    display: inline-flex; align-items: center; justify-content: center; text-align: center; padding: 8px 12px;
+  }
+  .dialog-actions .primary { background: var(--accent); color: #0b1220; border: 1px solid var(--accent); font-weight: 700; }
+  .dialog-actions .secondary { background: transparent; color: var(--text); border: 1px solid var(--line-strong); }
+  .dialog .plain { color: var(--text-body); }
+
+  /* Membership page (existing v4, unchanged) */
+  .m-page { display: flex; flex-direction: column; gap: 14px; }
+  .m-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 15px; }
+  .m-badge-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .m-badge { padding: 2px 6px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--text-muted); font-size: 9px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; line-height: 1.6; }
+  .m-status { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .m-title { margin: 10px 0 0; font-size: 22px; font-weight: 650; line-height: 1.25; color: var(--text); }
+  .m-lede { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--text-body); }
+  .m-section-title { margin: 0 2px -4px; font-size: 13px; font-weight: 650; color: var(--text); }
+  .m-note { margin: 0 2px; font-size: 11px; line-height: 1.55; color: var(--text-muted); }
+  .m-plans { display: flex; flex-direction: column; gap: 10px; }
+  .m-plan { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; text-align: left; padding: 15px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+  .m-plan.selected { border-color: var(--warn-ink); background: var(--warn-dim); }
+  .m-plan-main { min-width: 0; }
+  .m-plan-name { display: block; font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 2px; }
+  .m-plan-sub { color: var(--text-muted); font-size: 13px; line-height: 1.45; }
+  .m-price { font-size: 18px; font-weight: 700; color: var(--warn-ink); white-space: nowrap; }
+  .m-tag { display: inline-block; font-size: 11px; font-weight: 600; color: var(--warn-ink); border: 1px solid var(--warn-ink); border-radius: 999px; padding: 0 8px; margin-left: 6px; vertical-align: 2px; }
+  .m-primary { min-height: 44px; width: 100%; border-radius: 12px; border: 1px solid var(--accent); background: var(--accent); color: #0b1220; font-size: 15px; font-weight: 700; }
+  .m-restore { border: 0; background: none; color: var(--accent-ink); font-size: 14px; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; min-height: 44px; cursor: pointer; }
+  .m-restore-hint { margin: -4px 0 0; font-size: 10.5px; color: var(--text-muted); text-align: center; }
+  .m-actions { display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
+  .m-links { display: flex; justify-content: center; gap: 4px; margin: 0; font-size: 11px; color: var(--text-muted); }
+  .m-links u { color: var(--accent-ink); padding: 12px 4px; text-decoration: underline; text-underline-offset: 2px; }
+  .m-auto { margin: 0 2px; font-size: 10.5px; line-height: 1.55; color: var(--text-muted); text-align: center; }
+
+  .issue-box { border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 14px 15px; margin-top: 14px; }
+  .issue-box h4 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+  .issue-box ol { margin: 0; padding-left: 18px; color: var(--text-body); font-size: 12.5px; line-height: 1.7; }
+  .issue-box li { margin-bottom: 4px; }
+  .decision-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+  .decision-card { border: 1px solid var(--line); background: var(--surface); border-radius: 15px; padding: 14px 15px; }
+  .decision-card.pending { border-color: var(--warn-ink); }
+  .decision-card .q { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--accent-ink); text-transform: uppercase; margin-bottom: 6px; }
+  .decision-card.pending .q { color: var(--warn-ink); }
+  .decision-card h4 { margin: 0 0 6px; font-size: 14px; }
+  .decision-card p { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text-body); }
+  .compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; }
+  .compare-card { border: 1px solid var(--line); background: var(--surface); border-radius: 15px; padding: 14px 15px; }
+  .compare-card.recommended { border-color: var(--accent-border); background: var(--accent-dim); }
+  .compare-card h4 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .compare-card p { margin: 0 0 6px; font-size: 12.5px; line-height: 1.62; color: var(--text-body); }
+  .compare-card p:last-child { margin-bottom: 0; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--text-muted); font-weight: 600; background: var(--surface-2); }
+  tr:last-child td { border-bottom: 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+  .foot { padding: 28px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+  @media (max-width: 860px) {
+    .spec-grid { grid-template-columns: 1fr; justify-items: center; }
+    .specimen { width: 100%; max-width: 430px; }
+    .single-phone-wrap { justify-content: center; }
+    .specimen-head, .specimen-note, .issue-box { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.8 4.8l1.7 1.7M17.5 17.5l1.7 1.7M2.8 12h2.4M18.8 12h2.4M4.8 19.2l1.7-1.7M17.5 6.5l1.7-1.7"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.3" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M9 21h6"/></symbol>
+</svg>
+
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 会话内会员门槛弹窗重设计<span>2026-12-21 · 方案 A 已确认 · 待 union 4409 后实施</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+    <button id="themeLight" type="button" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button id="langZh" type="button" aria-pressed="true">中文</button>
+    <button id="langEn" type="button" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Size</span>
+  <div class="seg" role="group" aria-label="Size">
+    <button id="size375" type="button" aria-pressed="true">375×812</button>
+    <button id="size390" type="button" aria-pressed="false">390×844</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">弹窗只解释门槛，购买与恢复回到会员页。</span><span class="en">Explain the gate; keep purchase and restore on the membership page.</span></h1>
+    <p class="zh">用户指出：FREE 用户发图/语音被拦截时，弹窗直接给出「订阅 — $359.99」「恢复购买」「暂不」。推荐方案 A 把弹窗改成纯说明 + 主 CTA「查看会员方案」跳转 Settings → Membership 详情页，移除直接年度下单、价格、恢复购买与商品预加载；年度/季度选择、地址绑定说明、条款/隐私、恢复与管理统一只在会员页出现。Android 当前无 Play Billing，同弹窗同文案但只保留「关闭」。</p>
+    <p class="en">The user flagged that when a FREE user is blocked from sending a photo or voice message, the modal offers “Subscribe — $359.99”, “Restore purchases”, and “Not now”. Plan A turns the modal into an explanation plus a primary “View membership plans” CTA that opens Settings → Membership; direct annual checkout, price, Restore, and product prefetch are removed. Plan selection, address-binding note, terms/privacy, Restore and Manage live only on the membership page. Android has no Play Billing today, so it gets the same dialog and copy with a single Close button.</p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>375×812</strong> / <strong>390×844</strong></span>
+      <span class="meta-chip"><span class="zh">浅色 / 深色</span><span class="en">Light / Dark</span></span>
+      <span class="meta-chip"><span class="zh">中文 / English</span><span class="en">English / 中文</span></span>
+      <span class="meta-chip"><span class="zh">共享 UI · iOS / Android 同一弹窗</span><span class="en">Shared UI · one dialog for iOS / Android</span></span>
+      <span class="meta-chip"><span class="zh">方案 A 已确认（主 PM 审阅通过，用户全权委托）</span><span class="en">Plan A confirmed (PM-approved for the user)</span></span>
+    </div>
+  </section>
+
+  <section class="section" id="compare">
+    <h2><span class="zh">1 · 现状 vs 推荐方案 A（iOS，FREE 被拦截）</span><span class="en">1 · Current vs recommended Plan A (iOS, FREE gate)</span></h2>
+    <p class="lede"><span class="zh">现状把年度直购、恢复购买和自动续订条款都塞进门槛弹窗，绕过季度方案、地址绑定说明与条款入口，也与既有「升级统一走 Settings → Membership」口径冲突。方案 A 只解释为什么被拦，并把用户送到唯一交易主面。</span><span class="en">The current gate bundles annual checkout, Restore and auto-renewal terms into the blocking modal — bypassing the quarterly plan, address-binding note and terms entry, and contradicting the existing “upgrade through Settings → Membership” rule. Plan A only explains the block and sends the user to the single transaction surface.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag warn">Current · 问题</span><h3><span class="zh">现状：弹窗直接年度订阅</span><span class="en">Current: direct annual checkout in the modal</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar">
+            <button class="back-btn" type="button" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button>
+            <div class="appbar-meta"><h1>Otis 0346</h1></div>
+            <span class="appbar-icon"><svg class="ic"><use href="#i-more"/></svg></span>
+          </div>
+          <div class="chat-body" aria-hidden="true">
+            <span class="chat-day"><span class="zh">今天 10:03</span><span class="en">Today 10:03</span></span>
+            <div class="bubble in"><span class="zh">我到车站了。</span><span class="en">I’m at the station.</span></div>
+            <div class="bubble out"><span class="zh">发张照片给你看。</span><span class="en">I’ll send you a photo.</span><small>10:04</small></div>
+          </div>
+          <div class="composer" aria-hidden="true">
+            <span class="compose-circle"><svg class="ic"><use href="#i-plus"/></svg><span class="member-dot"></span></span>
+            <span class="compose-pill"><span class="zh">消息</span><span class="en">Message</span><span class="mic"><svg class="ic"><use href="#i-mic"/></svg></span></span>
+          </div>
+          <div class="modal-wrap">
+            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="cur-title">
+              <h2 id="cur-title"><span class="zh">需要会员</span><span class="en">Membership required</span></h2>
+              <p><span class="zh">发送图片或语音消息需要会员。会员为自动续订订阅，可在 App Store 或 Google Play 订阅设置中管理或取消；取消后当前已付费周期内仍可继续使用。</span><span class="en">Sending photos or voice messages requires membership. Membership is an auto-renewing subscription; manage or cancel it in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.</span></p>
+              <div class="dialog-actions">
+                <button class="primary" type="button"><span class="zh">订阅 — $359.99</span><span class="en">Subscribe — $359.99</span></button>
+                <button class="secondary" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+                <button class="secondary" type="button"><span class="zh">暂不</span><span class="en">Not now</span></button>
+              </div>
+            </div>
+          </div>
+        </div></div></div>
+        <div class="issue-box">
+          <h4><span class="zh">问题清单</span><span class="en">Issues</span></h4>
+          <ol>
+            <li><span class="zh"><strong>绕过套餐选择</strong>（P1）：只售年度 $359.99，详情页的季度 $105.99 完全不可见、不可选。</span><span class="en"><strong>Bypasses plan choice</strong> (P1): sells annual at $359.99 only; the quarterly $105.99 plan on the detail page is invisible and unselectable.</span></li>
+            <li><span class="zh"><strong>绕过购买上下文</strong>（P1）：无地址绑定说明；<code>ChatScreen</code> 未传 <code>onOpenDoc</code>，条款/隐私实际不显示。</span><span class="en"><strong>Bypasses purchase context</strong> (P1): no address-binding note; <code>ChatScreen</code> does not pass <code>onOpenDoc</code>, so terms/privacy are not actually shown.</span></li>
+            <li><span class="zh"><strong>重复的交易入口</strong>（P1）：弹窗与会员页各自处理订阅、恢复、确认中与失败；且与「升级统一走 Settings → Membership」的既有口径冲突。</span><span class="en"><strong>Duplicated transaction surface</strong> (P1): the modal and membership page each own purchase/restore/confirming/failure logic, contradicting the existing “upgrade through Settings → Membership” rule.</span></li>
+            <li><span class="zh"><strong>拦截即推销</strong>（P2）：用户正要发图/语音时，第一按钮就是带价格的年度订阅；管理订阅却只在会员页/系统页。</span><span class="en"><strong>Upsell at the gate</strong> (P2): while the user is trying to send, the first button is a priced annual subscription; Manage only exists on the membership/system page.</span></li>
+          </ol>
+        </div>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Recommended · A</span><h3><span class="zh">推荐方案 A：说明 + 查看会员方案</span><span class="en">Recommended Plan A: explain + view plans</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar">
+            <button class="back-btn" type="button" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button>
+            <div class="appbar-meta"><h1>Otis 0346</h1></div>
+            <span class="appbar-icon"><svg class="ic"><use href="#i-more"/></svg></span>
+          </div>
+          <div class="chat-body" aria-hidden="true">
+            <span class="chat-day"><span class="zh">今天 10:03</span><span class="en">Today 10:03</span></span>
+            <div class="bubble in"><span class="zh">我到车站了。</span><span class="en">I’m at the station.</span></div>
+            <div class="bubble out"><span class="zh">发张照片给你看。</span><span class="en">I’ll send you a photo.</span><small>10:04</small></div>
+          </div>
+          <div class="composer" aria-hidden="true">
+            <span class="compose-circle"><svg class="ic"><use href="#i-plus"/></svg><span class="member-dot"></span></span>
+            <span class="compose-pill"><span class="zh">消息</span><span class="en">Message</span><span class="mic"><svg class="ic"><use href="#i-mic"/></svg></span></span>
+          </div>
+          <div class="modal-wrap">
+            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rec-title">
+              <h2 id="rec-title"><span class="zh">需要 Plus 会员</span><span class="en">Plus membership required</span></h2>
+              <p><span class="zh">接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。</span><span class="en">Receiving messages and sending text are always free. Sending photos or voice messages requires Plus membership.</span></p>
+              <p class="dialog-note"><span class="zh">可在会员页选择方案或恢复购买。</span><span class="en">Choose a plan or restore purchases on the membership page.</span></p>
+              <div class="dialog-actions">
+                <button class="primary" type="button"><span class="zh">查看会员方案</span><span class="en">View membership plans</span></button>
+                <button class="secondary" type="button"><span class="zh">暂不</span><span class="en">Not now</span></button>
+              </div>
+            </div>
+          </div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh"><strong>主 CTA 行为：</strong>先关闭弹窗（`onClose`）→ 切到设置 Tab → 直达会员页（见下方）；不 pop 会话栈，草稿与滚动保留。实现桥接沿用跨 Tab token 模式：`ChatScreen.onOpenMembership` → `AppTabs` 递增 `membershipEntry` token + `activateTab("settings")` → `SettingsScreen` effect `setPage("membership")`；不 bump `settingsKey`、不 push/pop Chats 栈。次按钮/遮罩/系统返回只关闭并留在会话。弹窗不再有价格、订阅、恢复、条款、商品预加载或购买错误提示。</span><span class="en"><strong>Primary CTA:</strong> close the modal first (`onClose`) → switch to the Settings tab → open the membership page (below); the chat stack is not popped, preserving draft and scroll. The bridge mirrors the existing cross-tab token pattern: `ChatScreen.onOpenMembership` → `AppTabs` bumps `membershipEntry` token + `activateTab("settings")` → `SettingsScreen` effect `setPage("membership")`; no `settingsKey` bump, no Chats push/pop. Secondary/scrim/back just close and stay in chat. The modal no longer has price, Subscribe, Restore, terms, product prefetch, or purchase-error copy.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="flow">
+    <h2><span class="zh">2 · 跳转后的会员页（既有 v4 方案 A，不改）与 Android 对齐态</span><span class="en">2 · Destination membership page (existing v4 Plan A, unchanged) and Android parity</span></h2>
+    <p class="lede"><span class="zh">左：点击「查看会员方案」后进入已 PASS 的会员页 v4 FREE 态——方案选择、地址绑定说明、恢复购买、条款/隐私都在这里，弹窗不再重复。右：Android 当前无购买通道（未接入 Play Billing），使用同一说明弹窗与文案，但不显示购买 CTA，只保留「关闭」；未来接入后直接启用同一主 CTA。</span><span class="en">Left: after “View membership plans”, the user lands on the already-passed v4 FREE membership page — plan selection, address-binding note, Restore, and terms/privacy all live here, with no duplication in the modal. Right: Android has no purchase channel yet (no Play Billing), so it shares the dialog and copy but shows no purchase CTA — only Close; the same CTA switches on once billing ships.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Destination · v4</span><h3><span class="zh">会员页 FREE（既有 v4 方案 A）</span><span class="en">Membership page FREE (existing v4 Plan A)</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row">
+                  <span class="m-badge">FREE</span>
+                  <span class="m-status"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span>
+                </div>
+                <h2 class="m-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+                <p class="m-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
+              </div>
+              <h3 class="m-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
+              <p class="m-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can’t be used.</span></p>
+              <div class="m-plans" role="radiogroup" aria-label="Plan">
+                <div class="m-plan selected">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="m-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span><span class="m-plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span></span>
+                  <span class="m-price">$359.99<span class="zh"> / 年</span><span class="en"> / year</span></span>
+                </div>
+                <div class="m-plan">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span><span class="m-plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span></span>
+                  <span class="m-price">$105.99<span class="zh"> / 3 个月</span><span class="en"> / 3 months</span></span>
+                </div>
+              </div>
+              <button class="m-primary" type="button"><span class="zh">订阅 — $359.99</span><span class="en">Subscribe — $359.99</span></button>
+              <div class="m-actions">
+                <button class="m-restore" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+                <p class="m-restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+              </div>
+              <p class="m-auto"><span class="zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</span><span class="en">Auto-renews each period unless cancelled in App Store settings; cancelling keeps access until the end of the paid period.</span></p>
+              <p class="m-links"><u><span class="zh">服务条款</span><span class="en">Terms</span></u><span aria-hidden="true">·</span><u><span class="zh">隐私政策</span><span class="en">Privacy</span></u></p>
+            </div>
+          </div>
+          <div class="tabbar">
+            <span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span>
+            <span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span>
+          </div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh"><strong>返回：</strong>会员页返回箭头/系统返回 → 设置根页；点「聊天」Tab → 原会话（栈与草稿保留）。订阅/恢复/管理/确认中/失败全在会员页既有流程内完成；成功后回会话可发送，未订阅再点媒体入口会重新打开同一说明弹窗。</span><span class="en"><strong>Back:</strong> the membership back arrow/system back returns to Settings root; the Chats tab returns to the original chat with stack and draft preserved. Subscribe/Restore/Manage/confirming/failure run in the existing membership page flow; after success media can be sent, otherwise tapping the gate again reopens the same dialog.</span></p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">Android · 当前</span><h3><span class="zh">同一弹窗，无购买 CTA，单一「关闭」</span><span class="en">Same dialog, no purchase CTA, single Close</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar">
+            <button class="back-btn" type="button" aria-label="Back"><svg class="ic"><use href="#i-back"/></svg></button>
+            <div class="appbar-meta"><h1>Otis 0346</h1></div>
+            <span class="appbar-icon"><svg class="ic"><use href="#i-more"/></svg></span>
+          </div>
+          <div class="chat-body" aria-hidden="true">
+            <span class="chat-day"><span class="zh">今天 10:03</span><span class="en">Today 10:03</span></span>
+            <div class="bubble in"><span class="zh">我到车站了。</span><span class="en">I’m at the station.</span></div>
+            <div class="bubble out"><span class="zh">发张照片给你看。</span><span class="en">I’ll send you a photo.</span><small>10:04</small></div>
+          </div>
+          <div class="composer" aria-hidden="true">
+            <span class="compose-circle"><svg class="ic"><use href="#i-plus"/></svg><span class="member-dot"></span></span>
+            <span class="compose-pill"><span class="zh">消息</span><span class="en">Message</span><span class="mic"><svg class="ic"><use href="#i-mic"/></svg></span></span>
+          </div>
+          <div class="modal-wrap">
+            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="android-title">
+              <h2 id="android-title"><span class="zh">需要 Plus 会员</span><span class="en">Plus membership required</span></h2>
+              <p><span class="zh">接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。</span><span class="en">Receiving messages and sending text are always free. Sending photos or voice messages requires Plus membership.</span></p>
+              <p class="dialog-note"><span class="zh">会员由 Google Play 管理；本设备仅显示当前状态。</span><span class="en">Membership is managed in Google Play. This device shows the current status only.</span></p>
+              <div class="dialog-actions">
+                <button class="secondary" type="button"><span class="zh">关闭</span><span class="en">Close</span></button>
+              </div>
+            </div>
+          </div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh"><strong>为什么没有「查看会员方案」：</strong>Android 当前无 Play Billing（<code>canPurchaseMembership</code> 仅 iOS 为真），会员页 FREE 也仅有平台说明、没有方案或购买按钮。给 CTA 只会把用户送到没有下一步的页面，因此同弹窗同文案、无 CTA、无恢复/价格，用既有 <code>androidNote</code> 说明；旧「媒体功能仅限会员」inline notice 收掉。Play Billing 接入后仅打开 CTA 开关即可复用。</span><span class="en"><strong>Why no “View membership plans”:</strong> Android has no Play Billing yet (<code>canPurchaseMembership</code> is iOS-only), and its FREE membership page shows only a platform note with no plans or purchase controls. A CTA would dead-end there, so Android shares the dialog and copy with no CTA, no Restore, no price, and the existing <code>androidNote</code>; the old “Media is for members” inline notice is retired. Once Play Billing ships, only the CTA switch changes.</span></p>
+      </article>
+    </div>
+    <p class="specimen-note"><span class="zh"><strong>导航衔接（实现约定）：</strong><code>AppTabs</code> 新增 <code>membershipEntry: { token } | null</code> 桥接（参照既有 <code>accountEntry</code>）：<code>openMembershipFromChat()</code> 清 <code>accountEntry</code>、递增 token、<code>activateTab("settings")</code>，不 push/pop Chats 栈、不 bump <code>settingsKey</code>；<code>SettingsScreen</code> 收到新 token 时清理瞬时认证/错误状态并 <code>setPage("membership")</code>；手动切 Tab（<code>openTab</code>）清 <code>membershipEntry</code>。会员页返回箭头与系统返回按既有 <code>settingsBackAction</code> 回设置根页；切回「聊天」Tab 回原会话，草稿/滚动保留；同一会话可重复触发进入。</span><span class="en"><strong>Navigation bridge (implementation contract):</strong> <code>AppTabs</code> adds a <code>membershipEntry: { token } | null</code> bridge (mirroring the existing <code>accountEntry</code>): <code>openMembershipFromChat()</code> clears <code>accountEntry</code>, bumps the token, and calls <code>activateTab("settings")</code> without pushing/popping the Chats stack or bumping <code>settingsKey</code>; <code>SettingsScreen</code> reacts to a new token by clearing transient auth/error state and calling <code>setPage("membership")</code>; manual tab switches (<code>openTab</code>) clear <code>membershipEntry</code>. Back arrow/system back return to Settings root via existing <code>settingsBackAction</code>; switching back to the Chats tab returns to the original chat with draft/scroll preserved; repeated entries work via token increments.</span></p>
+    <p class="specimen-note"><span class="zh"><strong>架构师复核必须落实（焦点 / token / CTA）：</strong>CTA 路径置 <code>skipRestoreRef</code> 跳过 opener 恢复，并由 <code>SettingsScreen</code> 把焦点移到会员页标题/返回或页面容器；仅暂不/遮罩/Esc/系统返回恢复原触发按钮。<code>openTab</code> 无条件清 <code>membershipEntry</code>（含重复点 Settings 重挂载），<code>openShareAddress</code> 同步清 <code>membershipEntry</code>，与 <code>accountEntry</code> 互斥；<code>SettingsScreen</code> 记录已消费 token 防重挂载重放。打开时捕获初始已 PLUS 标志：已 PLUS 不自动关，非 PLUS（含 CHECKING/CHECK_FAILED/PROCESSING/FREE）后变 PLUS 才自动关；FREE CTA 仅 <code>canViewPlans &amp;&amp; onOpenMembership</code>，PROCESSING/PLUS「查看会员状态」只需 <code>onOpenMembership</code>（不被 <code>canViewPlans</code> 误挡）。弹窗内不得调用 <code>purchase/restore/loadProducts/productsView</code>；移除 <code>paywallRestore</code>、<code>chat.membersOnlyTitle/Body</code>，保留 <code>membersOnlyShort</code>。</span><span class="en"><strong>Architect must-haves (focus / token / CTA):</strong> the CTA path sets <code>skipRestoreRef</code> to skip opener restoration, and <code>SettingsScreen</code> focuses the membership page title/back or page container; only Not now/scrim/Esc/system back restore the original trigger. <code>openTab</code> unconditionally clears <code>membershipEntry</code> (including a Settings re-tap remount), <code>openShareAddress</code> also clears <code>membershipEntry</code> symmetrically with <code>accountEntry</code>; <code>SettingsScreen</code> tracks the consumed token to prevent remount replays. Capture the initial PLUS flag on open: already-PLUS never auto-closes; non-PLUS (CHECKING/CHECK_FAILED/PROCESSING/FREE) to PLUS auto-closes. FREE CTA requires <code>canViewPlans &amp;&amp; onOpenMembership</code>; PROCESSING/PLUS “View membership status” requires only <code>onOpenMembership</code> (never blocked by <code>canViewPlans</code>). The dialog never calls <code>purchase/restore/loadProducts/productsView</code>; remove <code>paywallRestore</code> and <code>chat.membersOnlyTitle/Body</code>, keep <code>membersOnlyShort</code>.</span></p>
+  </section>
+
+  <section class="section" id="copy">
+    <h2><span class="zh">3 · 文案、状态与方案对比</span><span class="en">3 · Copy, states, and plan comparison</span></h2>
+    <p class="lede"><span class="zh">标题与正文使用 v4 会员页一致的「Plus 会员 / 接收消息 / 发送文字 / 发送图片或语音消息」用词；从弹窗移除自动续订长条款与商店管理说明，这些留在会员页购买区。</span><span class="en">The title and body reuse v4 membership-page vocabulary — Plus membership, receiving messages, sending text, sending photos or voice messages. The long auto-renewal and store-management terms leave the modal and stay next to the purchase controls on the membership page.</span></p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th><span class="zh">键 / 场景</span><span class="en">Key / case</span></th><th>简体中文</th><th>English</th><th><span class="zh">处理</span><span class="en">Change</span></th></tr></thead>
+        <tbody>
+          <tr><td><code>paywallTitle</code></td><td>需要 Plus 会员</td><td>Plus membership required</td><td><span class="zh">改值（原「需要会员」）</span><span class="en">Changed (was “Membership required”)</span></td></tr>
+          <tr><td><code>paywallBody</code></td><td>接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。</td><td>Receiving messages and sending text are always free. Sending photos or voice messages requires Plus membership.</td><td><span class="zh">改值（去掉自动续订/商店管理长句）</span><span class="en">Changed (drops auto-renew/store-management sentences)</span></td></tr>
+          <tr><td><code>paywallViewPlans</code></td><td>查看会员方案</td><td>View membership plans</td><td><span class="zh">新增：仅当平台可展示方案（当前 iOS）</span><span class="en">New: only where plans are available (iOS today)</span></td></tr>
+          <tr><td><code>paywallViewStatus</code></td><td>查看会员状态</td><td>View membership status</td><td><span class="zh">新增：非 FREE 只读状态/异常</span><span class="en">New: non-FREE read-only/anomaly states</span></td></tr>
+          <tr><td><code>paywallRedirectNote</code></td><td>可在会员页选择方案或恢复购买。</td><td>Choose a plan or restore purchases on the membership page.</td><td><span class="zh">新增：仅与主 CTA 同时显示</span><span class="en">New: shown only with the primary CTA</span></td></tr>
+          <tr><td><code>paywallNotNow</code></td><td>暂不</td><td>Not now</td><td><span class="zh">保留</span><span class="en">Kept</span></td></tr>
+          <tr><td><code>paywallRestore</code></td><td>—</td><td>—</td><td><span class="zh">移除：恢复购买只在会员页（<code>restore</code> 键）</span><span class="en">Removed: Restore lives on membership page only (<code>restore</code>)</span></td></tr>
+          <tr><td><code>androidNote</code></td><td>会员由 Google Play 管理；本设备仅显示当前状态。</td><td>Membership is managed in Google Play. This device shows the current status only.</td><td><span class="zh">复用既有键，不改值（Android 弹窗底部说明）</span><span class="en">Existing key reused unchanged (Android note)</span></td></tr>
+          <tr><td><code>chat.membersOnlyTitle / Body</code></td><td>媒体功能仅限会员 / 当前账号暂时无法发送图片或语音，文字消息不受影响。</td><td>Media is for members / This build can’t send photos or voice messages for this account. Text messages still work.</td><td><span class="zh">统一弹窗后移除；<code>membersOnlyShort</code> 保留</span><span class="en">Retired after unifying on the dialog; <code>membersOnlyShort</code> kept</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="compare-grid" style="margin-top:16px">
+      <div class="compare-card recommended">
+        <h4><span class="zh">方案 A · 说明 + 导航</span><span class="en">Plan A · explain + route</span><span class="specimen-tag signal">推荐</span></h4>
+        <p><span class="zh">弹窗只解释门槛；主 CTA「查看会员方案」跳会员页；次按钮「暂不」；无价格/恢复/直购。</span><span class="en">Modal explains the gate; primary “View membership plans” opens the membership page; secondary “Not now”; no price, Restore, or direct checkout.</span></p>
+        <p><span class="zh">一个交易主面，购买前上下文完整；Android 同弹窗无 CTA。</span><span class="en">One transaction home with full pre-purchase context; Android shares the dialog without a CTA.</span></p>
+      </div>
+      <div class="compare-card">
+        <h4><span class="zh">方案 B · 混合（保留恢复链接）</span><span class="en">Plan B · hybrid (keep Restore link)</span></h4>
+        <p><span class="zh">主 CTA 不变，底部加「已订阅？恢复购买」文字入口，仍在弹窗调用 <code>restore()</code>。</span><span class="en">Same primary CTA, plus a text link “Already subscribed? Restore purchases” that still calls <code>restore()</code> in the modal.</span></p>
+        <p><span class="zh">少一跳但恢复仍有两处入口和一套弹窗状态机；不推荐。</span><span class="en">One tap faster for returning users, but Restore stays duplicated with its own modal state machine; not recommended.</span></p>
+      </div>
+      <div class="compare-card">
+        <h4><span class="zh">方案 C / D · 保留直购或塞进迷你会员页</span><span class="en">Plan C / D · keep checkout or embed mini page</span></h4>
+        <p><span class="zh">C 只加一句「其他方案见会员页」，仍一键年度下单；D 在弹窗塞入两档方案、地址说明与条款链接。</span><span class="en">C adds a line mentioning other plans but still one-tap annual; D embeds both plans, address note and terms links into the modal.</span></p>
+        <p><span class="zh">C 没解决问题；D 与详情页高度重复、弹窗变长且仍在拦截时推销，均不推荐。</span><span class="en">C solves nothing; D duplicates the detail page, makes the modal scroll, and still upsells at the gate. Neither is recommended.</span></p>
+      </div>
+    </div>
+    <p class="specimen-note"><span class="zh"><strong>只读异常态：</strong><code>CHECKING</code> / <code>CHECK_FAILED</code> 保留既有状态行与「重试」，底部仅「暂不」；<code>PROCESSING</code> / <code>PLUS</code> 保留既有只读提示，主按钮为「查看会员状态」→ 会员页（只需 <code>onOpenMembership</code>，不受 <code>canViewPlans</code> 限制）、次按钮「暂不」；仅当<strong>打开时不是 PLUS、打开期间权威状态变为 PLUS</strong> 时自动关闭，打开时已是 PLUS 则保持只读状态页。购买/恢复/确认中自动关闭等旧逻辑随直购一并移除。</span><span class="en"><strong>Read-only edge states:</strong> <code>CHECKING</code> / <code>CHECK_FAILED</code> keep the status line and Try again, with only “Not now” below; <code>PROCESSING</code> / <code>PLUS</code> keep read-only notices with “View membership status” → membership page and “Not now”. Auto-close happens only when opened in a non-PLUS state and the authoritative state becomes PLUS while open; opening while already PLUS keeps the read-only status page. Purchase/Restore/confirming auto-close logic is removed with checkout.</span></p>
+  </section>
+
+  <section class="section" id="decisions">
+    <h2><span class="zh">4 · 已确认（主 PM 审阅通过，方案 A 终稿，2026-12-21）</span><span class="en">4 · Confirmed (PM-approved Plan A final, 2026-12-21)</span></h2>
+    <p class="lede"><span class="zh">以下三项主 PM 已审阅通过（用户已全权委托），按方案 A 终稿执行；<code>membership-hifi-20261220.md</code>、<code>ui.md</code>、<code>prototype.md</code> 对应条目已同步。</span><span class="en">All three items are PM-approved for the user and execute as Plan A final; corresponding entries in <code>membership-hifi-20261220.md</code>, <code>ui.md</code>, and <code>prototype.md</code> are synced.</span></p>
+    <div class="decision-grid">
+      <div class="decision-card">
+        <div class="q">Q1 · <span class="zh">已确认 · 方案 A</span><span class="en">Confirmed · Plan A</span></div>
+        <h4><span class="zh">采用方案 A（说明 + 跳会员页）？</span><span class="en">Adopt Plan A (explain + route to membership page)?</span></h4>
+        <p><span class="zh"><strong>已确认：方案 A</strong>：移除弹窗内「订阅 — $359.99」与「恢复购买」；主按钮「查看会员方案」关闭弹窗并跳 Settings → Membership；次按钮「暂不」。备选 B 保留「已订阅？恢复购买」文字链接；C 保留年度直购不推荐。</span><span class="en"><strong>Confirmed: Plan A</strong>: remove “Subscribe — $359.99” and Restore from the modal; primary “View membership plans” closes the modal and opens Settings → Membership; secondary “Not now”. Alternative B keeps a Restore text link; C keeps direct annual checkout (not recommended).</span></p>
+      </div>
+      <div class="decision-card">
+        <div class="q">Q2 · <span class="zh">已确认 · 文案与键</span><span class="en">Confirmed · copy &amp; keys</span></div>
+        <h4><span class="zh">标题 / 正文 / 按钮文案与 i18n 键</span><span class="en">Title / body / button copy and i18n keys</span></h4>
+        <p><span class="zh"><strong>已确认</strong>：标题「需要 Plus 会员 / Plus membership required」；正文「接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。」；主按钮「查看会员方案 / View membership plans」+ 引导小字「可在会员页选择方案或恢复购买。」；次按钮「暂不 / Not now」。新增 <code>paywallViewPlans</code>、<code>paywallViewStatus</code>、<code>paywallRedirectNote</code>；改 <code>paywallTitle</code> / <code>paywallBody</code>；移除 <code>paywallRestore</code> 与 <code>chat.membersOnlyTitle/Body</code>（保留 <code>membersOnlyShort</code>）。</span><span class="en"><strong>Confirmed</strong>: title “Plus membership required”; body “Receiving messages and sending text are always free. Sending photos or voice messages requires Plus membership.”; primary “View membership plans” + note “Choose a plan or restore purchases on the membership page.”; secondary “Not now”. Add <code>paywallViewPlans</code>, <code>paywallViewStatus</code>, <code>paywallRedirectNote</code>; change <code>paywallTitle</code> / <code>paywallBody</code>; remove <code>paywallRestore</code> and <code>chat.membersOnlyTitle/Body</code> (keep <code>membersOnlyShort</code>).</span></p>
+      </div>
+      <div class="decision-card">
+        <div class="q">Q3 · <span class="zh">已确认 · 统一说明弹窗</span><span class="en">Confirmed · shared dialog</span></div>
+        <h4><span class="zh">Android / 非购买平台如何统一？</span><span class="en">How to align Android / non-purchase platforms?</span></h4>
+        <p><span class="zh"><strong>已确认</strong>：共用同一说明弹窗与文案，Android 显示既有 <code>androidNote</code> + 单一「关闭」，FREE 拦截态不显示购买 CTA/恢复/价格/跳会员页；旧「媒体功能仅限会员」inline notice 收掉；未来 Play Billing 接入后通过 <code>canViewPlans</code> 直接启用同一主 CTA。备选：暂保留 inline notice 仅同步文案。</span><span class="en"><strong>Confirmed</strong>: share the same dialog and copy; Android shows the existing <code>androidNote</code> plus a single Close, with no purchase CTA, Restore, price, or membership-page link in the FREE gate; retire the old “Media is for members” inline notice; enable the same CTA via <code>canViewPlans</code> when Play Billing ships. Alternative: keep the inline notice for now and only align copy.</span></p>
+      </div>
+    </div>
+    <p class="specimen-note"><span class="zh"><strong>实现排期与约束：</strong>与导出恢复短语优化一起排在 union 4409 共享 UI 批完成并评审后，由单一共享 UI 实现者串行实施；<code>membershipI18n.ts</code>、<code>membership.css</code> 及相关 tests 含 <strong>0.3.47 未提交改动，必须保留</strong>；改动后跑全量 UI 测试并送 bob/Rhea 复核；不动 <code>MembershipPage.tsx</code> / <code>membershipPurchase.ts</code> / <code>membershipState.ts</code> 逻辑（除非评审确需）。</span><span class="en"><strong>Implementation schedule &amp; constraints:</strong> queued together with the recovery-phrase redesign after the union 4409 shared-UI batch completes and is reviewed, implemented serially by one shared-UI owner; <code>membershipI18n.ts</code>, <code>membership.css</code>, and related tests contain <strong>uncommitted 0.3.47 changes that must be preserved</strong>; after edits run the full UI test suite and send to bob/Rhea for review; do not change <code>MembershipPage.tsx</code> / <code>membershipPurchase.ts</code> / <code>membershipState.ts</code> logic unless review requires it.</span></p>
+  </section>
+
+  <footer class="foot">
+    <div class="zh">配套终稿：<code>docs/design/membership-paywall-review-20261221.md</code> · 会员页 v4 规格：<code>docs/design/membership-hifi-20261220.md</code> · 方案 A 已确认（主 PM 审阅通过，用户全权委托）；待 union 4409 后由单一共享 UI 实现者实施；只设计不改代码，不改变已 PASS 的会员页 v4 交易逻辑。</div>
+    <div class="en">Final proposal: <code>docs/design/membership-paywall-review-20261221.md</code> · v4 membership spec: <code>docs/design/membership-hifi-20261220.md</code> · Plan A confirmed (PM-approved for the user); implementation queued after union 4409 by one shared-UI owner; design only with no implementation code and no change to the passed v4 transaction logic.</div>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const $ = (id) => document.getElementById(id);
+  function press(ids, active) {
+    ids.forEach((id) => $(id).setAttribute("aria-pressed", String(id === active)));
+  }
+  $("themeDark").addEventListener("click", () => { html.dataset.theme = "dark"; press(["themeDark", "themeLight"], "themeDark"); });
+  $("themeLight").addEventListener("click", () => { html.dataset.theme = "light"; press(["themeDark", "themeLight"], "themeLight"); });
+  $("langZh").addEventListener("click", () => { html.dataset.lang = "zh"; html.lang = "zh-Hans"; press(["langZh", "langEn"], "langZh"); });
+  $("langEn").addEventListener("click", () => { html.dataset.lang = "en"; html.lang = "en"; press(["langZh", "langEn"], "langEn"); });
+  $("size375").addEventListener("click", () => { html.dataset.size = "375"; press(["size375", "size390"], "size375"); });
+  $("size390").addEventListener("click", () => { html.dataset.size = "390"; press(["size375", "size390"], "size390"); });
+
+  const params = new URLSearchParams(location.search);
+  const pick = (key, value, id) => { if (params.get(key) === value) $(id).click(); };
+  pick("theme", "light", "themeLight");
+  pick("theme", "dark", "themeDark");
+  pick("lang", "en", "langEn");
+  pick("lang", "zh", "langZh");
+  pick("size", "390", "size390");
+  pick("size", "375", "size375");
+})();
+</script>
+</body>
+</html>

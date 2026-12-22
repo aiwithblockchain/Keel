@@ -220,29 +220,44 @@ fn own_address(harness: &Harness) -> String {
     harness.vault.chat_address().expect("own address")
 }
 
-async fn login(harness: &Harness) {
-    let challenge = json!({
+fn login_challenge_response() -> Vec<u8> {
+    json!({
         "challengeId": "challenge-1",
         "challenge": http::base64url_encode(&[0x5A; 32]),
         "iat": 1_700_000_000u64,
         "expiresAt": FAR_FUTURE,
         "purpose": "login",
-    });
-    let credentials = json!({
-        "address": own_address(harness),
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn login_credentials_response(address: &str) -> Vec<u8> {
+    json!({
+        "address": address,
         "accessToken": "access-1",
         "accessExpiresAt": FAR_FUTURE,
         "refreshToken": "refresh-1",
         "refreshExpiresAt": FAR_FUTURE,
         "isNewAccount": false,
-    });
-    harness.mock.push(200, challenge.to_string().into_bytes());
-    harness.mock.push(200, credentials.to_string().into_bytes());
+    })
+    .to_string()
+    .into_bytes()
+}
+
+async fn login_service(harness: &Harness, service: &MessagingService) {
+    harness.mock.push(200, login_challenge_response());
     harness
-        .service
+        .mock
+        .push(200, login_credentials_response(&own_address(harness)));
+    service
         .session_login(keel_contracts::messaging::SessionLoginRequest {})
         .await
         .expect("login");
+}
+
+async fn login(harness: &Harness) {
+    login_service(harness, &harness.service).await;
 }
 
 fn accepted(server_seq: u64) -> impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static {
@@ -2434,6 +2449,136 @@ async fn lock_clears_only_the_kernel_media_subtree() {
 }
 
 #[tokio::test]
+async fn session_invalidated_lock_clears_session_and_views_but_keeps_local_data() {
+    let harness = harness("session-invalidated-lock", true);
+    login(&harness).await;
+    set_message_expiry(&harness, Some(0));
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(7));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "keep me"))
+        .await
+        .expect("send");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO inbound_quarantine \
+                 (id, server_seq, frame, reason, created_at) \
+                 VALUES ('q', 1, X'00', 'bad', 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("seed quarantine");
+    let media_dir = harness._dir.path().join("media-objects");
+    std::fs::create_dir_all(&media_dir).expect("media dir");
+    let ciphertext = media_dir.join("cipher.bin");
+    std::fs::write(&ciphertext, b"ciphertext").expect("write ciphertext");
+    let shell_draft = harness._dir.path().join("media-tmp/shell/drafts/draft.txt");
+    std::fs::create_dir_all(shell_draft.parent().expect("draft parent")).expect("draft dir");
+    std::fs::write(&shell_draft, b"draft").expect("write draft");
+    let kernel_temp = harness.service.media_temp_dir.join("view-a");
+    std::fs::write(&kernel_temp, b"plaintext").expect("write temp");
+    harness
+        .service
+        .media_handles
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert("m1".to_owned(), kernel_temp.clone());
+    harness
+        .service
+        .record_ws_status(keel_contracts::events::WsStatusPayload {
+            state: keel_contracts::events::WsConnectionState::Connected,
+            attempt: Some(1),
+            retry_in_ms: None,
+            close_code: None,
+        });
+    harness.vault.push_store().set_registered(true);
+    assert!(harness.service.session_status().expect("status").logged_in);
+    let events_before = harness.events.events().len();
+    let epoch_before = harness.gate.epoch();
+    let session_epoch_before = harness.service.session_epoch();
+
+    let (status, was_unlocked) = harness
+        .vault
+        .lock_session_invalidated()
+        .expect("session-invalidated lock");
+
+    assert_eq!(status.state, keel_contracts::vault::VaultState::Locked);
+    assert!(was_unlocked);
+    assert!(!harness.vault.network_enabled());
+    assert_eq!(harness.gate.epoch(), epoch_before + 1);
+    assert!(harness.service.session_epoch() > session_epoch_before);
+    assert!(!harness.service.db().is_open());
+    assert!(
+        harness
+            .service
+            .tokens()
+            .load()
+            .expect("token load")
+            .is_none()
+    );
+    assert!(harness.service.ws_status().is_none());
+    assert!(
+        harness
+            .service
+            .media_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    );
+    assert!(!kernel_temp.exists(), "kernel decrypted view is removed");
+    let session = harness.service.session_status().expect("status after lock");
+    assert!(!session.logged_in);
+    assert!(session.access_expires_at.is_none());
+    assert!(session.connection.is_none());
+    assert_eq!(
+        harness.events.events().len(),
+        events_before,
+        "the invalidation lock itself emits no event"
+    );
+
+    assert!(ciphertext.exists(), "media ciphertext is preserved");
+    assert!(shell_draft.exists(), "shell drafts are preserved");
+    assert!(
+        harness.vault.push_store().registered(),
+        "push state is preserved"
+    );
+    assert!(harness._dir.path().join("keystore.v1").exists());
+    assert_eq!(
+        harness
+            .service
+            .settings_store()
+            .settings_get()
+            .message_expiry_secs,
+        Some(0),
+        "settings are preserved"
+    );
+    let connection =
+        rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("reopen db");
+    let messages: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count messages");
+    assert_eq!(
+        messages, 1,
+        "session-invalidated lock must not run the NextLogin cleanup"
+    );
+    let quarantine: i64 = connection
+        .query_row("SELECT COUNT(*) FROM inbound_quarantine", [], |row| {
+            row.get(0)
+        })
+        .expect("count quarantine");
+    assert_eq!(quarantine, 0, "quarantined frames are cleared best-effort");
+}
+
+#[tokio::test]
 async fn an_undelivered_receipt_settles_a_row_already_marked_failed() {
     let harness = harness("receipt-failed-undelivered", true);
     login(&harness).await;
@@ -2988,10 +3133,52 @@ async fn a_failed_refresh_emits_a_logged_out_session_event() {
         .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
     let error = harness.service.recover_auth().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::AuthFailed);
-    match harness.events.events().last() {
-        Some(MessagingEvent::SessionUpdated(payload)) => assert!(!payload.logged_in),
-        other => panic!("expected logged-out session-updated, got {other:?}"),
-    }
+    let events = harness.events.events();
+    let status_at = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                MessagingEvent::WsStatus(payload)
+                    if payload.state == keel_contracts::events::WsConnectionState::Stopped
+                        && payload.close_code == Some(4401)
+            )
+        })
+        .expect("a stopped 4401 status");
+    let logout_at = events
+        .iter()
+        .position(|event| {
+            matches!(event, MessagingEvent::SessionUpdated(payload) if !payload.logged_in)
+        })
+        .expect("a logged-out session event");
+    assert!(
+        status_at < logout_at,
+        "ws-status stopped(4401) must precede session-updated (status {status_at}, logout {logout_at})"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                MessagingEvent::WsStatus(payload)
+                    if payload.state == keel_contracts::events::WsConnectionState::Stopped
+                        && payload.close_code == Some(4401)
+            ))
+            .count(),
+        1,
+        "stopped(4401) is published exactly once"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                matches!(event, MessagingEvent::SessionUpdated(payload) if !payload.logged_in)
+            })
+            .count(),
+        1,
+        "session-updated loggedIn:false is emitted exactly once"
+    );
+    assert!(!harness.service.session_status().expect("status").logged_in);
 }
 
 #[tokio::test]
@@ -8681,6 +8868,15 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
     let new_db = Arc::clone(service.db());
 
     assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        7,
+        "NewLogin open_ready must not clear messages before a verified login"
+    );
+    assert!(expired_events_in(&events.events()).is_empty());
+    harness.vault.network_enable().expect("enable network for login");
+    login_service(&harness, &service).await;
+
+    assert_eq!(
         message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
         7
     );
@@ -8841,6 +9037,270 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
         .collect();
     assert_eq!(keys.len(), 2);
     assert!(keys.contains(&"messageIds") && keys.contains(&"mediaIds"));
+}
+
+#[tokio::test]
+async fn lock_unlock_new_login_build_and_failed_logins_preserve_messages_until_verified_login() {
+    let harness = harness("nl-deferred-preserve", true);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(
+        &db,
+        "nl-deferred-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-deferred-2",
+        &peer,
+        rows::DIRECTION_IN,
+        2,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
+    let ciphertext_rel = "recv/nl-deferred-media.ct";
+    insert_nl_media(
+        &db,
+        "nl-deferred-2",
+        "nl-deferred-media",
+        &peer,
+        rows::DIRECTION_IN,
+        Some(ciphertext_rel),
+    );
+    let ciphertext_path = harness._dir.path().join("media-objects").join(ciphertext_rel);
+    std::fs::create_dir_all(ciphertext_path.parent().expect("parent")).expect("media dir");
+    std::fs::write(&ciphertext_path, b"ciphertext").expect("write ciphertext");
+    set_message_expiry(&harness, Some(0));
+
+    harness.vault.lock().expect("lock");
+    harness.vault.unlock(PASSWORD).expect("unlock");
+    harness.vault.network_enable().expect("enable network after unlock");
+    let events = Collector::new();
+    let service = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .expect("NewLogin after lock");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        2,
+        "unlock/NewLogin build keeps local messages before login"
+    );
+    assert!(ciphertext_path.exists());
+    assert!(expired_events_in(&events.events()).is_empty());
+
+    // No login (cancel), offline, 429 and verify failure all preserve rows.
+    harness.mock.push_error(TransportError::Offline);
+    let error = service
+        .session_login(keel_contracts::messaging::SessionLoginRequest {})
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    harness.mock.push_response(HttpResponse {
+        status: 429,
+        body: br#"{"error":{"code":"rate_limited"}}"#.to_vec(),
+        retry_after_ms: Some(500),
+    });
+    let error = service
+        .session_login(keel_contracts::messaging::SessionLoginRequest {})
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    harness.mock.push(200, login_challenge_response());
+    harness
+        .mock
+        .push(500, br#"{"error":{"code":"internal"}}"#.to_vec());
+    let error = service
+        .session_login(keel_contracts::messaging::SessionLoginRequest {})
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        2,
+        "failed logins never clear messages"
+    );
+    assert!(ciphertext_path.exists());
+    assert!(expired_events_in(&events.events()).is_empty());
+
+    // Cold start still preserves rows until a verified login.
+    service.db().close();
+    let cold_events = Collector::new();
+    let service = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&cold_events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .expect("cold NewLogin");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        2
+    );
+    login_service(&harness, &service).await;
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        2
+    );
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM media_objects"),
+        0
+    );
+    assert!(!ciphertext_path.exists(), "verified login runs boundary Phase B");
+    let expired = expired_events_in(&cold_events.events());
+    assert_eq!(expired.len(), 1);
+    let mut ids = expired[0].message_ids.clone();
+    ids.sort();
+    assert_eq!(
+        ids,
+        vec!["nl-deferred-1".to_owned(), "nl-deferred-2".to_owned()]
+    );
+
+    // A second successful login does not repeat the event for cleared rows.
+    login_service(&harness, &service).await;
+    assert_eq!(expired_events_in(&cold_events.events()).len(), 1);
+
+    // Explicit logout keeps the boundary semantics: a new row survives logout
+    // and is cleared only by the next verified login.
+    insert_nl_message(
+        service.db(),
+        "nl-after-logout",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        3,
+        1,
+        None,
+        None,
+        true,
+    );
+    service.session_logout().expect("logout");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        1
+    );
+    assert_eq!(expired_events_in(&cold_events.events()).len(), 1);
+    login_service(&harness, &service).await;
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0
+    );
+    let expired = expired_events_in(&cold_events.events());
+    assert_eq!(expired.len(), 2);
+    assert_eq!(expired[1].message_ids, vec!["nl-after-logout".to_owned()]);
+}
+
+#[tokio::test]
+async fn post_login_cleanup_skips_none_and_nonzero_expiry_settings() {
+    for (index, expiry) in [None, Some(86_400), Some(259_200), Some(604_800)]
+        .into_iter()
+        .enumerate()
+    {
+        let harness = harness(&format!("nl-post-login-expiry-{index}"), true);
+        let (_, peer) = peer();
+        insert_nl_message(
+            harness.service.db(),
+            "nl-keep",
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            1,
+            1,
+            None,
+            None,
+            true,
+        );
+        set_message_expiry(&harness, expiry);
+        login(&harness).await;
+        assert_eq!(
+            message_count_where(
+                harness.service.db(),
+                "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+            ),
+            1,
+            "expiry {expiry:?} must not clear messages on login"
+        );
+        assert!(
+            expired_events(&harness).is_empty(),
+            "expiry {expiry:?} must not emit MessagesExpired"
+        );
+    }
+}
+
+#[tokio::test]
+async fn post_login_cleanup_aborts_on_session_end_without_closing_db() {
+    let harness = harness("nl-post-login-session-end", true);
+    let (_, peer) = peer();
+    for index in 0..201i64 {
+        insert_nl_message(
+            harness.service.db(),
+            &format!("nl-end-{index}"),
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            index + 1,
+            1,
+            None,
+            None,
+            true,
+        );
+    }
+    set_message_expiry(&harness, Some(0));
+    let epoch = Arc::clone(&harness.service.session_epoch);
+    let bumped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hooked = HookedCollector::new(move |event| {
+        if matches!(event, MessagingEvent::MessagesExpired(_))
+            && !bumped.swap(true, Ordering::SeqCst)
+        {
+            epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    *harness
+        .service
+        .events
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Arc::clone(&hooked) as Arc<dyn MessagingEventSink>;
+
+    login(&harness).await;
+    assert!(harness.service.session_status().expect("status").logged_in);
+    assert!(harness.service.db().is_open());
+    assert_eq!(
+        message_count_where(
+            harness.service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
+        200,
+        "only the committed batch before session end is tombstoned"
+    );
+    assert_eq!(
+        message_count_where(
+            harness.service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
+        1,
+        "session end aborts before the next batch deletes anything"
+    );
+    assert_eq!(expired_events_in(&hooked.events()).len(), 1);
 }
 
 #[test]
@@ -9159,6 +9619,14 @@ async fn next_login_open_ready_snapshots_setting_and_next_start_uses_new_value()
     .expect("snapshot clean");
     let new_db = Arc::clone(service.db());
     assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        201,
+        "NewLogin open_ready must not run the deferred cleanup before login"
+    );
+    assert!(hooked.events().is_empty());
+    harness.vault.network_enable().expect("enable network for login");
+    login_service(&harness, &service).await;
+    assert_eq!(
         message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
         201,
         "snapshot Some(0) governs the whole cleanup even after settings change"
@@ -9192,6 +9660,7 @@ async fn next_login_open_ready_snapshots_setting_and_next_start_uses_new_value()
         None,
     )
     .expect("next start");
+    login_service(&harness, &restarted).await;
     assert_eq!(
         message_count_where(
             restarted.db(),
@@ -9237,16 +9706,26 @@ async fn next_login_between_batch_epoch_abort_emits_once_and_retry_cleans_remain
             drop(lease);
         }
     });
-    let error = open_boundary_service(
+    let service = open_boundary_service(
         &harness,
         LoginBoundary::NewLogin,
         Arc::new(super::clock::SystemClock::new()),
         Arc::clone(&hooked) as Arc<dyn MessagingEventSink>,
         None,
     )
-    .err()
-    .expect("epoch move between batches must fail open_ready");
-    assert_eq!(error.code, ErrorCode::VaultLocked);
+    .expect("NewLogin service");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        201,
+        "NewLogin open_ready preserves messages before login"
+    );
+    harness.vault.network_enable().expect("enable network for login");
+    login_service(&harness, &service).await;
+    assert!(
+        service.session_status().expect("status").logged_in,
+        "post-login cleanup failure must not roll back the verified login"
+    );
+    assert!(service.db().is_open(), "post-login abort must not close the DB");
     let first_events = expired_events_in(&hooked.events());
     assert_eq!(first_events.len(), 1);
     assert_eq!(first_events[0].message_ids.len(), 200);
@@ -9271,8 +9750,10 @@ async fn next_login_between_batch_epoch_abort_emits_once_and_retry_cleans_remain
         .expect("remaining");
     assert_eq!(remaining, 1, "uncommitted batch is not tombstoned");
     drop(raw);
+    service.db().close();
 
-    // A retry (new cold start) re-takes the watermark and clears only what is left.
+    // A retry (new cold start + login) re-takes the watermark and clears only
+    // what is left.
     {
         let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
             .expect("raw db for extra");
@@ -9293,7 +9774,8 @@ async fn next_login_between_batch_epoch_abort_emits_once_and_retry_cleans_remain
         Arc::clone(&events) as Arc<dyn MessagingEventSink>,
         None,
     )
-    .expect("retry clean");
+    .expect("retry service");
+    login_service(&harness, &service).await;
     let retry_events = expired_events_in(&events.events());
     assert_eq!(retry_events.len(), 1);
     let mut retry_ids = retry_events[0].message_ids.clone();
@@ -9640,14 +10122,14 @@ fn next_login_phase_a_failure_fails_closed_without_event() {
     assert_eq!(deleted, 0);
 }
 
-#[test]
-fn next_login_open_ready_phase_a_failure_returns_err_without_service() {
-    let harness = harness("nl-open-ready-a-fail", false);
+#[tokio::test]
+async fn post_login_cleanup_phase_a_failure_keeps_verified_login_and_open_db() {
+    let harness = harness("nl-post-login-a-fail", true);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
     insert_nl_message(
         &db,
-        "nl-open-ready-a-fail",
+        "nl-post-login-a-fail",
         &peer,
         rows::DIRECTION_IN,
         1,
@@ -9667,19 +10149,20 @@ fn next_login_open_ready_phase_a_failure_returns_err_without_service() {
         Ok(())
     })
     .expect("abort trigger");
-    db.close();
-    let events = Collector::new();
-    let error = open_boundary_service(
-        &harness,
-        LoginBoundary::NewLogin,
-        Arc::new(super::clock::SystemClock::new()),
-        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
-        None,
-    )
-    .err()
-    .expect("open_ready must fail closed when Phase A fails");
-    assert_eq!(error.code, ErrorCode::Internal);
-    assert!(expired_events_in(&events.events()).is_empty());
+    login(&harness).await;
+    assert!(
+        harness.service.session_status().expect("status").logged_in,
+        "post-login cleanup failure must not roll back the verified login"
+    );
+    assert!(
+        harness.service.db().is_open(),
+        "post-login cleanup failure must not close the live DB"
+    );
+    assert!(
+        harness.service.tokens().load().expect("load").is_some(),
+        "credentials written before cleanup stay persisted"
+    );
+    assert!(expired_events(&harness).is_empty());
     let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
         .expect("raw db");
     let deleted: i64 = raw

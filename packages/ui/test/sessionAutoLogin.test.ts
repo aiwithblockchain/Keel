@@ -8,6 +8,8 @@ import {
   rateLimitClock,
   rateLimitRemaining,
   rateLimitUntil,
+  readLoginCooldownUntil,
+  rememberLoginCooldownUntil,
   shouldAutoLogin,
   singleFlight,
 } from "../src/sessionAutoLogin.ts";
@@ -15,7 +17,53 @@ import { STRINGS } from "../src/i18n.ts";
 
 test("a logged-out session auto-logs-in", () => {
   assert.equal(shouldAutoLogin({ loggedIn: false }), true);
+  assert.equal(shouldAutoLogin({ loggedIn: false, sessionInvalidated: true }), false);
   assert.equal(shouldAutoLogin({ loggedIn: true }), false);
+});
+
+test("a terminal session invalidation blocks automatic login", async () => {
+  let statuses = 0;
+  let logins = 0;
+  const ended = await autoLoginIfNeeded({
+    status: async () => {
+      statuses += 1;
+      return { loggedIn: true, address: "kl1ended" };
+    },
+    login: async () => {
+      logins += 1;
+      return { loggedIn: true };
+    },
+    isSessionInvalidated: () => true,
+  });
+  assert.deepEqual(ended, { outcome: "ended" });
+  assert.equal(statuses, 0, "no status read starts under the gate");
+  assert.equal(logins, 0);
+
+  // A terminal event landing while the status read is in flight also blocks
+  // the login that would otherwise follow it.
+  let invalidated = false;
+  const raced = await autoLoginIfNeeded({
+    status: async () => {
+      invalidated = true;
+      return { loggedIn: false };
+    },
+    login: async () => {
+      logins += 1;
+      return { loggedIn: true };
+    },
+    isSessionInvalidated: () => invalidated,
+  });
+  assert.deepEqual(raced, { outcome: "ended" });
+  assert.equal(logins, 0);
+});
+
+test("the login cooldown survives screen remounts in process memory", () => {
+  rememberLoginCooldownUntil(null);
+  assert.equal(readLoginCooldownUntil(), null);
+  rememberLoginCooldownUntil(42_000);
+  assert.equal(readLoginCooldownUntil(), 42_000);
+  rememberLoginCooldownUntil(null);
+  assert.equal(readLoginCooldownUntil(), null);
 });
 
 test("an unlocked session logs in automatically after the vault opens", async () => {
@@ -346,46 +394,91 @@ test("only 4401/4403/4409 end the session on this device", () => {
   assert.equal(isSessionEndedCode(undefined), false);
 });
 
-test("the chats screen ends in memory instead of re-dialling", () => {
+test("the root gate owns terminal session end; ChatsScreen never re-dials", () => {
   const chats = readFileSync(
     new URL("../src/ChatsScreen.tsx", import.meta.url),
     "utf8",
   );
-  // P1 order: the terminal close lands on ws-status before end_session.
+  const keel = readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+  // The local ended notice and its ws-status hint are gone.
+  assert.doesNotMatch(chats, /lastCloseCode/);
+  assert.doesNotMatch(chats, /type Phase = [^\n]*"ended"/);
+  assert.doesNotMatch(chats, /setPhase\("ended"\)/);
+  assert.doesNotMatch(chats, /t\.chats\.sessionEnded/);
+  assert.doesNotMatch(chats, /const ended = useRef/);
+  // The global gate suppresses bootstrap, status application and auto-login.
+  assert.match(chats, /if \(isSessionInvalidated\(\)\) \{\s*return;\s*\}/);
   assert.match(
     chats,
-    /payload\.state === "stopped"[\s\S]{0,120}lastCloseCode\.current = payload\.closeCode \?\? null/,
+    /const canApply = useCallback\(\s*\(\) =>\s*mounted\.current &&\s*!isSessionInvalidated\(\) &&/,
   );
   assert.match(
     chats,
-    /payload\.state === "connected"[\s\S]{0,120}lastCloseCode\.current = null/,
+    /isSessionInvalidated: \(\) => isSessionInvalidated\(\),/,
   );
-  // A terminal code shows the one-time notice and never re-dials…
-  assert.match(
-    chats,
-    /if \(isSessionEndedCode\(code\)\) \{\s*ended\.current = true;\s*setPhase\("ended"\);\s*return;\s*\}/,
-  );
-  // …while any other cause keeps the silent re-login.
-  assert.match(chats, /setPhase\("session"\);\s*void bootstrap\(\);/);
-  // Nothing revives it before the next unlock remounts the screen.
-  assert.match(chats, /if \(ended\.current\) \{\s*return;\s*\}/);
-  // A bootstrap already in flight when the terminal code landed must not
-  // apply its result over the notice.
-  const canApplyAt = chats.indexOf("const canApply = useCallback");
-  assert.ok(canApplyAt >= 0, "canApply exists");
-  const canApply = chats.slice(canApplyAt, chats.indexOf("[mounted],", canApplyAt));
-  assert.match(canApply, /mounted\.current &&\s*!ended\.current &&/);
-  // The notice is component memory only, never persisted.
+  // KeelApp subscribes ws-status before core_init, and only terminal close
+  // codes set the global invalidation.
+  const wsAt = keel.indexOf('core.subscribeUiEvent("ws-status", (payload) => {');
+  const initAt = keel.indexOf("core.coreInit({ locale: osLocale");
+  assert.ok(wsAt >= 0 && initAt > wsAt, "ws-status is registered before core_init");
+  const wsEnd = keel.indexOf('core.subscribeUiEvent("app-locked"', wsAt);
+  assert.ok(wsEnd > wsAt);
+  const wsHandler = keel.slice(wsAt, wsEnd);
+  assert.match(wsHandler, /payload\.state !== "stopped"/);
+  assert.match(wsHandler, /isSessionEndedCode\(payload\.closeCode\)/);
+  assert.match(wsHandler, /markSessionInvalidated\(payload\.closeCode\)/);
+  // session-updated preserves the gate when already set; it never sets or
+  // clears it by itself (so explicit logout/erase cannot trigger it).
+  const sessionAt = keel.indexOf('core.subscribeUiEvent("session-updated", (payload)');
+  const bioAt = keel.indexOf('core.subscribeUiEvent("bio-invalidated"', sessionAt);
+  assert.ok(sessionAt >= 0 && bioAt > sessionAt);
+  const sessionHandler = keel.slice(sessionAt, bioAt);
+  assert.doesNotMatch(sessionHandler, /markSessionInvalidated|clearSessionInvalidation/);
+  // Shared cooldown stays process-memory only.
   assert.doesNotMatch(chats, /localStorage|sessionStorage/);
-  assert.match(chats, /t\.chats\.sessionEnded/);
+  assert.match(chats, /readLoginCooldownUntil\(\)/);
+  assert.match(chats, /rememberLoginCooldownUntil\(/);
+  const auto = readFileSync(
+    new URL("../src/sessionAutoLogin.ts", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(auto, /localStorage|sessionStorage/);
+  // New root-level copy, both locales; old chats ended copy removed.
   for (const locale of ["en", "zh-Hans"] as const) {
-    assert.ok(STRINGS[locale].chats.sessionEnded.length > 0);
-    assert.ok(STRINGS[locale].chats.sessionEndedTitle.length > 0);
+    const copy = STRINGS[locale].sessionEnded;
+    assert.equal(copy.title.length > 0, true);
+    assert.equal(copy.body.length > 0, true);
+    assert.equal(copy.help.length > 0, true);
+    assert.equal(copy.relogin.length > 0, true);
+    assert.equal(copy.confirmTitle.length > 0, true);
+    assert.equal(copy.confirmBody.length > 0, true);
+    assert.equal(copy.confirmVerifyNote.length > 0, true);
+    assert.equal(copy.confirm.length > 0, true);
+    assert.equal(copy.cancel.length > 0, true);
+    assert.equal(copy.verifyTitle.length > 0, true);
+    assert.equal(copy.verifyBody.length > 0, true);
+    assert.equal(copy.unlock.length > 0, true);
+    assert.equal(copy.useBiometrics.length > 0, true);
+    assert.equal(copy.busy.length > 0, true);
+    assert.equal(copy.retry.length > 0, true);
+    assert.equal(copy.offline.length > 0, true);
+    assert.equal(copy.failed.length > 0, true);
+    assert.equal(copy.again.length > 0, true);
+    assert.equal(copy.expiredTitle.length > 0, true);
+    assert.equal(copy.expiredBody.length > 0, true);
+    assert.equal("sessionEndedTitle" in STRINGS[locale].chats, false);
+    assert.equal("sessionEnded" in STRINGS[locale].chats, false);
     assert.ok(STRINGS[locale].chats.rateLimitTitle.length > 0);
     assert.ok(STRINGS[locale].chats.rateLimitBody.length > 0);
     assert.ok(STRINGS[locale].chats.rateLimitWait("4:59").includes("4:59"));
     assert.ok(STRINGS[locale].chats.rateLimitRetry("4:59").includes("4:59"));
   }
+  assert.equal(STRINGS["zh-Hans"].sessionEnded.title, "已在其它地方登录");
+  assert.equal(STRINGS.en.sessionEnded.title, "Signed in elsewhere");
+  assert.equal(STRINGS["zh-Hans"].sessionEnded.relogin, "在本机重新登录");
 });
 
 test("an INTERNAL login failure stays retryable, never 'signed out'", async () => {
@@ -396,16 +489,17 @@ test("an INTERNAL login failure stays retryable, never 'signed out'", async () =
     },
   });
   assert.deepEqual(outcome, { outcome: "failed", code: "INTERNAL" });
-  // The chats screen maps it to the retryable error page; only the terminal
-  // ws close codes reach the ended branch.
+  // The chats screen maps it to the retryable error page; the root gate owns
+  // terminal close codes.
   const chats = readFileSync(
     new URL("../src/ChatsScreen.tsx", import.meta.url),
     "utf8",
   );
   assert.match(chats, /setErrorCode\(outcome\.code \?\? "AUTH_FAILED"\)/);
-  assert.ok(
-    chats.indexOf('setPhase("ended")') >
-      chats.indexOf("if (isSessionEndedCode(code))"),
+  assert.doesNotMatch(chats, /setPhase\("ended"\)/);
+  assert.match(
+    chats,
+    /if \(outcome\.outcome === "ended" \|\| isSessionInvalidated\(\)\) \{\s*signedIn\.current = false;\s*pendingWakeRef\.current = false;\s*return;\s*\}/,
   );
 });
 

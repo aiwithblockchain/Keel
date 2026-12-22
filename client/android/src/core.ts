@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AccountDeleteStatusResponse,
   AddressValidateRequest,
   AddressValidateResponse,
   AppAccountTokenResponse,
@@ -200,6 +201,7 @@ export interface AndroidCoreClient extends VaultCoreClient {
   relationsSync(cursor?: string): Promise<RelationsSyncResponse>;
   reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
   accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
+  accountDeleteStatus(): Promise<AccountDeleteStatusResponse>;
 
   /** Installation-level terms record; no record means not accepted. */
   termsStatus(): Promise<TermsStatus>;
@@ -560,6 +562,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     accountDelete(request) {
       return invoke<AccountDeleteResponse>("account_delete", { request });
+    },
+
+    accountDeleteStatus() {
+      return invoke<AccountDeleteStatusResponse>("account_delete_status");
     },
 
     termsStatus() {

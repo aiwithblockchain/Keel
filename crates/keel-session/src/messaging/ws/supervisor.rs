@@ -35,6 +35,28 @@ const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 const RECEIPT_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const RECEIPT_POLL_MAX_INTERVAL: Duration = Duration::from_secs(300);
 const BACKOFF_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+
+#[cfg(test)]
+thread_local! {
+    static WS_AUTH_FAILED_TEST_HOOK: std::cell::RefCell<
+        Option<Box<dyn FnOnce(&MessagingService)>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn set_ws_auth_failed_test_hook(hook: Box<dyn FnOnce(&MessagingService)>) {
+    WS_AUTH_FAILED_TEST_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(test)]
+fn run_ws_auth_failed_test_hook(service: &MessagingService) {
+    WS_AUTH_FAILED_TEST_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook(service);
+        }
+    });
+}
+
 /// Idle reconciliation: while the live connection is quiet (pongs excluded),
 /// re-run resume so a silently dropped server frame is recovered without a
 /// reconnect. Jittered like the backoff.
@@ -238,10 +260,14 @@ impl MessagingService {
         let token = match self.access_token_for_ws().await {
             Ok(token) => token,
             Err(error) if error.code == ErrorCode::AuthFailed => {
-                // Same order as the close path: publish the close code before
-                // the logout event so the UI can tell why the session ended.
-                self.publish_stopped(WS_CLOSE_AUTH_FAILED);
-                self.end_session();
+                // `refresh_inner` 401 already published stopped(4401) and ended
+                // the session; local credential failures have no terminal stop
+                // yet, so publish/end once here (same order as the close path).
+                #[cfg(test)]
+                run_ws_auth_failed_test_hook(self);
+                if self.publish_terminal_stop_once(WS_CLOSE_AUTH_FAILED) {
+                    self.end_session();
+                }
                 return (SessionEnd::StopNotified(WS_CLOSE_AUTH_FAILED), false);
             }
             Err(error) => {
@@ -845,19 +871,6 @@ impl MessagingService {
         true
     }
 
-    /// Publishes the terminal stop once: the snapshot is recorded before the
-    /// event so a cold `session_status` matches, exactly like the retry path.
-    fn publish_stopped(&self, close_code: u16) {
-        let status = WsStatusPayload {
-            state: WsConnectionState::Stopped,
-            attempt: None,
-            retry_in_ms: None,
-            close_code: Some(close_code),
-        };
-        self.record_ws_status(status);
-        self.emit(MessagingEvent::WsStatus(status));
-    }
-
     async fn close_policy(
         &self,
         code: u16,
@@ -878,24 +891,39 @@ impl MessagingService {
                 // Order matters: the UI must learn the close code from
                 // `ws-status` before the logout event removes the session it
                 // would otherwise read it from.
-                self.publish_stopped(code);
-                // Local data is kept; only the login state goes away.
-                self.end_session();
+                if self.publish_terminal_stop_once(code) {
+                    // Local data is kept; only the login state goes away.
+                    self.end_session();
+                }
                 SessionEnd::StopNotified(code)
             }
             WS_CLOSE_AUTH_FAILED => {
                 if *auth_retry_used {
-                    self.publish_stopped(code);
-                    self.end_session();
+                    if self.publish_terminal_stop_once(code) {
+                        self.end_session();
+                    }
                     SessionEnd::StopNotified(code)
                 } else {
                     *auth_retry_used = true;
-                    if self.recover_auth().await.is_ok() {
-                        SessionEnd::Retry
-                    } else {
-                        self.publish_stopped(code);
-                        self.end_session();
-                        SessionEnd::StopNotified(code)
+                    match self.recover_auth().await {
+                        Ok(()) => SessionEnd::Retry,
+                        Err(_) if self.terminal_stop_code() == Some(code) => {
+                            // `refresh_inner` 401 already published stopped(4401)
+                            // and ended the session; do not repeat either.
+                            SessionEnd::StopNotified(code)
+                        }
+                        Err(_) if self.require_network().is_err() => {
+                            // Lock/network gate closed mid-refresh:
+                            // `refresh_inner` ended the session without a 4401
+                            // terminal stop; never fabricate one here.
+                            SessionEnd::StopNotified(code)
+                        }
+                        Err(_) => {
+                            if self.publish_terminal_stop_once(code) {
+                                self.end_session();
+                            }
+                            SessionEnd::StopNotified(code)
+                        }
                     }
                 }
             }
@@ -1044,7 +1072,7 @@ mod tests {
     use crate::messaging::events::MessagingEvent;
     use crate::messaging::http;
     use crate::messaging::messages::{InboundFailure, TerminalReason};
-    use crate::messaging::tokens::MemoryTokenStore;
+    use crate::messaging::tokens::{MemoryTokenStore, RefreshTokenStore};
     use crate::messaging::transport::{HttpRequest, HttpResponse, MockHttp};
     use crate::store::FileStore;
     use crate::{BiometricSnapshot, SessionEnv, VaultSession};
@@ -2572,6 +2600,188 @@ mod tests {
                 )
             })
             .expect("a logout event")
+    }
+
+    fn assert_single_4401_stop_before_logout(events: &[MessagingEvent]) {
+        let status_at = terminal_status_at(events, 4401);
+        let logout_at = logout_at(events);
+        assert!(
+            status_at < logout_at,
+            "ws-status stopped(4401) must precede session-updated (status at {status_at}, logout at {logout_at})"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    MessagingEvent::WsStatus(payload)
+                        if payload.state == WsConnectionState::Stopped
+                            && payload.close_code == Some(4401)
+                ))
+                .count(),
+            1,
+            "stopped(4401) is published exactly once"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| {
+                    matches!(event, MessagingEvent::SessionUpdated(payload) if !payload.logged_in)
+                })
+                .count(),
+            1,
+            "session-updated loggedIn:false is emitted exactly once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_4401_close_with_refresh_401_publishes_stopped_once_before_logout() {
+        let harness = harness("4401-refresh-401", true);
+        login(&harness).await;
+        harness
+            .http
+            .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
+
+        let first = MockWs::new();
+        first.queue_close(4401);
+        harness.ws.push(Arc::clone(&first));
+
+        let (_sender, receiver) = tokio::sync::watch::channel(false);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            harness.service.run_websocket(receiver),
+        )
+        .await
+        .expect("the supervisor stops after refresh 401");
+
+        assert_eq!(harness.ws.connects(), 1, "refresh 401 never reconnects");
+        assert!(!harness.service.session_status().expect("status").logged_in);
+        assert_eq!(harness.service.terminal_stop_code(), Some(4401));
+        let requests = harness.http.requests();
+        assert_eq!(requests.len(), 3, "challenge, verify, one refresh");
+        assert_eq!(requests[2].url, "https://api.test/v1/auth/refresh");
+        assert_single_4401_stop_before_logout(&harness.events.events());
+    }
+
+    #[tokio::test]
+    async fn ws_access_token_refresh_401_publishes_stopped_once_before_logout() {
+        let harness = harness("ws-token-refresh-401", true);
+        login(&harness).await;
+        // Drop the in-memory access token so the handshake refreshes first.
+        *harness
+            .service
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Default::default();
+        harness
+            .http
+            .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
+
+        let (_sender, receiver) = tokio::sync::watch::channel(false);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            harness.service.run_websocket(receiver),
+        )
+        .await
+        .expect("the supervisor stops after handshake refresh 401");
+
+        assert_eq!(harness.ws.connects(), 0, "no WS connect after refresh 401");
+        assert!(!harness.service.session_status().expect("status").logged_in);
+        assert_eq!(harness.service.terminal_stop_code(), Some(4401));
+        let requests = harness.http.requests();
+        assert_eq!(requests.len(), 3, "challenge, verify, one refresh");
+        assert_eq!(requests[2].url, "https://api.test/v1/auth/refresh");
+        assert_single_4401_stop_before_logout(&harness.events.events());
+    }
+
+    #[tokio::test]
+    async fn http_401_refresh_401_publishes_stopped_once_before_logout() {
+        let harness = harness("http-refresh-401", true);
+        login(&harness).await;
+        harness
+            .http
+            .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
+        harness
+            .http
+            .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
+
+        let error = harness
+            .service
+            .authorized_json(
+                crate::messaging::transport::HttpMethod::Get,
+                "/v1/directory/x",
+                None,
+            )
+            .await
+            .expect_err("refresh 401 fails the request");
+        assert_eq!(error.code, keel_contracts::error::ErrorCode::AuthFailed);
+        assert!(!harness.service.session_status().expect("status").logged_in);
+        assert_eq!(harness.service.terminal_stop_code(), Some(4401));
+        let requests = harness.http.requests();
+        assert_eq!(
+            requests.len(),
+            4,
+            "challenge, verify, business 401, refresh 401"
+        );
+        assert_eq!(requests[2].url, "https://api.test/v1/directory/x");
+        assert_eq!(requests[3].url, "https://api.test/v1/auth/refresh");
+        assert_single_4401_stop_before_logout(&harness.events.events());
+    }
+
+    #[tokio::test]
+    async fn ws_local_credential_failure_publishes_stopped_once_before_logout() {
+        let harness = harness("ws-legacy-401", true);
+        harness
+            .tokens
+            .store("refresh-1")
+            .expect("store legacy token");
+        let (_sender, receiver) = tokio::sync::watch::channel(false);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            harness.service.run_websocket(receiver),
+        )
+        .await
+        .expect("the supervisor stops on local credential failure");
+
+        assert_eq!(harness.ws.connects(), 0);
+        assert!(!harness.service.session_status().expect("status").logged_in);
+        assert_eq!(harness.service.terminal_stop_code(), Some(4401));
+        assert!(
+            harness.http.requests().is_empty(),
+            "local credential failure never hits the network"
+        );
+        assert_single_4401_stop_before_logout(&harness.events.events());
+    }
+
+    #[tokio::test]
+    async fn ws_auth_failed_after_concurrent_terminal_stop_does_not_end_twice() {
+        let harness = harness("ws-authfailed-race", true);
+        harness
+            .tokens
+            .store("refresh-1")
+            .expect("store legacy token");
+        // Simulate a concurrent terminal chain (e.g. HTTP refresh 401) claiming
+        // terminal_stop and ending the session before this branch publishes.
+        super::set_ws_auth_failed_test_hook(Box::new(|service| {
+            assert!(service.publish_terminal_stop_once(4401));
+            service.end_session();
+        }));
+        let (_sender, receiver) = tokio::sync::watch::channel(false);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            harness.service.run_websocket(receiver),
+        )
+        .await
+        .expect("the supervisor stops on local credential failure");
+
+        assert_eq!(harness.ws.connects(), 0);
+        assert_eq!(harness.service.terminal_stop_code(), Some(4401));
+        assert_single_4401_stop_before_logout(&harness.events.events());
+        assert_eq!(
+            harness.events.events().len(),
+            2,
+            "only the concurrent chain's stopped status and logout are emitted"
+        );
     }
 
     #[tokio::test]

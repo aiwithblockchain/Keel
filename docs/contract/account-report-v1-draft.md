@@ -1,6 +1,6 @@
 # 举报与账号删除契约增量（2026-12-12）
 
-> 新增 2 条 IPC 命令：`report_submit`、`account_delete`。`CONTRACT_VERSION` 保持 4；命令账本 45 → 47，事件与错误码数量不变（12 / 21）。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
+> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 61，`CONTRACT_VERSION` 9 → 10；事件与错误码数量不变（14 / 23）。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
 >
 > 依据：[产品需求 10.2 / 10.8 / 10.14](../product/requirements.md)、[技术要求 2.5.3–2.5.6](../tech/requirements.md)、[技术要求 2.11.3](../tech/requirements.md)（G3 删除签名）、[IPC 矩阵](ipc-matrix.md) CH-01/CH-04/CH-07/CH-08 与 ST-01–ST-02。
 
@@ -80,7 +80,7 @@ interface ReportSubmitResponse {
 - 响应 `{ reportId, receivedAt }`；`csam` 直接进入最高优先级队列。
 - 举报状态查询不做（I8 已关闭，2026-12-18 用户拍板；维持回执口径）。
 
-## 2. 账号删除：`account_delete`
+## 2. 账号删除：`account_delete` / `account_delete_status`
 
 ### 2.1 请求与响应
 
@@ -94,71 +94,118 @@ interface AccountDeleteResponse {
   taskId?: string;
   acceptedAt?: number;    // Unix ms
   alreadyAccepted?: boolean;
+  nonce?: string;         // 规范化 base64url，16..=32 字节；server 2xx 必返
+}
+
+type AccountDeletePhase =
+  | "none" | "pending" | "running" | "done" | "failed" | "unconfirmed";
+
+interface AccountDeleteStatusResponse {
+  phase: AccountDeletePhase;
+  taskId?: string;
+  acceptedAt?: number;    // Unix ms
+  updatedAt?: number;     // Unix ms
+  completedAt?: number;   // Unix ms，终态时出现
 }
 ```
 
 - `password` 只用于本地校验；DTO 必须 Zeroize/ZeroizeOnDrop，Debug 只输出 `delete_server`，不得记录密码。
 - 本地密码错误返回 `AUTH_FAILED`，不发起任何网络请求、不擦除。
-- `deleteServer=false`：只做本地擦除；响应三个字段全部缺省。
-- `deleteServer=true` 且在线：**先取 `purpose=delete` 挑战、签名提交，服务端受理后**才本地擦除；响应带 `taskId` 与 `acceptedAt`，命中同址 **pending** 删除任务时 `alreadyAccepted=true`。`taskId` 仅作服务端任务标识与回执，**不展示、不轮询**（见 3）。
-- `deleteServer=true`，且内核在发起请求前已判定离线（网络门关闭、请求从未发出）：只做本地擦除，响应三字段全部缺省；UI 必须说明服务端账号未删除、之后可用助记词找回。**UI 只以「请求了 `deleteServer=true` 且响应不含 `taskId`」作为服务端未删除的唯一信号。**
-- `deleteServer=true`，已发起请求但失败/超时：返回 `NETWORK`，**不擦除本地**、保留签名钥匙，用户可重试；不得静默降级为只清本地（服务端可能已受理，静默擦除会变成不可重试状态）。
+- `deleteServer=false`：只做本地擦除（可离线）；响应所有字段缺省（`{}`）。
+- `deleteServer=true` 且在线：先取 `purpose=delete` 挑战、签名提交；服务端 2xx 必返 `taskId`、`acceptedAt`、`nonce`（规范化 base64url）。首次受理时 `nonce` 回显请求中的 nonce；命中同址 **active**（`pending`/`running`）删除任务时 `alreadyAccepted=true` 且 `nonce` 为该既有任务的 nonce。**受理 ≠ 完成**：客户端不得在 2xx 后立即擦本地，必须进入两阶段进度并轮询 `account_delete_status`，仅在 `phase="done"` 后执行本地擦除并回到首启（详见 §2.3、§3）。
+- `deleteServer=true` 且内核发起请求前判定离线（网络门关闭、请求从未发出）：返回 `NETWORK`，**不擦本地**、保留签名钥匙与删除会话，不静默降级为只清本机；离线时只有显式 `deleteServer=false` 可只清本机。
+- `deleteServer=true`，已发起请求但失败/超时：返回 `NETWORK`，**不擦除本地**、保留签名钥匙与本地删除会话（地址+nonce），用户在进度页重试查询/重新提交；不得静默降级为只清本地（服务端可能已受理，静默擦除会变成不可恢复状态）。
 - 自毁（duress）密码在删除流程中一律按 `AUTH_FAILED` 处理，不删除、不擦除；自毁口令的静默擦除只在解锁场景触发（见 tech 2.6.4），两者不得混用。
-- 顺序红线：本地擦除会销毁签名钥匙，任何情况下都不得先擦本地再提交服务端。
+- 顺序红线：服务端删除路径下，本地擦除会销毁签名钥匙，**仅当服务端状态为 `done`（或仅清本机路径）才允许擦除本地**；任何情况下不得先擦本地再提交/等待服务端完成。
 
 ### 2.2 G3 签名与幂等（引用 2.11.3）
 
-- 域标签 `keel/account/v1`；签名消息 = `UTF-8("keel/account/v1") || 0x00 || canonical_cbor`（与 G1 同构，`0x00` 分隔符不可省）；canonical CBOR 对象 `{act:"delete", pk:bstr(33), ch:bstr(32), nonce:bstr(16..=32)}`；k256 ECDSA/SHA-256、64B `r||s` low-S、base64url 无填充。
-- `/v1/auth/challenge` 的 `purpose` 为可选字段（默认 `login`，删除固定传 `delete`）；challenge 与用途绑定，不能跨用途重放，首次 verify 原子作废；失败重试重新取 challenge、复用同一 nonce。
-- 幂等先于验签：服务端按地址查 `deletion_jobs` 中 **`status='pending'`** 的任务（同 nonce 优先）：命中直接返回同一 `taskId` / `alreadyAccepted=true`，不再校验或作废当前 challenge；`done`/`failed` **一律不命中**，按新删除意图走完整验签并新建任务（即使仍在 7 天保留期内）。
-- `deletion_jobs` 独立保留 7 天，不随账号数据清理；该保留期**仅用于审计/回执清理，不参与幂等判定**。
+- 域标签 `keel/account/v1`；签名消息 = `UTF-8("keel/account/v1") || 0x00 || canonical_cbor`（与 G1 同构，`0x00` 分隔符不可省）；canonical CBOR 对象 `{act:"delete", pk:bstr(33), ch:bstr(32), nonce:bstr(16..=32)}`；k256 ECDSA/SHA-256、64B `r||s` low-S、base64url 无填充。**G3 向量与签名输入不变**。
+- `/v1/auth/challenge` 的 `purpose` 为可选字段（默认 `login`，删除固定传 `delete`）；challenge 与用途绑定，不能跨用途重放，首次 verify 原子作废；失败重试重新取 challenge、复用同一客户端 nonce（客户端在提交前生成并持久化该 nonce）。
+- 幂等先于验签：服务端按地址查 `deletion_jobs` 中 **`status IN ('pending','running')`** 的 active 任务（同 nonce 优先）：命中直接返回同一 `taskId`/`acceptedAt`/`nonce` 与 `alreadyAccepted=true`；幂等命中本身不校验、不消费当前 challenge，但受理即统一吊销现有挑战/会话（首次及 `alreadyAccepted` 命中均吊销该地址全部 challenge（含当前 challenge）、access/refresh/refresh_rotations 并踢旧 WS 4409），因此当前 challenge 行会被删除而非保留为未消费（服务端测试断言其行被删除）；`alreadyAccepted` 仅并发在途请求（已过鉴权后在受理窗口内进入 handler）可达，非并发重试一律走状态端点 `POST /v1/account/delete/status`；`done`/`failed` **一律不命中**，按新删除意图走完整验签并新建任务（`done` 后同一助记词重建账号再删，生成新 nonce、新建任务）。
+- `deletion_jobs` 独立于账号数据保留：active 任务持续重试直到成功，不设 7 天按龄转 `failed`；`done`/`failed` 回执保留 **30 天（可配置）** 仅用于审计/回执清理，不参与幂等判定。幂等不因任务超过 7 天失效。
+- 状态查询凭据为客户端持久化的 `(address, nonce)`（见 §3）；`alreadyAccepted` 回传的 `nonce` 用于多端/并发命中时改写本地标记。
 
-### 2.3 本地擦除范围
+### 2.3 本地擦除范围与两阶段进度
 
-1. 切断网络并取消所有 HTTP/WS；
-2. zeroize 内存密钥与明文；
-3. 删除 keystore 文件与系统钥匙串/Keystore 中的 MWK、设备令牌、生物识别包裹；
-4. 删除消息库（含 `-wal`/`-shm`）、媒体密文、`media-tmp` 全部子树；
-5. 清 WebView localStorage/IndexedDB/Cache/cookies；
-6. 重置设置（含缓存周期）并回到首启。
+服务端删除（`deleteServer=true` 且请求已发起）必须分两阶段展示，期间停在删除进度页，禁止重登、恢复购买、购买与返回：
 
-服务端删除范围仅当 `deleteServer=true`：目录、会员、设备与推送令牌、消息/关系 DO、R2 媒体与头像；举报证据按合规保留。
+1. **阶段一「服务器数据正在删除…」**：受理后展示等待动画并轮询 `account_delete_status`（建议立即查询一次，之后 1s→2s→4s→8s 封顶 5–10s；断网/限流继续等待并自动重试，不擦本地）。`phase` 为 `pending`/`running` 时继续保持阶段一；长时间未完成继续停留进度页并提示保持在线，不做 7 天本地 pending 提醒，不放弃本地密钥。
+2. **阶段二「本地数据正在擦除…」**：仅当 `phase="done"` 后切换阶段二并执行本地擦除：
+   1) 切断网络并取消所有 HTTP/WS；
+   2) zeroize 内存密钥与明文；
+   3) 删除 keystore 文件与系统钥匙串/Keystore 中的 MWK、设备令牌、生物识别包裹；
+   4) 删除消息库（含 `-wal`/`-shm`）、媒体密文、`media-tmp` 全部子树；
+   5) 清 WebView localStorage/IndexedDB/Cache/cookies；
+   6) 重置设置（含缓存周期）并回到首启。
+3. **失败/未确认/杀进程恢复**：`phase="failed"` 或 `unconfirmed`（HTTP 404）时留在进度/重试页，展示可重试（重新获取挑战并复用同一 nonce）且不擦本地；断网/超时同样不擦除。App 被杀或重启后先读本地删除会话标记（地址+nonce，收到响应后补 taskId）并恢复阶段一进度页，凭 nonce 可免解锁轮询；仅本地删除路径（显式 `deleteServer=false`）不进入此流程。
+
+服务端删除范围（仅 `deleteServer=true`）：目录、会员与 StoreKit 映射、登录会话与挑战、设备与推送令牌、消息/关系/请求/拉黑、R2 媒体（`m/`）与头像（`avatars/`）；举报证据与访问日志（`reports`/`report_access_log`）、`app_store_notifications` 按合规/自然过期保留；举报处置表 `address_enforcement` **不随账号删除**（防删号绕过举报处置），保留至 `until`，到期自动清理。执行约束：
+
+- worker 采用 `running` 状态与租约（`lease_until`/`lease_owner`）条件抢占，cron 与受理后 `waitUntil` 立即推进并发安全；终态条件更新防 `done` 回退；失败持续退避重试（`min(attempts×5min, 60min)`），不设 attempts 上限。
+- R2 对象按批删除（单次 ≤1000 keys），**确认 R2 删除成功后再删对应 D1 行**；R2/头像删除失败不得置 `done`，返回重试。
+- 删除末尾补扫全部相关表并做残留校验（accounts/access/refresh/challenges/push/messages/media/membership 等无残留）；有残留则重试而非 `done`。
+- 受理成功即吊销 token、关闭该地址旧 WS（4409）；pending/running 期间阻断重新登录/刷新/购买/ASSN/push（错误面见 §2.4）；`done` 后不再阻断，同助记词可重新注册新账号。
+- `done` 前更新 `completed_at`；结果通过状态端点查询，不通过推送。
 
 ### 2.4 错误
 
 | 错误 | 场景 |
 |---|---|
 | `AUTH_FAILED` | 本地密码错误或服务端签名校验失败 |
-| `VAULT_LOCKED` | vault 未解锁，无法取签名钥匙 |
-| `NETWORK` | 在线删除已发起但失败/超时：返回错误、不擦除、可重试；**不得**转为“只清本地”的静默成功。仅请求前已判定离线才走本地擦除（见 2.1） |
-| `NOT_FOUND` | 服务端不存在该账号（幂等语义由 `alreadyAccepted` 覆盖） |
-| `INTERNAL` | 擦除或存储故障 |
+| `VAULT_LOCKED` | vault 未解锁，无法取签名钥匙（`account_delete_status` 可由 shell 在锁库时调用） |
+| `NETWORK` | 在线删除已发起但失败/超时，或状态轮询网络失败，或 `deleteServer=true` 请求前离线/网络门关闭：返回错误、不擦除、可重试；**不得**转为“只清本地”的静默成功；仅显式 `deleteServer=false` 可离线只清本机（见 2.1） |
+| `NOT_FOUND` | 无（状态端点 404 由内核映射为 `phase="unconfirmed"`，不是命令错误） |
+| `RATE_LIMITED` | 状态端点/删除端点限流（带 `retryAfterMs`） |
+| `INVALID_INPUT` | 请求/响应形状非法（如状态端点 400） |
+| `INTERNAL` | 擦除、存储或其它内部故障 |
 
-## 3. 删除进度（本批不提供）
+- **无新增 IPC 错误码**（维持 23 个，全部复用现有码表）；本次新增命令计入命令数 60→61。
+- 状态查询 HTTP 映射（内核）：200 → 按 `status` 映射 `phase`；404（未知/不匹配）→ `phase="unconfirmed"`；429 → `RATE_LIMITED`；400 → `INVALID_INPUT`；网络失败 → `NETWORK`。
+- 服务端 pending/running 期间拦截（HTTP 层，复用现有错误码）：`/v1/auth/challenge`、`/v1/auth/verify`、`/v1/auth/refresh` 返回 403 `forbidden`；access token 路由返回 401 `unauthorized`；WS 新握手 4401、已建旧连接 4409；`/v1/membership/appstore` 与 `/v1/devices/push` 返回 409 `conflict`；ASSN 通知按 `orphaned` 处理不写数据。`done` 后不再拦截。
 
-- 本批**不提供** `account_delete_status` 命令，也没有 `GET /v1/account/delete/{taskId}` 端点（2026-12-12 主 PM 拍板 a）。
-- 原因：`deleteServer=true` 受理后立即擦除本地令牌与 keystore，之后没有可用鉴权面查询任务状态；保留该命令只会成为无法调用的死契约。
-- `account_delete` 响应中的 `taskId` 仅作服务端任务标识与回执，不展示、不轮询；本地擦除完成后即回首启。
-- 后续若需要进度展示，须另行设计独立的一次性回执令牌并单独评审；D7 本批关闭。
+## 3. 删除进度与状态查询（2026-12-21 新增）
+
+### 3.1 IPC 命令 `account_delete_status`
+
+- 命令名 `account_delete_status`（命令账本 60→61），无请求参数（不新增 request struct）；shell 可在 vault 锁定状态调用（仅查询本地删除会话/服务端状态，不需要解锁签名密钥）。
+- 响应 `AccountDeleteStatusResponse`：`phase: "none" | "pending" | "running" | "done" | "failed" | "unconfirmed"`，可选 `taskId`、`acceptedAt`、`updatedAt`、`completedAt`（camelCase；可选字段缺省省略，`phase` 必返）。
+- `phase` 来源：`none` = 本机无删除会话/未受理；`pending`/`running` = 服务端返回同名状态（阶段一等待）；`done` = 服务端确认删除完成（进入本地擦除阶段二）；`failed` = 服务端失败终态（本地不擦除，可重试）；`unconfirmed` **仅内核本地映射** HTTP 404，表示凭据在服务端查不到任务（未受理/已过期清理/非本机发起），UI 可引导重试重新提交（不擦本地；不提供返回/重新登录/进入主界面）。
+- 轮询节奏由内核/UI 控制（建议立即一次、之后 1s→2s→4s→8s 封顶 5–10s；断网/429 退避重试并保持进度页）。
+
+### 3.2 HTTP 状态端点
+
+`POST /v1/account/delete/status`（`requiresAccess: false`，无需 access token）：
+
+- 请求体仅 `{ "address": "<地址>", "nonce": "<规范化 base64url，16..=32 字节>" }`；未知字段一律拒绝。畸形 JSON/字段类型错误/nonce 非规范化或长度越界 → 400 `invalid_request`。
+- 按 `(address, nonce)` 查 `deletion_jobs`，取 `accepted_at` 最新一条（迁移 `0019_account_delete_status.sql` 加 `(address, nonce, accepted_at)` 索引及 `lease_until`/`lease_owner`）；未知或不匹配统一 404 `not_found`，不区分地址/任务存在性，防枚举。
+- 成功 200 仅返回最小字段：`{ "status": "pending"|"running"|"done"|"failed", "acceptedAt": number, "updatedAt": number, "completedAt"?: number }`；**不返回**地址、taskId、attempts、last_error、token 或内部错误串。
+- 限流 429 `rate_limited` + `Retry-After`，120 次/分钟/IP；所有响应（含 4xx/429）`Cache-Control: no-store`。
+- 凭据语义：`nonce` 为客户端提交前生成并持久化的高熵值（128-bit 以上），也是任务恢复凭据；与 `alreadyAccepted` 返回的既有任务 nonce 配套使用。服务端不提供按 taskId 或仅按地址的查询面。
+
+### 3.3 与受理/worker 的联动
+
+- 受理成功即吊销该地址 access/refresh/challenge 并关闭旧 WS（4409）；pending/running 期间阻断登录、刷新、鉴权、购买与推送（见 §2.4），ASSN 通知不重建账号/会员；`done` 后解除阻断。
+- worker 租约与条件更新见 §2.3；`done`/`failed` 回执保留 30 天（可配置）后清理，`pending`/`running` 永不按龄清理或转 `failed`。
+- 受理响应丢失或杀进程后，客户端凭本地持久化的 `(address, nonce)` 直接查询状态：命中即可恢复阶段一；404 表示服务端未受理，可在账号仍可用时重新获取挑战并复用同一 nonce 重提。
 
 ## 4. 命令与契约同步
 
 | 项 | 旧 | 新 |
 |---|---|---|
-| `COMMANDS` | 45 | 47（+`report_submit`、`account_delete`） |
-| UI 事件 | 12 | 12（不变） |
-| 错误码 | 21 | 21（全部复用，无新增） |
-| `CONTRACT_VERSION` | 4 | 4（加法切片，按 v3 内追加先例） |
+| `CONTRACT_VERSION` | 9 | 10（2026-12-21 新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase` / `AccountDeleteStatusResponse`） |
+| `COMMANDS` | 60 | 61（+`account_delete_status`） |
+| UI 事件 | 14 | 14（不变） |
+| 错误码 | 23 | 23（全部复用，无新增） |
+| WS close codes | 10 | 10（不变） |
 
-无新增错误码的理由：举报与删除的失败面都能落在既有 `INVALID_INPUT` / `AUTH_FAILED` / `VAULT_LOCKED` / `NETWORK` / `RATE_LIMITED` / `NOT_FOUND` / `INTERNAL` 上；CSAM 优先级是服务端路由行为，不是新错误条件。
+说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线，本次仅 +1 命令并升版本 10；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
 
-## 5. 测试向量（契约层）
+## 5. 测试与契约向量
 
-- `ReportTarget`：`{messageId}` / `{peer}` 往返；双键、空串、未知键、snake_case 键拒绝。
-- 分类 wire 值精确小写；`"CSAM"` 拒绝。
-- `includePlaintext` 缺省 false；peer 目标 + true 由 `plaintext_option_is_valid()` 判非法。
-- `ReportSubmitRequest` Debug 不含 message id/peer。
-- `AccountDeleteRequest` Debug 不含密码；序列化字段为 `deleteServer`。
-- 本地删除响应序列化为 `{}`；服务端响应 `taskId/acceptedAt/alreadyAccepted` 往返。
-- `check:contracts` 校验命令 47、`reportCategories` 与 Rust 一致。
-- G3 固定向量：`docs/contract/vectors/account-delete-g3.json`（固定私钥/challenge/nonce、canonical CBOR、签名 hex/base64url，以及 high-S、DER 70B、r=0、s=0、r≥n、s≥n 拒绝样例）；内核与服务端测试共用该路径。
+- `AccountDeleteResponse`：本地-only 序列化 `{}`；首次受理含 `nonce` 且无 `alreadyAccepted`；`alreadyAccepted` 命中含该任务 nonce；缺省 omits `nonce`；round-trip。
+- `AccountDeletePhase`：六个值逐一序列化为精确小写字面量 `"none"|"pending"|"running"|"done"|"failed"|"unconfirmed"` 并可反序列化回来；未知 phase 反序列化报错。
+- `AccountDeleteStatusResponse`：完整字段 camelCase（`taskId`/`acceptedAt`/`updatedAt`/`completedAt`）round-trip；仅 `{"phase":"pending"}` 时可选字段缺省省略；缺 `phase` 反序列化报错。
+- G3 固定向量：`docs/contract/vectors/account-delete-g3.json`（固定私钥/challenge/nonce、canonical CBOR、签名 hex/base64url，以及 high-S、DER 70B、r=0、s=0、r≥n、s≥n 拒绝样例）；内核与服务端测试共用该路径，本次不变。
+- `check:contracts`：校验 version 10、commands 61、events 14、error codes 23、ws close codes 10（`contract_dump` 含新命令）；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
+- 服务端新增/更新用例（Stage 1 落地）：状态端点凭据/404/400/429/no-store、alreadyAccepted 返回 nonce、租约并发/条件终态、R2 批量失败重试、取消 7 天按龄转 failed（超 7 天仍 active）、补扫/残留校验、pending 期间登录/刷新/鉴权/WS/会员/ASSN/push 拦截，以及 `done` 后同助记词重建账号。

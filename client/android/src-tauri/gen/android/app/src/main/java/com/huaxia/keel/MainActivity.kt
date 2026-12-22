@@ -50,6 +50,9 @@ class MainActivity : TauriActivity() {
   private val mainHandler = Handler(Looper.getMainLooper())
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // Replay a remembered FLAG_SECURE before super.onCreate creates the
+    // WebView, so a recreated export page cannot paint plaintext unprotected.
+    KeelPlatform.restoreSecure(this)
     // Draft cleanup is not this Activity's job: the shell's startup
     // maintenance runs it under the storage fence before the command channel
     // opens (design v7 §5.4), and onDestroy hands the rest to RunEvent::Exit.

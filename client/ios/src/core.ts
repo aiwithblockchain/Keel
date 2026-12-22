@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AccountDeleteStatusResponse,
   AddressValidateRequest,
   AddressValidateResponse,
   AppAccountTokenResponse,
@@ -114,6 +115,8 @@ export interface IosCoreClient extends VaultCoreClient {
   accountDelete(
     request: AccountDeleteRequest,
   ): Promise<AccountDeleteResponse>;
+  /** Two-phase deletion progress; required, no request parameters. */
+  accountDeleteStatus(): Promise<AccountDeleteStatusResponse>;
   directoryLookup(
     request: DirectoryLookupRequest,
   ): Promise<DirectoryLookupResponse>;
@@ -453,6 +456,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     accountDelete(request) {
       return invoke<AccountDeleteResponse>("account_delete", { request });
+    },
+
+    accountDeleteStatus() {
+      return invoke<AccountDeleteStatusResponse>("account_delete_status");
     },
 
     directoryLookup(request) {

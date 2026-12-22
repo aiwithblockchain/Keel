@@ -108,16 +108,93 @@ async fn request_json_with(
         deadline,
         follow_redirects: true,
     };
-    let response = transport.send(request).await?;
+    let track_membership = is_membership_appstore_url(&request.url);
+    let response = match transport.send(request).await {
+        Ok(response) => response,
+        Err(error) => {
+            if track_membership {
+                keel_core::log::write(format_args!(
+                    "keel-ios: iap stage=http_status status=0 code={}",
+                    transport_error_class(&error)
+                ));
+            }
+            return Err(error);
+        }
+    };
     if !(200..=299).contains(&response.status) {
         let (code, body_retry_after) = error_details(&response.body);
+        if track_membership {
+            keel_core::log::write(format_args!(
+                "keel-ios: iap stage=http_status status={} code={}",
+                response.status,
+                logged_error_code(response.status, code.as_deref())
+            ));
+        }
         return Err(TransportError::Server {
             status: response.status,
             code,
             retry_after_ms: body_retry_after.or(response.retry_after_ms),
         });
     }
+    if track_membership {
+        keel_core::log::write(format_args!(
+            "keel-ios: iap stage=http_status status={}",
+            response.status
+        ));
+    }
     Ok(response.body)
+}
+
+/// Only the membership App Store verification response is tracked; the URL is
+/// inspected by its fixed path suffix and never logged.
+fn is_membership_appstore_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    path.ends_with("/v1/membership/appstore")
+}
+
+/// Whitelisted error-code label mirroring the contract mapping; unknown codes
+/// collapse to `INTERNAL` so no server text is ever logged.
+fn logged_error_code(status: u16, code: Option<&str>) -> &'static str {
+    match code {
+        Some("invalid_transaction")
+        | Some("invalid_request")
+        | Some("method_not_allowed")
+        | Some("payload_too_large") => "INVALID_INPUT",
+        Some("membership_conflict") => "MEMBERSHIP_CONFLICT",
+        Some("appstore_unavailable") => "APPSTORE_UNAVAILABLE",
+        Some("rate_limited") | Some("mailbox_full") => "RATE_LIMITED",
+        Some("unauthorized") => "AUTH_FAILED",
+        Some("forbidden") => "FORBIDDEN",
+        Some("membership_required") => "MEMBERSHIP_REQUIRED",
+        Some("not_found") => "NOT_FOUND",
+        Some("conflict") => "CONFLICT",
+        Some("upgrade_required") | Some("unavailable") => "NETWORK",
+        Some("internal") => "INTERNAL",
+        Some(_) => "INTERNAL",
+        None => match status {
+            401 => "AUTH_FAILED",
+            403 => "FORBIDDEN",
+            404 => "NOT_FOUND",
+            409 => "CONFLICT",
+            413 => "INVALID_INPUT",
+            426 => "NETWORK",
+            429 => "RATE_LIMITED",
+            503 => "NETWORK",
+            400..=499 => "INVALID_INPUT",
+            _ => "INTERNAL",
+        },
+    }
+}
+
+fn transport_error_class(error: &TransportError) -> &'static str {
+    match error {
+        TransportError::Offline => "offline",
+        TransportError::NotSent { .. } => "not_sent",
+        TransportError::Unanswered { .. } => "unanswered",
+        TransportError::Server { .. } => "server",
+        TransportError::Protocol => "protocol",
+        TransportError::Client => "client",
+    }
 }
 
 /// Sends a raw request (binary body and/or custom headers) and returns the body
@@ -449,5 +526,38 @@ mod tests {
             decode_json::<serde_json::Value>(b"not json").unwrap_err(),
             TransportError::Protocol
         );
+    }
+
+    #[test]
+    fn membership_appstore_diagnostics_match_path_and_whitelist_codes() {
+        assert!(is_membership_appstore_url(
+            "https://example.test/v1/membership/appstore"
+        ));
+        assert!(is_membership_appstore_url(
+            "https://example.test/v1/membership/appstore?x=1"
+        ));
+        assert!(!is_membership_appstore_url(
+            "https://example.test/v1/membership/appstore/other"
+        ));
+        assert!(!is_membership_appstore_url(
+            "https://example.test/v1/membership/status"
+        ));
+        assert_eq!(
+            logged_error_code(400, Some("invalid_transaction")),
+            "INVALID_INPUT"
+        );
+        assert_eq!(
+            logged_error_code(409, Some("membership_conflict")),
+            "MEMBERSHIP_CONFLICT"
+        );
+        assert_eq!(
+            logged_error_code(503, Some("appstore_unavailable")),
+            "APPSTORE_UNAVAILABLE"
+        );
+        assert_eq!(logged_error_code(400, Some("secret raw text")), "INTERNAL");
+        assert_eq!(logged_error_code(400, None), "INVALID_INPUT");
+        assert_eq!(logged_error_code(429, None), "RATE_LIMITED");
+        assert_eq!(transport_error_class(&TransportError::Offline), "offline");
+        assert_eq!(transport_error_class(&TransportError::Protocol), "protocol");
     }
 }

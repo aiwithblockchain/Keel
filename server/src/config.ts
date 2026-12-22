@@ -269,8 +269,14 @@ export const ACCOUNT_DELETE_RATE_LIMIT = 10;
 /** 单轮 cron 处理的删除任务数。 */
 export const ACCOUNT_DELETE_JOB_BATCH = 10;
 
-/** deletion_jobs 独立保留期：7 天（自受理时间起算，契约 §2.2）。 */
-export const ACCOUNT_DELETE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+/** 账号删除 running 租约：15 分钟（> cron 间隔；过期由 cron 回收为 pending）。 */
+export const ACCOUNT_DELETE_LEASE_MS = 15 * 60 * 1000;
+
+/** done/failed 删除回执保留期：30 天（自完成/更新时间起算，契约 §2.2/§3；active 永不按龄清理）。 */
+export const ACCOUNT_DELETE_RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** 账号删除状态查询限流：120 次/分钟/IP（契约 §3）。 */
+export const ACCOUNT_DELETE_STATUS_RATE_LIMIT = 120;
 
 /**
  * 已消费 challenge / 过期 access token 的保留期（24h，契约已定值）。
@@ -288,6 +294,11 @@ export interface Env {
    * 只缩短、不延长 7 天上限。
    */
   DEV_MESSAGE_TTL_SECONDS?: string;
+  /**
+   * 仅本地/测试覆盖：设为显式 `"false"` 时受理 POST /v1/account/delete 后
+   * 不通过 ctx.waitUntil 立即推进（仍由 cron 兜底）；未设置/其余值一律启用。
+   */
+  ACCOUNT_DELETE_EAGER_KICK?: string;
   /** 开发用请求 TTL 覆盖（秒）；独立于消息 TTL（冻结稿 §3.5）。 */
   DEV_REQUEST_TTL_SECONDS?: string;
   /**

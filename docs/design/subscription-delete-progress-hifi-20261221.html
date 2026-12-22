@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 删除进度、错误恢复与仅本机状态（2026-12-21，2026-12-22 Stage③）</title>
+<style>
+  :root {
+    --bg: #0B1220;
+    --surface: #111C2E;
+    --surface-2: #16243A;
+    --line: rgba(233, 244, 242, 0.12);
+    --text: #E9F4F2;
+    --text-body: #C5D6D6;
+    --text-muted: #8FA6AD;
+    --signal: #5EEAD4;
+    --signal-ink: #08251F;
+    --warn: #F0B45A;
+    --warn-bg: rgba(240, 180, 90, 0.10);
+    --warn-line: rgba(240, 180, 90, 0.34);
+    --danger: #FF8A8A;
+    --danger-bg: rgba(255, 138, 138, 0.09);
+    --danger-line: rgba(255, 138, 138, 0.34);
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+    --radius: 18px;
+  }
+  html[data-theme="light"] {
+    --bg: #F4F8F7;
+    --surface: #FFFFFF;
+    --surface-2: #EEF5F4;
+    --line: rgba(11, 18, 32, 0.12);
+    --text: #0B1220;
+    --text-body: #33464E;
+    --text-muted: #5E737A;
+    --signal: #14B8A6;
+    --signal-ink: #FFFFFF;
+    --warn: #946200;
+    --warn-bg: #FFF7E8;
+    --warn-line: #E9CC95;
+    --danger: #B42B2B;
+    --danger-bg: #FFF1F1;
+    --danger-line: #E6B4B4;
+    --shadow: 0 20px 60px rgba(11, 18, 32, 0.18);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  html[data-lang="zh"] .en { display: none; }
+  html[data-lang="en"] .zh { display: none; }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    backdrop-filter: blur(12px);
+  }
+  header strong { font-size: 14px; letter-spacing: 0.01em; }
+  header .meta { font-size: 12px; color: var(--text-muted); margin-right: auto; }
+  .toolbar { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+  .group button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 9px; padding: 6px 10px; font: inherit; cursor: pointer; min-height: 32px;
+  }
+  .group button[aria-pressed="true"] {
+    border-color: var(--signal); color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent); font-weight: 650;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
+  .hero h1 { margin: 0 0 10px; font-size: 32px; line-height: 1.2; letter-spacing: -0.01em; }
+  .hero p { margin: 0; max-width: 880px; color: var(--text-body); font-size: 14px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .pill { border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; font-size: 11px; color: var(--text-muted); }
+  .pill.accent { border-color: var(--warn-line); color: var(--warn); background: var(--warn-bg); }
+  .pill.signal { border-color: var(--signal); color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent); }
+  h2.section-title { margin: 34px 0 8px; font-size: 20px; }
+  .section-lede { margin: 0 0 16px; font-size: 13px; color: var(--text-muted); max-width: 880px; }
+  .state-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 18px; }
+  .state-tabs button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 12px; cursor: pointer; min-height: 36px;
+  }
+  .state-tabs button[aria-selected="true"] {
+    border-color: var(--signal); color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent); font-weight: 650;
+  }
+  .state-panel { display: none; }
+  .state-panel.active { display: block; }
+  .layout { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 28px; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .phone-wrap { display: flex; justify-content: center; }
+  .phone {
+    width: 390px; max-width: 100%; border-radius: 46px; padding: 10px;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--surface) 75%, var(--text) 8%), var(--surface));
+    border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .screen { width: 100%; height: 812px; background: var(--bg); border-radius: 36px; overflow: hidden; position: relative; display: flex; flex-direction: column; }
+  .statusbar { height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 12px; font-weight: 650; flex: none; }
+  .statusbar .island { width: 92px; height: 24px; background: #05070d; border-radius: 999px; }
+  html[data-theme="light"] .statusbar .island { background: #0B1220; }
+  .appbar { display: flex; align-items: center; justify-content: center; padding: 8px 18px 10px; font-size: 17px; font-weight: 650; flex: none; position: relative; }
+  .appbar .no-back { position: absolute; left: 18px; color: var(--text-muted); font-size: 11px; font-weight: 500; }
+  .progress-content { flex: 1; display: flex; flex-direction: column; padding: 18px 18px 22px; gap: 16px; overflow: hidden; }
+  .progress-head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 10px 4px 2px; }
+  .spinner {
+    width: 44px; height: 44px; border-radius: 50%;
+    border: 3px solid color-mix(in srgb, var(--signal) 22%, transparent);
+    border-top-color: var(--signal);
+    animation: spin 1.05s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-top-color: var(--signal); opacity: 0.8; } }
+  .progress-head h2 { margin: 0; font-size: 20px; line-height: 1.3; }
+  .progress-head p { margin: 0; font-size: 13px; color: var(--text-body); line-height: 1.6; max-width: 310px; }
+  .steps { border: 1px solid var(--line); background: var(--surface); border-radius: 16px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .step { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-muted); }
+  .step-icon {
+    width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid var(--line);
+    display: grid; place-items: center; flex: none; font-size: 12px; font-weight: 700; color: var(--text-muted);
+  }
+  .step.done { color: var(--text-body); }
+  .step.done .step-icon { background: color-mix(in srgb, var(--signal) 16%, transparent); border-color: var(--signal); color: var(--signal); }
+  .step.active { color: var(--text); font-weight: 650; }
+  .step.active .step-icon { border-color: var(--signal); color: var(--signal); }
+  .step.active .dot-spin {
+    width: 12px; height: 12px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--signal) 25%, transparent);
+    border-top-color: var(--signal); animation: spin 1.05s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) { .step.active .dot-spin { animation: none; background: var(--signal); border-color: var(--signal); } }
+  .hint { margin: 0; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+  .warn-card {
+    border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--text-body);
+    border-radius: 14px; padding: 11px 13px; font-size: 12px; line-height: 1.55;
+  }
+  .warn-card strong { display: block; color: var(--warn); font-size: 12px; margin-bottom: 3px; }
+  .warn-card .paths { margin-top: 6px; color: var(--text-body); font-size: 11px; line-height: 1.55; }
+  .warn-card .muted { display: block; margin-top: 5px; color: var(--text-muted); font-size: 11px; }
+  .error-card {
+    border: 1px solid var(--danger-line); background: var(--danger-bg); border-radius: 16px; padding: 14px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .error-badge { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); font-weight: 800; font-size: 17px; }
+  .error-card h3 { margin: 4px 0 0; font-size: 16px; line-height: 1.35; }
+  .error-card p { margin: 0; font-size: 12px; color: var(--text-body); line-height: 1.6; }
+  .actions { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
+  .btn { min-height: 46px; border-radius: 13px; font: inherit; font-size: 14px; font-weight: 650; border: 1px solid transparent; display: inline-flex; align-items: center; justify-content: center; padding: 0 14px; }
+  .btn.primary { background: var(--signal); color: var(--signal-ink); }
+  .btn.secondary { background: transparent; border-color: var(--line); color: var(--text); }
+  .btn.retrying { opacity: 0.62; }
+  .warn-card.offline { border-color: var(--warn-line); background: var(--warn-bg); }
+  .inline-note {
+    border: 1px solid var(--line); background: var(--surface-2); border-radius: 12px; padding: 9px 11px;
+    font-size: 11px; color: var(--text-muted); line-height: 1.55;
+  }
+  .onboarding { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 26px 26px 34px; gap: 12px; }
+  .brand-mark { width: 58px; height: 58px; border-radius: 17px; border: 1px solid var(--line); background: var(--surface); display: grid; place-items: center; color: var(--signal); font-weight: 800; font-size: 20px; }
+  .onboarding h2 { margin: 4px 0 0; font-size: 21px; }
+  .onboarding p { margin: 0; font-size: 13px; color: var(--text-body); max-width: 290px; line-height: 1.65; }
+  .onboarding .btn { width: 100%; }
+  .onboarding .actions { margin-top: 22px; width: 100%; }
+  .specimen { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; background: var(--surface); }
+  .specimen h3 { margin: 0 0 8px; font-size: 15px; }
+  .specimen p, .specimen li { font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  .specimen ul { margin: 8px 0 0; padding-left: 18px; }
+  .specimen .tag { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; padding: 3px 7px; border-radius: 7px; border: 1px solid var(--line); color: var(--text-muted); margin-bottom: 8px; }
+  .specimen .tag.warn { border-color: var(--warn-line); color: var(--warn); background: var(--warn-bg); }
+  .specimen .tag.signal { border-color: var(--signal); color: var(--signal); background: color-mix(in srgb, var(--signal) 10%, transparent); }
+  .specimen .tag.danger { border-color: var(--danger-line); color: var(--danger); background: var(--danger-bg); }
+  .specimen code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text); }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+  .flow-steps { display: grid; gap: 8px; margin-top: 8px; }
+  .flow-step { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface-2); }
+  .flow-step strong { display: block; font-size: 12px; margin-bottom: 2px; }
+  .flow-step span { font-size: 11px; color: var(--text-muted); line-height: 1.55; display: block; }
+  .copy-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
+  .copy-table th, .copy-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .copy-table th { color: var(--text-muted); font-weight: 650; font-size: 11px; }
+  .copy-table code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+  .decisions { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; margin-top: 14px; }
+  .decision { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; background: var(--surface); }
+  .decision.done { border-color: var(--signal); }
+  .decision.cancelled { border-color: var(--warn-line); }
+  .decision .q { font-size: 11px; letter-spacing: 0.06em; color: var(--warn); margin-bottom: 6px; }
+  .decision.done .q { color: var(--signal); }
+  .decision h3 { margin: 0 0 8px; font-size: 14px; }
+  .decision p { margin: 0; font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  footer { margin-top: 30px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-muted); line-height: 1.6; }
+</style>
+</head>
+<body>
+<header>
+  <strong><span class="zh">Keel · 删除进度、错误恢复与仅本机状态</span><span class="en">Keel · Deletion progress, recovery &amp; local-only states</span></strong>
+  <span class="meta">2026-12-21 · 2026-12-22 Stage③ 更新 · <span class="zh">评审高保真 · 产品已确认 · 技术依赖已出</span><span class="en">Review hi-fi · product confirmed · tech dependencies resolved · Stage③ updated</span></span>
+  <div class="toolbar">
+    <div class="group"><span>THEME</span>
+      <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+      <button id="themeLight" type="button" aria-pressed="false">Light</button>
+    </div>
+    <div class="group"><span>LANG</span>
+      <button id="langZh" type="button" aria-pressed="true">中文</button>
+      <button id="langEn" type="button" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">服务器确认即完成；不单列本地擦除阶段</span><span class="en">Server confirmation completes deletion; no separate visible local-erase stage</span></h1>
+    <p><span class="zh">用户最终确认「同时删除服务器账号」后停留在进度页，只展示服务器删除阶段「服务器数据正在删除…」等待服务端确认；壳在 <code>phase=done</code> 内同步完成本地擦除与 marker 清理，UI 收到 <code>done</code> 直接完成并回引导页，<strong>不单列可见本地擦除阶段</strong>。所有 <code>INTERNAL</code> 统一走可重试通用恢复（中性文案「删除尚未完成，请重试/重新检查状态」），<code>NETWORK</code>=offline、<code>RATE_LIMITED</code>=timeout 保留，重试经 <code>account_delete_status</code> 复查。仅本机删除使用独立标题/正文，明确不涉及/不会删除服务器数据，不展示服务器步骤。期间无返回/关闭，禁止重登、恢复购买、再次订阅。</span><span class="en">After final confirmation of server deletion, the user stays on the progress screen showing only the server deletion stage until the server confirms. The shell synchronously finishes local erase and marker cleanup inside <code>phase=done</code>, and the UI completes and returns to onboarding on <code>done</code> — <strong>no separate visible local-erase stage</strong>. All <code>INTERNAL</code> failures share one retryable generic recovery with neutral copy (“Deletion isn’t finished yet. Try again to recheck the deletion status.”); <code>NETWORK</code>=offline and <code>RATE_LIMITED</code>=timeout are preserved; retry rechecks via <code>account_delete_status</code>. Local-only deletion uses a dedicated title/body stating server data isn’t involved or deleted, with no server steps. No back/close; no sign-in, restore, or resubscribe.</span></p>
+    <div class="pills">
+      <span class="pill signal"><span class="zh">唯一可见阶段：服务器数据正在删除…</span><span class="en">Only visible stage: Deleting server data…</span></span>
+      <span class="pill signal"><span class="zh"><code>done</code>=全部完成 → 直接回引导</span><span class="en"><code>done</code> = all done → onboarding</span></span>
+      <span class="pill accent"><span class="zh">INTERNAL 统一通用恢复</span><span class="en">INTERNAL → generic retry</span></span>
+      <span class="pill accent"><span class="zh">UI 不自行擦本地</span><span class="en">UI never erases locally</span></span>
+      <span class="pill"><span class="zh">仅本机：独立标题/正文</span><span class="en">Local-only: dedicated copy</span></span>
+      <span class="pill"><span class="zh">无返回 / 关闭</span><span class="en">No back / close</span></span>
+      <span class="pill"><span class="zh">不做本地延迟提醒</span><span class="en">No deferred reminder</span></span>
+    </div>
+  </section>
+
+  <h2 class="section-title"><span class="zh">进度、错误恢复与仅本机状态</span><span class="en">Progress, error recovery and local-only states</span></h2>
+  <p class="section-lede"><span class="zh">默认展示服务器删除进度；同时覆盖离线、超时 / INTERNAL 通用恢复、仅本机删除与完成回引导。进度/错误页均无返回或关闭入口，并保留未取消仍扣费与系统取消路径。</span><span class="en">Default shows server deletion progress; also covers offline, timeout / INTERNAL generic recovery, local-only deletion and onboarding return. Progress/error states have no back or close entry and keep the uncancelled-charges reminder and store cancel paths.</span></p>
+
+  <div class="state-tabs" role="tablist" aria-label="States">
+    <button type="button" data-target="p-server" aria-selected="true"><span class="zh">服务器删除（唯一阶段）</span><span class="en">Server deleting (only stage)</span></button>
+    <button type="button" data-target="p-offline" aria-selected="false"><span class="zh">离线错误</span><span class="en">Offline error</span></button>
+    <button type="button" data-target="p-failed" aria-selected="false"><span class="zh">超时 / INTERNAL 恢复</span><span class="en">Timeout / INTERNAL recovery</span></button>
+    <button type="button" data-target="p-local-only" aria-selected="false"><span class="zh">仅本机删除</span><span class="en">Local-only deletion</span></button>
+    <button type="button" data-target="p-done" aria-selected="false"><span class="zh">完成回引导</span><span class="en">Return to onboarding</span></button>
+  </div>
+
+  <!-- Server deleting (only visible stage) -->
+  <div class="state-panel active" id="p-server">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="no-back"><span class="zh">不可返回</span><span class="en">No back</span></span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="progress-content">
+          <div class="progress-head" role="status" aria-live="polite">
+            <div class="spinner" aria-hidden="true"></div>
+            <h2><span class="zh">服务器数据正在删除…</span><span class="en">Deleting server data…</span></h2>
+            <p><span class="zh">正在等待服务器确认删除完成。请保持应用打开并停留在本页面；删除期间不能返回、重新登录、恢复购买或再次订阅。</span><span class="en">Waiting for the server to confirm deletion. Keep the app open on this screen; you can’t go back, sign in, restore purchases or subscribe again while deletion is in progress.</span></p>
+          </div>
+          <div class="steps" aria-hidden="true">
+            <div class="step active"><span class="step-icon"><span class="dot-spin"></span></span><span><span class="zh">服务器数据正在删除…</span><span class="en">Deleting server data…</span></span></div>
+          </div>
+          <div class="warn-card">
+            <strong><span class="zh">删除不会取消自动续订</span><span class="en">Deleting won’t cancel auto-renewal</span></strong>
+            <span><span class="zh">未取消的自动续订仍会继续扣费；请到 App Store / Google Play 取消（删除后仍可取消）。</span><span class="en">Any uncancelled auto-renewal keeps charging; cancel it in the App Store or Google Play (still available after deletion).</span></span>
+            <div class="paths">
+              <div><span class="zh"><strong>iOS：</strong>设置 → Apple 账户 → 订阅（或 App Store → 头像 → 订阅）→ Keel → 取消订阅</span><span class="en"><strong>iOS:</strong> Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription</span></div>
+              <div><span class="zh"><strong>Android：</strong>Google Play → 付款和订阅 → 订阅 → 取消</span><span class="en"><strong>Android:</strong> Google Play → Payments &amp; subscriptions → Subscriptions → cancel</span></div>
+            </div>
+            <span class="muted"><span class="zh">Keel 不会代为取消，也不会自动得知取消结果。</span><span class="en">Keel can’t cancel for you and isn’t told automatically when you cancel.</span></span>
+          </div>
+          <div class="inline-note"><span class="zh">唯一可见阶段；不渲染「本地数据正在擦除」第二阶段。收到 <code>done</code> 时壳已完成本地擦除与 marker 清理，直接回引导。App 切到后台再回来仍停留在本页并重新对齐删除状态。</span><span class="en">The only visible stage; no second “Erasing local data” screen. On <code>done</code> the shell has already finished local erase and marker cleanup, and the UI returns to onboarding. Backgrounding and returning stays here and re-aligns deletion status.</span></div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag signal"><span class="zh">推荐 · 单可见服务器阶段</span><span class="en">Recommended · single visible server stage</span></span>
+          <h3><span class="zh">等待服务端确认完成，<code>done</code> 即全部完成</span><span class="en">Wait for server confirmation; <code>done</code> means all done</span></h3>
+          <p><span class="zh">用户最终确认后立即切到本页并运行后台删除/查询逻辑（UI-first）。提交成功不等于删除完成，不显示百分比、倒计时或「已完成」。正常成功路径下进度页只展示服务器删除阶段；壳在 <code>phase=done</code> 内同步完成本地擦除与 marker 清理，UI 收到 <code>done</code> 直接完成/回引导，不单列可见本地擦除阶段。任何 401/403/404/INTERNAL 等响应都不当作完成，UI 不自行先擦本地。</span><span class="en">Final confirmation switches here immediately and starts deletion/status logic (UI-first). Submission ≠ completion: no percentage, countdown, or “done”. On the normal success path this screen shows only the server deletion stage; the shell synchronously finishes local erase and marker cleanup inside <code>phase=done</code>, and the UI completes/returns to onboarding on <code>done</code> with no separate visible local-erase stage. Ambiguous 401/403/404/INTERNAL never counts as done, and the UI never erases local data first.</span></p>
+          <ul>
+            <li><span class="zh"><strong>动画：</strong>克制环形不确定进度；尊重 <code>prefers-reduced-motion</code>；无第二阶段转场动画；进入进度时只播报一次。</span><span class="en"><strong>Motion:</strong> restrained indeterminate spinner; respects <code>prefers-reduced-motion</code>; no second-stage transition; announce once on entering progress.</span></li>
+            <li><span class="zh"><strong>禁止操作：</strong><code>backRef</code> 拦截 Android 返回键/系统返回；iOS 无侧滑/关闭；不可进入设置/会员/登录/恢复/订阅。</span><span class="en"><strong>Blocked:</strong> <code>backRef</code> intercepts Android/system back; no iOS swipe/close; no Settings/membership/sign-in/restore/subscribe.</span></li>
+            <li><span class="zh"><strong>订阅提醒：</strong>进度态、错误态与仅本机进度都固定展示未取消仍扣费与两条系统取消路径。</span><span class="en"><strong>Subscription reminder:</strong> progress, error and local-only states always show the uncancelled-charges note and both store paths.</span></li>
+          </ul>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">无障碍</span><span class="en">Accessibility</span></span>
+          <p><span class="zh">进度容器 <code>role="status"</code> <code>aria-live="polite"</code>，仅进入进度或状态变化时播报一次；错误态 <code>role="alert"</code>；重试按钮热区 iOS ≥44pt / Android ≥48dp；错误出现时焦点移至错误标题/重试；减弱动态下保留文字状态。</span><span class="en">Progress uses <code>role="status"</code> <code>aria-live="polite"</code>, announcing only on entering progress or state changes; errors use <code>role="alert"</code>; touch targets iOS ≥44pt / Android ≥48dp; focus moves to error title/retry; reduced motion keeps text state.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Offline error -->
+  <div class="state-panel" id="p-offline">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="no-back"><span class="zh">不可返回</span><span class="en">No back</span></span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="progress-content">
+          <div class="error-card" role="alert">
+            <span class="error-badge" aria-hidden="true">!</span>
+            <h3><span class="zh">删除尚未完成</span><span class="en">Deletion isn’t finished yet</span></h3>
+            <p><span class="zh">当前离线，服务器数据尚未确认删除，此设备上的数据尚未擦除。请联网后重试。</span><span class="en">You’re offline. Server deletion isn’t confirmed yet and this device hasn’t been erased. Reconnect and try again.</span></p>
+          </div>
+          <div class="steps" aria-hidden="true">
+            <div class="step active"><span class="step-icon">!</span><span><span class="zh">服务器数据正在删除…（等待确认）</span><span class="en">Deleting server data… (awaiting confirmation)</span></span></div>
+          </div>
+          <div class="warn-card offline">
+            <strong><span class="zh">删除不会取消自动续订</span><span class="en">Deleting won’t cancel auto-renewal</span></strong>
+            <span><span class="zh">未取消的自动续订仍会继续扣费；请到 App Store / Google Play 取消（删除后仍可取消）。</span><span class="en">Any uncancelled auto-renewal keeps charging; cancel it in the App Store or Google Play (still available after deletion).</span></span>
+            <div class="paths">
+              <div><span class="zh"><strong>iOS：</strong>设置 → Apple 账户 → 订阅（或 App Store → 头像 → 订阅）→ Keel → 取消订阅</span><span class="en"><strong>iOS:</strong> Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription</span></div>
+              <div><span class="zh"><strong>Android：</strong>Google Play → 付款和订阅 → 订阅 → 取消</span><span class="en"><strong>Android:</strong> Google Play → Payments &amp; subscriptions → Subscriptions → cancel</span></div>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="button"><span class="zh">重试</span><span class="en">Try again</span></button>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag warn"><span class="zh">离线错误 · NETWORK</span><span class="en">Offline error · NETWORK</span></span>
+          <h3><span class="zh">UI 不自行擦本地、不回表单、不跳主界面</span><span class="en">UI won’t erase locally, return to the form or leave the flow</span></h3>
+          <p><span class="zh">离线（<code>NETWORK</code>）时错误卡显示 <code>deleteErrorTitle</code>「删除尚未完成」+ <code>deleteErrorOffline</code>，主按钮「重试」；保留订阅提醒与系统路径。重试前不回表单、不退出进度流；点击重试回到服务器进度等待态并禁用按钮显示「正在重试…」，经正常 <code>account_delete_status</code> 复查。网络恢复不会自动确认完成，仍需服务端明确返回 <code>done</code>。</span><span class="en">Offline (<code>NETWORK</code>) shows <code>deleteErrorTitle</code> “Deletion isn’t finished yet” + <code>deleteErrorOffline</code> with a Retry primary and keeps the subscription reminder/paths. No returning to the form or leaving the flow; Retry returns to the server progress waiting state with the button disabled as “Retrying…” and rechecks via normal <code>account_delete_status</code>. Reconnecting never auto-confirms completion; an explicit server <code>done</code> is required.</span></p>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">后台恢复</span><span class="en">Background resume</span></span>
+          <p><span class="zh">App 切后台再回来仍停留当前进度/错误态并重新对齐状态；若被系统杀死，冷启动按架构方案通过非敏感在途标记恢复进度/错误并继续查询，期间仍禁止重登/恢复购买/订阅。标记不存密码、token、助记词。</span><span class="en">Returning from background stays on the same progress/error and re-aligns status. If killed, cold start resumes progress/error via a non-sensitive in-flight marker and continues querying; sign-in/restore/subscribe stay blocked. The marker holds no password, token or recovery phrase.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Timeout / INTERNAL generic recovery -->
+  <div class="state-panel" id="p-failed">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="no-back"><span class="zh">不可返回</span><span class="en">No back</span></span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="progress-content">
+          <div class="error-card" role="alert">
+            <span class="error-badge" aria-hidden="true">!</span>
+            <h3><span class="zh">删除尚未完成</span><span class="en">Deletion isn’t finished yet</span></h3>
+            <p><span class="zh">请重试以重新检查删除状态。</span><span class="en">Try again to recheck the deletion status.</span></p>
+          </div>
+          <div class="steps" aria-hidden="true">
+            <div class="step active"><span class="step-icon">!</span><span><span class="zh">服务器数据正在删除…（等待确认）</span><span class="en">Deleting server data… (awaiting confirmation)</span></span></div>
+          </div>
+          <div class="warn-card">
+            <strong><span class="zh">删除不会取消自动续订</span><span class="en">Deleting won’t cancel auto-renewal</span></strong>
+            <span><span class="zh">未取消的自动续订仍会继续扣费；请到 App Store / Google Play 取消（删除后仍可取消）。</span><span class="en">Any uncancelled auto-renewal keeps charging; cancel it in the App Store or Google Play (still available after deletion).</span></span>
+            <div class="paths">
+              <div><span class="zh"><strong>iOS：</strong>设置 → Apple 账户 → 订阅（或 App Store → 头像 → 订阅）→ Keel → 取消订阅</span><span class="en"><strong>iOS:</strong> Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription</span></div>
+              <div><span class="zh"><strong>Android：</strong>Google Play → 付款和订阅 → 订阅 → 取消</span><span class="en"><strong>Android:</strong> Google Play → Payments &amp; subscriptions → Subscriptions → cancel</span></div>
+            </div>
+          </div>
+          <div class="inline-note"><span class="zh">自动重试有限次后转手动；不无限重试、不自动把超时/404/INTERNAL 当作已完成。</span><span class="en">Auto-retry is bounded, then manual; never retries forever and never treats timeout/404/INTERNAL as completed.</span></div>
+          <div class="actions">
+            <button class="btn primary" type="button"><span class="zh">重试</span><span class="en">Try again</span></button>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag danger"><span class="zh">超时 / INTERNAL 通用恢复</span><span class="en">Timeout / INTERNAL generic recovery</span></span>
+          <h3><span class="zh">错误态可重试；所有 INTERNAL 同一中性文案</span><span class="en">Retryable error; all INTERNAL failures use one neutral copy</span></h3>
+          <p><span class="zh"><code>RATE_LIMITED</code>（timeout）显示 <code>deleteErrorTimeout</code>；<strong>所有 <code>INTERNAL</code>（含服务端 500/TLS、本地擦除失败等）统一走可重试通用恢复路径</strong>，使用中性标题 <code>deleteErrorTitle</code>「删除尚未完成」+ 正文 <code>deleteErrorBody</code>「请重试以重新检查删除状态。」。UI 不凭 <code>sawServerPhase</code> 区分本地擦除失败与服务端错误，不展示 <code>localEraseErrorTitle</code>/<code>localEraseErrorBody</code>/「重试擦除」专用文案。重试一律经正常 <code>account_delete_status</code> / <code>POST /v1/account/delete/status</code> 复查/幂等轮询同一任务，不创建多个删除任务、不把 POST 受理当完成、不跳过确认、不触发本地擦除；重试中按钮禁用显示「正在重试…」。未来若要区分本地擦除失败需新增契约信号并另立项。</span><span class="en"><code>RATE_LIMITED</code> (timeout) shows <code>deleteErrorTimeout</code>; <strong>all <code>INTERNAL</code> failures (including server 500/TLS and local-erase failure) use the same retryable generic recovery path</strong> with neutral title <code>deleteErrorTitle</code> “Deletion isn’t finished yet” + body <code>deleteErrorBody</code> “Try again to recheck the deletion status.” The UI does not branch on <code>sawServerPhase</code> to tell local-erase failure from server errors and never shows <code>localEraseErrorTitle</code>/<code>localEraseErrorBody</code>/“Try erasing again”. Retry always rechecks via normal <code>account_delete_status</code> / <code>POST /v1/account/delete/status</code> (idempotent poll of the same job); never creates duplicate jobs, treats POST acceptance as done, skips confirmation or triggers local erase; the button disables as “Retrying…”. Splitting local-erase failure later requires a new contract signal and its own project.</span></p>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">错误态返回键</span><span class="en">Back in error state</span></span>
+          <p><span class="zh">错误态同样拦截系统返回/侧滑/关闭，没有返回按钮；用户只能重试，直至 status 返回 <code>done</code>（壳已在 <code>done</code> 内完成本地擦除与 marker 清理）后直接回引导。App 切后台/被杀死后冷启动仍保留进度/错误门禁，不提前擦除。</span><span class="en">System back/swipe/close are also blocked in error state; the only action is Retry until status returns <code>done</code> (shell already finished local erase and marker cleanup inside <code>done</code>) and onboarding returns directly. Backgrounding or cold start after a kill keeps the progress/error gate and never erases early.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local-only deletion -->
+  <div class="state-panel" id="p-local-only">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="appbar"><span class="no-back"><span class="zh">不可返回</span><span class="en">No back</span></span><span class="zh">删除账号</span><span class="en">Delete account</span></div>
+        <div class="progress-content">
+          <div class="progress-head" role="status" aria-live="polite">
+            <div class="spinner" aria-hidden="true"></div>
+            <h2><span class="zh">正在删除本机数据…</span><span class="en">Deleting local data…</span></h2>
+            <p><span class="zh">仅删除本机数据，不涉及服务器数据，也不会删除服务器数据。请保持应用打开并停留在本页面。</span><span class="en">Only data on this device is being deleted; server data isn’t involved and won’t be deleted. Keep the app open on this screen.</span></p>
+          </div>
+          <div class="warn-card">
+            <strong><span class="zh">删除不会取消自动续订</span><span class="en">Deleting won’t cancel auto-renewal</span></strong>
+            <span><span class="zh">未取消的自动续订仍会继续扣费；请到 App Store / Google Play 取消（删除后仍可取消）。</span><span class="en">Any uncancelled auto-renewal keeps charging; cancel it in the App Store or Google Play (still available after deletion).</span></span>
+            <div class="paths">
+              <div><span class="zh"><strong>iOS：</strong>设置 → Apple 账户 → 订阅（或 App Store → 头像 → 订阅）→ Keel → 取消订阅</span><span class="en"><strong>iOS:</strong> Settings → Apple ID → Subscriptions (or App Store → account icon → Subscriptions) → Keel → Cancel Subscription</span></div>
+              <div><span class="zh"><strong>Android：</strong>Google Play → 付款和订阅 → 订阅 → 取消</span><span class="en"><strong>Android:</strong> Google Play → Payments &amp; subscriptions → Subscriptions → cancel</span></div>
+            </div>
+          </div>
+          <div class="inline-note"><span class="zh">不展示服务器步骤（无「服务器数据已删除」/「本地数据正在擦除」）；不复用「服务器已确认删除完成」措辞。完成后直接回引导/登录页。</span><span class="en">No server steps (“Server data deleted” / “Erasing local data”); never reuses the “server confirmed deletion” wording. Returns directly to onboarding/sign-in on completion.</span></div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag signal"><span class="zh">仅本机删除 · 独立文案</span><span class="en">Local-only · dedicated copy</span></span>
+          <h3><span class="zh">明确不涉及/不会删除服务器数据，不展示服务器步骤</span><span class="en">Explicitly no server deletion; no server steps</span></h3>
+          <p><span class="zh">选择「仅清除此设备上的数据」使用独立标题 <code>progressLocalOnlyTitle</code>「正在删除本机数据…」与正文 <code>progressLocalOnlyBody</code>「仅删除本机数据，不涉及服务器数据，也不会删除服务器数据。请保持应用打开并停留在本页面。」；不进入服务端等待、不调用服务端删除，不渲染服务器步骤或两步进度，不复用「服务器已确认删除完成」措辞。确认后直接本地擦除并回引导/短暂完成态；失败沿用现有本地错误提示与重试。</span><span class="en">“Delete from this device only” uses dedicated title <code>progressLocalOnlyTitle</code> “Deleting local data…” and body <code>progressLocalOnlyBody</code> “Only data on this device is being deleted; server data isn’t involved and won’t be deleted. Keep the app open on this screen.” It skips the server wait, never calls server deletion, shows no server steps or two-step progress, and never reuses “server confirmed deletion”. Confirm → local erase → onboarding (optional brief done state); failures keep the existing local error/retry.</span></p>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">订阅提醒</span><span class="en">Subscription reminder</span></span>
+          <p><span class="zh">仅本机进度同样保留「未取消的自动续订仍会继续扣费」与两条系统取消路径；仅本机不弹「现在/稍后」二选一提示，删除页保留高亮卡与「管理订阅」入口。</span><span class="en">Local-only progress also keeps the uncancelled-charges reminder and both store cancel paths; local-only never shows the now/later prompt, while the deletion page keeps the highlighted card and Manage subscription.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Done: return onboarding -->
+  <div class="state-panel" id="p-done">
+    <div class="layout">
+      <div class="phone-wrap"><div class="phone"><div class="screen">
+        <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+        <div class="onboarding">
+          <div class="brand-mark" aria-hidden="true">K</div>
+          <h2><span class="zh">创建或导入钱包</span><span class="en">Create or import a wallet</span></h2>
+          <p><span class="zh">服务器与本机数据已删除。UI 收到 <code>done</code> 直接回到引导/登录页；无单独本地擦除阶段，没有「后台完成」完成页，也没有本地延迟提醒或引导页横幅。</span><span class="en">Server and local data are deleted. On <code>done</code> the UI returns directly to onboarding/sign-in; no separate local-erase stage, no “background completion” screen and no local deferred reminder or onboarding banner.</span></p>
+          <div class="actions">
+            <button class="btn primary" type="button"><span class="zh">创建新钱包</span><span class="en">Create new wallet</span></button>
+            <button class="btn secondary" type="button"><span class="zh">导入助记词</span><span class="en">Import recovery phrase</span></button>
+          </div>
+        </div>
+      </div></div></div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag signal"><span class="zh">完成 · 回引导</span><span class="en">Complete · Onboarding</span></span>
+          <h3><span class="zh"><code>done</code> 直接回引导，不滞留完成态</span><span class="en"><code>done</code> returns directly to onboarding; no lingering done screen</span></h3>
+          <p><span class="zh">壳在 <code>phase=done</code> 内同步完成本地擦除与 marker 清理后返回 <code>done</code>，UI 直接回调 <code>onDone()</code> 回到引导/登录页，不显示单独本地擦除阶段或完成页。原 <code>doneServer</code>「后台完成」完成态移除；Q4 本地延迟提醒已取消/定稿，不记录延迟提醒时间戳，不在登录/引导页展示相关横幅。</span><span class="en">The shell synchronously finishes local erase and marker cleanup inside <code>phase=done</code>, then returns <code>done</code>; the UI calls <code>onDone()</code> to return directly to onboarding/sign-in with no separate local-erase stage or done page. The old <code>doneServer</code> “background completion” state is removed; Q4’s local deferred reminder is cancelled/final, no reminder timestamp is recorded, and no onboarding/sign-in banner is shown.</span></p>
+          <ul>
+            <li><span class="zh">仅本机档同样直接回引导，使用独立本机标题/正文、不展示服务器步骤；可选短暂本地完成态。</span><span class="en">Local-only also returns directly to onboarding using its dedicated title/body and no server steps; an optional brief local done state is allowed.</span></li>
+            <li><span class="zh">关键订阅提示前置在表单/专用提示/确认弹层/进度与错误页，不依赖本页。</span><span class="en">Key subscription notices live on form/dedicated prompt/confirm sheet/progress and error states; nothing depends on this page.</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2 class="section-title"><span class="zh">状态机与交互规则</span><span class="en">State machine and interaction rules</span></h2>
+  <div class="specimen">
+    <div class="flow-steps">
+      <div class="flow-step"><strong><span class="zh">0 · 最终确认（含服务端）</span><span class="en">0 · Final confirmation (with server)</span></strong><span><span class="zh">确认后停留在删除进度页，只进入服务器删除阶段；不立即擦本机、不显示可返回/关闭入口。</span><span class="en">Final confirm stays on progress and enters the server deletion stage only; no local erase yet, no back/close entry.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">1 · 服务器数据正在删除…</span><span class="en">1 · Deleting server data…</span></strong><span><span class="zh">唯一可见阶段；等待服务端完成确认；提交成功不算完成；保留订阅提醒与路径；禁止重登/恢复/购买/返回。</span><span class="en">Only visible stage; wait for server completion; submission isn’t completion; keep subscription reminder/paths; block sign-in/restore/subscribe/back.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">1E · 离线 / 超时 / 所有 INTERNAL</span><span class="en">1E · Offline / timeout / all INTERNAL</span></strong><span><span class="zh"><code>NETWORK</code>=offline、<code>RATE_LIMITED</code>=timeout；所有 <code>INTERNAL</code>（含本地擦除失败）统一中性通用恢复；UI 不凭 <code>sawServerPhase</code> 分型；重试走 <code>account_delete_status</code> 复查；不回表单/不跳主界面。</span><span class="en"><code>NETWORK</code>=offline, <code>RATE_LIMITED</code>=timeout; all <code>INTERNAL</code> (including local-erase failure) share neutral generic recovery; UI doesn’t branch on <code>sawServerPhase</code>; retry rechecks via <code>account_delete_status</code>; no form, no main UI.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">2 · <code>done</code>=全部完成</span><span class="en">2 · <code>done</code> = all complete</span></strong><span><span class="zh">壳在 <code>phase=done</code> 内同步完成本地擦除与 marker 清理；UI 收到 <code>done</code> 不显示单独本地擦除阶段、不滞留完成页，直接回调 <code>onDone()</code> 回引导/登录页。</span><span class="en">Shell synchronously finishes local erase and marker cleanup inside <code>phase=done</code>; on <code>done</code> the UI shows no separate local-erase stage or done page and calls <code>onDone()</code> directly to onboarding/sign-in.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">2L · 仅本机删除</span><span class="en">2L · Local-only deletion</span></strong><span><span class="zh">独立标题/正文，明确仅删除本机数据、不涉及/不会删除服务器数据；不展示服务器步骤、不复用「服务器已确认删除完成」；直接本地擦除并回引导。</span><span class="en">Dedicated title/body stating only local data is deleted and server data isn’t involved or deleted; no server steps, no “server confirmed deletion”; local erase then onboarding.</span></span></div>
+      <div class="flow-step"><strong><span class="zh">3 · 完成回引导</span><span class="en">3 · Return to onboarding</span></strong><span><span class="zh"><code>done</code> 直接回引导/登录页；无本地延迟提醒、无后台完成完成态。</span><span class="en"><code>done</code> returns directly to onboarding/sign-in; no local deferred reminder, no background-completion done state.</span></span></div>
+    </div>
+  </div>
+
+  <h2 class="section-title"><span class="zh">新增 / 修改文案键</span><span class="en">New / changed copy keys</span></h2>
+  <div class="specimen">
+    <table class="copy-table">
+      <thead><tr><th><span class="zh">键</span><span class="en">Key</span></th><th><span class="zh">中文</span><span class="en">Chinese</span></th><th>English</th></tr></thead>
+      <tbody>
+        <tr><td><code>account.progressServerTitle</code></td><td>服务器数据正在删除…</td><td>Deleting server data…</td></tr>
+        <tr><td><code>account.progressServerBody</code></td><td>正在等待服务器确认删除完成。请保持应用打开并停留在本页面；删除期间不能返回、重新登录、恢复购买或再次订阅。</td><td>Waiting for the server to confirm deletion. Keep the app open on this screen; you can’t go back, sign in, restore purchases or subscribe again while deletion is in progress.</td></tr>
+        <tr><td><code>account.progressLocalTitle</code> / <code>progressLocalBody</code>（退役）</td><td>不再使用：正常成功路径不单列可见本地擦除阶段，旧「服务器已确认删除完成」措辞不得复用于仅本机。</td><td>Retired: the normal success path has no separate visible local-erase stage; the old “server confirmed deletion” wording must not be reused for local-only deletion.</td></tr>
+        <tr><td><code>account.progressLocalOnlyTitle</code>（新增，仅本机独立标题）</td><td>正在删除本机数据…</td><td>Deleting local data…</td></tr>
+        <tr><td><code>account.progressLocalOnlyBody</code>（新增，仅本机独立正文）</td><td>仅删除本机数据，不涉及服务器数据，也不会删除服务器数据。请保持应用打开并停留在本页面。</td><td>Only data on this device is being deleted; server data isn’t involved and won’t be deleted. Keep the app open on this screen.</td></tr>
+        <tr><td><code>account.progressServerDoneStep</code>（退役）</td><td>不再使用：正常成功路径不单列本地擦除阶段，不再渲染两步进度/第二阶段勾选。</td><td>Retired: no separate visible local-erase stage or second-step checkmark.</td></tr>
+        <tr><td><code>account.progressSubscriptionNote</code></td><td>未取消的自动续订仍会继续扣费；请到 App Store / Google Play 取消（删除后仍可取消）。</td><td>Any uncancelled auto-renewal keeps charging; cancel it in the App Store or Google Play (still available after deletion).</td></tr>
+        <tr><td><code>account.progressNote</code></td><td>请保持应用打开并停留在进度页。删除期间不能返回、重新登录、恢复购买或再次订阅。未取消的自动续订仍会扣费，请到商店取消。</td><td>Keep the app open on this screen until deletion finishes. You can’t go back, sign in, restore purchases or subscribe again while deletion is in progress. Any uncancelled auto-renewal keeps charging; cancel it in the store.</td></tr>
+        <tr><td><code>account.deleteErrorTitle</code>（改，INTERNAL 中性标题）</td><td>删除尚未完成</td><td>Deletion isn’t finished yet</td></tr>
+        <tr><td><code>account.deleteErrorBody</code>（改，所有 INTERNAL/generic 统一中性文案）</td><td>请重试以重新检查删除状态。</td><td>Try again to recheck the deletion status.</td></tr>
+        <tr><td><code>account.deleteErrorOffline</code></td><td>当前离线，服务器数据尚未确认删除，此设备上的数据尚未擦除。请联网后重试。</td><td>You’re offline. Server deletion isn’t confirmed yet and this device hasn’t been erased. Reconnect and try again.</td></tr>
+        <tr><td><code>account.deleteErrorTimeout</code></td><td>等待服务器确认超时，服务器数据可能仍在删除中。请重试以继续查询；此设备上的数据尚未擦除。</td><td>Timed out waiting for server confirmation. Server deletion may still be in progress. Try again to check; this device hasn’t been erased.</td></tr>
+        <tr><td><code>account.deleteErrorRetry</code> / <code>Retrying</code></td><td>重试 / 正在重试…</td><td>Try again / Retrying…</td></tr>
+        <tr><td><code>account.localEraseErrorTitle</code> / <code>localEraseErrorBody</code> / <code>localEraseRetry</code>（移除）</td><td>不再使用：所有 <code>INTERNAL</code>（含本地擦除失败）统一使用 <code>deleteErrorTitle</code> / <code>deleteErrorBody</code> 中性恢复文案与「重试」按钮；UI 不凭 <code>sawServerPhase</code> 分型。</td><td>Removed: all <code>INTERNAL</code> failures (including local erase failure) use the neutral <code>deleteErrorTitle</code>/<code>deleteErrorBody</code> recovery copy and “Try again”; UI doesn’t branch on <code>sawServerPhase</code>.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="section-title"><span class="zh">已确认与技术依赖</span><span class="en">Decisions &amp; tech dependencies</span></h2>
+  <div class="decisions">
+    <div class="decision done">
+      <div class="q">Stage③ · <span class="zh">2026-12-22 合并裁决（架构定稿）</span><span class="en">2026-12-22 merged ruling (arch final)</span></div>
+      <h3><span class="zh">done=全部完成 / INTERNAL 通用恢复 / 仅本机独立文案</span><span class="en">done = all done / INTERNAL generic recovery / local-only dedicated copy</span></h3>
+      <p><span class="zh">①正常成功路径 <code>phase=done</code>=全部完成：进度页只展示服务器删除阶段，壳在 <code>done</code> 内同步完成本地擦除与 marker 清理，UI 收到 <code>done</code> 直接完成/回引导，不单列可见本地擦除阶段；②所有 <code>INTERNAL</code> 统一走可重试通用恢复（中性文案「删除尚未完成，请重试/重新检查状态」），UI 不凭 <code>sawServerPhase</code> 区分本地擦除失败与服务端 500/TLS，<code>NETWORK</code>=offline、<code>RATE_LIMITED</code>=timeout 保留，重试走正常 <code>account_delete_status</code> 复查；③仅本机删除使用独立标题/正文，明确仅删除本机数据、不涉及/不会删除服务器数据，不复用「服务器已确认删除完成」措辞，不展示服务器步骤。</span><span class="en">① On the normal success path <code>phase=done</code> means all complete: progress shows only the server deletion stage; the shell synchronously finishes local erase and marker cleanup inside <code>done</code>, and the UI completes/returns to onboarding without a separate visible local-erase stage. ② All <code>INTERNAL</code> failures share one retryable generic recovery (neutral copy “Deletion isn’t finished yet; try again / recheck status”); the UI doesn’t use <code>sawServerPhase</code> to tell local-erase failure from server 500/TLS; <code>NETWORK</code>=offline and <code>RATE_LIMITED</code>=timeout stay; retry rechecks via normal <code>account_delete_status</code>. ③ Local-only deletion uses dedicated title/body stating only local data is deleted and server data isn’t involved or deleted, never reuses “server confirmed deletion”, and shows no server steps.</span></p>
+    </div>
+    <div class="decision done">
+      <div class="q">Q3 · <span class="zh">已确认按推荐执行</span><span class="en">Confirmed as recommended</span></div>
+      <h3><span class="zh">409 / 地址绑定 / 恢复无结果 / 条款隐私</span><span class="en">409 / address binding / restore none / legal</span></h3>
+      <p><span class="zh">中英文同步更新：原账号已删需先在 App Store / Google Play 取消当前订阅再重新订阅；原订阅不可恢复/重绑；恢复购买不可用；删除不取消自动续订；删除期间不可返回/重登/恢复/购买。</span><span class="en">Update zh/en together: deleted original account → cancel current subscription in the store before resubscribing; original subscription can’t be restored/rebound; restore unavailable; deletion doesn’t cancel auto-renewal; no back/sign-in/restore/purchase during deletion.</span></p>
+    </div>
+    <div class="decision cancelled">
+      <div class="q">Q4 · <span class="zh">已取消/定稿</span><span class="en">Cancelled / final</span></div>
+      <h3><span class="zh">本地延迟提醒已取消</span><span class="en">Local deferred reminder cancelled</span></h3>
+      <p><span class="zh">不做本地延迟提醒与引导页横幅；改为等待服务端确认完成后再擦本机。若架构评估无法提供完成确认/查询，回到产品重新定方案，不单方面恢复提醒。</span><span class="en">No local deferred reminder or onboarding banner; instead wait for server confirmation before local erase. If architecture says completion/query isn’t possible, return to product rather than reviving the reminder unilaterally.</span></p>
+    </div>
+    <div class="decision done">
+      <div class="q">Q1 · <span class="zh">已确认</span><span class="en">Confirmed</span></div>
+      <h3><span class="zh">删除页提示力度</span><span class="en">Deletion-page reminder strength</span></h3>
+      <p><span class="zh">用户已确认：始终一行提醒（覆盖未知/孤儿订阅）+ 有订阅风险时高亮卡 +「管理订阅」入口；仅本机不弹二选一提示。</span><span class="en">User confirmed: always-on line (covers unknown/orphan subscriptions) + highlighted card when at risk + Manage subscription; no now/later prompt for local-only.</span></p>
+    </div>
+    <div class="decision done">
+      <div class="q"><span class="zh">技术依赖 · 结论已出</span><span class="en">Tech dependency · resolved</span></div>
+      <h3><span class="zh">服务端完成信号与恢复口径</span><span class="en">Server completion signal &amp; resume semantics</span></h3>
+      <p><span class="zh">保留 <code>deletion_jobs</code> 异步（不做同步单请求；受理后 <code>ctx.waitUntil(runJob)</code> + cron <code>*/5</code> 兜底，失败持续退避）；新增 <code>POST /v1/account/delete/status</code>（无 access token，<code>address+nonce</code> 凭据，返回 pending/running/done/failed，只读幂等限流统一 404/401）；pending/running 保持等待，failed 错误可重试；<code>done</code> 表示壳已在同一阶段内同步完成本地擦除与 marker 清理，UI 收到 <code>done</code> 直接完成回引导，不单列可见本地擦除阶段。本地扩展 <code>secure/account-delete.json</code>（intent/submitting、accepted/pending、confirmed/done、erase_failed），<code>erase_failed</code> 仅壳内部恢复不向 UI 分型；所有 <code>INTERNAL</code> 统一走可重试通用恢复、UI 不凭 <code>sawServerPhase</code> 分型、重试走 <code>account_delete_status</code> 复查；pending 根门禁全屏进度页并新增 IPC <code>account_delete_status</code>（锁库可调用）；服务端 pending 期间拦截 challenge/verify/refresh/access/WS/会员提交/ASSN/push 并 WS 4409 踢出，<code>G3</code> 签名格式不变。套餐已确认 Workers Paid（R2 Paid / Observability Paid），无需升级；详见设计稿 §3.4.4/§8。</span><span class="en">Keep <code>deletion_jobs</code> async (no synchronous single request; after acceptance <code>ctx.waitUntil(runJob)</code> + cron <code>*/5</code> fallback, retries with backoff); add <code>POST /v1/account/delete/status</code> (no access token, <code>address+nonce</code> credential, returns pending/running/done/failed, read-only idempotent rate-limited with unified 404/401); pending/running keep waiting, failed is retryable; <code>done</code> means the shell has synchronously finished local erase and marker cleanup within the same stage, so the UI returns directly to onboarding with no separate visible local-erase stage. Extend local <code>secure/account-delete.json</code> (intent/submitting, accepted/pending, confirmed/done, erase_failed); <code>erase_failed</code> stays internal to shell recovery and isn’t exposed as a UI subtype; all <code>INTERNAL</code> failures share one retryable generic recovery, UI doesn’t branch on <code>sawServerPhase</code>, and retry rechecks via <code>account_delete_status</code>; pending root gate shows full-screen progress and new IPC <code>account_delete_status</code> (callable when vault locked); server blocks challenge/verify/refresh/access/WS/membership submit/ASSN/push during pending and kicks WS 4409, <code>G3</code> signature format unchanged. Workers Paid confirmed (R2 Paid / Observability Paid) with no upgrade needed; see design doc §3.4.4/§8.</span></p>
+    </div>
+  </div>
+
+  <footer>
+    <span class="zh">配套设计稿：<code>docs/design/subscription-delete-data-ux-20261221.md</code> · 评审高保真（Q1/Q2/Q3 已确认、Q4 已取消/定稿；2026-12-22 Stage③ 三项合并裁决已落稿并同步设计稿 §3.4/§4.1/§8，套餐已确认 Workers Paid，无需升级）；只设计不改代码、不操作设备；取消订阅仍复用现有 <code>openMembershipManagement</code> / <code>manageSubscriptions</code>，不新增取消订阅 API。</span>
+    <span class="en">Companion design doc: <code>docs/design/subscription-delete-data-ux-20261221.md</code> · Review hi-fi (Q1/Q2/Q3 confirmed, Q4 cancelled/final; 2026-12-22 Stage③ three-point merged ruling recorded and synced to design doc §3.4/§4.1/§8, Workers Paid confirmed with no upgrade needed); design only, no code or device operations; cancellation still reuses existing <code>openMembershipManagement</code> / <code>manageSubscriptions</code>, with no new cancel-subscription API.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const $ = (id) => document.getElementById(id);
+  function press(ids, active) {
+    ids.forEach((id) => $(id).setAttribute("aria-pressed", String(id === active)));
+  }
+  $("themeDark").addEventListener("click", () => { html.dataset.theme = "dark"; press(["themeDark", "themeLight"], "themeDark"); });
+  $("themeLight").addEventListener("click", () => { html.dataset.theme = "light"; press(["themeDark", "themeLight"], "themeLight"); });
+  $("langZh").addEventListener("click", () => { html.dataset.lang = "zh"; html.lang = "zh-Hans"; press(["langZh", "langEn"], "langZh"); });
+  $("langEn").addEventListener("click", () => { html.dataset.lang = "en"; html.lang = "en"; press(["langZh", "langEn"], "langEn"); });
+
+  const params = new URLSearchParams(location.search);
+  const pick = (key, value, id) => { if (params.get(key) === value) $(id).click(); };
+  pick("theme", "light", "themeLight");
+  pick("theme", "dark", "themeDark");
+  pick("lang", "en", "langEn");
+  pick("lang", "zh", "langZh");
+
+  const tabs = Array.from(document.querySelectorAll(".state-tabs button"));
+  const panels = Array.from(document.querySelectorAll(".state-panel"));
+  function selectTab(tab) {
+    tabs.forEach((b) => b.setAttribute("aria-selected", String(b === tab)));
+    panels.forEach((p) => p.classList.toggle("active", p.id === tab.dataset.target));
+  }
+  tabs.forEach((tab) => tab.addEventListener("click", () => selectTab(tab)));
+  const wanted = params.get("state");
+  const initial = tabs.find((tab) => tab.dataset.target === wanted) ?? tabs[0];
+  selectTab(initial);
+})();
+</script>
+</body>
+</html>

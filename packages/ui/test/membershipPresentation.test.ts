@@ -27,7 +27,7 @@ const i18n = read("membershipI18n.ts");
 const css = read("membership.css");
 const chat = read("ChatScreen.tsx");
 
-test("paywall renders state-first actions and always offers a close path", () => {
+test("paywall renders read-only explanation, status and close/navigation actions", () => {
   assert.match(paywall, /useMembership\(\)/);
   assert.match(paywall, /useMembershipController\(\)/);
   assert.match(paywall, /const top = membershipTopState\(store, now\);/);
@@ -36,59 +36,83 @@ test("paywall renders state-first actions and always offers a close path", () =>
   assert.match(paywall, /const processing = top === "PROCESSING";/);
   assert.match(paywall, /const active = top === "PLUS";/);
   assert.match(paywall, /const free = top === "FREE";/);
-  // Upgrade only in FREE; restore only in FREE; Not now unconditional.
-  const actions = paywall.slice(
-    paywall.indexOf('<div className="dialog-actions">'),
-    paywall.indexOf('{free && typeof onRestore'),
+  assert.doesNotMatch(
+    paywall,
+    /controller\s*\.(purchase|restore|loadProducts)\(/,
+    "the paywall never starts a transaction or loads products",
   );
-  assert.match(actions, /\{free && show\.upgrade \?/);
-  assert.match(actions, /\{free \? \(/);
-  assert.match(actions, /paywallRestore/);
-  assert.match(actions, /onClick=\{onClose\}[\s\S]*?paywallNotNow/);
-  assert.ok(
-    actions.lastIndexOf("paywallNotNow") > actions.indexOf("paywallRestore"),
-    "Not now follows the FREE-only actions outside their guard",
+  assert.doesNotMatch(
+    paywall,
+    /productsView|paywallActions|startedRef|sawProcessingRef|paywallRestore|buyWithPrice|addWithPrice|paywallPrice|membership-price/,
+  );
+  assert.doesNotMatch(paywall, /purchaseMembershipPlan\(|restoreMembershipPurchases\(/);
+  assert.doesNotMatch(
+    paywall,
+    /store\.purchaseBlocked|onUpgrade|onRestore|onOpenDoc|offline|errorText|membershipNoticeText|membershipErrorStrings/,
+  );
+  // FREE CTA and redirect note require an available plan page and adapter.
+  assert.match(
+    paywall,
+    /\{free && canViewPlans && onOpenMembership \? \(\s*<p className="membership-note">\{t\.paywallRedirectNote\}/,
   );
   assert.match(
     paywall,
-    /disabled=\{\s*busyNow \|\| offline \|\| !canPurchase \|\| store\.purchaseBlocked\s*\}/,
+    /\{free \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
   );
-  assert.match(paywall, /store\.purchaseBlocked && errorText/);
-  assert.match(paywall, /controller\s*\.purchase\("annual"\)/);
-  assert.match(paywall, /controller\s*\.restore\(\)/);
-  // Shared controller owns StoreKit/server flows; paywall never calls flows.
-  assert.doesNotMatch(paywall, /purchaseMembershipPlan\(/);
-  assert.doesNotMatch(paywall, /restoreMembershipPurchases\(/);
-  // Verified/confirmation closes on the next render; PLUS auto-closes after
-  // processing, while opening at PLUS just shows the status line.
   assert.match(
     paywall,
-    /operation\.phase === "CONFIRMING" \|\|[\s\S]*?operation\.phase === "AWAITING_APPROVAL"/,
+    /\) : checking \? \(\s*<button[\s\S]*?onClick=\{onClose\}[\s\S]*?\{t\.paywallNotNow\}/,
   );
-  assert.match(paywall, /sawProcessingRef\.current/);
-  assert.match(paywall, /!\(\(store\.getSnapshot\(\)\?\.status\.until \?\? 0\) > Date\.now\(\)\)/);
+  assert.match(
+    paywall,
+    /\{\(processing \|\| active\) && onOpenMembership \? \([\s\S]*?t\.paywallViewStatus/,
+    "PROCESSING/PLUS status CTA only needs onOpenMembership, never canViewPlans",
+  );
+  assert.match(paywall, /onClick=\{handleOpenMembership\}/);
+  assert.match(
+    paywall,
+    /skipRestoreRef\.current = true;\s*onClose\(\);\s*onOpenMembership\?\.\(\);/,
+    "CTA closes first and skips restoring the hidden chat opener",
+  );
+  assert.match(
+    paywall,
+    /\{platform === "ios" && !canViewPlans \? \(\s*<p className="membership-note">\{t\.purchaseUnavailable\}/,
+  );
+  assert.match(paywall, /checkingFailed = false/);
+  assert.match(paywall, /if \(onRetry\) \{/);
+  assert.match(paywall, /controller\.retryStatus\(\)/);
   // Processing copy covers switch/restore/approval variants.
   assert.match(paywall, /switchingConfirmQuarterly/);
   assert.match(paywall, /restoreStagedNotice/);
   assert.match(paywall, /awaitingTitle/);
-  assert.match(paywall, /checkingFailed/);
-  assert.match(paywall, /checkingRetry/);
-  // Processing branch renders no plan/upgrade buttons inside the notice path.
+  assert.match(paywall, /t\.checkingFailed/);
+  assert.match(paywall, /t\.checkingRetry/);
+  // Processing branch renders no purchase or navigation buttons inside the
+  // read-only notice path.
   const processingBranch = paywall.slice(
     paywall.indexOf("processing && operation ?"),
-    paywall.indexOf("<div className=\"dialog-actions\">"),
+    paywall.indexOf('<div className="dialog-actions">'),
   );
   assert.match(processingBranch, /processingTitle/);
-  assert.doesNotMatch(processingBranch, /handleUpgrade|handleRestore|subscribeWithPrice/);
+  assert.doesNotMatch(
+    processingBranch,
+    /handleOpenMembership|paywallViewPlans|paywallViewStatus|subscribeWithPrice/,
+  );
 });
 
-test("paywallActions keeps restore reachable when buying is unavailable", () => {
-  const fn = paywall.slice(
-    paywall.indexOf("export function paywallActions"),
-    paywall.indexOf("export function MembershipPaywall"),
+test("paywall has no purchase or restore action export", () => {
+  assert.doesNotMatch(paywall, /export function paywallActions/);
+  assert.doesNotMatch(paywall, /purchase\("annual"\)/);
+  assert.doesNotMatch(paywall, /controller\s*\.restore\(\)/);
+});
+
+test("paywall auto-closes only when a non-PLUS open becomes PLUS", () => {
+  assert.match(paywall, /const wasNotPlusRef = useRef\(top !== "PLUS"\);/);
+  assert.match(
+    paywall,
+    /if \(\s*wasNotPlusRef\.current &&\s*top === "PLUS" &&\s*snapshot &&\s*snapshot\.status\.until > now\s*\) \{\s*wasNotPlusRef\.current = false;\s*onClose\(\);\s*\}/,
+    "opening while already PLUS stays read-only; non-PLUS → PLUS closes once",
   );
-  assert.match(fn, /upgrade: input\.canPurchase && input\.hasUpgrade/);
-  assert.match(fn, /restore: true/);
 });
 
 test("membership page enforces two-layer state and B6 read-only gating", () => {
@@ -190,6 +214,9 @@ test("provider shares one store/controller and pauses polling on locks", () => {
 test("membership css adds semantic-token styling for new states", () => {
   for (const cls of [
     ".membership-badge.processing",
+    ".membership-renew.neutral",
+    ".membership-card.plus .membership-title",
+    ".membership-upgrade-heading",
     ".membership-banner",
     ".membership-sync-card",
     ".membership-sync-ring",
@@ -222,6 +249,122 @@ test("membership css adds semantic-token styling for new states", () => {
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?membership-sync-ring/);
   assert.doesNotMatch(css, /(?:#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\()/);
   assert.doesNotMatch(css, /var\(--navy/);
+});
+
+test("membership hero branches by top state and reserves brass for PLUS", () => {
+  const heroStart = page.indexOf("const heroStatus =");
+  const heroEnd = page.indexOf("const platformNote =", heroStart);
+  assert.ok(heroStart > 0 && heroEnd > heroStart, "hero copy derivation exists");
+  const hero = page.slice(heroStart, heroEnd);
+  assert.match(
+    hero,
+    /const heroStatus = top === "FREE" \? t\.freeStatus : headerValue;/,
+  );
+  assert.match(
+    hero,
+    /const heroStatusClass =\s*top === "PLUS" \? "membership-renew" : "membership-renew neutral";/,
+  );
+  assert.match(
+    hero,
+    /const heroTitle =\s*top === "PLUS"\s*\?\s*t\.plusTitle\s*:\s*top === "FREE"\s*\?\s*t\.freeTitle\s*:\s*t\.statusTitle;/,
+  );
+  assert.match(
+    hero,
+    /const heroLede =\s*top === "PLUS" \? t\.lede : top === "FREE" \? t\.freeLede : null;/,
+  );
+  // Cross-channel/source never changes the hero: active PLUS stays PLUS,
+  // inactive remains FREE; only active PLUS takes the brass card/title.
+  assert.doesNotMatch(hero, /crossChannelReadOnly|channel|source/);
+  assert.match(
+    page,
+    /className=\{`membership-card\$\{top === "PLUS" \? " plus" : ""\}`\}/,
+  );
+  assert.match(
+    page,
+    /\{heroStatus \? \(\s*<span className=\{heroStatusClass\}>\{heroStatus\}<\/span>\s*\) : null\}/,
+  );
+  assert.match(page, /<h2 className="membership-title">\{heroTitle\}<\/h2>/);
+  assert.match(
+    page,
+    /\{heroLede \? \(\s*<p className="membership-lede">\{heroLede\}<\/p>\s*\) : null\}/,
+  );
+  // No unconditional Plus title/lede remains in the hero.
+  assert.doesNotMatch(page, /<h2 className="membership-title">\{t\.plusTitle\}/);
+  assert.doesNotMatch(page, /<p className="membership-lede">\{t\.lede\}/);
+});
+
+test("upgrade heading renders only in the iOS FREE purchase branch before plans", () => {
+  assert.match(
+    page,
+    /const showUpgradeHeading = top === "FREE" && iosStore;/,
+  );
+  const headingAt = page.indexOf(
+    '<h3 className="membership-upgrade-heading">{t.upgradeHeading}</h3>',
+  );
+  const addressAt = page.indexOf("{t.addressBindingNote}");
+  const freeAt = page.indexOf('{top === "FREE" ?');
+  const plansAt = page.indexOf('className="plan-wrap"');
+  assert.ok(headingAt > 0, "upgrade heading is rendered");
+  assert.ok(
+    headingAt < addressAt && addressAt < freeAt && freeAt < plansAt,
+    "heading sits above the address note and the iOS plan list",
+  );
+  assert.match(
+    page,
+    /\{showUpgradeHeading \? \(\s*<h3 className="membership-upgrade-heading">\{t\.upgradeHeading\}<\/h3>\s*\) : null\}/,
+  );
+  // Android/desktop/web FREE branches never render plans or the heading.
+  assert.match(page, /const iosStore = platform === "ios";/);
+  assert.doesNotMatch(page, /aria-live[^>]*membership-upgrade-heading/);
+});
+
+test("FREE plan A copy and neutral styles stay aligned with the design draft", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(en.freeStatus, "Not subscribed to Plus");
+  assert.equal(zh.freeStatus, "尚未订阅 Plus");
+  assert.equal(en.freeTitle, "Free plan");
+  assert.equal(zh.freeTitle, "免费版");
+  assert.equal(
+    en.freeLede,
+    "Receiving messages is always free. Subscribe to Plus to send photos and voice messages.",
+  );
+  assert.equal(
+    zh.freeLede,
+    "接收消息永远免费。订阅 Plus 后可发送图片和语音消息。",
+  );
+  assert.equal(en.statusTitle, "Membership status");
+  assert.equal(zh.statusTitle, "会员状态");
+  assert.equal(en.upgradeHeading, "Upgrade to Plus");
+  assert.equal(zh.upgradeHeading, "升级到 Plus");
+  assert.doesNotMatch(en.freeLede, /Membership follows this address/);
+  assert.doesNotMatch(zh.freeLede, /会员跟随此地址/);
+  // Plus copy stays unchanged for active PLUS and cross-channel read-only.
+  assert.equal(
+    en.lede,
+    "Send photos and voice messages. Receiving is always free. Membership follows this address.",
+  );
+  assert.equal(
+    zh.lede,
+    "可发送图片与语音消息。接收永远免费。会员跟随此地址。",
+  );
+  // CSS: neutral hero/title by default, brass only on active PLUS, and a
+  // separate neutral status + upgrade heading.
+  assert.match(css, /\.membership-badge-row\s*\{[^}]*flex-wrap:\s*wrap;/);
+  assert.match(css, /\.membership-title\s*\{[^}]*color:\s*var\(--text\);/);
+  assert.match(
+    css,
+    /\.membership-card\.plus \.membership-title\s*\{\s*color:\s*var\(--warn-ink\);\s*\}/,
+  );
+  assert.match(css, /\.membership-renew\s*\{[^}]*color:\s*var\(--warn-ink\);/);
+  assert.match(
+    css,
+    /\.membership-renew\.neutral\s*\{[^}]*font-size:\s*12px;[^}]*color:\s*var\(--text-muted\);/,
+  );
+  assert.match(
+    css,
+    /\.membership-upgrade-heading\s*\{[^}]*font-size:\s*13px;[^}]*font-weight:\s*650;[^}]*color:\s*var\(--text\);/,
+  );
 });
 
 test("membership i18n has en/zh parity and high-fidelity copy", () => {
@@ -275,8 +418,14 @@ test("membership i18n has en/zh parity and high-fidelity copy", () => {
   );
   assert.equal(en.restoreStagedNotice, "Restore started. Confirmation will retry automatically.");
   assert.equal(zh.restoreStagedNotice, "已开始恢复购买，确认将自动重试。");
-  assert.equal(en.restoreNone, "No purchases to restore.");
-  assert.equal(zh.restoreNone, "没有可恢复的购买。");
+  assert.equal(
+    en.restoreNone,
+    "No purchases to restore. If the original account was deleted, cancel the current subscription in the store and subscribe again.",
+  );
+  assert.equal(
+    zh.restoreNone,
+    "没有可恢复的购买。若原账号已删除，请在商店取消当前订阅后重新订阅。",
+  );
   assert.equal(en.restoreActive, "Membership active.");
   assert.equal(zh.restoreActive, "会员已生效。");
   assert.equal(en.renewUnknownNote, "Renewal and cancellation are managed by the App Store.");
@@ -449,18 +598,12 @@ test("membership page hides store notices during PROCESSING and keeps FREE expir
     1,
     "noticeText has a single gated render site",
   );
-  // Paywall keeps its existing non-checking/non-processing notice placement.
-  assert.match(
-    paywall,
-    /const noticeText =[\s\S]*?membershipNoticeText\(store\.notice, t, active\)/,
-  );
-  assert.match(
-    paywall,
-    /\) : processing && operation \? \([\s\S]*?\) : \(\s*<>\s*\{noticeText \? \(/,
-  );
+  // Paywall no longer surfaces transaction/restore store notices; only
+  // read-only entitlement, processing status and errors on the page remain.
+  assert.doesNotMatch(paywall, /noticeText|store\.notice|restoreNone/);
 });
 
-test("P2-1 paywall shows store notices and ChatScreen surfaces shared flow results", () => {
+test("P2-1 membership page keeps store notices while ChatScreen drops paywall flow toasts", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(membershipNoticeText("restoreNone", en), en.restoreNone);
@@ -476,33 +619,28 @@ test("P2-1 paywall shows store notices and ChatScreen surfaces shared flow resul
   );
   assert.equal(membershipNoticeText(null, en), "");
   assert.match(
-    paywall,
-    /store\.notice === "restoreNone"[\s\S]*?\? t\.restoreNone[\s\S]*?: membershipNoticeText\(store\.notice, t, active\)/,
+    page,
+    /store\.notice === "restoreNone"[\s\S]*?t\.restoreNone/,
   );
-  assert.match(
-    paywall,
-    /\{noticeText \? \(\s*<p className="membership-note" role="status">\s*\{noticeText\}\s*<\/p>\s*\) : null\}/,
-  );
-  // ChatScreen no longer contains the legacy StoreKit flow handlers and does
-  // surface the shared controller's banner/operation results as chat toasts.
+  assert.doesNotMatch(paywall, /store\.notice|noticeText|membershipNoticeText/);
+  // ChatScreen no longer contains the legacy StoreKit flow handlers or the
+  // old paywall product/result wiring; navigation uses onOpenMembership.
   assert.doesNotMatch(
     chat,
     /purchaseFromPaywall|restoreFromPaywall|retryPaywallMembership/,
   );
   assert.doesNotMatch(chat, /purchaseMembershipPlan\(|restoreMembershipPurchases\(/);
-  assert.match(chat, /const banner = membership\.banner;/);
-  assert.match(chat, /membershipT\.restored/);
-  assert.match(chat, /membershipT\.restoreActive/);
-  assert.match(chat, /membershipT\.welcomeBanner/);
-  assert.match(chat, /membershipT\.restoreStagedNotice/);
-  assert.match(chat, /membershipT\.purchaseStagedNotice/);
-  assert.match(chat, /membershipT\.purchasePendingNotice/);
-  assert.match(chat, /onUpgrade=\{membershipCanPurchase \? \(\) => undefined : undefined\}/);
-  assert.match(chat, /onRestore=\{/);
+  assert.doesNotMatch(
+    chat,
+    /paywallProducts|paywallResultRef|membership\.banner|membershipT\.restored|membershipT\.purchaseStagedNotice|membershipT\.restoreStagedNotice/,
+  );
+  assert.doesNotMatch(chat, /onUpgrade=|onRestore=/);
+  assert.match(chat, /onOpenMembership=\{onOpenMembership\}/);
+  assert.match(chat, /canViewPlans=\{membershipCanPurchase\}/);
   // Contracts carry the optional non-sensitive permanent failure signal.
   assert.match(
     i18n,
-    /restoreNone: "No purchases to restore\."/,
+    /restoreNone:\s*"No purchases to restore\. If the original account was deleted, cancel the current subscription in the store and subscribe again\."/,
   );
 });
 
@@ -511,11 +649,11 @@ test("membership page shows the address-binding warning in FREE and PLUS in both
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(
     en.addressBindingNote,
-    "Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.",
+    "Subscription benefits are bound to this address. After deleting your server account or changing addresses, the original subscription can’t be restored or used; cancel it in the store before subscribing again.",
   );
   assert.equal(
     zh.addressBindingNote,
-    "订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅",
+    "订阅权益绑定当前地址；删除服务端账号或更换地址后，原订阅无法恢复或使用；再订阅前请先在商店取消当前订阅。",
   );
   const render =
     /\{top === "FREE" \|\| top === "PLUS" \? \(\s*<p className="membership-note">\{t\.addressBindingNote\}<\/p>\s*\) : null\}/;
@@ -536,11 +674,11 @@ test("manual membership conflicts retain the localized 409 copy and error render
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(
     en.errorConflict,
-    "This subscription is linked to another account. Sign in with that account or restore purchases.",
+    "This subscription is linked to another account and can’t be moved here. If the original account was deleted, cancel this subscription in the App Store first, then subscribe again. Otherwise, sign in with the original account or restore purchases.",
   );
   assert.equal(
     zh.errorConflict,
-    "该订阅已绑定其他账号，请用原账号登录或恢复购买。",
+    "该订阅已绑定另一个账号，无法迁移到当前账号。若原账号已删除，请先在 App Store 取消当前订阅，再重新订阅；否则请用原账号登录或恢复购买。",
   );
   assert.equal(membershipErrorStrings("MEMBERSHIP_CONFLICT", "en"), en.errorConflict);
   assert.equal(

@@ -271,14 +271,18 @@ test("root tabs carry no back arrow; every subpage has a real back", () => {
     /\{page !== "root" \? \(\s*<button[\s\S]*?←[\s\S]*?\) : null\}/,
   );
 
-  // Subpages keep their back arrow.
+  // Subpages keep their back arrow. The export page's back action clears the
+  // revealed secret, so its accessible name is "Back and clear".
   for (const page of [
     source("../src/ChatScreen.tsx"),
-    source("../src/ExportSecretPage.tsx"),
     source("../src/RequestsScreen.tsx"),
   ]) {
     assert.match(page, /aria-label=\{t\.back\}[\s\S]{0,160}←/);
   }
+  assert.match(
+    source("../src/ExportSecretPage.tsx"),
+    /aria-label=\{copy\.backAndClear\}[\s\S]{0,160}<svg/,
+  );
 });
 
 test("the chats header carries Lock now and the New chat primary action", () => {
@@ -467,4 +471,63 @@ test("tab labels and the new-chat vocabulary exist in both locales", () => {
   const i18n = source("../src/i18n.ts");
   assert.ok(!i18n.includes("Start chat"));
   assert.ok(!i18n.includes("New contact"));
+});
+
+test("paywall membership entry routes to Settings membership without touching Chats", () => {
+  assert.match(
+    appTabs,
+    /const \[membershipEntry, setMembershipEntry\] = useState<\{[\s\S]*?token: number;[\s\S]*?\} \| null>\(null\);/,
+  );
+  assert.match(appTabs, /const membershipToken = useRef\(0\);/);
+  const entry = (() => {
+    const start = appTabs.indexOf("function openMembershipFromChat()");
+    assert.ok(start >= 0);
+    const end = appTabs.indexOf("function returnFromShare()", start);
+    assert.ok(end > start);
+    return appTabs.slice(start, end);
+  })();
+  assert.match(
+    entry,
+    /setAccountEntry\(null\);\s*membershipToken\.current \+= 1;\s*setMembershipEntry\(\{ token: membershipToken\.current \}\);\s*setTabs\(\(current\) => activateTab\(current, "settings"\)\);/,
+  );
+  assert.doesNotMatch(
+    entry,
+    /push\(|pop\(|pushPage|popPage|setSettingsKey/,
+    "opening membership keeps the Chats stack and Settings instance mounted",
+  );
+
+  const openTab = (() => {
+    const start = appTabs.indexOf("function openTab(tab: TabId)");
+    assert.ok(start >= 0);
+    const end = appTabs.indexOf("function onTabKeyDown(", start);
+    assert.ok(end > start);
+    return appTabs.slice(start, end);
+  })();
+  assert.match(
+    openTab,
+    /setMembershipEntry\(null\);\s*if \(tab !== "settings" \|\| accountEntry !== null\)/,
+    "manual tab presses clear membershipEntry unconditionally, even on Settings re-tap",
+  );
+  const share = appTabs.slice(
+    appTabs.indexOf("function openShareAddress()"),
+    appTabs.indexOf("function openMembershipFromChat()"),
+  );
+  assert.match(
+    share,
+    /setMembershipEntry\(null\);[\s\S]*?setAccountEntry\(\{ token: accountToken\.current, from \}\)/,
+    "account entry clears membershipEntry so the two destinations stay exclusive",
+  );
+  assert.match(
+    appTabs,
+    /accountEntry=\{accountEntry\}[\s\S]*?membershipEntry=\{membershipEntry\}/,
+  );
+  assert.match(appTabs, /onOpenMembership=\{openMembershipFromChat\}/);
+  assert.match(
+    source("../src/ChatScreen.tsx"),
+    /onOpenMembership\?: \(\) => void;/,
+  );
+  assert.match(
+    source("../src/ChatScreen.tsx"),
+    /onOpenMembership=\{onOpenMembership\}/,
+  );
 });

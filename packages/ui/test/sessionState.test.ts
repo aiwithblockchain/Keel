@@ -3,9 +3,15 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  clearSessionInvalidation,
   clearSessionView,
+  getSessionInvalidation,
+  getSessionInvalidationEpoch,
   getSessionView,
+  isSessionInvalidated,
+  markSessionInvalidated,
   refreshSessionView,
+  subscribeSessionInvalidation,
   subscribeSessionView,
   updateSessionView,
 } from "../src/sessionState.ts";
@@ -64,4 +70,83 @@ test("the session store and the network permission state machine stay decoupled"
   const gate = read("networkGate.ts");
   assert.doesNotMatch(state, /networkGate|networkPermission/i);
   assert.doesNotMatch(gate, /sessionState|SessionView|sessionStatus/);
+});
+
+test("only terminal close codes set the global session invalidation gate", () => {
+  clearSessionInvalidation();
+  const seen: Array<string | null> = [];
+  const stop = subscribeSessionInvalidation(() => {
+    seen.push(getSessionInvalidation()?.reason ?? null);
+  });
+  for (const ignored of [4400, 1000, 1006, null, undefined]) {
+    markSessionInvalidated(ignored);
+    assert.equal(isSessionInvalidated(), false, `code ${String(ignored)} ignored`);
+  }
+  assert.deepEqual(seen, []);
+  const before = getSessionInvalidationEpoch();
+  markSessionInvalidated(4401);
+  assert.deepEqual(getSessionInvalidation(), {
+    closeCode: 4401,
+    reason: "expired",
+  });
+  assert.equal(isSessionInvalidated(), true);
+  assert.equal(getSessionInvalidationEpoch(), before + 1);
+  assert.deepEqual(seen, ["expired"]);
+  clearSessionInvalidation();
+  assert.equal(isSessionInvalidated(), false);
+  assert.deepEqual(seen, ["expired", null]);
+  stop();
+  markSessionInvalidated(4403);
+  assert.deepEqual(seen, ["expired", null]);
+  assert.deepEqual(getSessionInvalidation(), {
+    closeCode: 4403,
+    reason: "expired",
+  });
+  clearSessionInvalidation();
+  markSessionInvalidated(4409);
+  assert.deepEqual(getSessionInvalidation(), {
+    closeCode: 4409,
+    reason: "replaced",
+  });
+  clearSessionInvalidation();
+});
+
+test("a repeated 4409 after a successful relogin shows the neutral again note", () => {
+  clearSessionInvalidation();
+  markSessionInvalidated(4409);
+  assert.equal(getSessionInvalidation()?.reason, "replaced");
+  clearSessionInvalidation({ reloginSucceeded: true });
+  assert.equal(isSessionInvalidated(), false);
+  markSessionInvalidated(4409);
+  assert.deepEqual(getSessionInvalidation(), {
+    closeCode: 4409,
+    reason: "again",
+  });
+  // Plain erase/new-vault clear resets the relogin note.
+  clearSessionInvalidation();
+  markSessionInvalidated(4409);
+  assert.equal(getSessionInvalidation()?.reason, "replaced");
+  clearSessionInvalidation();
+});
+
+test("a repeated terminal event while invalidated bumps the epoch but stays gated", () => {
+  clearSessionInvalidation();
+  markSessionInvalidated(4409);
+  const first = getSessionInvalidation();
+  const epoch = getSessionInvalidationEpoch();
+  markSessionInvalidated(4409);
+  assert.equal(getSessionInvalidation(), first, "same fail-closed gate state");
+  assert.equal(getSessionInvalidationEpoch(), epoch + 1);
+  clearSessionInvalidation();
+});
+
+test("clearing invalidation closes the generation for in-flight relogin checks", () => {
+  clearSessionInvalidation();
+  markSessionInvalidated(4401);
+  const epoch = getSessionInvalidationEpoch();
+  clearSessionInvalidation();
+  assert.equal(getSessionInvalidationEpoch(), epoch + 1);
+  // Redundant clears do not move the generation again.
+  clearSessionInvalidation();
+  assert.equal(getSessionInvalidationEpoch(), epoch + 1);
 });

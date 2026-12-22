@@ -1,6 +1,8 @@
-# 会员订阅高保真 UI 设计稿与规格（v3，2026-12-20）
+# 会员订阅高保真 UI 设计稿与规格（v4，2026-12-21）
 
-> 状态：**高保真设计稿 · 已按主 PM v3 与 Vera 两轮评审意见修订，送 Vera 终审**。本轮只写 `docs/design/**`，不改代码、不动 `packages/ui` / `client/**` / `crates/**`，不派实现；目标版本 0.3.31 由主 PM 在设计与架构评审通过后分配。
+> 状态：**v4 高保真定稿（2026-12-21）：在 v3（2026-12-20）基础上按用户确认的 FREE 态方案 A 修订**。本轮只写 `docs/design/**`，不改代码、不动 `packages/ui` / `client/**` / `crates/**`；实现由主 PM 协调共享 UI 按 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md) 同批落地。文件名沿用 `membership-hifi-20261220.md` 以保留既有引用，内容版本为 v4。
+>
+> **2026-12-21 用户确认（FREE 态方案 A）**：Q1 采用方案 A（状态卡 + 升级区分离）；Q2 采用 FREE 文案「尚未订阅 Plus / 免费版 / 接收消息永远免费。订阅 Plus 后可发送图片和语音消息。」并移除 FREE 卡内「会员跟随此地址」；Q3 新增语义键 `upgradeHeading`。FREE 不再使用金色「Plus 会员」标题；CHECKING / CHECK_FAILED / PROCESSING 使用中性标题「会员状态」；PLUS 与跨端只读保持金色 PLUS 活跃态。详见 §9.0 修订记录与 [membership-free-review-20261221.md](membership-free-review-20261221.md)。
 >
 > **口径确认（2026-12-20）**：主 PM 最新紧急派工与磁盘上的流程稿正文均明确 **季度 ↔ 年度双向切换**（年度页唯一「切换到季度订阅 — US$105.99」），此前「年度无降级入口」口径已作废；基线文件标题仍写 v2，但正文 §15 已更新为 v3 双向口径，本文统一称 v3。若后续口径再变，以主 PM 明确消息为准并同步冻结本稿。
 >
@@ -10,7 +12,9 @@
 > - Vera 对状态机初稿 `storekit-subscription-states.md` 的首轮评审（修改后通过；P1/P2/P3 已在本稿吸收，见 §9）。
 > - 现有 0.3.30 真机事实：价格 US$105.99 / 3 个月、US$359.99 / 年；PLUS 旧文案「PLUS / 还剩 1 天 / 会员将在 1 天后到期 / 管理订阅」；D49 四次 POST 503 期间 ASSN 已生效但 UI 停在 FREE 约 2.5 分钟；D50 年度高亮却显示「切换到 12 个月 — US$359.99」、沙盒 1 小时显示「还剩 1 天」。
 >
-> 高保真原型：**[membership-hifi-20261220.html](./membership-hifi-20261220.html)**（可直接在浏览器打开；顶部切换 **深色/浅色** 与 **中文/English**，也可用 `?theme=light&lang=en`，展示全部状态与对照说明）。
+> 高保真原型：
+> - **v4 状态 hero 与 FREE 态专用稿**：**[membership-free-hifi-20261221.html](./membership-free-hifi-20261221.html)**（现状 vs 方案 A FREE、PROCESSING、PLUS、跨端只读 PLUS、CHECKING、Android FREE；深/浅色、中/英文、375×812 / 390×844，可用 `?theme=light&lang=en&size=390`）。
+> - **全量状态原型**：**[membership-hifi-20261220.html](./membership-hifi-20261220.html)**（文件名沿用 v3；已同步 v4 FREE / PROCESSING / CHECKING hero 与「升级到 Plus」升级区标题；PLUS / 变更 / 弹层 / 异常等其余帧沿用 v3）。
 
 ---
 
@@ -22,8 +26,8 @@
 
 ### 1.2 原则
 
-1. **一屏完成**：FREE 权益说明 + 两档方案 + 一个订阅按钮 + 恢复购买文字入口；不增加「前往购买」、套餐外引导或杂项。
-2. **状态先行**：`FREE` / `PROCESSING`（购买处理中·同步权益）/ `PLUS` 三态明确；确认中是轻量、非阻塞的正向等待，不显示失败、不显示购买按钮。
+1. **一屏完成**：FREE 先明示当前免费状态与升级后权益，再给两档方案 + 一个订阅按钮 + 恢复购买文字入口；不增加「前往购买」、套餐外引导或杂项。
+2. **状态先行**：`FREE` / `PROCESSING`（购买处理中·同步权益）/ `PLUS` 三态明确，且 **hero 只表达当前权益状态**（v4）：FREE 为中性「免费版」，PROCESSING/CHECKING 为中性「会员状态」，只有已生效 PLUS 才显示金色「Plus 会员」；「升级到 Plus」作为独立升级区标题引出方案，不把商品名当作当前身份。确认中是轻量、非阻塞的正向等待，不显示失败、不显示购买按钮。
 3. **成功后绝不诱导再买**：PLUS 页面不出现「订阅」按钮、同档方案卡、同档切换按钮；恢复购买不在 PLUS 重复展示。
 4. **两层状态（权益 + 操作）**：权益（`CHECKING / FREE / PLUS`，来自服务端）与操作叠加态（购买/恢复/切换/待确认）分离；**PLUS 切换方案期间仍保留 PLUS 当前方案卡/到期时间/管理订阅，只叠加处理中提示**，不能把已有会员显示成 FREE 或丢失管理入口；只有 FREE + 操作时才以 `PROCESSING` 轻量页展示。
 5. **日期时间优先**：到期一律显示具体日期时间（`YYYY-MM-DD HH:mm`，本地时区并附时区标注）；「还剩 N 天」仅作辅助，不足 24 小时按小时/分钟显示。
@@ -33,11 +37,11 @@
 ### 1.3 视觉语言（与 D32 一致）
 
 - 视觉体系沿用 Navy `#0B1220` / Ice `#E9F4F2` / Signal `#5EEAD4` / Brass `#E8B86D` 与 D32 语义 token（`styles.css`），不新增硬编码颜色。
-- **Brass（`--warn-ink` / `--warn-dim`）**：会员身份、当前方案、价格、选中态、PLUS 徽标。会员页的「品牌温度」只放在这里。
+- **Brass（`--warn-ink` / `--warn-dim`）**：已生效会员身份（PLUS 卡片/标题/徽标）、当前方案、价格、选中态、推荐标签。会员页的「品牌温度」只放在这里；**FREE / CHECKING / CHECK_FAILED / PROCESSING 的 hero 标题、卡片与状态文字不使用 Brass**（v4）。
 - **Signal（`--accent` / `--accent-ink` / `--accent-dim`）**：唯一主操作（订阅 / 变更方案）与同步中状态；浅色下 `--accent-ink` 收敛为 `#0B6E66` 保证文字对比。
 - **Danger（`--danger-*`）**：仅支付失败、校验失败/账号冲突、读取失败；到期/撤销使用中性说明，不用红色。
 - 卡片圆角 14px、描边 1px `--line`、内边距 14–15px；按钮圆角 12px、主按钮最小高 46px、次按钮/文字入口点击区 ≥44px；与 Settings 现有卡片语言一致。
-- 排版：系统字体；页面标题 21–22px/650；当前方案名 20px/700；到期时间 15px/700 + `tabular-nums`；正文 13px/1.55；说明 10.5–11px/1.5–1.6；徽标 9px/700（品牌短标签，统一英文大写 `FREE / PLUS / PROCESSING / CHECKING`，中英文界面均同，不本地化徽标）。**到期的日期时间不可被截断或省略年份。**
+- 排版：系统字体；页面标题 21–22px/650（FREE「免费版」与中性「会员状态」用 `--text`，仅 PLUS 生效态用 `--warn-ink`）；升级区标题 13px/650 `--text`；当前方案名 20px/700；到期时间 15px/700 + `tabular-nums`；正文 13px/1.55；说明 10.5–11px/1.5–1.6；徽标 9px/700（品牌短标签，统一英文大写 `FREE / PLUS / PROCESSING / CHECKING`，中英文界面均同，不本地化徽标）。**到期的日期时间不可被截断或省略年份。**
 
 | 语义 | 深色（默认） | 浅色（`data-theme="light"`） | 用途 |
 |---|---|---|---|
@@ -113,23 +117,25 @@
 
 | 状态/子状态 | 权益层 + 操作层 | 徽标/主视觉 | 页面主体 | 可用操作 | 禁止出现 |
 |---|---|---|---|---|---|
-| `CHECKING` | 权益未知 | `CHECKING` +「正在检查会员状态…」 | 仅状态卡/检查说明 | 等待 | 方案、订阅、恢复、管理 |
-| `CHECKING_FAIL` | 权益未知，首次 GET 失败且无缓存 | `CHECKING` + 错误提示 | 错误 + 重试 | 重试 | 方案、订阅、恢复、管理 |
-| `FREE` | `FREE`，无操作 | `FREE` + Plus 会员权益说明 | 两档方案（年度默认推荐、季度）+ 单一订阅按钮 + 恢复购买文字入口 + 自动续订小字 + 条款/隐私 | 选档、订阅、恢复 | 管理订阅、当前方案卡、任何「已生效」暗示 |
-| `PURCHASING` | `FREE` + purchase 操作，系统订阅页展示中 | 保持 FREE 骨架但控件禁用 | 主按钮「正在购买…」；方案/恢复禁用 | 等待系统返回/取消 | 第二次购买/恢复 |
+| `CHECKING` | 权益未知 | `CHECKING` + 中性标题「会员状态」+「正在检查会员状态…」 | 仅状态卡/检查说明（无 lede/无 Plus 身份） | 等待 | 方案、订阅、恢复、管理 |
+| `CHECKING_FAIL` | 权益未知，首次 GET 失败且无缓存 | `CHECKING` + 中性标题「会员状态」+ 错误提示 | 错误 + 重试 | 重试 | 方案、订阅、恢复、管理 |
+| `FREE` | `FREE`，无操作 | `FREE` + 状态「尚未订阅 Plus」+ 中性标题「免费版」+ 条件式 `freeLede`（无 Brass、无「会员跟随此地址」） | 升级区标题「升级到 Plus」（仅 iOS 展示方案分支）+ 既有地址绑定说明 + 两档方案（年度默认推荐、季度）+ 单一订阅按钮 + 恢复购买文字入口 + 自动续订小字 + 条款/隐私 | 选档、订阅、恢复 | 金色「Plus 会员」标题、管理订阅、当前方案卡、任何「已生效」暗示 |
+| `PURCHASING` | `FREE` + purchase 操作，系统订阅页展示中 | `PROCESSING` 轻量态：中性标题「会员状态」+「处理中…」（sync card「正在购买…」） | 无方案卡、无订阅/恢复/管理按钮 | 等待系统返回/取消 | 第二次购买/恢复；金色 Plus 身份 |
 | `AWAITING_APPROVAL`（首次） | `FREE` + approval 操作 | `PROCESSING` +「等待批准」 | 轻量等待卡「购买正在等待批准」+ 关闭提示文字入口 | 等待 `Transaction.updates` / 关闭提示（不取消请求） | 方案、购买、恢复、切换按钮 |
 | `CONFIRMING`（购买/恢复） | `FREE` + confirming 操作 | `PROCESSING` +「正在同步权益 / 正在恢复购买」 | 轻量同步卡「会员开通成功，正在同步权益…」/ 恢复 503 文案；无按钮 | 可离开页面；后台重试 + 轮询；启动时从 pending 恢复 | 任何购买/方案/恢复/管理 CTA；「失败」字样（除非最终 400/409） |
-| `RESTORING` | `FREE` + restoring 操作 | `FREE` +「正在恢复购买」 | 方案/订阅禁用；恢复按钮「正在恢复…」+ Apple 认证预期说明 | 等待系统认证/取消弹窗 | 重复恢复、订阅、选档 |
+| `RESTORING` | `FREE` + restoring 操作 | `PROCESSING` 轻量态：中性标题「会员状态」+「处理中…」 | sync card「正在恢复…」+ Apple 账户认证预期说明；无方案卡、无订阅/恢复/管理按钮 | 等待系统认证/取消弹窗 | 重复恢复、订阅、选档；金色 Plus 身份 |
 | `PLUS · annual` | `PLUS`，无操作，`tier=annual` | `PLUS` + 当前订阅卡（年度）+ 成功/无横幅 | 当前方案、自动续订状态、具体到期时间（+ 辅助剩余）、管理订阅、唯一变更卡「切换到季度订阅 — US$105.99」+ 规则说明 | 管理订阅、切换到季度 | 订阅按钮、同档切换、恢复到年度、第二个变更入口、恢复购买 |
 | `PLUS · quarterly` | `PLUS`，无操作，`tier=quarterly` | `PLUS` + 当前订阅卡（季度） | 同上 + 唯一变更卡「切换到年度订阅 — US$359.99」+ 规则说明 | 管理订阅、切换到年度 | 订阅按钮、同档切换、恢复到季度、恢复购买 |
 | `PLUS · 操作中`（switch purchase/confirming/approval） | `PLUS` + switch 操作 | `PLUS` 徽标 + 当前订阅卡保留 + 「正在变更方案」提示 | 当前方案/到期仍可见；同步卡/待批准卡叠加；管理订阅保留；方案变更卡隐藏或禁用 | 管理订阅；可离开页面 | 新订阅/新切换/恢复；不得变成 FREE 或 PROCESSING 顶层 |
 | `PLUS · 变更待生效` | `PLUS` + `pendingPlanChange`（降级延后） | `PLUS` + 当前订阅卡（旧方案） | 变更卡改为「已请求变更方案 · 待生效」+ 具体生效日期时间；禁止再次切换；管理订阅可用 | 管理订阅 | 再次切换同目标；订阅按钮；提前显示新方案为当前方案 |
 | `PLUS · autoRenew=false` | `PLUS`，服务端 `autoRenew:false` | `PLUS` + 状态「已取消自动续订」 | 当前方案、有效期至具体时间、管理订阅、唯一变更卡（仍可发起异档变更） | 管理订阅、异档变更 | 站内重新开启/订阅按钮；到期后回 FREE 再订阅 |
 | `PLUS · tier 未知` | `PLUS`，`tier` 空/未知 | `PLUS` + 当前订阅卡（`Keel Plus`） | 具体到期时间、管理订阅；说明在 App Store 管理当前方案 | 管理订阅 | 任何猜测性的当前方案/切换/订阅按钮；恢复购买 |
+| `PLUS · 跨端只读` | `PLUS` 生效，来源非本机可管理（Google Play / App Store / 未知或人工） | `PLUS`（Brass）+「会员已生效」+ 金色「Plus 会员」+ 既有 `lede` | 当前订阅卡（方案/到期按服务端返回；`tier` 未知显示 `Keel Plus` 与说明）+ 渠道说明（`appStoreChannelNote` / `googlePlayChannelNote` / `managedChannelNote`） | 只读 | 免费版/尚未订阅 Plus、升级标题、方案卡、订阅/恢复、管理/切换 |
 | `EXPIRED / REVOKED` | 服务端 inactive/until 过 | 回到 `FREE` | FREE 页 + 中性提示「会员已到期，可重新订阅。」 | 重新订阅、恢复 | PLUS 残留、红色错误 |
 | `ERROR`（叠加态） | 非独立顶态，保持当前权益 | 当前顶态 | 页内 `role="alert"` 文案；可重试 | 按场景重试/恢复 | 把 PLUS 误降级；虚假成功 |
+| 会话内会员门槛弹窗（2026-12-21 方案 A） | 非独立页面；不改变权益，按当前 `top` 只读渲染 | 说明型模态 | iOS FREE：标题/正文/引导说明 +「查看会员方案」「暂不」；Android/桌面 FREE：同标题/正文 + 平台说明 +「关闭」；CHECKING/PROCESSING/PLUS：只读状态 +「查看会员状态」/「暂不」 | 关闭；iOS 跳转会员页 | 价格、订阅、恢复购买、条款/隐私、商品加载、弹窗内下单或恢复 |
 
-> 徽标统一为 `FREE` / `PLUS` / `PROCESSING` / `CHECKING`（英文大写品牌徽标，中英文界面一致）；中文辅助说明放在徽标右侧（如「正在同步权益 / 等待批准 / 正在变更方案」）。`PROCESSING` 仅用于 FREE 层的同步轻量态；PLUS 层切换用 `PLUS` 徽标 + 同步卡叠加。
+> 徽标统一为 `FREE` / `PLUS` / `PROCESSING` / `CHECKING`（英文大写品牌徽标，中英文界面一致）；中文辅助说明放在徽标右侧（如「尚未订阅 Plus / 处理中… / 会员已生效」）。`PROCESSING` 仅用于 FREE 层的同步轻量态（含 PURCHASING / AWAITING_APPROVAL / CONFIRMING / RESTORING / 恢复待确认）；PLUS 层切换用 `PLUS` 徽标 + 同步卡叠加。**v4 hero 规则：`top === "PLUS"` 使用金色 `plusTitle` + `lede`；`top === "FREE"` 使用中性 `freeTitle` + `freeStatus` + `freeLede`；`CHECKING` / `CHECK_FAILED` / `PROCESSING` 使用中性 `statusTitle`、不显示 lede。**
 
 ### 2.3 关键流程（按验收优先级）
 
@@ -186,22 +192,26 @@
 
 ### 3.2 FREE 页
 
+> **2026-12-21 v4（用户确认方案 A）**：FREE hero 改为中性「免费版 / Free plan」+ 状态「尚未订阅 Plus / Not subscribed to Plus」+ 条件式说明，不再用金色「Plus 会员」标题或 Plus 已生效口吻；方案区上方增加升级区标题「升级到 Plus / Upgrade to Plus」。可交互高保真见 [membership-free-hifi-20261221.html](membership-free-hifi-20261221.html)（FREE 与各状态 hero 对照）。PLUS 页 hero 保持金色「Plus 会员」，见 §3.5。
+
 ```text
 ┌────────────────────────────────┐
 │ Membership / 会员          [back]│
 ├────────────────────────────────┤
 │ ┌────────────────────────────┐ │
-│ │ FREE                       │ │
-│ │ Plus 会员                  │ │
-│ │ 可发送图片与语音消息。接收 │ │
-│ │ 永远免费。会员跟随此地址。 │ │
+│ │ [FREE] 尚未订阅 Plus       │ │  ← 中性卡；状态文字 12/600 muted
+│ │ 免费版                     │ │  ← 中性 --text，不用 Brass
+│ │ 接收消息永远免费。订阅 Plus │ │  ← freeLede（条件式）；不写「会员跟随此地址」
+│ │ 后可发送图片和语音消息。    │ │
 │ └────────────────────────────┘ │
+│ Upgrade to Plus / 升级到 Plus   │  ← 升级区标题（新键 upgradeHeading；仅 iOS FREE 购买分支）
+│ 订阅权益绑定当前地址，请务必…   │  ← 既有地址绑定说明，仍在方案前
 │ ┌────────────────────────────┐ │
 │ │ ◉ 年度订阅  [推荐]   US$359.99│ │  ← 默认选中；Brass 描边/浅底
 │ │   12 个月 · 每年自动续订 /年 │ │
 │ ├────────────────────────────┤ │
 │ │ ○ 季度订阅           US$105.99│ │
-│ │   3 个月 · 每3个月续订 /3月  │ │
+│ │   3 个月 · 每3个月续订 /3月 │ │
 │ └────────────────────────────┘ │
 │ [      订阅 — US$359.99       ] │  ← 唯一主按钮 Signal
 │            恢复购买             │  ← 文字入口，44px
@@ -211,17 +221,23 @@
 └────────────────────────────────┘
 ```
 
+- hero 状态分流（v4）：
+  - 徽标 `FREE` 保持中性小徽章；右侧状态文字 `尚未订阅 Plus / Not subscribed to Plus`（`freeStatus`，12/600 `--text-muted`）。
+  - 标题 `免费版 / Free plan`（`freeTitle`，中性 `--text`，不用金色；`.membership-card` 不加 `.plus`）。
+  - 说明 `接收消息永远免费。订阅 Plus 后可发送图片和语音消息。` / `Receiving messages is always free. Subscribe to Plus to send photos and voice messages.`（`freeLede`）；不再写「会员跟随此地址」（由下方既有 `addressBindingNote` 承担）。
+- 升级区标题 `升级到 Plus / Upgrade to Plus`（新键 `upgradeHeading`）：13px/650、`--text`，位于 hero 之后、方案列表之前；**仅在 `top === "FREE"` 且 iOS 展示购买方案的同一分支渲染**。Android / 桌面 / Web 无购买 UI 时不渲染该标题，也不渲染方案卡/CTA/恢复购买。
 - 方案顺序：**年度在上、季度在下**；年度默认选中并带「推荐 / Recommended」标签。选择季度后：选中态切换、主按钮变「订阅 — US$105.99」，年度保留「推荐」标签但不选中。
 - 价格：来自 StoreKit `displayPrice`；右侧显示 `US$359.99`，下一行小字 `/ 年`；季度 `US$105.99`、`/ 3 个月`。**不得硬编码或跨币种换算**；无价格时隐藏价格、按钮用「订阅 / Subscribe」。
 - 恢复购买：文字按钮（`--accent-ink`、下划线、44px 点击区），下方 10.5px 预期说明「通过 App Store 验证你的 Apple 账户 / Verified by the App Store with your Apple ID」；仅 FREE 展示。
+- 地址绑定说明：既有 `addressBindingNote` 文案与「先于方案卡可见」位置保留（v3 安全提示口径）；在 v4 中性 FREE hero 下不再与「会员跟随此地址」重复。
 - 按钮禁用：`CHECKING`、离线（`离线：购买与恢复需要联网。`）或无购买能力（现有 unavailable 文案）；禁用视觉降阶但保留可读对比；被禁用的 plan 项不进入 radiogroup 焦点序列（当前选中项仍可达）。
-- 可访问性：方案列表 `role="radiogroup"`，每卡 `role="radio"` + `aria-checked`；主按钮可聚焦（focus ring `--focus-ring`）；文字入口语义为 `<button>`。
+- 可访问性：方案列表 `role="radiogroup"`，每卡 `role="radio"` + `aria-checked`；升级区标题语义为 `<h3>`（位于 radiogroup 前）；主按钮可聚焦（focus ring `--focus-ring`）；文字入口语义为 `<button>`。
 
 ### 3.3 购买中（系统订阅页往返）
 
-- 点击订阅后进入 `PURCHASING`：主按钮「正在购买… / Purchasing…」禁用；方案卡与恢复禁用/降阶；系统订阅确认页由 StoreKit 弹出（本稿不仿绘）。
-- 取消系统页：**静默**回 FREE；无 toast、无错误、无状态写入。
-- 支付失败：回 FREE，方案列表上方显示 `role="alert"` 轻提示「购买未完成，请重试。」；主按钮仍可点击重试；不进入 `PROCESSING`、不提交服务端。
+- 点击订阅后进入 `PURCHASING`（`top === "PROCESSING"` 轻量态）：hero 显示 `PROCESSING` 徽标 + 中性标题「会员状态 / Membership status」+ 状态文字「处理中… / Processing…」，不显示金色「Plus 会员」/ 权益说明；sync card 显示「正在购买… / Purchasing…」；无方案卡、无订阅/恢复/管理按钮（与现行 `membershipTopState` / `MembershipPage` 行为一致）。系统订阅确认页由 StoreKit 弹出（本稿不仿绘）。
+- 取消系统页：**静默**回 FREE（v4 中性 FREE hero）；无 toast、无错误、无状态写入。
+- 支付失败：回 FREE，方案列表上方显示 `role="alert"` 轻提示「购买未完成，请重试。」；主按钮仍可点击重试；不进入确认中、不提交服务端。
 - 成功返回：进入 §3.4 `CONFIRMING`。
 
 ### 3.4 确认中（FREE 层轻量同步态）
@@ -231,9 +247,8 @@
 │ Membership / 会员          [back]│
 ├────────────────────────────────┤
 │ ┌────────────────────────────┐ │
-│ │ [PROCESSING]  正在同步权益  │ │  ← Signal 描边 + 淡底
-│ │ Plus 会员                  │ │
-│ │ 权益说明…                   │ │
+│ │ [PROCESSING]  处理中…      │ │  ← Signal 描边 + 淡底（v4）
+│ │ 会员状态                   │ │  ← 中性标题；不显示 Plus 会员/权益说明
 │ └────────────────────────────┘ │
 │ ┌────────────────────────────┐ │
 │ │            ◌               │ │  ← 轻量同步环
@@ -250,6 +265,7 @@
 ```
 
 - **无方案卡、无订阅按钮、无恢复/管理按钮**；不可再次点击下单。仅用于 `entitlement=FREE` 的购买/恢复确认；PLUS 切换见 §3.6（保留当前订阅卡）。
+- **v4 hero**：FREE 层所有操作（PURCHASING / AWAITING_APPROVAL / CONFIRMING / RESTORING / 恢复待确认）的 hero 统一为 `PROCESSING` 徽标 + 中性标题「会员状态 / Membership status」+ 状态「处理中…」，不显示 `lede` 与金色 Plus 身份；具体进度（含「正在购买…」「正在恢复…」）由 sync card 承担。
 - 文案（主 PM v3）：
   - 主标题：`会员开通成功，正在同步权益…` / `Membership activated. Syncing your access…`
   - 副文案：`正在确认，将自动更新，无需重复购买。` / `Confirming automatically. No need to purchase again.`
@@ -291,6 +307,7 @@
 └────────────────────────────────┘
 ```
 
+- **v4 hero**：PLUS 是唯一使用 Brass hero 的权益状态——`PLUS` 徽标 +「会员已生效 / Membership active」（或恢复/切换上下文提示）+ 金色「Plus 会员 / Plus membership」+ 既有 `lede`；跨端只读（当前宿主不可管理）保持同样的金色 PLUS 活跃 hero、当前订阅卡与渠道说明，不显示 FREE hero/升级标题/方案/订阅/恢复/管理/切换。
 - 当前方案：来自服务端 `MembershipStatus.tier`（`annual` / `quarterly`）；名称「年度订阅 / Annual」「季度订阅 / Quarterly」，副值「12 个月 / 12 months」「3 个月 / 3 months」。
 - 自动续订状态（取决于服务端字段；**未知时不虚构状态**，响应 Vera P1-2）：
   1. `autoRenew: true` → Signal 圆点 +「自动续订中 / Auto-renewing」。
@@ -370,14 +387,14 @@
 
 | 状态 | 页面 | 文案/布局 | 说明 |
 |---|---|---|---|
-| 入口 | FREE | 文字按钮「恢复购买 / Restore purchases」+ 小字「通过 App Store 验证你的 Apple 账户 / Verified by the App Store with your Apple ID」 | 仅 FREE 显示 |
-| 认证/同步中 | FREE（控件禁用） | 按钮「正在恢复… / Restoring…」禁用；方案卡不可选；文案「恢复购买使用你的 Apple 账户。App Store 可能会要求登录或验证（密码、面容 ID 或触控 ID）；Keel 不会看到你的密码。」/「Restore purchases uses your Apple ID. The App Store may ask you to sign in or authenticate (password, Face ID, or Touch ID). Keel never sees your password.」 | iOS 系统弹出密码/认证框，本稿不仿绘、不截图；单飞锁防重复 |
-| 取消系统认证 | FREE | 原样恢复 FREE，无提示、无报错、无状态变化 | 可再次点恢复 |
+| 入口 | FREE | v4 中性 FREE hero（免费版 + 尚未订阅 Plus + `freeLede`）；文字按钮「恢复购买 / Restore purchases」+ 小字「通过 App Store 验证你的 Apple 账户 / Verified by the App Store with your Apple ID」 | 仅 FREE 显示 |
+| 认证/同步中 | PROCESSING 轻量态 | `PROCESSING` 徽标 + 中性标题「会员状态」+ 状态「处理中…」；sync card 标题「正在恢复… / Restoring…」+ 副文案「恢复购买使用你的 Apple 账户。App Store 可能会要求登录或验证（密码、面容 ID 或触控 ID）；Keel 不会看到你的密码。」/「Restore purchases uses your Apple ID. The App Store may ask you to sign in or authenticate (password, Face ID, or Touch ID). Keel never sees your password.」；无方案卡/CTA | iOS 系统弹出密码/认证框，本稿不仿绘、不截图；单飞锁防重复 |
+| 取消系统认证 | FREE | 原样恢复 v4 中性 FREE hero，无提示、无报错、无状态变化 | 可再次点恢复 |
 | 成功 | PLUS | 成功横幅「会员已恢复。 / Membership restored.」+ 当前订阅卡/到期/管理订阅 | 服务端确认后自动切 PLUS，根页/账号块/付费墙同步；幂等不重复授予 |
 | 已生效（竞态无新交易） | PLUS | 保持 PLUS + 中性提示「会员已生效。 / Membership active.」 | 服务端已 active 且恢复未找到新交易时，不显示「没有可恢复的购买」 |
-| 无可恢复 | FREE | 页内中性提示「没有可恢复的购买。 / No purchases to restore.」 | 不进入 PLUS，不新增交易 |
+| 无可恢复 | FREE | v4 中性 FREE hero + 页内中性提示「没有可恢复的购买。 / No purchases to restore.」 | 不进入 PLUS，不新增交易 |
 | 503/超时/429/待确认 | PROCESSING | 同步卡「已开始恢复购买，确认将自动重试。 / Restore started. Confirmation will retry automatically.」+ 副文案「恢复确认后将自动显示会员页，无需再次点击恢复或重新购买。」/「Once confirmed, the active membership page opens automatically — no need to restore or purchase again.」 | 后台重试 + 轮询（429 遵循 `retryAfterMs`）；服务端 active 自动 PLUS +「会员已恢复。」；期间不显示购买/方案/恢复按钮 |
-| 失败/409 | FREE | 页内错误：离线/网络/App Store 不可用/账号冲突/通用失败（见 §4） | 可重试恢复或订阅；409 不授予、停止重试该交易 |
+| 失败/409 | FREE | v4 中性 FREE hero + 页内错误：离线/网络/App Store 不可用/账号冲突/通用失败（见 §4） | 可重试恢复或订阅；409 不授予、停止重试该交易 |
 
 ### 3.9 异常、失败、到期、撤销与边界
 
@@ -398,7 +415,19 @@
 | 重复点击/并发 | 控件禁用 + 单飞锁 | 无提示 | 只产生一次 StoreKit/服务端请求；操作期间不可再下单/切换/恢复 |
 | 杀进程/冷启动 | 直接显示真实状态 | active → PLUS；pending 未完成 → 确认中 | 从 shell pending store hydrate + 重放 + 权威刷新，无重复扣费/交易 |
 | 离线 | 保留当前权益状态 | `离线：购买与恢复需要联网。` / `Offline — purchases and Restore need a connection.` | 购买/恢复禁用；网络恢复触发 pending 重放与刷新 |
-| 付费墙中进入确认中 | 付费墙关闭/允许 `Not now` 关闭 | 会员页按 PROCESSING 展示；后台继续 | 不把用户困在付费墙模态；重新打开付费墙若仍 pending 显示处理中、不显示购买 CTA；服务端 active 后付费墙自动关闭 |
+| 会话内会员门槛弹窗（2026-12-21 方案 A 定稿） | 弹窗不承载交易：iOS FREE 显示说明 +「查看会员方案」/「暂不」；Android/桌面 FREE 显示说明 + 平台说明 +「关闭」；CHECKING/PROCESSING/PLUS 只读 | 不显示价格/订阅/恢复/条款；不加载商品 | iOS CTA：关闭弹窗 → 设置 Tab 会员页；Android/桌面仅关闭；只读态「查看会员状态」→ 会员页；后台状态继续 | 不在弹窗内下单/恢复；仅打开时非 PLUS、期间变 PLUS 自动关闭；打开时已 PLUS 保持只读；返回/切 Tab 语义见下 |
+
+**会话内会员门槛弹窗（2026-12-21 方案 A，主 PM 审阅通过；覆盖旧「付费墙直购/恢复」口径）**
+
+> 详见 [membership-paywall-review-20261221.md](membership-paywall-review-20261221.md) 与高保真 [membership-paywall-hifi-20261221.html](membership-paywall-hifi-20261221.html)。
+
+- **触发与定位**：会话内媒体门槛（本地 `gateMediaSend` 或服务端 403 `membership_required`）；弹窗只解释门槛与导航，不调用购买/恢复、不加载 StoreKit 商品、不显示价格、条款/隐私。
+- **iOS FREE（`canViewPlans=true`）**：标题 `paywallTitle`「需要 Plus 会员 / Plus membership required」+ 正文 `paywallBody`「接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。」+ 引导小字 `paywallRedirectNote`「可在会员页选择方案或恢复购买。」；主按钮 `paywallViewPlans`「查看会员方案」→ 关闭弹窗 → 切设置 Tab 并打开会员页；次按钮 `paywallNotNow`「暂不」。
+- **Android / 桌面 / Web FREE**：同一说明弹窗与标题/正文 + 既有 `androidNote` / `desktopNote` + 单一「关闭 / Close」；不显示购买 CTA、恢复、价格或跳会员页；旧 `membersOnlyTitle/Body` inline notice 退役，`chat.membersOnlyShort` 保留用于 composer 锁标记/短 toast；未来 Play Billing 接入通过 `canViewPlans` 自动启用同一主 CTA。
+- **CHECKING / CHECK_FAILED**：保留只读状态（失败提供 `checkingRetry`）+「暂不」；**PROCESSING / PLUS**：保留只读提示 + 主「查看会员状态 / View membership status」→ 会员页 + 次「暂不」。
+- **自动关闭**：仅当打开时状态不是 PLUS、打开期间权威状态变为 PLUS 时自动关闭；打开时已是 PLUS 不自动关闭，保持只读状态页。
+- **导航与返回**：复用 `AppTabs` → `SettingsScreen` 的 `membershipEntry` token 桥接；不 pop Chats 栈、不 bump `settingsKey`；会员页返回箭头/系统返回回设置根页；切「聊天」Tab 回原会话（草稿、滚动、消息状态保留）；同一会话可重复触发进入。
+- **实现必须落实（架构师复核 A–F，详见评审稿 §3.5 / §3.9）**：CTA 路径跳过 opener 焦点恢复，由 `SettingsScreen` 把焦点移到会员页标题/返回或页面容器；仅「暂不」/遮罩/Esc/系统返回恢复原触发按钮。`openTab` 无条件清 `membershipEntry`（含重复点 Settings 导致 `settingsKey` 重挂载前）、`openShareAddress` 同步清 `membershipEntry`、与 `accountEntry` 互斥；`SettingsScreen` 记录已消费 token 防重挂载重放，新 token 递增可重复进入。打开时捕获初始是否已 PLUS：已 PLUS 不自动关闭，非 PLUS（含 CHECKING/CHECK_FAILED/PROCESSING/FREE）后变 PLUS 才自动关闭；FREE CTA 仅 `canViewPlans && onOpenMembership`，PROCESSING/PLUS「查看会员状态」只需 `onOpenMembership`（不被 `canViewPlans` 误挡）。弹窗不调用 `purchase`/`restore`/`loadProducts`/`productsView`；移除 `paywallRestore` 与 `chat.membersOnlyTitle/Body`，保留 `membersOnlyShort`；`membershipI18n.ts`/`membership.css`/相关 tests 的 0.3.47 未提交改动保留，改动后全量 UI 测试 + bob/Rhea 复核。
 
 **Ask to Buy 生命周期（响应 Vera P1-4）**：
 - 标记按地址持久化：`awaitingApproval { productId, targetPlan?, fromEntitlement, startedAt }`；启动/回前台 hydrate（FREE→PROCESSING 等待批准；PLUS→PLUS 卡 + 待批准说明）。
@@ -409,13 +438,19 @@
 
 ## 4. 文案表（en / zh-Hans）
 
-> 新增/调整文案以实现阶段 `membershipI18n.ts` 键为准；本表与原型 HTML 使用同一份文本。价格一律由 `displayPrice` 注入，不写死在文案或逻辑中；徽标 `FREE / PLUS / PROCESSING / CHECKING` 中英文一致。
+> 新增/调整文案以实现阶段 `membershipI18n.ts` 键为准；本表与原型 HTML 使用同一份文本。价格一律由 `displayPrice` 注入，不写死在文案或逻辑中；徽标 `FREE / PLUS / PROCESSING / CHECKING` 中英文一致。**v4 新增键：`freeStatus`、`freeTitle`、`freeLede`、`statusTitle`、`upgradeHeading`（共 5 个，en 与 zh-Hans 同批）；`plusTitle` / `lede` 仅用于 PLUS 生效态。**
+> **2026-12-21 会话内会员门槛弹窗方案 A 文案调整**：改值 `paywallTitle` / `paywallBody`；新增 `paywallViewPlans` / `paywallViewStatus` / `paywallRedirectNote`；移除 `paywallRestore` 与 `chat.membersOnlyTitle/Body`；复用 `paywallNotNow` / `androidNote` / `desktopNote`；保留 `chat.membersOnlyShort`。弹窗内不再显示价格、订阅、恢复购买或自动续订长条款。
 
 | 场景/键 | English | 简体中文 |
 |---|---|---|
 | 页标题 | Membership | 会员 |
-| 主标题 | Plus membership | Plus 会员 |
-| 权益说明 | Send photos and voice messages. Receiving is always free. Membership follows this address. | 可发送图片与语音消息。接收永远免费。会员跟随此地址。 |
+| 主标题（`plusTitle`；仅 PLUS 生效态/跨端只读） | Plus membership | Plus 会员 |
+| 权益说明（`lede`；仅 PLUS 生效态/跨端只读） | Send photos and voice messages. Receiving is always free. Membership follows this address. | 可发送图片与语音消息。接收永远免费。会员跟随此地址。 |
+| FREE 状态文字（新键 `freeStatus`） | Not subscribed to Plus | 尚未订阅 Plus |
+| FREE 标题（新键 `freeTitle`；中性 `--text`） | Free plan | 免费版 |
+| FREE 说明（新键 `freeLede`） | Receiving messages is always free. Subscribe to Plus to send photos and voice messages. | 接收消息永远免费。订阅 Plus 后可发送图片和语音消息。 |
+| 中性状态标题（新键 `statusTitle`；CHECKING / CHECK_FAILED / PROCESSING） | Membership status | 会员状态 |
+| 升级区标题（新键 `upgradeHeading`；仅 iOS FREE 方案区上方） | Upgrade to Plus | 升级到 Plus |
 | 徽标 | FREE / PLUS / PROCESSING / CHECKING | FREE / PLUS / PROCESSING / CHECKING |
 | 方案：年度名称 | Annual | 年度订阅 |
 | 方案：年度副文案 | 12 months · Auto-renews yearly | 12 个月 · 每 12 个月自动续订 |
@@ -496,6 +531,13 @@
 | 到期/撤销提示 | Your membership has ended. You can subscribe again. | 会员已到期，可重新订阅。 |
 | 设置根页值 / 账号块（PLUS） | Member until 2027-12-20 10:03 | 会员有效期至 2027-12-20 10:03 |
 | 设置根页值（FREE 层 PROCESSING） | Processing… | 处理中… |
+| 付费墙标题（`paywallTitle`） | Plus membership required | 需要 Plus 会员 |
+| 付费墙正文（`paywallBody`） | Receiving messages and sending text are always free. Sending photos or voice messages requires Plus membership. | 接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。 |
+| 付费墙主 CTA（`paywallViewPlans`；仅可展示方案平台） | View membership plans | 查看会员方案 |
+| 付费墙引导说明（`paywallRedirectNote`；仅与主 CTA 同时） | Choose a plan or restore purchases on the membership page. | 可在会员页选择方案或恢复购买。 |
+| 付费墙状态 CTA（`paywallViewStatus`） | View membership status | 查看会员状态 |
+| 付费墙次按钮（`paywallNotNow`） | Not now | 暂不 |
+| 付费墙平台说明（`androidNote` / `desktopNote`） | Membership is managed in Google Play. This device shows the current status only. / Membership is managed in the iOS or Android app. This device shows the current status only. | 会员由 Google Play 管理；本设备仅显示当前状态。 / 会员需在 iOS 或 Android App 中管理；本设备仅显示当前状态。 |
 
 ---
 
@@ -529,7 +571,7 @@
 
 ### 7.1 验收顺序（主 PM v3）
 
-1. **模拟器（StoreKit Testing）**：UI/客户端逻辑——FREE 页布局与文案、方案切换、系统页取消/成功返回、确认中轻量态、503/超时/429 重试与自动刷新（配合单测/可注入失败；Testing 交易不会让 staging 生效，P-9）、同档隐藏、双向切换入口/确认中/待生效、恢复各状态、日期格式、杀进程重放、浅色/深色/中英文、付费墙关闭路径。
+1. **模拟器（StoreKit Testing）**：UI/客户端逻辑——FREE 页布局与文案、方案切换、系统页取消/成功返回、确认中轻量态、503/超时/429 重试与自动刷新（配合单测/可注入失败；Testing 交易不会让 staging 生效，P-9）、同档隐藏、双向切换入口/确认中/待生效、恢复各状态、日期格式、杀进程重放、浅色/深色/中英文、会话内门槛弹窗关闭/跳转会员页路径。
 2. **真机 Apple 沙盒**（`keel_tester@qq.com`）：端到端 P0——① 首次订阅成功（买完立刻 PLUS，之后无订阅按钮）；② 自动续约（优先季度等待 5–15 分钟，核对 `DID_RENEW`/`until` 顺延/UI 自动更新）；③ 季度 ↔ 年度双向切换（各一次，含延后生效观察）；随后恢复购买（含密码弹框与取消）、取消自动续订、取消购买负向、退款/撤销回 FREE。
 3. **证据**：状态截图按浅/深色与 en/zh 留档；系统订阅页、Apple ID 密码框、交易 ID 不截图；日志/服务端记录核对；D49/D50 修复前后对照。
 
@@ -537,8 +579,8 @@
 
 | 编号 | 优先级 | 场景 | 期望结果 |
 |---|---|---|---|
-| HF-01 | P0 | FREE 默认态 | 徽标 FREE；Plus 会员权益说明；年度在上默认选中带「推荐」，季度可选；价格取 StoreKit；主按钮「订阅 — US$359.99」；恢复购买为文字入口；自动续订小字 + 条款/隐私；无管理订阅 |
-| HF-02 | P0 | FREE 选季度 | 选中态切到季度；主按钮「订阅 — US$105.99」；年度仍保留推荐标签但未选中 |
+| HF-01 | P0 | FREE 默认态（v4） | 徽标 FREE + 状态「尚未订阅 Plus」；中性标题「免费版」+ `freeLede`「接收消息永远免费。订阅 Plus 后可发送图片和语音消息。」（无金色「Plus 会员」、无「会员跟随此地址」）；「升级到 Plus」升级区标题；年度在上默认选中带「推荐」，季度可选；价格取 StoreKit；主按钮「订阅 — US$359.99」；恢复购买为文字入口；自动续订小字 + 条款/隐私；无管理订阅 |
+| HF-02 | P0 | FREE 选季度 | 选中态切到季度；主按钮「订阅 — US$105.99」；年度仍保留推荐标签但未选中；v4 FREE hero 与「升级到 Plus」标题保持不变 |
 | HF-03 | P0 | 首次订阅成功（正常） | 系统页确认 → PROCESSING 轻量态（无按钮）→ 自动 PLUS + 成功横幅「欢迎成为 Keel 会员」→ 当前方案年度/季度 + 具体到期时间 + 时区 + 辅助剩余时间 + 管理订阅 + 唯一变更卡；全程不退出重进、无第二次购买；服务端 1 条会员/1 条交易 |
 | HF-04 | P0 | D49 回归：POST 503/超时，ASSN/GET 已 active | 购买后保持 PROCESSING +「会员开通成功，正在同步权益…」；不出现 FREE、不出现购买/方案/恢复按钮；StoreKit verified 即启动 GET 轮询（不等 POST 超时）；GET active 后自动变 PLUS（无需重进）；后台重试继续 |
 | HF-05 | P0 | 确认中杀进程/冷启动（依赖 §9.2-A 契约） | 首屏先 hydrate pending：已 active → PLUS；未完成 → 确认中继续重试（绝不显示 FREE 可再买）；无重复交易；网络门打开触发 replay |
@@ -565,22 +607,27 @@
 | HF-26 | P1 | 到期 / 退款 / 撤销 | 下一次刷新或到期定时器自动回 FREE + 中性提示「会员已到期，可重新订阅。」；消息/媒体保留；无红错、无推送；可重新订阅/恢复 |
 | HF-27 | P1 | 已取消自动续订 / 自动续订状态未知 | `autoRenew=false` 显示「已取消自动续订」+ 有效期至具体时间，无重新开启按钮；字段未知时**不显示任何续订状态 pill**，只显示具体到期时间 + 通用说明「续订与取消由 App Store 管理」，不显示「到期后自动续订」 |
 | HF-28 | P1 | 管理订阅弹层（含 autoRenew=false 变体） | 显示当前方案 + 具体到期 + 说明 + 「在 App Store 中管理」；`autoRenew=false` 文案改为「自动续订已关闭；如需重新开启，请在 App Store 中管理。」；跳系统管理页；无站内取消/降级/重开；返回/关闭焦点归还；系统返回先关弹层；PLUS 切换中仍可打开 |
-| HF-29 | P1 | 付费墙 PROCESSING | 付费墙中开始购买并返回 confirmed → 付费墙关闭/`Not now` 可关；后台轮询继续；重新打开付费墙仍显示处理中且无购买按钮；服务端 active 自动关闭/转 PLUS |
+| HF-29 | P1 | 会话内门槛弹窗（PROCESSING / PLUS 只读） | 打开时非 PLUS、期间权威状态变 PLUS 自动关闭；打开时已 PLUS 保持只读状态页不自动关闭；PROCESSING/PLUS 仅只读提示 +「查看会员状态」/「暂不」，无购买/恢复/价格 CTA |
 | HF-30 | P1 | GET 确认轮询异常与并发 | 轮询失败不写入普通 60s/300s backoff；与普通刷新共享单飞；后台/锁屏/网络门关闭暂停，回前台/解锁/恢复立即补一次；账号切换/登出停止并丢弃旧响应 |
-| HF-31 | P1 | 浅色 / 深色 / en / zh | 全状态在两种主题与两种语言下无布局溢出、无截断价格/日期、对比度达标；语义 token 一致（D32）；系统栏图标随主题；文案表与原型逐字一致 |
-| HF-32 | P1 | 根页 / 账号块 / 付费墙同步 | PLUS 根页/账号块显示日期+时分；FREE 层 PROCESSING 显示处理中；**PLUS 切换/待批准期间根页/账号块保持 PLUS 当前到期**，不出现处理中或 FREE；付费墙无购买入口 |
+| HF-31 | P1 | 浅色 / 深色 / en / zh | 全状态在两种主题与两种语言下无布局溢出、无截断价格/日期/新状态文字、对比度达标；语义 token 一致（D32）；FREE/CHECKING/PROCESSING hero 标题为 `--text`，仅 PLUS 为 `--warn-ink`；系统栏图标随主题；文案表与原型逐字一致 |
+| HF-32 | P1 | 根页 / 账号块 / 门槛弹窗同步 | PLUS 根页/账号块显示日期+时分；FREE 层 PROCESSING 显示处理中；**PLUS 切换/待批准期间根页/账号块保持 PLUS 当前到期**，不出现处理中或 FREE；会话内门槛弹窗无购买/恢复/价格入口，仅按方案 A 说明与跳转会员页 |
 | HF-33 | P1 | 季度 → 年度延后生效（pendingPlanChange 反向） | 若 ASC 判定季度→年度延后生效：季度当前卡保留 + 「当前季度订阅到期后（datetime）将切换为年度订阅」模板文案 + 禁再次切换；到期续订后自动变年度卡；与年度→季度共用同一模板/逻辑 |
 | HF-34 | P1 | 季度 autoRenew=false 与 autoRenew=false 管理弹层 | 季度已取消自动续订仍显示唯一「切换到年度订阅 — US$359.99」入口；管理弹层文案为「自动续订已关闭；如需重新开启，请在 App Store 中管理。」；无重新开启按钮 |
 | HF-35 | P1 | autoRenew 字段未知 | 当前订阅卡不显示任何续订状态 pill，仅显示方案 + 具体到期时间；底部通用说明「续订与取消由 App Store 管理」；不出现「到期后自动续订 / Renews after expiry」 |
 | HF-36 | P1 | 价格不可用/商品加载失败 | 方案卡不显示错误/硬编码价格，主按钮显示「订阅 / Subscribe」；布局不塌陷；`canPurchase=false`/离线说明正确；支付失败可重试 |
 | HF-37 | P1 | 晚到 Ask to Buy 批准与重新订阅并存 | 关闭提示/TTL 后旧 pending 才批准、用户期间已重新订阅：`Transaction.updates` 幂等提交，服务端合并后 UI 只按权威 `tier/until` 展示，不重复授予、不重复展示双订阅；如 Apple 出现重复订阅/扣费，文案提示可在 App Store 管理订阅处理 |
 | HF-38 | P1 | 缓存 PLUS 刷新竞态 | 已有 PLUS 缓存时刷新遇到瞬时失败（断网/503/锁屏恢复）保持原 PLUS 展示不闪 FREE；收到服务端过期/撤销结果后下一次渲染才切 FREE + 中性提示；无重复推送 |
+| HF-39 | P0 | v4 FREE hero 与升级区（iOS） | 首屏第一眼可读「FREE / 尚未订阅 Plus / 免费版」；FREE 标题中性非 Brass、无 Plus 权益已生效口吻；「升级到 Plus」标题位于方案列表之前；方案、CTA、恢复购买、地址绑定说明（先于方案）顺序与行为不变 |
+| HF-40 | P1 | v4 中性状态 hero（CHECKING / CHECK_FAILED / PROCESSING） | 三类状态标题为「会员状态 / Membership status」、无 lede、无金色 Plus 身份；PROCESSING 各操作（购买中/待批准/确认中/恢复中/恢复待确认）由既有 sync card 显示具体进度、无方案/CTA；PLUS 切换中仍为金色 PLUS hero + 当前卡 |
+| HF-41 | P1 | v4 跨端只读与无购买 UI 平台 | 跨端只读 active PLUS 保持金色「PLUS / 会员已生效 / Plus 会员」+ 当前订阅卡 + 渠道说明，无升级标题/方案/订阅/恢复/管理/切换、不出现免费版文案；Android / 桌面 / Web 的 FREE 为中性免费版 hero + 平台说明，不渲染升级标题、方案、CTA 或恢复购买 |
+| HF-42 | P0 | 会话内会员门槛弹窗（2026-12-21 方案 A） | iOS FREE 被拦截：标题「需要 Plus 会员」/正文「接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。」/引导小字 +「查看会员方案」「暂不」，无价格/订阅/恢复/条款；主 CTA 关闭弹窗 → 设置 Tab 会员页；Android/桌面 FREE 同文案 + `androidNote`/`desktopNote` + 单一「关闭」，无购买 CTA/价格/恢复/跳会员页；旧「媒体功能仅限会员」inline notice 不再出现；会员页返回/系统返回回设置根页，切聊天 Tab 回原会话保留草稿/滚动；`ChatScreen` 无商品预加载 |
 
 ---
 
 ## 8. 原型文件说明
 
-- `docs/design/membership-hifi-20261220.html` 为自包含只读原型（无外链、无网络请求），顶部工具栏切换：
+- **v4 专用高保真**：`docs/design/membership-free-hifi-20261221.html` 自包含只读，覆盖现状 vs 方案 A FREE、PROCESSING、PLUS、跨端只读 PLUS、CHECKING、Android FREE；深/浅色、中/英文、375×812 / 390×844，可用 `?theme=light&lang=en&size=390`。
+- `docs/design/membership-hifi-20261220.html` 为全量自包含只读原型（无外链、无网络请求；文件名沿用 v3，FREE / PROCESSING / CHECKING hero 与升级区标题已同步 v4），顶部工具栏切换：
   - 主题：`深色 Dark`（默认，与现有 App 深色一致）/ `浅色 Light`（`data-theme="light"`，D32 浅色 token）；
   - 语言：`中文`（默认）/ `English`；也可用 URL 参数 `?theme=light&lang=en`。
 - 覆盖状态：
@@ -596,6 +643,15 @@
 
 ## 9. 修订记录、开放项与落点提示
 
+### 9.0 v4（2026-12-21）FREE 态与状态 hero 修订（用户确认方案 A）
+
+1. **FREE hero 中性化**：徽标 `FREE` + 状态文字「尚未订阅 Plus / Not subscribed to Plus」+ 中性标题「免费版 / Free plan」+ 条件式 `freeLede`「接收消息永远免费。订阅 Plus 后可发送图片和语音消息。」；移除 FREE 卡内「会员跟随此地址」（由既有 `addressBindingNote` 承担）；FREE 不再使用金色「Plus 会员」标题。
+2. **升级区分离**：iOS FREE 方案列表上方新增升级区标题「升级到 Plus / Upgrade to Plus」（新键 `upgradeHeading`，13px/650 `--text`），与当前状态卡分开；Android / 桌面 / Web 无购买 UI 时不出现该标题。
+3. **状态 hero 统一**：CHECKING / CHECK_FAILED / PROCESSING 使用中性标题「会员状态 / Membership status」，不显示 `lede` 或金色 Plus 身份；PLUS 与跨端只读保持金色「Plus 会员」活跃态；FREE 层所有操作（含 PURCHASING / RESTORING）统一以 `PROCESSING` 轻量态呈现（与现行 `membershipTopState` 实现对齐，v3 §2.2/§3.3/§3.8 的旧「保持 FREE 骨架/方案禁用」描述由本节取代）。
+4. **新增 i18n 键**：`freeStatus`、`freeTitle`、`freeLede`、`statusTitle`、`upgradeHeading`（en + zh-Hans）；`plusTitle` / `lede` 仅 PLUS 生效态/跨端只读使用；徽标保持英文大写，价格继续取 `displayPrice`。
+5. **颜色语义**：`.membership-title` 默认 `--text`，仅 `.membership-card.plus .membership-title` 使用 `--warn-ink`；Brass 只用于 PLUS 身份/当前方案/价格/选中态/推荐标签；FREE/CHECKING/PROCESSING hero 一律中性。
+6. **验收与原型**：新增 HF-39～HF-41，更新 HF-01/02/31；新增 `membership-free-hifi-20261221.html`，同步 `membership-hifi-20261220.html` 对应帧；实现交接见 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md)。
+
 ### 9.1 本轮相对首版高保真稿的修订（对齐 v3 + Vera 两轮意见）
 
 1. **v3 双向切换**：年度 PLUS 页新增唯一「切换到季度订阅 — US$105.99」；季度页保留「切换到年度订阅 — US$359.99」；规则文案改为「立即或到期后生效以 ASC/App Store 确认为准」；新增年度→季度到期后生效（待生效）状态与原型帧；删除「年度无降级入口」口径。
@@ -603,7 +659,7 @@
 3. **P1-2 pending 持久**：明确启动 hydrate、shell pending 查询接口/适配器、清理口径对齐 shell（仅擦除/自毁不丢已扣款交易）、网络门打开触发 replay，并加入 HF-05/HF-25。
 4. **P1-3 重试与 Retry-After**：本稿不锁死重试数字；提示服务端 503 `appstore_unavailable` 返回 `Retry-After: 60`，需架构师明确是否采纳并持久化 `retryAfterMs`，同步 shell 常量与单测；GET 独立轮询不冲突。429 `RATE_LIMITED` 视为可重试并遵循 `retryAfterMs`。
 5. **P1-4 Ask to Buy 生命周期**：按地址持久化标记（productId/startedAt），GET inactive 不清除，结束条件/关闭提示/TTL 7 天/未完成中性文案全部明确，原型加关闭提示入口，补 HF-22。
-6. **P2/P3 吸收**：失败回原权益；日期统一 helper + 固定数字格式与时区标注；降级待生效 marker 安全边界与清除；429/错误分类与契约落点提示；GET 轮询 verified 即启动、独立于 backoff、锁屏/后台/网络门暂停；付费墙确认中关闭路径；文案/键统一（恢复认证说明、单份恢复 503 文案、徽标全英文、去除重复键）；相对时长进位边界；恢复已 active 文案；a11y 焦点；用例补全 HF-30/31/32 等。
+6. **P2/P3 吸收**：失败回原权益；日期统一 helper + 固定数字格式与时区标注；降级待生效 marker 安全边界与清除；429/错误分类与契约落点提示；GET 轮询 verified 即启动、独立于 backoff、锁屏/后台/网络门暂停；会话内门槛弹窗关闭/跳转与只读态路径；文案/键统一（恢复认证说明、单份恢复 503 文案、徽标全英文、去除重复键）；相对时长进位边界；恢复已 active 文案；a11y 焦点；用例补全 HF-30/31/32 等。
 7. **复审（Vera 第二轮）专项修订**：
    - **口径确认 P1-1**：主 PM v3 正文 + 紧急派工明确双向切换，本稿年度页保留「切换到季度订阅 — US$105.99」及待生效帧；基线文件标题仍写 v2 但正文已为 v3，已在头部注明。
    - **P1-2 autoRenew 未知**：移除「到期后自动续订」pill 回退（会在用户已关闭续订时误导），改为无 pill + 仅到期时间 + 通用说明「续订与取消由 App Store 管理」；同步原型/文案表/HF-27。

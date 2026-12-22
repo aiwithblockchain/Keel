@@ -70,10 +70,7 @@ import { MediaViewer } from "./MediaViewer.tsx";
 import { messageExpiry, type MessageExpiryEvent } from "./messageExpiry.ts";
 import { MembershipPaywall } from "./MembershipPaywall.tsx";
 import { membershipStrings } from "./membershipI18n.ts";
-import {
-  canPurchaseMembership,
-  indexMembershipProducts,
-} from "./membershipPurchase.ts";
+import { canPurchaseMembership } from "./membershipPurchase.ts";
 import {
   gateMediaSend,
   membershipEnforced,
@@ -129,6 +126,7 @@ import { submitTextToQueue } from "./sendQueue.ts";
 import { networkProbeFor } from "./connection.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { isVoicePlayed, markVoicePlayed } from "./voicePlayed.ts";
+import { isSessionInvalidated } from "./sessionState.ts";
 import {
   createVoiceRouteSession,
   type VoiceRouteHintKey,
@@ -260,6 +258,7 @@ export function ChatScreen({
   surfaceActive = true,
   edgeSwipeSourceKey,
   onEdgeSwipeBlockChange,
+  onOpenMembership,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -289,6 +288,8 @@ export function ChatScreen({
     sourceKey: string,
     blocked: boolean,
   ) => void;
+  /** Opens Settings → Membership after the paywall's navigation CTA. */
+  onOpenMembership?: () => void;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [relation, setRelation] = useState<Relation>(
@@ -344,7 +345,7 @@ export function ChatScreen({
   const membership = useMembership();
   // The media gates and members-only entry styling must follow entitlement
   // changes while the chat stays mounted.
-  const membershipVersion = useSyncExternalStore(
+  useSyncExternalStore(
     membership.subscribe,
     membership.getVersion,
     membership.getVersion,
@@ -418,7 +419,6 @@ export function ChatScreen({
   const viewerClosedAt = useRef(0);
   const [recording, setRecording] = useState<RecordingState | null>(null);
   const [recordStarting, setRecordStarting] = useState(false);
-  const [membersOnly, setMembersOnly] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
   // A recorded clip the membership gate refused to send stays as a draft:
   // playable, deletable, and re-gated when the user tries again.
@@ -444,14 +444,6 @@ export function ChatScreen({
   const [messageToast, setMessageToast] = useState("");
   const [limitToast, setLimitToast] = useState("");
   const [memberToast, setMemberToast] = useState("");
-  const [paywallProducts, setPaywallProducts] = useState<
-    ReturnType<typeof indexMembershipProducts> | null
-  >(null);
-  const paywallProductsRequested = useRef(false);
-  const paywallResultRef = useRef<{
-    banner: string | null;
-    phase: string | null;
-  }>({ banner: null, phase: null });
   // Contact page (§5): the peer profile is read on open and refreshed with
   // new messages; the page itself replaces the chat while it is open.
   const [contactOpen, setContactOpen] = useState(false);
@@ -763,42 +755,15 @@ export function ChatScreen({
   }, [reportTarget]);
 
   // A 403 membership_required (queue or session) refreshes the entitlement
-  // and surfaces the paywall on iOS; non-iOS keeps the explanatory notice.
-  // The ref keeps subscriptions and the session constructor stable.
+  // and opens the explanatory paywall on every platform. The ref keeps
+  // subscriptions and the session constructor stable.
   const handleMembershipRequired = useCallback(() => {
     void refreshMembership(membership, core);
-    if (platform.kind === "ios") {
-      setPaywallOpen(true);
-    } else {
-      setMembersOnly(true);
-    }
-  }, [core, membership, platform.kind]);
+    setAttachMenu(false);
+    setPaywallOpen(true);
+  }, [core, membership]);
   const membershipRequiredRef = useRef(handleMembershipRequired);
   membershipRequiredRef.current = handleMembershipRequired;
-
-  // Load store products so the paywall can show the App Store's localized
-  // price; a failed read is retried when the paywall opens or connectivity
-  // returns.
-  useEffect(() => {
-    if (!membershipCanPurchase || paywallProductsRequested.current) {
-      return;
-    }
-    const purchases = platform.purchases;
-    if (!purchases || typeof purchases.products !== "function") {
-      return;
-    }
-    paywallProductsRequested.current = true;
-    void purchases
-      .products()
-      .then((list) => {
-        if (mounted.current) {
-          setPaywallProducts(indexMembershipProducts(list));
-        }
-      })
-      .catch(() => {
-        paywallProductsRequested.current = false;
-      });
-  }, [membershipCanPurchase, online, paywallOpen, platform]);
 
   // Queue events fan out by address: this page only sees its own bucket, and
   // unmounting removes just its listeners. Accepted events always refresh
@@ -928,7 +893,14 @@ export function ChatScreen({
         recordingRef.current = null;
         void sessionAdapter.recordCancel();
       }
-      outboxQueue.whenAllIdle(() => void session.dispose());
+      // A terminal session end unmounts the tabs while drafts must be kept;
+      // dispose then only cancels the in-flight task and stops the recorder.
+      const preserveDrafts = isSessionInvalidated();
+      outboxQueue.whenAllIdle(() =>
+        void session.dispose({
+          preserveDrafts: preserveDrafts || isSessionInvalidated(),
+        }),
+      );
     };
   }, [media, outboxQueue, t]);
 
@@ -1010,7 +982,7 @@ export function ChatScreen({
     setRecording(state);
   }
 
-  /** Full pre-gate; a refusal opens iOS's paywall or Android's notice. */
+  /** Full pre-gate; a refusal opens the explanatory paywall on any platform. */
   async function mediaGateAllows(): Promise<boolean> {
     const decision = await gateMediaSend({
       store: membership,
@@ -1018,11 +990,8 @@ export function ChatScreen({
       platform: platform.kind,
     });
     if (decision === "block") {
-      if (platform.kind === "ios") {
-        setPaywallOpen(true);
-      } else {
-        setMembersOnly(true);
-      }
+      setAttachMenu(false);
+      setPaywallOpen(true);
       return false;
     }
     return true;
@@ -1593,38 +1562,6 @@ export function ChatScreen({
     const timer = setTimeout(() => setMemberToast(""), 2400);
     return () => clearTimeout(timer);
   }, [memberToast]);
-
-  // The paywall owns the shared controller flows, so surface their result in
-  // the chat after the modal closes (restored/welcome banners, staged or
-  // awaiting approval confirmations). Restore-none stays visible in-modal.
-  useEffect(() => {
-    const banner = membership.banner;
-    const operation = membership.operation;
-    const phase = operation ? `${operation.kind}:${operation.phase}` : null;
-    if (!paywallOpen) {
-      paywallResultRef.current = { banner, phase };
-      return;
-    }
-    const previous = paywallResultRef.current;
-    if (banner && banner !== previous.banner) {
-      if (banner === "restored") {
-        setMemberToast(membershipT.restored);
-      } else if (banner === "active") {
-        setMemberToast(membershipT.restoreActive);
-      } else if (banner === "welcome") {
-        setMemberToast(membershipT.welcomeBanner);
-      }
-    } else if (phase && phase !== previous.phase) {
-      if (phase.endsWith(":AWAITING_APPROVAL")) {
-        setMemberToast(membershipT.purchasePendingNotice);
-      } else if (phase === "restore:CONFIRMING") {
-        setMemberToast(membershipT.restoreStagedNotice);
-      } else if (phase.endsWith(":CONFIRMING")) {
-        setMemberToast(membershipT.purchaseStagedNotice);
-      }
-    }
-    paywallResultRef.current = { banner, phase };
-  }, [membershipVersion, paywallOpen, membershipT]);
 
   useEffect(() => {
     if (!limitToast) {
@@ -3012,13 +2949,12 @@ export function ChatScreen({
   const draftState = composerTextState(textByteLength(draft));
   const overLimit = draftState === "over";
   // The composer styles members-only media with a dashed outline + brass dot;
-  // the action itself stays available so it can reach the paywall/explanation.
+  // the action itself stays available so it can reach the paywall.
   const memberLocked =
-    membersOnly ||
-    ((platform.kind === "ios" || platform.kind === "android") &&
-      membershipSnapshot !== null &&
-      membershipEnforced(membership) &&
-      membership.phase() === "expired");
+    (platform.kind === "ios" || platform.kind === "android") &&
+    membershipSnapshot !== null &&
+    membershipEnforced(membership) &&
+    membership.phase() === "expired";
   const memberSuffix = memberLocked ? ` — ${t.chat.membersOnlyShort}` : "";
   const canSend =
     draft.trim().length > 0 && !locked && !overLimit && online;
@@ -3407,22 +3343,6 @@ export function ChatScreen({
                 className="ghost"
                 type="button"
                 onClick={() => setPermissionDenied(null)}
-              >
-                {t.close}
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        {membersOnly && platform.kind !== "ios" ? (
-          <div className="notice blocked media-members" role="alert">
-            <strong>{t.chat.membersOnlyTitle}</strong>
-            <p className="hint">{t.chat.membersOnlyBody}</p>
-            <div className="dialog-actions">
-              <button
-                className="ghost"
-                type="button"
-                onClick={() => setMembersOnly(false)}
               >
                 {t.close}
               </button>
@@ -3827,7 +3747,7 @@ export function ChatScreen({
           </div>
         ) : null}
 
-        {attachMenu && media && !locked && !membersOnly ? (
+        {attachMenu && media && !locked && !paywallOpen ? (
           <div
             ref={attachDialogRef}
             className="sheet-wrap show"
@@ -4546,13 +4466,8 @@ export function ChatScreen({
         <MembershipPaywall
           platform={platform.kind}
           t={membershipT}
-          product={paywallProducts?.annual ?? null}
-          canPurchase={membershipCanPurchase}
-          offline={!online}
-          onUpgrade={membershipCanPurchase ? () => undefined : undefined}
-          onRestore={
-            membershipCanPurchase ? () => undefined : undefined
-          }
+          canViewPlans={membershipCanPurchase}
+          onOpenMembership={onOpenMembership}
           onClose={() => setPaywallOpen(false)}
         />
       ) : null}

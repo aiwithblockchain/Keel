@@ -13,6 +13,13 @@ import {
   clearsOnBackground,
   defersPreviewResult,
 } from "./onboardingLifecycle.ts";
+import { OnboardingNetworkPrompt } from "./OnboardingNetworkPrompt.tsx";
+import {
+  createOnboardingNetworkPromptController,
+  isOnboardingNetworkPromptVisible,
+  onboardingNetworkPromptAvailable,
+  type OnboardingNetworkPromptState,
+} from "./onboardingNetworkPrompt.ts";
 import { applyPasswordFix } from "./onboardingFinalize.ts";
 import { MIN_PASSWORD_CHARS, isPasswordLongEnough } from "./password.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
@@ -103,6 +110,24 @@ export function Onboarding({
 }) {
   const copy = t.onboarding;
   const platform = usePlatform();
+  const networkPrompt = useMemo(() => {
+    const probe = core.networkProbe;
+    if (
+      !onboardingNetworkPromptAvailable(platform.kind, probe) ||
+      typeof probe !== "function"
+    ) {
+      return null;
+    }
+    return createOnboardingNetworkPromptController({
+      probe: () => probe.call(core),
+    });
+  }, [core, platform.kind]);
+  const [networkPromptState, setNetworkPromptState] =
+    useState<OnboardingNetworkPromptState>(
+      () => networkPrompt?.getState() ?? "idle",
+    );
+  const pendingNetworkActionRef = useRef<(() => void) | null>(null);
+  const submitGateBypassRef = useRef(false);
   const importChoice = copy.importChoice;
   const [step, setStep] = useState<Step>(1);
   const [mode, setMode] = useState<Mode | null>(null);
@@ -306,6 +331,24 @@ export function Onboarding({
   );
 
   useEffect(() => {
+    if (!networkPrompt) {
+      return;
+    }
+    const sync = () => setNetworkPromptState(networkPrompt.getState());
+    sync();
+    const unsubscribe = networkPrompt.subscribe(sync);
+    const stopAppState = platform.subscribeAppState((state) => {
+      networkPrompt.onAppState(state);
+    });
+    networkPrompt.onAppState(platform.getAppState());
+    return () => {
+      stopAppState();
+      unsubscribe();
+      networkPrompt.dispose();
+    };
+  }, [networkPrompt, platform]);
+
+  useEffect(() => {
     const stop = platform.subscribeBackButton(() => {
       // validatingRef covers the render lag before the disabled state lands.
       if (
@@ -451,13 +494,61 @@ export function Onboarding({
     void recordAcceptance();
   }
 
+  function continueNetworkPrompt() {
+    if (!networkPrompt || networkPrompt.getState() !== "intro") {
+      return;
+    }
+    networkPrompt.continueFromIntro();
+    runPendingNetworkAction();
+  }
+
+  function retryNetworkPrompt() {
+    networkPrompt?.retry();
+  }
+
+  function laterNetworkPrompt() {
+    if (!networkPrompt) {
+      return;
+    }
+    const state = networkPrompt.getState();
+    if (!isOnboardingNetworkPromptVisible(state)) {
+      return;
+    }
+    networkPrompt.later();
+    if (state === "intro") {
+      runPendingNetworkAction();
+    }
+  }
+
+  function runPendingNetworkAction() {
+    const action = pendingNetworkActionRef.current;
+    pendingNetworkActionRef.current = null;
+    action?.();
+  }
+
+  function proceedToMode(next: Mode) {
+    if (!networkPrompt) {
+      void enterMode(next);
+      return;
+    }
+    if (networkPrompt.getState() === "intro") {
+      pendingNetworkActionRef.current = () => void enterMode(next);
+      return;
+    }
+    if (networkPrompt.requestIntro()) {
+      pendingNetworkActionRef.current = () => void enterMode(next);
+      return;
+    }
+    void enterMode(next);
+  }
+
   function choose(next: Mode) {
     if (!canEnterFlow(consent)) {
       setPendingMode(next);
       setGateOpen(true);
       return;
     }
-    void enterMode(next);
+    proceedToMode(next);
   }
 
   // A successful acceptance lifts the consent modal even when the checkbox
@@ -478,7 +569,7 @@ export function Onboarding({
     const next = pendingMode;
     setPendingMode(null);
     if (next) {
-      void enterMode(next);
+      proceedToMode(next);
     }
   }
 
@@ -671,6 +762,21 @@ export function Onboarding({
       }
       return;
     }
+    if (
+      networkPrompt &&
+      !submitGateBypassRef.current &&
+      networkPrompt.requestIntro()
+    ) {
+      pendingNetworkActionRef.current = () => {
+        submitGateBypassRef.current = true;
+        try {
+          void submitPassword();
+        } finally {
+          submitGateBypassRef.current = false;
+        }
+      };
+      return;
+    }
     const submitGeneration = generation.current;
     setError("");
     setBusy(true);
@@ -745,6 +851,11 @@ export function Onboarding({
   }
 
   const contentClass = "content ob-content";
+  const networkPromptPanel = isOnboardingNetworkPromptVisible(
+    networkPromptState,
+  )
+    ? networkPromptState
+    : null;
 
   return (
     <div className="page">
@@ -1161,6 +1272,16 @@ export function Onboarding({
         >
           {toast.text}
         </div>
+      ) : null}
+
+      {networkPrompt && networkPromptPanel ? (
+        <OnboardingNetworkPrompt
+          state={networkPromptPanel}
+          t={t}
+          onContinue={continueNetworkPrompt}
+          onRetry={retryNetworkPrompt}
+          onLater={laterNetworkPrompt}
+        />
       ) : null}
 
       {gateOpen ? (

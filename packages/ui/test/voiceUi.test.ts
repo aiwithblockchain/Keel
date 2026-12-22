@@ -508,6 +508,10 @@ test("logout and account deletion clear the local played-voice store", () => {
   assert.match(accountDeletion, /import \{ clearVoicePlayed \} from "\.\/voicePlayed\.ts";/);
   assert.match(
     accountDeletion,
-    /await core\.accountDelete\(\{ password, deleteServer: server \}\);\s*clearVoicePlayed\(\);\s*setPhase\("done"\);/,
+    /if \(status\.phase === "done"\) \{\s*clearVoicePlayed\(\);\s*setPhase\("done"\);\s*onDone\(\);/,
+  );
+  assert.match(
+    accountDeletion,
+    /await core\.accountDelete\(\{ password, deleteServer: false \}\);\s*clearVoicePlayed\(\);/,
   );
 });

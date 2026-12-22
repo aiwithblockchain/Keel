@@ -4,17 +4,18 @@
  * 覆盖：challenge purpose 绑定；`POST /v1/account/delete` 的 access 鉴权、body/nonce/sig
  * 校验、跨用途/过期/已消费/错钥匙/错地址拒绝；受理与幂等（同 nonce、任意 pending，
  * 均不复用/不作废 challenge）；worker 逐表删除范围（保留举报与任务行）、R2 媒体/头像、
- * 失败重试上限与 7 天任务清理。
+ * 失败退避重试、30 天 done/failed 回执清理与 active 不按龄失败。
  */
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  ACCOUNT_DELETE_RETENTION_MS,
+  ACCOUNT_DELETE_RECEIPT_RETENTION_MS,
 } from "../src/config";
 import {
   accountDeleteSigningBytes,
+  handleAccountDelete,
 } from "../src/account-delete";
 import { deriveAddress } from "../src/address";
 import { loginSigningBytes } from "../src/auth";
@@ -207,6 +208,25 @@ interface JobRow {
   completed_at: number | null;
   attempts: number;
   last_error: string | null;
+  lease_until: number | null;
+  lease_owner: string | null;
+}
+
+async function callDeleteHandler(
+  token: string,
+  address: string,
+  body: unknown,
+  targetEnv: Env = env,
+): Promise<Response> {
+  return handleAccountDelete(
+    new Request(`${BASE}/v1/account/delete`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+    targetEnv,
+    { address, tokenHash: token, platform: "ios" },
+  );
 }
 
 async function jobRow(taskId: string): Promise<JobRow | null> {
@@ -538,10 +558,16 @@ describe("POST /v1/account/delete", () => {
       taskId: string;
       acceptedAt: number;
       alreadyAccepted?: boolean;
+      nonce?: string;
     };
-    // 首次受理省略 `alreadyAccepted`，只有幂等命中才带 true。
+    // 首次受理省略 `alreadyAccepted`，只有幂等命中才带 true；首次响应含规范化 nonce。
     expect(body.alreadyAccepted).toBeUndefined();
     expect(body.acceptedAt).toBeGreaterThan(0);
+    expect(body.nonce).toBe(b64url(nonce));
+    // 受理后立即吊销鉴权面（access/refresh/challenges），旧 WS 4409 走 sessionReplaced。
+    expect(await count("access_tokens WHERE address = ?", account.address)).toBe(0);
+    expect(await count("refresh_tokens WHERE address = ?", account.address)).toBe(0);
+    expect(await count("challenges WHERE address = ?", account.address)).toBe(0);
 
     const job = await jobRow(body.taskId);
     expect(job).not.toBeNull();
@@ -558,6 +584,7 @@ describe("POST /v1/account/delete", () => {
     const account = await login(0xaf);
     const nonce = crypto.getRandomValues(new Uint8Array(24));
     const first = await deleteChallengeFor(account);
+    const second = await deleteChallengeFor(account);
     const accepted = await submitDelete(account.accessToken, {
       challengeId: first.challengeId,
       nonce: b64url(nonce),
@@ -567,10 +594,13 @@ describe("POST /v1/account/delete", () => {
     const acceptedBody = (await accepted.json()) as {
       taskId: string;
       acceptedAt: number;
+      nonce: string;
     };
+    expect(acceptedBody.nonce).toBe(b64url(nonce));
 
-    const second = await deleteChallengeFor(account);
-    const replay = await submitDelete(account.accessToken, {
+    // 受理后旧 access 已被吊销且新 HTTP 请求被 active 拦截；模拟并发在途请求
+    // 已通过鉴权、在首次任务落库后才进入 handler 的幂等命中路径。
+    const replay = await callDeleteHandler(account.accessToken, account.address, {
       challengeId: second.challengeId,
       nonce: b64url(nonce),
       sig: signDelete(account, second.challenge, nonce),
@@ -580,23 +610,26 @@ describe("POST /v1/account/delete", () => {
       taskId: string;
       acceptedAt: number;
       alreadyAccepted: boolean;
+      nonce: string;
     };
     expect(replayBody.alreadyAccepted).toBe(true);
     expect(replayBody.taskId).toBe(acceptedBody.taskId);
     expect(replayBody.acceptedAt).toBe(acceptedBody.acceptedAt);
-    expect((await challengeRow(second.challengeId))?.consumed_at).toBeNull();
+    expect(replayBody.nonce).toBe(b64url(nonce));
+    // 幂等命中不消费当前 challenge；随后受理路径统一吊销全部 challenges。
+    expect(await challengeRow(second.challengeId)).toBeNull();
+    expect(await count("challenges WHERE address = ?", account.address)).toBe(0);
     expect(await count("deletion_jobs")).toBe(1);
   });
 
   it("returns the pending task for a different nonce while one is pending", async () => {
     const account = await login(0xb0);
-    const taskId = await insertJob(account.address, {
-      nonce: b64url(crypto.getRandomValues(new Uint8Array(16))),
-    });
-
     const issued = await deleteChallengeFor(account);
+    const pendingNonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+    const taskId = await insertJob(account.address, { nonce: pendingNonce });
+
     const nonce = crypto.getRandomValues(new Uint8Array(20));
-    const response = await submitDelete(account.accessToken, {
+    const response = await callDeleteHandler(account.accessToken, account.address, {
       challengeId: issued.challengeId,
       nonce: b64url(nonce),
       sig: signDelete(account, issued.challenge, nonce),
@@ -605,10 +638,40 @@ describe("POST /v1/account/delete", () => {
     const body = (await response.json()) as {
       taskId: string;
       alreadyAccepted: boolean;
+      nonce: string;
     };
     expect(body.alreadyAccepted).toBe(true);
     expect(body.taskId).toBe(taskId);
-    expect((await challengeRow(issued.challengeId))?.consumed_at).toBeNull();
+    expect(body.nonce).toBe(pendingNonce);
+    // 幂等命中不消费当前 challenge；随后受理路径统一吊销全部 challenges。
+    expect(await challengeRow(issued.challengeId)).toBeNull();
+    expect(await count("challenges WHERE address = ?", account.address)).toBe(0);
+    expect(await count("deletion_jobs")).toBe(1);
+  });
+
+  it("treats a running job as active for idempotency", async () => {
+    const account = await login(0xbc);
+    const issued = await deleteChallengeFor(account);
+    const runningNonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+    const taskId = await insertJob(account.address, {
+      status: "running",
+      nonce: runningNonce,
+    });
+    const nonce = crypto.getRandomValues(new Uint8Array(16));
+    const response = await callDeleteHandler(account.accessToken, account.address, {
+      challengeId: issued.challengeId,
+      nonce: b64url(nonce),
+      sig: signDelete(account, issued.challenge, nonce),
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      taskId: string;
+      alreadyAccepted: boolean;
+      nonce: string;
+    };
+    expect(body.alreadyAccepted).toBe(true);
+    expect(body.taskId).toBe(taskId);
+    expect(body.nonce).toBe(runningNonce);
     expect(await count("deletion_jobs")).toBe(1);
   });
 
@@ -665,6 +728,9 @@ describe("POST /v1/account/delete", () => {
 /** 让测试 env 的 R2.delete 抛错（其余绑定走原型链沿用真实实现）。 */
 function failingMediaEnv(): Env {
   const media = Object.create(env.MEDIA) as R2Bucket;
+  Object.defineProperty(media, "list", {
+    value: (options?: R2ListOptions) => env.MEDIA.list(options),
+  });
   Object.defineProperty(media, "delete", {
     value: async () => {
       throw new Error("r2 boom");
@@ -1052,30 +1118,52 @@ describe("runAccountDeletionJobs", () => {
     expect(job?.status).toBe("done");
   });
 
-  it("marks pending jobs failed past retention and purges them next round", async () => {
+  it("keeps retrying active jobs past 7 days instead of turning them failed", async () => {
     const now = Date.now();
-    const staleAt = now - ACCOUNT_DELETE_RETENTION_MS - 1;
+    const staleAt = now - 8 * 24 * 60 * 60 * 1000;
     const taskId = await insertJob("kl1stale", { acceptedAt: staleAt });
 
-    // 当轮：置 failed（保留 5 分钟宽限，不立即删）。
+    // 超过 7 天仍按 active 处理并成功置 done（不再按龄转 failed）。
     await runAccountDeletionJobs(env, now);
     const job = await jobRow(taskId);
-    expect(job?.status).toBe("failed");
-    expect(job?.last_error).toBe("retention expired");
-
-    // 下一轮（超过宽限）：清理。
-    await runAccountDeletionJobs(env, now + 5 * 60 * 1000 + 1);
-    expect(await jobRow(taskId)).toBeNull();
+    expect(job?.status).toBe("done");
+    expect(job?.last_error).toBeNull();
   });
 
-  it("purges only completed or failed jobs past the retention grace", async () => {
+  it("keeps failing active jobs retrying past 7 days with attempts increasing", async () => {
+    const target = await login(0xc6);
+    const avatarKey = `avatars/${target.address}.png`;
+    await env.MEDIA.put(avatarKey, new Uint8Array([4]));
+    await env.DB.prepare("UPDATE accounts SET avatar_key = ? WHERE address = ?")
+      .bind(avatarKey, target.address)
+      .run();
     const now = Date.now();
-    const old = now - ACCOUNT_DELETE_RETENTION_MS - 5 * 60 * 1000 - 1;
+    const staleAt = now - 40 * 24 * 60 * 60 * 1000;
+    const taskId = await insertJob(target.address, { acceptedAt: staleAt });
+    await env.DB.prepare("UPDATE deletion_jobs SET updated_at = ? WHERE task_id = ?")
+      .bind(staleAt, taskId)
+      .run();
+
+    await runAccountDeletionJobs(failingMediaEnv(), now);
+    const job = await jobRow(taskId);
+    expect(job?.status).toBe("pending");
+    expect(job?.attempts).toBe(1);
+    expect(job?.last_error).toContain("r2 boom");
+    expect(job?.lease_owner).toBeNull();
+    expect(job?.lease_until).toBeNull();
+  });
+
+  it("purges only done/failed receipts past 30 days and never purges active jobs", async () => {
+    const now = Date.now();
+    const old = now - ACCOUNT_DELETE_RECEIPT_RETENTION_MS - 1000;
     const recent = now - 60_000;
     const doneOld = await insertJob("kl1doneold", {
       status: "done",
       acceptedAt: old,
     });
+    await env.DB.prepare("UPDATE deletion_jobs SET completed_at = ? WHERE task_id = ?")
+      .bind(old + 1000, doneOld)
+      .run();
     const doneRecent = await insertJob("kl1donerecent", {
       status: "done",
       acceptedAt: recent,
@@ -1084,12 +1172,22 @@ describe("runAccountDeletionJobs", () => {
       status: "failed",
       acceptedAt: old,
     });
+    const pendingOld = await insertJob("kl1pendingold", {
+      status: "pending",
+      acceptedAt: old,
+    });
+    await env.DB.prepare(
+      "UPDATE deletion_jobs SET attempts = 100, updated_at = ? WHERE task_id = ?",
+    )
+      .bind(now, pendingOld)
+      .run();
 
     await runAccountDeletionJobs(env, now);
 
     expect(await jobRow(doneOld)).toBeNull();
     expect(await jobRow(failedOld)).toBeNull();
     expect((await jobRow(doneRecent))?.status).toBe("done");
+    expect((await jobRow(pendingOld))?.status).toBe("pending");
   });
 
   it("keeps tombstones that have no media row (acked shape)", async () => {

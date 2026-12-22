@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Keel · 会员订阅 Hi-Fi 原型（2026-12-20）</title>
+<title>Keel · 会员订阅 Hi-Fi 原型（v4，2026-12-21）</title>
 <style>
   /* D32 semantic tokens: keep in sync with packages/ui/src/styles.css. */
   :root {
@@ -260,6 +260,7 @@
   .membership-title { margin: 10px 0 0; font-size: 21px; font-weight: 650; color: var(--text); letter-spacing: -0.01em; }
   .membership-card.plus .membership-title { color: var(--warn-ink); }
   .membership-lede { margin: 7px 0 0; font-size: 13px; line-height: 1.55; color: var(--text-body); }
+  .membership-section-title { margin: 0 2px -4px; font-size: 13px; font-weight: 650; color: var(--text); }
 
   .banner {
     display: flex; align-items: flex-start; gap: 9px;
@@ -466,7 +467,7 @@
 </head>
 <body>
 <header class="toolbar">
-  <div class="toolbar-title">Keel · 会员订阅 Hi-Fi<span class="zh">高保真原型 2026-12-20</span><span class="en">High-fidelity prototype 2026-12-20</span></div>
+  <div class="toolbar-title">Keel · 会员订阅 Hi-Fi<span class="zh">高保真原型 v4 · 2026-12-21</span><span class="en">High-fidelity prototype v4 · 2026-12-21</span></div>
   <div class="toolbar-spacer"></div>
   <div class="seg" role="group" aria-label="主题 Theme">
     <button type="button" id="themeDark" aria-pressed="true" onclick="setTheme('dark')">深色 Dark</button>
@@ -481,9 +482,9 @@
 <main class="wrap">
   <section class="intro">
     <div class="intro-card">
-      <h1><span class="zh">会员订阅：一屏完成，状态先行</span><span class="en">Membership: one screen, status first</span></h1>
-      <p class="zh">对齐主 PM 整体流程 v3（2026-12-20）。已对照 ChatGPT / Claude / Notion、Telegram Premium / Spotify / YouTube Premium、iCloud+ / Apple One 的已订阅页：当前方案是静态状态卡，管理订阅走系统，变更只指向另一方案，恢复购买仅在未订阅时出现。免费用户只看到权益、两档方案、一个订阅按钮与恢复购买；开通后进入轻量「正在同步权益…」或直接 PLUS，服务端确认后自动刷新，无需退出重进、无需再次购买。PLUS 不出现任何「订阅」按钮或同档切换；季度与年度各只有唯一的变更入口（季度 →「切换到年度订阅」，年度 →「切换到季度订阅」），立即或到期后生效按 Apple 订阅组规则。</p>
-      <p class="en">Aligned with the main PM end-to-end flow v3 (2026-12-20). Benchmarked against the subscribed views of ChatGPT / Claude / Notion, Telegram Premium / Spotify / YouTube Premium and iCloud+ / Apple One: the current plan is a static status card, management goes through the store, changes point only to the other plan, and Restore appears only while unsubscribed. Free users see benefits, two plans, one Subscribe button and Restore. After purchase, the app shows the lightweight “Syncing your access…” state or goes straight to PLUS and refreshes automatically once the server confirms — no re-entry, no second purchase. PLUS never shows a Subscribe button or same-plan switch; Quarterly and Annual each expose one change entry (Quarterly → “Switch to annual”, Annual → “Switch to quarterly”), with immediate or end-of-period timing per Apple subscription group rules.</p>
+      <h1><span class="zh">会员订阅：状态先行，升级清晰</span><span class="en">Membership: state first, upgrade clear</span></h1>
+      <p class="zh"><strong>v4（2026-12-21，用户确认方案 A）：</strong>FREE hero 改为中性「免费版」+「尚未订阅 Plus」+ 条件式说明，方案区上方增加「升级到 Plus」；CHECKING / PROCESSING 使用中性「会员状态」，仅已生效 PLUS 保留金色「Plus 会员」。对齐主 PM 整体流程 v3（2026-12-20）。已对照 ChatGPT / Claude / Notion、Telegram Premium / Spotify / YouTube Premium、iCloud+ / Apple One 的已订阅页：当前方案是静态状态卡，管理订阅走系统，变更只指向另一方案，恢复购买仅在未订阅时出现。免费用户只看到权益、两档方案、一个订阅按钮与恢复购买；开通后进入轻量「正在同步权益…」或直接 PLUS，服务端确认后自动刷新，无需退出重进、无需再次购买。PLUS 不出现任何「订阅」按钮或同档切换；季度与年度各只有唯一的变更入口（季度 →「切换到年度订阅」，年度 →「切换到季度订阅」），立即或到期后生效按 Apple 订阅组规则。</p>
+      <p class="en"><strong>v4 (2026-12-21, user-approved Plan A):</strong> the FREE hero uses a neutral “Free plan” with “Not subscribed to Plus” and conditional copy, and an “Upgrade to Plus” heading introduces the plans; CHECKING / PROCESSING use neutral “Membership status”; only active PLUS keeps the brass “Plus membership”. Aligned with the main PM end-to-end flow v3 (2026-12-20). Benchmarked against the subscribed views of ChatGPT / Claude / Notion, Telegram Premium / Spotify / YouTube Premium and iCloud+ / Apple One: the current plan is a static status card, management goes through the store, changes point only to the other plan, and Restore appears only while unsubscribed. Free users see benefits, two plans, one Subscribe button and Restore. After purchase, the app shows the lightweight “Syncing your access…” state or goes straight to PLUS and refreshes automatically once the server confirms — no re-entry, no second purchase. PLUS never shows a Subscribe button or same-plan switch; Quarterly and Annual each expose one change entry (Quarterly → “Switch to annual”, Annual → “Switch to quarterly”), with immediate or end-of-period timing per Apple subscription group rules.</p>
       <div class="meta zh">只读设计稿，不接 StoreKit / 服务端；系统订阅确认页与 Apple ID 密码/认证弹窗由 iOS 系统呈现，本稿不仿绘。主题与语言可用顶部切换。<br>设计令牌：驱动自 <code>styles.css</code> D32 语义 token（深色 / 浅色）；会员身份/价格/选中态用 Brass（<code>--warn-*</code>），主操作/同步态用 Signal（<code>--accent-*</code>），错误用 Danger。</div>
       <div class="meta en">Read-only design artifact; not wired to StoreKit or the server. The system subscription sheet and Apple ID password/authentication sheet are presented by iOS and are intentionally not mocked here. Use the toolbar to toggle theme and language.<br>Tokens mirror D32 semantic tokens in <code>styles.css</code> (dark/light); Brass (<code>--warn-*</code>) marks membership identity, price and selection; Signal (<code>--accent-*</code>) marks primary actions and syncing; Danger marks errors.</div>
       <div class="swatches" aria-hidden="true">
@@ -507,8 +508,8 @@
   <section class="section" id="free">
     <div class="section-head">
       <h2><span class="zh">1 · 免费页 FREE</span><span class="en">1 · Free page</span></h2>
-      <p class="zh">权益说明 + 两档方案 + 一个订阅按钮 + 恢复购买文字入口 + 自动续订小字</p>
-      <p class="en">Benefits, two plans, one Subscribe CTA, Restore text link, auto-renew fine print</p>
+      <p class="zh">v4：中性免费版 hero + 尚未订阅 Plus + 升级到 Plus + 两档方案 + 一个订阅按钮 + 恢复购买文字入口 + 自动续订小字</p>
+      <p class="en">v4: neutral Free plan hero + Not subscribed to Plus + Upgrade to Plus + two plans + one Subscribe CTA + Restore text link + auto-renew fine print</p>
     </div>
     <div class="gallery">
       <article class="specimen">
@@ -518,10 +519,12 @@
           <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
           <div class="membership-page">
             <div class="membership-card">
-              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span><span class="header-hint"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></span></div>
+              <h2 class="membership-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+              <p class="membership-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
             </div>
+            <p class="membership-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+            <h3 class="membership-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
             <div class="plan-list" role="radiogroup" aria-label="Membership plan">
               <div class="plan-card selected" role="radio" aria-checked="true">
                 <span class="radio" aria-hidden="true"></span>
@@ -563,10 +566,12 @@
           <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
           <div class="membership-page">
             <div class="membership-card">
-              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span><span class="header-hint"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></span></div>
+              <h2 class="membership-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+              <p class="membership-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
             </div>
+            <p class="membership-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+            <h3 class="membership-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
             <div class="plan-list" role="radiogroup" aria-label="Membership plan">
               <div class="plan-card" role="radio" aria-checked="false">
                 <span class="radio" aria-hidden="true"></span>
@@ -619,8 +624,7 @@
           <div class="membership-page">
             <div class="membership-card processing">
               <div class="badge-row"><span class="badge-row-left"><span class="membership-badge processing">PROCESSING</span></span><span class="header-hint"><span class="zh">正在同步权益</span><span class="en">Syncing access</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <h2 class="membership-title"><span class="zh">会员状态</span><span class="en">Membership status</span></h2>
             </div>
             <div class="sync-card" role="status" aria-live="polite">
               <div class="sync-ring" aria-hidden="true"></div>
@@ -650,37 +654,23 @@
           <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
           <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
           <div class="membership-page">
-            <div class="membership-card">
-              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span><span class="header-hint"><span class="zh">等待 App Store</span><span class="en">Waiting for App Store</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            <div class="membership-card processing">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge processing">PROCESSING</span><span class="header-hint"><span class="zh">处理中…</span><span class="en">Processing…</span></span></span></div>
+              <h2 class="membership-title"><span class="zh">会员状态</span><span class="en">Membership status</span></h2>
             </div>
-            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
-              <div class="plan-card selected" role="radio" aria-checked="true" style="opacity:.62">
-                <span class="radio" aria-hidden="true"></span>
-                <span class="plan-main">
-                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
-                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
-                </span>
-                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
-              </div>
-              <div class="plan-card" role="radio" aria-checked="false" style="opacity:.62">
-                <span class="radio" aria-hidden="true"></span>
-                <span class="plan-main">
-                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
-                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
-                </span>
-                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
-              </div>
+            <div class="sync-card" role="status" aria-live="polite">
+              <div class="sync-ring" aria-hidden="true"></div>
+              <p class="sync-title"><span class="zh">正在购买…</span><span class="en">Purchasing…</span></p>
             </div>
-            <button class="btn-primary" type="button" disabled><span class="zh">正在购买…</span><span class="en">Purchasing…</span></button>
             <div>
+              <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
+              <p class="membership-note en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
               <div class="doc-links"><a href="#"><span class="zh">服务条款</span><span class="en">Terms of Service</span></a><span>·</span><a href="#"><span class="zh">隐私政策</span><span class="en">Privacy Policy</span></a></div>
             </div>
           </div>
         </div></div>
-        <p class="specimen-note zh"><strong>系统订阅确认页由 StoreKit 呈现</strong>（年/季方案、价格、Sandbox 环境等），本稿不仿绘；用户确认前 App 侧禁用全部购买/恢复操作。<strong>取消系统订阅页：</strong>静默回到 FREE 原状态，不提交交易、不报错、不出现 toast。支付失败则回 FREE，在主按钮上方显示轻提示「购买未完成，请重试。」，可再次点击订阅。</p>
-        <p class="specimen-note en"><strong>The system subscription sheet is presented by StoreKit</strong> (plan, price, Sandbox environment) and is not mocked here; all purchase/restore controls stay disabled until it returns. <strong>Cancelling the system sheet:</strong> silently returns to FREE; no transaction submitted, no error, no toast. Payment failure returns to FREE with the inline notice “Purchase didn’t complete. Please try again.” above the CTA; the user can retry.</p>
+        <p class="specimen-note zh"><strong>v4 PROCESSING：</strong>进入 <code>PURCHASING</code> 后 hero 为中性「PROCESSING / 会员状态 / 处理中…」，无 <code>lede</code>、无方案卡、无订阅/恢复按钮，sync card 显示「正在购买…」。<strong>系统订阅确认页由 StoreKit 呈现</strong>（年/季方案、价格、Sandbox 环境等），本稿不仿绘。取消系统订阅页静默回到 FREE（v4 中性免费版 hero），不提交交易、不报错、不出现 toast；支付失败则回 FREE，在方案列表上方显示轻提示「购买未完成，请重试。」，可再次点击订阅。</p>
+        <p class="specimen-note en"><strong>v4 PROCESSING:</strong> Once <code>PURCHASING</code> starts, the hero is neutral “PROCESSING / Membership status / Processing…” with no <code>lede</code>, no plan cards and no Subscribe/Restore controls; the sync card shows “Purchasing…”. <strong>The system subscription sheet is presented by StoreKit</strong> (plan, price, Sandbox environment) and is not mocked here. Cancelling silently returns to FREE (the v4 neutral Free plan hero); no transaction, error or toast. Payment failure returns to FREE with the inline notice “Purchase didn’t complete. Please try again.” above the plans.</p>
       </article>
     </div>
   </section>
@@ -931,38 +921,19 @@
           <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 12h2V8H2zM6 12h2V5H6zM10 12h2V3h-2z"/></svg><svg viewBox="0 0 16 16"><rect x="2" y="4" width="10" height="8" rx="2"/><path d="M14 7v2"/></svg></span></div>
           <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
           <div class="membership-page">
-            <div class="membership-card">
-              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span><span class="header-hint"><span class="zh">正在恢复购买</span><span class="en">Restoring purchases</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+            <div class="membership-card processing">
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge processing">PROCESSING</span><span class="header-hint"><span class="zh">处理中…</span><span class="en">Processing…</span></span></span></div>
+              <h2 class="membership-title"><span class="zh">会员状态</span><span class="en">Membership status</span></h2>
             </div>
-            <div class="plan-list" role="radiogroup" aria-label="Membership plan">
-              <div class="plan-card selected" role="radio" aria-checked="true" style="opacity:.62">
-                <span class="radio" aria-hidden="true"></span>
-                <span class="plan-main">
-                  <span class="plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="plan-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span>
-                  <span class="plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span>
-                </span>
-                <span class="plan-price">US$359.99<small><span class="zh">/ 年</span><span class="en">/ year</span></small></span>
-              </div>
-              <div class="plan-card" role="radio" aria-checked="false" style="opacity:.62">
-                <span class="radio" aria-hidden="true"></span>
-                <span class="plan-main">
-                  <span class="plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span>
-                  <span class="plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span>
-                </span>
-                <span class="plan-price">US$105.99<small><span class="zh">/ 3 个月</span><span class="en">/ 3 months</span></small></span>
-              </div>
-            </div>
-            <button class="btn-primary" type="button" disabled><span class="zh">订阅 — US$359.99</span><span class="en">Subscribe — US$359.99</span></button>
-            <div class="restore-row">
-              <button class="btn-link" type="button" disabled><span class="zh">正在恢复…</span><span class="en">Restoring…</span></button>
-              <p class="restore-hint"><span class="zh">恢复购买使用你的 Apple 账户。App Store 可能会要求登录或验证（密码、面容 ID 或触控 ID）；Keel 不会看到你的密码。</span><span class="en">Restore purchases uses your Apple ID. The App Store may ask you to sign in or authenticate (password, Face ID, or Touch ID). Keel never sees your password.</span></p>
+            <div class="sync-card" role="status" aria-live="polite">
+              <div class="sync-ring" aria-hidden="true"></div>
+              <p class="sync-title"><span class="zh">正在恢复…</span><span class="en">Restoring…</span></p>
+              <p class="sync-body"><span class="zh">恢复购买使用你的 Apple 账户。App Store 可能会要求登录或验证（密码、面容 ID 或触控 ID）；Keel 不会看到你的密码。</span><span class="en">Restore purchases uses your Apple ID. The App Store may ask you to sign in or authenticate (password, Face ID, or Touch ID). Keel never sees your password.</span></p>
             </div>
           </div>
         </div></div>
-        <p class="specimen-note zh">恢复期间按钮禁用、方案卡不可选；单飞锁防止重复 <code>AppStore.sync()</code> 与重复提交。<strong>系统密码/认证弹窗由 iOS 系统呈现，本稿不仿绘</strong>；取消弹窗则静默回到 FREE，不报错、不变更状态，再次点击可重试。</p>
-        <p class="specimen-note en">While restoring, controls are disabled and plans are read-only; a single-flight lock prevents concurrent <code>AppStore.sync()</code> or duplicate submissions. <strong>The password/authentication sheet is presented by iOS and is not mocked here</strong>; cancelling returns silently to FREE with no error or state change, and tapping again retries.</p>
+        <p class="specimen-note zh">恢复中进入 <code>PROCESSING</code> 轻量态：中性「会员状态」hero + sync card「正在恢复…」+ Apple 账户验证预期说明；无方案卡/订阅/恢复按钮；单飞锁防止重复 <code>AppStore.sync()</code> 与重复提交。<strong>系统密码/认证弹窗由 iOS 系统呈现，本稿不仿绘</strong>；取消弹窗则静默回到 v4 中性 FREE hero，不报错、不变更状态，再次点击可重试。</p>
+        <p class="specimen-note en">Restoring enters the <code>PROCESSING</code> lightweight state: a neutral “Membership status” hero plus a sync card with “Restoring…” and the Apple ID authentication note; no plan cards, Subscribe or Restore controls, with a single-flight lock preventing concurrent <code>AppStore.sync()</code> or duplicate submissions. <strong>The password/authentication sheet is presented by iOS and is not mocked here</strong>; cancelling returns silently to the v4 neutral FREE hero with no error or state change, and tapping again retries.</p>
       </article>
 
       <article class="specimen">
@@ -1005,11 +976,13 @@
           <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
           <div class="membership-page">
             <div class="membership-card">
-              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span><span class="header-hint"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></span></div>
+              <h2 class="membership-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+              <p class="membership-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
             </div>
             <div class="inline-notice info" role="status"><span class="zh">没有可恢复的购买。</span><span class="en">No purchases to restore.</span></div>
+            <p class="membership-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+            <h3 class="membership-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
             <div class="plan-list" role="radiogroup" aria-label="Membership plan">
               <div class="plan-card selected" role="radio" aria-checked="true">
                 <span class="radio" aria-hidden="true"></span>
@@ -1047,8 +1020,7 @@
           <div class="membership-page">
             <div class="membership-card processing">
               <div class="badge-row"><span class="badge-row-left"><span class="membership-badge processing">PROCESSING</span></span><span class="header-hint"><span class="zh">正在恢复购买</span><span class="en">Restoring purchases</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <h2 class="membership-title"><span class="zh">会员状态</span><span class="en">Membership status</span></h2>
             </div>
             <div class="sync-card" role="status" aria-live="polite">
               <div class="sync-ring" aria-hidden="true"></div>
@@ -1084,11 +1056,13 @@
           <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
           <div class="membership-page">
             <div class="membership-card">
-              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span><span class="header-hint"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></span></div>
+              <h2 class="membership-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+              <p class="membership-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
             </div>
             <div class="inline-notice error" role="alert"><span class="zh">购买未完成，请重试。</span><span class="en">Purchase didn’t complete. Please try again.</span></div>
+            <p class="membership-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+            <h3 class="membership-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
             <div class="plan-list" role="radiogroup" aria-label="Membership plan">
               <div class="plan-card selected" role="radio" aria-checked="true">
                 <span class="radio" aria-hidden="true"></span>
@@ -1122,11 +1096,13 @@
           <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
           <div class="membership-page">
             <div class="membership-card">
-              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span><span class="header-hint"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></span></div>
+              <h2 class="membership-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+              <p class="membership-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
             </div>
             <div class="inline-notice error" role="alert"><span class="zh">该订阅已绑定其他账号，请用原账号登录或恢复购买。</span><span class="en">This subscription is linked to another account. Sign in with that account or restore purchases.</span></div>
+            <p class="membership-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+            <h3 class="membership-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
             <div class="plan-list" role="radiogroup" aria-label="Membership plan">
               <div class="plan-card selected" role="radio" aria-checked="true" style="opacity:.62">
                 <span class="radio" aria-hidden="true"></span>
@@ -1161,8 +1137,7 @@
           <div class="membership-page">
             <div class="membership-card processing">
               <div class="badge-row"><span class="badge-row-left"><span class="membership-badge processing">PROCESSING</span></span><span class="header-hint"><span class="zh">等待批准</span><span class="en">Pending approval</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <h2 class="membership-title"><span class="zh">会员状态</span><span class="en">Membership status</span></h2>
             </div>
             <div class="sync-card" role="status" aria-live="polite">
               <div class="sync-ring" aria-hidden="true"></div>
@@ -1191,11 +1166,13 @@
           <div class="appbar"><span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span><h1><span class="zh">会员</span><span class="en">Membership</span></h1></div>
           <div class="membership-page">
             <div class="membership-card">
-              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">FREE</span><span class="header-hint"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></span></div>
+              <h2 class="membership-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+              <p class="membership-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
             </div>
             <div class="inline-notice info" role="status"><span class="zh">会员已到期，可重新订阅。</span><span class="en">Your membership has ended. You can subscribe again.</span></div>
+            <p class="membership-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+            <h3 class="membership-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
             <div class="plan-list" role="radiogroup" aria-label="Membership plan">
               <div class="plan-card selected" role="radio" aria-checked="true">
                 <span class="radio" aria-hidden="true"></span>
@@ -1235,8 +1212,7 @@
           <div class="membership-page">
             <div class="membership-card">
               <div class="badge-row"><span class="badge-row-left"><span class="membership-badge">CHECKING</span></span></div>
-              <h2 class="membership-title"><span class="zh">Plus 会员</span><span class="en">Plus membership</span></h2>
-              <p class="membership-lede"><span class="zh">可发送图片与语音消息。接收永远免费。会员跟随此地址。</span><span class="en">Send photos and voice messages. Receiving is always free. Membership follows this address.</span></p>
+              <h2 class="membership-title"><span class="zh">会员状态</span><span class="en">Membership status</span></h2>
             </div>
             <div class="inline-notice error" role="alert"><span class="zh">无法检查会员状态，请检查网络后重试。</span><span class="en">Couldn’t check membership status. Check your connection and try again.</span></div>
             <button class="btn-secondary" type="button"><span class="zh">重试</span><span class="en">Try again</span></button>
@@ -1249,8 +1225,8 @@
   </section>
 
   <footer class="foot">
-    <div class="zh">配套规格文档：<code>docs/design/membership-hifi-20261220.md</code> · 主 PM 流程基线：<code>_meta/storekit/subscription-flow-20261220.md</code>（v3） · 状态机补充：<code>docs/design/storekit-subscription-states.md</code>（以本高保真稿与 v3 的口径为准）。<br>本文件只读原型，不含代码改动；主题 token 与 D32 语义 token 同步；系统订阅页与 Apple 账户密码/认证弹窗不仿绘、不截图。</div>
-    <div class="en">Specification: <code>docs/design/membership-hifi-20261220.md</code> · Main PM flow baseline: <code>_meta/storekit/subscription-flow-20261220.md</code> (v3) · State-machine companion: <code>docs/design/storekit-subscription-states.md</code> (this Hi-Fi spec and v3 take precedence).<br>Read-only prototype; no code changes. Theme tokens mirror D32 semantic tokens; system subscription sheets and Apple ID password/authentication sheets are not mocked or screenshotted.</div>
+    <div class="zh">配套规格文档：<code>docs/design/membership-hifi-20261220.md</code>（v4，2026-12-21） · v4 状态 hero 专用稿：<code>docs/design/membership-free-hifi-20261221.html</code> · 实现交接：<code>docs/design/membership-v4-handoff-20261221.md</code> · 主 PM 流程基线：<code>_meta/storekit/subscription-flow-20261220.md</code>（v3）。<br>本文件只读原型，不含代码改动；主题 token 与 D32 语义 token 同步；系统订阅页与 Apple 账户密码/认证弹窗不仿绘、不截图。</div>
+    <div class="en">Specification: <code>docs/design/membership-hifi-20261220.md</code> (v4, 2026-12-21) · v4 state-hero draft: <code>docs/design/membership-free-hifi-20261221.html</code> · Implementation handoff: <code>docs/design/membership-v4-handoff-20261221.md</code> · Main PM flow baseline: <code>_meta/storekit/subscription-flow-20261220.md</code> (v3).<br>Read-only prototype; no code changes. Theme tokens mirror D32 semantic tokens; system subscription sheets and Apple ID password/authentication sheets are not mocked or screenshotted.</div>
   </footer>
 </main>
 

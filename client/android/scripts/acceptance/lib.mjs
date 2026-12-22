@@ -965,12 +965,21 @@ export async function importVaultViaUi(
 
 /** Export the current vault phrase for in-memory leak checks only. */
 export async function currentVaultMnemonic(conn) {
-  const result = await invoke(
-    conn,
-    "vault_export_mnemonic",
-    { password: testPassword() },
-    120000,
-  );
+  const begun = await invoke(conn, "vault_secret_preview_begin", null, 30000);
+  if (!begun?.ok) {
+    throw new Error("vault_secret_preview_begin failed for the in-memory leak check");
+  }
+  let result;
+  try {
+    result = await invoke(
+      conn,
+      "vault_export_mnemonic",
+      { password: testPassword() },
+      120000,
+    );
+  } finally {
+    await invoke(conn, "vault_secret_preview_end", null, 30000).catch(() => undefined);
+  }
   if (!result?.ok || !Array.isArray(result.value?.words)) {
     throw new Error("vault_export_mnemonic failed for the in-memory leak check");
   }

@@ -284,3 +284,23 @@ test("late AppState attach after readiness timeout requests an authoritative rep
     }
   });
 });
+
+test("accountDeleteStatus invokes the command with no request payload", async () => {
+  const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
+  await withTauriEvents(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      return { phase: "none" };
+    },
+    async () => {
+      const client = createAndroidCoreClient();
+      const response = await client.accountDeleteStatus();
+      assert.deepEqual(response, { phase: "none" });
+    },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, "account_delete_status");
+  assert.ok(
+    calls[0].args === undefined || Object.keys(calls[0].args).length === 0,
+  );
+});

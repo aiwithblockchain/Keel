@@ -29,8 +29,10 @@ import {
 import {
   MEMBERSHIP_STRINGS,
   membershipErrorStrings,
+  membershipPlatformNote,
   membershipStrings,
 } from "../src/membershipI18n.ts";
+import { STRINGS } from "../src/i18n.ts";
 
 function status(overrides: Partial<MembershipStatus> = {}): MembershipStatus {
   return { active: true, until: 0, tier: "annual", source: "ios", ...overrides };
@@ -1047,35 +1049,43 @@ test("the gate runs before every enqueue and before any picker", () => {
   );
 });
 
-// Ruling: iOS refusal opens the paywall; other platforms keep the notice.
-test("a membership refusal branches by platform", () => {
+// Ruling (plan A): every platform opens the same explanatory paywall; the
+// export/403 handler also closes the attach sheet first.
+test("a membership refusal opens the unified paywall and closes the attach sheet", () => {
   const handler = sliceBetween(
     chatScreen,
     "const handleMembershipRequired",
     "const membershipRequiredRef",
   );
-  const iosAt = handler.indexOf('platform.kind === "ios"');
-  const paywallAt = handler.indexOf("setPaywallOpen(true)");
-  const noticeAt = handler.indexOf("setMembersOnly(true)");
-  assert.notEqual(iosAt, -1, "the branch is on the platform");
-  assert.ok(iosAt < paywallAt, "iOS opens the paywall");
-  assert.ok(paywallAt < noticeAt, "everything else keeps the notice");
+  assert.doesNotMatch(handler, /platform\.kind|setMembersOnly/);
+  assert.match(handler, /void refreshMembership\(membership, core\);/);
+  assert.match(handler, /setAttachMenu\(false\);/);
+  assert.match(handler, /setPaywallOpen\(true\);/);
+  assert.ok(
+    handler.indexOf("setAttachMenu(false)") <
+      handler.indexOf("setPaywallOpen(true)"),
+    "the attach sheet closes before the paywall opens",
+  );
 });
 
-test("ChatScreen Android media gate uses the notice and pre-judges memberLocked", () => {
+test("ChatScreen gate unifies the paywall and keeps memberLocked entitlement", () => {
   const gateAllows = sliceBetween(
     chatScreen,
     "async function mediaGateAllows",
     "async function finishVoice",
   );
-  const iosBranch = gateAllows.indexOf('if (platform.kind === "ios")');
-  const paywallAt = gateAllows.indexOf("setPaywallOpen(true)");
-  const noticeAt = gateAllows.indexOf("setMembersOnly(true)");
-  assert.notEqual(iosBranch, -1, "block branches on the platform");
-  assert.ok(iosBranch < paywallAt && paywallAt < noticeAt, "iOS pays, Android notices");
+  assert.doesNotMatch(
+    gateAllows,
+    /if \(platform\.kind === "ios"\)|setMembersOnly/,
+  );
+  assert.match(gateAllows, /setAttachMenu\(false\);\s*setPaywallOpen\(true\);/);
 
   const locked = sliceBetween(chatScreen, "const memberLocked =", "const memberSuffix");
+  assert.doesNotMatch(locked, /membersOnly/);
   assert.match(locked, /\(platform\.kind === "ios" \|\| platform\.kind === "android"\)/);
+  assert.match(locked, /membershipSnapshot !== null/);
+  assert.match(locked, /membershipEnforced\(membership\)/);
+  assert.match(locked, /membership\.phase\(\) === "expired"/);
 
   const showGate = sliceBetween(
     chatScreen,
@@ -1086,65 +1096,56 @@ test("ChatScreen Android media gate uses the notice and pre-judges memberLocked"
   assert.match(showGate, /await mediaGateAllows\(\)/);
 });
 
-test("the notice and the paywall keep their platform conditions", () => {
-  assert.match(
+test("the unified paywall keeps platform notes and the old inline notice is gone", () => {
+  assert.doesNotMatch(
     chatScreen,
-    /membersOnly && platform\.kind !== "ios"/,
-    "the explanatory notice never shows on iOS",
+    /setMembersOnly|membersOnly && platform\.kind !== "ios"|media-members|membersOnlyTitle|membersOnlyBody/,
+    "the Android inline notice and membersOnly state are removed",
   );
   assert.match(
     chatScreen,
-    /<MembershipPaywall\s*\n?\s*platform=\{platform\.kind\}/,
-    "the paywall receives the host platform",
+    /<MembershipPaywall\s*\n?\s*platform=\{platform\.kind\}[\s\S]*?canViewPlans=\{membershipCanPurchase\}[\s\S]*?onOpenMembership=\{onOpenMembership\}[\s\S]*?onClose=\{\(\) => setPaywallOpen\(false\)\}/,
+    "the paywall receives platform, plan capability, navigation and close",
+  );
+  assert.match(
+    chatScreen,
+    /\{attachMenu && media && !locked && !paywallOpen \? \(/,
+    "the attach menu closes when the paywall is open",
   );
   assert.match(
     paywallSource,
     /const platformNote = membershipPlatformNote\(platform, t\);/,
-    "the non-iOS note keys off platform, not canPurchase",
+    "the non-iOS note keys off platform, not canViewPlans",
   );
   assert.match(
     paywallSource,
-    /\{platformNote \? \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\) : null\}/,
+    /\{!\(free && canViewPlans && onOpenMembership\) && platformNote \? \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\) : null\}/,
+  );
+  assert.match(
+    paywallSource,
+    /\{platform === "ios" && !canViewPlans \? \(\s*<p className="membership-note">\{t\.purchaseUnavailable\}<\/p>\s*\) : null\}/,
   );
   assert.doesNotMatch(
     paywallSource,
     /!canPurchase \? <p className="membership-note">/,
-    "canPurchase must not decide the platform note",
   );
 });
 
-// S5: the paywall gates only the purchase. Restore purchases stays reachable
-// (and honest about missing wiring) whether or not the host can sell yet.
-test("the paywall gates only the purchase, never Restore", () => {
-  assert.match(
+test("the paywall is read-only: no purchase, restore, product or price path", () => {
+  assert.doesNotMatch(paywallSource, /export function paywallActions/);
+  assert.doesNotMatch(
     paywallSource,
-    /upgrade: input\.canPurchase && input\.hasUpgrade/,
-    "canPurchase gates the purchase only",
-  );
-  assert.match(
-    paywallSource,
-    /restore: true/,
-    "Restore purchases is never hidden by canPurchase",
+    /controller\s*\.(purchase|restore|loadProducts)\(|productsView\(|purchaseMembershipPlan\(|restoreMembershipPurchases\(/,
+    "opening or using the paywall never starts transaction or product calls",
   );
   assert.doesNotMatch(
     paywallSource,
-    /onManage|membershipManageUrl/,
-    "the paywall leaves subscription management to Settings",
+    /startedRef|sawProcessingRef|paywallRestore|onUpgrade|onRestore|onOpenDoc|offline|errorText|store\.purchaseBlocked/,
+    "transaction, restore, error and product props are removed",
   );
   assert.doesNotMatch(
     paywallSource,
-    /showRestore = canPurchase|buyWithPrice|addWithPrice|paywallPrice|membership-price/,
-    "the old one-gate shape is gone",
-  );
-  assert.match(
-    paywallSource,
-    /disabled=\{\s*busyNow\s*\|\|\s*offline\s*\|\|\s*!canPurchase\s*\|\|\s*typeof onRestore !== "function"\s*\}/,
-    "a missing restore adapter renders disabled, not missing",
-  );
-  assert.match(
-    paywallSource,
-    /\{free && typeof onRestore !== "function" \? \(\s*<p className="membership-note">\{t\.restoreUnavailable\}/,
-    "the disabled Restore button explains itself",
+    /onManage|membershipManageUrl|showRestore = canPurchase|buyWithPrice|addWithPrice|paywallPrice|membership-price/,
   );
   assert.match(
     paywallSource,
@@ -1154,31 +1155,48 @@ test("the paywall gates only the purchase, never Restore", () => {
   assert.match(
     paywallSource,
     /const processing = top === "PROCESSING";/,
-    "PROCESSING has its own closed branch without purchase CTAs",
   );
   assert.match(
     paywallSource,
     /void controller\.refreshNow\(\);/,
-    "opening the paywall forces a single-flight refresh",
+    "opening the paywall forces a single-flight read-only refresh",
   );
   assert.match(
     paywallSource,
-    /\{free && show\.upgrade \? \(\s*<button\s+className="primary"\s+disabled=\{\s*busyNow \|\| offline \|\| !canPurchase \|\| store\.purchaseBlocked\s*\}/,
-    "Subscribe stays primary and fails closed when pre-GET is blocked",
+    /controller\.retryStatus\(\)/,
+    "check-failed retry only queries status",
   );
   assert.match(
     paywallSource,
-    /\{offline \? \(\s*<p className="membership-note" role="status">\s*\{t\.offlineNote\}\s*<\/p>\s*\) : null\}/,
+    /if \(event\.target === event\.currentTarget\) \{\s*onClose\(\);\s*\}/,
+    "the scrim closes the dialog",
+  );
+  // No price, subscribe, restore or docs controls remain in the actions.
+  assert.match(
+    paywallSource,
+    /\{free \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
+    "FREE shows the plan CTA only with a plan page, otherwise a single Close",
   );
   assert.match(
     paywallSource,
-    /\{!canPurchase \? \(\s*<p className="membership-note" role="status">\s*\{t\.purchaseUnavailable\}\s*<\/p>\s*\) : null\}/,
+    /\{\(processing \|\| active\) && onOpenMembership \? \([\s\S]*?t\.paywallViewStatus/,
+    "PROCESSING/PLUS View status needs only onOpenMembership, not canViewPlans",
+  );
+  assert.match(
+    paywallSource,
+    /skipRestoreRef\.current = true;\s*onClose\(\);\s*onOpenMembership\?\.\(\);/,
+    "CTA closes first and marks focus handoff",
   );
   assert.match(paywallSource, /useLayoutEffect\(\(\) => \{/);
   assert.match(paywallSource, /const opener = document\.activeElement;/);
   assert.match(paywallSource, /opener !== document\.body/);
   assert.match(paywallSource, /opener !== document\.documentElement/);
-  assert.match(paywallSource, /if \(opener instanceof HTMLElement && opener\.isConnected\) \{\s*opener\.focus\(\);/);
+  assert.match(paywallSource, /const skipRestoreRef = useRef\(false\);/);
+  assert.match(
+    paywallSource,
+    /if \(skipRestoreRef\.current\) \{\s*return;\s*\}\s*const opener = openerRef\.current;\s*if \(opener instanceof HTMLElement && opener\.isConnected\) \{\s*opener\.focus\(\);/,
+    "CTA skips opener.focus; close/scrim/Esc/back restore it",
+  );
   const layoutAt = paywallSource.indexOf("useLayoutEffect(");
   const captureAt = paywallSource.indexOf("const opener = document.activeElement;");
   const dialogAt = paywallSource.indexOf("useDialogFocus(true, dialogRef, onClose)");
@@ -1282,7 +1300,10 @@ test("the membership copy matches the high-fidelity table in both locales", () =
   );
   assert.equal(en.restored, "Membership restored.");
   assert.equal(en.restoreActive, "Membership active.");
-  assert.equal(en.restoreNone, "No purchases to restore.");
+  assert.equal(
+    en.restoreNone,
+    "No purchases to restore. If the original account was deleted, cancel the current subscription in the store and subscribe again.",
+  );
   assert.equal(
     en.restoreStagedNotice,
     "Restore started. Confirmation will retry automatically.",
@@ -1302,9 +1323,22 @@ test("the membership copy matches the high-fidelity table in both locales", () =
   );
   assert.equal(en.purchaseFailed, "Purchase didn’t complete. Please try again.");
   assert.equal(
-    en.paywallBody,
-    "Sending photos or voice messages requires membership. Membership is an auto-renewing subscription; manage or cancel it in your App Store or Google Play settings. Cancelling keeps access until the end of the current paid period.",
+    en.paywallTitle,
+    "Plus membership required",
   );
+  assert.equal(
+    en.paywallBody,
+    "Receiving messages and sending text are always free. Sending photos or voice messages requires Plus membership.",
+  );
+  assert.equal(en.paywallViewPlans, "View membership plans");
+  assert.equal(en.paywallViewStatus, "View membership status");
+  assert.equal(
+    en.paywallRedirectNote,
+    "Choose a plan or restore purchases on the membership page.",
+  );
+  assert.equal(en.paywallNotNow, "Not now");
+  assert.equal(en.close, "Close");
+  assert.ok(!("paywallRestore" in en));
   assert.equal(zh.plusTitle, "Plus 会员");
   assert.equal(zh.badgeChecking, "CHECKING");
   assert.equal(zh.checkingValue, "正在检查…");
@@ -1324,7 +1358,17 @@ test("the membership copy matches the high-fidelity table in both locales", () =
     "除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。",
   );
   assert.equal(zh.manageSubscription, "管理订阅");
-  assert.equal(zh.paywallTitle, "需要会员");
+  assert.equal(zh.paywallTitle, "需要 Plus 会员");
+  assert.equal(
+    zh.paywallBody,
+    "接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。",
+  );
+  assert.equal(zh.paywallViewPlans, "查看会员方案");
+  assert.equal(zh.paywallViewStatus, "查看会员状态");
+  assert.equal(zh.paywallRedirectNote, "可在会员页选择方案或恢复购买。");
+  assert.equal(zh.paywallNotNow, "暂不");
+  assert.equal(zh.close, "关闭");
+  assert.ok(!("paywallRestore" in zh));
   assert.ok(
     !("fromPrice" in en) &&
       !("buyWithPrice" in en) &&
@@ -1496,16 +1540,19 @@ test("S5 About renders version (build) and the page opens in-app docs", () => {
   assert.match(keelApp, /appBuild=\{appBuild\}/);
 });
 
-test("S6 paywall Subscribe is the primary button", () => {
-  const upgradeButton = sliceBetween(
+test("S6 paywall navigation CTAs are primary and not purchase buttons", () => {
+  assert.match(
     paywallSource,
-    "{free && show.upgrade ? (",
-    ") : null}",
+    /canViewPlans && onOpenMembership \? \([\s\S]*?className="primary"[\s\S]*?t\.paywallViewPlans/,
   );
-  assert.match(upgradeButton, /className="primary"/);
-  assert.match(upgradeButton, /t\.subscribeWithPrice\(price\)/);
-  assert.match(upgradeButton, /t\.subscribe\b/);
-  assert.doesNotMatch(paywallSource, /buyWithPrice|addWithPrice|paywallPrice|membership-price/);
+  assert.match(
+    paywallSource,
+    /\{\(processing \|\| active\) && onOpenMembership \? \([\s\S]*?className="primary"[\s\S]*?t\.paywallViewStatus/,
+  );
+  assert.doesNotMatch(
+    paywallSource,
+    /t\.subscribeWithPrice|t\.subscribe\b|t\.paywallRestore|buyWithPrice|addWithPrice|paywallPrice|membership-price/,
+  );
 });
 
 test("S6 failures render as alerts from the shared store", () => {
@@ -1563,6 +1610,11 @@ test("the paywall captures the opener before useDialogFocus and ignores body", (
   assert.match(paywall, /const openerCapturedRef = useRef\(false\);/);
   assert.match(paywall, /if \(!openerCapturedRef\.current\) \{\s*openerCapturedRef\.current = true;/);
   assert.match(paywall, /opener instanceof HTMLElement &&\s*opener !== document\.body &&\s*opener !== document\.documentElement\s*\? opener\s*: null/);
+  assert.match(paywall, /const skipRestoreRef = useRef\(false\);/);
+  assert.match(
+    paywall,
+    /if \(skipRestoreRef\.current\) \{\s*return;\s*\}\s*const opener = openerRef\.current;\s*if \(opener instanceof HTMLElement && opener\.isConnected\) \{\s*opener\.focus\(\);/,
+  );
   assert.match(paywall, /if \(opener instanceof HTMLElement && opener\.isConnected\) \{\s*opener\.focus\(\);/);
   assert.doesNotMatch(paywall, /trigger\./);
 });
@@ -1656,7 +1708,7 @@ test("a failed first membership read offers retry instead of endless CHECKING", 
   assert.match(paywall, /t\.checkingFailed/);
 });
 
-test("checking hides purchase wiring notes and touch targets cover 44/48", () => {
+test("the paywall cuts over to navigation and keeps touch targets at 44/48", () => {
   const page = readFileSync(
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
@@ -1675,7 +1727,11 @@ test("checking hides purchase wiring notes and touch targets cover 44/48", () =>
   );
   assert.match(page, /\{!canPurchase \? \(\s*<p className="membership-note">\{t\.purchaseUnavailable\}/);
   assert.match(page, /t\.restoreHint/);
-  assert.match(paywall, /\{free && typeof onRestore !== "function" \? \(/);
+  assert.match(
+    paywall,
+    /\{platform === "ios" && !canViewPlans \? \(\s*<p className="membership-note">\{t\.purchaseUnavailable\}/,
+  );
+  assert.doesNotMatch(paywall, /onRestore|restoreUnavailable|offlineNote/);
   assert.match(
     paywall,
     /\{checking \? \(\s*checkFailed \? \([\s\S]*?\) : \(/,
@@ -1705,4 +1761,54 @@ test("checking hides purchase wiring notes and touch targets cover 44/48", () =>
     stylesCss,
     /html\.keel-platform-android \.sheet\.doc \.sheet-head \.ghost \{\s*min-width: 48px;\s*min-height: 48px;\s*\}/,
   );
+});
+
+test("Android and desktop FREE paywalls show the platform note and a single Close", () => {
+  assert.equal(
+    membershipPlatformNote("android", MEMBERSHIP_STRINGS.en),
+    MEMBERSHIP_STRINGS.en.androidNote,
+  );
+  assert.equal(
+    membershipPlatformNote("macos", MEMBERSHIP_STRINGS.en),
+    MEMBERSHIP_STRINGS.en.desktopNote,
+  );
+  assert.match(
+    paywallSource,
+    /\{!\(free && canViewPlans && onOpenMembership\) && platformNote \? \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\) : null\}/,
+  );
+  assert.match(
+    paywallSource,
+    /\{free && canViewPlans && onOpenMembership \? \(\s*<p className="membership-note">\{t\.paywallRedirectNote\}/,
+    "redirect note only renders with the plan CTA",
+  );
+  assert.match(
+    paywallSource,
+    /\{free \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
+    "the fallback FREE branch has only the Close button",
+  );
+  assert.match(paywallSource, /\{t\.close\}/);
+  assert.equal(MEMBERSHIP_STRINGS.en.close, "Close");
+  assert.equal(MEMBERSHIP_STRINGS["zh-Hans"].close, "关闭");
+  assert.doesNotMatch(
+    paywallSource,
+    /platform\.purchases|purchases\.products|loadProducts|productsView\(|controller\.purchase|controller\.restore/,
+    "opening the gate never touches store products or transactions",
+  );
+});
+
+test("removed paywall restore and inline notice copy are gone, short lock copy stays", () => {
+  for (const locale of ["en", "zh-Hans"] as const) {
+    assert.ok(!("paywallRestore" in MEMBERSHIP_STRINGS[locale]));
+    assert.ok(!("membersOnlyTitle" in STRINGS[locale].chat));
+    assert.ok(!("membersOnlyBody" in STRINGS[locale].chat));
+    assert.ok(STRINGS[locale].chat.membersOnlyShort.length > 0);
+  }
+  assert.equal(STRINGS.en.chat.membersOnlyShort, "Members only");
+  assert.equal(STRINGS["zh-Hans"].chat.membersOnlyShort, "仅限会员");
+  const i18nSource = readFileSync(
+    new URL("../src/i18n.ts", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(i18nSource, /membersOnlyTitle|membersOnlyBody/);
+  assert.match(i18nSource, /membersOnlyShort:/);
 });

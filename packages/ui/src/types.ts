@@ -1,6 +1,7 @@
 import type {
   AccountDeleteRequest,
   AccountDeleteResponse,
+  AccountDeleteStatusResponse,
   AddressValidateRequest,
   AddressValidateResponse,
   AppAccountTokenResponse,
@@ -220,11 +221,19 @@ export interface VaultCoreClient extends CoreClient {
   contactNoteSet(request: ContactNoteSetRequest): Promise<ContactNoteSetResponse>;
 
   /**
-   * Account deletion (App Store 5.1.1(v)). The kernel wipes local data during
-   * this call, after the signed server request when one is asked for; failure
-   * means nothing was erased and the password can be retried.
+   * Account deletion (App Store 5.1.1(v)). `deleteServer=false` erases local
+   * data only. `deleteServer=true` persists the deletion session, submits the
+   * signed server request and returns acceptance without erasing local data;
+   * the UI polls `accountDeleteStatus` until `done`, then retries the local
+   * erase through `accountDeleteStatus` if that phase fails.
    */
   accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
+  /**
+   * Two-phase deletion progress. Required and lockable: callers may poll while
+   * the vault is locked. Any missing/failed call must be handled fail-closed,
+   * never as `none`.
+   */
+  accountDeleteStatus(): Promise<AccountDeleteStatusResponse>;
 
   /** Installation-level terms record; no record means not accepted. */
   termsStatus(): Promise<TermsStatus>;

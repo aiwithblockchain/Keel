@@ -52,7 +52,7 @@ pub use ws::frame::{FrameError, http_base_url, validate_base_url};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use keel_contracts::error::{CommandError, ErrorCode};
@@ -715,6 +715,19 @@ impl MessagingService {
         error
     }
 
+    fn handle_boundary_cleanup_abort(
+        &self,
+        fail_closed: bool,
+        error: CommandError,
+    ) -> CommandError {
+        if fail_closed {
+            self.abort_login_boundary_cleanup(error)
+        } else {
+            log_cleanup_failure("post_login_boundary_failed", 1);
+            error
+        }
+    }
+
     /// Phase A for one NextLogin boundary batch: under the caller's storage
     /// write lease, tombstone up to 200 rows with `local_seq <= watermark`,
     /// commit, then detach the batch's in-memory temp handles while still
@@ -750,37 +763,58 @@ impl MessagingService {
         }
     }
 
-    /// Login-boundary full local cleanup (NextLogin, setting 0). Runs after
-    /// `assemble` releases the outer write lease and before the service is
-    /// returned; every batch takes and releases its own lease around Phase A,
-    /// then runs Phase B and emits the committed batch's event lock-free.
-    fn run_login_boundary_cleanup(&self) -> Result<(), CommandError> {
+    /// Shared NextLogin full local cleanup loop (setting 0). Every batch takes
+    /// and releases its own lease around Phase A, then runs Phase B and emits
+    /// the committed batch's event lock-free. `fail_closed` selects the
+    /// pre-login error path (closes the database); the deferred post-login
+    /// path only logs and stops without touching the live login or database.
+    /// Stops at the next epoch/cancel/session-epoch boundary without deleting
+    /// further rows.
+    fn run_boundary_cleanup(&self, fail_closed: bool) -> Result<(), CommandError> {
         let expected_epoch = self.storage_epoch();
+        let expected_session_epoch = self.session_epoch();
         let mut watermark: Option<i64> = None;
         loop {
             if self.gate.epoch() != expected_epoch {
-                return Err(self.abort_login_boundary_cleanup(vault_locked_error()));
+                return Err(self.handle_boundary_cleanup_abort(
+                    fail_closed,
+                    vault_locked_error(),
+                ));
             }
             if self.expiry_cancel.is_cancelled() {
-                return Err(self.abort_login_boundary_cleanup(internal_error()));
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, internal_error()));
+            }
+            if self.session_epoch() != expected_session_epoch {
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, auth_failed()));
             }
             let lease = match self.gate.maintenance_lease() {
                 Ok(lease) => lease,
-                Err(_) => return Err(self.abort_login_boundary_cleanup(internal_error())),
+                Err(_) => {
+                    return Err(self.handle_boundary_cleanup_abort(fail_closed, internal_error()));
+                }
             };
             if lease.epoch() != expected_epoch {
                 drop(lease);
-                return Err(self.abort_login_boundary_cleanup(vault_locked_error()));
+                return Err(self.handle_boundary_cleanup_abort(
+                    fail_closed,
+                    vault_locked_error(),
+                ));
             }
             if self.expiry_cancel.is_cancelled() {
                 drop(lease);
-                return Err(self.abort_login_boundary_cleanup(internal_error()));
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, internal_error()));
+            }
+            if self.session_epoch() != expected_session_epoch {
+                drop(lease);
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, auth_failed()));
             }
             let batch_result = self.run_boundary_phase_a(&mut watermark);
             drop(lease);
             let batch = match batch_result {
                 Ok(batch) => batch,
-                Err(_) => return Err(self.abort_login_boundary_cleanup(internal_error())),
+                Err(_) => {
+                    return Err(self.handle_boundary_cleanup_abort(fail_closed, internal_error()));
+                }
             };
             if batch.is_empty() {
                 return Ok(());
@@ -791,15 +825,41 @@ impl MessagingService {
             self.finish_boundary_batch(batch);
 
             if self.gate.epoch() != expected_epoch {
-                return Err(self.abort_login_boundary_cleanup(vault_locked_error()));
+                return Err(self.handle_boundary_cleanup_abort(
+                    fail_closed,
+                    vault_locked_error(),
+                ));
             }
             if self.expiry_cancel.is_cancelled() {
-                return Err(self.abort_login_boundary_cleanup(internal_error()));
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, internal_error()));
+            }
+            if self.session_epoch() != expected_session_epoch {
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, auth_failed()));
             }
             if !selected_full_batch {
                 return Ok(());
             }
         }
+    }
+
+    /// Test-only fail-closed form of the NextLogin full cleanup loop; the
+    /// production path runs the deferred best-effort cleanup from
+    /// [`Self::run_post_login_boundary_cleanup`].
+    #[cfg(test)]
+    fn run_login_boundary_cleanup(&self) -> Result<(), CommandError> {
+        self.run_boundary_cleanup(true)
+    }
+
+    /// Deferred NextLogin full local cleanup after a verified login stored its
+    /// credentials. Best effort: failures only log and leave the live service
+    /// and verified login intact; the next successful login retries. Stops
+    /// without deleting further rows when the storage/session epoch moves or
+    /// the lock hook cancels (4409, lock, logout).
+    pub(crate) fn run_post_login_boundary_cleanup(&self) {
+        if self.settings_store().settings_get().message_expiry_secs != Some(0) {
+            return;
+        }
+        let _ = self.run_boundary_cleanup(false);
     }
 }
 
@@ -1082,10 +1142,13 @@ fn sweep_media_objects_guarded(
 /// build's "lease → slot" probe.
 ///
 /// `Locked` keeps the refresh token — it lives in the platform's protected
-/// store and the network gate is closed while locked. Only a duress wipe
-/// clears it. Decrypted media temp files never survive a lock. Per
-/// [`LockHook`](crate::LockHook)'s contract, the hook may block on the storage
-/// fence (bounded by one in-flight operation) but never on the vault.
+/// store and the network gate is closed while locked. A duress wipe and a
+/// terminal session invalidation clear it. Decrypted media temp files never
+/// survive a lock. A session invalidation also drops the WS snapshot and
+/// clears quarantined frames, while keeping messages, media ciphertext,
+/// drafts, settings and push state; it does not run the NextLogin cleanup.
+/// Per [`LockHook`](crate::LockHook)'s contract, the hook may block on the
+/// storage fence (bounded by one in-flight operation) but never on the vault.
 #[allow(clippy::too_many_arguments)]
 fn register_messaging_lock_hook(
     vault: &VaultSession,
@@ -1093,6 +1156,7 @@ fn register_messaging_lock_hook(
     tokens: Arc<dyn RefreshTokenStore>,
     session: Arc<Mutex<SessionState>>,
     session_epoch: Arc<AtomicU64>,
+    ws_status: Arc<Mutex<Option<WsStatusPayload>>>,
     media_temp_dir: PathBuf,
     gate: Arc<StorageGate>,
     media_ops: Arc<Mutex<MediaOps>>,
@@ -1162,6 +1226,13 @@ fn register_messaging_lock_hook(
                 None
             }
         };
+        if matches!(signal, LockSignal::SessionInvalidated)
+            && let (Some(lease), Some(_media_guard)) = (&lease, &media_guard)
+        {
+            // Best effort: the lease already excludes every reader, so this
+            // is the `*_locked` form and must not re-acquire the fence.
+            let _ = db.clear_quarantine_locked(lease);
+        }
         if media_guard.is_some() {
             db.close();
             let drained: Vec<PathBuf> = {
@@ -1188,7 +1259,12 @@ fn register_messaging_lock_hook(
             media::clear_temp_dir(&media_temp_dir);
         }
         drop(media_guard);
-        if matches!(signal, LockSignal::Wiped) {
+        if matches!(signal, LockSignal::SessionInvalidated) {
+            *ws_status
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
+        if matches!(signal, LockSignal::Wiped | LockSignal::SessionInvalidated) {
             let _ = tokens.clear();
         }
         session_epoch.fetch_add(1, Ordering::SeqCst);
@@ -1204,8 +1280,10 @@ fn register_messaging_lock_hook(
 }
 
 /// Why a new service is being opened: a login boundary (cold start, logout /
-/// session invalidation then login) may trigger the local-only NextLogin
-/// cleanup when the setting is 0; Resume (locks, soft lock) never does.
+/// session invalidation then login) marks that the deferred NextLogin cleanup
+/// is owed after the next verified `session_login` when the setting is 0;
+/// Resume (locks, soft lock) never owes it. `open_ready` itself only runs the
+/// wall-clock startup cleanup for either boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginBoundary {
     NewLogin,
@@ -1273,13 +1351,19 @@ pub struct MessagingService {
     settings: Arc<SettingsStore>,
     /// Latest live-connection state, written just before each `ws-status`
     /// emit so `session_status` can seed a cold UI. Snapshot lock only: never
-    /// held across database, vault or event-sink work.
-    ws_status: Mutex<Option<WsStatusPayload>>,
+    /// held across database, vault or event-sink work. Shared with the lock
+    /// hook so a terminal session invalidation can drop it.
+    ws_status: Arc<Mutex<Option<WsStatusPayload>>>,
     /// Bumped whenever the session is forgotten (logout, forced end, wipe,
     /// lock hook). A credential writer captures it before its network call and
     /// refuses to commit after a bump, so a late response cannot resurrect a
     /// cleared session.
     session_epoch: Arc<AtomicU64>,
+    /// Close code of the terminal Stopped status already published for the
+    /// current session (0 when none). Reset when a new login stores its
+    /// credentials; lets the WS supervisor avoid a second publish/end after
+    /// `refresh_inner` already published 4401.
+    terminal_stop: AtomicU16,
     /// Storage fence shared with the shell (design §5.7).
     gate: Arc<StorageGate>,
     /// Storage epoch captured while the build held the fence write side.
@@ -1337,6 +1421,7 @@ impl MessagingService {
         let media_ops = Arc::new(Mutex::new(MediaOps));
         let media_handles = Arc::new(Mutex::new(HashMap::new()));
         let expiry_cancel = Arc::new(ExpiryCancel::new());
+        let ws_status = Arc::new(Mutex::new(None));
 
         register_messaging_lock_hook(
             &vault,
@@ -1344,6 +1429,7 @@ impl MessagingService {
             Arc::clone(&tokens),
             Arc::clone(&session),
             Arc::clone(&session_epoch),
+            Arc::clone(&ws_status),
             media_temp_dir.clone(),
             Arc::clone(&gate),
             Arc::clone(&media_ops),
@@ -1386,8 +1472,9 @@ impl MessagingService {
             media_ops,
             expiry_cancel,
             settings,
-            ws_status: Mutex::new(None),
+            ws_status,
             session_epoch,
+            terminal_stop: AtomicU16::new(0),
             gate,
             epoch,
         })
@@ -1469,7 +1556,7 @@ impl MessagingService {
         settings: Arc<SettingsStore>,
         events: Arc<dyn MessagingEventSink>,
     ) -> Result<Self, CommandError> {
-        let _ = origin;
+        let _ = (origin, login_boundary);
         let base_url: String = base_url.into();
         let base_url = ws::frame::http_base_url(&base_url, cfg!(debug_assertions))
             .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?;
@@ -1504,29 +1591,22 @@ impl MessagingService {
             service.db().close();
             return Err(CommandError::new(ErrorCode::VaultLocked));
         }
-        // Snapshot the setting once: only a NewLogin boundary with the
-        // local-only NextLogin sentinel (0) runs the full local cleanup; every
-        // other case keeps the B1 wall-clock startup cleanup.
-        let message_expiry_secs = service.settings_store().settings_get().message_expiry_secs;
-        if login_boundary == LoginBoundary::NewLogin && message_expiry_secs == Some(0) {
-            // Release the outer assemble lease before taking per-batch leases;
-            // holding it across `maintenance_lease()` would be NestedLock.
-            drop(lease);
-            service.run_login_boundary_cleanup()?;
-        } else {
-            let startup_batch = match service.run_startup_phase_a() {
-                Ok(batch) => batch,
-                Err(_) => {
-                    service.db().close();
-                    drop(lease);
-                    log_cleanup_failure("startup_a_failed", 1);
-                    return Err(internal_error());
-                }
-            };
-            drop(lease);
-            if let Some(batch) = startup_batch {
-                service.finish_startup_batch(batch);
+        // Wall-clock expiry cleanup runs for every boundary, including
+        // NewLogin. The full local NextLogin cleanup (setting 0) is deferred
+        // to session_login after a verified login stores credentials, so a
+        // lock/4409 build never deletes messages before the user re-logs in.
+        let startup_batch = match service.run_startup_phase_a() {
+            Ok(batch) => batch,
+            Err(_) => {
+                service.db().close();
+                drop(lease);
+                log_cleanup_failure("startup_a_failed", 1);
+                return Err(internal_error());
             }
+        };
+        drop(lease);
+        if let Some(batch) = startup_batch {
+            service.finish_startup_batch(batch);
         }
         spawn_expiry_worker(&service);
         Ok(service)
@@ -1616,6 +1696,42 @@ impl MessagingService {
             .ws_status
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Publishes the terminal stop: the snapshot is recorded before the event
+    /// so a cold `session_status` matches, exactly like the retry path.
+    pub(crate) fn publish_stopped(&self, close_code: u16) {
+        let status = WsStatusPayload {
+            state: WsConnectionState::Stopped,
+            attempt: None,
+            retry_in_ms: None,
+            close_code: Some(close_code),
+        };
+        self.record_ws_status(status);
+        self.emit(MessagingEvent::WsStatus(status));
+    }
+
+    /// Publishes a session-ending terminal stop exactly once for the current
+    /// session and records its close code so the WS supervisor can tell that
+    /// `refresh_inner` already emitted it. Returns true when this call
+    /// published the status.
+    pub(crate) fn publish_terminal_stop_once(&self, close_code: u16) -> bool {
+        if self
+            .terminal_stop
+            .compare_exchange(0, close_code, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return false;
+        }
+        self.publish_stopped(close_code);
+        true
+    }
+
+    pub(crate) fn terminal_stop_code(&self) -> Option<u16> {
+        match self.terminal_stop.load(Ordering::SeqCst) {
+            0 => None,
+            code => Some(code),
+        }
     }
 
     /// Drops the connection snapshot when the session behind it goes away, so a

@@ -27,7 +27,8 @@ function passwordInputs(text: string): string[] {
 
 const EXPECTED_COUNTS: Record<string, number> = {
   "LockScreen.tsx": 1,
-  "AccountDeletionPage.tsx": 1,
+  "SessionEndedScreen.tsx": 1,
+  "AccountDeletionPage.tsx": 2,
   "Onboarding.tsx": 2,
   "SettingsScreen.tsx": 7,
   "ExportSecretPage.tsx": 1,

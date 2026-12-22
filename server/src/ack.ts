@@ -9,7 +9,7 @@
  */
 import type { AccessContext } from "./auth";
 import { base64UrlDecode } from "./encoding";
-import { invalidRequest } from "./errors";
+import { invalidRequest, unauthorized } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
 import { pushReceiptChange } from "./push";
 import type { Env } from "./config";
@@ -36,6 +36,33 @@ const ACK_RECEIPT_BATCH_SIZE = 18;
 
 /** 预查已有回执：每对 2 个绑定 → 45 对/语句。 */
 const ACK_EXISTING_BATCH_SIZE = 45;
+
+async function assertWritersAllowed(
+  env: Env,
+  addresses: readonly string[],
+): Promise<void> {
+  const unique = [...new Set(addresses)];
+  for (let index = 0; index < unique.length; index += 40) {
+    const batch = unique.slice(index, index + 40);
+    const placeholders = batch.map(() => "?").join(", ");
+    const row = await env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM accounts WHERE address IN (${placeholders})) AS account_count,
+              EXISTS (
+                SELECT 1 FROM deletion_jobs
+                 WHERE address IN (${placeholders})
+                   AND status IN ('pending', 'running')
+              ) AS deleting`,
+    )
+      .bind(...batch, ...batch)
+      .first<{ account_count: number; deleting: number }>();
+    if (
+      (row?.account_count ?? 0) !== batch.length ||
+      (row?.deleting ?? 0) !== 0
+    ) {
+      throw unauthorized();
+    }
+  }
+}
 
 function receiptKey(sender: string, id: string): string {
   return `${sender}\u0000${id}`;
@@ -87,6 +114,7 @@ export async function ackMessageIds(
 
   const now = Date.now();
   const acked: string[] = [];
+  const ownedSenders = new Set<string>();
   const firstAcks: Array<{ sender: string; id: string }> = [];
 
   if (ids.length > 0) {
@@ -115,6 +143,7 @@ export async function ackMessageIds(
         }>();
       for (const row of owned.results) {
         ownedIds.add(row.id);
+        ownedSenders.add(row.sender);
         if (row.acked_at === null && row.pending_request === 0) {
           firstAcks.push({ sender: row.sender, id: row.id });
         }
@@ -153,14 +182,26 @@ export async function ackMessageIds(
       env.DB.prepare(
         `UPDATE messages SET acked_at = ?, envelope = x''
           WHERE recipient = ? AND acked_at IS NULL
-            AND id IN (${placeholders})`,
-      ).bind(now, address, ...batch),
+            AND id IN (${placeholders})
+            AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+            AND NOT EXISTS (
+                  SELECT 1 FROM deletion_jobs
+                   WHERE address = ? AND status IN ('pending', 'running')
+                )`,
+      ).bind(now, address, ...batch, address, address),
     );
   }
   for (const batch of chunk(firstAcks, ACK_RECEIPT_BATCH_SIZE)) {
-    statements.push(deliveredReceiptsStatement(env, batch, now));
+    statements.push(deliveredReceiptsStatement(env, batch, now, address));
   }
-  await env.DB.batch(statements);
+  const results = await env.DB.batch(statements);
+  const totalChanges = results.reduce(
+    (sum, result) => sum + (result.meta.changes ?? 0),
+    0,
+  );
+  if (totalChanges === 0) {
+    await assertWritersAllowed(env, [address, ...ownedSenders]);
+  }
 
   const receipts: ReceiptEntry[] = firstAcks
     .filter((row) => !existing.has(receiptKey(row.sender, row.id)))

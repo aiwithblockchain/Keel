@@ -427,6 +427,20 @@ impl MessageDb {
         })
     }
 
+    /// [`clear_quarantine`](Self::clear_quarantine) for the lock hook, which
+    /// already holds the storage write side and must not re-acquire the fence.
+    /// The [`Lease`](crate::storage::Lease) token proves the caller owns the
+    /// write side, so the delete runs under the same exclusion as the hook's
+    /// epoch bump and database close.
+    pub(crate) fn clear_quarantine_locked(
+        &self,
+        _lease: &crate::storage::Lease,
+    ) -> Result<u64, DbError> {
+        self.with_connection(|connection| {
+            Ok(connection.execute("DELETE FROM inbound_quarantine", [])? as u64)
+        })
+    }
+
     /// Every ciphertext path a live row still references, for the stage-4
     /// orphan sweep. Callers must not delete anything when this fails: there
     /// is no safe empty set unless the table is actually empty.

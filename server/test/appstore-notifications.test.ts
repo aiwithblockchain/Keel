@@ -36,6 +36,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM app_store_renewal_state"),
     env.DB.prepare("DELETE FROM app_account_tokens"),
     env.DB.prepare("DELETE FROM app_store_notifications"),
+    env.DB.prepare("DELETE FROM deletion_jobs"),
     env.DB.prepare("DELETE FROM accounts"),
   ]);
 });
@@ -346,6 +347,229 @@ describe("POST /v1/webhooks/appstore", () => {
       "SELECT COUNT(*) AS count FROM memberships",
     ).first<{ count: number }>();
     expect(memberships?.count).toBe(0);
+  });
+
+  for (const status of ["pending", "running"] as const) {
+    it(`treats notifications as orphaned while account deletion is ${status}`, async () => {
+      const chain = await createTestChain();
+      await insertAccountAndToken();
+      const now = Date.now();
+      await env.DB.prepare(
+        `INSERT INTO deletion_jobs
+           (task_id, address, nonce, status, accepted_at, created_at, updated_at)
+         VALUES (?, ?, NULL, ?, ?, ?, ?)`,
+      )
+        .bind(crypto.randomUUID(), ADDRESS, status, now, now, now)
+        .run();
+      const notificationId = crypto.randomUUID();
+      const response = await postWebhook(
+        testEnv(),
+        notificationPayload({ notificationId }),
+        chain,
+      );
+      expect(response.status).toBe(200);
+      expect(await notificationStatus(notificationId)).toBe("orphaned");
+      expect((await readMembership(env, ADDRESS)).active).toBe(false);
+      expect(
+        await env.DB.prepare(
+          "SELECT COUNT(*) AS count FROM app_store_transactions WHERE address = ?",
+        )
+          .bind(ADDRESS)
+          .first<{ count: number }>(),
+      ).toEqual({ count: 0 });
+    });
+  }
+
+  it("processes notifications normally after account deletion is done", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO deletion_jobs
+         (task_id, address, nonce, status, accepted_at, created_at, updated_at, completed_at)
+       VALUES (?, ?, NULL, 'done', ?, ?, ?, ?)`,
+    )
+      .bind(crypto.randomUUID(), ADDRESS, now, now, now, now)
+      .run();
+    const notificationId = crypto.randomUUID();
+    const response = await postWebhook(
+      testEnv(),
+      notificationPayload({ notificationId }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(await notificationStatus(notificationId)).toBe("processed");
+    expect((await readMembership(env, ADDRESS)).active).toBe(true);
+  });
+
+  it("orphans with zero writes when deletion starts after address resolution (transaction path)", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const notificationId = crypto.randomUUID();
+    const base = testEnv();
+    let insertedActive = false;
+    const db = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (statements: D1PreparedStatement[]) => {
+            if (!insertedActive) {
+              insertedActive = true;
+              const now = Date.now();
+              await env.DB.prepare(
+                `INSERT INTO deletion_jobs
+                   (task_id, address, nonce, status, accepted_at, created_at, updated_at)
+                 VALUES (?, ?, NULL, 'pending', ?, ?, ?)`,
+              )
+                .bind(crypto.randomUUID(), ADDRESS, now, now, now)
+                .run();
+            }
+            return target.batch(statements);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const proxied = new Proxy(base, {
+      get(target, prop, receiver) {
+        if (prop === "DB") return db;
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as Env;
+    const response = await postWebhook(
+      proxied,
+      notificationPayload({ notificationId }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(insertedActive).toBe(true);
+    expect(await notificationStatus(notificationId)).toBe("orphaned");
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM app_store_transactions WHERE address = ?",
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>(),
+    ).toEqual({ count: 0 });
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM memberships WHERE address = ?",
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>(),
+    ).toEqual({ count: 0 });
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM app_store_renewal_state WHERE address = ?",
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>(),
+    ).toEqual({ count: 0 });
+  });
+
+  it("orphans with zero writes when deletion starts after address resolution (renewal path)", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO app_store_transactions
+         (transaction_id, original_transaction_id, address, product_id, environment,
+          purchase_date, expires_date, revocation_date, revocation_reason,
+          app_account_token, raw_sha256, updated_at, effective, is_upgraded)
+       VALUES ('seed-tx', 'orig-1', ?, 'keel.membership.annual', 'Production',
+               ?, ?, NULL, NULL, ?, ?, ?, 1, 0)`,
+    )
+      .bind(ADDRESS, now - 1000, now + 86_400_000, TOKEN, "d".repeat(64), now)
+      .run();
+    const notificationId = crypto.randomUUID();
+    const base = testEnv();
+    let insertedActive = false;
+    const db = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (!sql.includes("INSERT INTO app_store_renewal_state")) {
+              return statement;
+            }
+            return new Proxy(statement, {
+              get(stmtTarget, stmtProp) {
+                if (stmtProp === "bind") {
+                  return (...args: unknown[]) => {
+                    const bound = stmtTarget.bind(...args);
+                    return new Proxy(bound, {
+                      get(boundTarget, boundProp) {
+                        if (boundProp === "run") {
+                          return async () => {
+                            if (!insertedActive) {
+                              insertedActive = true;
+                              await env.DB.prepare(
+                                `INSERT INTO deletion_jobs
+                                   (task_id, address, nonce, status, accepted_at, created_at, updated_at)
+                                 VALUES (?, ?, NULL, 'pending', ?, ?, ?)`,
+                              )
+                                .bind(
+                                  crypto.randomUUID(),
+                                  ADDRESS,
+                                  now,
+                                  now,
+                                  now,
+                                )
+                                .run();
+                            }
+                            return boundTarget.run();
+                          };
+                        }
+                        const value = Reflect.get(
+                          boundTarget,
+                          boundProp,
+                          boundTarget,
+                        );
+                        return typeof value === "function"
+                          ? value.bind(boundTarget)
+                          : value;
+                      },
+                    });
+                  };
+                }
+                const value = Reflect.get(stmtTarget, stmtProp, stmtTarget);
+                return typeof value === "function"
+                  ? value.bind(stmtTarget)
+                  : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const proxied = new Proxy(base, {
+      get(target, prop, receiver) {
+        if (prop === "DB") return db;
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as Env;
+    const response = await postWebhook(
+      proxied,
+      notificationPayload({
+        notificationId,
+        type: "DID_CHANGE_RENEWAL_STATUS",
+        tx: null,
+        renewal: renewalInfo({ autoRenewStatus: 0 }),
+      }),
+      chain,
+    );
+    expect(response.status).toBe(200);
+    expect(insertedActive).toBe(true);
+    expect(await notificationStatus(notificationId)).toBe("orphaned");
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM app_store_renewal_state WHERE address = ?",
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>(),
+    ).toEqual({ count: 0 });
   });
 
   it("rejects an invalid signature with 400 and writes nothing", async () => {

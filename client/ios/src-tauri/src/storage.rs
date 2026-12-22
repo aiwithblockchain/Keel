@@ -30,6 +30,16 @@ pub fn set_file_protection_complete(path: &Path) -> Result<(), PlatformError> {
     imp::protect_file(path)
 }
 
+/// Tags one shell-owned file with `NSFileProtectionComplete` and excludes it
+/// from iCloud backup. Used for the session-invalidation marker and its temp
+/// file before publishing.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn set_file_protection_complete_and_exclude_backup(
+    path: &Path,
+) -> Result<(), PlatformError> {
+    imp::protect_and_exclude_file(path)
+}
+
 /// Host builds (unit tests) only create the directory; the iOS-specific
 /// attributes are compiled out.
 #[cfg(not(target_os = "ios"))]
@@ -46,6 +56,11 @@ mod imp {
 
     #[allow(dead_code)]
     pub(super) fn protect_file(_path: &Path) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn protect_and_exclude_file(_path: &Path) -> Result<(), PlatformError> {
         Ok(())
     }
 }
@@ -128,6 +143,12 @@ mod imp {
         }
     }
 
+    pub(super) fn protect_and_exclude_file(path: &Path) -> Result<(), PlatformError> {
+        protect_file(path)?;
+        let text = NSString::from_str(&path.to_string_lossy());
+        exclude_from_backup(&text)
+    }
+
     fn exclude_from_backup(path: &NSString) -> Result<(), PlatformError> {
         let url = NSURL::fileURLWithPath(path);
         let excluded = NSNumber::numberWithBool(true);
@@ -161,6 +182,15 @@ mod tests {
             ensure_data_dir(&dir).is_ok(),
             "an existing directory must not fail"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_file_protection_helper_is_a_no_op() {
+        let dir = temp_dir("protect-exclude");
+        let path = dir.join("marker.tmp");
+        std::fs::write(&path, b"{}").unwrap();
+        assert!(set_file_protection_complete_and_exclude_backup(&path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -691,7 +691,7 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   );
   assert.match(
     keel,
-    /strongOpen &&\s*\(vaultUi\.vault !== "unlocked" \|\|\s*vaultUi\.lock !== null \|\|\s*networkPermissionView\.dialogOpen \|\|\s*termsRecord === null \|\|\s*termsGateVisible\(termsRecord\)\)/,
+    /strongOpen &&\s*\(vaultUi\.vault !== "unlocked" \|\|\s*vaultUi\.lock !== null \|\|\s*deleteGateBlocking \|\|\s*networkPermissionView\.dialogOpen \|\|\s*termsRecord === null \|\|\s*termsGateVisible\(termsRecord\)\)/,
   );
   // Settings reads push_status on the App permissions page entry/resume; the
   // D31 notification row is the only outbound request path and the rejected
@@ -894,7 +894,7 @@ test("push-wake stays ChatsScreen-only and a pending wake refreshes once after r
   // refreshes the list; it never reruns the first-screen bootstrap.
   assert.match(
     chatsScreen,
-    /const next = nextPendingPushWake\(\{\s*pending: pendingWakeRef\.current,\s*phase,\s*mounted: mounted\.current,\s*signedIn: signedIn\.current,\s*ended: ended\.current,\s*\}\);/,
+    /const next = nextPendingPushWake\(\{\s*pending: pendingWakeRef\.current,\s*phase,\s*mounted: mounted\.current,\s*signedIn: signedIn\.current,\s*ended: isSessionInvalidated\(\),\s*\}\);/,
   );
   assert.match(
     chatsScreen,

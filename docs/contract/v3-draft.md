@@ -1,5 +1,8 @@
 # 契约 v3 草案（P0 缺口）
 
+> [!NOTE]
+> **历史草稿 / 已部分 superseded（2026-12-21）**：本文为历史草案；账号删除口径以 [account-report-v1-draft.md](account-report-v1-draft.md)（2026-12-21 v10 增量）为准——`account_delete` 响应含 `nonce`、受理≠完成、`done` 后才擦本地、两阶段进度、状态查询 `account_delete_status`（`POST /v1/account/delete/status`）、仅显式 `deleteServer=false` 可离线只清本地（`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级）、`pending/running` 期间服务端拦截等。当前契约基线为 **`CONTRACT_VERSION = 10` / 61 条命令**；下文历史版本/命令数（v4/43 等）与旧删除口径仅保留作当时记录，与 [account-report-v1-draft.md](account-report-v1-draft.md) 冲突处以该文档为准。
+
 > 状态：**已冻结（2026-12-09，S0a + S0b）**（媒体增量已于 2026-12-07 冻结；D11 图案命令删除已实现；消息 MVP 契约见 [messaging-v1-draft.md](messaging-v1-draft.md)）。S0a/S0b 已修改 `crates/keel-contracts` 与 `packages/contracts`；其余缺口命令仍为提案。
 > D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。消息 MVP（S0a/S0b）已于 2026-12-09 冻结并将版本升到 4；其余缺口命令仍为提案。
 > 2026-12-07 追加：`vault_validate_mnemonic` 在 v3 内追加、不升版本（见 2.12）；命令 24 条已落契约，core 与 Android UI 已实现，iOS/桌面壳待接。
@@ -198,9 +201,10 @@ interface MembershipState {
 
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
-| `account_delete` | `{ password, deleteServer: boolean }` | `{ taskId?, acceptedAt?, alreadyAccepted? }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`NOT_FOUND` | 已进契约（2026-12-12）。默认只清本地；`deleteServer=false` 时不发服务端请求、无 `taskId`；`true` 时先签名提交再本地擦除；请求前离线只清本地、已发起后失败返回 `NETWORK` 不擦除；`taskId` 仅回执，不展示不轮询；完整错误面见 2.16。见 [契约增量](account-report-v1-draft.md) |
+| `account_delete` | `{ password, deleteServer: boolean }` | `AccountDeleteResponse { taskId?, acceptedAt?, alreadyAccepted?, nonce? }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`RATE_LIMITED`、`INVALID_INPUT`、`INTERNAL` | 已进契约（2026-12-21 v10 更新）。仅显式 `deleteServer=false` 可离线/只清本地（不发服务端请求、无 `taskId`/`nonce`）；`true` 时先签名提交、受理≠完成，`done` 后才擦本地（两阶段进度，期间经 `account_delete_status` 轮询）；`deleteServer=true` 请求前离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级；受理响应含 `nonce`；`pending/running` 期间服务端拦截；完整错误面见 2.16。见 [契约增量](account-report-v1-draft.md) |
+| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`INTERNAL`（HTTP 404 映射 `phase="unconfirmed"`，非命令错误） | 已进契约（2026-12-21 v10，命令 61）。IPC 无请求参数；内核凭本地持久化的 `(address, nonce)` 调服务端 `POST /v1/account/delete/status`（body 仅属 HTTP 层；`requiresAccess:false`、限流 120/min/IP、`no-store`、未知/不匹配 404）；按最新 `accepted_at` 轮询；`phase` 六值含本地 `unconfirmed`；不返回地址/taskId/attempts/last_error |
 
-> 上表是 IPC 层：UI 只传本地密码与 `deleteServer`；core 解锁后按 G3 生成签名对象并提交；服务端请求/响应以 2.11.3 为准。签名与幂等（G3）见 2.11.3；响应新增 `alreadyAccepted`。`deleteServer=false` 时只执行本地擦除，不产生服务端任务。
+> 上表是 IPC 层：UI 只传本地密码与 `deleteServer`；core 解锁后按 G3 生成签名对象并提交；服务端请求/响应以 2.11.3 为准。签名与幂等（G3）见 2.11.3；响应含 `alreadyAccepted` 与受理 `nonce`（首次响应给出请求 nonce；命中 active 任务返回该任务 nonce）。仅显式 `deleteServer=false` 时只执行本地擦除、不产生服务端任务；`deleteServer=true` 时受理≠完成，客户端持久化 `(address, nonce)` 轮询 `account_delete_status`，服务端 `done` 后才擦本地；`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级。
 
 ### 2.9 新增错误码（媒体 5 个 + 消息 1 个已进契约）
 
@@ -300,7 +304,7 @@ interface PlatformAdapter {
 - 域标签 `keel/account/v1`；签名消息与 G1 同构（domain || 0x00 || canonical CBOR）。
 - 对象 `{act:"delete", pk:bstr(33), ch:bstr(32), nonce:bstr(16..=32)}`；`/v1/auth/challenge` 的 `purpose` 可选（默认 `login`，删除传 `delete`），与用途绑定，首次 verify 原子作废。
 - 重试：challenge 作废后必须重新获取 challenge，但复用同一 nonce；服务端先按地址查 `deletion_jobs` 中 **`status='pending'`** 的任务（同 nonce 优先），命中则直接返回同一 taskId/`alreadyAccepted=true`，不再校验或作废当前 challenge；`done`/`failed` 不命中，按新删除意图验签并新建任务；未命中才校验并作废 challenge。
-- `/v1/account/delete` 响应 `{taskId, acceptedAt, alreadyAccepted}`；`deletion_jobs` 独立保留 7 天（仅审计/回执清理，不参与幂等判定；幂等只看同址 pending）；同地址 pending 时不同 nonce 返回同一 taskId。`taskId` 仅作任务标识与回执，不展示、不轮询；本批不提供状态查询端点。
+- `/v1/account/delete` 响应 `{taskId, acceptedAt, nonce}`（首次含请求 `nonce`、无 `alreadyAccepted`；命中 active 返回 `{taskId, acceptedAt, alreadyAccepted:true, nonce:该任务 nonce}`）；幂等只看同址 active（`pending/running`），同 nonce 优先、无 7 天时限，done/failed 不命中；`deletion_jobs` 终态（done/failed）保留 30 天作回执，active 永不按龄删除。`/v1/account/delete/status`（`requiresAccess:false`）以 `{address, nonce}` 查最新 `accepted_at`，返回 `{status, acceptedAt, updatedAt, completedAt?}`；限流 120/min/IP、`no-store`、未知/不匹配 404，不返回地址/taskId/attempts/last_error；`pending/running` 期间服务端拦截登录/刷新/鉴权/WS/会员/ASSN/push（详见 [account-report-v1-draft.md](account-report-v1-draft.md)）。
 - 固定测试向量（固定私钥/挑战/nonce）见 `docs/contract/vectors/account-delete-g3.json`，内核与服务端测试共用；64B low-S、base64url 无填充，拒绝 high-S/DER/越界。
 
 #### 2.11.4 G4 媒体下载 URL 签名
@@ -396,7 +400,8 @@ WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP �
 | 命令 | 请求 | 响应 | 主要错误码 | 备注 |
 |---|---|---|---|---|
 | `report_submit` | `{ target: { messageId } \| { peer }, category, includePlaintext? }` | `{ reportId, receivedAt }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`AUTH_FAILED`、`VAULT_LOCKED`、`INTERNAL` | target 二选一；`includePlaintext` 仅 messageId 目标允许，默认 false；仅入站消息可作消息级举报；证据只送 `messageId`（`sentAt` 可选、仅 ±24h 交叉校验），未 ack 用服务端副本、已 ack 由内核补可选 `envelope`（UI 不传），服务端按入库 sha256 校验，缺失/不一致 400；明文限文字 ≤16 KiB；限流 10 次/分、50 次/天（`csam` 免日限）；状态查询不做（I8 已关闭，2026-12-18 用户拍板） |
-| `account_delete` | `{ password, deleteServer }` | `{ taskId?, acceptedAt?, alreadyAccepted? }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`NOT_FOUND`、`INTERNAL` | 本地密码校验；`deleteServer=false` 只清本地、无 task；true 先签名提交后擦除；请求前离线只清本地，已发起后失败返回 `NETWORK`、不擦除；`taskId` 仅回执，不展示不轮询 |
+| `account_delete` | `{ password, deleteServer }` | `AccountDeleteResponse { taskId?, acceptedAt?, alreadyAccepted?, nonce? }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`RATE_LIMITED`、`INVALID_INPUT`、`INTERNAL` | 本地密码校验；仅显式 `deleteServer=false` 可离线只清本地、无任务；true 先签名提交、受理≠完成，`done` 后才擦本地（两阶段进度，轮询 `account_delete_status`）；`deleteServer=true` 离线/门关返回 `NETWORK`、不擦本地、不静默降级；受理响应含 `nonce` |
+| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`INTERNAL`（HTTP 404 映射 `phase="unconfirmed"`，非命令错误） | 两阶段删除期间轮询服务端状态端点（HTTP body 仅属传输层）；`phase` 含本地 `unconfirmed`（对应服务端 404/不可确认，不提供返回/重登/进入主界面）；`done` 后才擦本地 |
 
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个 + S0b 5 个 = 11）
 
@@ -436,7 +441,7 @@ WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP �
 | D4 | 被拉黑/限流的错误码拆分 | 发送失败文案与重试策略 |
 | D5 | 媒体命令模型与取消信令、服务端可见元数据、ack/删除错误码粒度 | 已关闭（2026-12-07）：新增 `media_cancel`；中继只暴露 `kind=media` + 密文大小；ack/tombstone 按增量文档；媒体契约已冻结 |
 | D6 | `membership_manage` 是否属于 `PlatformAdapter` | 分层与双端实现 |
-| D7 | `account_delete_status` 的轮询还是推送 | 已关闭（2026-12-12）：受理后立即本地擦除，无鉴权面可轮询，本批移除该命令与端点；`taskId` 仅作回执 |
+| D7 | `account_delete_status` 的轮询还是推送 | 2026-12-12 曾关闭（受理后立即本地擦除，移除命令与端点）；**2026-12-21 新决策重新引入状态查询**：恢复 `account_delete_status` 命令并新增 `POST /v1/account/delete/status`（`requiresAccess:false`，凭 `(address, nonce)` 轮询 `pending/running/done/failed`），配合“先删服务端完成再擦本地”的两阶段删除与 `nonce` 持久化；`taskId` 仅回执；见 [account-report-v1-draft.md](account-report-v1-draft.md) |
 | D8 | 未知 `contractVersion` 的处理策略 | 版本兼容与灰度 |
 | D9 | `openAppSettings` 是否只留在 `PlatformAdapter`，以及麦克风/相机权限读取 API | 已定（2026-12-09）：只留在 `PlatformAdapter`；读取统一为 `getPermission(kind)`，不新增 core 命令 |
 | D10 | `message_decrypt` 是否正式从 v3 移除 | 始终自动解密后仅剩历史提案价值 |

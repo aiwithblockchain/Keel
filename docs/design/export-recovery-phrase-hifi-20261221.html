@@ -1,0 +1,738 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 导出恢复短语界面优化高保真（2026-12-21）</title>
+<style>
+  :root {
+    --bg: #0B1220;
+    --surface: #111C2E;
+    --surface-2: #16243A;
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.22);
+    --text: #E9F4F2;
+    --text-body: #C5D6D6;
+    --text-muted: #8FA6AD;
+    --text-faint: #70878E;
+    --signal: #5EEAD4;
+    --signal-ink: #08251F;
+    --signal-soft: rgba(94, 234, 212, 0.10);
+    --danger: #F87171;
+    --danger-ink: #FECACA;
+    --danger-bg: rgba(248, 113, 113, 0.13);
+    --danger-line: rgba(248, 113, 113, 0.36);
+    --warn: #F0B45A;
+    --warn-bg: rgba(240, 180, 90, 0.11);
+    --warn-line: rgba(240, 180, 90, 0.38);
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+  }
+  html[data-theme="light"] {
+    --bg: #F4F8F7;
+    --surface: #FFFFFF;
+    --surface-2: #EEF5F4;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.20);
+    --text: #0B1220;
+    --text-body: #33464E;
+    --text-muted: #5E737A;
+    --text-faint: #6C7E85;
+    --signal: #14B8A6;
+    --signal-ink: #FFFFFF;
+    --signal-soft: rgba(20, 184, 166, 0.10);
+    --danger: #B42318;
+    --danger-ink: #8F1C13;
+    --danger-bg: #FDECEA;
+    --danger-line: rgba(180, 35, 24, 0.34);
+    --warn: #946200;
+    --warn-bg: #FFF7E8;
+    --warn-line: #E9CC95;
+    --shadow: 0 20px 60px rgba(11, 18, 32, 0.18);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  html[data-lang="zh"] .en { display: none; }
+  html[data-lang="en"] .zh { display: none; }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    backdrop-filter: blur(12px);
+  }
+  header strong { font-size: 14px; letter-spacing: 0.01em; }
+  header .meta { font-size: 12px; color: var(--text-muted); margin-right: auto; }
+  .toolbar { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+  .group button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 9px; padding: 6px 10px; font: inherit; cursor: pointer; min-height: 32px;
+  }
+  .group button[aria-pressed="true"] {
+    border-color: var(--signal); color: var(--signal); background: var(--signal-soft); font-weight: 650;
+  }
+  main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 64px; }
+  .hero h1 { margin: 0 0 10px; font-size: 32px; line-height: 1.2; letter-spacing: -0.01em; }
+  .hero p { margin: 0; max-width: 880px; color: var(--text-body); font-size: 14px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .pill { border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; font-size: 11px; color: var(--text-muted); }
+  .pill.danger { border-color: var(--danger-line); color: var(--danger-ink); background: var(--danger-bg); }
+  .pill.signal { border-color: var(--signal); color: var(--signal); background: var(--signal-soft); }
+  .pill.warn { border-color: var(--warn-line); color: var(--warn); background: var(--warn-bg); }
+  h2.section-title { margin: 34px 0 8px; font-size: 20px; }
+  .section-lede { margin: 0 0 16px; font-size: 13px; color: var(--text-muted); max-width: 880px; }
+  .state-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 18px; }
+  .state-tabs button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 12px; cursor: pointer; min-height: 36px;
+  }
+  .state-tabs button[aria-selected="true"] {
+    border-color: var(--signal); color: var(--signal); background: var(--signal-soft); font-weight: 650;
+  }
+  .state-panel { display: none; }
+  .state-panel.active { display: block; }
+  .layout { display: grid; grid-template-columns: minmax(0, 440px) minmax(0, 1fr); gap: 28px; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .mock-badge {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--warn);
+    border: 1px dashed var(--warn-line); background: var(--warn-bg); border-radius: 999px; padding: 4px 10px;
+  }
+  .phone {
+    width: 390px; max-width: 100%; border-radius: 46px; padding: 10px;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--surface) 75%, var(--text) 8%), var(--surface));
+    border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .phone.narrow { width: 320px; }
+  .screen {
+    width: 100%; height: 812px; background: var(--bg); border-radius: 36px; overflow: hidden;
+    position: relative; display: flex; flex-direction: column;
+  }
+  .phone.narrow .screen { height: 812px; }
+  .statusbar {
+    height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 22px; font-size: 12px; font-weight: 650; background: var(--bg); color: var(--text);
+  }
+  .phone.narrow .statusbar { padding: 0 16px; }
+  .statusbar .island { width: 90px; height: 24px; background: #05070d; border-radius: 999px; }
+  html[data-theme="light"] .statusbar .island { background: #0B1220; }
+  .phone.narrow .statusbar .island { width: 64px; height: 20px; }
+
+  .warning-band {
+    flex: none; display: flex; gap: 10px; align-items: flex-start;
+    padding: 10px 16px 11px; background: var(--danger-bg);
+    border-top: 1px solid var(--danger-line); border-bottom: 1px solid var(--danger-line);
+    color: var(--danger-ink);
+  }
+  .warning-band .warn-icon {
+    flex: none; width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center;
+    background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); margin-top: 1px;
+  }
+  .warning-band svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .warning-band strong { display: block; font-size: 13.5px; line-height: 1.4; font-weight: 700; color: var(--danger-ink); }
+  .warning-band span.risk { display: block; margin-top: 1px; font-size: 11.5px; line-height: 1.45; color: var(--text-body); }
+  .phone.narrow .warning-band { padding: 9px 12px 10px; gap: 8px; }
+  .phone.narrow .warning-band strong { font-size: 13px; }
+
+  .export-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 12px 4px 6px; }
+  .phone.narrow .export-head { padding: 5px 8px 3px 2px; }
+  .back-btn {
+    width: 44px; height: 44px; flex: none; border: 0; border-radius: 12px; background: transparent;
+    color: var(--text); display: grid; place-items: center; cursor: default;
+  }
+  .back-btn svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .export-head h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: 0.01em; }
+  .phone.narrow .export-head h1 { font-size: 16px; }
+
+  .timer-strip {
+    flex: none; margin: 4px 16px 0; padding: 9px 12px 10px;
+    border: 1px solid var(--line); background: var(--surface); border-radius: 14px;
+  }
+  .phone.narrow .timer-strip { margin: 4px 12px 0; padding: 8px 10px 9px; }
+  .timer-row { display: flex; align-items: center; gap: 7px; }
+  .timer-row svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; color: var(--text-muted); }
+  .timer-count { font-size: 13px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+  .timer-sub { margin-top: 1px; font-size: 11px; color: var(--text-muted); line-height: 1.45; }
+  .timer-track { margin-top: 8px; height: 3px; border-radius: 999px; background: color-mix(in srgb, var(--text) 10%, transparent); overflow: hidden; }
+  .timer-fill { height: 100%; border-radius: inherit; background: var(--signal); width: 86.67%; }
+  .timer-strip.critical { border-color: var(--warn-line); background: var(--warn-bg); }
+  .timer-strip.critical .timer-count { color: var(--warn); }
+  .timer-strip.critical .timer-row svg { color: var(--warn); }
+  .timer-strip.critical .timer-fill { background: var(--warn); width: 13.33%; }
+  .timer-strip.critical .timer-sub { color: var(--text-body); }
+
+  .export-body {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 10px 16px 10px;
+  }
+  .phone.narrow .export-body { padding: 8px 12px; }
+  .words {
+    list-style: none; margin: 0; padding: 0; display: grid; gap: 6px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .words.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .words li {
+    display: flex; align-items: center; gap: 5px; min-width: 0; height: 42px;
+    padding: 0 8px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--surface); overflow: hidden;
+  }
+  .w-index {
+    flex: none; width: 16px; text-align: right; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10px; font-weight: 600; color: var(--text-faint); font-variant-numeric: tabular-nums;
+  }
+  .w-word {
+    min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 15px; font-weight: 600; line-height: 1; color: var(--text);
+    letter-spacing: 0.005em; white-space: nowrap; font-variant-numeric: tabular-nums;
+    font-feature-settings: "zero" 1;
+  }
+  .words.tight .w-word { font-size: 14.5px; }
+  .phone.narrow .w-word { font-size: 15px; }
+
+  .action-dock {
+    flex: none; display: flex; flex-direction: column; gap: 7px;
+    padding: 8px 16px 26px; border-top: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .phone.narrow .action-dock { padding: 8px 12px 24px; }
+  .toast-slot { min-height: 28px; display: flex; align-items: center; }
+  .toast {
+    display: flex; align-items: flex-start; gap: 6px; width: 100%;
+    padding: 5px 9px; border-radius: 10px; background: var(--signal-soft);
+    border: 1px solid color-mix(in srgb, var(--signal) 38%, transparent);
+    color: var(--text-body); font-size: 11.5px; line-height: 1.45;
+  }
+  .toast svg { flex: none; width: 14px; height: 14px; margin-top: 1px; fill: none; stroke: var(--signal); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .toast strong { color: var(--text); font-weight: 650; }
+  .btn {
+    min-height: 48px; width: 100%; border-radius: 14px; border: 1px solid transparent;
+    font: inherit; font-size: 14.5px; font-weight: 650; display: inline-flex; align-items: center;
+    justify-content: center; gap: 8px; cursor: default;
+  }
+  .btn.primary { background: var(--signal); color: var(--signal-ink); }
+  .btn.primary svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .btn.secondary { min-height: 46px; background: transparent; border-color: var(--line-strong); color: var(--text); }
+  .copy-hint { margin: 0; text-align: center; font-size: 10.5px; line-height: 1.5; color: var(--text-muted); }
+
+  .specimen { border: 1px solid var(--line); border-radius: 18px; padding: 16px 18px; background: var(--surface); }
+  .specimen h3 { margin: 0 0 8px; font-size: 15px; }
+  .specimen p, .specimen li { font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  .specimen ul { margin: 8px 0 0; padding-left: 18px; }
+  .specimen .tag { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; padding: 3px 7px; border-radius: 7px; border: 1px solid var(--line); color: var(--text-muted); margin-bottom: 8px; }
+  .specimen .tag.danger { border-color: var(--danger-line); color: var(--danger-ink); background: var(--danger-bg); }
+  .specimen .tag.warn { border-color: var(--warn-line); color: var(--warn); background: var(--warn-bg); }
+  .specimen .tag.signal { border-color: var(--signal); color: var(--signal); background: var(--signal-soft); }
+  .specimen code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text); }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+  .rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 14px; }
+  .rule-card { border: 1px solid var(--line); border-radius: 18px; padding: 16px; background: var(--surface); }
+  .rule-card h3 { margin: 0 0 7px; font-size: 14px; }
+  .rule-card p, .rule-card li { font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  .rule-card ul { margin: 6px 0 0; padding-left: 18px; }
+  .rule-card .num { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--signal-soft); color: var(--signal); font-weight: 700; font-size: 12px; margin-bottom: 8px; }
+  .copy-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
+  .copy-table th, .copy-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .copy-table th { color: var(--text-muted); font-weight: 650; font-size: 11px; }
+  .copy-table code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+  .open-list { margin: 10px 0 0; padding-left: 18px; }
+  .open-list li { font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  footer { margin-top: 30px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-muted); line-height: 1.6; }
+</style>
+</head>
+<body>
+<header>
+  <strong><span class="zh">Keel · 导出恢复短语界面优化</span><span class="en">Keel · Export recovery phrase redesign</span></strong>
+  <span class="meta">2026-12-21 · <span class="zh">已拍板通过 · 总架构师只读复核 PASS</span><span class="en">Approved · architect read-only review PASS</span> · 2026-12-22 <span class="zh">Bug 2 剪贴板 60 秒口径同步</span><span class="en">Bug 2 60s clipboard policy synced</span></span>
+  <div class="toolbar">
+    <div class="group"><span>THEME</span>
+      <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+      <button id="themeLight" type="button" aria-pressed="false">Light</button>
+    </div>
+    <div class="group"><span>LANG</span>
+      <button id="langZh" type="button" aria-pressed="true">中文</button>
+      <button id="langEn" type="button" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">把安全警示读得清、把每个词看得准、把剩余时间放在眼前</span><span class="en">Make the warning legible, every word unmistakable, and the remaining time always visible</span></h1>
+    <p><span class="zh">只优化既有「导出恢复短语」展示页的层级与适配：顶部两行警示、独立倒计时条、响应式单词网格、防误读等宽编号、复制为主/完成并清除为辅。不新增暂停/延长/确认弹层；不改 60 秒自动隐藏、复制仅显式点击、预览生命周期与 FLAG_SECURE 等既有逻辑。<strong>2026-12-22 剪贴板新口径（Bug 2）：</strong>显式退出（返回/完成并清除/Esc）立即 fire-and-forget 清理标记剪贴板；敏感退出（锁屏/切后台/页面 hidden/60 秒归零/unmount）立即清页面明文并结束预览但<strong>不清剪贴板</strong>，由模块级 <code>exportClipboardCleanup</code> 保留可信标记与 60 秒 deadline，后台 suspend、回到 active+visible resume；仅剪贴板未变时清理，不存明文，不承诺自动清除。</span><span class="en">UI-only refinement of the existing revealed export page: a two-line warning, a persistent auto-hide strip, a responsive word grid, anti-misread monospace numbering, and Copy as primary / Done &amp; clear as quiet exit. No pause, extend, or confirm dialog; 60-second auto-hide, explicit-tap-only copy, preview lifecycle, and FLAG_SECURE stay unchanged. <strong>2026-12-22 clipboard update (Bug 2):</strong> explicit exits (Back / Done &amp; clear / Esc) immediately fire-and-forget clear the marked clipboard; sensitive exits (lock / background / page hidden / 60s zero / unmount) clear page plaintext and end the preview immediately but <strong>do not clear the clipboard</strong> — a module-level <code>exportClipboardCleanup</code> keeps the trusted mark and a 60s wall-clock deadline, suspends in background and resumes on active+visible; clears only if the clipboard is unchanged, stores no plaintext, and never promises auto-clear.</span></p>
+    <div class="pills">
+      <span class="pill danger"><span class="zh">警示在上，两行说清风险</span><span class="en">Warning on top, risk explained</span></span>
+      <span class="pill signal"><span class="zh">倒计时始终可见</span><span class="en">Countdown always visible</span></span>
+      <span class="pill"><span class="zh">≤389px 两栏 / 390px 三栏</span><span class="en">≤389px 2 cols / 390px 3 cols</span></span>
+      <span class="pill"><span class="zh">复制主按钮 · 完成并清除次按钮</span><span class="en">Copy primary · Done &amp; clear secondary</span></span>
+      <span class="pill"><span class="zh">状态栏与底部安全区适配</span><span class="en">Status &amp; bottom safe areas</span></span>
+    </div>
+  </section>
+
+  <h2 class="section-title"><span class="zh">界面状态</span><span class="en">Screen states</span></h2>
+  <p class="section-lede"><span class="zh">示例词均为按字母顺序排列的占位词（非真实助记词）。覆盖默认、10 秒内倒计时、已复制提示、24 词、320px 窄屏。</span><span class="en">All words are alphabetical placeholder words (not a real recovery phrase). Covers default, ≤10s countdown, copied toast, 24 words, and 320px narrow.</span></p>
+
+  <div class="state-tabs" role="tablist" aria-label="States">
+    <button type="button" data-target="p-default" aria-selected="true"><span class="zh">默认 · 12 词</span><span class="en">Default · 12 words</span></button>
+    <button type="button" data-target="p-critical" aria-selected="false"><span class="zh">倒计时 ≤10 秒</span><span class="en">Countdown ≤10s</span></button>
+    <button type="button" data-target="p-copied" aria-selected="false"><span class="zh">已复制提示</span><span class="en">Copied toast</span></button>
+    <button type="button" data-target="p-24" aria-selected="false"><span class="zh">24 词</span><span class="en">24 words</span></button>
+    <button type="button" data-target="p-narrow" aria-selected="false"><span class="zh">320px 窄屏</span><span class="en">320px narrow</span></button>
+  </div>
+
+  <!-- Default 12 words -->
+  <div class="state-panel active" id="p-default">
+    <div class="layout">
+      <div class="phone-wrap">
+        <span class="mock-badge"><span class="zh">示例占位词 · 非真实助记词</span><span class="en">Placeholder words · not a real phrase</span></span>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+          <div class="warning-band" role="alert">
+            <span class="warn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4 2.8 19.2h18.4L12 4z"/><path d="M12 9.4v4.4"/><path d="M12 16.6v.1"/></svg></span>
+            <div>
+              <strong><span class="zh">不要截图，不要发给任何人。</span><span class="en">Don’t screenshot. Don’t send this to anyone.</span></strong>
+              <span class="risk"><span class="zh">任何人拿到这些内容，都能控制你的身份和钱包。</span><span class="en">Anyone with this can control your identity and wallet.</span></span>
+            </div>
+          </div>
+          <div class="export-head">
+            <button class="back-btn" type="button" aria-label="返回并清除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <h1><span class="zh">导出恢复短语</span><span class="en">Export recovery phrase</span></h1>
+          </div>
+          <div class="timer-strip">
+            <div class="timer-row">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v4.7l3 1.8"/></svg>
+              <span class="timer-count"><span class="zh">52 秒后自动隐藏</span><span class="en">Hides in 52s</span></span>
+            </div>
+            <div class="timer-sub"><span class="zh">返回、离开、锁屏或切到后台会立即清除本页内容</span><span class="en">Going back, leaving, locking, or switching apps clears this page immediately</span></div>
+            <div class="timer-track" aria-hidden="true"><div class="timer-fill"></div></div>
+          </div>
+          <div class="export-body">
+            <ol class="words" aria-label="12 个示例占位词">
+              <li><span class="w-index">01</span><span class="w-word">abstract</span></li>
+              <li><span class="w-index">02</span><span class="w-word">acoustic</span></li>
+              <li><span class="w-index">03</span><span class="w-word">acquire</span></li>
+              <li><span class="w-index">04</span><span class="w-word">airport</span></li>
+              <li><span class="w-index">05</span><span class="w-word">album</span></li>
+              <li><span class="w-index">06</span><span class="w-word">alarm</span></li>
+              <li><span class="w-index">07</span><span class="w-word">alpha</span></li>
+              <li><span class="w-index">08</span><span class="w-word">amateur</span></li>
+              <li><span class="w-index">09</span><span class="w-word">amazing</span></li>
+              <li><span class="w-index">10</span><span class="w-word">anchor</span></li>
+              <li><span class="w-index">11</span><span class="w-word">ancient</span></li>
+              <li><span class="w-index">12</span><span class="w-word">angle</span></li>
+            </ol>
+          </div>
+          <div class="action-dock">
+            <div class="toast-slot" aria-live="polite"></div>
+            <button class="btn primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span class="zh">复制</span><span class="en">Copy</span></button>
+            <button class="btn secondary" type="button"><span class="zh">完成并清除</span><span class="en">Done &amp; clear</span></button>
+            <p class="copy-hint"><span class="zh">仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。</span><span class="en">Copies words only, without numbers. Don’t paste into chats, email, or notes.</span></p>
+          </div>
+        </div></div>
+      </div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag signal"><span class="zh">默认 · 12 词 @ 390px</span><span class="en">Default · 12 words @ 390px</span></span>
+          <h3><span class="zh">三栏不换行，倒计时和离开提示固定可见</span><span class="en">3 columns without wraps; timer and leave notice always visible</span></h3>
+          <p><span class="zh">安全警示在状态栏下方两行呈现：第一行命令式规则，第二行说明后果；状态栏区域使用页面底色，不把红色刷到状态栏图标后面。倒计时条固定在标题下方、滚动区外，进度条宽度按剩余时间线性变化。</span><span class="en">The safety band sits below the status bar with a bold rule and a risk line; the status bar area keeps the page background instead of red behind its icons. The timer strip is pinned below the title, outside the scroll area, with a linear remaining-time bar.</span></p>
+          <ul>
+            <li><span class="zh"><strong>单词卡：</strong><code>01–12</code> 两位编号 + 15px 等宽词；卡片高 42px、圆角 12、边框 1px；无按压/悬停态，避免看起来像按钮。</span><span class="en"><strong>Word cards:</strong> two-digit <code>01–12</code> + 15px mono word; 42px tall, 12px radius, 1px border; no press/hover states so they don’t look tappable.</span></li>
+            <li><span class="zh"><strong>防误读：</strong>保持小写原文，不做大写/自动更正；等宽字体 + 等宽数字；两位编号对齐，避免 1/11 混淆；不拆词换行。</span><span class="en"><strong>Anti-misread:</strong> keep lowercase, no uppercase/autocorrect; monospace + tabular figures; aligned two-digit indices; never split a word across lines.</span></li>
+            <li><span class="zh"><strong>操作层级：</strong>「复制」为实心主按钮（推荐动作，避免手抄出错）；「完成并清除」为描边次按钮，明确离开即清除；圆形返回键热区 44×44 且可访问名称与「完成并清除」一致。</span><span class="en"><strong>Action hierarchy:</strong> Copy is the filled primary (recommended to avoid transcription errors); Done &amp; clear is an outlined secondary; 44×44 back target with a matching clear label.</span></li>
+          </ul>
+        </div>
+        <div class="specimen">
+          <span class="tag"><span class="zh">字号与列宽</span><span class="en">Type &amp; columns</span></span>
+          <p><span class="zh">390px 内边距 16、列间距 6、卡片内边距 8：每卡约 115px，最长 8 字母单词（如 acoustic / abstract）仍留余量。12 词三栏共 4 行；24 词在同一宽度只用三栏共 8 行，不再使用当前 <code>.wide</code> 的四栏。</span><span class="en">At 390px with 16px page padding, 6px gaps, 8px card padding, each card is ~115px — enough for 8-letter words. 12 words take 4 rows at 3 columns; 24 words stay at 3 columns (8 rows) instead of today’s 4-column <code>.wide</code> grid.</span></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Critical countdown -->
+  <div class="state-panel" id="p-critical">
+    <div class="layout">
+      <div class="phone-wrap">
+        <span class="mock-badge"><span class="zh">示例占位词 · 非真实助记词</span><span class="en">Placeholder words · not a real phrase</span></span>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+          <div class="warning-band" role="alert">
+            <span class="warn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4 2.8 19.2h18.4L12 4z"/><path d="M12 9.4v4.4"/><path d="M12 16.6v.1"/></svg></span>
+            <div>
+              <strong><span class="zh">不要截图，不要发给任何人。</span><span class="en">Don’t screenshot. Don’t send this to anyone.</span></strong>
+              <span class="risk"><span class="zh">任何人拿到这些内容，都能控制你的身份和钱包。</span><span class="en">Anyone with this can control your identity and wallet.</span></span>
+            </div>
+          </div>
+          <div class="export-head">
+            <button class="back-btn" type="button" aria-label="返回并清除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <h1><span class="zh">导出恢复短语</span><span class="en">Export recovery phrase</span></h1>
+          </div>
+          <div class="timer-strip critical">
+            <div class="timer-row">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v4.7l3 1.8"/></svg>
+              <span class="timer-count"><span class="zh">8 秒后自动隐藏</span><span class="en">Hides in 8s</span></span>
+            </div>
+            <div class="timer-sub"><span class="zh">返回、离开、锁屏或切到后台会立即清除本页内容</span><span class="en">Going back, leaving, locking, or switching apps clears this page immediately</span></div>
+            <div class="timer-track" aria-hidden="true"><div class="timer-fill"></div></div>
+          </div>
+          <div class="export-body">
+            <ol class="words" aria-label="12 个示例占位词">
+              <li><span class="w-index">01</span><span class="w-word">abstract</span></li>
+              <li><span class="w-index">02</span><span class="w-word">acoustic</span></li>
+              <li><span class="w-index">03</span><span class="w-word">acquire</span></li>
+              <li><span class="w-index">04</span><span class="w-word">airport</span></li>
+              <li><span class="w-index">05</span><span class="w-word">album</span></li>
+              <li><span class="w-index">06</span><span class="w-word">alarm</span></li>
+              <li><span class="w-index">07</span><span class="w-word">alpha</span></li>
+              <li><span class="w-index">08</span><span class="w-word">amateur</span></li>
+              <li><span class="w-index">09</span><span class="w-word">amazing</span></li>
+              <li><span class="w-index">10</span><span class="w-word">anchor</span></li>
+              <li><span class="w-index">11</span><span class="w-word">ancient</span></li>
+              <li><span class="w-index">12</span><span class="w-word">angle</span></li>
+            </ol>
+          </div>
+          <div class="action-dock">
+            <div class="toast-slot" aria-live="polite"></div>
+            <button class="btn primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span class="zh">复制</span><span class="en">Copy</span></button>
+            <button class="btn secondary" type="button"><span class="zh">完成并清除</span><span class="en">Done &amp; clear</span></button>
+            <p class="copy-hint"><span class="zh">仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。</span><span class="en">Copies words only, without numbers. Don’t paste into chats, email, or notes.</span></p>
+          </div>
+        </div></div>
+      </div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag warn"><span class="zh">倒计时 ≤10 秒</span><span class="en">Countdown ≤10s</span></span>
+          <h3><span class="zh">时间告急只变颜色，不闪烁、不弹窗</span><span class="en">Only color changes near the end — no flashing, no dialog</span></h3>
+          <p><span class="zh">剩余 ≤10 秒时，倒计时条边框、数字、时钟图标和进度条统一切换为 warn token，文案保持「8 秒后自动隐藏」。不新增暂停、延长或二次确认；复制不会重置倒计时。归零后走 <code>finishSensitive</code>（<code>finish(false)</code>）立即关闭并清空页面明文、结束预览，不闪一个额外「已隐藏」页；<strong>2026-12-22 口径下剪贴板不立即清理</strong>，由模块管理器按 60 秒 deadline 处理。</span><span class="en">At ≤10s remaining, the strip border, number, clock icon, and bar switch to the warn token while copy stays “Hides in 8s”. No pause, extend, or confirm dialog; copying never resets the timer. At zero, <code>finishSensitive</code> (<code>finish(false)</code>) closes immediately, clears page plaintext, and ends the preview with no extra “hidden” screen; <strong>under the 2026-12-22 policy the clipboard is not cleared immediately</strong> — the module manager handles it at the 60s deadline.</span></p>
+          <ul>
+            <li><span class="zh">进度条为 3px 细条，每秒更新宽度，不使用脉冲或闪烁动画；<code>prefers-reduced-motion</code> 下也不影响文字倒计时。</span><span class="en">A 3px bar updates width each second without pulse/flash; reduced-motion keeps the text countdown.</span></li>
+            <li><span class="zh">无障碍：视觉倒计时容器 <code>role="timer"</code>（隐式 <code>aria-live="off"</code>，不随秒数播报）；另设视觉隐藏的 <code>role="status" aria-live="polite" aria-atomic="true"</code> 节点，仅在揭示开始播报一次「60 秒后自动隐藏」、进入 ≤10 秒再播报一次「10 秒后自动隐藏」，不逐秒打断读屏。</span><span class="en">A11y: visual countdown uses <code>role="timer"</code> (implicit <code>aria-live="off"</code>); a separate visually-hidden polite <code>role="status"</code> node announces only at open and when entering ≤10s, never every second.</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Copied toast -->
+  <div class="state-panel" id="p-copied">
+    <div class="layout">
+      <div class="phone-wrap">
+        <span class="mock-badge"><span class="zh">示例占位词 · 非真实助记词</span><span class="en">Placeholder words · not a real phrase</span></span>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+          <div class="warning-band" role="alert">
+            <span class="warn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4 2.8 19.2h18.4L12 4z"/><path d="M12 9.4v4.4"/><path d="M12 16.6v.1"/></svg></span>
+            <div>
+              <strong><span class="zh">不要截图，不要发给任何人。</span><span class="en">Don’t screenshot. Don’t send this to anyone.</span></strong>
+              <span class="risk"><span class="zh">任何人拿到这些内容，都能控制你的身份和钱包。</span><span class="en">Anyone with this can control your identity and wallet.</span></span>
+            </div>
+          </div>
+          <div class="export-head">
+            <button class="back-btn" type="button" aria-label="返回并清除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <h1><span class="zh">导出恢复短语</span><span class="en">Export recovery phrase</span></h1>
+          </div>
+          <div class="timer-strip">
+            <div class="timer-row">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v4.7l3 1.8"/></svg>
+              <span class="timer-count"><span class="zh">47 秒后自动隐藏</span><span class="en">Hides in 47s</span></span>
+            </div>
+            <div class="timer-sub"><span class="zh">返回、离开、锁屏或切到后台会立即清除本页内容</span><span class="en">Going back, leaving, locking, or switching apps clears this page immediately</span></div>
+            <div class="timer-track" aria-hidden="true"><div class="timer-fill" style="width:78.33%"></div></div>
+          </div>
+          <div class="export-body">
+            <ol class="words" aria-label="12 个示例占位词">
+              <li><span class="w-index">01</span><span class="w-word">abstract</span></li>
+              <li><span class="w-index">02</span><span class="w-word">acoustic</span></li>
+              <li><span class="w-index">03</span><span class="w-word">acquire</span></li>
+              <li><span class="w-index">04</span><span class="w-word">airport</span></li>
+              <li><span class="w-index">05</span><span class="w-word">album</span></li>
+              <li><span class="w-index">06</span><span class="w-word">alarm</span></li>
+              <li><span class="w-index">07</span><span class="w-word">alpha</span></li>
+              <li><span class="w-index">08</span><span class="w-word">amateur</span></li>
+              <li><span class="w-index">09</span><span class="w-word">amazing</span></li>
+              <li><span class="w-index">10</span><span class="w-word">anchor</span></li>
+              <li><span class="w-index">11</span><span class="w-word">ancient</span></li>
+              <li><span class="w-index">12</span><span class="w-word">angle</span></li>
+            </ol>
+          </div>
+          <div class="action-dock">
+            <div class="toast-slot">
+              <div class="toast" role="status" aria-live="polite"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg><span><strong><span class="zh">已复制。</span><span class="en">Copied.</span></strong> <span class="zh">不要粘贴到聊天、邮件或笔记。</span><span class="en">Don’t paste into chats, email, or notes.</span></span></div>
+            </div>
+            <button class="btn primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span class="zh">复制</span><span class="en">Copy</span></button>
+            <button class="btn secondary" type="button"><span class="zh">完成并清除</span><span class="en">Done &amp; clear</span></button>
+            <p class="copy-hint"><span class="zh">仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。</span><span class="en">Copies words only, without numbers. Don’t paste into chats, email, or notes.</span></p>
+          </div>
+        </div></div>
+      </div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag signal"><span class="zh">已复制 / 复制失败</span><span class="en">Copied / copy failed</span></span>
+          <h3><span class="zh">提示占用固定槽位，不顶动按钮</span><span class="en">Status sits in a reserved slot and never jumps buttons</span></h3>
+          <p><span class="zh">复制成功在按钮上方固定槽位显示「已复制。不要粘贴到聊天、邮件或笔记。」；成功使用 <code>role="status"</code>，失败使用 <code>role="alert"</code> 并沿用「复制失败，请再试一次。」。现有 2.5 秒 toast、复制只写空格分隔单词（无编号）、不重置倒计时不变；<strong>2026-12-22 剪贴板口径：</strong>复制成功记录可信标记与 60 秒 wall-clock deadline（新复制替换旧标记/deadline），仅在剪贴板仍等于标记时清理；显式退出（返回/完成并清除/Esc）立即 fire-and-forget 清理，敏感退出（锁屏/切后台/页面 hidden/归零/unmount）不清剪贴板，由 <code>exportClipboardCleanup</code> 保留并 suspend/resume。仍不新增「已自动清除剪贴板」之类可能不成立的承诺。</span><span class="en">Success appears in the reserved slot above the buttons with <code>role="status"</code>; failure uses <code>role="alert"</code> and the existing copy-failed string. Existing 2.5s toast, space-joined words only (no indices), and no timer reset stay unchanged; <strong>2026-12-22 clipboard policy:</strong> a successful copy records the trusted mark and a 60s wall-clock deadline (new copy replaces old mark/deadline), clearing only while the clipboard still equals the mark; explicit exits (Back / Done &amp; clear / Esc) fire-and-forget clear immediately, sensitive exits (lock / background / hidden / zero / unmount) do not clear immediately and are retained by <code>exportClipboardCleanup</code> with suspend/resume. Still no claim that the clipboard is definitely cleared.</span></p>
+          <ul>
+            <li><span class="zh">复制内容仍为单词以单空格连接、不含 <code>01–12</code> 编号（现有 <code>mnemonicClipboardText</code> 行为不变）。</span><span class="en">Clipboard text stays words joined by single spaces without indices (existing <code>mnemonicClipboardText</code>).</span></li>
+            <li><span class="zh">按钮文案不改变宽度；toast 槽位始终预留 28px，出现时只填满槽位。</span><span class="en">Button labels don’t resize; the 28px toast slot is always reserved.</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 24 words -->
+  <div class="state-panel" id="p-24">
+    <div class="layout">
+      <div class="phone-wrap">
+        <span class="mock-badge"><span class="zh">示例占位词 · 非真实助记词</span><span class="en">Placeholder words · not a real phrase</span></span>
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+          <div class="warning-band" role="alert">
+            <span class="warn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4 2.8 19.2h18.4L12 4z"/><path d="M12 9.4v4.4"/><path d="M12 16.6v.1"/></svg></span>
+            <div>
+              <strong><span class="zh">不要截图，不要发给任何人。</span><span class="en">Don’t screenshot. Don’t send this to anyone.</span></strong>
+              <span class="risk"><span class="zh">任何人拿到这些内容，都能控制你的身份和钱包。</span><span class="en">Anyone with this can control your identity and wallet.</span></span>
+            </div>
+          </div>
+          <div class="export-head">
+            <button class="back-btn" type="button" aria-label="返回并清除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <h1><span class="zh">导出恢复短语</span><span class="en">Export recovery phrase</span></h1>
+          </div>
+          <div class="timer-strip">
+            <div class="timer-row">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v4.7l3 1.8"/></svg>
+              <span class="timer-count"><span class="zh">51 秒后自动隐藏</span><span class="en">Hides in 51s</span></span>
+            </div>
+            <div class="timer-sub"><span class="zh">返回、离开、锁屏或切到后台会立即清除本页内容</span><span class="en">Going back, leaving, locking, or switching apps clears this page immediately</span></div>
+            <div class="timer-track" aria-hidden="true"><div class="timer-fill" style="width:85%"></div></div>
+          </div>
+          <div class="export-body">
+            <ol class="words tight" aria-label="24 个示例占位词">
+              <li><span class="w-index">01</span><span class="w-word">abstract</span></li>
+              <li><span class="w-index">02</span><span class="w-word">acoustic</span></li>
+              <li><span class="w-index">03</span><span class="w-word">acquire</span></li>
+              <li><span class="w-index">04</span><span class="w-word">airport</span></li>
+              <li><span class="w-index">05</span><span class="w-word">album</span></li>
+              <li><span class="w-index">06</span><span class="w-word">alarm</span></li>
+              <li><span class="w-index">07</span><span class="w-word">alpha</span></li>
+              <li><span class="w-index">08</span><span class="w-word">amateur</span></li>
+              <li><span class="w-index">09</span><span class="w-word">amazing</span></li>
+              <li><span class="w-index">10</span><span class="w-word">anchor</span></li>
+              <li><span class="w-index">11</span><span class="w-word">ancient</span></li>
+              <li><span class="w-index">12</span><span class="w-word">angle</span></li>
+              <li><span class="w-index">13</span><span class="w-word">annual</span></li>
+              <li><span class="w-index">14</span><span class="w-word">answer</span></li>
+              <li><span class="w-index">15</span><span class="w-word">antenna</span></li>
+              <li><span class="w-index">16</span><span class="w-word">antique</span></li>
+              <li><span class="w-index">17</span><span class="w-word">anxiety</span></li>
+              <li><span class="w-index">18</span><span class="w-word">apart</span></li>
+              <li><span class="w-index">19</span><span class="w-word">apology</span></li>
+              <li><span class="w-index">20</span><span class="w-word">appear</span></li>
+              <li><span class="w-index">21</span><span class="w-word">apple</span></li>
+              <li><span class="w-index">22</span><span class="w-word">approve</span></li>
+              <li><span class="w-index">23</span><span class="w-word">arch</span></li>
+              <li><span class="w-index">24</span><span class="w-word">arctic</span></li>
+            </ol>
+          </div>
+          <div class="action-dock">
+            <div class="toast-slot" aria-live="polite"></div>
+            <button class="btn primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span class="zh">复制</span><span class="en">Copy</span></button>
+            <button class="btn secondary" type="button"><span class="zh">完成并清除</span><span class="en">Done &amp; clear</span></button>
+            <p class="copy-hint"><span class="zh">仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。</span><span class="en">Copies words only, without numbers. Don’t paste into chats, email, or notes.</span></p>
+          </div>
+        </div></div>
+      </div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag"><span class="zh">24 词 @ 390px</span><span class="en">24 words @ 390px</span></span>
+          <h3><span class="zh">移动端三栏 8 行，取消当前四栏 .wide</span><span class="en">3 columns × 8 rows on mobile; drop current 4-column .wide</span></h3>
+          <p><span class="zh">24 词在当前实现触发 <code>.wide</code> 四栏，390px 下每卡仅约 80px，8 字母单词会换行或溢出。改为手机端最多三栏（字重 600、词字号 14.5px、卡高 42px），整屏 8 行 + 固定底部操作仍可一次放下（约 751px &lt; 812px）；仅在 ≥600px 的平板/桌面才升级为四栏。360–389px 三栏余量很窄（360 卡片约 108px）：硬验收 320/360/375/390 均不拆词、不截断、不水平溢出；实测贴边时可按预留将 &lt;375px 降为两栏，不压字号。</span><span class="en">Today 24 words trigger a 4-column <code>.wide</code> grid (~80px per card at 390px), wrapping or overflowing 8-letter words. On phones cap at 3 columns (14.5px word, 42px card) so 8 rows + fixed actions fit (~751px &lt; 812px); only ≥600px tablets/desktop use 4 columns. At 360–389px three columns are tight (~108px cards at 360px): hard acceptance at 320/360/375/390 forbids word splits, truncation, or horizontal overflow; if tight in real testing, drop 24 words below 375px to 2 columns without shrinking the font.</span></p>
+          <ul>
+            <li><span class="zh">仍不拆词换行；高度不足时仅中间网格滚动，警示、标题、倒计时和底部按钮保持固定。</span><span class="en">Words still never split; only the middle grid scrolls on short screens; warning, title, timer and action dock stay fixed.</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 320 narrow -->
+  <div class="state-panel" id="p-narrow">
+    <div class="layout">
+      <div class="phone-wrap">
+        <span class="mock-badge"><span class="zh">示例占位词 · 非真实助记词</span><span class="en">Placeholder words · not a real phrase</span></span>
+        <div class="phone narrow"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+          <div class="warning-band" role="alert">
+            <span class="warn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4 2.8 19.2h18.4L12 4z"/><path d="M12 9.4v4.4"/><path d="M12 16.6v.1"/></svg></span>
+            <div>
+              <strong><span class="zh">不要截图，不要发给任何人。</span><span class="en">Don’t screenshot. Don’t send this to anyone.</span></strong>
+              <span class="risk"><span class="zh">任何人拿到这些内容，都能控制你的身份和钱包。</span><span class="en">Anyone with this can control your identity and wallet.</span></span>
+            </div>
+          </div>
+          <div class="export-head">
+            <button class="back-btn" type="button" aria-label="返回并清除"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <h1><span class="zh">导出恢复短语</span><span class="en">Export recovery phrase</span></h1>
+          </div>
+          <div class="timer-strip">
+            <div class="timer-row">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.8v4.7l3 1.8"/></svg>
+              <span class="timer-count"><span class="zh">52 秒后自动隐藏</span><span class="en">Hides in 52s</span></span>
+            </div>
+            <div class="timer-sub"><span class="zh">返回、离开、锁屏或切到后台会立即清除本页内容</span><span class="en">Going back, leaving, locking, or switching apps clears this page immediately</span></div>
+            <div class="timer-track" aria-hidden="true"><div class="timer-fill"></div></div>
+          </div>
+          <div class="export-body">
+            <ol class="words cols-2" aria-label="12 个示例占位词">
+              <li><span class="w-index">01</span><span class="w-word">abstract</span></li>
+              <li><span class="w-index">02</span><span class="w-word">acoustic</span></li>
+              <li><span class="w-index">03</span><span class="w-word">acquire</span></li>
+              <li><span class="w-index">04</span><span class="w-word">airport</span></li>
+              <li><span class="w-index">05</span><span class="w-word">album</span></li>
+              <li><span class="w-index">06</span><span class="w-word">alarm</span></li>
+              <li><span class="w-index">07</span><span class="w-word">alpha</span></li>
+              <li><span class="w-index">08</span><span class="w-word">amateur</span></li>
+              <li><span class="w-index">09</span><span class="w-word">amazing</span></li>
+              <li><span class="w-index">10</span><span class="w-word">anchor</span></li>
+              <li><span class="w-index">11</span><span class="w-word">ancient</span></li>
+              <li><span class="w-index">12</span><span class="w-word">angle</span></li>
+            </ol>
+          </div>
+          <div class="action-dock">
+            <div class="toast-slot" aria-live="polite"></div>
+            <button class="btn primary" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span class="zh">复制</span><span class="en">Copy</span></button>
+            <button class="btn secondary" type="button"><span class="zh">完成并清除</span><span class="en">Done &amp; clear</span></button>
+            <p class="copy-hint"><span class="zh">仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。</span><span class="en">Copies words only, without numbers. Don’t paste into chats, email, or notes.</span></p>
+          </div>
+        </div></div>
+      </div>
+      <div class="stack">
+        <div class="specimen">
+          <span class="tag warn"><span class="zh">≤360px / 320px 窄屏</span><span class="en">≤360px / 320px narrow</span></span>
+          <h3><span class="zh">12 词自动切两栏，长词永不拆行</span><span class="en">12 words switch to 2 columns; long words never split</span></h3>
+          <p><span class="zh">320px 下三栏每卡仅约 90px，内边距+编号后不足以容纳 8 字母单词。改为两栏 6 行：每卡约 145px，词字号保持 15px；页边距收窄到 12px，倒计时副文案允许自然换行，按钮与底部安全区不变。</span><span class="en">At 320px, 3 columns give ~90px per card — not enough for 8-letter words after padding and index. Switch to 2 columns (6 rows): ~145px per card, word stays 15px; page padding narrows to 12px, timer subline wraps naturally, actions and safe area stay.</span></p>
+          <ul>
+            <li><span class="zh">断点建议：12 词 <code>max-width: 389px</code> 两栏，≥390px 三栏；24 词 ≥360px 三栏（14.5px）、&lt;360px 两栏（滚动允许）；≥600px 四栏。硬验收 320/360/375/390 均不拆词、不截断、不水平溢出；实测 360 贴边时可按预留把 24 词 &lt;375px 降为两栏，不得靠压小字号硬塞三栏。</span><span class="en">Breakpoints: 12 words 2 cols at <code>max-width: 389px</code>, 3 at ≥390px; 24 words 3 cols at ≥360px (14.5px), 2 below 360px (scroll ok); 4 at ≥600px. Hard acceptance at 320/360/375/390: no split, truncation, or horizontal overflow; if 360px is tight, use the reserved &lt;375px two-column fallback for 24 words — never shrink the font unreadably to force 3 columns.</span></li>
+            <li><span class="zh">状态栏顶部保留页面底色安全区；底部操作区加 <code>env(safe-area-inset-bottom)</code>，避免被 Home Indicator / 手势条遮挡。</span><span class="en">Status bar uses a page-bg safe-area inset; bottom dock adds <code>env(safe-area-inset-bottom)</code> so the home indicator/gesture bar never covers actions.</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2 class="section-title"><span class="zh">布局与交互规格</span><span class="en">Layout &amp; interaction spec</span></h2>
+  <div class="rules">
+    <div class="rule-card">
+      <span class="num">1</span>
+      <h3><span class="zh">安全警示层级</span><span class="en">Safety warning hierarchy</span></h3>
+      <ul>
+        <li><span class="zh">状态栏区域只用页面底色（安全区 padding），红底从警示条开始，不压状态栏图标。</span><span class="en">Status bar keeps page bg; red starts at the warning band.</span></li>
+        <li><span class="zh">警示条两行：粗体命令式规则 + 一行风险后果；沿用 <code>role="alert"</code> 只在揭示时播报一次。</span><span class="en">Two lines: bold rule + risk consequence; <code>role="alert"</code> once on reveal.</span></li>
+        <li><span class="zh">「不要截图，不要发给任何人。」文案不改；FLAG_SECURE 与截图限制逻辑不改。Android 导出强制 preview-begin 前置与 FLAG_SECURE 失败关闭检查为独立安全项，已与 Android PM 对齐，纳入同批/同版本排期。</span><span class="en">Keep warning copy; FLAG_SECURE/screenshot logic untouched. Android export’s forced preview-begin precondition and fail-closed FLAG_SECURE check are a separate security item aligned with the Android PM and kept in the same batch/release.</span></li>
+      </ul>
+    </div>
+    <div class="rule-card">
+      <span class="num">2</span>
+      <h3><span class="zh">60 秒倒计时与自动隐藏</span><span class="en">60s countdown &amp; auto-hide</span></h3>
+      <ul>
+        <li><span class="zh">固定在标题下方、滚动区外；每秒更新文字与 3px 进度条；复制仅显式点击、不自动复制、不重置/延长计时。显示 interval 纳入既有 <code>finish()</code>/unmount 清理，不新增第二个隐藏自动关闭定时器。</span><span class="en">Pinned below title, outside scroll; updates text + 3px bar each second; copy is explicit-tap only, never auto-copies or resets/extends the timer. The display interval is cleaned up in existing <code>finish()</code>/unmount; no second hidden auto-close timer.</span></li>
+        <li><span class="zh">≤10 秒切换 warn 颜色；归零走敏感退出 <code>finishSensitive()</code> → <code>finish(false)</code>：立即清页面明文并结束预览、<strong>不清剪贴板</strong>（由 60 秒 <code>exportClipboardCleanup</code> 按 deadline 清理）；不新增弹窗/暂停/延长。</span><span class="en">≤10s switches to warn; zero runs the sensitive exit <code>finishSensitive()</code> → <code>finish(false)</code>: clears page plaintext and ends preview immediately, <strong>without clearing the clipboard</strong> (handled by the 60s <code>exportClipboardCleanup</code> at its deadline); no dialog/pause/extend.</span></li>
+        <li><span class="zh"><strong>「立即清除」口径 · 2026-12-22 生效：</strong><strong>显式退出</strong>（返回/完成并清除/Esc）走 <code>finish(true)</code>：同步清空 <code>secret</code>/<code>words</code>/<code>password</code> + <code>exportClipboardCleanup.clearNow(core)</code>（fire-and-forget 立即 best-effort 清理 pending 标记）+ <code>vaultSecretPreviewEnd</code> + <code>onClose()</code>，不得 await 剪贴板清理。<strong>敏感退出</strong>（<code>app-locked</code> / App 非 active / 页面 hidden / 60 秒归零 / unmount）走 <code>finish(false)</code>：立即清页面明文并结束预览，<strong>不清剪贴板</strong>；由模块级 <code>exportClipboardCleanup</code> 保留可信标记与 60 秒 wall-clock deadline（只存不透明标记/deadline，不存明文），<code>KeelApp</code> 在 active+visible 时 <code>resume()</code>（已过期立即 flush，否则按剩余时间重武装）、否则 <code>suspend()</code>（取消计时保留 pending）；清理只调用 <code>clipboardClearIfUnchanged</code>，标记不可信/缺失不调度、剪贴板已变不误清。切后台 finish 是 UI 显式 end，内核不因后台自动清 export preview bit，<code>FLAG_SECURE</code> 保持。<br><em>历史口径（2026-12-21，已被覆盖）：所有退出路径统一即时 <code>clearMarkedClipboard</code> best-effort。</em></span><span class="en"><strong>“Clear immediately” · effective 2026-12-22:</strong> <strong>explicit exits</strong> (Back / Done &amp; clear / Esc) run <code>finish(true)</code>: sync clear <code>secret</code>/<code>words</code>/<code>password</code> + <code>exportClipboardCleanup.clearNow(core)</code> (fire-and-forget immediate best-effort clear of the pending mark) + <code>vaultSecretPreviewEnd</code> + <code>onClose()</code>; never await clipboard cleanup. <strong>Sensitive exits</strong> (<code>app-locked</code> / App not active / page hidden / 60s zero / unmount) run <code>finish(false)</code>: clear page plaintext and end the preview immediately, <strong>without clearing the clipboard</strong>; module-level <code>exportClipboardCleanup</code> keeps the trusted mark and 60s wall-clock deadline (opaque mark/deadline only, never plaintext), and <code>KeelApp</code> calls <code>resume()</code> on active+visible (flush if expired, else re-arm remaining time) or <code>suspend()</code> otherwise (cancel timer, keep pending); cleanup uses <code>clipboardClearIfUnchanged</code> only — untrusted/missing marks never schedule, changed clipboard is left alone. Background finish is a UI explicit end; the kernel does not auto-clear the export preview bit, and <code>FLAG_SECURE</code> stays on.<br><em>Historical policy (2026-12-21, superseded): all exit paths immediately attempted best-effort <code>clearMarkedClipboard</code>.</em></span></li>
+        <li><span class="zh">离开提示并入倒计时条第二行，始终可见；不再把重要说明埋在网格下方小字。</span><span class="en">Leave notice lives as the strip’s second line, always visible.</span></li>
+      </ul>
+    </div>
+    <div class="rule-card">
+      <span class="num">3</span>
+      <h3><span class="zh">单词网格可读性与防误读</span><span class="en">Word grid readability &amp; anti-misread</span></h3>
+      <ul>
+        <li><span class="zh">两位编号 01–24 + 等宽小写单词；<code>font-variant-numeric: tabular-nums</code>，<code>font-feature-settings: "zero" 1</code>；不做大小写转换/自动更正。</span><span class="en">Two-digit 01–24 + monospace lowercase words; tabular figures, slashed-zero feature; no case/autocorrect transforms.</span></li>
+        <li><span class="zh">响应式列数保证 8 字母词不拆行；默认字号每卡 42px 高、无交互态，不像按钮；极端字体缩放触发换行时卡片高度必须自适应（<code>height:auto</code>/<code>min-height:42px</code>），不得固定 42px 裁切。硬验收 320/360/375/390 不拆词/不截断/不水平溢出；24 词 360–389px 余量窄时按预留 &lt;375px 两栏、不压字号。</span><span class="en">Responsive columns keep 8-letter words on one line; 42px cards at default type size, non-interactive look; under extreme font scaling, wrapping cards must grow (<code>height:auto</code>/<code>min-height:42px</code>) and never clip at a fixed 42px. Hard acceptance at 320/360/375/390: no split, truncation, or horizontal overflow; if 24 words at 360–389px are tight, use the reserved &lt;375px two-column fallback without shrinking the font.</span></li>
+        <li><span class="zh">复制内容仍为空格连接单词，不含编号；不新增手抄/选择开关。</span><span class="en">Clipboard stays space-joined words without indices; no manual-select toggle.</span></li>
+      </ul>
+    </div>
+    <div class="rule-card">
+      <span class="num">4</span>
+      <h3><span class="zh">按钮主次与反馈</span><span class="en">Actions &amp; feedback</span></h3>
+      <ul>
+        <li><span class="zh">「复制」实心主按钮（48dp 高，含图标）在首；「完成并清除」描边次按钮（46dp）；返回键热区 44×44。</span><span class="en">Copy filled primary first (48dp, icon); Done &amp; clear outlined secondary (46dp); back target 44×44.</span></li>
+        <li><span class="zh">提示槽位固定 28px，成功 <code>role="status"</code> / 失败 <code>role="alert"</code>，不顶动按钮。</span><span class="en">Reserved 28px status slot; success status / failure alert; no button shift.</span></li>
+        <li><span class="zh">辅助说明紧邻按钮正下方、两分支始终可见：恢复短语为「仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。」；私钥分支为「请用 Copy，不要手动抄写。」+「不要粘贴到聊天、邮件或笔记。」（不显示“仅复制单词”）。复制仅显式点击、不自动复制、不重置计时；不承诺“剪贴板已自动清除”。</span><span class="en">Helper sits directly below actions, always visible in both branches: phrase branch uses “Copies words only, without numbers. Don’t paste into chats, email, or notes.”; wallet-key branch uses its manual-copy hint plus “Don’t paste into chats, email, or notes.” (never “words only”). Copy is explicit-tap only, never auto-copies or resets the timer; never promise “clipboard cleared automatically”.</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 class="section-title"><span class="zh">文案键（zh-Hans / en）</span><span class="en">Copy keys (zh-Hans / en)</span></h2>
+  <div class="specimen">
+    <table class="copy-table">
+      <thead><tr><th><span class="zh">键</span><span class="en">Key</span></th><th><span class="zh">中文</span><span class="en">Chinese</span></th><th>English</th></tr></thead>
+      <tbody>
+        <tr><td><code>exportSecret.warningBar</code><br><span class="zh">保留</span><span class="en">keep</span></td><td>不要截图，不要发给任何人。</td><td>Don’t screenshot. Don’t send this to anyone.</td></tr>
+        <tr><td><code>exportSecret.warningRisk</code><br><span class="zh">新增</span><span class="en">new</span></td><td>任何人拿到这些内容，都能控制你的身份和钱包。</td><td>Anyone with this can control your identity and wallet.</td></tr>
+        <tr><td><code>exportSecret.autoHideIn</code><br><span class="zh">新增</span><span class="en">new</span></td><td>{{seconds}} 秒后自动隐藏</td><td>Hides in {{seconds}}s</td></tr>
+        <tr><td><code>exportSecret.autoHideImmediate</code><br><span class="zh">修改（2026-12-22 文案澄清）</span><span class="en">modified (2026-12-22 wording)</span></td><td>返回、离开、锁屏或切到后台会立即清除本页内容</td><td>Going back, leaving, locking, or switching apps clears this page immediately</td></tr>
+        <tr><td><code>exportSecret.copyHintMnemonic</code><br><span class="zh">新增</span><span class="en">new</span></td><td>仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。</td><td>Copies words only, without numbers. Don’t paste into chats, email, or notes.</td></tr>
+        <tr><td><code>exportSecret.noPasteHint</code><br><span class="zh">新增·私钥分支共用</span><span class="en">new · shared wallet-key hint</span></td><td>不要粘贴到聊天、邮件或笔记。</td><td>Don’t paste into chats, email, or notes.</td></tr>
+        <tr><td><code>exportSecret.done</code><br><span class="zh">修改</span><span class="en">changed</span></td><td>完成并清除</td><td>Done &amp; clear</td></tr>
+        <tr><td><code>exportSecret.backAndClear</code><br><span class="zh">新增·无障碍名</span><span class="en">new · a11y label</span></td><td>返回并清除</td><td>Back and clear</td></tr>
+        <tr><td><code>exportSecret.leaveNotice</code><br><span class="zh">替换/退役</span><span class="en">replaced</span></td><td>（由倒计时条两行替代）</td><td>(Replaced by the two timer-strip lines)</td></tr>
+        <tr><td><code>exportSecret.copiedWarning</code><br><span class="zh">保留</span><span class="en">keep</span></td><td>已复制。不要粘贴到聊天、邮件或笔记。</td><td>Copied. Don’t paste into chats, email, or notes.</td></tr>
+        <tr><td><code>exportSecret.copyFailed</code><br><span class="zh">保留</span><span class="en">keep</span></td><td>复制失败，请再试一次。</td><td>Couldn’t copy. Use Copy again.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="section-title"><span class="zh">已确认决策（主 PM 代表用户拍板）</span><span class="en">Confirmed decisions (approved by PM for the user)</span></h2>
+  <div class="specimen">
+    <ul class="open-list">
+      <li><span class="zh"><strong>按钮文案 · 已确认：</strong>「完成」改为「完成并清除 / Done &amp; clear」。</span><span class="en"><strong>Done label · confirmed:</strong> “Done” → “Done &amp; clear”.</span></li>
+      <li><span class="zh"><strong>倒计时呈现 · 已确认：</strong>始终显示精确秒数 + 3px 进度条；≤10 秒切 warn，仍显示秒数。</span><span class="en"><strong>Countdown · confirmed:</strong> exact seconds + 3px bar always; warn at ≤10s, seconds stay visible.</span></li>
+      <li><span class="zh"><strong>窄屏断点 · 已确认：</strong>12 词 &lt;390px 两栏、≥390px 三栏；24 词 ≥600px 才四栏（手机基线 3 栏；320/360/375/390 硬验收不拆词/不截断/不水平溢出，实测贴边可按预留 &lt;375px 两栏且不压字号）。</span><span class="en"><strong>Breakpoints · confirmed:</strong> 12 words 2 cols below 390px / 3 cols at 390px+; 24 words 4 cols only at 600px+ (3 cols baseline on phones; hard acceptance at 320/360/375/390 forbids splits/truncation/overflow; &lt;375px two-column fallback allowed if tight, without shrinking the font).</span></li>
+      <li><span class="zh"><strong>剪贴板说明 · 已确认：</strong>不承诺剪贴板自动清除，文案严格按实际行为，保留「不要粘贴到聊天、邮件或笔记」。</span><span class="en"><strong>Clipboard copy · confirmed:</strong> never promise auto-clear; keep the don’t-paste warning.</span></li>
+      <li><span class="zh"><strong>2026-12-22 剪贴板保留 60 秒新口径（Bug 2）：</strong>显式退出立即 fire-and-forget 清理标记剪贴板；敏感退出立即清页面明文并结束预览、不清剪贴板，由模块级 <code>exportClipboardCleanup</code> 保留可信标记与 60 秒 deadline，后台 suspend、active+visible resume/flush；仅剪贴板未变时清理，不存明文，不承诺自动清除。高保真与方案文档 §4.2/§4.4/§5/§8 已同步，历史口径保留。</span><span class="en"><strong>2026-12-22 60s clipboard retention (Bug 2):</strong> explicit exits immediately fire-and-forget clear the marked clipboard; sensitive exits clear page plaintext and end preview immediately without clearing the clipboard, retained by module-level <code>exportClipboardCleanup</code> with trusted mark + 60s deadline, suspended in background and resumed/flushed on active+visible; clears only if unchanged, stores no plaintext, never promises auto-clear. Hi-fi and spec §4.2/§4.4/§5/§8 updated; historical policy kept.</span></li>
+      <li><span class="zh"><strong>私钥分支 · 已确认：</strong>保持既有等宽可滚动私钥块与「请用 Copy，不要手动抄写」提示，并在按钮下方共用「不要粘贴到聊天、邮件或笔记。」警示，不在本轮重排。</span><span class="en"><strong>Wallet-key branch · confirmed:</strong> keep the existing scrollable mono key block and manual-copy hint, plus the shared “Don’t paste into chats, email, or notes.” warning below actions; no re-layout in this round.</span></li>
+      <li><span class="zh"><strong>总架构师复核 · PASS（钉死要求；2026-12-21，②按 2026-12-22 Bug 2 口径更新）：</strong>①复制仅显式点击、不自动复制、不重置计时，提示紧邻按钮两分支可见、不承诺剪贴板自动清除；②「立即清除」按 2026-12-22 新口径：显式退出 <code>finish(true)</code> 同步清页面明文 + 立即 fire-and-forget 清理标记剪贴板 + <code>vaultSecretPreviewEnd</code>；敏感退出 <code>finish(false)</code> 立即清页面明文 + <code>vaultSecretPreviewEnd</code>、不清剪贴板（模块级 <code>exportClipboardCleanup</code> 按 60 秒 deadline，后台 suspend / active+visible resume），finish 不 await 剪贴板，后台 finish 为 UI 显式 end，内核不自动清 export bit，FLAG_SECURE 保持；<em>历史（2026-12-21）：页面明文 + preview_end，剪贴板仅标记 best-effort。</em>③<code>role="timer"</code> 隐式 aria-live=off，单独 polite live 节点仅开始/≤10s 更新，显示 interval 纳入 finish/unmount 清理；④320/360/375/390 不拆词/不截断/不水平溢出为硬验收，24 词 360–389px 贴边可按预留 &lt;375px 两栏、不压字号；极端字体缩放换行时卡片高度自适应不裁切；Android FLAG_SECURE 强制检查独立安全项保留在同批/同版本排期。</span><span class="en"><strong>Architect review · PASS (four pinned points; 2026-12-21, item 2 updated per 2026-12-22 Bug 2 policy):</strong> (1) copy is explicit-tap only, never auto-copies or resets the timer; helper sits next to actions in both branches; no auto-clear clipboard promise; (2) “clear immediately” per the 2026-12-22 policy: explicit exits <code>finish(true)</code> clear page plaintext synchronously + immediately fire-and-forget clear the marked clipboard + <code>vaultSecretPreviewEnd</code>; sensitive exits <code>finish(false)</code> clear page plaintext + <code>vaultSecretPreviewEnd</code> immediately without clearing the clipboard (module-level <code>exportClipboardCleanup</code> uses the 60s deadline, suspended in background and resumed on active+visible); finish never awaits clipboard cleanup; background finish is a UI explicit end, kernel does not auto-clear export bit, FLAG_SECURE stays on; <em>Historical (2026-12-21): plaintext + preview_end, clipboard marker best-effort only.</em> (3) <code>role="timer"</code> is implicitly aria-live=off; a separate polite live node updates only at start/≤10s; display interval is cleaned up in finish/unmount; (4) no split/truncation/overflow at 320/360/375/390 is hard acceptance; 24 words at 360–389px may fall back to two columns below 375px without shrinking the font; wrapped cards under extreme font scaling must grow (no fixed 42px clipping); keep Android forced FLAG_SECURE check as a separate security item in the same batch/release.</span></li>
+    </ul>
+  </div>
+
+  <footer>
+    <span class="zh">配套方案：<code>docs/design/export-recovery-phrase-ux-20261221.md</code> · 主 PM 代表用户拍板通过 · 总架构师只读复核 PASS · 2026-12-22 同步 Bug 2 剪贴板 60 秒新口径；高保真中所有单词均为占位示例，非真实助记词。</span>
+    <span class="en">Companion proposal: <code>docs/design/export-recovery-phrase-ux-20261221.md</code> · Approved by PM for the user · architect read-only review PASS · 2026-12-22 synced to Bug 2 60s clipboard policy. Every word shown is a placeholder, not a real recovery phrase.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const $ = (id) => document.getElementById(id);
+  function press(ids, active) {
+    ids.forEach((id) => $(id).setAttribute("aria-pressed", String(id === active)));
+  }
+  $("themeDark").addEventListener("click", () => { html.dataset.theme = "dark"; press(["themeDark", "themeLight"], "themeDark"); });
+  $("themeLight").addEventListener("click", () => { html.dataset.theme = "light"; press(["themeDark", "themeLight"], "themeLight"); });
+  $("langZh").addEventListener("click", () => { html.dataset.lang = "zh"; html.lang = "zh-Hans"; press(["langZh", "langEn"], "langZh"); });
+  $("langEn").addEventListener("click", () => { html.dataset.lang = "en"; html.lang = "en"; press(["langZh", "langEn"], "langEn"); });
+
+  const params = new URLSearchParams(location.search);
+  const pick = (key, value, id) => { if (params.get(key) === value) $(id).click(); };
+  pick("theme", "light", "themeLight");
+  pick("theme", "dark", "themeDark");
+  pick("lang", "en", "langEn");
+  pick("lang", "zh", "langZh");
+
+  const tabs = Array.from(document.querySelectorAll(".state-tabs button"));
+  const panels = Array.from(document.querySelectorAll(".state-panel"));
+  function selectTab(tab) {
+    tabs.forEach((b) => b.setAttribute("aria-selected", String(b === tab)));
+    panels.forEach((p) => p.classList.toggle("active", p.id === tab.dataset.target));
+  }
+  tabs.forEach((tab) => tab.addEventListener("click", () => selectTab(tab)));
+  const wanted = params.get("state");
+  const initial = tabs.find((tab) => tab.dataset.target === wanted) ?? tabs[0];
+  selectTab(initial);
+})();
+</script>
+</body>
+</html>

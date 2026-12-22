@@ -1158,6 +1158,10 @@ pub(crate) fn clear_last_error(
 /// Cancels any in-flight pending replay loop (background/logout/erase).
 pub(crate) fn cancel_replay() {
     REPLAY_CONTROL.cancel();
+    crate::log::log_line(&format!(
+        "keel-ios: iap stage=rust_background cancel_replay=1 generation={}",
+        REPLAY_CONTROL.generation()
+    ));
 }
 
 /// Removes the pending store, its quarantine file and all temp files under the
@@ -1238,6 +1242,84 @@ pub(crate) fn pending_wipe_epoch(data_dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+pub(crate) fn iap_origin_label(origin: PendingSubmissionOrigin) -> &'static str {
+    match origin {
+        PendingSubmissionOrigin::Auto => "auto",
+        PendingSubmissionOrigin::Manual => "manual",
+    }
+}
+
+fn iap_outcome_label<T>(outcome: &Result<T, CommandError>) -> &'static str {
+    match outcome {
+        Ok(_) => "ok",
+        Err(error) if submission_is_retryable(error) => "retryable",
+        Err(_) => "permanent",
+    }
+}
+
+fn iap_outcome_code<T>(outcome: &Result<T, CommandError>) -> &'static str {
+    match outcome {
+        Ok(_) => "OK",
+        Err(error) => error.code.as_str(),
+    }
+}
+
+fn iap_record_label(update: &PendingStoreUpdate) -> &'static str {
+    match update {
+        PendingStoreUpdate::Staged => "staged",
+        PendingStoreUpdate::Cleared => "cleared",
+        PendingStoreUpdate::Unchanged => "unchanged",
+    }
+}
+
+/// Scores a submission superseded before its HTTP call. Only the same
+/// logged-in account and the same wipe epoch may stage the retryable failure;
+/// anything else stays fail-closed with no store write and no finish.
+pub(crate) enum SupersededDecision {
+    Recorded {
+        outcome: CommandError,
+        record: Result<PendingStoreUpdate, CommandError>,
+    },
+    FailClosed,
+}
+
+pub(crate) fn record_superseded_submission(
+    data_dir: Option<&Path>,
+    request: &AppStoreVerifyRequest,
+    captured_account_tag: Option<&str>,
+    current_account_tag: Option<&str>,
+    context: Option<&PendingMembershipContext>,
+    now_ms: u64,
+    captured_wipe_epoch: u64,
+) -> SupersededDecision {
+    let Some(dir) = data_dir else {
+        return SupersededDecision::FailClosed;
+    };
+    let Some(tag) = captured_account_tag else {
+        return SupersededDecision::FailClosed;
+    };
+    if current_account_tag != Some(tag) || pending_wipe_epoch(dir) != captured_wipe_epoch {
+        return SupersededDecision::FailClosed;
+    }
+    let error = CommandError::new(ErrorCode::VaultLocked);
+    let outcome: Result<MembershipStatus, CommandError> = Err(error.clone());
+    let record = record_submission_outcome(
+        dir,
+        request,
+        PendingAttempt {
+            account_tag: Some(tag),
+            context,
+            now_ms,
+            wipe_epoch: captured_wipe_epoch,
+        },
+        &outcome,
+    );
+    SupersededDecision::Recorded {
+        outcome: error,
+        record,
+    }
+}
+
 /// Only validation and binding conflicts are permanent; every other failure
 /// (network/503/timeout, locked vault, session not ready, rate limit) keeps
 /// the transaction staged for a later replay.
@@ -1274,12 +1356,43 @@ pub(crate) fn record_submission_outcome<T>(
     attempt: PendingAttempt<'_>,
     outcome: &Result<T, CommandError>,
 ) -> Result<PendingStoreUpdate, CommandError> {
-    let normalized = normalize_submission(request)?;
+    let origin_for_log = attempt
+        .context
+        .and_then(|context| context.origin)
+        .unwrap_or_default();
+    let log_record = |write: &str| {
+        crate::log::log_line(&format!(
+            "keel-ios: iap stage=rust_record outcome={} origin={} write={} code={}",
+            iap_outcome_label(outcome),
+            iap_origin_label(origin_for_log),
+            write,
+            iap_outcome_code(outcome)
+        ));
+    };
+    let normalized = match normalize_submission(request) {
+        Ok(normalized) => normalized,
+        Err(error) => {
+            log_record("err");
+            return Err(error);
+        }
+    };
     let account_tag = match attempt.account_tag {
-        Some(raw) => Some(normalize_account_tag(raw).ok_or_else(invalid_input)?),
+        Some(raw) => match normalize_account_tag(raw) {
+            Some(tag) => Some(tag),
+            None => {
+                log_record("err");
+                return Err(invalid_input());
+            }
+        },
         None => None,
     };
-    let context = validate_pending_context(attempt.context.cloned())?;
+    let context = match validate_pending_context(attempt.context.cloned()) {
+        Ok(context) => context,
+        Err(error) => {
+            log_record("err");
+            return Err(error);
+        }
+    };
     let origin = context
         .as_ref()
         .and_then(|context| context.origin)
@@ -1287,16 +1400,30 @@ pub(crate) fn record_submission_outcome<T>(
     let Some(account_tag) = account_tag else {
         // No logged-in session identity: never create an unowned entry and
         // never mutate or clear inert migrated v0 entries.
+        log_record("unchanged");
         return Ok(PendingStoreUpdate::Unchanged);
     };
-    let origin_key = submission_origin_key(&account_tag, &normalized).ok_or_else(internal)?;
+    let origin_key = match submission_origin_key(&account_tag, &normalized) {
+        Some(key) => key,
+        None => {
+            log_record("err");
+            return Err(internal());
+        }
+    };
     let _guard = pending_lock();
     if pending_wipe_epoch(data_dir) != attempt.wipe_epoch {
         // A full wipe happened while the request was in flight; never
         // resurrect the store for a retired account.
+        log_record("err");
         return Err(internal());
     }
-    let mut store = load_store_locked(data_dir, attempt.now_ms)?;
+    let mut store = match load_store_locked(data_dir, attempt.now_ms) {
+        Ok(store) => store,
+        Err(error) => {
+            log_record("err");
+            return Err(error);
+        }
+    };
     let owner_matches = |entry: &PendingMembershipEntry| {
         entry.account_tag.as_deref() == Some(account_tag.as_str())
             && entry_matches_request(entry, &normalized)
@@ -1309,12 +1436,15 @@ pub(crate) fn record_submission_outcome<T>(
             let cleared_error = store.last_errors.remove(&account_tag).is_some();
             let cleared_origin = store.origins.remove(&origin_key).is_some();
             let update = if removed || cleared_error || cleared_origin {
-                pending_write_locked(
+                if let Err(error) = pending_write_locked(
                     data_dir,
                     &store.entries,
                     &store.last_errors,
                     &store.origins,
-                )?;
+                ) {
+                    log_record("err");
+                    return Err(error);
+                }
                 PendingStoreUpdate::Cleared
             } else {
                 PendingStoreUpdate::Unchanged
@@ -1338,6 +1468,7 @@ pub(crate) fn record_submission_outcome<T>(
                     .filter(|entry| entry.account_tag.is_some())
                     .count();
                 if active_count >= MAX_PENDING_SUBMISSIONS {
+                    log_record("err");
                     return Err(internal());
                 }
                 let kind = context
@@ -1359,12 +1490,15 @@ pub(crate) fn record_submission_outcome<T>(
                 });
             }
             store.origins.insert(origin_key, origin);
-            pending_write_locked(
+            if let Err(error) = pending_write_locked(
                 data_dir,
                 &store.entries,
                 &store.last_errors,
                 &store.origins,
-            )?;
+            ) {
+                log_record("err");
+                return Err(error);
+            }
             PendingStoreUpdate::Staged
         }
         Err(error) => {
@@ -1375,18 +1509,24 @@ pub(crate) fn record_submission_outcome<T>(
             let code = match error.code {
                 ErrorCode::InvalidInput => PendingMembershipLastError::InvalidInput,
                 ErrorCode::MembershipConflict => PendingMembershipLastError::MembershipConflict,
-                _ => return Err(internal()),
+                _ => {
+                    log_record("err");
+                    return Err(internal());
+                }
             };
             let update = if origin == PendingSubmissionOrigin::Auto {
                 // Background auto-drain failures must never become a
                 // user-visible retained error; still clear the pending entry.
                 if removed || cleared_origin {
-                    pending_write_locked(
+                    if let Err(error) = pending_write_locked(
                         data_dir,
                         &store.entries,
                         &store.last_errors,
                         &store.origins,
-                    )?;
+                    ) {
+                        log_record("err");
+                        return Err(error);
+                    }
                     PendingStoreUpdate::Cleared
                 } else {
                     PendingStoreUpdate::Unchanged
@@ -1394,12 +1534,15 @@ pub(crate) fn record_submission_outcome<T>(
             } else {
                 let previous = store.last_errors.insert(account_tag.clone(), code);
                 if removed || previous != Some(code) || cleared_origin {
-                    pending_write_locked(
+                    if let Err(error) = pending_write_locked(
                         data_dir,
                         &store.entries,
                         &store.last_errors,
                         &store.origins,
-                    )?;
+                    ) {
+                        log_record("err");
+                        return Err(error);
+                    }
                     PendingStoreUpdate::Cleared
                 } else {
                     PendingStoreUpdate::Unchanged
@@ -1409,6 +1552,7 @@ pub(crate) fn record_submission_outcome<T>(
         }
     };
     emit_pending_event();
+    log_record(iap_record_label(&update));
     Ok(update)
 }
 
@@ -1466,7 +1610,10 @@ pub(crate) async fn finish_submission(request: &AppStoreVerifyRequest) {
         return;
     };
     if finish_transaction_id(&id, kind).await.is_err() {
+        crate::log::log_line("keel-ios: iap stage=rust_finish_call result=err");
         crate::core::log_warn("membership store transaction finish failed");
+    } else {
+        crate::log::log_line("keel-ios: iap stage=rust_finish_call result=ok");
     }
 }
 
@@ -1572,6 +1719,7 @@ pub(crate) fn emit_pending_event() {
 
 #[cfg(target_os = "ios")]
 extern "C" fn storekit_updates_available() {
+    crate::log::log_line("keel-ios: iap stage=rust_updates_event");
     if let Some(state) = PURCHASES_STATE.get() {
         request_replay(state.clone());
     }
@@ -1697,6 +1845,7 @@ pub(crate) fn request_replay(state: crate::core::CoreState) {
 /// first pass waits the 5 s strategy step (or the server retry floor), not an
 /// immediate event retry.
 pub(crate) fn schedule_replay(state: crate::core::CoreState) {
+    crate::log::log_line("keel-ios: iap stage=rust_replay_schedule");
     REPLAY_CONTROL.schedule();
     start_replay_worker(state);
 }
@@ -1857,6 +2006,17 @@ async fn run_pending_replay_loop(
             if record.is_err() {
                 crate::core::log_warn("membership pending store update failed");
             }
+            let record_label = match &record {
+                Ok(update) => iap_record_label(update),
+                Err(_) => "err",
+            };
+            crate::log::log_line(&format!(
+                "keel-ios: iap stage=rust_replay_submit origin={} outcome={} record={} code={}",
+                iap_origin_label(origin.unwrap_or_default()),
+                iap_outcome_label(&outcome),
+                record_label,
+                iap_outcome_code(&outcome)
+            ));
             if should_finish_submission(&outcome, &record) {
                 finish_submission(&request).await;
             }
@@ -2010,6 +2170,9 @@ pub(crate) async fn submit_appstore_paced(
         .lock()
         .await;
     if !submission_is_live(state, expected_generation, account_tag).await {
+        crate::log::log_line(
+            "keel-ios: iap stage=rust_paced dedupe_hit=false wait_ms=0 generation_ok=false",
+        );
         drop(flight);
         return PacedSubmitOutcome::Superseded;
     }
@@ -2019,12 +2182,16 @@ pub(crate) async fn submit_appstore_paced(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(outcome) = reuse_last_submission(&guard, dedupe_key, requested_at) {
+            crate::log::log_line(
+                "keel-ios: iap stage=rust_paced dedupe_hit=true wait_ms=0 generation_ok=true",
+            );
             drop(guard);
             drop(flight);
             return PacedSubmitOutcome::Done(outcome);
         }
     }
     let key = account_tag.unwrap_or("").to_owned();
+    let mut waited_ms = 0u64;
     loop {
         let now = pacer_now_ms();
         let wait = {
@@ -2037,16 +2204,26 @@ pub(crate) async fn submit_appstore_paced(
         if wait == 0 {
             break;
         }
+        waited_ms = waited_ms.saturating_add(wait);
         tokio::time::sleep(Duration::from_millis(wait)).await;
         if !submission_is_live(state, expected_generation, account_tag).await {
+            crate::log::log_line(&format!(
+                "keel-ios: iap stage=rust_paced dedupe_hit=false wait_ms={waited_ms} generation_ok=false"
+            ));
             drop(flight);
             return PacedSubmitOutcome::Superseded;
         }
     }
     if !submission_is_live(state, expected_generation, account_tag).await {
+        crate::log::log_line(&format!(
+            "keel-ios: iap stage=rust_paced dedupe_hit=false wait_ms={waited_ms} generation_ok=false"
+        ));
         drop(flight);
         return PacedSubmitOutcome::Superseded;
     }
+    crate::log::log_line(&format!(
+        "keel-ios: iap stage=rust_paced dedupe_hit=false wait_ms={waited_ms} generation_ok=true"
+    ));
     {
         let mut map = SUBMISSION_PACER
             .get_or_init(|| Mutex::new(HashMap::new()))
@@ -2055,6 +2232,16 @@ pub(crate) async fn submit_appstore_paced(
         pacer_record_post(map.entry(key.clone()).or_default(), pacer_now_ms());
     }
     let outcome = state.membership_submit_appstore(request).await;
+    let (outcome_code, retry_ms) = match &outcome {
+        Ok(_) => ("OK", 0),
+        Err(error) => (
+            error.code.as_str(),
+            effective_retry_after_ms(error).unwrap_or(0),
+        ),
+    };
+    crate::log::log_line(&format!(
+        "keel-ios: iap stage=rust_http_outcome code={outcome_code} retry_ms={retry_ms}"
+    ));
     if let Err(error) = &outcome {
         if error.code == ErrorCode::RateLimited {
             let retry_after_ms =
@@ -4923,6 +5110,318 @@ mod tests {
             CommandError::new(ErrorCode::Network),
         );
         assert_eq!(overflow.unwrap_err().code, ErrorCode::Internal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn superseded_same_account_and_epoch_stages_manual_retryable_pending() {
+        let dir = temp_data_dir("superseded-same");
+        let tag = test_tag('a');
+        let req = request(Some("tx-superseded"), None);
+        let ctx = PendingMembershipContext {
+            kind: PendingMembershipKind::Purchase,
+            product_id: Some(DEFAULT_ANNUAL_PRODUCT_ID.to_owned()),
+            from_entitlement: Some(FromEntitlement::Free),
+            origin: Some(PendingSubmissionOrigin::Manual),
+        };
+        let epoch = pending_wipe_epoch(&dir);
+        let now_ms = 1_700_000_000_000u64;
+        let decision = record_superseded_submission(
+            Some(&dir),
+            &req,
+            Some(&tag),
+            Some(&tag),
+            Some(&ctx),
+            now_ms,
+            epoch,
+        );
+        let (outcome, record) = match decision {
+            SupersededDecision::Recorded { outcome, record } => (outcome, record),
+            SupersededDecision::FailClosed => panic!("expected recorded"),
+        };
+        assert_eq!(outcome.code, ErrorCode::VaultLocked);
+        assert!(submission_is_retryable(&outcome));
+        assert_eq!(record.unwrap(), PendingStoreUpdate::Staged);
+        let outcome_result: Result<(), CommandError> = Err(outcome.clone());
+        assert!(should_finish_submission(
+            &outcome_result,
+            &Ok(PendingStoreUpdate::Staged)
+        ));
+        let entries = pending_list_at(&dir, now_ms).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].transaction_id.as_deref(), Some("tx-superseded"));
+        assert_eq!(entries[0].account_tag.as_deref(), Some(tag.as_str()));
+        assert_eq!(entries[0].kind, PendingMembershipKind::Purchase);
+        assert_eq!(
+            entries[0].product_id.as_deref(),
+            Some(DEFAULT_ANNUAL_PRODUCT_ID)
+        );
+        assert_eq!(entries[0].from_entitlement, Some(FromEntitlement::Free));
+        let items = pending_list_for_account(&dir, &tag, now_ms).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].origin, Some(PendingSubmissionOrigin::Manual));
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert!(summary.pending);
+        assert_eq!(summary.count, 1);
+        assert_eq!(summary.last_error, None);
+
+        // Repeating the superseded outcome updates the same entry, never
+        // duplicating it, and re-stages the manual origin.
+        let later_ms = now_ms + 5_000;
+        let decision2 = record_superseded_submission(
+            Some(&dir),
+            &req,
+            Some(&tag),
+            Some(&tag),
+            Some(&ctx),
+            later_ms,
+            epoch,
+        );
+        assert!(matches!(
+            decision2,
+            SupersededDecision::Recorded {
+                record: Ok(PendingStoreUpdate::Staged),
+                ..
+            }
+        ));
+        let entries = pending_list_at(&dir, later_ms).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].last_attempt_at, later_ms);
+
+        // A manual replay keeps manual semantics: a permanent 400 clears the
+        // entry and retains INVALID_INPUT as lastError for the UI.
+        let items = pending_list_for_account(&dir, &tag, later_ms).unwrap();
+        assert_eq!(items.len(), 1);
+        let replay_ctx = replay_context_for_origin(&items[0].entry, items[0].origin);
+        assert!(replay_ctx.is_none());
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &req,
+                Some(&tag),
+                replay_ctx.as_ref(),
+                later_ms + 1_000,
+                ErrorCode::InvalidInput,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        assert!(pending_list_at(&dir, later_ms + 1_000).unwrap().is_empty());
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert!(!summary.pending);
+        assert_eq!(summary.last_error, Some(PendingMembershipLastError::InvalidInput));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn superseded_auto_origin_replay_permanent_keeps_last_error_silent() {
+        let dir = temp_data_dir("superseded-auto");
+        let tag = test_tag('a');
+        let req = request(Some("tx-auto-superseded"), None);
+        let ctx = PendingMembershipContext {
+            kind: PendingMembershipKind::Purchase,
+            product_id: None,
+            from_entitlement: Some(FromEntitlement::Free),
+            origin: Some(PendingSubmissionOrigin::Auto),
+        };
+        let epoch = pending_wipe_epoch(&dir);
+        let decision = record_superseded_submission(
+            Some(&dir),
+            &req,
+            Some(&tag),
+            Some(&tag),
+            Some(&ctx),
+            1_000,
+            epoch,
+        );
+        assert!(matches!(
+            decision,
+            SupersededDecision::Recorded {
+                record: Ok(PendingStoreUpdate::Staged),
+                ..
+            }
+        ));
+        let items = pending_list_for_account(&dir, &tag, 1_000).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].origin, Some(PendingSubmissionOrigin::Auto));
+        let replay_ctx = replay_context_for_origin(&items[0].entry, items[0].origin).unwrap();
+        assert_eq!(replay_ctx.origin, Some(PendingSubmissionOrigin::Auto));
+        assert_eq!(
+            record_permanent_with_context(
+                &dir,
+                &req,
+                Some(&tag),
+                Some(&replay_ctx),
+                2_000,
+                ErrorCode::InvalidInput,
+            )
+            .unwrap(),
+            PendingStoreUpdate::Cleared
+        );
+        let summary = pending_membership_summary(&dir, Some(&tag)).unwrap();
+        assert!(!summary.pending);
+        assert_eq!(summary.last_error, None, "D46 auto permanent stays silent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn superseded_fails_closed_for_account_change_logout_missing_tag_or_epoch() {
+        let dir = temp_data_dir("superseded-faq");
+        let tag = test_tag('a');
+        let other_tag = test_tag('b');
+        let req = request(Some("tx-fc"), None);
+        let ctx = pending_context(Some(PendingSubmissionOrigin::Manual));
+        let epoch = pending_wipe_epoch(&dir);
+        for (name, captured, current) in [
+            ("missing-captured", None, Some(tag.as_str())),
+            ("missing-captured-and-current", None, None),
+            ("logged-out", Some(tag.as_str()), None),
+            ("account-changed", Some(tag.as_str()), Some(other_tag.as_str())),
+        ] {
+            let decision = record_superseded_submission(
+                Some(&dir),
+                &req,
+                captured,
+                current,
+                Some(&ctx),
+                1_000,
+                epoch,
+            );
+            assert!(
+                matches!(decision, SupersededDecision::FailClosed),
+                "{name}"
+            );
+            assert!(
+                !pending_path(&dir).exists(),
+                "{name}: fail-closed must not create the store"
+            );
+        }
+        // Missing data_dir is fail-closed too.
+        assert!(matches!(
+            record_superseded_submission(
+                None,
+                &req,
+                Some(&tag),
+                Some(&tag),
+                Some(&ctx),
+                1_000,
+                epoch
+            ),
+            SupersededDecision::FailClosed
+        ));
+
+        // A wipe epoch change (clear_pending_store bumps the epoch) is
+        // fail-closed: no store write and no finish.
+        clear_pending_store(&dir).unwrap();
+        let stale_epoch = record_superseded_submission(
+            Some(&dir),
+            &req,
+            Some(&tag),
+            Some(&tag),
+            Some(&ctx),
+            1_000,
+            epoch,
+        );
+        assert!(matches!(stale_epoch, SupersededDecision::FailClosed));
+        assert!(!pending_path(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn superseded_store_failure_or_full_cap_does_not_finish() {
+        let ctx = pending_context(Some(PendingSubmissionOrigin::Manual));
+        let tag = test_tag('a');
+
+        // Cap 32: a 33rd distinct transaction fails to stage and must not finish.
+        let dir = temp_data_dir("superseded-cap");
+        let epoch = pending_wipe_epoch(&dir);
+        for index in 0..MAX_PENDING_SUBMISSIONS {
+            let req = request(Some(&format!("tx-full-{index}")), None);
+            assert!(record_retryable(
+                &dir,
+                &req,
+                Some(&tag),
+                Some(&ctx),
+                1_000,
+                CommandError::new(ErrorCode::Network),
+            )
+            .unwrap());
+        }
+        let overflow = request(Some("tx-overflow"), None);
+        let decision = record_superseded_submission(
+            Some(&dir),
+            &overflow,
+            Some(&tag),
+            Some(&tag),
+            Some(&ctx),
+            2_000,
+            epoch,
+        );
+        let (outcome, record) = match decision {
+            SupersededDecision::Recorded { outcome, record } => (outcome, record),
+            SupersededDecision::FailClosed => panic!("expected recorded path"),
+        };
+        assert!(record.is_err());
+        let outcome_result: Result<(), CommandError> = Err(outcome);
+        assert!(!should_finish_submission(&outcome_result, &record));
+        assert_eq!(
+            pending_list_at(&dir, 2_000).unwrap().len(),
+            MAX_PENDING_SUBMISSIONS
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Write failure: the record errors and the transaction stays unfinished.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = temp_data_dir("superseded-write-fail");
+            let epoch = pending_wipe_epoch(&dir);
+            let secure = pending_path(&dir).parent().unwrap().to_path_buf();
+            std::fs::create_dir_all(&secure).unwrap();
+            std::fs::set_permissions(&secure, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let req = request(Some("tx-write-fail"), None);
+            let decision = record_superseded_submission(
+                Some(&dir),
+                &req,
+                Some(&tag),
+                Some(&tag),
+                Some(&ctx),
+                1_000,
+                epoch,
+            );
+            std::fs::set_permissions(&secure, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let (outcome, record) = match decision {
+                SupersededDecision::Recorded { outcome, record } => (outcome, record),
+                SupersededDecision::FailClosed => panic!("expected recorded path"),
+            };
+            assert!(record.is_err());
+            let outcome_result: Result<(), CommandError> = Err(outcome);
+            assert!(!should_finish_submission(&outcome_result, &record));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // Invalid transaction id: recording fails, nothing is written and the
+        // transaction must not be finished.
+        let dir = temp_data_dir("superseded-invalid-id");
+        let epoch = pending_wipe_epoch(&dir);
+        let invalid = request(None, None);
+        let decision = record_superseded_submission(
+            Some(&dir),
+            &invalid,
+            Some(&tag),
+            Some(&tag),
+            Some(&ctx),
+            1_000,
+            epoch,
+        );
+        let (outcome, record) = match decision {
+            SupersededDecision::Recorded { outcome, record } => (outcome, record),
+            SupersededDecision::FailClosed => panic!("expected recorded path"),
+        };
+        assert!(record.is_err());
+        let outcome_result: Result<(), CommandError> = Err(outcome);
+        assert!(!should_finish_submission(&outcome_result, &record));
+        assert!(!pending_path(&dir).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import type { SessionStatus } from "@keel/contracts";
 
+import { isSessionEndedCode } from "./sessionAutoLogin.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -68,4 +69,93 @@ export async function refreshSessionView(
 
 export function useSessionView(): SessionView {
   return useSyncExternalStore(subscribeSessionView, getSessionView, getSessionView);
+}
+
+export type SessionInvalidationReason = "replaced" | "expired" | "again";
+
+export interface SessionInvalidation {
+  closeCode: 4401 | 4403 | 4409;
+  reason: SessionInvalidationReason;
+}
+
+const TERMINAL_CODES = [4401, 4403, 4409] as const;
+type TerminalCode = (typeof TERMINAL_CODES)[number];
+
+let invalidation: SessionInvalidation | null = null;
+let invalidationEpoch = 0;
+let reloginSucceeded = false;
+const invalidationListeners = new Set<() => void>();
+
+function emitInvalidation(): void {
+  for (const listener of [...invalidationListeners]) {
+    listener();
+  }
+}
+
+/**
+ * The global fail-closed gate state. Only a terminal WS close (4401/4403/4409)
+ * sets it; an explicit logout, erase or ordinary lock must never reach here.
+ * Every terminal event and every exit bumps the epoch so an in-flight relogin
+ * can detect a second 4409 or an intervening erase.
+ */
+export function markSessionInvalidated(closeCode: number | null | undefined): void {
+  if (!isSessionEndedCode(closeCode)) {
+    return;
+  }
+  const code = TERMINAL_CODES.includes(closeCode as TerminalCode)
+    ? (closeCode as TerminalCode)
+    : 4401;
+  invalidationEpoch += 1;
+  if (invalidation !== null) {
+    return;
+  }
+  const reason: SessionInvalidationReason =
+    reloginSucceeded && code === 4409
+      ? "again"
+      : code === 4409
+        ? "replaced"
+        : "expired";
+  reloginSucceeded = false;
+  invalidation = { closeCode: code, reason };
+  emitInvalidation();
+}
+
+/** Success is the only relogin exit; erase/new-vault clears without arming "again". */
+export function clearSessionInvalidation(options?: {
+  reloginSucceeded?: boolean;
+}): void {
+  reloginSucceeded = options?.reloginSucceeded === true;
+  if (invalidation === null) {
+    return;
+  }
+  invalidationEpoch += 1;
+  invalidation = null;
+  emitInvalidation();
+}
+
+export function getSessionInvalidation(): SessionInvalidation | null {
+  return invalidation;
+}
+
+export function isSessionInvalidated(): boolean {
+  return invalidation !== null;
+}
+
+export function getSessionInvalidationEpoch(): number {
+  return invalidationEpoch;
+}
+
+export function subscribeSessionInvalidation(listener: () => void): () => void {
+  invalidationListeners.add(listener);
+  return () => {
+    invalidationListeners.delete(listener);
+  };
+}
+
+export function useSessionInvalidation(): SessionInvalidation | null {
+  return useSyncExternalStore(
+    subscribeSessionInvalidation,
+    getSessionInvalidation,
+    getSessionInvalidation,
+  );
 }

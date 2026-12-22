@@ -21,7 +21,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
+
+use crate::core::CoreState;
 
 /// Whether the shared UI last asked for the gesture. Starts disabled.
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -64,7 +66,10 @@ pub fn reset_for_new_document(app: &AppHandle) {
 
 /// Tauri command behind `PlatformAdapter.setEdgeSwipeBackEnabled`.
 #[tauri::command]
-pub fn edge_swipe_back_set(app: AppHandle, enabled: bool) {
+pub fn edge_swipe_back_set(app: AppHandle, enabled: bool, state: State<'_, CoreState>) {
+    if state.command_blocked("edge_swipe_back_set") {
+        return;
+    }
     set_enabled(&app, enabled);
 }
 

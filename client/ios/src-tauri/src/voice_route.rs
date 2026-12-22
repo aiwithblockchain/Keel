@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::core::CoreState;
 
 pub const VOICE_ROUTE_EVENT: &str = "voice-route-event";
 const SILENT_VOLUME_THRESHOLD: f32 = 0.01;
@@ -1413,6 +1415,12 @@ pub fn suspend_for_background() {
 
 #[tauri::command]
 pub async fn voice_route_capabilities(app: AppHandle) -> VoiceRouteCapabilities {
+    if app
+        .state::<CoreState>()
+        .command_blocked("voice_route_capabilities")
+    {
+        return unsupported_capabilities();
+    }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || capabilities(&app))
         .await
@@ -1421,17 +1429,27 @@ pub async fn voice_route_capabilities(app: AppHandle) -> VoiceRouteCapabilities 
 
 #[tauri::command]
 pub async fn voice_route_set_route(app: AppHandle, route: String) -> bool {
+    if app
+        .state::<CoreState>()
+        .command_blocked("voice_route_set_route")
+    {
+        return false;
+    }
     let entry_generation = capture_route_generation();
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        set_route(&app, &route, entry_generation)
-    })
-    .await
-    .unwrap_or(false)
+    tauri::async_runtime::spawn_blocking(move || set_route(&app, &route, entry_generation))
+        .await
+        .unwrap_or(false)
 }
 
 #[tauri::command]
 pub async fn voice_route_set_proximity(app: AppHandle, active: bool) {
+    if app
+        .state::<CoreState>()
+        .command_blocked("voice_route_set_proximity")
+    {
+        return;
+    }
     let entry_generation = capture_route_generation();
     let app = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -1442,6 +1460,12 @@ pub async fn voice_route_set_proximity(app: AppHandle, active: bool) {
 
 #[tauri::command]
 pub async fn voice_route_release(app: AppHandle) {
+    if app
+        .state::<CoreState>()
+        .command_blocked("voice_route_release")
+    {
+        return;
+    }
     bump_route_generation();
     let app = app.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || release(&app)).await;

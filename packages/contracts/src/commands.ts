@@ -76,6 +76,7 @@ export const COMMANDS = {
   reportSubmit: "report_submit",
 
   accountDelete: "account_delete",
+  accountDeleteStatus: "account_delete_status",
 } as const;
 
 export type CommandName = (typeof COMMANDS)[keyof typeof COMMANDS];

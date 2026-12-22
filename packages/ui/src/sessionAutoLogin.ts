@@ -9,8 +9,11 @@
  * cannot race two logins.
  */
 
-export function shouldAutoLogin(input: { loggedIn: boolean }): boolean {
-  return !input.loggedIn;
+export function shouldAutoLogin(input: {
+  loggedIn: boolean;
+  sessionInvalidated?: boolean;
+}): boolean {
+  return !input.loggedIn && input.sessionInvalidated !== true;
 }
 
 /**
@@ -37,14 +40,22 @@ export interface AutoLoginStatus {
 
 export type AutoLoginOutcome =
   | { outcome: "signed-in"; status: AutoLoginStatus }
-  | { outcome: "failed"; code?: string; retryAfterMs?: number };
+  | { outcome: "failed"; code?: string; retryAfterMs?: number }
+  | { outcome: "ended" };
 
 /** Signs in a logged-out session; success carries the status, failure a code. */
 export async function autoLoginIfNeeded(args: {
   status: () => Promise<AutoLoginStatus>;
   login: () => Promise<AutoLoginStatus>;
+  isSessionInvalidated?: () => boolean;
 }): Promise<AutoLoginOutcome> {
+  if (args.isSessionInvalidated?.() === true) {
+    return { outcome: "ended" };
+  }
   const current = await args.status();
+  if (args.isSessionInvalidated?.() === true) {
+    return { outcome: "ended" };
+  }
   if (!shouldAutoLogin({ loggedIn: current.loggedIn })) {
     return { outcome: "signed-in", status: current };
   }
@@ -101,6 +112,17 @@ export function rateLimitClock(remainingMs: number): string {
   const minutes = Math.floor(total / 60);
   const seconds = total % 60;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+/** The login rate-limit wait survives screen remounts in this process. */
+let loginCooldownUntilMemory: number | null = null;
+
+export function readLoginCooldownUntil(): number | null {
+  return loginCooldownUntilMemory;
+}
+
+export function rememberLoginCooldownUntil(until: number | null): void {
+  loginCooldownUntilMemory = until;
 }
 
 /** Concurrent callers share one promise; a settled call can run again. */

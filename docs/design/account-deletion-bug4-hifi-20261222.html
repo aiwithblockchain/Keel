@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 删除账号页交互整改高保真（Bug 4 · 2026-12-22）</title>
+<style>
+  :root {
+    --bg: #0B1220;
+    --surface: #111C2E;
+    --surface-2: #16243A;
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --text: #E9F4F2;
+    --text-body: #C5D6D6;
+    --text-muted: #8FA6AD;
+    --text-faint: #70878E;
+    --signal: #5EEAD4;
+    --signal-ink: #08251F;
+    --signal-soft: rgba(94, 234, 212, 0.12);
+    --signal-line: rgba(94, 234, 212, 0.38);
+    --danger: #F87171;
+    --danger-solid: #F87171;
+    --on-danger: #0B1220;
+    --danger-ink: #FECACA;
+    --danger-bg: rgba(248, 113, 113, 0.13);
+    --danger-line: rgba(248, 113, 113, 0.36);
+    --scrim: rgba(11, 18, 32, 0.76);
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+    --focus: #5EEAD4;
+  }
+  html[data-theme="light"] {
+    --bg: #F4F8F7;
+    --surface: #FFFFFF;
+    --surface-2: #EEF5F4;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.22);
+    --text: #0B1220;
+    --text-body: #33464E;
+    --text-muted: #5E737A;
+    --text-faint: #6C7E85;
+    --signal: #14B8A6;
+    --signal-ink: #FFFFFF;
+    --signal-soft: rgba(20, 184, 166, 0.10);
+    --signal-line: rgba(11, 110, 102, 0.36);
+    --danger: #B42318;
+    --danger-solid: #B42318;
+    --on-danger: #FFFFFF;
+    --danger-ink: #8F1C13;
+    --danger-bg: #FDECEA;
+    --danger-line: rgba(180, 35, 24, 0.34);
+    --scrim: rgba(11, 18, 32, 0.42);
+    --shadow: 0 20px 60px rgba(11, 18, 32, 0.18);
+    --focus: #0B6E66;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  html[data-lang="zh"] .en { display: none; }
+  html[data-lang="en"] .zh { display: none; }
+  header {
+    position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px);
+  }
+  header strong { font-size: 14px; }
+  header .meta { font-size: 12px; color: var(--text-muted); margin-right: auto; }
+  .group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+  .group button, .state-tabs button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 999px; padding: 6px 11px; font: inherit; font-size: 12px; cursor: pointer; min-height: 34px;
+  }
+  .group button[aria-pressed="true"], .state-tabs button[aria-selected="true"] {
+    border-color: var(--signal); color: var(--signal); background: var(--signal-soft); font-weight: 650;
+  }
+  .toolbar { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
+  .hero h1 { margin: 0 0 10px; font-size: 32px; line-height: 1.2; letter-spacing: -0.01em; }
+  .hero p { margin: 0; max-width: 900px; color: var(--text-body); font-size: 14px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .pill { border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; font-size: 11px; color: var(--text-muted); }
+  .pill.signal { border-color: var(--signal-line); color: var(--signal); background: var(--signal-soft); }
+  .pill.danger { border-color: var(--danger-line); color: var(--danger-ink); background: var(--danger-bg); }
+  .state-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0; }
+  .layout { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 30px; align-items: start; }
+  @media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .mock-badge { font-size: 11px; color: var(--text-muted); border: 1px dashed var(--line-strong); border-radius: 999px; padding: 4px 10px; }
+  .phone {
+    width: 392px; max-width: 100%; border-radius: 46px; padding: 9px;
+    background: linear-gradient(160deg, color-mix(in srgb, var(--surface) 72%, var(--text) 8%), var(--surface));
+    border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .screen { width: 100%; height: 844px; background: var(--bg); border-radius: 37px; overflow: hidden; position: relative; display: flex; flex-direction: column; }
+  .statusbar { height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 12px; font-weight: 650; }
+  .statusbar .island { width: 92px; height: 24px; background: #05070d; border-radius: 999px; }
+  html[data-theme="light"] .statusbar .island { background: #0B1220; }
+  .status-right { display: flex; align-items: center; gap: 6px; color: var(--text-muted); }
+  .status-right .bars { display: flex; align-items: flex-end; gap: 2px; height: 10px; }
+  .status-right .bars i { display: block; width: 2.5px; background: currentColor; border-radius: 1px; }
+  .status-right .bars i:nth-child(1) { height: 4px; } .status-right .bars i:nth-child(2) { height: 6px; }
+  .status-right .bars i:nth-child(3) { height: 8px; } .status-right .bars i:nth-child(4) { height: 10px; }
+  .status-right .batt { width: 20px; height: 10px; border: 1px solid currentColor; border-radius: 3px; padding: 1px; }
+  .status-right .batt i { display: block; width: 70%; height: 100%; background: currentColor; border-radius: 1px; }
+  .page-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 4px 16px 12px; border-bottom: 1px solid var(--line); }
+  .back { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 12px; color: var(--text-body); }
+  .back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .page-head h1 { margin: 0; font-size: 18px; font-weight: 700; }
+  .content { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 24px; }
+  .consequences { margin: 0 0 14px; padding-left: 19px; display: flex; flex-direction: column; gap: 5px; color: var(--text-muted); font-size: 14px; }
+  .offline-note { margin: 0 0 10px; font-size: 12px; color: var(--text-muted); }
+  .account-choice { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  .account-choice legend { padding: 0; margin-bottom: 8px; color: var(--text-muted); font-size: 12px; font-weight: 600; }
+  .account-radio {
+    display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 14px 16px;
+    border: 1.5px solid var(--line); border-radius: 14px; background: var(--surface); cursor: pointer;
+    transition: border-color .15s ease, background-color .15s ease;
+  }
+  .account-radio input[type="radio"] {
+    -webkit-appearance: none; appearance: none; flex: 0 0 auto; width: 26px; height: 26px; margin: 0; padding: 0;
+    border: 2px solid var(--line-strong); border-radius: 50%; background: var(--surface); position: relative;
+  }
+  .account-radio input[type="radio"]::after {
+    content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--signal);
+    transform: scale(0); transition: transform .12s ease;
+  }
+  .account-radio input[type="radio"]:checked { border-color: var(--signal); }
+  .account-radio input[type="radio"]:checked::after { transform: scale(1); }
+  .account-radio input[type="radio"]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .account-radio.selected { border-color: var(--signal); background: var(--signal-soft); }
+  .account-radio-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .account-radio-title { font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--text); }
+  .account-radio .hint { font-size: 12px; line-height: 1.4; color: var(--text-muted); }
+  .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+  .field label { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+  .field input { width: 100%; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); padding: 12px 13px; color: var(--text); font: inherit; font-size: 16px; }
+  .understand { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; color: var(--text); margin: 4px 0 16px; }
+  .understand input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--signal); }
+  .actions { display: flex; flex-direction: column; gap: 10px; }
+  .btn {
+    width: 100%; min-height: 48px; border-radius: 13px; border: 1px solid var(--line-strong);
+    background: var(--surface); color: var(--text); font: inherit; font-size: 14px; font-weight: 650;
+  }
+  .btn.primary { background: var(--signal); color: var(--signal-ink); border-color: var(--signal); }
+  .btn.secondary { background: transparent; }
+  .btn.danger { background: var(--danger-solid); color: var(--on-danger); border-color: var(--danger-solid); }
+  .btn:disabled { opacity: .45; }
+  .btn.focus-ring { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .home-indicator { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); width: 126px; height: 4px; border-radius: 999px; background: var(--text); opacity: .36; }
+  .sheet-wrap { position: absolute; inset: 0; z-index: 8; display: none; align-items: flex-end; background: var(--scrim); }
+  .screen[data-state="prompt"] .prompt-backdrop,
+  .screen[data-state="prompt-failed"] .prompt-backdrop,
+  .screen[data-state="confirm-local"] .confirm-backdrop,
+  .screen[data-state="confirm-server"] .confirm-backdrop { display: flex; }
+  .sheet {
+    width: 100%; background: var(--surface); border: 1px solid var(--line-strong); border-bottom: 0;
+    border-radius: 22px 22px 0 0; padding: 8px 16px calc(26px + 12px); box-shadow: 0 -18px 50px rgba(0,0,0,.28);
+    animation: sheet-up .2s ease-out;
+  }
+  @keyframes sheet-up { from { transform: translateY(14px); opacity: .7; } to { transform: none; opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .sheet, .account-radio, .account-radio input[type="radio"]::after { animation: none; transition: none; } }
+  .handle { width: 36px; height: 4px; border-radius: 999px; background: var(--line-strong); margin: 0 auto 12px; }
+  .sheet h2 { margin: 0 0 8px; font-size: 16px; line-height: 1.35; }
+  .sheet p { margin: 0 0 14px; font-size: 13px; color: var(--text-body); }
+  .sheet p.error { color: var(--danger-ink); font-size: 12px; margin-top: -6px; }
+  .scope-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 650; border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; color: var(--text-muted); margin-bottom: 10px; }
+  .sheet-actions { display: flex; flex-direction: column; gap: 9px; }
+  .spec-panel { display: flex; flex-direction: column; gap: 14px; }
+  .rule-card { border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; background: color-mix(in srgb, var(--surface) 72%, transparent); }
+  .rule-card h3 { margin: 0 0 8px; font-size: 14px; }
+  .rule-card p, .rule-card li { font-size: 12.5px; color: var(--text-body); }
+  .rule-card p { margin: 0 0 6px; }
+  .rule-card ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+  .rule-card code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
+  .rule-card.state-note { border-color: var(--signal-line); background: var(--signal-soft); }
+  .rule-card.state-note h3 { color: var(--signal); }
+  .flow { display: grid; grid-template-columns: 1fr; gap: 7px; margin-top: 8px; }
+  .flow-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-body); }
+  .flow-key { min-width: 92px; border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font-size: 11px; color: var(--text-muted); text-align: center; background: var(--surface-2); }
+  footer { margin-top: 36px; font-size: 11px; color: var(--text-faint); }
+</style>
+</head>
+<body>
+<header>
+  <strong>Keel · 删除账号页交互整改</strong>
+  <span class="meta"><span class="zh">Bug 4 · 高保真 · 2026-12-22 · 390×844 · 不含实现代码</span><span class="en">Bug 4 · hi-fi · 2026-12-22 · 390×844 · no implementation code</span></span>
+  <div class="toolbar">
+    <div class="group" role="group" aria-label="主题 / Theme">
+      <span><span class="zh">主题</span><span class="en">Theme</span></span>
+      <button type="button" data-set-theme="dark" aria-pressed="true"><span class="zh">深色</span><span class="en">Dark</span></button>
+      <button type="button" data-set-theme="light" aria-pressed="false"><span class="zh">浅色</span><span class="en">Light</span></button>
+    </div>
+    <div class="group" role="group" aria-label="语言 / Language">
+      <span><span class="zh">语言</span><span class="en">Lang</span></span>
+      <button type="button" data-set-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">精简页面，放大选择；订阅提示只在点击删除时出现</span><span class="en">Less copy, larger choices; the subscription prompt appears only on delete tap</span></h1>
+    <p><span class="zh">删除范围从看不清的小选项改为整行大卡片；常驻订阅管理卡与长段商店路径全部移除。选择服务端范围时，只有点击底部真正删除按钮才弹出简单提示：「管理订阅」停止删除并跳转系统订阅管理；「不去」继续最终确认与既有安全门禁。</span><span class="en">The scope choice becomes two large row cards; the persistent subscription card and long store paths are removed. With server scope, tapping the real delete button first shows a simple prompt: Manage subscription stops deletion and opens system subscription settings; Not now continues to final confirmation and the existing safety gates.</span></p>
+    <div class="pills">
+      <span class="pill signal"><span class="zh">两个 68px 大单选卡片 · 26px 单选圈</span><span class="en">Two 68px choice cards · 26px radio</span></span>
+      <span class="pill"><span class="zh">密码 + 勾选 + 最终确认不削弱</span><span class="en">Password + check + final confirm intact</span></span>
+      <span class="pill danger"><span class="zh">仅点击删除按钮才弹订阅提示</span><span class="en">Subscription prompt only on delete tap</span></span>
+    </div>
+  </section>
+
+  <h2 class="section-title"><span class="zh">交互状态（点击切换）</span><span class="en">Interaction states</span></h2>
+  <div class="state-tabs" role="tablist" aria-label="状态 / State">
+    <button type="button" role="tab" data-set-state="form-server" aria-selected="true"><span class="zh">表单 · 服务端范围</span><span class="en">Form · server scope</span></button>
+    <button type="button" role="tab" data-set-state="form-local" aria-selected="false"><span class="zh">表单 · 本机范围</span><span class="en">Form · local scope</span></button>
+    <button type="button" role="tab" data-set-state="offline" aria-selected="false"><span class="zh">离线提示</span><span class="en">Offline note</span></button>
+    <button type="button" role="tab" data-set-state="prompt" aria-selected="false"><span class="zh">点击删除 · 订阅提示</span><span class="en">Delete tap · prompt</span></button>
+    <button type="button" role="tab" data-set-state="prompt-failed" aria-selected="false"><span class="zh">订阅提示 · 打开失败</span><span class="en">Prompt · open failed</span></button>
+    <button type="button" role="tab" data-set-state="confirm-server" aria-selected="false"><span class="zh">最终确认 · 服务端</span><span class="en">Confirm · server</span></button>
+    <button type="button" role="tab" data-set-state="confirm-local" aria-selected="false"><span class="zh">最终确认 · 本机</span><span class="en">Confirm · local</span></button>
+  </div>
+
+  <div class="layout">
+    <div class="phone-wrap">
+      <span class="mock-badge"><span class="zh">示意界面 · 不含真实数据</span><span class="en">Illustrative UI · no real data</span></span>
+      <div class="phone">
+        <div class="screen" id="screen" data-state="form-server">
+          <div class="statusbar">
+            <span>14:20</span><span class="island" aria-hidden="true"></span>
+            <span class="status-right" aria-hidden="true"><span class="bars"><i></i><i></i><i></i><i></i></span><span class="batt"><i></i></span></span>
+          </div>
+          <div class="page-head">
+            <span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span>
+            <h1><span class="zh">删除账号</span><span class="en">Delete account</span></h1>
+          </div>
+          <div class="content">
+            <ul class="consequences">
+              <li><span class="zh">本机密钥、钱包、聊天与本地数据将被删除。</span><span class="en">Keys, wallet, chats and local data on this device will be deleted.</span></li>
+              <li><span class="zh">此操作不可恢复，只能通过助记词重新导入。</span><span class="en">This can’t be undone. The only way back is importing your recovery phrase.</span></li>
+              <li><span class="zh">删除不会取消商店自动续订；如需取消，请到 App Store / Google Play 操作。</span><span class="en">Deleting won’t cancel store auto-renewal; cancel it in the App Store or Google Play.</span></li>
+            </ul>
+            <p class="offline-note" id="offlineNote" hidden><span class="zh">当前离线，仅可删除本机数据。</span><span class="en">Offline — only local deletion is available.</span></p>
+            <fieldset class="account-choice">
+              <legend><span class="zh">删除范围</span><span class="en">What to delete</span></legend>
+              <label class="account-radio" id="localCard">
+                <input type="radio" name="scope-demo" id="localRadio">
+                <span class="account-radio-copy">
+                  <span class="account-radio-title"><span class="zh">仅删除本机数据</span><span class="en">Delete from this device only</span></span>
+                  <span class="hint"><span class="zh">保留服务端账号与会员</span><span class="en">Keeps your server account and membership</span></span>
+                </span>
+              </label>
+              <label class="account-radio selected" id="serverCard">
+                <input type="radio" name="scope-demo" id="serverRadio" checked>
+                <span class="account-radio-copy">
+                  <span class="account-radio-title"><span class="zh">同时删除服务端账号</span><span class="en">Also delete my server account</span></span>
+                  <span class="hint"><span class="zh">含会员与订阅绑定；删除前会提示管理订阅</span><span class="en">Includes membership and subscription binding; prompts to manage subscription first</span></span>
+                </span>
+              </label>
+            </fieldset>
+            <p class="offline-note" id="offlineServerNote" hidden><span class="zh">当前离线，联网后才能删除服务端账号。</span><span class="en">Offline — reconnect to delete the server account.</span></p>
+            <div class="field">
+              <label for="pw"><span class="zh">密码</span><span class="en">Password</span></label>
+              <input id="pw" type="password" placeholder="••••••••" readonly>
+            </div>
+            <label class="understand">
+              <input type="checkbox" id="understood" checked>
+              <span id="understandText"><span class="zh">我明白服务端账号删除后不可恢复，且不会取消自动续订。</span><span class="en">I understand server account deletion can’t be undone and doesn’t cancel auto-renewal.</span></span>
+            </label>
+            <div class="actions">
+              <button class="btn primary" type="button" id="deleteBtn"><span class="zh">删除账号</span><span class="en">Delete account</span></button>
+              <button class="btn secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+            </div>
+          </div>
+          <div class="sheet-wrap prompt-backdrop" role="dialog" aria-modal="true" aria-labelledby="promptTitle">
+            <div class="sheet">
+              <div class="handle" aria-hidden="true"></div>
+              <h2 id="promptTitle"><span class="zh">要管理订阅吗？</span><span class="en">Manage your subscription first?</span></h2>
+              <p><span class="zh">删除账号不会取消自动续订。你可以先前往系统订阅管理取消。</span><span class="en">Deleting your account won’t cancel auto-renewal. You can manage or cancel it in the system subscription settings first.</span></p>
+              <p class="error" id="promptError" hidden><span class="zh">无法打开订阅管理，请在系统设置中取消。</span><span class="en">Couldn’t open subscription settings. Cancel in your system settings.</span></p>
+              <div class="sheet-actions">
+                <button class="btn primary" type="button" id="promptManage"><span class="zh">管理订阅</span><span class="en">Manage subscription</span></button>
+                <button class="btn secondary" type="button"><span class="zh">不去</span><span class="en">Not now</span></button>
+              </div>
+            </div>
+          </div>
+          <div class="sheet-wrap confirm-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+            <div class="sheet">
+              <div class="handle" aria-hidden="true"></div>
+              <h2 id="confirmTitle"><span class="zh">确认删除账号？</span><span class="en">Delete this account?</span></h2>
+              <span class="scope-tag" id="confirmScope"><span class="zh">删除账号</span><span class="en">Delete account</span></span>
+              <p id="confirmBody"><span class="zh">服务端账号、会员与订阅绑定将被删除，且无法恢复。确认后会立即开始删除，期间不可返回。</span><span class="en">The server account, membership and subscription binding will be permanently deleted. Deletion starts immediately and you can’t go back.</span></p>
+              <div class="sheet-actions">
+                <button class="btn danger" type="button"><span class="zh">删除</span><span class="en">Delete</span></button>
+                <button class="btn secondary focus-ring" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+              </div>
+            </div>
+          </div>
+          <div class="home-indicator" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="spec-panel">
+      <div class="rule-card state-note">
+        <h3><span class="zh">当前状态要点</span><span class="en">Current state</span></h3>
+        <p id="stateNote"><span class="zh">表单 · 服务端范围：两个 68px 整行卡片，26px 单选圈；选中卡片 accent 描边 + 淡底。页面无常驻管理订阅卡，切换范围不弹任何提示。</span><span class="en">Form · server scope: two 68px row cards with 26px radio marks; selected card uses accent border + tint. No persistent manage-subscription card, and switching scope opens nothing.</span></p>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">交互流程</span><span class="en">Interaction flow</span></h3>
+        <div class="flow">
+          <div class="flow-row"><span class="flow-key"><span class="zh">选择范围</span><span class="en">Choose scope</span></span><span><span class="zh">只切换选中状态，不弹提示、不显示管理订阅入口</span><span class="en">Only changes selection; no prompt, no manage entry</span></span></div>
+          <div class="flow-row"><span class="flow-key"><span class="zh">点击删除</span><span class="en">Tap delete</span></span><span><span class="zh">需密码非空 + 已勾选；本地 → 最终确认；服务端 → 订阅提示</span><span class="en">Requires password + checked; local → confirm; server → prompt</span></span></div>
+          <div class="flow-row"><span class="flow-key"><span class="zh">管理订阅</span><span class="en">Manage</span></span><span><span class="zh">成功打开系统订阅管理后关闭提示并停止删除流程（不开确认、不删除）；失败留在提示可重试</span><span class="en">On success closes prompt and stops deletion (no confirm, no delete); failure stays with retry</span></span></div>
+          <div class="flow-row"><span class="flow-key"><span class="zh">不去</span><span class="en">Not now</span></span><span><span class="zh">关闭提示 → 最终确认 sheet（安全门禁继续）；取消/返回回表单</span><span class="en">Closes prompt → final confirm sheet (gates continue); cancel/back returns to form</span></span></div>
+        </div>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">安全门禁（不削弱）</span><span class="en">Safety gates (unchanged)</span></h3>
+        <ul>
+          <li><span class="zh">密码非空 + 勾选「我明白」前进按钮 disabled；底部删除按钮与密码 Enter 共用同一处理。</span><span class="en">Delete disabled until non-empty password + understood checked; button and password Enter share one handler.</span></li>
+          <li><span class="zh">任何删除都经过最终确认 sheet；范围在点击删除时快照（<code>submittedServer</code>）。</span><span class="en">Every deletion goes through the final confirm sheet; scope is snapshotted on delete tap (<code>submittedServer</code>).</span></li>
+          <li><span class="zh">「管理订阅」只复用既有 <code>openMembershipManagement</code> 系统订阅管理跳转，不新增购买/恢复/取消 API；打开失败不降级删除。</span><span class="en">Manage reuses existing <code>openMembershipManagement</code> only; no new purchase/restore/cancel API; open failure never downgrades to deleting.</span></li>
+          <li><span class="zh">进度/错误期间返回拦截、后台/锁屏、重试与两阶段状态机保持现状；弹层使用 <code>useDialogFocus</code> 焦点陷阱，关闭后焦点回删除按钮。</span><span class="en">Progress/error back blocking, background/lock, retry and two-phase state stay; sheets use <code>useDialogFocus</code> trap and return focus to delete button.</span></li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">视觉规格</span><span class="en">Visual specs</span></h3>
+        <ul>
+          <li><span class="zh">大单选卡片：<code>min-height: 68px</code>、padding 14/16、圆角 14、边框 1.5px；单选圈 26px、2px 描边、选中 accent 内点；<code>:focus-visible</code> 2px 焦点环；整卡可点。</span><span class="en">Large card: <code>min-height: 68px</code>, padding 14/16, radius 14, 1.5px border; 26px radio with 2px ring and accent dot; 2px focus ring; whole card tappable.</span></li>
+          <li><span class="zh">标题 15px/600，副说明 12px muted；无长商店路径、无渐变/插画；全部使用语义 token，深/浅色一致。</span><span class="en">Title 15px/600, helper 12px muted; no long store paths, gradients or illustrations; semantic tokens in both themes.</span></li>
+          <li><span class="zh">按钮 ≥48px 高、热区满足 iOS 44pt / Android 48dp；危险色仅用于最终确认的删除主按钮。</span><span class="en">Buttons ≥48px tall, iOS 44pt / Android 48dp targets; danger color only on the final confirm Delete button.</span></li>
+        </ul>
+      </div>
+      <div class="rule-card">
+        <h3><span class="zh">文案精简</span><span class="en">Concise copy</span></h3>
+        <p><span class="zh">表单只保留三条关键说明 + 两个范围卡片 + 密码 + 勾选 + 删除/取消；进度/错误页的订阅提醒也收敛为标题 + 一句提示。完整键表见 <code>docs/design/account-deletion-bug4-20261222.md</code> §6。</span><span class="en">The form keeps three key notes + two scope cards + password + check + delete/cancel; the progress/error reminder is also a title + one line. Full copy table in <code>docs/design/account-deletion-bug4-20261222.md</code> §6.</span></p>
+      </div>
+    </aside>
+  </div>
+
+  <footer>
+    <span class="zh">配套规格：<code>docs/design/account-deletion-bug4-20261222.md</code> · 仅设计/原型，不含实现代码、不出安装包、不操作设备。</span>
+    <span class="en">Companion spec: <code>docs/design/account-deletion-bug4-20261222.md</code> · Design/prototype only; no implementation code, installers or device operations.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  var screen = document.getElementById("screen");
+  var tabs = document.querySelectorAll("[data-set-state]");
+  var note = document.getElementById("stateNote");
+  var localCard = document.getElementById("localCard");
+  var serverCard = document.getElementById("serverCard");
+  var localRadio = document.getElementById("localRadio");
+  var serverRadio = document.getElementById("serverRadio");
+  var deleteBtn = document.getElementById("deleteBtn");
+  var understandText = document.getElementById("understandText");
+  var offlineNote = document.getElementById("offlineNote");
+  var offlineServerNote = document.getElementById("offlineServerNote");
+  var promptError = document.getElementById("promptError");
+  var promptManage = document.getElementById("promptManage");
+  var confirmScope = document.getElementById("confirmScope");
+  var confirmBody = document.getElementById("confirmBody");
+
+  var notes = {
+    "form-server": [
+      "表单 · 服务端范围：两个 68px 整行卡片、26px 单选圈；选中卡片 accent 描边 + 淡底。页面无常驻管理订阅卡，切换范围不弹任何提示。",
+      "Form · server scope: two 68px row cards with 26px radio marks; selected card uses accent border + tint. No persistent manage-subscription card, and switching scope opens nothing."
+    ],
+    "form-local": [
+      "表单 · 本机范围：选中「仅删除本机数据」；底部按钮变为「删除本机数据」，点击后直接进入最终确认（不经过订阅提示）。",
+      "Form · local scope: “Delete from this device only” selected; the footer button becomes “Delete local data” and opens final confirm directly (no subscription prompt)."
+    ],
+    offline: [
+      "离线提示：页面顶部同时显示统一离线提示「当前离线，仅可删除本机数据。」与选中服务端范围时的「当前离线，联网后才能删除服务端账号。」；不自动切回本机范围，不阻断点击，提交路径仍失败关闭。",
+      "Offline note: the top area shows both the shared offline note and, with server scope selected, the reconnect note; scope is not auto-switched and taps are not blocked, while submission still fails closed."
+    ],
+    prompt: [
+      "订阅提示（点击服务端范围删除按钮后才出现）：标题 + 一句说明 + 管理订阅 / 不去。成功跳转系统订阅管理后关闭提示并停止删除；不去则进入最终确认。",
+      "Subscription prompt (only after tapping delete with server scope): title + one line + Manage subscription / Not now. Successful handoff closes the prompt and stops deletion; Not now continues to final confirm."
+    ],
+    "prompt-failed": [
+      "打开订阅管理失败：留在提示内，显示简短错误，主按钮变为「重试」；不会降级为删除，也不会自动继续。",
+      "Opening subscription settings failed: stays in the prompt with a short error; primary becomes “Try again”; never degrades to deletion or auto-continues."
+    ],
+    "confirm-server": [
+      "最终确认 · 服务端：仅在点击「不去」后到达；展示范围标签与一句后果，删除/取消；取消、遮罩、返回均不删除。",
+      "Final confirm · server: reached only after “Not now”; shows scope tag and one consequence line with Delete/Cancel; cancel, scrim and back never delete."
+    ],
+    "confirm-local": [
+      "最终确认 · 本机：本地范围点击删除按钮直接到达；文案只说明本机数据与不可恢复，不经过订阅提示。",
+      "Final confirm · local: reached directly from the local-scope delete tap; copy covers local data and irreversibility only, skipping the subscription prompt."
+    ]
+  };
+
+  function updateFormScope(server) {
+    localCard.classList.toggle("selected", !server);
+    serverCard.classList.toggle("selected", server);
+    localRadio.checked = !server;
+    serverRadio.checked = server;
+    deleteBtn.innerHTML = server
+      ? '<span class="zh">删除账号</span><span class="en">Delete account</span>'
+      : '<span class="zh">删除本机数据</span><span class="en">Delete local data</span>';
+    understandText.innerHTML = server
+      ? '<span class="zh">我明白服务端账号删除后不可恢复，且不会取消自动续订。</span><span class="en">I understand server account deletion can’t be undone and doesn’t cancel auto-renewal.</span>'
+      : '<span class="zh">我明白本机数据删除后不可恢复，且不会取消自动续订。</span><span class="en">I understand local data can’t be restored and auto-renewal isn’t cancelled.</span>';
+    confirmScope.innerHTML = server
+      ? '<span class="zh">删除账号</span><span class="en">Delete account</span>'
+      : '<span class="zh">删除本机数据</span><span class="en">Delete local data</span>';
+    confirmBody.innerHTML = server
+      ? '<span class="zh">服务端账号、会员与订阅绑定将被删除，且无法恢复。确认后会立即开始删除，期间不可返回。</span><span class="en">The server account, membership and subscription binding will be permanently deleted. Deletion starts immediately and you can’t go back.</span>'
+      : '<span class="zh">本机数据将立即删除且不可恢复；服务端账号与会员保留。</span><span class="en">Local data will be erased now and can’t be restored. The server account and membership stay.</span>';
+  }
+
+  function setState(next) {
+    screen.setAttribute("data-state", next);
+    tabs.forEach(function (tab) {
+      tab.setAttribute("aria-selected", tab.getAttribute("data-set-state") === next ? "true" : "false");
+    });
+    var isLocal = next === "form-local" || next === "confirm-local";
+    updateFormScope(!isLocal);
+    offlineNote.hidden = next !== "offline";
+    offlineServerNote.hidden = next !== "offline";
+    promptError.hidden = next !== "prompt-failed";
+    promptManage.innerHTML = next === "prompt-failed"
+      ? '<span class="zh">重试</span><span class="en">Try again</span>'
+      : '<span class="zh">管理订阅</span><span class="en">Manage subscription</span>';
+    var item = notes[next] || notes["form-server"];
+    note.innerHTML = '<span class="zh">' + item[0] + '</span><span class="en">' + item[1] + '</span>';
+  }
+
+  tabs.forEach(function (tab) {
+    tab.addEventListener("click", function () { setState(tab.getAttribute("data-set-state")); });
+  });
+  localCard.addEventListener("click", function () {
+    setState(screen.getAttribute("data-state").indexOf("confirm") === 0 ? "confirm-local" : "form-local");
+  });
+  serverCard.addEventListener("click", function () {
+    setState(screen.getAttribute("data-state").indexOf("confirm") === 0 ? "confirm-server" : "form-server");
+  });
+  deleteBtn.addEventListener("click", function () {
+    var local = localRadio.checked;
+    setState(local ? "confirm-local" : "prompt");
+  });
+
+  function bindGroup(key, attr) {
+    var buttons = document.querySelectorAll("[data-set-" + key + "]");
+    buttons.forEach(function (button) {
+      button.addEventListener("click", function () {
+        buttons.forEach(function (other) { other.setAttribute("aria-pressed", "false"); });
+        button.setAttribute("aria-pressed", "true");
+        document.documentElement.setAttribute(attr, button.getAttribute("data-set-" + key));
+      });
+    });
+  }
+  bindGroup("theme", "data-theme");
+  bindGroup("lang", "data-lang");
+  setState("form-server");
+})();
+</script>
+</body>
+</html>

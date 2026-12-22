@@ -4,6 +4,8 @@
 范围：共享 UI（`packages/ui`，Lily 实施）+ iOS 壳（权限快照与命令转发，本会话实施）；内核只读探针（本会话实施，clark 审）。
 关联：问题 12（账号页地址解耦、保留 NETWORK 码）、问题 13（token↔vault 身份校验）、Q1 发送队列。
 
+> **2026-12-22 覆盖说明（Bug 1 · 旧 2026-12-09「引导期零网络」口径收窄）**：本文 2026-12-13 版中「引导期一律不触发探针/零网络」的绝对口径已被收窄：**禁止冷启动静默请求不变**；iOS 允许在引导流程中经用户明确动作后先展示一次性应用内说明，再仅发固定 `GET /v1/health` 探针以触发系统无线数据弹窗（无 body/无鉴权/无敏感参数、不开启 `network_enable`、不登录、不建 WS、不注册 push；复用既有 `networkProbe`/`network_probe`，无壳/内核改动）；拒绝/未作答/不可达/超时给中性失败层（前往设置/重试/稍后）且不阻断本地创建；Wi-Fi-only/无 SIM 不卡；Android 引导期仍零网络、不显示 iOS 文案；权限中心/Face ID/其余按需请求口径不变。详见新增 §14。各旧条款保留原文并标注为历史口径；当前生效规则以 §14 为准。
+
 ## 0. 背景与结论
 
 - A1 真机事件：iOS 上 `com.huaxia.keel` 的 per-app「无线数据」被系统拦截，请求在 DNS 阶段失败（`NEPathEvent Wi-Fi Blocked … by PID` + `Query suppressed (blocked by policy)`）。表现是自动登录失败、地址空白、发送报 “Couldn't send”。
@@ -26,7 +28,7 @@
 - 不在 iOS 上二次触发系统授权弹窗（系统不允许）。
 - 不声称能区分「权限被拒」与「无网络」；用户可见文案不出现「权限」字样。
 - 不新增错误码、不改内核业务错误语义（`NETWORK`、`AUTH_FAILED`、服务端错误码保持现状）。
-- 引导期（onboarding 零联网零权限）不触发本链路。
+- 本链路（解锁后网络权限状态机/中性弹框）在引导期不触发。**2026-12-22 生效**：旧「引导期零网络」已收窄——iOS 引导期经用户明确动作的一次性 `GET /v1/health` 探针例外见 §14（仅用于触发系统无线数据弹窗，不经本状态机、不弹本中性框）；冷启动静默请求仍禁止，Android 引导期仍零网络。历史口径（2026-12-09）：引导期（onboarding 零联网零权限）一律零网络、零权限。
 
 ## 2. 判定信号（内部使用，不进入文案）
 
@@ -65,7 +67,7 @@
   1. vault 解锁后、首笔需要网络的操作前（登录/bootstrap）——唯一自动弹出提示的触发点；
   2. 用户在自有弹框或本地错误提示上主动点「重试」；
   3. 从系统设置回前台时，仅当上次状态为 `restricted`/`blocked` 才复检一次（静默，不主动弹框）。
-- 引导期一律不触发；聊天内每次发送失败不自动弹。
+- 引导期不触发本链路；聊天内每次发送失败不自动弹。**2026-12-22 生效**：iOS 引导期的一次性 `GET /v1/health` 探针例外（§14）独立于本状态机，只在用户明确动作后发一次，失败给中性失败层但不阻断本地创建；冷启动仍零网络，Android 引导期仍零网络。历史口径（2026-12-09）：引导期一律零网络、不触发探针。
 - 不确定一律 fail-closed；文案提示「若无线数据被关闭，请在设置中开启」，不断言。
 - 真实拒绝不得被折叠成 `AUTH_FAILED`（问题 12 同时修 ChatsScreen 的错误码保留）。
 
@@ -138,7 +140,7 @@ type NetworkBannerState =
   2. 同时发起 bootstrap/登录（不等待探针）与探针。
   3. 探针成功 → `ready`；登录照常继续。
   4. 探针失败：快照 `restricted` → `restricted`；否则 `blocked`。若登录也已失败，按真实错误码提示；探针只影响提示形态。
-- 引导期（onboarding、锁屏、boot）不触发：沿用 `networkGate.ts` 的 `isNetworkGateUnlocked` 判据（bootReady + unlocked + !locked）。
+- 锁屏、boot 与引导期不触发**本链路**：沿用 `networkGate.ts` 的 `isNetworkGateUnlocked` 判据（bootReady + unlocked + !locked）。**2026-12-22 生效**：iOS 引导期经用户明确动作的一次性 `networkProbe` 例外见 §14（独立控制器 `onboardingNetworkPrompt`，不复用也不触发本网络权限状态机；无 `network_enable`/登录/WS/push）。历史口径（2026-12-09）：引导期（onboarding）一律零网络、不调用探针。
 
 ### 4.2 首次联网（真实请求触发系统弹窗）
 
@@ -238,9 +240,9 @@ type NetworkBannerState =
 
 ### 6.3 可调用边界（锁态口径，写死）
 
-「内核 `network_probe` 不检查、不依赖 vault（锁定态调用也不报错、不读库）；共享 UI 只在保险库已解锁后的三个触发点调用：①首笔联网需求前；②从系统设置回前台且上次为 restricted/blocked 的 onAppActive 复检；③用户点「重试」。锁定态与引导期一律不调——引导期零网络是既有硬约束，同样覆盖本命令。内核无门 ≠ UI 可任意调。」
+「内核 `network_probe` 不检查、不依赖 vault（锁定态调用也不报错、不读库）；共享 UI 在该命令的调用上遵守：①首笔联网需求前；②从系统设置回前台且上次为 restricted/blocked 的 onAppActive 复检；③用户点「重试」。**2026-12-22 生效**：锁定态仍一律不调；引导期新增唯一 iOS 例外——用户接受条款后首次选择创建/导入时，先展示一次性应用内说明，用户点「继续」后由 `onboardingNetworkPrompt` 控制器调用一次 `core.networkProbe()` 触发系统无线数据弹窗（不 await、不阻塞本地流程、不开启网络门/不登录/不建 WS/push）；「稍后」不调用；Android 仍零网络。匹配 §14。内核无门 ≠ UI 可任意调。」
 
-实现侧硬约束：命令不读库 ≠ 可被任意后台调用；UI 的「锁定态/引导期一律不调」是强制口径，不是建议。
+实现侧硬约束：命令不读库 ≠ 可被任意后台调用；锁态仍一律不调，引导期仅按 §14 的 iOS 一次性例外调用；其余路径沿用三触发点。历史口径（2026-12-09）：引导期一律零网络、不调探针。
 
 ### 6.4 部署口径
 
@@ -298,19 +300,24 @@ type NetworkBannerState =
 | `network.openSettings` | Open Settings | 前往设置 |
 | `network.retry` | Retry | 重试 |
 | `network.later` | Later | 稍后 |
+| `network.onboarding.title` | Turn on network access | 开启网络访问 |
+| `network.onboarding.body` | Keel needs network access to send messages and sync. Next, the system may ask whether Keel can use wireless data — please allow it. You can change this later in Settings. | Keel 需要联网来收发消息和同步。接下来系统可能会询问是否允许 Keel 使用无线数据，请选择允许；你也可以稍后在系统设置中调整。 |
+| `network.onboarding.continue` | Continue | 继续 |
+| `network.onboarding.checking` | Checking network… | 正在检查网络… |
 
-（若产品要保留「稍后」后的提示条，文案必须中性，不得出现「权限」字样。）
+（若产品要保留「稍后」后的提示条，文案必须中性，不得出现「权限」字样。`network.onboarding.*` 仅 iOS 引导期一次性说明卡使用，Android 不展示。）
 
 ## 10. 测试计划
 
 - 单元（共享 UI）：
   - 状态机矩阵：快照（restricted / notRestricted / unknown）× 有网/无网 × 探针成功/失败 → 目标状态；`restricted` 与 `blocked` 呈现同一中性弹框。
   - 单飞与冷启动一次：并发触发只弹一次；用户「重试」才允许再次进入 `prompting`。
-  - 触发点：仅 ①首笔联网需求 ②设置返回且上次失败态 ③用户「重试」；聊天内失败不弹；引导期不弹。
+  - 触发点：仅 ①首笔联网需求 ②设置返回且上次失败态 ③用户「重试」；聊天内失败不弹；本解锁后状态机在引导期不弹（引导期独立一次性探针/失败层见 §14，独立测试见下一条）。
   - **不阻断**：探针慢/失败/超时不延迟、不否决 bootstrap 登录；真实登录错误码不被探针覆盖。
   - 队列：探针结果不改 outbox 状态、不新增暂停原因、不恢复发送、不写库、不进同步。
 - 单元（内核探针）：fake transport 覆盖 **4xx/5xx（含 3xx）= 可达**、**超时/连接失败/DNS/TLS = 不可达**；只看 status、不解析 body；不跟随 3xx；无事件副作用；请求只打 `/v1/health` 一次。
 - 组件/源码断言：弹框挂载于 `KeelApp`；按钮调用 `platform.openAppSettings("network")`；i18n en/zh 键齐全；`ChatsScreen` 不再把 `NETWORK` 折成 `AUTH_FAILED`。
+- 引导期一次性探针（2026-12-22，Bug 1）：仅 iOS 且 `core.networkProbe` 可用时，条款接受后首次选择创建/导入触发 intro；「继续」只调用一次 `core.networkProbe()`（不 await、不阻塞本地创建/导入）、不调 `network_enable`/登录/WS/push；「稍后」不调用且继续本地流程；探测中/不可达/超时的中性失败层（去设置/重试/稍后）不阻断本地创建；后台回前台仅上次 unreachable 且 300ms 防抖复检；Android 不显示该说明/不发探针、保持零网络；冷启动不调用；旧触发点测试仍保留但移除「引导期零网络」绝对断言。
 - 真机验收（问题 11 落地后）：
   - **iOS（真机）**：
     1. `CTCellularData` 取值：`restricted` / `notRestricted` / `unknown` 各采样一次（无线数据开、关、Wi-Fi-only/无 SIM）。
@@ -324,10 +331,10 @@ type NetworkBannerState =
 ## 11. bob 最终复核对照（七点）
 
 1. **同组件通用文案**：§2.4/§4.7/§5.1——双端只出「无法连接网络」中性弹框，按钮 前往设置/重试/稍后；无「权限」字样、无权限专用错误码、无权限相关队列暂停原因。
-2. **触发点（定死）**：①解锁后首笔联网需求前（唯一自动弹提示）；②用户在本弹框或本地错误提示点「重试」；③设置回前台、上次为 `restricted`/`blocked` 时静默复检一次。引导期与聊天内不自动弹（§4.1/§4.5）。
+2. **触发点（定死）**：①解锁后首笔联网需求前（唯一自动弹提示）；②用户在本弹框或本地错误提示点「重试」；③设置回前台、上次为 `restricted`/`blocked` 时静默复检一次。本解锁后状态机在引导期与聊天内不自动弹（§4.1/§4.5；引导期独立例外见 §14）。
 3. **§11 与正文同步**：本表即对照。
 4. **§6 唯一方案 B**：仅 GET 当前构建 API 域 `/v1/health`、5 s、任意 HTTP 状态码（含 3xx）可达、显式不跟 3xx、host 用 `messaging_base_url()` 与业务同源、不写库/不触发同步/不诊断 payload、仅探针绕网络门、构造无副作用、只看 status、错误路径无事件。
-5. **锁态**：§6.3 写死口径——命令不依赖 vault；UI 只在三个触发点调用，锁定态/引导期不调；内核无门 ≠ UI 可任意调。
+5. **锁态**：§6.3 写死口径——命令不依赖 vault；UI 只在三个触发点调用；既有锁屏/已建库锁定态仍不调，引导期仅按 §14 的 iOS 一次性例外调用；内核无门 ≠ UI 可任意调。
 6. **DTO**：`reachable: bool` + `latency_ms: Option<u64>`；进 keel-contracts 与 packages/contracts；壳只转发。
 7. **单飞与恢复**：状态机单飞（probing 不重入）；探针结果只进状态机，不进 outbox、不恢复发送（恢复只由 `resumeOutbox`）。
 8. **依赖边界**：权限状态机模块不得 import sessionState；编排统一放 `KeelApp`，依赖边保持为空（§3.4）。
@@ -345,3 +352,23 @@ type NetworkBannerState =
 
 - **CTCellularData 硬性真机验证**：蜂窝开 → 期望 granted（NotRestricted）；设置中关闭 Keel 蜂窝 → 期望 restricted；Wi-Fi-only/模拟器 → unknown；全程不崩不卡。若前两项恒为 unknown（可能依赖先设 notifier），改为一次性 notifier 兜底（设 block → 短超时 ≤1 s 等首回调或读 restrictedState → 置 nil），再按真机结果校准注释。
 - 问题 13（token↔vault 身份校验）与本链路无耦合，单独排期。
+
+---
+
+## 14. 2026-12-22 覆盖：iOS 引导期一次性网络探针例外（Bug 1）
+
+> 本节覆盖本文旧版「引导期零网络 / 零权限一律不调探针」的绝对口径；保留历史原文于各节引用/说明中。实现见 `packages/ui/src/OnboardingNetworkPrompt.tsx`、`packages/ui/src/onboardingNetworkPrompt.ts`、`packages/ui/src/Onboarding.tsx`、`packages/ui/src/i18n.ts`（`network.onboarding.*`）。
+
+### 14.1 收窄后的口径
+
+- **仍禁止**：冷启动/未用户明确动作时静默发起网络请求；引导期调用 `network_enable`、登录、建立 WS、注册 push、上传敏感数据；Android 引导期任何网络请求与 iOS 文案。
+- **iOS 唯一例外**：用户在引导流程接受条款后，**第一次**选择「创建新身份 / 导入恢复短语」时：
+  1. 先展示一次性应用内说明卡（`network.onboarding.title/body`；继续 / 稍后）；
+  2. 用户点「继续」→ 关闭说明并调用既有 `core.networkProbe()`（复用 `network_probe`，固定 `GET /v1/health` 探针；**无 body、无鉴权、无敏感参数**；单飞、5 s 超时；不 await、不阻塞后续本地创建/导入）以触发系统「允许使用无线数据」弹窗；
+  3. 点「稍后」→ 关闭说明、不调用探针，继续本地创建/导入；状态机 `idle → intro → probing → reachable/unreachable/dismissed`。
+- **中性失败层**：拒绝/未作答/不可达/超时 → 标题「无法连接网络」+ 中性正文 + iOS 首次使用/路径提示，按钮「前往设置 / 重试 / 稍后」（`platform.openAppSettings("network")`）；不阻断本地创建/导入，不重试业务请求；Wi-Fi-only / 无 SIM 不卡住流程。
+- **复检**：仅当从后台回前台且当前为 `unreachable` 时，300 ms 防抖后静默复检一次；`probing` 期间不重复调用；`dispose` 取消在途等待与计时器。
+- **Android**：`OnboardingNetworkPrompt` 不渲染，控制器不可用；Android 引导期仍零网络、不显示 iOS 文案。
+- **其他不变**：权限中心、Face ID、通知/相机/麦克风按需请求、§2–§8 解锁后网络权限状态机（中性弹框/三个触发点/锁态不调）保持不变；既有锁屏/已建库锁定态仍不调 `network_probe`，引导期仅按本节 iOS 一次性例外调用。
+- **实现边界（2026-12-22 与实现评审同步）**：①「一次性/第一次」是 `Onboarding` 挂载内的内存态，不跨进程持久化（引导途中强杀重开会再次出现；若产品要求每安装仅一次需另加持久化标记）；②UI 与内核各自 5 s deadline，UI 超时不取消底层 IPC，极短窗口内重试最多产生两条无害 `GET /v1/health`（旧结果按 attempt 丢弃）；③active 发生时仍在 `probing`、随后探测失败落 `unreachable` 时不会自动补检，需用户手动 Retry（仅从后台回前台且当前已是 `unreachable` 才 300 ms 防抖复检）。
+- **文档同步**：本口径同步至 `docs/design/ui.md` §6.4/§7.1、`docs/tech/permission-center-proposal.md`、`docs/tech/messaging-mvp-plan.md`、`docs/tech/storage-readiness-design.md`，各文件保留 2026-12-09 历史口径并追加 2026-12-22 日期覆盖说明。

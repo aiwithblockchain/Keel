@@ -246,7 +246,7 @@ test("recording uses the rec-panel with gesture copy, Cancel and reduced motion"
 test("Attach photo sheet replaces the old popover and keeps permission/membership gates", () => {
   const attach = slice(
     chat,
-    "{attachMenu && media && !locked && !membersOnly ? (",
+    "{attachMenu && media && !locked && !paywallOpen ? (",
     ") : null}",
   );
   assert.match(attach, /ref=\{attachDialogRef\}/);
@@ -527,7 +527,6 @@ test("all existing chat states and entry points remain wired", () => {
     "t.chat.blockedNotice",
     "t.chat.notDeliveredNotice",
     "className=\"notice blocked media-permission\"",
-    "media-members",
     "className=\"media-draft\"",
     "<OutboxBubble",
     "function IncomingImage(",

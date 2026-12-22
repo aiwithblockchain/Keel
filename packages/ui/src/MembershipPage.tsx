@@ -414,6 +414,18 @@ export function MembershipPage({
         ? t.processingValue
         : null;
 
+  const heroStatus = top === "FREE" ? t.freeStatus : headerValue;
+  const heroStatusClass =
+    top === "PLUS" ? "membership-renew" : "membership-renew neutral";
+  const heroTitle =
+    top === "PLUS"
+      ? t.plusTitle
+      : top === "FREE"
+        ? t.freeTitle
+        : t.statusTitle;
+  const heroLede =
+    top === "PLUS" ? t.lede : top === "FREE" ? t.freeLede : null;
+  const showUpgradeHeading = top === "FREE" && iosStore;
   const platformNote =
     platform === "android"
       ? t.androidNote
@@ -493,12 +505,14 @@ export function MembershipPage({
           <span className={`membership-badge${badgeClass}`}>
             {badgeText}
           </span>
-          {headerValue ? (
-            <span className="membership-renew">{headerValue}</span>
+          {heroStatus ? (
+            <span className={heroStatusClass}>{heroStatus}</span>
           ) : null}
         </div>
-        <h2 className="membership-title">{t.plusTitle}</h2>
-        <p className="membership-lede">{t.lede}</p>
+        <h2 className="membership-title">{heroTitle}</h2>
+        {heroLede ? (
+          <p className="membership-lede">{heroLede}</p>
+        ) : null}
         {top === "CHECKING" || top === "CHECK_FAILED" ? (
           top === "CHECK_FAILED" || checkingRetry ? (
             top === "CHECK_FAILED" ? (
@@ -552,6 +566,10 @@ export function MembershipPage({
         <p className="membership-note" role="status">
           {noticeText}
         </p>
+      ) : null}
+
+      {showUpgradeHeading ? (
+        <h3 className="membership-upgrade-heading">{t.upgradeHeading}</h3>
       ) : null}
 
       {top === "FREE" || top === "PLUS" ? (

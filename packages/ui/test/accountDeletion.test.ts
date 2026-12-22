@@ -1,14 +1,29 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 
 import {
+  ACCOUNT_DELETE_MAX_TRANSIENT_RETRIES,
+  ACCOUNT_DELETE_POLL_DELAYS_MS,
+  accountDeleteFailureReason,
+  accountDeleteGateFromFailure,
+  accountDeleteGateFromStatus,
+  accountDeleteRetryDelay,
+  accountDeleteStatusErrorText,
+  accountDeleteStatusOutcome,
+  accountDeletionHasSubscriptionRisk,
+  accountDeletionStoreName,
+  classifyAccountDeleteStatusFailure,
   deletionErrorText,
-  effectiveDeleteServer,
+  isAccountDeleteGateBlocking,
+  isTransientAccountDeleteFailure,
+  isValidAccountDeleteStatus,
+  nextAccountDeletePollDelay,
   readOnline,
 } from "../src/accountDeletion.ts";
 import { createDevCoreClient } from "../src/devCoreClient.ts";
 import { STRINGS } from "../src/i18n.ts";
+import { MEMBERSHIP_STRINGS } from "../src/membershipI18n.ts";
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), "utf8");
@@ -19,25 +34,56 @@ const deletion = source("../src/AccountDeletionPage.tsx");
 const settings = source("../src/SettingsScreen.tsx");
 const sections = source("../src/settingsSections.ts");
 const app = source("../src/KeelApp.tsx");
+const styles = source("../src/styles.css");
+const types = source("../src/types.ts");
+const dev = source("../src/devCoreClient.ts");
+const i18nSource = source("../src/i18n.ts");
+const accountDeletionSource = source("../src/accountDeletion.ts");
 
 const WORDS = "abandon ability able about above absent absorb abstract absurd abuse access accident".split(
   " ",
 );
 
-async function unlockedClient() {
+const globalWindow = globalThis as unknown as {
+  window?: Record<string, unknown>;
+};
+
+function installWindow(flags: Record<string, unknown> = {}): Record<string, unknown> {
+  const win: Record<string, unknown> = {
+    addEventListener() {},
+    removeEventListener() {},
+    ...flags,
+  };
+  globalWindow.window = win;
+  return win;
+}
+
+afterEach(() => {
+  delete globalWindow.window;
+});
+
+async function unlockedClient(password = "devpass123") {
   const core = createDevCoreClient();
-  await core.vaultImport({ words: WORDS, password: "devpass123" });
+  await core.vaultImport({ words: WORDS, password });
   return core;
 }
 
-test("offline forces a local-only deletion", () => {
+async function expectCode(promise: Promise<unknown>, code: string) {
+  await assert.rejects(promise, (failure) => {
+    assert.equal((failure as { code?: string }).code, code);
+    return true;
+  });
+}
+
+test("offline is only a signal; server deletion never downgrades to local", () => {
   assert.equal(readOnline(null), true);
   assert.equal(readOnline({}), true);
   assert.equal(readOnline({ onLine: true }), true);
   assert.equal(readOnline({ onLine: false }), false);
-  assert.equal(effectiveDeleteServer(true, true), true);
-  assert.equal(effectiveDeleteServer(false, true), false);
-  assert.equal(effectiveDeleteServer(true, false), false);
+  assert.ok(!deletion.includes("effectiveDeleteServer"));
+  assert.ok(!deletion.includes("offline && wantServer"));
+  assert.match(deletion, /core\.accountDelete\(\{ password, deleteServer: true \}\)/);
+  assert.match(deletion, /core\.accountDelete\(\{ password, deleteServer: false \}\)/);
 });
 
 test("deletion failures map without leaking which check ran", () => {
@@ -48,70 +94,1001 @@ test("deletion failures map without leaking which check ran", () => {
     deletionErrorText({ code: "INVALID_INPUT" }, t),
     t.account.errorInvalid,
   );
+  assert.equal(deletionErrorText({ code: "FORBIDDEN" }, t), t.account.errorGeneric);
   assert.equal(deletionErrorText({ code: "INTERNAL" }, t), t.account.errorGeneric);
 });
 
-test("the dev client wipes locally and only reports a task when asked", async () => {
-  const locked = createDevCoreClient();
-  await assert.rejects(
-    locked.accountDelete({ password: "devpass123", deleteServer: false }),
-    (failure) => (failure as { code?: string }).code === "VAULT_LOCKED",
+test("poll cadence is immediate then 1s, 2s, 4s and 8s capped", () => {
+  assert.deepEqual([...ACCOUNT_DELETE_POLL_DELAYS_MS], [1000, 2000, 4000, 8000]);
+  assert.equal(nextAccountDeletePollDelay(0), 0);
+  assert.equal(nextAccountDeletePollDelay(1), 1000);
+  assert.equal(nextAccountDeletePollDelay(2), 2000);
+  assert.equal(nextAccountDeletePollDelay(3), 4000);
+  assert.equal(nextAccountDeletePollDelay(4), 8000);
+  assert.equal(nextAccountDeletePollDelay(5), 8000);
+  assert.equal(nextAccountDeletePollDelay(50), 8000);
+  assert.equal(accountDeleteRetryDelay({ code: "NETWORK" }, 1), 1000);
+  assert.equal(accountDeleteRetryDelay({ code: "RATE_LIMITED" }, 2), 2000);
+  assert.equal(
+    accountDeleteRetryDelay({ code: "RATE_LIMITED", retryAfterMs: 6500 }, 1),
+    6500,
   );
-
-  const wrong = await unlockedClient();
-  await assert.rejects(
-    wrong.accountDelete({ password: "nope", deleteServer: false }),
-    (failure) => (failure as { code?: string }).code === "AUTH_FAILED",
+  assert.equal(
+    accountDeleteRetryDelay({ code: "RATE_LIMITED", retryAfterMs: 60_000 }, 1),
+    10_000,
   );
-  // A failed password leaves the vault usable.
-  assert.equal((await wrong.vaultStatus()).state, "unlocked");
-
-  const local = await unlockedClient();
-  const localReceipt = await local.accountDelete({
-    password: "devpass123",
-    deleteServer: false,
-  });
-  assert.equal(localReceipt.taskId, undefined);
-  assert.equal((await local.vaultStatus()).state, "uninitialized");
-
-  const server = await unlockedClient();
-  const serverReceipt = await server.accountDelete({
-    password: "devpass123",
-    deleteServer: true,
-  });
-  assert.equal(typeof serverReceipt.taskId, "string");
-  assert.equal(typeof serverReceipt.acceptedAt, "number");
+  assert.equal(ACCOUNT_DELETE_MAX_TRANSIENT_RETRIES, 3);
+  assert.equal(isTransientAccountDeleteFailure({ code: "NETWORK" }), true);
+  assert.equal(isTransientAccountDeleteFailure({ code: "RATE_LIMITED" }), true);
+  assert.equal(isTransientAccountDeleteFailure({ code: "INTERNAL" }), false);
+  assert.equal(isTransientAccountDeleteFailure({ code: "AUTH_FAILED" }), false);
 });
 
-test("fault and offline injection follow the kernel's contract", async () => {
-  const flags = globalThis as unknown as {
-    window?: Record<string, unknown>;
-  };
-  flags.window = {
-    addEventListener() {},
-    removeEventListener() {},
-  };
-
-  const failing = await unlockedClient();
-  flags.window.__keelTestFailAccountDelete = true;
-  await assert.rejects(
-    failing.accountDelete({ password: "devpass123", deleteServer: true }),
-    (failure) => (failure as { code?: string }).code === "NETWORK",
+test("status validation and gate conversion fail closed, never as none", () => {
+  for (const phase of [
+    "none",
+    "pending",
+    "running",
+    "done",
+    "failed",
+    "unconfirmed",
+  ]) {
+    assert.equal(isValidAccountDeleteStatus({ phase }), true, phase);
+  }
+  for (const value of [
+    null,
+    undefined,
+    "none",
+    {},
+    { phase: "unknown" },
+    { phase: 1 },
+  ]) {
+    assert.equal(isValidAccountDeleteStatus(value), false);
+    const gate = accountDeleteGateFromStatus(value);
+    assert.equal(gate.kind, "recovery");
+    assert.equal(gate.reason, "status");
+    assert.equal(gate.hadStatus, false);
+    assert.notEqual(gate.kind, "idle");
+  }
+  assert.deepEqual(accountDeleteGateFromStatus({ phase: "none" }), { kind: "idle" });
+  assert.equal(accountDeleteGateFromStatus({ phase: "pending" }).kind, "active");
+  assert.equal(accountDeleteGateFromStatus({ phase: "running" }).kind, "active");
+  assert.equal(accountDeleteGateFromStatus({ phase: "done" }).kind, "completed");
+  for (const phase of ["failed", "unconfirmed"] as const) {
+    const gate = accountDeleteGateFromStatus({ phase });
+    assert.equal(gate.kind, "recovery");
+    if (gate.kind === "recovery") {
+      assert.equal(gate.reason, phase);
+      assert.equal(gate.hadStatus, true);
+    }
+  }
+  assert.equal(accountDeleteGateFromFailure({ code: "NETWORK" }).kind, "recovery");
+  assert.equal(
+    (accountDeleteGateFromFailure({ code: "NETWORK" }) as { reason: string }).reason,
+    "offline",
   );
-  // A sent-then-failed request must not erase the key pair.
-  assert.equal((await failing.vaultStatus()).state, "unlocked");
-  delete flags.window.__keelTestFailAccountDelete;
+  assert.equal(
+    (accountDeleteGateFromFailure({ code: "RATE_LIMITED" }) as { reason: string }).reason,
+    "timeout",
+  );
+  assert.equal(
+    (accountDeleteGateFromFailure({ code: "INTERNAL" }) as { reason: string }).reason,
+    "internal",
+  );
+  assert.equal(
+    accountDeleteGateFromFailure({ code: "FORBIDDEN" }).kind,
+    "recovery",
+  );
+  assert.equal(isAccountDeleteGateBlocking({ kind: "idle" }), false);
+  assert.equal(
+    isAccountDeleteGateBlocking({ kind: "active", status: { phase: "pending" } }),
+    true,
+  );
+  assert.equal(isAccountDeleteGateBlocking(accountDeleteGateFromFailure(null)), true);
+});
 
-  const offline = await unlockedClient();
-  flags.window.__keelTestOffline = true;
-  const offlineReceipt = await offline.accountDelete({
+test("status failure classification keeps INTERNAL as generic recovery", () => {
+  assert.deepEqual(
+    classifyAccountDeleteStatusFailure({ code: "NETWORK" }),
+    { kind: "transient", reason: "offline" },
+  );
+  assert.deepEqual(
+    classifyAccountDeleteStatusFailure({ code: "RATE_LIMITED" }),
+    { kind: "transient", reason: "timeout" },
+  );
+  assert.deepEqual(
+    classifyAccountDeleteStatusFailure({ code: "INTERNAL" }),
+    { kind: "fatal", reason: "internal" },
+  );
+  assert.deepEqual(
+    classifyAccountDeleteStatusFailure({ code: "FORBIDDEN" }),
+    { kind: "fatal", reason: "generic" },
+  );
+  assert.deepEqual(
+    classifyAccountDeleteStatusFailure({ code: "AUTH_FAILED" }),
+    { kind: "fatal", reason: "generic" },
+  );
+  assert.equal(accountDeleteFailureReason({ code: "NETWORK" }), "offline");
+  assert.equal(accountDeleteFailureReason({ code: "RATE_LIMITED" }), "timeout");
+  assert.equal(accountDeleteFailureReason({ code: "INTERNAL" }), "internal");
+  const t = STRINGS.en;
+  assert.equal(
+    accountDeleteStatusErrorText(t, "offline"),
+    t.account.deleteErrorOffline,
+  );
+  assert.equal(
+    accountDeleteStatusErrorText(t, "timeout"),
+    t.account.deleteErrorTimeout,
+  );
+  assert.equal(
+    accountDeleteStatusErrorText(t, "internal"),
+    t.account.deleteErrorBody,
+  );
+  assert.match(t.account.deleteErrorTitle, /Deletion hasn’t finished/);
+  assert.match(t.account.deleteErrorBody, /Try again to check the deletion status/);
+});
+
+test("status outcome is shared and preserves receipt-aware none completion", () => {
+  assert.deepEqual(accountDeleteStatusOutcome({ phase: "pending" }, true), {
+    kind: "active",
+    status: { phase: "pending" },
+  });
+  assert.deepEqual(accountDeleteStatusOutcome({ phase: "running" }, false), {
+    kind: "active",
+    status: { phase: "running" },
+  });
+  assert.deepEqual(accountDeleteStatusOutcome({ phase: "done" }, false), {
+    kind: "completed",
+    status: { phase: "done" },
+  });
+  assert.deepEqual(accountDeleteStatusOutcome({ phase: "failed" }, true), {
+    kind: "failed",
+    status: { phase: "failed" },
+  });
+  assert.deepEqual(accountDeleteStatusOutcome({ phase: "unconfirmed" }, true), {
+    kind: "failed",
+    status: { phase: "unconfirmed" },
+  });
+  assert.deepEqual(accountDeleteStatusOutcome({ phase: "none" }, true), {
+    kind: "receipt-completed",
+  });
+  assert.deepEqual(accountDeleteStatusOutcome({ phase: "none" }, false), {
+    kind: "none",
+  });
+});
+
+test("subscription risk and store naming are conservative", () => {
+  assert.equal(accountDeletionHasSubscriptionRisk("PLUS", "active", "unknown"), true);
+  assert.equal(accountDeletionHasSubscriptionRisk("PROCESSING", "unknown", "unknown"), true);
+  assert.equal(accountDeletionHasSubscriptionRisk("CHECKING", "unknown", "unknown"), true);
+  assert.equal(accountDeletionHasSubscriptionRisk("CHECK_FAILED", "unknown", "unknown"), true);
+  assert.equal(accountDeletionHasSubscriptionRisk("FREE", "active", "unknown"), true);
+  assert.equal(accountDeletionHasSubscriptionRisk("FREE", "unknown", "unknown"), true);
+  assert.equal(accountDeletionHasSubscriptionRisk("FREE", "expired", "app_store"), true);
+  assert.equal(accountDeletionHasSubscriptionRisk("FREE", "expired", "google_play"), true);
+  assert.equal(accountDeletionHasSubscriptionRisk("FREE", "expired", "unknown"), false);
+  assert.equal(accountDeletionStoreName("app_store", "android"), "App Store");
+  assert.equal(accountDeletionStoreName("google_play", "ios"), "Google Play");
+  assert.equal(accountDeletionStoreName("unknown", "ios"), "App Store");
+  assert.equal(accountDeletionStoreName("unknown", "android"), "Google Play");
+  assert.equal(
+    accountDeletionStoreName("unknown", "macos"),
+    "App Store / Google Play",
+  );
+});
+
+test("the dev client runs two phases and accepts without erasing local data", async () => {
+  const core = await unlockedClient();
+  assert.deepEqual(await core.accountDeleteStatus(), { phase: "none" });
+
+  const receipt = await core.accountDelete({
     password: "devpass123",
     deleteServer: true,
   });
-  assert.equal(offlineReceipt.taskId, undefined);
-  assert.equal((await offline.vaultStatus()).state, "uninitialized");
+  assert.equal(typeof receipt.taskId, "string");
+  assert.equal(typeof receipt.acceptedAt, "number");
+  assert.equal(receipt.alreadyAccepted, false);
+  assert.equal(typeof receipt.nonce, "string");
+  // 2xx acceptance records the task; local data is untouched.
+  assert.equal((await core.vaultStatus()).state, "unlocked");
 
-  delete flags.window;
+  const first = await core.accountDeleteStatus();
+  assert.equal(first.phase, "pending");
+  assert.equal(first.taskId, receipt.taskId);
+  const second = await core.accountDeleteStatus();
+  assert.equal(second.phase, "running");
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+
+  const third = await core.accountDeleteStatus();
+  assert.equal(third.phase, "done");
+  assert.equal(typeof third.completedAt, "number");
+  assert.equal((await core.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await core.accountDeleteStatus(), { phase: "none" });
+});
+
+test("locked vault can still query status and complete phase two", async () => {
+  const core = await unlockedClient();
+  const receipt = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  await core.vaultLock("manual");
+  assert.equal((await core.vaultStatus()).state, "locked");
+  assert.equal((await core.accountDeleteStatus()).phase, "pending");
+  assert.equal((await core.accountDeleteStatus()).phase, "running");
+  unknown: {
+    const done = await core.accountDeleteStatus();
+    assert.equal(done.phase, "done");
+    assert.equal(done.taskId, receipt.taskId);
+  }
+  assert.equal((await core.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await core.accountDeleteStatus(), { phase: "none" });
+});
+
+test("phase-two local erase failure keeps Confirmed and retries through status", async () => {
+  const win = installWindow();
+  const core = await unlockedClient();
+  await core.accountDelete({ password: "devpass123", deleteServer: true });
+  win.__keelTestAccountDeleteStatusPhase = "done";
+  win.__keelTestFailAccountDeleteLocalErase = true;
+  await expectCode(core.accountDeleteStatus(), "INTERNAL");
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+
+  // Confirmed skips server polling and retries only local erase; still failing
+  // keeps the marker.
+  await expectCode(core.accountDeleteStatus(), "INTERNAL");
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+
+  delete win.__keelTestAccountDeleteStatusPhase;
+  delete win.__keelTestFailAccountDeleteLocalErase;
+  const done = await core.accountDeleteStatus();
+  assert.equal(done.phase, "done");
+  assert.equal((await core.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await core.accountDeleteStatus(), { phase: "none" });
+});
+
+test("INTERNAL status failures share one generic retryable recovery", async () => {
+  const win = installWindow();
+  const generic = classifyAccountDeleteStatusFailure({ code: "INTERNAL" });
+  assert.deepEqual(generic, { kind: "fatal", reason: "internal" });
+
+  // First done after acceptance: local erase failure returns INTERNAL and
+  // keeps the Confirmed marker; the UI has no history-based special case.
+  const core = await unlockedClient();
+  await core.accountDelete({ password: "devpass123", deleteServer: true });
+  win.__keelTestAccountDeleteStatusPhase = "done";
+  win.__keelTestFailAccountDeleteLocalErase = true;
+  await expectCode(core.accountDeleteStatus(), "INTERNAL");
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+  assert.deepEqual(
+    classifyAccountDeleteStatusFailure({ code: "INTERNAL" }),
+    generic,
+  );
+  assert.equal(
+    accountDeleteStatusErrorText(STRINGS.en, "internal"),
+    STRINGS.en.account.deleteErrorBody,
+  );
+
+  // Cold-start Confirmed retry (no prior pending/running) gets the same
+  // generic recovery; retrying rechecks status and completes once erase works.
+  await expectCode(core.accountDeleteStatus(), "INTERNAL");
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+  const coldStart = accountDeleteGateFromFailure({ code: "INTERNAL" });
+  assert.equal(coldStart.kind, "recovery");
+  if (coldStart.kind === "recovery") {
+    assert.equal(coldStart.reason, "internal");
+    assert.equal(coldStart.hadStatus, false);
+  }
+  delete win.__keelTestFailAccountDeleteLocalErase;
+  delete win.__keelTestAccountDeleteStatusPhase;
+  assert.equal((await core.accountDeleteStatus()).phase, "done");
+  assert.equal((await core.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await core.accountDeleteStatus(), { phase: "none" });
+
+  // Seen pending/running, then 500/TLS (both INTERNAL) or Suspicious: same
+  // generic recovery, and retry goes through normal accountDeleteStatus.
+  for (const inject of [
+    () => {
+      win.__keelTestFailAccountDeleteStatus = "INTERNAL";
+    },
+    () => {
+      win.__keelTestSuspiciousAccountDelete = true;
+    },
+  ]) {
+    const later = await unlockedClient();
+    await later.accountDelete({ password: "devpass123", deleteServer: true });
+    assert.equal((await later.accountDeleteStatus()).phase, "pending");
+    assert.equal((await later.accountDeleteStatus()).phase, "running");
+    inject();
+    await expectCode(later.accountDeleteStatus(), "INTERNAL");
+    assert.deepEqual(
+      classifyAccountDeleteStatusFailure({ code: "INTERNAL" }),
+      generic,
+    );
+    assert.equal(
+      accountDeleteStatusErrorText(STRINGS.en, "internal"),
+      STRINGS.en.account.deleteErrorBody,
+    );
+    assert.equal((await later.vaultStatus()).state, "unlocked");
+    delete win.__keelTestFailAccountDeleteStatus;
+    delete win.__keelTestSuspiciousAccountDelete;
+    const retried = await later.accountDeleteStatus();
+    assert.equal(retried.phase, "done");
+    assert.equal((await later.vaultStatus()).state, "uninitialized");
+  }
+});
+
+test("Confirmed receipt survives status failure and completes on retried none", async () => {
+  const win = installWindow();
+  for (const failureCode of ["NETWORK", "INTERNAL"] as const) {
+    const core = await unlockedClient();
+    await core.accountDelete({ password: "devpass123", deleteServer: true });
+    win.__keelTestAccountDeleteStatusPhase = "done";
+    win.__keelTestFailAccountDeleteLocalErase = true;
+    await expectCode(core.accountDeleteStatus(), "INTERNAL");
+    delete win.__keelTestAccountDeleteStatusPhase;
+    delete win.__keelTestFailAccountDeleteLocalErase;
+
+    const receipt = await core.accountDelete({
+      password: "devpass123",
+      deleteServer: true,
+    });
+    assert.equal(receipt.alreadyAccepted, true);
+    assert.equal((await core.vaultStatus()).state, "uninitialized");
+
+    win.__keelTestFailAccountDeleteStatus = failureCode;
+    await expectCode(core.accountDeleteStatus(), failureCode);
+    delete win.__keelTestFailAccountDeleteStatus;
+
+    const status = await core.accountDeleteStatus();
+    assert.deepEqual(status, { phase: "none" });
+    assert.deepEqual(
+      accountDeleteStatusOutcome(
+        status,
+        receipt.alreadyAccepted === true,
+      ),
+      { kind: "receipt-completed" },
+    );
+    assert.deepEqual(
+      accountDeleteStatusOutcome(status, false),
+      { kind: "none" },
+    );
+  }
+});
+
+test("deleteServer=true offline/fault persists Intent and never downgrades", async () => {
+  const win = installWindow();
+  const core = await unlockedClient();
+  win.__keelTestOffline = true;
+  await expectCode(
+    core.accountDelete({ password: "devpass123", deleteServer: true }),
+    "NETWORK",
+  );
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+  assert.equal((await core.accountDeleteStatus()).phase, "unconfirmed");
+
+  delete win.__keelTestOffline;
+  const accepted = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  const acceptedNonce = accepted.nonce;
+  assert.equal(typeof acceptedNonce, "string");
+  assert.ok(acceptedNonce && acceptedNonce.length > 0);
+
+  // A failed/unconfirmed Accepted retry reuses the same nonce.
+  win.__keelTestAccountDeleteStatusPhase = "failed";
+  assert.equal((await core.accountDeleteStatus()).phase, "failed");
+  const retried = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  assert.equal(retried.nonce, accepted.nonce);
+  delete win.__keelTestAccountDeleteStatusPhase;
+
+  // Fault injection also keeps Intent / no local erase.
+  const fault = await unlockedClient();
+  win.__keelTestFailAccountDelete = true;
+  await expectCode(
+    fault.accountDelete({ password: "devpass123", deleteServer: true }),
+    "NETWORK",
+  );
+  assert.equal((await fault.vaultStatus()).state, "unlocked");
+  assert.equal((await fault.accountDeleteStatus()).phase, "unconfirmed");
+});
+
+test("deleteServer=false matrix follows marker states", async () => {
+  const win = installWindow();
+
+  // Accepted rejects local-only and preserves the marker.
+  const accepted = await unlockedClient();
+  await accepted.accountDelete({ password: "devpass123", deleteServer: true });
+  await expectCode(
+    accepted.accountDelete({ password: "devpass123", deleteServer: false }),
+    "INVALID_INPUT",
+  );
+  assert.equal((await accepted.vaultStatus()).state, "unlocked");
+  assert.equal((await accepted.accountDeleteStatus()).phase, "pending");
+
+  // Intent allows explicit local-only erase and clears the marker.
+  const intent = await unlockedClient();
+  win.__keelTestOffline = true;
+  await expectCode(
+    intent.accountDelete({ password: "devpass123", deleteServer: true }),
+    "NETWORK",
+  );
+  delete win.__keelTestOffline;
+  assert.equal((await intent.accountDeleteStatus()).phase, "unconfirmed");
+  assert.deepEqual(
+    await intent.accountDelete({ password: "devpass123", deleteServer: false }),
+    {},
+  );
+  assert.equal((await intent.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await intent.accountDeleteStatus(), { phase: "none" });
+
+  // Confirmed allows phase-two local erase clearing both markers.
+  const confirmed = await unlockedClient();
+  await confirmed.accountDelete({ password: "devpass123", deleteServer: true });
+  win.__keelTestAccountDeleteStatusPhase = "done";
+  win.__keelTestFailAccountDeleteLocalErase = true;
+  await expectCode(confirmed.accountDeleteStatus(), "INTERNAL");
+  delete win.__keelTestAccountDeleteStatusPhase;
+  delete win.__keelTestFailAccountDeleteLocalErase;
+  assert.deepEqual(
+    await confirmed.accountDelete({ password: "devpass123", deleteServer: false }),
+    {},
+  );
+  assert.equal((await confirmed.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await confirmed.accountDeleteStatus(), { phase: "none" });
+
+  // No marker: local-only erase clears local data and keeps status none.
+  const fresh = await unlockedClient();
+  assert.deepEqual(
+    await fresh.accountDelete({ password: "devpass123", deleteServer: false }),
+    {},
+  );
+  assert.equal((await fresh.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await fresh.accountDeleteStatus(), { phase: "none" });
+});
+
+test("Confirmed allows deleteServer=true to retry local erase and return its receipt", async () => {
+  const win = installWindow();
+  const core = await unlockedClient();
+  const accepted = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  win.__keelTestAccountDeleteStatusPhase = "done";
+  win.__keelTestFailAccountDeleteLocalErase = true;
+  await expectCode(core.accountDeleteStatus(), "INTERNAL");
+  delete win.__keelTestAccountDeleteStatusPhase;
+  delete win.__keelTestFailAccountDeleteLocalErase;
+  const receipt = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  assert.equal(receipt.alreadyAccepted, true);
+  assert.equal(receipt.taskId, accepted.taskId);
+  assert.equal((await core.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await core.accountDeleteStatus(), { phase: "none" });
+});
+
+test("Legacy markers stay unconfirmed and never auto-erase or delete", async () => {
+  const win = installWindow();
+  win.__keelTestLegacyAccountDelete = "accepted";
+  const core = await unlockedClient();
+  const legacy = await core.accountDeleteStatus();
+  assert.equal(legacy.phase, "unconfirmed");
+  assert.equal(legacy.taskId, "dev-legacy-task");
+  assert.equal(typeof legacy.acceptedAt, "number");
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+  // deleteServer=false rejects LegacyAccepted and preserves it.
+  await expectCode(
+    core.accountDelete({ password: "devpass123", deleteServer: false }),
+    "INVALID_INPUT",
+  );
+  assert.equal((await core.accountDeleteStatus()).phase, "unconfirmed");
+  // Retry with deleteServer=true starts a new flow with a new nonce.
+  const retried = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  assert.equal(typeof retried.nonce, "string");
+  assert.equal((await core.accountDeleteStatus()).phase, "pending");
+
+  // LegacyIntent reports unconfirmed with no optional fields; local-only erase
+  // is an explicit remediation and clears both markers.
+  win.__keelTestLegacyAccountDelete = "intent";
+  const intentCore = await unlockedClient();
+  const legacyIntent = await intentCore.accountDeleteStatus();
+  assert.deepEqual(legacyIntent, { phase: "unconfirmed" });
+  assert.equal((await intentCore.vaultStatus()).state, "unlocked");
+  assert.deepEqual(
+    await intentCore.accountDelete({ password: "devpass123", deleteServer: false }),
+    {},
+  );
+  assert.equal((await intentCore.vaultStatus()).state, "uninitialized");
+  assert.deepEqual(await intentCore.accountDeleteStatus(), { phase: "none" });
+});
+
+test("Suspicious markers fail closed on status and both delete scopes", async () => {
+  const win = installWindow();
+  win.__keelTestSuspiciousAccountDelete = true;
+  const core = await unlockedClient();
+  await expectCode(core.accountDeleteStatus(), "INTERNAL");
+  await expectCode(
+    core.accountDelete({ password: "devpass123", deleteServer: false }),
+    "INTERNAL",
+  );
+  await expectCode(
+    core.accountDelete({ password: "devpass123", deleteServer: true }),
+    "INTERNAL",
+  );
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+  // Still suspicious until repaired.
+  await expectCode(core.accountDeleteStatus(), "INTERNAL");
+});
+
+test("duress and wrong passwords are rejected without network, erase or marker changes", async () => {
+  const core = await unlockedClient();
+  await core.vaultEnableDuress({
+    password: "devpass123",
+    duressPassword: "duresspass123",
+  });
+  assert.equal((await core.vaultStatus()).duressEnabled, true);
+  for (const password of ["duresspass123", "wrongpass123"]) {
+    await expectCode(
+      core.accountDelete({ password, deleteServer: true }),
+      "AUTH_FAILED",
+    );
+    await expectCode(
+      core.accountDelete({ password, deleteServer: false }),
+      "AUTH_FAILED",
+    );
+    assert.equal((await core.vaultStatus()).state, "unlocked");
+    assert.deepEqual(await core.accountDeleteStatus(), { phase: "none" });
+  }
+  // A duress attempt after acceptance leaves the deletion marker intact.
+  await core.accountDelete({ password: "devpass123", deleteServer: true });
+  await expectCode(
+    core.accountDelete({ password: "duresspass123", deleteServer: false }),
+    "AUTH_FAILED",
+  );
+  assert.notEqual((await core.accountDeleteStatus()).phase, "none");
+});
+
+test("status errors never erase local data and can be injected", async () => {
+  const win = installWindow();
+  const core = await unlockedClient();
+  await core.accountDelete({ password: "devpass123", deleteServer: true });
+  win.__keelTestFailAccountDeleteStatus = {
+    code: "RATE_LIMITED",
+    retryAfterMs: 2000,
+  };
+  await assert.rejects(
+    core.accountDeleteStatus(),
+    (failure) => {
+      const code = (failure as { code?: string }).code;
+      const retryAfterMs = (failure as { retryAfterMs?: number }).retryAfterMs;
+      assert.equal(code, "RATE_LIMITED");
+      assert.equal(retryAfterMs, 2000);
+      return true;
+    },
+  );
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+  delete win.__keelTestFailAccountDeleteStatus;
+  assert.equal((await core.accountDeleteStatus()).phase, "pending");
+
+  const locked = createDevCoreClient();
+  await expectCode(
+    locked.accountDelete({ password: "devpass123", deleteServer: false }),
+    "VAULT_LOCKED",
+  );
+});
+
+test("the client type requires accountDeleteStatus and shells fail closed when missing", () => {
+  assert.match(types, /AccountDeleteStatusResponse/);
+  assert.match(
+    types,
+    /accountDeleteStatus\(\): Promise<AccountDeleteStatusResponse>;/,
+  );
+  assert.doesNotMatch(types, /accountDeleteStatus\?:/);
+  assert.match(dev, /async accountDeleteStatus\(\): Promise<AccountDeleteStatusResponse>/);
+  // KeelApp reads it during bootstrap and never turns a missing method or
+  // rejection into `none`.
+  assert.match(app, /typeof client\.accountDeleteStatus !== "function"/);
+  assert.match(app, /return accountDeleteGateFromFailure\(\{ code: "INTERNAL" \}\);/);
+  assert.match(app, /const deletionGate = await readAccountDeleteGate\(core\);/);
+  assert.match(app, /\.then\(\(\{ response, session, deletionGate \}\) => \{/);
+  assert.match(app, /if \(deletionGate\.kind === "completed"\)/);
+  assert.match(app, /resetAfterErase\(\);/);
+});
+
+test("the deletion page implements two-phase polling, progress, errors and retry", () => {
+  assert.match(deletion, /useAccountDeleteStatusPoll/);
+  assert.match(deletion, /core\.accountDeleteStatus\(\)/);
+  assert.match(deletion, /nextAccountDeletePollDelay/);
+  assert.match(deletion, /accountDeleteRetryDelay/);
+  assert.match(deletion, /ACCOUNT_DELETE_MAX_TRANSIENT_RETRIES/);
+  assert.match(deletion, /classifyAccountDeleteStatusFailure/);
+  assert.match(deletion, /isValidAccountDeleteStatus/);
+  assert.match(deletion, /function handleStatus\(status: AccountDeleteStatusResponse\)/);
+  assert.match(
+    deletion,
+    /const outcome = accountDeleteStatusOutcome\(\s*status,\s*receiptAlreadyAcceptedRef\.current,\s*\);/,
+  );
+  assert.match(
+    deletion,
+    /outcome\.kind === "completed" \|\|\s*outcome\.kind === "receipt-completed"[\s\S]*?clearVoicePlayed\(\);[\s\S]*?setPhase\("done"\);[\s\S]*?onDone\(\);/,
+  );
+  assert.match(deletion, /outcome\.kind === "failed"/);
+  assert.match(deletion, /retryMode: "submit"/);
+  assert.match(deletion, /retryMode: "status"/);
+  // Never treat an active session's `none` as completion or a local clear,
+  // except after a Confirmed-marker alreadyAccepted receipt cleared markers.
+  assert.match(deletion, /receiptAlreadyAcceptedRef\.current = receipt\.alreadyAccepted === true;/);
+  assert.match(deletion, /never becomes `none`/);
+  assert.match(deletion, /setDeleteError\(\{ reason: "generic", retryMode: "status" \}\);/);
+  // Form/retry uses the real scope; no offline force-local fallback.
+  assert.match(deletion, /const server = submittedServer;/);
+  assert.match(deletion, /await core\.accountDelete\(\{ password, deleteServer: true \}\)/);
+  assert.match(deletion, /await core\.accountDelete\(\{ password, deleteServer: false \}\)/);
+  assert.ok(!deletion.includes("progressPassword"));
+  assert.ok(!deletion.includes("progressChecking"));
+  assert.ok(!deletion.includes("progressSubmitting"));
+  assert.ok(!deletion.includes("doneServer"));
+  // Progress/error contract.
+  assert.match(deletion, /role="status"/);
+  assert.match(deletion, /aria-live="polite"/);
+  assert.match(deletion, /aria-atomic="true"/);
+  assert.match(deletion, /role="alert"/);
+  assert.match(deletion, /t\.account\.progressServerTitle/);
+  assert.match(deletion, /t\.account\.progressServerBody/);
+  assert.match(deletion, /t\.account\.progressLocalTitle/);
+  assert.match(deletion, /t\.account\.progressLocalOnlyTitle/);
+  assert.match(deletion, /t\.account\.progressLocalOnlyBody/);
+  assert.match(
+    deletion,
+    /localOnly\s*\?\s*t\.account\.progressLocalOnlyTitle\s*:\s*t\.account\.progressServerTitle/,
+  );
+  assert.match(
+    deletion,
+    /localOnly\s*\?\s*t\.account\.progressLocalOnlyBody\s*:\s*t\.account\.progressServerBody/,
+  );
+  assert.match(deletion, /t\.account\.progressSubscriptionNote/);
+  assert.match(deletion, /t\.account\.deleteErrorRetry/);
+  assert.match(deletion, /t\.account\.deleteErrorRetrying/);
+  assert.match(deletion, /titleRef\.current\?\.focus\(\)/);
+  assert.match(deletion, /DeletionSubscriptionReminder/);
+  // No local-erase verdict/error branch or stale phase-history ref remains.
+  assert.ok(!deletion.includes("progressLocalBody"));
+  assert.ok(!deletion.includes("progressServerDoneStep"));
+  assert.ok(!deletion.includes("localErase"));
+  assert.ok(!deletion.includes("sawServerPhase"));
+  assert.ok(!deletion.includes("local-erase"));
+  assert.ok(!deletion.includes('kind: "local"'));
+  assert.ok(!deletion.includes('kind: "server"'));
+  assert.ok(!accountDeletionSource.includes("sawServerPhase"));
+  assert.ok(!accountDeletionSource.includes("local-erase"));
+  assert.match(
+    accountDeletionSource,
+    /classifyAccountDeleteStatusFailure\(\s*failure: unknown,?\s*\)/,
+  );
+  const retryFromErrorStart = deletion.indexOf("async function retryFromError()");
+  const retryFromErrorEnd = deletion.indexOf(
+    "useAppForeground(platform, () => {",
+    retryFromErrorStart,
+  );
+  assert.ok(retryFromErrorStart > 0 && retryFromErrorEnd > retryFromErrorStart);
+  const retryFromErrorSource = deletion.slice(
+    retryFromErrorStart,
+    retryFromErrorEnd,
+  );
+  assert.match(
+    retryFromErrorSource,
+    /if \(deleteError\.retryMode === "status"\) \{\s*setDeleteError\(null\);\s*setPhase\("progress"\);\s*setPollReady\(true\);/,
+  );
+  assert.ok(!retryFromErrorSource.includes("receiptAlreadyAcceptedRef"));
+  const pageSubmitSource = deletion.slice(
+    deletion.indexOf("async function submit()"),
+    deletion.indexOf("async function retrySubmit()"),
+  );
+  const pageRetrySubmitSource = deletion.slice(
+    deletion.indexOf("async function retrySubmit()"),
+    retryFromErrorStart,
+  );
+  assert.ok(
+    pageSubmitSource.includes("receiptAlreadyAcceptedRef.current = false;"),
+  );
+  assert.ok(
+    pageRetrySubmitSource.includes("receiptAlreadyAcceptedRef.current = false;"),
+  );
+  assert.ok(
+    (deletion.match(
+      /if \(outcome\.kind === "active"\) \{\s*receiptAlreadyAcceptedRef\.current = false;/g,
+    ) ?? []).length >= 2,
+  );
+  assert.ok(
+    (deletion.match(
+      /if \(outcome\.kind === "failed"\) \{\s*receiptAlreadyAcceptedRef\.current = false;/g,
+    ) ?? []).length >= 2,
+  );
+  // Back closes dialogs first, then blocks progress/error/done.
+  assert.match(deletion, /phase === "progress" \|\| phase === "error" \|\| phase === "done"/);
+  assert.match(deletion, /if \(confirming\) \{\s*closeConfirm\(\);\s*return true;/);
+  assert.match(deletion, /if \(cancelPromptOpen\) \{\s*closeCancelPrompt\(\);\s*return true;/);
+  assert.match(deletion, /useAppForeground/);
+  assert.match(deletion, /refreshPoll\(\)/);
+  // App background/resume re-aligns status without returning to form.
+  assert.match(deletion, /\.accountDeleteStatus\(\)[\s\S]*?\.then\(\(status\) =>/);
+});
+
+test("deletion page keeps copy minimal and shows the subscription prompt only on delete click", () => {
+  assert.match(deletion, /t\.account\.consequenceSubscription/);
+  // The persistent subscription card and manage entry are gone from the form.
+  assert.ok(!deletion.includes("accountDeletionHasSubscriptionRisk"));
+  assert.ok(!deletion.includes("subManage"));
+  assert.ok(!deletion.includes("subWarningBody"));
+  assert.ok(!deletion.includes("subAfterDelete"));
+  assert.ok(!deletion.includes("account-manage"));
+  const formStart = deletion.indexOf('      <ul className="account-consequences">');
+  const formEnd = deletion.indexOf("{confirming ? (");
+  assert.ok(formStart > 0 && formEnd > formStart);
+  const formBlock = deletion.slice(formStart, formEnd);
+  assert.ok(!formBlock.includes("account-sub-card"));
+  assert.ok(!formBlock.includes("account-manage"));
+  assert.ok(!formBlock.includes("cancelPromptOpen"));
+  // Two large selectable radio cards with visible selected state.
+  assert.match(
+    formBlock,
+    /className=\{`account-radio\$\{!wantServer \? " selected" : ""\}`\}/,
+  );
+  assert.match(
+    formBlock,
+    /className=\{`account-radio\$\{wantServer \? " selected" : ""\}`\}/,
+  );
+  assert.match(formBlock, /type="radio"/);
+  assert.match(formBlock, /t\.account\.choiceLocalNote/);
+  assert.match(formBlock, /t\.account\.choiceServerNote/);
+  // Scope switch only changes state; it never opens the prompt.
+  assert.match(
+    deletion,
+    /function handleScopeChange\(server: boolean\) \{\s*setWantServer\(server\);\s*\}/,
+  );
+  // The prompt opens only when the actual delete button is clicked with the
+  // server scope selected; local scope goes straight to final confirmation.
+  assert.match(
+    deletion,
+    /function handleDeleteClick\(\) \{\s*if \(!password\.trim\(\) \|\| !understood \|\| phase !== "form"\) \{\s*return;\s*\}\s*if \(wantServer\) \{\s*setCancelPromptError\(""\);\s*setCancelPromptOpen\(true\);\s*return;\s*\}\s*openConfirm\(\);\s*\}/,
+  );
+  assert.match(
+    deletion,
+    /onClick=\{handleDeleteClick\}[\s\S]*?wantServer \? t\.account\.deleteEverywhere : t\.account\.deleteLocal/,
+  );
+  assert.match(
+    deletion,
+    /if \(event\.key === "Enter" && password\.trim\(\) && understood\) \{\s*handleDeleteClick\(\);/,
+  );
+  assert.match(
+    deletion,
+    /await openMembershipManagement\(\{ purchases: platform\.purchases \}\);\s*setCancelPromptOpening\(false\);\s*closeCancelPrompt\(\);/,
+  );
+  assert.match(deletion, /setCancelPromptError\("openFailed"\)/);
+  // No cancel/purchase/restore API from the deletion flow.
+  for (const forbidden of [
+    "purchaseMembershipPlan",
+    "restoreMembershipPurchases",
+    "drainPendingStoreTransactions",
+    "cancelSubscription",
+    ".manageSubscriptions(",
+    ".purchase(",
+    ".restore(",
+  ]) {
+    assert.ok(!deletion.includes(forbidden), `deletion must not call ${forbidden}`);
+  }
+  // "Not now" closes the simple prompt and continues into the existing
+  // confirmation gate instead of deleting immediately.
+  assert.match(
+    deletion,
+    /function continueAfterCancelPrompt\(\) \{\s*setCancelPromptOpen\(false\);\s*setCancelPromptOpening\(false\);\s*setCancelPromptError\(""\);\s*openConfirm\(\);\s*\}/,
+  );
+  assert.match(deletion, /t\.account\.cancelSubPromptTitle/);
+  assert.match(deletion, /t\.account\.cancelSubPromptBody/);
+  assert.match(deletion, /t\.account\.cancelSubPromptNow/);
+  assert.match(deletion, /t\.account\.cancelSubPromptLater/);
+  assert.match(deletion, /t\.account\.cancelSubPromptOpening/);
+  assert.match(deletion, /t\.account\.cancelSubPromptOpenFailed/);
+  assert.match(deletion, /t\.account\.cancelSubPromptRetry/);
+  assert.match(deletion, /t\.account\.cancelSubPromptUnavailable/);
+  assert.match(deletion, /t\.account\.cancelSubPromptOffline/);
+  assert.ok(!deletion.includes("cancelSubPromptIos"));
+  assert.ok(!deletion.includes("cancelSubPromptAndroid"));
+  assert.ok(!deletion.includes("cancelSubPromptStillAvailable"));
+  assert.match(
+    deletion,
+    /useDialogFocus\(cancelPromptOpen, promptDialogRef, \(\) => closeCancelPrompt\(\)\)/,
+  );
+  assert.match(deletion, /event\.target === event\.currentTarget\) \{\s*closeCancelPrompt\(\);/);
+  assert.match(deletion, /disabled=\{\s*cancelPromptOpening \|\| !online \|\| !platform\.purchases\s*\}/);
+  assert.match(
+    deletion,
+    /onClick=\{continueAfterCancelPrompt\}[\s\S]*?t\.account\.cancelSubPromptLater/,
+  );
+  // Confirmation sheet keeps the safety gate but drops the old subscription
+  // warning and fixed cancel note; it has no manage-subscription secondary action.
+  const confirmStart = deletion.indexOf("{confirming ? (");
+  const promptStart = deletion.indexOf("{cancelPromptOpen ? (");
+  assert.ok(confirmStart > 0 && promptStart > confirmStart);
+  const confirmBlock = deletion.slice(confirmStart, promptStart);
+  assert.match(confirmBlock, /t\.account\.confirmTitle/);
+  assert.match(confirmBlock, /t\.account\.confirmBody\(submittedServer\)/);
+  assert.match(confirmBlock, /t\.account\.confirm\b/);
+  assert.ok(!confirmBlock.includes("confirmDeleteAnyway"));
+  assert.ok(!confirmBlock.includes("subAfterDelete"));
+  assert.ok(!confirmBlock.includes("subManage"));
+  assert.ok(!confirmBlock.includes("account-confirm-warn"));
+  assert.match(confirmBlock, /submittedServer\s*\?\s*t\.account\.deleteEverywhere\s*:\s*t\.account\.deleteLocal/);
+  // Vera P2-1/P2-2: backdrop click closes without deleting; confirm action is danger-styled.
+  assert.match(
+    confirmBlock,
+    /onClick=\{\(event\) => \{\s*if \(event\.target === event\.currentTarget\) \{\s*closeConfirm\(\);\s*\}\s*\}\}/,
+  );
+  assert.match(confirmBlock, /className="primary account-confirm-danger"/);
+  assert.match(
+    styles,
+    /\.primary\.account-confirm-danger \{[\s\S]*?background: var\(--danger\);[\s\S]*?color: var\(--on-danger\);/,
+  );
+  assert.match(styles, /--on-danger: #0b1220;/);
+  assert.match(styles, /--on-danger: #FFFFFF;/);
+  assert.match(deletion, /t\.account\.understandServer/);
+  assert.match(deletion, /t\.account\.understandLocal/);
+  assert.match(deletion, /t\.account\.offlineServerChoiceNote/);
+});
+
+test("root gate has priority, recovery, back/overlay blocking and reset clearing", () => {
+  // Root priority: deletion gate first; onboarding only when no deletion.
+  assert.match(
+    app,
+    /\{deleteGateBlocking \? \(\s*<AccountDeletionGate[\s\S]*?\) : vault === "uninitialized" \? \(\s*<Onboarding[\s\S]*?\) : sessionInvalidated && sessionInvalidation \? \(\s*<SessionEndedScreen[\s\S]*?\) : locked \? \(\s*<LockScreen[\s\S]*?\) : termsStale[\s\S]*?<AppTabs/,
+  );
+  assert.match(app, /<AccountDeletionGate[\s\S]*?initialGate=\{deleteGate\}[\s\S]*?onCompleted=\{resetAfterErase\}[\s\S]*?onIdle=\{\(\) => setDeleteGate\(\{ kind: "idle" \}\)\}/);
+  // Recovery reads run on foreground, lock and 4409 invalidation.
+  assert.ok(
+    (app.match(/readAccountDeleteGate\(core\)/g) ?? []).length >= 4,
+    "boot + foreground + lock + invalidation reads",
+  );
+  assert.match(app, /platform\.subscribeAppState\(\(state\) => \{\s*const next = state === "active";\s*if \(next && !lastActive\) \{\s*check\(\);/);
+  assert.match(app, /document\.addEventListener\("visibilitychange", onVisibility\)/);
+  assert.match(app, /if \(boot !== "ready" \|\| !locked \|\| deleteGateStateBlocking\)/);
+  assert.match(app, /if \(boot !== "ready" \|\| !sessionInvalidated \|\| deleteGateStateBlocking\)/);
+  assert.match(app, /beginDeletionProbe\(\)/);
+  assert.match(app, /const deleteGateBlocking = deleteGateStateBlocking \|\| deletionProbePending;/);
+  // Onboarding whitelist stays limited to no deletion session.
+  assert.match(
+    app,
+    /if \(vault === "uninitialized" && sessionInvalidated && !deleteGateBlocking\) \{\s*clearSessionInvalidation\(\);/,
+  );
+  // Gate blocks back, edge swipe, network gate/outbox and root overlays.
+  assert.match(app, /if \(!deleteGateBlocking\) \{\s*return undefined;\s*\}\s*return platform\.subscribeBackButton\(\(\) => true\);/);
+  assert.match(app, /const edgeSwipeGlobalBlocked =[\s\S]*?sessionInvalidated \|\|[\s\S]*?deleteGateBlocking \|\|/);
+  assert.match(app, /!sessionInvalidated &&\s*!deleteGateBlocking &&\s*isNetworkGateHomeVisible/);
+  assert.match(app, /!sessionInvalidated &&\s*!deleteGateBlocking &&\s*isNetworkGateUnlocked/);
+  assert.match(app, /const scanActive = scanVisible && !sessionInvalidated && !deleteGateBlocking;/);
+  assert.match(app, /!deleteGateBlocking &&\s*!locked &&\s*vault === "unlocked" &&\s*!scanActive/);
+  assert.match(app, /scanToast !== null && !sessionInvalidated && !deleteGateBlocking/);
+  assert.match(app, /strongOpen && !sessionInvalidated && !deleteGateBlocking/);
+  // Shared reset clears the gate and keeps all earlier reset steps.
+  const resetMatch = app.match(/function resetAfterErase\(\) \{([\s\S]*?)\n  \}/);
+  assert.ok(resetMatch);
+  const resetBody = resetMatch[1];
+  assert.match(resetBody, /onboardingCreatedRef\.current = false;/);
+  assert.match(resetBody, /setDeleteGate\(\{ kind: "idle" \}\);/);
+  assert.match(resetBody, /syncCursor\.clear\(\);/);
+  assert.match(resetBody, /discardOutbox\(\);/);
+  assert.match(resetBody, /resetPromptForUninitialized\(\);/);
+  assert.match(resetBody, /setTermsDeleteOpen\(false\);/);
+  assert.match(resetBody, /void core\.termsStatus\(\)\.then\(setTermsRecord\)\.catch\(\(\) => undefined\);/);
+  assert.match(resetBody, /networkPermission\.reset\(\);/);
+  assert.match(resetBody, /setNetworkFailed\(false\);/);
+  assert.match(resetBody, /clearSessionView\(\);/);
+  assert.match(resetBody, /clearSessionInvalidation\(\);/);
+  assert.match(resetBody, /dispatch\(\{ type: "status", state: "uninitialized" \}\);/);
+  assert.match(resetBody, /setBioInvalid\(false\);/);
+  // UI deletes must not touch message-expiry settings/boundary.
+  assert.ok(!resetBody.includes("messageExpiry"));
+  assert.ok(!deletion.includes("messageExpiry"));
+  // Existing terms deletion page wiring is preserved.
+  assert.match(app, /termsStale && termsRecord && termsDeleteOpen \? \(\s*<AccountDeletionPage[\s\S]*?backRef=\{termsDeleteBackRef\}[\s\S]*?onBack=\{\(\) => setTermsDeleteOpen\(false\)\}[\s\S]*?onDone=\{resetAfterErase\}/);
+  assert.match(app, /onAccountDeleted=\{resetAfterErase\}/);
+  // Duress reset callback never clears the deletion gate or shell marker by
+  // itself; shell owns duress wipe + marker preservation.
+  const duressStart = app.indexOf("onResetToOnboarding={() => {");
+  assert.ok(duressStart > 0);
+  const duressBlock = app.slice(duressStart, app.indexOf("onLockRetried", duressStart));
+  assert.ok(!duressBlock.includes("setDeleteGate"));
+});
+
+test("root recovery gate is full-screen, fail-closed and retries correctly", () => {
+  const gateStart = deletion.indexOf("export function AccountDeletionGate");
+  assert.ok(gateStart > 0);
+  const gate = deletion.slice(gateStart);
+  assert.match(gate, /useSystemBarsSurface\("lock"\)/);
+  assert.match(gate, /if \(view\.kind === "checking"\)/);
+  assert.match(
+    gate,
+    /if \(view\.retrySubmit\) \{\s*void retryGateSubmit\(\);\s*\} else \{\s*void retryGateStatus\(\);\s*\}/,
+  );
+  const retryGateStatusStart = gate.indexOf("async function retryGateStatus()");
+  const retryGateSubmitStart = gate.indexOf("async function retryGateSubmit()");
+  assert.ok(
+    retryGateStatusStart > 0 && retryGateSubmitStart > retryGateStatusStart,
+  );
+  const retryGateStatusSource = gate.slice(
+    retryGateStatusStart,
+    retryGateSubmitStart,
+  );
+  assert.match(retryGateStatusSource, /core\.accountDeleteStatus\(\)/);
+  assert.ok(!retryGateStatusSource.includes("receiptAlreadyAcceptedRef"));
+  const gateRetrySubmitStart = gate.indexOf("async function retryGateSubmit()");
+  const gateForegroundStart = gate.indexOf(
+    "useAppForeground(platform, () => {",
+    gateRetrySubmitStart,
+  );
+  assert.ok(
+    gateRetrySubmitStart > 0 && gateForegroundStart > gateRetrySubmitStart,
+  );
+  assert.ok(
+    gate
+      .slice(gateRetrySubmitStart, gateForegroundStart)
+      .includes("receiptAlreadyAcceptedRef.current = false;"),
+  );
+  assert.match(
+    gate,
+    /const outcome = accountDeleteStatusOutcome\(\s*status,\s*receiptAlreadyAcceptedRef\.current,\s*\);/,
+  );
+  assert.match(
+    gate,
+    /outcome\.kind === "completed" \|\|\s*outcome\.kind === "receipt-completed"[\s\S]*?clearVoicePlayed\(\);[\s\S]*?onCompleted\(\);/,
+  );
+  assert.match(gate, /onCompleted\(\)/);
+  // failed/unconfirmed require password resubmit; legacy still never erases
+  // without a server-confirmed done.
+  assert.match(gate, /retrySubmit: true/);
+  assert.match(gate, /accountDeleteWithUnlock\(core, recoveryPassword\)/);
+  assert.match(deletion, /async function accountDeleteWithUnlock\([\s\S]*?await core\.vaultUnlock\(password\);[\s\S]*?await core\.accountDelete\(\{ password, deleteServer: true \}\);/);
+  assert.match(gate, /keel-account-delete-recovery-password/);
+  assert.match(gate, /t\.account\.passwordLabel/);
+  assert.match(deletion, /t\.account\.deleteErrorRetrying/);
+  assert.ok(!gate.includes("localErase"));
+  assert.ok(!gate.includes("localStage"));
+  assert.ok(!gate.includes("sawServerPhase"));
+  assert.ok(!gate.includes("local-erase"));
+  // Only an initial failed read without a known session may release on none.
+  assert.ok(
+    (gate.match(
+      /if \(outcome\.kind === "active"\) \{\s*receiptAlreadyAcceptedRef\.current = false;/g,
+    ) ?? []).length >= 1,
+  );
+  assert.ok(
+    (gate.match(
+      /if \(outcome\.kind === "failed"\) \{\s*receiptAlreadyAcceptedRef\.current = false;/g,
+    ) ?? []).length >= 1,
+  );
+  assert.match(gate, /if \(current\?\.kind === "error" && !current\.hadStatus\) \{\s*onIdle\(\);/);
+  assert.match(gate, /Never treat a missing marker after a known deletion session as done/);
+  assert.match(gate, /useAccountDeleteStatusPoll/);
+  assert.match(gate, /useAppForeground/);
+  assert.match(gate, /retryGateStatus\(\)/);
+  assert.match(gate, /retryGateSubmit\(\)/);
+  assert.ok(!gate.includes("onBack"));
+  assert.ok(!gate.includes("subscribeBackButton"));
+  assert.ok(!gate.includes("purchaseMembershipPlan"));
+  assert.ok(!gate.includes("restoreMembershipPurchases"));
+  // Shared progress/error views keep the subscription reminder and no close.
+  assert.match(deletion, /function DeletionProgressView/);
+  assert.match(deletion, /function DeletionErrorView/);
+  assert.match(deletion, /className="account-gate"/);
+  assert.match(deletion, /role="alert"/);
 });
 
 test("the account page is mounted from the settings account card", () => {
@@ -119,103 +1096,210 @@ test("the account page is mounted from the settings account card", () => {
   assert.match(sections, /page: "security"/);
   assert.match(settings, /SETTINGS_SECTIONS\.map/);
   assert.match(settings, /openSettingsPage\(entry\.page\)/);
-  // §6.1: the card opens the page; no group entry opens it.
   assert.match(settings, /setPage\("account"\)/);
   assert.match(settings, /<AccountPage/);
-  // No group entry opens the account page; the card is the only way in.
-  // `accountEntry` is only the Chats empty / New chat "Share your address"
-  // return-stack prop, not a settings-group route.
   assert.ok(!sections.includes("accountEntry"));
   assert.doesNotMatch(sections, /page:\s*"account"/);
   assert.ok(!settings.includes('openSettingsPage("account")'));
   assert.match(settings, /accountEntry\?:/);
   assert.match(settings, /onAccountShareBack\?:/);
   assert.match(settings, /if \(!accountEntry\) \{\s*return;/);
-});
-
-test("the deletion page follows the three steps with close-fail", () => {
-  assert.match(deletion, /type Phase = "form" \| "progress" \| "done"/);
-  assert.match(deletion, /const \[wantServer, setWantServer\] = useState\(false\)/);
-  assert.match(deletion, /effectiveDeleteServer\(online, wantServer\)/);
-  assert.match(deletion, /core\.accountDelete\(\{ password, deleteServer: server \}\)/);
-  // Progress shows local erasure only; no server task is displayed or polled.
-  assert.match(deletion, /t\.account\.progressLocal/);
-  assert.match(deletion, /t\.account\.progressChecking/);
-  assert.match(deletion, /t\.account\.progressSubmitting/);
-  assert.match(deletion, /role="status"/);
-  assert.ok(!deletion.includes("accountDeleteStatus"));
-  assert.ok(!deletion.includes("taskId"));
-  // No check mark and no "verified/accepted" claim before the call resolves.
-  assert.match(deletion, /\{phase === "done" \? \(/);
-  assert.ok(!deletion.includes("progressServerNote"));
-  // A failure closes the fail: back to the form, password cleared.
-  assert.match(deletion, /setPhase\("form"\)/);
-  assert.match(deletion, /setPassword\(""\)/);
-  assert.match(deletion, /deletionErrorText/);
-  // Success hands the reset to the container.
-  assert.match(deletion, /onDone\(\)/);
-  // Offline copy is present in both directions.
-  assert.match(deletion, /t\.account\.offlineNote/);
-  assert.match(deletion, /t\.account\.offlineServerChoiceNote/);
-});
-
-test("deletion dialogs share Escape and focus with the rest of the app", () => {
-  assert.match(deletion, /useDialogFocus\(confirming, dialogRef, closeConfirm\)/);
-  assert.match(deletion, /deleteButtonRef\.current\?\.focus\(\)/);
-  assert.match(deletion, /backRef\.current = \(\) =>/);
-  // A wipe in flight cannot be interrupted.
-  assert.match(deletion, /phase === "progress"/);
   assert.match(account, /export function AccountPage/);
   assert.match(account, /backRef\.current = \(\) => \{/);
   assert.match(account, /backFromDeletion\(\)/);
-  // Both erase exits hand off to the same named reset.
-  assert.match(app, /onAccountDeleted=\{resetAfterErase\}/);
-  assert.match(app, /onDone=\{resetAfterErase\}/);
-  // The shared reset pins every state the erased vault could leak into the
-  // next one, in order: onboarding-created marker, cursor, outbox, the gate
-  // flags, the terms record (re-read, never nulled), the network judgments,
-  // the session address and the vault state itself. The gate-exit reset is
-  // mandatory, not optional.
-  assert.match(
-    app,
-    /function resetAfterErase\(\) \{\s*\n\s*onboardingCreatedRef\.current = false;\s*\n\s*syncCursor\.clear\(\);\s*\n\s*discardOutbox\(\);\s*\n\s*resetPromptForUninitialized\(\);\s*\n\s*setTermsDeleteOpen\(false\);\s*\n\s*void core\.termsStatus\(\)\.then\(setTermsRecord\)\.catch\(\(\) => undefined\);\s*\n\s*networkPermission\.reset\(\);\s*\n\s*setNetworkFailed\(false\);\s*\n\s*clearSessionView\(\);\s*\n\s*dispatch\(\{ type: "status", state: "uninitialized" \}\);\s*\n\s*setBioInvalid\(false\);\s*\n\s*\}/,
-  );
+  assert.match(account, /<AccountDeletionPage/);
 });
 
-test("account copy exists in both locales", () => {
-  for (const locale of ["en", "zh-Hans"] as const) {
-    const t = STRINGS[locale];
-    const strings = [
-      t.account.title,
-      t.account.addressGroup,
-      t.account.qrTitle,
-      t.account.deleteEntry,
-      t.account.deleteTitle,
-      t.account.passwordLabel,
-      t.account.understand,
-      t.account.choiceLegend,
-      t.account.choiceLocal,
-      t.account.choiceServer,
-      t.account.offlineNote,
-      t.account.deleteLocal,
-      t.account.deleteEverywhere,
-      t.account.confirmTitle,
-      t.account.confirmBody,
-      t.account.progressPassword,
-      t.account.progressLocal,
-      t.account.progressChecking,
-      t.account.progressSubmitting,
-      t.account.progressNote,
-      t.account.errorNetwork,
-      t.account.errorInvalid,
-      t.account.errorGeneric,
-      t.account.retryHint,
-      t.settings.account.you,
-      t.settings.account.lockNow,
-    ];
-    for (const value of strings) {
-      assert.ok(value.length > 0, `${locale} account string is empty`);
+test("account deletion copy is symmetric, complete and has no 7-day reminder", () => {
+  const en = STRINGS.en.account;
+  const zh = STRINGS["zh-Hans"].account;
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
+  for (const key of Object.keys(en) as Array<keyof typeof en>) {
+    const a = en[key];
+    const b = zh[key];
+    assert.equal(typeof a, typeof b, `${key} parity`);
+    if (typeof a === "function") {
+      assert.ok(
+        (a as (arg: string | boolean) => string)("App Store").length > 0,
+        `${key} en`,
+      );
+      assert.ok(
+        (b as (arg: string | boolean) => string)("App Store").length > 0,
+        `${key} zh`,
+      );
+    } else {
+      assert.ok(String(a).length > 0, `${key} en non-empty`);
+      assert.ok(String(b).length > 0, `${key} zh non-empty`);
     }
-    assert.ok(t.account.consequences.length >= 2);
   }
+  for (const key of [
+    "consequenceSubscription",
+    "subWarningTitle",
+    "subWarningNote",
+    "subManage",
+    "subManageFailed",
+    "subStoreGuide",
+    "subAfterDelete",
+    "cancelSubPromptTitle",
+    "cancelSubPromptBody",
+    "cancelSubPromptIos",
+    "cancelSubPromptAndroid",
+    "cancelSubPromptStillAvailable",
+    "cancelSubPromptNow",
+    "cancelSubPromptLater",
+    "cancelSubPromptOpening",
+    "cancelSubPromptOpenFailed",
+    "cancelSubPromptRetry",
+    "cancelSubPromptUnavailable",
+    "cancelSubPromptOffline",
+    "understandLocal",
+    "understandServer",
+    "confirmDeleteAnyway",
+    "progressServerTitle",
+    "progressServerBody",
+    "progressLocalTitle",
+    "progressLocalOnlyTitle",
+    "progressLocalOnlyBody",
+    "progressSubscriptionNote",
+    "deleteErrorTitle",
+    "deleteErrorBody",
+    "deleteErrorOffline",
+    "deleteErrorTimeout",
+    "deleteErrorRetry",
+    "deleteErrorRetrying",
+    "doneLocal",
+  ] as const) {
+    assert.ok((en[key] as string).length > 0, `${key} en`);
+    assert.ok((zh[key] as string).length > 0, `${key} zh`);
+  }
+  assert.match(en.subWarningBody("Google Play"), /Google Play/);
+  assert.match(zh.subWarningBody("App Store"), /App Store/);
+  assert.match(en.confirmBody(false), /local data/i);
+  assert.match(en.confirmBody(false), /server account and membership stay/i);
+  assert.match(en.confirmBody(true), /server account/i);
+  assert.match(en.confirmBody(true), /permanently deleted|can’t be restored|cannot be restored/i);
+  assert.match(zh.confirmBody(false), /本机数据/);
+  assert.match(zh.confirmBody(false), /服务端账号与会员保留/);
+  assert.match(zh.confirmBody(true), /服务端账号/);
+  assert.match(zh.confirmBody(true), /无法恢复/);
+  // Bug 4: concise copy; the subscription prompt no longer embeds long paths.
+  assert.ok(en.consequenceSubscription.length < 140);
+  assert.ok(zh.consequenceSubscription.length < 60);
+  assert.ok(en.choiceLocalNote.length < 90);
+  assert.ok(zh.choiceLocalNote.length < 40);
+  assert.ok(en.choiceServerNote.length < 110);
+  assert.ok(zh.choiceServerNote.length < 45);
+  assert.ok(en.cancelSubPromptTitle.length < 60);
+  assert.ok(zh.cancelSubPromptTitle.length < 30);
+  assert.ok(en.cancelSubPromptBody.length < 170);
+  assert.ok(zh.cancelSubPromptBody.length < 70);
+  assert.equal(en.cancelSubPromptNow, "Manage subscription");
+  assert.equal(zh.cancelSubPromptNow, "管理订阅");
+  assert.equal(en.cancelSubPromptLater, "Not now");
+  assert.equal(zh.cancelSubPromptLater, "不去");
+  assert.doesNotMatch(en.cancelSubPromptBody, /Settings →|App Store →/);
+  assert.doesNotMatch(zh.cancelSubPromptBody, /设置 →|App Store →/);
+  assert.equal(en.deleteLocal, "Delete local data");
+  assert.equal(zh.deleteLocal, "删除本机数据");
+  assert.equal(en.deleteEverywhere, "Delete account");
+  assert.equal(zh.deleteEverywhere, "删除账号");
+  assert.ok(en.progressSubscriptionNote.length < 80);
+  assert.ok(zh.progressSubscriptionNote.length < 40);
+  // Local-only progress copy is distinct and never claims server confirmation.
+  assert.match(en.progressLocalOnlyTitle, /Deleting from this device only/);
+  assert.match(zh.progressLocalOnlyTitle, /正在仅删除本机数据/);
+  assert.match(en.progressLocalOnlyBody, /doesn’t touch server data/);
+  assert.match(en.progressLocalOnlyBody, /server account and membership stay/);
+  assert.match(en.progressLocalOnlyBody, /auto-renewal isn’t cancelled/);
+  assert.match(zh.progressLocalOnlyBody, /仅在本机删除/);
+  assert.match(zh.progressLocalOnlyBody, /不涉及服务器数据/);
+  assert.match(zh.progressLocalOnlyBody, /服务端账号与会员保留/);
+  assert.match(zh.progressLocalOnlyBody, /删除不会取消自动续订/);
+  assert.doesNotMatch(en.progressLocalOnlyBody, /server has confirmed/i);
+  assert.doesNotMatch(zh.progressLocalOnlyBody, /服务器已确认/);
+  assert.doesNotMatch(en.progressLocalOnlyBody, /Erasing keys, wallet, messages/);
+  assert.match(en.deleteErrorTitle, /Deletion hasn’t finished/);
+  assert.match(en.deleteErrorBody, /Try again to check the deletion status/);
+  assert.match(zh.deleteErrorTitle, /删除尚未完成/);
+  assert.match(zh.deleteErrorBody, /重新检查删除状态/);
+  // Status failures with an erase receipt must not claim local data remains.
+  assert.match(en.deleteErrorOffline, /Couldn’t confirm the deletion status/);
+  assert.match(en.deleteErrorTimeout, /checking the deletion status/i);
+  assert.match(zh.deleteErrorOffline, /无法确认删除状态/);
+  assert.match(zh.deleteErrorTimeout, /检查删除状态超时/);
+  assert.doesNotMatch(en.deleteErrorOffline, /hasn’t been erased/i);
+  assert.doesNotMatch(en.deleteErrorTimeout, /hasn’t been erased/i);
+  assert.doesNotMatch(en.deleteErrorOffline, /Server deletion isn’t confirmed yet/i);
+  assert.doesNotMatch(zh.deleteErrorOffline, /尚未擦除/);
+  assert.doesNotMatch(zh.deleteErrorTimeout, /尚未擦除/);
+  assert.doesNotMatch(zh.deleteErrorOffline, /服务器数据尚未确认删除/);
+  assert.ok(!i18nSource.includes("progressLocalBody"));
+  assert.ok(!i18nSource.includes("progressServerDoneStep"));
+  assert.ok(!i18nSource.includes("localEraseError"));
+  assert.ok(!i18nSource.includes("localEraseRetry"));
+  assert.match(en.offlineServerChoiceNote, /reconnect/i);
+  assert.match(zh.offlineServerChoiceNote, /联网/);
+  // Q3 logout copy in both locales.
+  assert.match(
+    STRINGS.en.settings.logoutConfirmBody,
+    /Your account, membership and subscription aren’t affected\./,
+  );
+  assert.match(
+    STRINGS["zh-Hans"].settings.logoutConfirmBody,
+    /账号、会员与订阅不受影响。/,
+  );
+  // Q3 legal copy in both locales (structure stays validated elsewhere).
+  assert.match(i18nSource, /Deleting your account doesn’t cancel an auto-renewing App Store or Google Play subscription/);
+  assert.match(i18nSource, /删除账号不会取消 App Store 或 Google Play 的自动续订订阅/);
+  assert.match(i18nSource, /Our purchase ledger is deleted with your server-side account\./);
+  assert.match(i18nSource, /我们侧的交易账本随服务端账号删除。/);
+  // No deferred 7-day reminder anywhere in the deletion copy.
+  assert.doesNotMatch(JSON.stringify(en), /7\s*day/i);
+  assert.doesNotMatch(JSON.stringify(zh), /7\s*天/);
+  // Q3 membership copy remains synchronized in both locales.
+  const men = MEMBERSHIP_STRINGS.en;
+  const mzh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.match(men.restoreNone, /original account was deleted/);
+  assert.match(mzh.restoreNone, /原账号已删除/);
+  assert.match(men.errorConflict, /original account was deleted/);
+  assert.match(mzh.errorConflict, /原账号已删除/);
+  assert.match(men.addressBindingNote, /deleting your server account/i);
+  assert.match(mzh.addressBindingNote, /删除服务端账号/);
+});
+
+test("deletion CSS uses semantic tokens, reduced motion and mobile touch targets", () => {
+  const start = styles.indexOf(".account-sub-card {");
+  const gateAt = styles.indexOf(".account-gate {");
+  assert.ok(start > 0 && gateAt > start);
+  const added = styles.slice(start, gateAt);
+  assert.doesNotMatch(added, /#[0-9a-f]{3,8}\b|rgba?\(/i);
+  assert.match(added, /var\(--warn\)/);
+  assert.match(added, /var\(--danger-border\)/);
+  assert.match(added, /var\(--text\)/);
+  assert.match(styles, /@keyframes account-spin/);
+  assert.match(styles, /\.account-spinner \{[\s\S]*?animation: account-spin/);
+  assert.match(
+    styles,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.account-spinner \{\s*animation: none;/,
+  );
+  assert.match(added, /min-height: 44px;/);
+  assert.match(
+    styles,
+    /html\.keel-platform-android \.account-manage,[\s\S]*?min-height: 48px;/,
+  );
+  assert.match(styles, /\.account-gate \{[\s\S]*?flex: 1;[\s\S]*?min-height: 0;/);
+  // Dialog a11y attributes and focus management.
+  assert.match(deletion, /role="dialog"/);
+  assert.match(deletion, /aria-modal="true"/);
+  assert.match(deletion, /aria-labelledby="keel-account-delete-confirm-title"/);
+  assert.match(deletion, /aria-labelledby="keel-account-delete-cancel-sub-title"/);
+  assert.match(deletion, /useDialogFocus\(confirming, dialogRef, closeConfirm, "\.account-confirm-cancel"\)/);
+  assert.match(deletion, /deleteButtonRef\.current\?\.focus\(\)/);
+  // Bug 4: the two scope choices are large cards with a prominent radio mark.
+  assert.match(styles, /\.account-radio \{[\s\S]*?min-height: 68px;/);
+  assert.match(
+    styles,
+    /\.account-radio input\[type="radio"\] \{[\s\S]*?width: 26px;[\s\S]*?height: 26px;/,
+  );
+  assert.match(styles, /\.account-radio\.selected \{[\s\S]*?border-color: var\(--accent\);/);
 });

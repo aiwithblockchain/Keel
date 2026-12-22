@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use keel_contracts::CONTRACT_VERSION;
+use keel_contracts::account::{AccountDeletePhase, AccountDeleteStatusResponse};
 use keel_contracts::core::CoreInitResponse;
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::NetworkEnableResponse;
@@ -44,59 +45,309 @@ use zeroize::Zeroizing;
 
 /// Breakpoint file for the account-delete flow (`secure/account-delete.json`).
 ///
-/// The shell writes `intent` before contacting the server, rewrites it to
-/// `accepted` after a 2xx, and only removes it once the local erase finished.
-/// Wire form: `{"state":"intent"}` or
-/// `{"state":"accepted","taskId":"…","acceptedAt":123}`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// New wire states carry the recovery credentials `address` and canonical
+/// `nonce`; only [`AccountDeleteMarker::Confirmed`] permits the local erase.
+/// `pending`/`running` are poll phases and are never persisted; `accepted`
+/// stays in the waiting state until the server confirms `done` and the shell
+/// rewrites the marker to `confirmed` (whose `taskId` is optional because the
+/// status endpoint does not return one). Legacy pre-two-phase markers parse
+/// into explicit `Legacy*` variants so the shell stays fail-closed without
+/// treating them as missing, erasable, or usable for status polling. The
+/// kernel never auto-clears a marker or triggers an erase.
+/// Wire forms: `{"state":"intent","address":"…","nonce":"…"}`,
+/// `{"state":"accepted","address":"…","nonce":"…","taskId":"…","acceptedAt":1}`,
+/// `{"state":"confirmed","address":"…","nonce":"…","acceptedAt":1,"updatedAt":2,"completedAt":3}`
+/// (`taskId` optional; legacy `{"state":"intent"}` and
+/// `{"state":"accepted","taskId":"…","acceptedAt":123}`).
+#[derive(Clone, PartialEq, Eq)]
 pub enum AccountDeleteMarker {
-    Intent,
-    Accepted { task_id: String, accepted_at: u64 },
+    Intent {
+        address: String,
+        nonce: String,
+    },
+    Accepted {
+        address: String,
+        nonce: String,
+        task_id: String,
+        accepted_at: u64,
+    },
+    Confirmed {
+        address: String,
+        nonce: String,
+        task_id: Option<String>,
+        accepted_at: u64,
+        updated_at: u64,
+        completed_at: Option<u64>,
+    },
+    LegacyIntent,
+    LegacyAccepted {
+        task_id: String,
+        accepted_at: u64,
+    },
+}
+
+impl fmt::Debug for AccountDeleteMarker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Intent { .. } => f
+                .debug_struct("Intent")
+                .field("address", &"<redacted>")
+                .field("nonce", &"<redacted>")
+                .finish(),
+            Self::Accepted {
+                task_id,
+                accepted_at,
+                ..
+            } => f
+                .debug_struct("Accepted")
+                .field("address", &"<redacted>")
+                .field("nonce", &"<redacted>")
+                .field("task_id", task_id)
+                .field("accepted_at", accepted_at)
+                .finish(),
+            Self::Confirmed {
+                task_id,
+                accepted_at,
+                updated_at,
+                completed_at,
+                ..
+            } => f
+                .debug_struct("Confirmed")
+                .field("address", &"<redacted>")
+                .field("nonce", &"<redacted>")
+                .field("task_id", task_id)
+                .field("accepted_at", accepted_at)
+                .field("updated_at", updated_at)
+                .field("completed_at", completed_at)
+                .finish(),
+            Self::LegacyIntent => f.write_str("LegacyIntent"),
+            Self::LegacyAccepted {
+                task_id,
+                accepted_at,
+            } => f
+                .debug_struct("LegacyAccepted")
+                .field("task_id", task_id)
+                .field("accepted_at", accepted_at)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AccountDeleteMarkerWire {
     state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accepted_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completed_at: Option<u64>,
 }
 
 impl AccountDeleteMarker {
     pub fn to_bytes(&self) -> Vec<u8> {
         let wire = match self {
-            Self::Intent => AccountDeleteMarkerWire {
+            Self::Intent { address, nonce } => AccountDeleteMarkerWire {
                 state: "intent".to_owned(),
+                address: Some(address.clone()),
+                nonce: Some(nonce.clone()),
                 task_id: None,
                 accepted_at: None,
+                updated_at: None,
+                completed_at: None,
             },
             Self::Accepted {
+                address,
+                nonce,
                 task_id,
                 accepted_at,
             } => AccountDeleteMarkerWire {
                 state: "accepted".to_owned(),
+                address: Some(address.clone()),
+                nonce: Some(nonce.clone()),
                 task_id: Some(task_id.clone()),
                 accepted_at: Some(*accepted_at),
+                updated_at: None,
+                completed_at: None,
+            },
+            Self::Confirmed {
+                address,
+                nonce,
+                task_id,
+                accepted_at,
+                updated_at,
+                completed_at,
+            } => AccountDeleteMarkerWire {
+                state: "confirmed".to_owned(),
+                address: Some(address.clone()),
+                nonce: Some(nonce.clone()),
+                task_id: task_id.clone(),
+                accepted_at: Some(*accepted_at),
+                updated_at: Some(*updated_at),
+                completed_at: *completed_at,
+            },
+            Self::LegacyIntent => AccountDeleteMarkerWire {
+                state: "intent".to_owned(),
+                address: None,
+                nonce: None,
+                task_id: None,
+                accepted_at: None,
+                updated_at: None,
+                completed_at: None,
+            },
+            Self::LegacyAccepted {
+                task_id,
+                accepted_at,
+            } => AccountDeleteMarkerWire {
+                state: "accepted".to_owned(),
+                address: None,
+                nonce: None,
+                task_id: Some(task_id.clone()),
+                accepted_at: Some(*accepted_at),
+                updated_at: None,
+                completed_at: None,
             },
         };
         serde_json::to_vec(&wire).expect("marker serialization cannot fail")
     }
 
-    /// Parses the marker bytes; an unknown state or a missing accepted field
-    /// yields `None` so the caller can stay fail-closed.
+    /// Parses the marker bytes; unknown states, malformed combinations, or
+    /// missing new-state fields yield `None` so the caller can stay
+    /// fail-closed. Legacy wires map to explicit `Legacy*` variants.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let wire: AccountDeleteMarkerWire = serde_json::from_slice(bytes).ok()?;
         match wire.state.as_str() {
-            "intent" => Some(Self::Intent),
-            "accepted" => Some(Self::Accepted {
-                task_id: wire.task_id?,
-                accepted_at: wire.accepted_at?,
-            }),
+            "intent" => match (
+                wire.address,
+                wire.nonce,
+                wire.task_id,
+                wire.accepted_at,
+                wire.updated_at,
+                wire.completed_at,
+            ) {
+                (Some(address), Some(nonce), None, None, None, None)
+                    if !address.is_empty() && decode_account_delete_nonce(&nonce).is_some() =>
+                {
+                    Some(Self::Intent { address, nonce })
+                }
+                (None, None, None, None, None, None) => Some(Self::LegacyIntent),
+                _ => None,
+            },
+            "accepted" => match (
+                wire.address,
+                wire.nonce,
+                wire.task_id,
+                wire.accepted_at,
+                wire.updated_at,
+                wire.completed_at,
+            ) {
+                (Some(address), Some(nonce), Some(task_id), Some(accepted_at), None, None)
+                    if !address.is_empty()
+                        && !task_id.is_empty()
+                        && decode_account_delete_nonce(&nonce).is_some() =>
+                {
+                    Some(Self::Accepted {
+                        address,
+                        nonce,
+                        task_id,
+                        accepted_at,
+                    })
+                }
+                (None, None, Some(task_id), Some(accepted_at), None, None) => {
+                    Some(Self::LegacyAccepted {
+                        task_id,
+                        accepted_at,
+                    })
+                }
+                _ => None,
+            },
+            "confirmed" => match (
+                wire.address,
+                wire.nonce,
+                wire.task_id,
+                wire.accepted_at,
+                wire.updated_at,
+                wire.completed_at,
+            ) {
+                (
+                    Some(address),
+                    Some(nonce),
+                    task_id,
+                    Some(accepted_at),
+                    Some(updated_at),
+                    completed_at,
+                ) if !address.is_empty()
+                    && task_id.as_deref().is_none_or(|id| !id.is_empty())
+                    && decode_account_delete_nonce(&nonce).is_some() =>
+                {
+                    Some(Self::Confirmed {
+                        address,
+                        nonce,
+                        task_id,
+                        accepted_at,
+                        updated_at,
+                        completed_at,
+                    })
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
+
+    /// Maps a legacy marker to the shell-facing local `unconfirmed` status.
+    /// Legacy markers carry no recovery credentials, so the shell must not
+    /// query the status endpoint, erase local data, or delete the marker.
+    /// Returns `None` for new markers, which use the messaging
+    /// `account_delete_status` helper.
+    pub fn legacy_unconfirmed_status(&self) -> Option<AccountDeleteStatusResponse> {
+        match self {
+            Self::LegacyAccepted {
+                task_id,
+                accepted_at,
+            } => Some(AccountDeleteStatusResponse {
+                phase: AccountDeletePhase::Unconfirmed,
+                task_id: Some(task_id.clone()),
+                accepted_at: Some(*accepted_at),
+                updated_at: None,
+                completed_at: None,
+            }),
+            Self::LegacyIntent => Some(AccountDeleteStatusResponse {
+                phase: AccountDeletePhase::Unconfirmed,
+                task_id: None,
+                accepted_at: None,
+                updated_at: None,
+                completed_at: None,
+            }),
+            Self::Intent { .. } | Self::Accepted { .. } | Self::Confirmed { .. } => None,
+        }
+    }
+}
+
+/// Decodes a canonical unpadded base64url account-delete nonce of 16..=32
+/// bytes. Non-canonical trailing bits, padding, or out-of-range lengths are
+/// rejected.
+pub(crate) fn decode_account_delete_nonce(nonce: &str) -> Option<Vec<u8>> {
+    let bytes = crate::messaging::http::base64url_decode(nonce)?;
+    if !(16..=32).contains(&bytes.len()) {
+        return None;
+    }
+    (crate::messaging::http::base64url_encode(&bytes) == nonce).then_some(bytes)
+}
+
+/// Generates a fresh 16-byte account-delete nonce encoded as canonical
+/// unpadded base64url.
+pub fn generate_account_delete_nonce() -> Result<String, CommandError> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| internal())?;
+    Ok(crate::messaging::http::base64url_encode(&nonce))
 }
 
 pub use cache::{
@@ -218,6 +469,12 @@ pub enum LockSignal {
     Locked,
     /// A duress unlock erased the vault.
     Wiped,
+    /// A terminal session invalidation (4401/4403/4409) forced the vault
+    /// locked without erasing it. The keystore, messages, media ciphertext,
+    /// drafts, settings and push state stay; session credentials, decrypted
+    /// views and the WS snapshot are cleared. No app-locked event is emitted
+    /// and the NextLogin cleanup does not run.
+    SessionInvalidated,
 }
 
 /// A lock-hook signal produced while the vault slot lock was still held.
@@ -907,10 +1164,37 @@ impl VaultSession {
     /// unlocked beforehand. Shells use the flag to decide whether to emit the
     /// app-locked event without racing a separate [`status`](Self::status) call.
     pub fn lock_with_transition(&self) -> Result<(VaultStatus, bool), CommandError> {
+        self.lock_with_signal(LockSignal::Locked)
+    }
+
+    /// Locks the vault for a terminal session invalidation (4401/4403/4409)
+    /// without erasing the keystore or any local data.
+    ///
+    /// Uses the same serialized transition as [`lock_with_transition`]:
+    /// closes the network gate before and under the vault lock, drops the
+    /// mnemonic preview, locks the loaded vault while preserving its keystore,
+    /// advances `lock_generation`/`state_generation` on a successful
+    /// transition, and fires [`LockSignal::SessionInvalidated`] after the
+    /// vault/bootstrap locks are released so the messaging hook clears the
+    /// refresh token, in-memory session, WS snapshot, quarantine, database and
+    /// kernel decrypted views while keeping messages, media ciphertext,
+    /// drafts, settings and push state. It does not run the NextLogin cleanup
+    /// and emits no event; shells must not emit app-locked for this path.
+    ///
+    /// Returns the post-lock vault status and whether the vault was unlocked
+    /// beforehand, identical to [`lock_with_transition`]. Errors are the same
+    /// as [`lock_with_transition`] (for example `INTERNAL` when the keystore
+    /// cannot be loaded); the hook still runs on error so credentials and
+    /// decrypted views fail closed. Repeated calls are idempotent.
+    pub fn lock_session_invalidated(&self) -> Result<(VaultStatus, bool), CommandError> {
+        self.lock_with_signal(LockSignal::SessionInvalidated)
+    }
+
+    fn lock_with_signal(&self, signal: LockSignal) -> Result<(VaultStatus, bool), CommandError> {
         let result = self.lock_transition_inner();
         // The vault lock and bootstrap mutexes are released here: the hook can
         // close the messaging database without running under either lock.
-        self.fire_lock_hook(LockSignal::Locked);
+        self.fire_lock_hook(signal);
         result
     }
 
@@ -1900,6 +2184,138 @@ mod tests {
     }
 
     #[test]
+    fn lock_session_invalidated_locks_vault_preserves_keystore_and_signals() {
+        let dir = TestDir::new("lock-session-invalidated");
+        let session = open_session(&dir);
+        let address = import_words(&session, "invalidpass1").address;
+        assert!(session.network_enable().expect("enable").enabled);
+
+        let signals = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&signals);
+        session.register_lock_hook(Arc::new(move |signal| {
+            captured.lock().expect("signals").push(signal);
+        }));
+
+        let lock_generation = session.lock_generation.load(Ordering::SeqCst);
+        let state_generation = session.state_generation.load(Ordering::SeqCst);
+        let (status, was_unlocked) = session
+            .lock_session_invalidated()
+            .expect("session-invalidated lock");
+        assert_eq!(status.state, VaultState::Locked);
+        assert!(was_unlocked);
+        assert!(!session.network_enabled());
+        assert_eq!(
+            session.chat_address().unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        assert_eq!(
+            session.lock_generation.load(Ordering::SeqCst),
+            lock_generation + 1
+        );
+        assert_eq!(
+            session.state_generation.load(Ordering::SeqCst),
+            state_generation + 1
+        );
+        assert_eq!(
+            *signals.lock().expect("signals"),
+            vec![LockSignal::SessionInvalidated]
+        );
+
+        // Repeated calls stay idempotent and report no transition the second time.
+        let (status, was_unlocked) = session
+            .lock_session_invalidated()
+            .expect("second session-invalidated lock");
+        assert_eq!(status.state, VaultState::Locked);
+        assert!(!was_unlocked);
+        assert_eq!(
+            signals.lock().expect("signals").as_slice(),
+            &[
+                LockSignal::SessionInvalidated,
+                LockSignal::SessionInvalidated
+            ]
+        );
+
+        // The keystore was locked, not wiped: the same password still opens it.
+        assert!(dir.path().join("keystore.v1").exists());
+        assert_eq!(
+            session.unlock("invalidpass1").expect("unlock").state,
+            VaultState::Unlocked
+        );
+        assert_eq!(session.chat_address().expect("address"), address);
+    }
+
+    #[test]
+    fn lock_session_invalidated_discards_a_pending_preview() {
+        let dir = TestDir::new("lock-session-invalidated-preview");
+        let session = open_session(&dir);
+        let preview = session.preview_mnemonic().expect("preview");
+        let signals = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&signals);
+        session.register_lock_hook(Arc::new(move |signal| {
+            captured.lock().expect("signals").push(signal);
+        }));
+
+        let (status, was_unlocked) = session
+            .lock_session_invalidated()
+            .expect("session-invalidated lock");
+        assert_eq!(status.state, VaultState::Uninitialized);
+        assert!(!was_unlocked);
+        assert_eq!(
+            *signals.lock().expect("signals"),
+            vec![LockSignal::SessionInvalidated]
+        );
+
+        let confirm = vec![
+            MnemonicConfirmation {
+                index: 0,
+                word: preview.words[0].clone(),
+            },
+            MnemonicConfirmation {
+                index: 5,
+                word: preview.words[5].clone(),
+            },
+            MnemonicConfirmation {
+                index: 11,
+                word: preview.words[11].clone(),
+            },
+        ];
+        assert_eq!(
+            session
+                .commit(VaultCommitRequest {
+                    password: PASSWORD.to_string(),
+                    confirm,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+        assert!(!dir.path().join("keystore.v1").exists());
+    }
+
+    #[test]
+    fn lock_session_invalidated_still_signals_on_a_corrupt_keystore() {
+        let dir = TestDir::new("lock-session-invalidated-corrupt");
+        let session = open_session(&dir);
+        std::fs::write(dir.path().join("keystore.v1"), b"not a keystore").expect("write");
+        let signals = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&signals);
+        session.register_lock_hook(Arc::new(move |signal| {
+            captured.lock().expect("signals").push(signal);
+        }));
+
+        assert_eq!(
+            session.lock_session_invalidated().unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert!(!session.network_enabled());
+        assert_eq!(
+            *signals.lock().expect("signals"),
+            vec![LockSignal::SessionInvalidated]
+        );
+        assert_eq!(session.lock_generation.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn exposes_identity_material_only_while_unlocked() {
         let dir = TestDir::new("identity-access");
         let session = open_session(&dir);
@@ -2232,29 +2648,325 @@ mod tests {
     }
 
     #[test]
-    fn account_delete_marker_round_trips_and_rejects_unknown_states() {
-        for marker in [
-            AccountDeleteMarker::Intent,
+    fn account_delete_marker_round_trips_new_states_and_rejects_malformed_wires() {
+        const NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
+        const ADDRESS: &str = "kl1qtestaddress";
+        let markers = [
+            AccountDeleteMarker::Intent {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
+            },
             AccountDeleteMarker::Accepted {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
                 task_id: "task-1".to_owned(),
                 accepted_at: 1_700_000_000_000,
             },
-        ] {
+            AccountDeleteMarker::Confirmed {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
+                task_id: Some("task-1".to_owned()),
+                accepted_at: 1_700_000_000_000,
+                updated_at: 1_700_000_000_500,
+                completed_at: Some(1_700_000_001_000),
+            },
+            AccountDeleteMarker::Confirmed {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
+                task_id: Some("task-1".to_owned()),
+                accepted_at: 1_700_000_000_000,
+                updated_at: 1_700_000_000_500,
+                completed_at: None,
+            },
+            AccountDeleteMarker::Confirmed {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
+                task_id: None,
+                accepted_at: 1_700_000_000_000,
+                updated_at: 1_700_000_000_500,
+                completed_at: Some(1_700_000_001_000),
+            },
+        ];
+        for marker in markers {
             assert_eq!(
                 AccountDeleteMarker::from_bytes(&marker.to_bytes()),
                 Some(marker)
             );
         }
+
+        // Legacy wires stay explicit and fail-closed; old intent cannot
+        // impersonate a new address+nonce intent.
+        let legacy_intent = br#"{"state":"intent"}"#;
         assert_eq!(
-            AccountDeleteMarker::from_bytes(br#"{"state":"bogus"}"#),
-            None
+            AccountDeleteMarker::from_bytes(legacy_intent),
+            Some(AccountDeleteMarker::LegacyIntent)
         );
         assert_eq!(
-            AccountDeleteMarker::from_bytes(br#"{"state":"accepted","taskId":"t"}"#),
-            None,
-            "accepted without acceptedAt is not a valid marker"
+            AccountDeleteMarker::LegacyIntent.to_bytes(),
+            legacy_intent.as_slice()
         );
-        assert_eq!(AccountDeleteMarker::from_bytes(b"not json"), None);
+        let legacy_accepted = br#"{"state":"accepted","taskId":"t","acceptedAt":123}"#;
+        assert_eq!(
+            AccountDeleteMarker::from_bytes(legacy_accepted),
+            Some(AccountDeleteMarker::LegacyAccepted {
+                task_id: "t".to_owned(),
+                accepted_at: 123,
+            })
+        );
+        assert_eq!(
+            AccountDeleteMarker::LegacyAccepted {
+                task_id: "t".to_owned(),
+                accepted_at: 123,
+            }
+            .to_bytes(),
+            legacy_accepted.as_slice()
+        );
+
+        // Only Confirmed is erasable; every other variant (including legacy)
+        // must not permit the local erase.
+        for (wire, erasable) in [
+            (
+                br#"{"state":"intent","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw"}"#
+                    .as_slice(),
+                false,
+            ),
+            (
+                br#"{"state":"accepted","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"t","acceptedAt":123}"#
+                    .as_slice(),
+                false,
+            ),
+            (
+                br#"{"state":"confirmed","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"t","acceptedAt":123,"updatedAt":124}"#
+                    .as_slice(),
+                true,
+            ),
+            (
+                br#"{"state":"confirmed","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","acceptedAt":123,"updatedAt":124}"#
+                    .as_slice(),
+                true,
+            ),
+            (legacy_intent.as_slice(), false),
+            (legacy_accepted.as_slice(), false),
+        ] {
+            let marker = AccountDeleteMarker::from_bytes(wire).expect("valid marker");
+            assert_eq!(
+                matches!(marker, AccountDeleteMarker::Confirmed { .. }),
+                erasable
+            );
+        }
+
+        // Malformed or incomplete new wires never fall back to a legacy
+        // variant and never become a new intent.
+        for bad in [
+            br#"{"state":"bogus"}"#.as_slice(),
+            br#"{"state":"intent","address":"kl1qtestaddress"}"#.as_slice(),
+            br#"{"state":"intent","nonce":"AAECAwQFBgcICQoLDA0ODw"}"#.as_slice(),
+            br#"{"state":"intent","address":"","nonce":"AAECAwQFBgcICQoLDA0ODw"}"#.as_slice(),
+            br#"{"state":"intent","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODx"}"#
+                .as_slice(),
+            br#"{"state":"intent","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"t"}"#
+                .as_slice(),
+            br#"{"state":"accepted","taskId":"t"}"#.as_slice(),
+            br#"{"state":"accepted","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"t"}"#
+                .as_slice(),
+            br#"{"state":"accepted","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"","acceptedAt":123}"#
+                .as_slice(),
+            br#"{"state":"accepted","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"t","acceptedAt":123,"updatedAt":124}"#
+                .as_slice(),
+            br#"{"state":"confirmed","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"t","acceptedAt":123}"#
+                .as_slice(),
+            br#"{"state":"confirmed","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"","acceptedAt":123,"updatedAt":124}"#
+                .as_slice(),
+            br#"{"state":"confirmed","address":"kl1qtestaddress","nonce":"AAECAwQFBgcICQoLDA0ODw","taskId":"t","acceptedAt":123,"updatedAt":124,"extra":1}"#
+                .as_slice(),
+            b"not json",
+        ] {
+            assert_eq!(
+                AccountDeleteMarker::from_bytes(bad),
+                None,
+                "malformed marker must fail closed: {}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+
+        // Debug never prints the address or nonce in clear.
+        for marker in [
+            AccountDeleteMarker::Intent {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
+            },
+            AccountDeleteMarker::Accepted {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
+                task_id: "task-1".to_owned(),
+                accepted_at: 123,
+            },
+            AccountDeleteMarker::Confirmed {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
+                task_id: Some("task-1".to_owned()),
+                accepted_at: 123,
+                updated_at: 124,
+                completed_at: Some(125),
+            },
+            AccountDeleteMarker::Confirmed {
+                address: ADDRESS.to_owned(),
+                nonce: NONCE.to_owned(),
+                task_id: None,
+                accepted_at: 123,
+                updated_at: 124,
+                completed_at: Some(125),
+            },
+        ] {
+            let debug = format!("{marker:?}");
+            assert!(!debug.contains(ADDRESS), "address leaked: {debug}");
+            assert!(!debug.contains(NONCE), "nonce leaked: {debug}");
+            assert!(debug.contains("<redacted>"), "missing redaction: {debug}");
+        }
+    }
+
+    #[test]
+    fn account_delete_legacy_markers_map_to_local_unconfirmed_status() {
+        let legacy_intent =
+            AccountDeleteMarker::from_bytes(br#"{"state":"intent"}"#).expect("legacy intent");
+        assert_eq!(legacy_intent, AccountDeleteMarker::LegacyIntent);
+        assert!(!matches!(
+            legacy_intent,
+            AccountDeleteMarker::Confirmed { .. }
+        ));
+        assert_eq!(
+            legacy_intent.legacy_unconfirmed_status(),
+            Some(AccountDeleteStatusResponse {
+                phase: AccountDeletePhase::Unconfirmed,
+                task_id: None,
+                accepted_at: None,
+                updated_at: None,
+                completed_at: None,
+            })
+        );
+
+        let legacy_accepted = AccountDeleteMarker::from_bytes(
+            br#"{"state":"accepted","taskId":"t","acceptedAt":123}"#,
+        )
+        .expect("legacy accepted");
+        assert_eq!(
+            legacy_accepted,
+            AccountDeleteMarker::LegacyAccepted {
+                task_id: "t".to_owned(),
+                accepted_at: 123,
+            }
+        );
+        assert!(!matches!(
+            legacy_accepted,
+            AccountDeleteMarker::Confirmed { .. }
+        ));
+        assert_eq!(
+            legacy_accepted.legacy_unconfirmed_status(),
+            Some(AccountDeleteStatusResponse {
+                phase: AccountDeletePhase::Unconfirmed,
+                task_id: Some("t".to_owned()),
+                accepted_at: Some(123),
+                updated_at: None,
+                completed_at: None,
+            })
+        );
+
+        const NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
+        for marker in [
+            AccountDeleteMarker::Intent {
+                address: "kl1qtestaddress".to_owned(),
+                nonce: NONCE.to_owned(),
+            },
+            AccountDeleteMarker::Accepted {
+                address: "kl1qtestaddress".to_owned(),
+                nonce: NONCE.to_owned(),
+                task_id: "task-1".to_owned(),
+                accepted_at: 123,
+            },
+            AccountDeleteMarker::Confirmed {
+                address: "kl1qtestaddress".to_owned(),
+                nonce: NONCE.to_owned(),
+                task_id: None,
+                accepted_at: 123,
+                updated_at: 124,
+                completed_at: None,
+            },
+        ] {
+            assert_eq!(marker.legacy_unconfirmed_status(), None);
+        }
+    }
+
+    #[test]
+    fn account_delete_confirmed_without_task_id_serializes_and_reparses() {
+        const NONCE: &str = "AAECAwQFBgcICQoLDA0ODw";
+        let intent = AccountDeleteMarker::Intent {
+            address: "kl1qtestaddress".to_owned(),
+            nonce: NONCE.to_owned(),
+        };
+        let AccountDeleteMarker::Intent { address, nonce } = intent else {
+            panic!("intent marker");
+        };
+        // A lost acceptance response leaves the marker at Intent while the
+        // server may already be done; the status endpoint has no taskId, so
+        // the shell builds Confirmed with task_id = None.
+        let confirmed = AccountDeleteMarker::Confirmed {
+            address,
+            nonce,
+            task_id: None,
+            accepted_at: 100,
+            updated_at: 200,
+            completed_at: Some(300),
+        };
+        let bytes = confirmed.to_bytes();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("marker json");
+        assert_eq!(value["state"], "confirmed");
+        assert!(value.get("taskId").is_none());
+        assert_eq!(
+            AccountDeleteMarker::from_bytes(&bytes),
+            Some(confirmed.clone())
+        );
+
+        let mut null_task_id = value;
+        null_task_id["taskId"] = serde_json::Value::Null;
+        let null_bytes = serde_json::to_vec(&null_task_id).expect("marker json");
+        assert_eq!(
+            AccountDeleteMarker::from_bytes(&null_bytes),
+            Some(confirmed),
+            "wire taskId null maps to None"
+        );
+    }
+
+    #[test]
+    fn account_delete_nonce_generation_and_canonical_validation() {
+        let generated = generate_account_delete_nonce().expect("nonce");
+        let decoded = decode_account_delete_nonce(&generated).expect("canonical generated nonce");
+        assert_eq!(decoded.len(), 16);
+        assert_ne!(
+            generate_account_delete_nonce().expect("second nonce"),
+            generated,
+            "generated nonces must not repeat"
+        );
+
+        let bytes_32 = [0xABu8; 32];
+        let nonce_32 = crate::messaging::http::base64url_encode(&bytes_32);
+        assert_eq!(
+            decode_account_delete_nonce(&nonce_32),
+            Some(bytes_32.to_vec())
+        );
+        for bad in [
+            String::new(),
+            "AAECAwQFBgcICQoLDA0OD".to_owned(),
+            "AAECAwQFBgcICQoLDA0ODw==".to_owned(),
+            "AAECAwQFBgcICQoLDA0ODx".to_owned(),
+            crate::messaging::http::base64url_encode(&[0xABu8; 15]),
+            crate::messaging::http::base64url_encode(&[0xABu8; 33]),
+        ] {
+            assert_eq!(
+                decode_account_delete_nonce(&bad),
+                None,
+                "invalid nonce must be rejected"
+            );
+        }
     }
 
     #[test]

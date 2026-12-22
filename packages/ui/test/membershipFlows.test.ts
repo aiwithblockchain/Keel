@@ -3045,3 +3045,319 @@ test("auto-origin lastError remnants never pre-show while manual-origin conflict
   manual.controller.stop();
   t.mock.timers.reset();
 });
+
+test("manual purchase and restore block auto-drain claiming transactions until the flow ends", async () => {
+  let resolveSubmit: ((status: MembershipStatus) => void) | undefined;
+  let submits = 0;
+  const harness = makeHarness({
+    status: async () => freeStatus(),
+    adapter: {
+      takePendingTransactions: async () => [
+        { transactionId: "tx-1", originalTransactionId: "orig-1" },
+      ],
+    },
+    submit: () => {
+      submits += 1;
+      return new Promise<MembershipStatus>((resolve) => {
+        resolveSubmit = resolve;
+      });
+    },
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  const autoDrain = {
+    shouldSkip: (transactionId: string) =>
+      harness.controller.shouldSkipAutoDrainTransaction(transactionId),
+    recordPermanentFailure: (transactionId: string, code: string) =>
+      harness.controller.recordAutoDrainPermanentFailure(transactionId, code),
+  };
+  const purchase = harness.controller.purchase("annual");
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(submits, 1, "manual submit started");
+  assert.equal(
+    harness.controller.shouldSkipAutoDrainTransaction("tx-1"),
+    true,
+    "the manual flow owns the transaction",
+  );
+  const skipped = await drainPendingStoreTransactions({
+    core: harness.core,
+    platform: harness.platform,
+    autoDrain,
+  });
+  assert.equal(skipped.submitted, 0);
+  assert.equal(skipped.pendingConfirmation, false);
+  assert.equal(submits, 1, "auto drain must not claim the manual transaction");
+  resolveSubmit?.(activeStatus());
+  await purchase;
+  await flush();
+  assert.equal(harness.controller.shouldSkipAutoDrainTransaction("tx-1"), false);
+  harness.controller.recordAutoDrainPermanentFailure("tx-rejected", "INVALID_INPUT");
+  assert.equal(
+    harness.controller.shouldSkipAutoDrainTransaction("tx-rejected"),
+    true,
+    "session dedupe resumes after the manual flow",
+  );
+  harness.controller.stop();
+
+  // Manual restore holds the same flow lock.
+  let resolveRestore: ((status: MembershipStatus) => void) | undefined;
+  const restoreHarness = makeHarness({
+    status: async () => freeStatus(),
+    adapter: {
+      restore: async () => ({
+        transactionIds: [],
+        originalTransactionIds: ["orig-restore"],
+      }),
+    },
+    submit: () =>
+      new Promise<MembershipStatus>((resolve) => {
+        resolveRestore = resolve;
+      }),
+  });
+  await restoreHarness.controller.refreshNow();
+  await flush();
+  const restore = restoreHarness.controller.restore();
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(
+    restoreHarness.controller.shouldSkipAutoDrainTransaction("orig-restore"),
+    true,
+  );
+  resolveRestore?.(activeStatus());
+  await restore;
+  await flush();
+  assert.equal(
+    restoreHarness.controller.shouldSkipAutoDrainTransaction("orig-restore"),
+    false,
+  );
+  restoreHarness.controller.stop();
+});
+
+test("manual VaultLocked keeps CONFIRMING with staged pending then cleared+lastError settles INVALID_INPUT and stops polling", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let summary: PendingMembershipSummary = { pending: false, count: 0 };
+  const logs: string[] = [];
+  const originalLog = console.log;
+  console.log = (...args: unknown[]) => {
+    if (typeof args[0] === "string") {
+      logs.push(args[0]);
+    }
+    originalLog.apply(console, args);
+  };
+  try {
+    const harness = makeHarness({
+      status: async () => freeStatus(),
+      pending: async () => summary,
+      submit: async () => {
+        summary = {
+          pending: true,
+          count: 1,
+          kind: "purchase",
+          productId: MEMBERSHIP_PRODUCT_IDS.annual,
+          fromEntitlement: "free",
+          origin: "manual",
+        };
+        throw { code: "VAULT_LOCKED" };
+      },
+    });
+    await harness.controller.refreshNow();
+    await flush();
+    const outcome = await harness.controller.purchase("annual");
+    assert.equal(outcome?.result, "purchased");
+    if (outcome?.result === "purchased") {
+      assert.equal(outcome.pendingConfirmation, true);
+    }
+    await flush();
+    await flush();
+    assert.equal(harness.store.operation?.phase, "CONFIRMING");
+    assert.equal(harness.store.operation?.origin, "local");
+    assert.equal(harness.store.pendingSummary?.pending, true);
+    assert.equal(membershipTopState(harness.store, harness.clock.value), "PROCESSING");
+    assert.equal(harness.controller.isPolling(), true);
+
+    summary = { pending: false, count: 0, lastError: "INVALID_INPUT" };
+    harness.controller.handlePendingEvent();
+    await flush();
+    await flush();
+    await flush();
+    await flush();
+    assert.equal(harness.store.operation, null);
+    assert.equal(harness.controller.isPolling(), false);
+    assert.equal(harness.store.error?.code, "INVALID_INPUT");
+    assert.equal(harness.store.error?.scope, "purchase");
+    assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
+    assert.equal(
+      membershipErrorStrings(harness.store.error?.code, "en"),
+      MEMBERSHIP_STRINGS.en.errorValidation,
+    );
+    assert.equal(
+      readLastErrorAck(harness.storage as MembershipStorage, "kl1accounta"),
+      "INVALID_INPUT",
+    );
+    assert.ok(
+      logs.some(
+        (line) =>
+          line.startsWith("[keel] iap stage=js_submit_err") &&
+          line.includes("code=VAULT_LOCKED") &&
+          line.includes("pending_confirmation=true"),
+      ),
+    );
+    assert.ok(
+      logs.some((line) => line.includes("stage=ui_state old=PROCESSING new=FREE")),
+    );
+    const joined = logs.join("\n");
+    for (const secret of ["tx-1", "orig-1", "app-token", "kl1accounta"]) {
+      assert.equal(joined.includes(secret), false, `log leaked ${secret}`);
+    }
+    harness.controller.stop();
+  } finally {
+    console.log = originalLog;
+    t.mock.timers.reset();
+  }
+});
+
+test("manual INVALID_INPUT submit clears CONFIRMING and surfaces the validation copy", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const harness = makeHarness({
+    status: async () => freeStatus(),
+    submit: async () => {
+      throw { code: "INVALID_INPUT" };
+    },
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  const outcome = await harness.controller.purchase("annual");
+  assert.equal(outcome, null);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.error?.code, "INVALID_INPUT");
+  assert.equal(harness.store.error?.scope, "purchase");
+  assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
+  assert.equal(
+    membershipErrorStrings(harness.store.error?.code, "zh-Hans"),
+    MEMBERSHIP_STRINGS["zh-Hans"].errorValidation,
+  );
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("VaultLocked with no pending entry clears CONFIRMING and shows the generic failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const logs: string[] = [];
+  const originalLog = console.log;
+  console.log = (...args: unknown[]) => {
+    if (typeof args[0] === "string") {
+      logs.push(args[0]);
+    }
+    originalLog.apply(console, args);
+  };
+  try {
+    const harness = makeHarness({
+      status: async () => freeStatus(),
+      pending: async () => ({ pending: false, count: 0 }),
+      submit: async () => {
+        throw { code: "VAULT_LOCKED" };
+      },
+    });
+    await harness.controller.refreshNow();
+    await flush();
+    const outcome = await harness.controller.purchase("annual");
+    assert.equal(outcome?.result, "purchased");
+    if (outcome?.result === "purchased") {
+      assert.equal(outcome.pendingConfirmation, true);
+    }
+    await flush();
+    await flush();
+    assert.equal(harness.store.operation, null);
+    assert.equal(harness.controller.isPolling(), false);
+    assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
+    assert.equal(harness.store.error?.scope, "purchase");
+    assert.equal(harness.store.error?.code, "VAULT_LOCKED");
+    assert.equal(
+      membershipErrorStrings(harness.store.error?.code, "en"),
+      MEMBERSHIP_STRINGS.en.errorGeneric,
+    );
+    assert.equal(
+      membershipErrorStrings(harness.store.error?.code, "zh-Hans"),
+      MEMBERSHIP_STRINGS["zh-Hans"].errorGeneric,
+    );
+    assert.ok(
+      logs.some((line) => line.includes("reason=no_pending_error")),
+      "diagnostics record the no-pending settlement",
+    );
+    harness.controller.stop();
+  } finally {
+    console.log = originalLog;
+    t.mock.timers.reset();
+  }
+});
+
+test("VaultLocked with an unreadable pending summary keeps CONFIRMING", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let calls = 0;
+  const harness = makeHarness({
+    status: async () => freeStatus(),
+    pending: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { pending: false, count: 0 };
+      }
+      throw new Error("pending store unreadable");
+    },
+    submit: async () => {
+      throw { code: "VAULT_LOCKED" };
+    },
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  const outcome = await harness.controller.purchase("annual");
+  assert.equal(outcome?.result, "purchased");
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  assert.equal(harness.store.operation?.origin, "local");
+  assert.equal(membershipTopState(harness.store, harness.clock.value), "PROCESSING");
+  assert.equal(harness.store.error, null);
+  assert.equal(harness.controller.isPolling(), true);
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("restore VaultLocked with no pending entry settles the restore operation with the generic failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const harness = makeHarness({
+    status: async () => freeStatus(),
+    pending: async () => ({ pending: false, count: 0 }),
+    adapter: {
+      restore: async () => ({
+        transactionIds: [],
+        originalTransactionIds: ["orig-restore-empty"],
+      }),
+    },
+    submit: async () => {
+      throw { code: "VAULT_LOCKED" };
+    },
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  const outcome = await harness.controller.restore();
+  assert.equal(outcome?.pendingConfirmation, true);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
+  assert.equal(harness.store.error?.scope, "restore");
+  assert.equal(harness.store.error?.code, "VAULT_LOCKED");
+  assert.equal(
+    membershipErrorStrings(harness.store.error?.code, "en"),
+    MEMBERSHIP_STRINGS.en.errorGeneric,
+  );
+  harness.controller.stop();
+  t.mock.timers.reset();
+});

@@ -710,7 +710,7 @@ test("D36 wiring: KeelApp is the single owner and excluded surfaces disable the 
   assert.match(keel, /unlocked: vault === "unlocked" && !locked/);
   assert.match(keel, /foreground: appActiveState && pageVisible/);
   assert.match(keel, /termsDeleteOpen \|\|/);
-  assert.match(keel, /scanVisible \|\|/);
+  assert.match(keel, /scanActive \|\|/);
   assert.match(keel, /strongOpen \|\|/);
   assert.match(keel, /networkPermissionView\.dialogOpen/);
 

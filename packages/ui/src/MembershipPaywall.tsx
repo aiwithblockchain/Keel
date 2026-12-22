@@ -7,70 +7,34 @@ import { useDialogFocus } from "./dialogFocus.ts";
 import "./membership.css";
 import {
   formatMembershipDateWithZone,
-  membershipErrorStrings,
-  membershipNoticeText,
   membershipPlatformNote,
   type MembershipStrings,
 } from "./membershipI18n.ts";
-import {
-  membershipTopState,
-  type MembershipPhase,
-} from "./membershipState.ts";
+import { membershipTopState } from "./membershipState.ts";
 
 /**
- * Which paywall actions stay reachable. `canPurchase` gates the purchase path
- * only; Restore purchases remains available so a returning member can recover.
- */
-export function paywallActions(input: {
-  canPurchase: boolean;
-  hasUpgrade: boolean;
-}): { upgrade: boolean; restore: boolean } {
-  return {
-    upgrade: input.canPurchase && input.hasUpgrade,
-    restore: true,
-  };
-}
-
-/**
- * The membership paywall shown when the iOS media gate blocks a send or the
- * server answers 403 `membership_required`. PLUS never shows a purchase entry;
- * FREE-layer confirmation shows PROCESSING with no purchase/restore actions;
- * PROCESSING/confirmation can always be closed without trapping the user.
+ * The paywall explains the media gate and routes to the membership page.
+ * Checkout, restore and product loading live only in Settings → Membership;
+ * opening this dialog only refreshes the read-only entitlement.
  */
 export function MembershipPaywall({
   platform,
   t,
-  phase: _phase,
-  untilLabel: _untilLabel,
-  product,
-  canPurchase,
-  busy = false,
-  offline = false,
+  canViewPlans,
+  onOpenMembership,
   checkingFailed = false,
   retrying = false,
-  error = "",
-  onUpgrade,
   onRetry,
-  onRestore,
   onClose,
-  onOpenDoc,
 }: {
   platform: PlatformKind;
   t: MembershipStrings;
-  phase?: MembershipPhase;
-  untilLabel?: string;
-  product: { displayPrice: string } | null;
-  canPurchase: boolean;
-  busy?: boolean;
-  offline?: boolean;
+  canViewPlans: boolean;
+  onOpenMembership?: () => void;
   checkingFailed?: boolean;
   retrying?: boolean;
-  error?: string;
-  onUpgrade?: () => void;
   onRetry?: () => void;
-  onRestore?: () => void;
   onClose: () => void;
-  onOpenDoc?: (doc: "terms" | "privacy") => void;
 }) {
   const store = useMembership();
   const controller = useMembershipController();
@@ -80,11 +44,18 @@ export function MembershipPaywall({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const openerCapturedRef = useRef(false);
-  const startedRef = useRef(false);
-  const sawProcessingRef = useRef(false);
+  const skipRestoreRef = useRef(false);
+
+  const snapshot = store.getSnapshot();
+  const operation = store.operation;
+  const top = membershipTopState(store, now);
+  // Opening while already PLUS keeps the read-only status page open. Only a
+  // non-PLUS open that later becomes authoritative PLUS auto-closes.
+  const wasNotPlusRef = useRef(top !== "PLUS");
 
   // Capture before useDialogFocus moves focus into the dialog (layout effects
   // run before the hook's passive effect), then restore on unmount/close.
+  // The navigation CTA sets skipRestoreRef so focus is handed to Settings.
   useLayoutEffect(() => {
     if (!openerCapturedRef.current) {
       openerCapturedRef.current = true;
@@ -97,6 +68,9 @@ export function MembershipPaywall({
           : null;
     }
     return () => {
+      if (skipRestoreRef.current) {
+        return;
+      }
       const opener = openerRef.current;
       if (opener instanceof HTMLElement && opener.isConnected) {
         opener.focus();
@@ -105,36 +79,16 @@ export function MembershipPaywall({
   }, []);
   useDialogFocus(true, dialogRef, onClose);
 
-  const snapshot = store.getSnapshot();
-  const operation = store.operation;
-  const top = membershipTopState(store, now);
   const checking = top === "CHECKING" || top === "CHECK_FAILED";
   const processing = top === "PROCESSING";
   const active = top === "PLUS";
   const free = top === "FREE";
   const checkFailed = top === "CHECK_FAILED" || checkingFailed;
-  const busyNow = busy || operation !== null;
-  const price =
-    product?.displayPrice ??
-    controller.productsView()?.annual?.displayPrice ??
-    null;
   const platformNote = membershipPlatformNote(platform, t);
   const fullUntil =
     snapshot?.status.until && snapshot.status.until > 0
       ? formatMembershipDateWithZone(snapshot.status.until, t)
       : "";
-  const storeError = store.error
-    ? membershipErrorStrings(store.error.code, t.locale)
-    : "";
-  const errorText = storeError || error;
-  const noticeText =
-    store.notice === "restoreNone"
-      ? t.restoreNone
-      : membershipNoticeText(store.notice, t, active);
-  const show = paywallActions({
-    canPurchase: canPurchase && controller.canPurchase(),
-    hasUpgrade: typeof onUpgrade === "function",
-  });
 
   useEffect(() => {
     void controller.refreshNow();
@@ -150,36 +104,13 @@ export function MembershipPaywall({
   }, [store]);
 
   useEffect(() => {
-    if (processing) {
-      sawProcessingRef.current = true;
-    }
-  }, [processing]);
-
-  // Returning from the system sheet into confirmation closes the paywall so
-  // the user can see the Membership page; background polling continues.
-  useEffect(() => {
     if (
-      startedRef.current &&
-      operation &&
-      (operation.phase === "CONFIRMING" ||
-        operation.phase === "AWAITING_APPROVAL")
-    ) {
-      startedRef.current = false;
-      onClose();
-    }
-  }, [operation, onClose]);
-
-  // When authoritative state turns PLUS (including a reopened paywall during
-  // processing), auto-close; opening while already PLUS shows status only.
-  useEffect(() => {
-    if (
+      wasNotPlusRef.current &&
       top === "PLUS" &&
       snapshot &&
-      snapshot.status.until > now &&
-      (startedRef.current || sawProcessingRef.current)
+      snapshot.status.until > now
     ) {
-      startedRef.current = false;
-      sawProcessingRef.current = false;
+      wasNotPlusRef.current = false;
       onClose();
     }
   }, [now, onClose, snapshot, top]);
@@ -199,52 +130,13 @@ export function MembershipPaywall({
     }
   }
 
-  function handleUpgrade(): void {
-    if (busyNow || offline || !canPurchase || !show.upgrade) {
+  function handleOpenMembership(): void {
+    if (!onOpenMembership) {
       return;
     }
-    startedRef.current = true;
-    void controller
-      .purchase("annual")
-      .then((outcome) => {
-        if (!outcome || outcome.result === "cancelled") {
-          startedRef.current = false;
-          return;
-        }
-        if (
-          !store.operation &&
-          !((store.getSnapshot()?.status.until ?? 0) > Date.now())
-        ) {
-          startedRef.current = false;
-        }
-      })
-      .catch(() => {
-        startedRef.current = false;
-      });
-  }
-
-  function handleRestore(): void {
-    if (busyNow || offline || !canPurchase || !onRestore) {
-      return;
-    }
-    startedRef.current = true;
-    void controller
-      .restore()
-      .then((outcome) => {
-        if (!outcome || outcome.cancelled) {
-          startedRef.current = false;
-          return;
-        }
-        if (
-          !store.operation &&
-          !((store.getSnapshot()?.status.until ?? 0) > Date.now())
-        ) {
-          startedRef.current = false;
-        }
-      })
-      .catch(() => {
-        startedRef.current = false;
-      });
+    skipRestoreRef.current = true;
+    onClose();
+    onOpenMembership?.();
   }
 
   const switchTitle =
@@ -281,7 +173,14 @@ export function MembershipPaywall({
     operation?.phase === "CONFIRMING" ? t.confirmingLeave : "";
 
   return (
-    <div className="dialog-wrap show">
+    <div
+      className="dialog-wrap show"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
       <div
         aria-labelledby="membership-paywall-title"
         aria-modal="true"
@@ -330,100 +229,67 @@ export function MembershipPaywall({
           </div>
         ) : (
           <>
-            {noticeText ? (
-              <p className="membership-note" role="status">
-                {noticeText}
-              </p>
+            {free && canViewPlans && onOpenMembership ? (
+              <p className="membership-note">{t.paywallRedirectNote}</p>
             ) : null}
-            {offline ? (
-              <p className="membership-note" role="status">
-                {t.offlineNote}
-              </p>
-            ) : null}
-            {!canPurchase ? (
-              <p className="membership-note" role="status">
-                {t.purchaseUnavailable}
-              </p>
-            ) : null}
-            {errorText ? (
-              <p className="lock-error" role="alert">
-                {errorText}
-              </p>
-            ) : null}
-            {platformNote ? (
+            {!(free && canViewPlans && onOpenMembership) && platformNote ? (
               <p className="membership-note">{platformNote}</p>
+            ) : null}
+            {platform === "ios" && !canViewPlans ? (
+              <p className="membership-note">{t.purchaseUnavailable}</p>
             ) : null}
           </>
         )}
 
         <div className="dialog-actions">
-          {free && show.upgrade ? (
-            <button
-              className="primary"
-              disabled={
-                busyNow || offline || !canPurchase || store.purchaseBlocked
-              }
-              onClick={handleUpgrade}
-              type="button"
-            >
-              {price ? t.subscribeWithPrice(price) : t.subscribe}
-            </button>
-          ) : null}
-          {free && store.purchaseBlocked && errorText ? (
-            <button
-              className="secondary"
-              disabled={retrying || retryingLocal}
-              onClick={() => void handleRetry()}
-              type="button"
-            >
-              {retrying || retryingLocal ? t.checkingRetrying : t.checkingRetry}
-            </button>
-          ) : null}
           {free ? (
-            <button
-              className="secondary"
-              disabled={
-                busyNow ||
-                offline ||
-                !canPurchase ||
-                typeof onRestore !== "function"
-              }
-              onClick={handleRestore}
-              type="button"
-            >
-              {t.paywallRestore}
+            canViewPlans && onOpenMembership ? (
+              <>
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={handleOpenMembership}
+                >
+                  {t.paywallViewPlans}
+                </button>
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={onClose}
+                >
+                  {t.paywallNotNow}
+                </button>
+              </>
+            ) : (
+              <button className="secondary" type="button" onClick={onClose}>
+                {t.close}
+              </button>
+            )
+          ) : checking ? (
+            <button className="secondary" type="button" onClick={onClose}>
+              {t.paywallNotNow}
             </button>
-          ) : null}
-          <button
-            className="secondary"
-            onClick={onClose}
-            type="button"
-          >
-            {t.paywallNotNow}
-          </button>
+          ) : (
+            <>
+              {(processing || active) && onOpenMembership ? (
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={handleOpenMembership}
+                >
+                  {t.paywallViewStatus}
+                </button>
+              ) : null}
+              <button
+                className="secondary"
+                type="button"
+                onClick={onClose}
+              >
+                {t.paywallNotNow}
+              </button>
+            </>
+          )}
         </div>
-        {free && typeof onRestore !== "function" ? (
-          <p className="membership-note">{t.restoreUnavailable}</p>
-        ) : null}
-        {onOpenDoc ? (
-          <p className="membership-links">
-            <button
-              className="membership-link"
-              type="button"
-              onClick={() => onOpenDoc("terms")}
-            >
-              {t.termsLink}
-            </button>
-            <span aria-hidden="true">·</span>
-            <button
-              className="membership-link"
-              type="button"
-              onClick={() => onOpenDoc("privacy")}
-            >
-              {t.privacyLink}
-            </button>
-          </p>
-        ) : null}
       </div>
     </div>
   );

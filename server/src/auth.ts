@@ -16,6 +16,7 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 
 import { deriveAddress } from "./address";
+import { isAccountDeleting } from "./account-delete-worker";
 import { concatBytes, encodeBytes, encodeMap, encodeText, encodeUint } from "./cbor";
 import {
   CHALLENGE_RATE_LIMIT,
@@ -27,7 +28,7 @@ import {
 } from "./config";
 import type { ClientPlatform, Env } from "./config";
 import { base64UrlDecode, base64UrlEncode } from "./encoding";
-import { invalidRequest, unauthorized } from "./errors";
+import { forbidden, invalidRequest, unauthorized } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
 import { clientIp, enforceRateLimit } from "./ratelimit";
 import { openToken, sealAad, sealToken, toUint8Array } from "./seal";
@@ -136,6 +137,9 @@ export async function handleChallenge(
     CHALLENGE_RATE_LIMIT,
     RATE_LIMIT_WINDOW_MS,
   );
+  if (await isAccountDeleting(env, address)) {
+    throw forbidden();
+  }
 
   const challengeBytes = crypto.getRandomValues(new Uint8Array(CHALLENGE_BYTES));
   const challengeId = crypto.randomUUID();
@@ -254,8 +258,12 @@ export async function handleVerify(
   if (row.address !== null && row.address !== address) {
     throw unauthorized();
   }
+  if (await isAccountDeleting(env, address)) {
+    throw forbidden();
+  }
 
   // 首登即注册：同一 D1 batch 内建账号/更新状态、吊销旧 refresh family、写 token。
+  // 每条写入带 NOT EXISTS active 删除任务条件，防与 worker 收尾竞态重建账号/凭证。
   const accessToken = randomToken(32);
   const refreshToken = randomToken(32);
   // access 的 issued_at 严格大于该地址既有 token：顶号后旧 token 必被 WS 4409 拦下，
@@ -279,26 +287,39 @@ export async function handleVerify(
     .first<{ found: number }>();
   const isNewAccount = existing === null;
 
-  await env.DB.batch([
+  const notDeleting = `NOT EXISTS (
+    SELECT 1 FROM deletion_jobs WHERE address = ? AND status IN ('pending', 'running')
+  )`;
+  const loginResults = await env.DB.batch([
     env.DB.prepare(
-      "INSERT OR IGNORE INTO accounts (address, updated_at) VALUES (?, ?)",
-    ).bind(address, now),
+      `INSERT OR IGNORE INTO accounts (address, updated_at)
+       SELECT ?, ? WHERE ${notDeleting}`,
+    ).bind(address, now, address),
     // MVP 单设备：新登录吊销该地址此前所有 refresh family（冻结稿 §4）。
     env.DB.prepare(
-      "UPDATE refresh_tokens SET revoked_at = ? WHERE address = ? AND revoked_at IS NULL",
-    ).bind(now, address),
+      `UPDATE refresh_tokens SET revoked_at = ?
+        WHERE address = ? AND revoked_at IS NULL AND ${notDeleting}`,
+    ).bind(now, address, address),
     env.DB.prepare(
       `INSERT INTO refresh_tokens
          (token_hash, family_id, address, issued_at, expires_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).bind(refreshTokenHash, familyId, address, now, refreshExpiresAt),
+       SELECT ?, ?, ?, ?, ? WHERE ${notDeleting}`,
+    ).bind(refreshTokenHash, familyId, address, now, refreshExpiresAt, address),
     env.DB.prepare(
       `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
-       VALUES (?, ?, ?, ?)`,
-    ).bind(accessTokenHash, address, accessIssuedAt, accessExpiresAt),
+       SELECT ?, ?, ?, ? WHERE ${notDeleting}`,
+    ).bind(accessTokenHash, address, accessIssuedAt, accessExpiresAt, address),
     // D31：新登录（顶号/重登）同批清空该地址全部推送登记。
-    env.DB.prepare("DELETE FROM push_tokens WHERE address = ?").bind(address),
+    env.DB.prepare(
+      `DELETE FROM push_tokens WHERE address = ? AND ${notDeleting}`,
+    ).bind(address, address),
   ]);
+  if (
+    (loginResults[2]?.meta.changes ?? 0) !== 1 ||
+    (loginResults[3]?.meta.changes ?? 0) !== 1
+  ) {
+    throw forbidden();
+  }
 
   // 顶号失败日志要能在日志里定位到地址又不泄露原文：只记 SHA-256 前 16 位。
   const addressTag = (await sha256Hex(address)).slice(0, 16);
@@ -361,11 +382,24 @@ async function issueAccessToken(
     .first<{ max_issued: number | null }>();
   const issuedAt = Math.max(now, (maxIssued?.max_issued ?? 0) + 1);
   const accessExpiresAt = issuedAt + ACCESS_TTL_MS;
-  await env.DB.prepare(
-    "INSERT INTO access_tokens (token_hash, address, issued_at, expires_at) VALUES (?, ?, ?, ?)",
+  const inserted = await env.DB.prepare(
+    `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
+     SELECT ?, ?, ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM deletion_jobs WHERE address = ? AND status IN ('pending', 'running')
+      )`,
   )
-    .bind(await sha256Hex(accessToken), address, issuedAt, accessExpiresAt)
+    .bind(
+      await sha256Hex(accessToken),
+      address,
+      issuedAt,
+      accessExpiresAt,
+      address,
+    )
     .run();
+  if ((inserted.meta.changes ?? 0) !== 1) {
+    throw forbidden();
+  }
   return { accessToken, accessExpiresAt };
 }
 
@@ -381,6 +415,9 @@ async function replayOrRevoke(
   oldHash: string,
   now: number,
 ): Promise<Response> {
+  if (await isAccountDeleting(env, row.address)) {
+    throw forbidden();
+  }
   const rotation = await env.DB.prepare(
     `SELECT new_hash, new_token_ct, new_token_iv, rotation_id, idem_until
        FROM refresh_rotations WHERE old_hash = ?`,
@@ -460,6 +497,9 @@ export async function handleRefresh(
   if (row === null || row.revoked_at !== null || row.expires_at <= now) {
     throw unauthorized();
   }
+  if (await isAccountDeleting(env, row.address)) {
+    throw forbidden();
+  }
 
   // 旧 token 已被使用：只允许 30s 幂等重放；记录已清理则按复用处理。
   if (row.rotated_at !== null) {
@@ -486,12 +526,14 @@ export async function handleRefresh(
   const sealed = await sealToken(env, successor, sealAad(oldHash, row.family_id));
   const idemUntil = now + REFRESH_IDEMPOTENCY_WINDOW_MS;
 
+  const notDeleting = `NOT EXISTS (
+    SELECT 1 FROM deletion_jobs WHERE address = ? AND status IN ('pending', 'running')
+  )`;
   const results = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO refresh_rotations (old_hash, rotation_id, idem_until)
-       VALUES (?, NULL, ?)
-       ON CONFLICT(old_hash) DO NOTHING`,
-    ).bind(oldHash, idemUntil),
+      `INSERT OR IGNORE INTO refresh_rotations (old_hash, rotation_id, idem_until)
+       SELECT ?, NULL, ? WHERE ${notDeleting}`,
+    ).bind(oldHash, idemUntil, row.address),
     env.DB.prepare(
       `UPDATE refresh_rotations
           SET rotation_id = ?, family_id = ?, new_hash = ?, new_token_ct = ?,
@@ -499,7 +541,8 @@ export async function handleRefresh(
         WHERE old_hash = ? AND rotation_id IS NULL AND idem_until > ?
           AND NOT EXISTS (
             SELECT 1 FROM refresh_tokens WHERE family_id = ? AND revoked_at IS NOT NULL
-          )`,
+          )
+          AND ${notDeleting}`,
     ).bind(
       rotationId,
       row.family_id,
@@ -511,17 +554,20 @@ export async function handleRefresh(
       oldHash,
       now,
       row.family_id,
+      row.address,
     ),
     env.DB.prepare(
       `UPDATE refresh_tokens SET rotated_at = ?
         WHERE token_hash = ? AND rotated_at IS NULL AND revoked_at IS NULL
-          AND (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?`,
-    ).bind(now, oldHash, oldHash, rotationId),
+          AND (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?
+          AND ${notDeleting}`,
+    ).bind(now, oldHash, oldHash, rotationId, row.address),
     env.DB.prepare(
       `INSERT INTO refresh_tokens
          (token_hash, family_id, address, issued_at, expires_at)
        SELECT ?, ?, ?, ?, ?
-       WHERE (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?`,
+       WHERE (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?
+         AND ${notDeleting}`,
     ).bind(
       successorHash,
       row.family_id,
@@ -530,12 +576,22 @@ export async function handleRefresh(
       refreshExpiresAt,
       oldHash,
       rotationId,
+      row.address,
     ),
     env.DB.prepare(
       `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
        SELECT ?, ?, ?, ?
-       WHERE (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?`,
-    ).bind(accessHash, row.address, accessIssuedAt, accessExpiresAt, oldHash, rotationId),
+       WHERE (SELECT rotation_id FROM refresh_rotations WHERE old_hash = ?) = ?
+         AND ${notDeleting}`,
+    ).bind(
+      accessHash,
+      row.address,
+      accessIssuedAt,
+      accessExpiresAt,
+      oldHash,
+      rotationId,
+      row.address,
+    ),
   ]);
 
   if ((results[1]?.meta.changes ?? 0) === 1) {
@@ -547,15 +603,27 @@ export async function handleRefresh(
       refreshExpiresAt,
     });
   }
+  if (await isAccountDeleting(env, row.address)) {
+    throw forbidden();
+  }
 
   // 输家：并发请求或已过窗；只有 30s 窗内、胜者记录完整时返回同一后继。
   return replayOrRevoke(env, row, oldHash, now);
+}
+
+export interface ResolveAccessOptions {
+  /**
+   * membership submit / push 路由专用：pending/running 删除期间仍放行到 handler，
+   * 由 handler 返回 409 `conflict`；其余 access 路由默认 401 `unauthorized`。
+   */
+  allowDeleting?: boolean;
 }
 
 /** 校验 `Authorization: Bearer <access>` 并返回调用地址（冻结稿 §4）。 */
 export async function resolveAccessToken(
   request: Request,
   env: Env,
+  options: ResolveAccessOptions = {},
 ): Promise<AccessContext> {
   const header = request.headers.get("authorization");
   if (header === null) throw unauthorized();
@@ -572,12 +640,25 @@ export async function resolveAccessToken(
 
   const tokenHash = await sha256Hex(parts[1]);
   const row = await env.DB.prepare(
-    "SELECT address, expires_at, revoked_at FROM access_tokens WHERE token_hash = ?",
+    `SELECT a.address, a.expires_at, a.revoked_at,
+            EXISTS(
+              SELECT 1 FROM deletion_jobs d
+               WHERE d.address = a.address AND d.status IN ('pending', 'running')
+            ) AS deleting
+       FROM access_tokens a WHERE a.token_hash = ?`,
   )
     .bind(tokenHash)
-    .first<{ address: string; expires_at: number; revoked_at: number | null }>();
+    .first<{
+      address: string;
+      expires_at: number;
+      revoked_at: number | null;
+      deleting: number | null;
+    }>();
 
   if (row === null || row.revoked_at !== null || row.expires_at <= Date.now()) {
+    throw unauthorized();
+  }
+  if (row.deleting === 1 && options.allowDeleting !== true) {
     throw unauthorized();
   }
   return {
@@ -595,8 +676,9 @@ export async function resolveAccessToken(
 export async function resolveLatestAccessToken(
   request: Request,
   env: Env,
+  options: ResolveAccessOptions = {},
 ): Promise<AccessContext> {
-  const auth = await resolveAccessToken(request, env);
+  const auth = await resolveAccessToken(request, env, options);
   const row = await env.DB.prepare(
     `SELECT a1.issued_at = (
               SELECT MAX(a2.issued_at) FROM access_tokens a2 WHERE a2.address = a1.address
@@ -624,7 +706,12 @@ export async function resolveWsAccessToken(
   if (token === "") return null;
   const tokenHash = await sha256Hex(token);
   const row = await env.DB.prepare(
-    "SELECT address, issued_at, expires_at, revoked_at FROM access_tokens WHERE token_hash = ?",
+    `SELECT a.address, a.issued_at, a.expires_at, a.revoked_at,
+            EXISTS(
+              SELECT 1 FROM deletion_jobs d
+               WHERE d.address = a.address AND d.status IN ('pending', 'running')
+            ) AS deleting
+       FROM access_tokens a WHERE a.token_hash = ?`,
   )
     .bind(tokenHash)
     .first<{
@@ -632,8 +719,14 @@ export async function resolveWsAccessToken(
       issued_at: number;
       expires_at: number;
       revoked_at: number | null;
+      deleting: number | null;
     }>();
-  if (row === null || row.revoked_at !== null || row.expires_at <= Date.now()) {
+  if (
+    row === null ||
+    row.revoked_at !== null ||
+    row.expires_at <= Date.now() ||
+    row.deleting === 1
+  ) {
     return null;
   }
   return {

@@ -19,6 +19,10 @@ import {
   subscribeOutboxMembership,
   withDraftGate,
 } from "../src/sharedQueue.ts";
+import {
+  clearSessionInvalidation,
+  markSessionInvalidated,
+} from "../src/sessionState.ts";
 
 const chatScreen = readFileSync(
   new URL("../src/ChatScreen.tsx", import.meta.url),
@@ -91,6 +95,19 @@ test("the session gate lets cleanupTemp through once nothing needs the files", a
   assert.equal(calls.cleanup, 1);
 });
 
+test("the session gate suppresses cleanupTemp while the session is invalidated", async () => {
+  const { adapter, calls } = gateAdapter();
+  const session = new MediaSession(withDraftGate(adapter, () => false));
+  markSessionInvalidated(4409);
+  try {
+    await session.pick("library");
+    await session.cancel();
+    assert.equal(calls.cleanup, 0, "invalidated cleanup must not delete drafts");
+  } finally {
+    clearSessionInvalidation();
+  }
+});
+
 test("setMessages only lands inside applyMessages", () => {
   const occurrences = chatScreen.match(/setMessages\(/g) ?? [];
   assert.equal(occurrences.length, 1);
@@ -122,10 +139,36 @@ test("the session wrapper gates only cleanupTemp and leaves the queue bare", () 
     sharedQueue.indexOf("export function withDraftGate"),
     sharedQueue.indexOf("export function createOutboxStubAdapter"),
   );
-  assert.match(gate, /cleanupTemp: \(\) =>\s*\(busy\(\) \? Promise\.resolve\(0\) : adapter\.cleanupTemp\(\)\)/);
+  assert.match(
+    gate,
+    /cleanupTemp: \(\) =>\s*busy\(\) \|\| isSessionInvalidated\(\)\s*\?\s*Promise\.resolve\(0\)\s*:\s*adapter\.cleanupTemp\(\),/,
+  );
   // Every other member is a pass-through.
   assert.match(gate, /sendMedia: \(options\) => adapter\.sendMedia\(options\)/);
   assert.match(gate, /recordStop: \(\) => adapter\.recordStop\(\)/);
+});
+
+test("invalidated unmount and outbox abort preserve drafts while still releasing resources", () => {
+  const sharedStart = sharedQueue.indexOf("export function getOutboxQueue");
+  const sharedEnd = sharedQueue.indexOf("export function registerOutboxDraftSource");
+  const queueSetup = sharedQueue.slice(sharedStart, sharedEnd);
+  assert.match(sharedQueue, /import \{ isSessionInvalidated \} from "\.\/sessionState\.ts";/);
+  assert.match(queueSetup, /suppressTempCleanup: \(\) => isSessionInvalidated\(\)/);
+  const cleanupStart = chatScreen.indexOf("One session per adapter.");
+  const cleanupEnd = chatScreen.indexOf("// Ticks the recording banner", cleanupStart);
+  const mediaEffect = chatScreen.slice(cleanupStart, cleanupEnd);
+  assert.match(mediaEffect, /const preserveDrafts = isSessionInvalidated\(\);/);
+  assert.match(
+    mediaEffect,
+    /if \(recordingRef\.current\) \{\s*recordingRef\.current = null;\s*void sessionAdapter\.recordCancel\(\);\s*\}/,
+  );
+  assert.match(
+    mediaEffect,
+    /outboxQueue\.whenAllIdle\(\(\) =>\s*void session\.dispose\(\{\s*preserveDrafts: preserveDrafts \|\| isSessionInvalidated\(\),\s*\}\),\s*\);/,
+  );
+  const media = readFileSync(new URL("../src/media.ts", import.meta.url), "utf8");
+  assert.match(media, /dispose\(options: \{ preserveDrafts\?: boolean \} = \{\}\): Promise<void>/);
+  assert.match(media, /if \(!this\.draftsDirty \|\| this\.preserveDrafts\)/);
 });
 
 test("accepted and item callbacks fan out by address", async () => {

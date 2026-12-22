@@ -5,9 +5,10 @@ import type { CommandError } from "@keel/contracts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import {
   EXPORT_AUTO_HIDE_MS,
-  EXPORT_CLIPBOARD_CLEAR_MS,
-  clearMarkedClipboard,
+  commitExportCopyMark,
   copySecretText,
+  exportClipboardCleanup,
+  exportCopyAttempts,
   markCopiedClipboard,
   mnemonicClipboardText,
   type ExportKind,
@@ -18,12 +19,16 @@ import type { VaultCoreClient } from "./types.ts";
 
 type Stage = "intro" | "password" | "revealed";
 
+const AUTO_HIDE_SECONDS = Math.ceil(EXPORT_AUTO_HIDE_MS / 1000);
+const COUNTDOWN_WARN_SECONDS = 10;
+
 /**
  * Export flow for the account page (design §2): explanation, password prompt,
  * then the revealed secret. `vault_secret_preview_begin` runs before the
  * password sheet opens and `vault_secret_preview_end` runs exactly once on
  * every exit path through `finish`. The plaintext lives only in this
- * component's state and is cleared on any way out.
+ * component's state and is cleared on any way out; copied-clipboard cleanup
+ * is owned by the module manager so sensitive exits never clear it immediately.
  */
 export function ExportSecretPage({
   core,
@@ -40,64 +45,103 @@ export function ExportSecretPage({
   const copy = t.exportSecret;
   const [stage, setStage] = useState<Stage>("intro");
   const [busy, setBusy] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [error, setError] = useState("");
   const [password, setPassword] = useState("");
   const [words, setWords] = useState<string[] | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [toast, setToast] = useState("");
   const [toastFailed, setToastFailed] = useState(false);
+  const [countdownSeconds, setCountdownSeconds] = useState(AUTO_HIDE_SECONDS);
+  const [announcementSeconds, setAnnouncementSeconds] = useState<number | null>(
+    null,
+  );
   const screenRef = useRef<HTMLDivElement | null>(null);
   const endedRef = useRef(false);
-  const markRef = useRef<string | null>(null);
+  const explicitExitRef = useRef(false);
+  const copyInFlightRef = useRef(false);
+  const backStopRef = useRef<(() => void) | null>(null);
   const stageRef = useRef<Stage>("intro");
   stageRef.current = stage;
   const autoHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clipboardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const countdownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const countdownDeadline = useRef<number | null>(null);
+  const countdownWarned = useRef(false);
 
   const title =
     kind === "mnemonic" ? t.account.exportMnemonic : t.account.exportWalletKey;
 
-  const finish = useCallback(() => {
-    if (endedRef.current) {
-      return;
-    }
-    endedRef.current = true;
-    if (autoHideTimer.current !== null) clearTimeout(autoHideTimer.current);
-    if (clipboardTimer.current !== null) clearTimeout(clipboardTimer.current);
-    if (toastTimer.current !== null) clearTimeout(toastTimer.current);
-    const mark = markRef.current;
-    markRef.current = null;
-    // Leaving with a copied secret clears it now; an untrusted or missing
-    // marker clears nothing (see `clearMarkedClipboard`).
-    void clearMarkedClipboard(core, mark);
-    setSecret(null);
-    setWords(null);
-    setPassword("");
-    // Idempotent in the core; a failed end must never block leaving. There is
-    // no error-reporting channel in the UI beyond the console, and the failure
-    // carries no plaintext, so one sanitized warning is the whole report.
-    const ending = core.vaultSecretPreviewEnd?.();
-    if (ending) {
-      void ending.catch(() => {
-        console.warn("[export] secret preview end failed");
+  const finish = useCallback(
+    (explicitExit: boolean) => {
+      if (endedRef.current) {
+        return;
+      }
+      endedRef.current = true;
+      explicitExitRef.current = explicitExit;
+      if (autoHideTimer.current !== null) clearTimeout(autoHideTimer.current);
+      if (toastTimer.current !== null) clearTimeout(toastTimer.current);
+      if (countdownTimer.current !== null) clearInterval(countdownTimer.current);
+      countdownTimer.current = null;
+      countdownDeadline.current = null;
+      // Clear the JS plaintext synchronously before ending the preview.
+      setSecret(null);
+      setWords(null);
+      setPassword("");
+      if (explicitExit) {
+        // Done/Back/Esc may clear the marked clipboard now; fire-and-forget.
+        exportClipboardCleanup.clearNow(core);
+      }
+      // Idempotent in the core; a failed end must never block leaving. There is
+      // no error-reporting channel in the UI beyond the console, and the failure
+      // carries no plaintext, so one sanitized warning is the whole report.
+      const ending = core.vaultSecretPreviewEnd?.();
+      if (ending) {
+        void ending.catch(() => {
+          console.warn("[export] secret preview end failed");
+        });
+      }
+      onClose();
+    },
+    [core, onClose],
+  );
+  const finishExplicit = useCallback(() => finish(true), [finish]);
+  const finishSensitive = useCallback(() => finish(false), [finish]);
+  const finishExplicitRef = useRef(finishExplicit);
+  finishExplicitRef.current = finishExplicit;
+
+  // System and iOS edge-swipe back are owned while the export page is
+  // mounted: LIFO dispatches this before SettingsScreen's exportOpenRef
+  // fallback, which only unmounts and would leave a copied marker uncleared.
+  // finishExplicit clears the marked clipboard immediately via CAS. The ref
+  // keeps StrictMode/re-mount replay to a single live subscription.
+  useEffect(() => {
+    if (backStopRef.current === null) {
+      backStopRef.current = platform.subscribeBackButton(() => {
+        finishExplicitRef.current();
+        return true;
       });
     }
-    onClose();
-  }, [core, onClose]);
+    return () => {
+      const stop = backStopRef.current;
+      backStopRef.current = null;
+      stop?.();
+    };
+  }, [platform]);
 
   // Any unmount that does not go through `finish` (parent teardown, tab
-  // switch) still drops the export reason.
+  // switch) still drops the export reason. Clipboard cleanup is manager-owned,
+  // so unmount must not clear the clipboard immediately.
   useEffect(
     () => () => {
       if (autoHideTimer.current !== null) clearTimeout(autoHideTimer.current);
-      if (clipboardTimer.current !== null) clearTimeout(clipboardTimer.current);
       if (toastTimer.current !== null) clearTimeout(toastTimer.current);
+      if (countdownTimer.current !== null) clearInterval(countdownTimer.current);
+      countdownTimer.current = null;
+      countdownDeadline.current = null;
       if (!endedRef.current) {
         endedRef.current = true;
-        const mark = markRef.current;
-        markRef.current = null;
-        void clearMarkedClipboard(core, mark);
+        explicitExitRef.current = false;
         const ending = core.vaultSecretPreviewEnd?.();
         if (ending) void ending.catch(() => undefined);
       }
@@ -110,7 +154,7 @@ export function ExportSecretPage({
   useEffect(() => {
     const closeIfSensitive = () => {
       if (stageRef.current !== "intro") {
-        finish();
+        finishSensitive();
       }
     };
     const stopLocked = core.subscribeUiEvent("app-locked", closeIfSensitive);
@@ -130,12 +174,12 @@ export function ExportSecretPage({
       stopState();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [core, platform, finish]);
+  }, [core, platform, finishSensitive]);
 
   useDialogFocus(
     true,
     screenRef,
-    finish,
+    finishExplicit,
     stage === "password" ? 'input[type="password"]' : undefined,
   );
 
@@ -192,10 +236,34 @@ export function ExportSecretPage({
       setSecret(nextSecret);
       setPassword("");
       setStage("revealed");
+      const deadline = Date.now() + EXPORT_AUTO_HIDE_MS;
+      countdownDeadline.current = deadline;
+      countdownWarned.current = false;
+      setCountdownSeconds(AUTO_HIDE_SECONDS);
+      setAnnouncementSeconds(AUTO_HIDE_SECONDS);
+      if (countdownTimer.current !== null) clearInterval(countdownTimer.current);
+      countdownTimer.current = setInterval(() => {
+        if (endedRef.current) {
+          return;
+        }
+        const target = countdownDeadline.current;
+        if (target === null) {
+          return;
+        }
+        const remaining = Math.max(
+          0,
+          Math.ceil((target - Date.now()) / 1000),
+        );
+        setCountdownSeconds(remaining);
+        if (remaining <= COUNTDOWN_WARN_SECONDS && !countdownWarned.current) {
+          countdownWarned.current = true;
+          setAnnouncementSeconds(COUNTDOWN_WARN_SECONDS);
+        }
+      }, 1000);
       if (autoHideTimer.current !== null) clearTimeout(autoHideTimer.current);
       autoHideTimer.current = setTimeout(() => {
         autoHideTimer.current = null;
-        finish();
+        finishSensitive();
       }, EXPORT_AUTO_HIDE_MS);
     } catch (failure) {
       const code = (failure as CommandError)?.code;
@@ -218,106 +286,194 @@ export function ExportSecretPage({
   }
 
   async function copySecret() {
-    if (!secret) {
+    if (!secret || copyInFlightRef.current) {
       return;
     }
-    const outcome = await copySecretText(secret);
-    showToast(
-      outcome === "copied" ? copy.copiedWarning : copy.copyFailed,
-      outcome !== "copied",
-    );
-    if (outcome !== "copied") {
-      return;
-    }
-    const mark = await markCopiedClipboard(core);
-    if (endedRef.current) {
-      // finish ran while the marker was in flight; clear now if the clipboard
-      // still holds what we copied.
-      void clearMarkedClipboard(core, mark);
-      return;
-    }
-    markRef.current = mark;
-    if (mark === null) {
-      return;
-    }
-    if (clipboardTimer.current !== null) clearTimeout(clipboardTimer.current);
-    clipboardTimer.current = setTimeout(() => {
-      clipboardTimer.current = null;
-      if (document.visibilityState !== "visible") {
+    copyInFlightRef.current = true;
+    setCopying(true);
+    const attempt = exportCopyAttempts.begin();
+    try {
+      const outcome = await copySecretText(secret);
+      const copiedAt = Date.now();
+      if (!exportCopyAttempts.isCurrent(attempt)) {
         return;
       }
-      const mark = markRef.current;
-      markRef.current = null;
-      void clearMarkedClipboard(core, mark);
-    }, EXPORT_CLIPBOARD_CLEAR_MS);
+      showToast(
+        outcome === "copied" ? copy.copiedWarning : copy.copyFailed,
+        outcome !== "copied",
+      );
+      if (outcome !== "copied") {
+        return;
+      }
+      const mark = await markCopiedClipboard(core);
+      commitExportCopyMark({
+        client: core,
+        cleanup: exportClipboardCleanup,
+        mark,
+        copiedAt,
+        ended: endedRef.current,
+        explicitExit: explicitExitRef.current,
+        isCurrent: exportCopyAttempts.isCurrent(attempt),
+      });
+    } finally {
+      copyInFlightRef.current = false;
+      if (exportCopyAttempts.isCurrent(attempt) && !endedRef.current) {
+        setCopying(false);
+      }
+    }
   }
 
   const revealed = stage === "revealed";
+  const countdownWarn = countdownSeconds <= COUNTDOWN_WARN_SECONDS;
+  const countdownPercent = Math.max(
+    0,
+    Math.min(100, (countdownSeconds / AUTO_HIDE_SECONDS) * 100),
+  );
 
   return (
     <div
       ref={screenRef}
       className={`export-screen${revealed ? " revealed" : ""}`}
     >
+      <span
+        className="sr"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {announcementSeconds === null
+          ? ""
+          : copy.autoHideIn(announcementSeconds)}
+      </span>
       {revealed ? (
         <>
           <div className="export-warning" role="alert">
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-              <path d="M12 4 2.8 19.2h18.4L12 4z" />
-              <path d="M12 9.4v4.4" />
-              <path d="M12 16.6v.1" />
-            </svg>
-            <span>{copy.warningBar}</span>
+            <span className="export-warning-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M12 4 2.8 19.2h18.4L12 4z" />
+                <path d="M12 9.4v4.4" />
+                <path d="M12 16.6v.1" />
+              </svg>
+            </span>
+            <div className="export-warning-copy">
+              <strong>{copy.warningBar}</strong>
+              <span className="export-warning-risk">{copy.warningRisk}</span>
+            </div>
           </div>
           <div className="export-head">
             <button
-              className="icon-btn"
+              className="export-back"
               type="button"
-              aria-label={t.back}
-              onClick={finish}
+              aria-label={copy.backAndClear}
+              onClick={finishExplicit}
             >
-              ←
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M15 5l-7 7 7 7" />
+              </svg>
             </button>
             <h1>{title}</h1>
           </div>
+          <div
+            className={`export-timer${countdownWarn ? " critical" : ""}`}
+            role="timer"
+            aria-live="off"
+          >
+            <div className="export-timer-row">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <circle cx="12" cy="12" r="8.5" />
+                <path d="M12 7.8v4.7l3 1.8" />
+              </svg>
+              <span className="export-timer-count">
+                {copy.autoHideIn(countdownSeconds)}
+              </span>
+            </div>
+            <p className="export-timer-sub">{copy.autoHideImmediate}</p>
+            <div className="export-timer-track" aria-hidden="true">
+              <div
+                className="export-timer-fill"
+                style={{ width: `${countdownPercent}%` }}
+              />
+            </div>
+          </div>
           <div className="export-body">
             {kind === "mnemonic" && words ? (
-              <ol className={`export-words${words.length > 12 ? " wide" : ""}`}>
+              <ol className={`export-words${words.length > 12 ? " many" : ""}`}>
                 {words.map((word, index) => (
-                  <li key={`${index}-${word}`}>
-                    <span className="export-index">{index + 1}</span>
+                  <li
+                    key={`${index}-${word}`}
+                    aria-label={copy.wordLabel(index + 1, word)}
+                  >
+                    <span className="export-index" aria-hidden="true">
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
                     <span className="export-word mono">{word}</span>
                   </li>
                 ))}
               </ol>
             ) : (
-              <>
-                <p className="export-key mono">{secret}</p>
-                <p className="hint">{copy.manualCopyHint}</p>
-              </>
+              <p className="export-key mono">{secret}</p>
             )}
-            <p className="hint">{copy.leaveNotice}</p>
           </div>
-          <div className="export-actions">
-            {toast ? (
-              <p
-                className={toastFailed ? "lock-error" : "export-toast"}
-                role="status"
-                aria-live="polite"
-              >
-                {toast}
-              </p>
-            ) : null}
+          <div className="export-actions action-dock">
+            <div className="toast-slot">
+              {toast ? (
+                toastFailed ? (
+                  <div className="export-toast failed" role="alert">
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M12 8v5" />
+                      <path d="M12 16.5v.1" />
+                    </svg>
+                    <span>{toast}</span>
+                  </div>
+                ) : (
+                  <div
+                    className="export-toast"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M5 12.5l4.2 4.2L19 7" />
+                    </svg>
+                    <span>{toast}</span>
+                  </div>
+                )
+              ) : null}
+            </div>
             <button
-              className="secondary"
+              className="primary export-copy"
               type="button"
+              disabled={copying}
+              aria-busy={copying || undefined}
               onClick={() => void copySecret()}
             >
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <rect x="8" y="8" width="11" height="11" rx="2" />
+                <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+              </svg>
               {copy.copy}
             </button>
-            <button className="ghost" type="button" onClick={finish}>
+            <button
+              className="secondary export-done"
+              type="button"
+              onClick={finishExplicit}
+            >
               {copy.done}
             </button>
+            <div className="export-hints">
+              {kind === "mnemonic" ? (
+                <p className="export-hint copy-hint">
+                  {copy.copyHintMnemonic}
+                </p>
+              ) : (
+                <>
+                  <p className="export-hint copy-hint">
+                    {copy.manualCopyHint}
+                  </p>
+                  <p className="export-hint copy-hint">{copy.noPasteHint}</p>
+                </>
+              )}
+            </div>
           </div>
         </>
       ) : (
@@ -382,7 +538,7 @@ export function ExportSecretPage({
                 >
                   {copy.exportAction}
                 </button>
-                <button className="ghost" type="button" onClick={finish}>
+                <button className="ghost" type="button" onClick={finishExplicit}>
                   {t.account.cancel}
                 </button>
               </div>
@@ -398,7 +554,7 @@ export function ExportSecretPage({
               >
                 {t.continue}
               </button>
-              <button className="ghost" type="button" onClick={finish}>
+              <button className="ghost" type="button" onClick={finishExplicit}>
                 {t.account.cancel}
               </button>
             </div>

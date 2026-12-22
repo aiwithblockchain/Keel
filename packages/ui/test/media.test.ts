@@ -1079,6 +1079,33 @@ test("disposing mid-upload cancels the shell task", async () => {
   await pending;
 });
 
+test("dispose preserving drafts still cancels the task and stops the recorder without clearing drafts", async () => {
+  {
+    const { adapter, calls, state, cancelledTasks, release } = fakeMedia();
+    state.holdSend = true;
+    const session = new MediaSession(adapter);
+    await session.pick("library");
+    const pending = session.sendImage({ to: "alice" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.dispose({ preserveDrafts: true });
+    assert.deepEqual(cancelledTasks, ["task-1"]);
+    assert.equal(calls.cleanup, 0);
+    assert.equal(await session.clearDrafts(), false);
+    assert.equal(calls.cleanup, 0);
+    state.sendError = "CANCELLED";
+    release();
+    await pending;
+  }
+  {
+    const { adapter, calls } = fakeMedia();
+    const session = new MediaSession(adapter);
+    await session.startRecording();
+    await session.dispose({ preserveDrafts: true });
+    assert.equal(calls.cancel, 1);
+    assert.equal(calls.cleanup, 0);
+  }
+});
+
 test("a download is acknowledged once after the bytes land", async () => {
   const { adapter, calls, order, acked } = fakeMedia();
   const media = await downloadAndAck(adapter, "media-1");

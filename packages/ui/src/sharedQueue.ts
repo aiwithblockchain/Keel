@@ -4,6 +4,7 @@ import {
   type OutboxItem,
   type SendQueueOptions,
 } from "./sendQueue.ts";
+import { isSessionInvalidated } from "./sessionState.ts";
 
 export type OutboxPauseReason = "network" | "soft-lock";
 
@@ -91,6 +92,9 @@ export function getOutboxQueue(deps: OutboxQueueDeps): SendQueue {
       // Every mounted page's draft state counts; the registry is the single
       // source, so an unmounted page's frozen refs can never pin the queue.
       draftActive: isDraftActiveAnywhere,
+      // A terminal invalidation preserves unfinished drafts; the shell does
+      // received-only cleanup on its dedicated path.
+      suppressTempCleanup: () => isSessionInvalidated(),
     },
   );
   return shared;
@@ -224,7 +228,10 @@ export function withDraftGate(
     recordStart: () => adapter.recordStart(),
     recordStop: () => adapter.recordStop(),
     recordCancel: () => adapter.recordCancel(),
-    cleanupTemp: () => (busy() ? Promise.resolve(0) : adapter.cleanupTemp()),
+    cleanupTemp: () =>
+      busy() || isSessionInvalidated()
+        ? Promise.resolve(0)
+        : adapter.cleanupTemp(),
     displayUrl: (path) => adapter.displayUrl(path),
     sendMedia: (options) => adapter.sendMedia(options),
     download: (mediaId, onProgress) => adapter.download(mediaId, onProgress),

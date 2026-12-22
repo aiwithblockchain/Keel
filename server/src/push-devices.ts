@@ -8,14 +8,40 @@
  * - `enabled=false`：把该 `address`+`platform` 全部行置 0（覆盖待注销期间 token 轮换，幂等）。
  * - 按地址 30 次/60 秒限流（含注册与关闭）；响应/错误不回显 token 或地址。
  */
+import { isAccountDeleting } from "./account-delete-worker";
 import type { AccessContext } from "./auth";
 import { PUSH_DEVICE_RATE_LIMIT, RATE_LIMIT_MINUTE_WINDOW_MS } from "./config";
 import type { Env } from "./config";
-import { invalidRequest } from "./errors";
+import { conflict, invalidRequest } from "./errors";
 import { assertOnlyKeys, jsonResponse, parseJsonObject } from "./http";
 import { enforceRateLimit } from "./ratelimit";
 
 const PUSH_TOKEN_PATTERN = /^[A-Za-z0-9._~:/+\-]{16,4096}$/;
+
+const ACTOR_WRITE_GUARD = `EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+  AND NOT EXISTS (
+    SELECT 1 FROM deletion_jobs
+     WHERE address = ? AND status IN ('pending', 'running')
+  )`;
+
+async function pushWriteAllowed(env: Env, address: string): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT EXISTS (SELECT 1 FROM accounts WHERE address = ?) AS account_exists,
+            EXISTS (
+              SELECT 1 FROM deletion_jobs
+               WHERE address = ? AND status IN ('pending', 'running')
+            ) AS deleting`,
+  )
+    .bind(address, address)
+    .first<{ account_exists: number; deleting: number }>();
+  return (row?.account_exists ?? 0) === 1 && (row?.deleting ?? 0) === 0;
+}
+
+async function assertPushWriteAllowed(env: Env, address: string): Promise<void> {
+  if (!(await pushWriteAllowed(env, address))) {
+    throw conflict();
+  }
+}
 
 export async function handleRegisterPushDevice(
   request: Request,
@@ -30,6 +56,9 @@ export async function handleRegisterPushDevice(
     PUSH_DEVICE_RATE_LIMIT,
     RATE_LIMIT_MINUTE_WINDOW_MS,
   );
+  if (await isAccountDeleting(env, auth.address)) {
+    throw conflict();
+  }
 
   const body = await parseJsonObject(request);
   assertOnlyKeys(body, ["platform", "token", "enabled"]);
@@ -50,30 +79,60 @@ export async function handleRegisterPushDevice(
   const now = Date.now();
   if (enabled) {
     // 单批原子：upsert 换绑/开启，并删除同地址同平台的其他 token 行（token 轮换替换）。
-    await env.DB.batch([
+    const results = await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO push_tokens
            (platform, token, address, push_enabled, created_at, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?)
+         SELECT ?, ?, ?, 1, ?, ?
+          WHERE ${ACTOR_WRITE_GUARD}
          ON CONFLICT(platform, token) DO UPDATE SET
            address = excluded.address,
            push_enabled = 1,
-           updated_at = excluded.updated_at`,
-      ).bind(platform, token, auth.address, now, now),
+           updated_at = excluded.updated_at
+         WHERE ${ACTOR_WRITE_GUARD}`,
+      ).bind(
+        platform,
+        token,
+        auth.address,
+        now,
+        now,
+        auth.address,
+        auth.address,
+        auth.address,
+        auth.address,
+      ),
       env.DB.prepare(
-        "DELETE FROM push_tokens WHERE address = ? AND platform = ? AND token <> ?",
-      ).bind(auth.address, platform, token),
+        `DELETE FROM push_tokens
+          WHERE address = ? AND platform = ? AND token <> ?
+            AND ${ACTOR_WRITE_GUARD}`,
+      ).bind(
+        auth.address,
+        platform,
+        token,
+        auth.address,
+        auth.address,
+      ),
     ]);
+    const totalChanges = results.reduce(
+      (sum, result) => sum + (result.meta.changes ?? 0),
+      0,
+    );
+    if (totalChanges === 0) {
+      await assertPushWriteAllowed(env, auth.address);
+    }
   } else {
     // MVP 单设备：同地址同平台至多一行有效登记（注册时已删同地址同平台旧行）。
     // 按 address+platform 停用而非精确匹配 token，覆盖 OS 轮换 token 后客户端
     // 在 pending_unregister/权限丢失/登出重试时携带新 token 注销旧行的场景。
-    await env.DB.prepare(
+    const result = await env.DB.prepare(
       `UPDATE push_tokens SET push_enabled = 0, updated_at = ?
-        WHERE address = ? AND platform = ?`,
+        WHERE address = ? AND platform = ? AND ${ACTOR_WRITE_GUARD}`,
     )
-      .bind(now, auth.address, platform)
+      .bind(now, auth.address, platform, auth.address, auth.address)
       .run();
+    if ((result.meta.changes ?? 0) === 0) {
+      await assertPushWriteAllowed(env, auth.address);
+    }
   }
 
   return jsonResponse({ ok: true });
