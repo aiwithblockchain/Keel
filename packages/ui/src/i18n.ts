@@ -269,7 +269,6 @@ export interface Strings {
       title: string;
       body: string;
       continue: string;
-      checking: string;
     };
     openSettings: string;
     retry: string;
@@ -1211,9 +1210,8 @@ const en: Strings = {
     },
     onboarding: {
       title: "Turn on network access",
-      body: "Keel needs network access to send messages and sync. Next, the system may ask whether Keel can use wireless data — please allow it. You can change this later in Settings.",
+      body: "Keel needs network access to send messages and sync. After you tap Continue, the system may ask whether Keel can use wireless data — please allow it. You can change this later in Settings.",
       continue: "Continue",
-      checking: "Checking network…",
     },
     openSettings: "Open Settings",
     retry: "Retry",
@@ -2227,9 +2225,8 @@ const zhHans: Strings = {
     },
     onboarding: {
       title: "开启网络访问",
-      body: "Keel 需要联网来收发消息和同步。接下来系统可能会询问是否允许 Keel 使用无线数据，请选择允许；你也可以稍后在系统设置中调整。",
+      body: "Keel 需要联网来收发消息和同步。点「继续」后，系统可能询问是否允许 Keel 使用无线数据，请选择允许；之后可在系统设置中调整。",
       continue: "继续",
-      checking: "正在检查网络…",
     },
     openSettings: "前往设置",
     retry: "重试",

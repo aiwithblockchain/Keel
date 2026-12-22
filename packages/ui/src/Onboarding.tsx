@@ -18,6 +18,7 @@ import {
   createOnboardingNetworkPromptController,
   isOnboardingNetworkPromptVisible,
   onboardingNetworkPromptAvailable,
+  type OnboardingNetworkPromptEntry,
   type OnboardingNetworkPromptState,
 } from "./onboardingNetworkPrompt.ts";
 import { applyPasswordFix } from "./onboardingFinalize.ts";
@@ -120,14 +121,22 @@ export function Onboarding({
     }
     return createOnboardingNetworkPromptController({
       probe: () => probe.call(core),
+      readPermission: () => platform.getPermission("cellularData"),
     });
-  }, [core, platform.kind]);
+  }, [core, platform]);
   const [networkPromptState, setNetworkPromptState] =
     useState<OnboardingNetworkPromptState>(
       () => networkPrompt?.getState() ?? "idle",
     );
   const pendingNetworkActionRef = useRef<(() => void) | null>(null);
   const submitGateBypassRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const importChoice = copy.importChoice;
   const [step, setStep] = useState<Step>(1);
   const [mode, setMode] = useState<Mode | null>(null);
@@ -337,16 +346,11 @@ export function Onboarding({
     const sync = () => setNetworkPromptState(networkPrompt.getState());
     sync();
     const unsubscribe = networkPrompt.subscribe(sync);
-    const stopAppState = platform.subscribeAppState((state) => {
-      networkPrompt.onAppState(state);
-    });
-    networkPrompt.onAppState(platform.getAppState());
     return () => {
-      stopAppState();
       unsubscribe();
       networkPrompt.dispose();
     };
-  }, [networkPrompt, platform]);
+  }, [networkPrompt]);
 
   useEffect(() => {
     const stop = platform.subscribeBackButton(() => {
@@ -502,22 +506,12 @@ export function Onboarding({
     runPendingNetworkAction();
   }
 
-  function retryNetworkPrompt() {
-    networkPrompt?.retry();
-  }
-
   function laterNetworkPrompt() {
-    if (!networkPrompt) {
-      return;
-    }
-    const state = networkPrompt.getState();
-    if (!isOnboardingNetworkPromptVisible(state)) {
+    if (!networkPrompt || networkPrompt.getState() !== "intro") {
       return;
     }
     networkPrompt.later();
-    if (state === "intro") {
-      runPendingNetworkAction();
-    }
+    runPendingNetworkAction();
   }
 
   function runPendingNetworkAction() {
@@ -526,20 +520,47 @@ export function Onboarding({
     action?.();
   }
 
-  function proceedToMode(next: Mode) {
+  function finishNetworkEntry(
+    action: () => void,
+    entryGeneration: number,
+    entry: OnboardingNetworkPromptEntry,
+  ) {
+    if (!mountedRef.current || entryGeneration !== generation.current) {
+      if (pendingNetworkActionRef.current === action) {
+        pendingNetworkActionRef.current = null;
+      }
+      return;
+    }
+    if (entry === "intro") {
+      return;
+    }
+    if (pendingNetworkActionRef.current === action) {
+      runPendingNetworkAction();
+    }
+  }
+
+  function queueNetworkEntry(action: () => void) {
     if (!networkPrompt) {
-      void enterMode(next);
+      action();
       return;
     }
     if (networkPrompt.getState() === "intro") {
-      pendingNetworkActionRef.current = () => void enterMode(next);
+      pendingNetworkActionRef.current = action;
       return;
     }
-    if (networkPrompt.requestIntro()) {
-      pendingNetworkActionRef.current = () => void enterMode(next);
+    if (pendingNetworkActionRef.current) {
       return;
     }
-    void enterMode(next);
+    const entryGeneration = generation.current;
+    pendingNetworkActionRef.current = action;
+    void networkPrompt.requestEntry().then(
+      (entry) => finishNetworkEntry(action, entryGeneration, entry),
+      () => finishNetworkEntry(action, entryGeneration, "proceed"),
+    );
+  }
+
+  function proceedToMode(next: Mode) {
+    queueNetworkEntry(() => void enterMode(next));
   }
 
   function choose(next: Mode) {
@@ -762,19 +783,15 @@ export function Onboarding({
       }
       return;
     }
-    if (
-      networkPrompt &&
-      !submitGateBypassRef.current &&
-      networkPrompt.requestIntro()
-    ) {
-      pendingNetworkActionRef.current = () => {
+    if (networkPrompt && !submitGateBypassRef.current) {
+      queueNetworkEntry(() => {
         submitGateBypassRef.current = true;
         try {
           void submitPassword();
         } finally {
           submitGateBypassRef.current = false;
         }
-      };
+      });
       return;
     }
     const submitGeneration = generation.current;
@@ -851,11 +868,9 @@ export function Onboarding({
   }
 
   const contentClass = "content ob-content";
-  const networkPromptPanel = isOnboardingNetworkPromptVisible(
+  const showNetworkPrompt = isOnboardingNetworkPromptVisible(
     networkPromptState,
-  )
-    ? networkPromptState
-    : null;
+  );
 
   return (
     <div className="page">
@@ -1274,12 +1289,10 @@ export function Onboarding({
         </div>
       ) : null}
 
-      {networkPrompt && networkPromptPanel ? (
+      {networkPrompt && showNetworkPrompt ? (
         <OnboardingNetworkPrompt
-          state={networkPromptPanel}
           t={t}
           onContinue={continueNetworkPrompt}
-          onRetry={retryNetworkPrompt}
           onLater={laterNetworkPrompt}
         />
       ) : null}

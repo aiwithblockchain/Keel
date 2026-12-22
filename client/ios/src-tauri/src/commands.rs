@@ -337,7 +337,7 @@ pub async fn purchases_restore(
     Ok(result)
 }
 
-/// Opens the App Store manage-subscriptions page through `open_external`.
+/// Presents the App Store manage-subscriptions sheet through StoreKit 2.
 #[tauri::command]
 pub async fn purchases_manage(state: State<'_, CoreState>) -> Result<(), CommandError> {
     state.guard_command("purchases_manage")?;

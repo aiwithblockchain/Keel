@@ -51,9 +51,6 @@ use zeroize::Zeroizing;
 const DEFAULT_QUARTERLY_PRODUCT_ID: &str = "keel.membership.quarterly";
 const DEFAULT_ANNUAL_PRODUCT_ID: &str = "keel.membership.annual";
 
-/// Store manage-subscriptions page (opened through `open_external`).
-pub const MANAGE_SUBSCRIPTIONS_URL: &str = "https://apps.apple.com/account/subscriptions";
-
 /// Staged App Store submissions awaiting server verification.
 pub const PENDING_MEMBERSHIP_FILE: &str = "pending-membership.json";
 
@@ -2292,6 +2289,7 @@ fn map_bridge_error_code(code: &str) -> ErrorCode {
         "invalid_token" | "invalid_product" | "invalid_transaction" => ErrorCode::InvalidInput,
         "product_not_found" => ErrorCode::NotFound,
         "verification_failed" => ErrorCode::Forbidden,
+        "no_active_scene" | "manage_failed" => ErrorCode::AppstoreUnavailable,
         _ => ErrorCode::Internal,
     }
 }
@@ -2499,19 +2497,9 @@ async fn finish_transaction_id(
     imp::finish(trimmed, kind).await
 }
 
-/// Open the App Store's manage-subscriptions page through the shared
-/// external-link whitelist.
+/// Presents the App Store system manage-subscriptions sheet via StoreKit 2.
 pub async fn manage_subscriptions() -> Result<(), CommandError> {
-    let opened = tauri::async_runtime::spawn_blocking(|| {
-        crate::permissions::open_external_url(MANAGE_SUBSCRIPTIONS_URL)
-    })
-    .await
-    .map_err(|_| internal())?;
-    if opened {
-        Ok(())
-    } else {
-        Err(internal())
-    }
+    imp::manage_subscriptions().await
 }
 
 /// Starts the StoreKit `Transaction.updates` listener, wires its verified
@@ -2551,6 +2539,7 @@ mod imp {
             context: *mut c_void,
         );
         fn keel_storekit_restore(callback: RawCallback, context: *mut c_void);
+        fn keel_storekit_manage_subscriptions(callback: RawCallback, context: *mut c_void);
         fn keel_storekit_pending(callback: RawCallback, context: *mut c_void);
         fn keel_storekit_finish(
             identifier: *const c_char,
@@ -2677,6 +2666,18 @@ mod imp {
         parse_restore(&data)
     }
 
+    pub(super) async fn manage_subscriptions() -> Result<(), CommandError> {
+        bridge_call_with_timeout(
+            |callback, context| {
+                // SAFETY: no input pointers; Swift replies through the callback.
+                unsafe { keel_storekit_manage_subscriptions(callback, context) };
+            },
+            BRIDGE_INTERACTIVE_TIMEOUT,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn pending_transactions(
     ) -> Result<Vec<PendingPurchaseTransaction>, CommandError> {
         let data = bridge_call(|callback, context| {
@@ -2723,6 +2724,10 @@ mod imp {
     }
 
     pub(super) async fn restore() -> Result<PurchaseRestoreResult, CommandError> {
+        Err(internal())
+    }
+
+    pub(super) async fn manage_subscriptions() -> Result<(), CommandError> {
         Err(internal())
     }
 
@@ -3001,6 +3006,18 @@ mod tests {
             ErrorCode::Forbidden
         );
         assert_eq!(
+            parse_envelope(r#"{"ok":false,"error":{"code":"no_active_scene"}}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::AppstoreUnavailable
+        );
+        assert_eq!(
+            parse_envelope(r#"{"ok":false,"error":{"code":"manage_failed"}}"#)
+                .unwrap_err()
+                .code,
+            ErrorCode::AppstoreUnavailable
+        );
+        assert_eq!(
             parse_envelope(r#"{"ok":false,"error":{"code":"purchase_failed"}}"#)
                 .unwrap_err()
                 .code,
@@ -3082,6 +3099,10 @@ mod tests {
             );
             assert_eq!(restore().await.unwrap_err().code, ErrorCode::Internal);
             assert_eq!(
+                manage_subscriptions().await.unwrap_err().code,
+                ErrorCode::Internal
+            );
+            assert_eq!(
                 pending_transactions().await.unwrap_err().code,
                 ErrorCode::Internal
             );
@@ -3106,12 +3127,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn manage_subscriptions_url_is_whitelisted() {
-        assert!(crate::permissions::is_allowed_external_url(
-            MANAGE_SUBSCRIPTIONS_URL
-        ));
-        assert!(MANAGE_SUBSCRIPTIONS_URL.starts_with("https://apps.apple.com/"));
+    #[test]
+    fn manage_subscriptions_has_no_external_url_path() {
+        let source = include_str!("purchases.rs");
+        let legacy_url = format!(
+            "{}{}",
+            ["https://apps.apple", "com"].join("."),
+            ["/account", "/subscriptions"].join("/")
+        );
+        let legacy_const = ["MANAGE", "SUBSCRIPTIONS", "URL"].join("_");
+        let legacy_open = ["open_external", "url"].join("_");
+        assert!(!source.contains(&legacy_url));
+        assert!(!source.contains(&legacy_const));
+        assert!(!source.contains(&legacy_open));
     }
 
     fn temp_data_dir(name: &str) -> PathBuf {

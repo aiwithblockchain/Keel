@@ -4,7 +4,7 @@
 范围：共享 UI（`packages/ui`，Lily 实施）+ iOS 壳（权限快照与命令转发，本会话实施）；内核只读探针（本会话实施，clark 审）。
 关联：问题 12（账号页地址解耦、保留 NETWORK 码）、问题 13（token↔vault 身份校验）、Q1 发送队列。
 
-> **2026-12-22 覆盖说明（Bug 1 · 旧 2026-12-09「引导期零网络」口径收窄）**：本文 2026-12-13 版中「引导期一律不触发探针/零网络」的绝对口径已被收窄：**禁止冷启动静默请求不变**；iOS 允许在引导流程中经用户明确动作后先展示一次性应用内说明，再仅发固定 `GET /v1/health` 探针以触发系统无线数据弹窗（无 body/无鉴权/无敏感参数、不开启 `network_enable`、不登录、不建 WS、不注册 push；复用既有 `networkProbe`/`network_probe`，无壳/内核改动）；拒绝/未作答/不可达/超时给中性失败层（前往设置/重试/稍后）且不阻断本地创建；Wi-Fi-only/无 SIM 不卡；Android 引导期仍零网络、不显示 iOS 文案；权限中心/Face ID/其余按需请求口径不变。详见新增 §14。各旧条款保留原文并标注为历史口径；当前生效规则以 §14 为准。
+> **2026-12-22 覆盖说明（Bug 1 · 旧 2026-12-09「引导期零网络」口径收窄）**：本文 2026-12-13 版中「引导期一律不触发探针/零网络」的绝对口径已被收窄：**禁止冷启动静默请求不变**；iOS 允许在引导流程中经用户明确动作后先展示一次性应用内说明，再仅发固定 `GET /v1/health` 探针以触发系统无线数据弹窗（无 body/无鉴权/无敏感参数、不开启 `network_enable`、不登录、不建 WS、不注册 push；复用既有 `networkProbe`/`network_probe`，无壳/内核改动）；仅当接受条款后**首次**选择创建/导入且系统无线数据权限尚未作答（`cellularData=unknown`）时显示一次性「开启网络访问」说明卡；系统权限已作答（已授权/已拒绝）不显示自家提示，直接进入本地创建/导入。点「继续」仅调用一次既有探针以拉起系统无线数据弹窗，**无论结果如何（允许/拒绝/未作答/不可达/超时）都不再显示「无法连接网络」中性失败层、不再重复提醒，直接继续本地创建/导入**；点「稍后」不探针直接本地流程；正式登录/聊天需要网络时由既有解锁后 `networkPermission` 中性层处理；Android 引导期仍零网络、不显示 iOS 文案；权限中心/Face ID/其余按需请求口径不变。详见 §14（含 14.2 单说明卡设计评审）。各旧条款保留原文并标注为历史口径；当前生效规则以 §14 为准。
 
 ## 0. 背景与结论
 
@@ -67,7 +67,7 @@
   1. vault 解锁后、首笔需要网络的操作前（登录/bootstrap）——唯一自动弹出提示的触发点；
   2. 用户在自有弹框或本地错误提示上主动点「重试」；
   3. 从系统设置回前台时，仅当上次状态为 `restricted`/`blocked` 才复检一次（静默，不主动弹框）。
-- 引导期不触发本链路；聊天内每次发送失败不自动弹。**2026-12-22 生效**：iOS 引导期的一次性 `GET /v1/health` 探针例外（§14）独立于本状态机，只在用户明确动作后发一次，失败给中性失败层但不阻断本地创建；冷启动仍零网络，Android 引导期仍零网络。历史口径（2026-12-09）：引导期一律零网络、不触发探针。
+- 引导期不触发本链路；聊天内每次发送失败不自动弹。**2026-12-22 生效**：iOS 引导期的一次性 `GET /v1/health` 探针例外（§14）独立于本状态机，仅在用户明确动作后发一次，探针结果静默不上屏、不阻断本地创建（引导期不显示中性失败层，见 §14）；冷启动仍零网络，Android 引导期仍零网络。历史口径（2026-12-09）：引导期一律零网络、不触发探针。
 - 不确定一律 fail-closed；文案提示「若无线数据被关闭，请在设置中开启」，不断言。
 - 真实拒绝不得被折叠成 `AUTH_FAILED`（问题 12 同时修 ChatsScreen 的错误码保留）。
 
@@ -305,7 +305,7 @@ type NetworkBannerState =
 | `network.onboarding.continue` | Continue | 继续 |
 | `network.onboarding.checking` | Checking network… | 正在检查网络… |
 
-（若产品要保留「稍后」后的提示条，文案必须中性，不得出现「权限」字样。`network.onboarding.*` 仅 iOS 引导期一次性说明卡使用，Android 不展示。）
+（若产品要保留「稍后」后的提示条，文案必须中性，不得出现「权限」字样。`network.onboarding.*` 仅 iOS 引导期一次性说明卡使用，Android 不展示；`network.unreachable.*` 仅供解锁后 `networkPermission` 中性层使用，引导期不渲染。`network.onboarding.body` 与 `network.unreachable.iosPath` 的拟定/待核对文案见 §14.2 与 §14.3；核对完成前不改 i18n。**待真机核对**：zh-Hans iOS 实际设置项名可能为「无线局域网与蜂窝网络」，当前为「WLAN 与蜂窝网络」，需按系统版本核对后统一；英文 `WLAN & Cellular Data` 一并核对。）
 
 ## 10. 测试计划
 
@@ -317,7 +317,7 @@ type NetworkBannerState =
   - 队列：探针结果不改 outbox 状态、不新增暂停原因、不恢复发送、不写库、不进同步。
 - 单元（内核探针）：fake transport 覆盖 **4xx/5xx（含 3xx）= 可达**、**超时/连接失败/DNS/TLS = 不可达**；只看 status、不解析 body；不跟随 3xx；无事件副作用；请求只打 `/v1/health` 一次。
 - 组件/源码断言：弹框挂载于 `KeelApp`；按钮调用 `platform.openAppSettings("network")`；i18n en/zh 键齐全；`ChatsScreen` 不再把 `NETWORK` 折成 `AUTH_FAILED`。
-- 引导期一次性探针（2026-12-22，Bug 1）：仅 iOS 且 `core.networkProbe` 可用时，条款接受后首次选择创建/导入触发 intro；「继续」只调用一次 `core.networkProbe()`（不 await、不阻塞本地创建/导入）、不调 `network_enable`/登录/WS/push；「稍后」不调用且继续本地流程；探测中/不可达/超时的中性失败层（去设置/重试/稍后）不阻断本地创建；后台回前台仅上次 unreachable 且 300ms 防抖复检；Android 不显示该说明/不发探针、保持零网络；冷启动不调用；旧触发点测试仍保留但移除「引导期零网络」绝对断言。
+- 引导期一次性探针（2026-12-22 新口径，Bug 1）：仅 iOS 且 `core.networkProbe` 可用时，条款接受后首次选择创建/导入且 `cellularData=unknown`（系统无线数据权限未作答）触发 intro；系统权限已作答（已授权/已拒绝）不显示说明卡、直接进入本地流程；「继续」只调用一次 `core.networkProbe()`（不 await、不阻塞本地创建/导入）、不调 `network_enable`/登录/WS/push，**无论探针结果如何都不渲染「无法连接网络」失败层/重试/前往设置/后台复检，直接继续本地创建/导入**；「稍后」不调用且直接继续本地流程；Android 不显示该说明/不发探针、保持零网络；冷启动不调用；旧触发点测试仍保留但移除「引导期零网络」绝对断言。
 - 真机验收（问题 11 落地后）：
   - **iOS（真机）**：
     1. `CTCellularData` 取值：`restricted` / `notRestricted` / `unknown` 各采样一次（无线数据开、关、Wi-Fi-only/无 SIM）。
@@ -362,13 +362,25 @@ type NetworkBannerState =
 ### 14.1 收窄后的口径
 
 - **仍禁止**：冷启动/未用户明确动作时静默发起网络请求；引导期调用 `network_enable`、登录、建立 WS、注册 push、上传敏感数据；Android 引导期任何网络请求与 iOS 文案。
-- **iOS 唯一例外**：用户在引导流程接受条款后，**第一次**选择「创建新身份 / 导入恢复短语」时：
-  1. 先展示一次性应用内说明卡（`network.onboarding.title/body`；继续 / 稍后）；
-  2. 用户点「继续」→ 关闭说明并调用既有 `core.networkProbe()`（复用 `network_probe`，固定 `GET /v1/health` 探针；**无 body、无鉴权、无敏感参数**；单飞、5 s 超时；不 await、不阻塞后续本地创建/导入）以触发系统「允许使用无线数据」弹窗；
-  3. 点「稍后」→ 关闭说明、不调用探针，继续本地创建/导入；状态机 `idle → intro → probing → reachable/unreachable/dismissed`。
-- **中性失败层**：拒绝/未作答/不可达/超时 → 标题「无法连接网络」+ 中性正文 + iOS 首次使用/路径提示，按钮「前往设置 / 重试 / 稍后」（`platform.openAppSettings("network")`）；不阻断本地创建/导入，不重试业务请求；Wi-Fi-only / 无 SIM 不卡住流程。
-- **复检**：仅当从后台回前台且当前为 `unreachable` 时，300 ms 防抖后静默复检一次；`probing` 期间不重复调用；`dispose` 取消在途等待与计时器。
+- **iOS 唯一例外与唯一提示（2026-12-22 用户新口径）**：仅 iOS 且 `core.networkProbe` 可用时，用户在引导流程接受条款后**第一次**选择「创建新身份 / 导入恢复短语」，且系统无线数据权限尚未作答（`cellularData === "unknown"`）时：
+  1. 先展示一次性应用内说明卡（`network.onboarding.title/body`；继续 / 稍后）；系统权限已作答（已授权/已拒绝）时**不显示**自家说明卡，直接进入本地创建/导入；
+  2. 用户点「继续」→ 关闭说明并调用既有 `core.networkProbe()`（复用 `network_probe`，固定 `GET /v1/health` 探针；**无 body、无鉴权、无敏感参数**；单飞、5 s 超时；不 await、不阻塞后续本地创建/导入）以触发系统「允许使用无线数据」弹窗；**无论探针结果如何（允许/拒绝/未作答/不可达/超时）都不再显示「无法连接网络」中性失败层、不再重复提醒**，直接继续本地创建/导入；
+  3. 点「稍后」→ 关闭说明、不调用探针，直接继续本地创建/导入。UI 只渲染 `idle`（无卡）与 `intro`（说明卡）；探针在后台静默运行，结果不上屏、不触发重试/前往设置/后台复检 UI。
+- **已移除的引导期失败层**：2026-12-22 新口径下引导期不再渲染 `unreachable` 中性失败层、不再有「前往设置/重试/稍后」失败层按钮、不再有 `probing` 可见态或 `onAppActive` 300 ms 复检；正式登录/聊天需要网络时，由既有解锁后 §4/§5 `networkPermission` 状态机的中性弹层处理（`NetworkUnreachableDialog`，不在引导期触发）。历史口径（2026-12-22 早先评审版，已被本条覆盖）：探测中/拒绝/未作答/不可达/超时给中性失败层（前往设置/重试/稍后）且不回前台复检；Wi-Fi-only / 无 SIM 不卡住流程（新口径下同样不卡）。
 - **Android**：`OnboardingNetworkPrompt` 不渲染，控制器不可用；Android 引导期仍零网络、不显示 iOS 文案。
 - **其他不变**：权限中心、Face ID、通知/相机/麦克风按需请求、§2–§8 解锁后网络权限状态机（中性弹框/三个触发点/锁态不调）保持不变；既有锁屏/已建库锁定态仍不调 `network_probe`，引导期仅按本节 iOS 一次性例外调用。
-- **实现边界（2026-12-22 与实现评审同步）**：①「一次性/第一次」是 `Onboarding` 挂载内的内存态，不跨进程持久化（引导途中强杀重开会再次出现；若产品要求每安装仅一次需另加持久化标记）；②UI 与内核各自 5 s deadline，UI 超时不取消底层 IPC，极短窗口内重试最多产生两条无害 `GET /v1/health`（旧结果按 attempt 丢弃）；③active 发生时仍在 `probing`、随后探测失败落 `unreachable` 时不会自动补检，需用户手动 Retry（仅从后台回前台且当前已是 `unreachable` 才 300 ms 防抖复检）。
+- **实现边界（2026-12-22 全面评审版）**：①「一次性/第一次」是 `Onboarding` 挂载内的内存态，不跨进程持久化（引导途中强杀重开且 OS 仍为 `unknown` 时可能再次出现；若产品要求每安装仅一次需另加持久化标记）；②探针由内核 `network_probe` 在 5 s deadline 内完成；UI fire-and-forget 不等待结果、不上屏、无 UI 可见计时/状态，结果直接丢弃（最多一次无害 `GET /v1/health`）；③引导期无 `probing`/`unreachable` 可见态、无重试、无后台回前台复检分支（已随失败层移除）；④已作答（已授权/已拒绝）直接本地，不显示自家提示；若真机实测拒绝后 `cellularData` 仍返回 `unknown`，须先修平台读取/判定或加最小已提示标记，不能以重复弹卡上线。
 - **文档同步**：本口径同步至 `docs/design/ui.md` §6.4/§7.1、`docs/tech/permission-center-proposal.md`、`docs/tech/messaging-mvp-plan.md`、`docs/tech/storage-readiness-design.md`，各文件保留 2026-12-09 历史口径并追加 2026-12-22 日期覆盖说明。
+
+### 14.2 单说明卡视觉/文案设计评审（2026-12-22，用户新口径后）
+
+- **范围**：引导期仅保留一个说明卡（intro）；`unreachable` 中性失败层不再属于引导期（仍属解锁后 `networkPermission` 状态机与 `NetworkUnreachableDialog`，本轮不变）。
+- **视觉结论**：intro 已复用全 App 中性弹层规范 `.sheet-wrap.network-modal` + `.sheet.network-dialog.is-ios`（iOS 居中 320px、16px 圆角、1px `--border-control`、17px 标题、44pt 按钮、8px 间距、`divider`、焦点陷阱、返回=稍后、无 danger 红、浅深色语义 token），与解锁后中性弹层为同一组件/同一 CSS 类；**不需要另造样式或合并两状态**。若后续提升弹层正文字号（当前正文沿用 `.hint` 11px muted，建议评估改为 13px `--text-body`），须作为 `.network-dialog` 共享样式同时作用于解锁后弹层，避免只改一张卡产生分叉。
+- **文案建议（待实现/i18n 排期，不改现行已落码文案）**：保持标题「开启网络访问 / Turn on network access」、继续/稍后；把正文绑定到「继续」动作：「Keel 需要联网来收发消息和同步。点「继续」后，系统可能询问是否允许 Keel 使用无线数据，请选择允许；之后可在系统设置中调整。」/ "Keel needs network access to send messages and sync. After you tap Continue, the system may ask whether Keel can use wireless data — please allow it. You can change this later in Settings."；保留「可能」不承诺系统弹窗一定出现；不出现「权限」即可，不添加失败层/重试/设置路径说明。
+- 完整评审记录见 `docs/design/onboarding-network-prompt-review-20261222.md`。
+
+### 14.3 最终推荐方案与验收要点（2026-12-22 全面重评）
+
+- **推荐流程（单卡状态收敛）**：引导期仅 `idle → intro → done` 三个状态。接受条款后首次选择创建/导入：非 iOS/无探针、`granted`、`restricted`/`denied`、读取失败（1 s 超时/异常，fail-closed）均直接本地、无卡、无探针、无失败层；仅 iOS + 探针可用 + `cellularData=unknown`（未作答）显示 intro 说明卡。Continue 立即关闭卡并同步 fire-and-forget 调用一次 `core.networkProbe()`（不 await、无加载/探测中）后继续本地创建/导入；Later/系统返回不探针直接本地。两者均进入 `done`，本次引导不再提示；探针任意结果（允许/拒绝/未作答/不可达/超时/命令错误）静默丢弃，无失败层/重试/后台复检。引导完成后的登录/聊天联网失败由解锁后 `networkPermission` → `NetworkUnreachableDialog` 中性层处理。
+- **最小实现要求**：`onboardingNetworkPrompt.ts` 删除 `probing`/`unreachable`/`retry`/`onAppState` 复检与 UI 侧探针 deadline，`requestEntry()` 在 restricted 时返回 proceed（不得进入 unreachable），`continueFromIntro()` 单次调探针并进入终态，`later()` 不调探针进入终态；`OnboardingNetworkPrompt.tsx` 只渲染 intro（删 probing/unreachable 分支与 `onRetry`）；`Onboarding.tsx` Continue/Later 均立即继续本地，移除 retry 传递与后台复检订阅；i18n 按 §14.2 更新正文并移除引导期 `checking` 引用；定向单测同步更新。内核 `network_probe` 与解锁后 `networkPermission`/`NetworkUnreachableDialog` 均不改。
+- **验收要点**：① iOS 首次 unknown：仅一张 intro、无加载，Continue 拉起系统弹窗且本地不卡、任意结果无失败层/不再提醒，探针至多一次 `/v1/health`；② Later：零探针、直接本地、返回重选另一模式也不再弹；③ granted/restricted/denied：无卡无探针无失败层直接本地，**复测拒绝后 `cellularData` 必须为 restricted/granted 而非 unknown（b1-11 回归，否则阻塞）**；④ Android：引导期零请求、零 iOS 文案；⑤ 完成后登录/聊天失败才出现既有中性层；⑥ 文案/按钮/无障碍/浅深色/中英文符合 §14.2；⑦ zh-Hans iOS 设置路径「无线局域网与蜂窝网络」vs「WLAN 与蜂窝网络」待真机核对后回填（英文 `WLAN & Cellular Data` 一并核对）；⑧ 强杀重开且 OS 仍 unknown 的已知边界在验收记录注明；已作答路径不重复提醒不受影响。

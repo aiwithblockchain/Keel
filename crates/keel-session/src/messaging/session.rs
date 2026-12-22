@@ -1,9 +1,11 @@
 //! Login, token refresh, and login state (contract §1, §3).
 //!
 //! Access tokens live only in memory; the refresh token goes through
-//! [`RefreshTokenStore`](super::tokens::RefreshTokenStore). Every outbound call
-//! first checks the kernel network gate and re-checks it after the response, so
-//! a lock that lands mid-request discards the result and closes the session.
+//! [`RefreshTokenStore`](super::tokens::RefreshTokenStore). Outbound calls
+//! check the kernel network gate and re-check it after the response, so a lock
+//! that lands mid-request discards the result and closes the session; the
+//! account-delete acceptance is the deliberate exception because the server
+//! has already revoked the session before replying 2xx.
 //!
 //! The `session_login` request is empty: only the kernel holds the key and the
 //! HTTP client, so it fetches the challenge, signs it, and verifies it itself.
@@ -381,8 +383,16 @@ impl MessagingService {
             "nonce": http::base64url_encode(&nonce_bytes),
             "sig": http::base64url_encode(&signature),
         });
+        // The server revokes the session and sends 4409 before returning this
+        // 2xx; keep the acceptance even though the gate closes mid-request.
         let bytes = self
-            .authorized_json(HttpMethod::Post, "/v1/account/delete", Some(&delete_body))
+            .authorized_json_with_deadline_impl(
+                HttpMethod::Post,
+                "/v1/account/delete",
+                Some(&delete_body),
+                None,
+                false,
+            )
             .await?;
         let accepted: DeleteAcceptedResponse =
             serde_json::from_slice(&bytes).map_err(|_| invalid_input())?;
@@ -575,6 +585,23 @@ impl MessagingService {
         body: Option<&serde_json::Value>,
         deadline: Option<Duration>,
     ) -> Result<Vec<u8>, CommandError> {
+        self.authorized_json_with_deadline_impl(method, path, body, deadline, true)
+            .await
+    }
+
+    /// Shared implementation for [`Self::authorized_json_with_deadline`].
+    /// `discard_on_lock` stays true for ordinary requests; only the
+    /// account-delete POST passes false because the server revokes the
+    /// session and sends 4409 before returning 2xx, the acceptance is
+    /// irreversible, and the response only carries taskId/acceptedAt/nonce.
+    async fn authorized_json_with_deadline_impl(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        deadline: Option<Duration>,
+        discard_on_lock: bool,
+    ) -> Result<Vec<u8>, CommandError> {
         self.require_network()?;
         let mut refreshed = false;
         loop {
@@ -615,8 +642,10 @@ impl MessagingService {
             };
             match result {
                 Ok(bytes) => {
-                    // Discard a response that raced a lock.
-                    self.require_network()?;
+                    if discard_on_lock {
+                        // Discard a response that raced a lock.
+                        self.require_network()?;
+                    }
                     return Ok(bytes);
                 }
                 Err(TransportError::Server { status: 401, .. }) if !refreshed => {
@@ -1706,6 +1735,164 @@ mod tests {
         assert!(
             harness.service.tokens().load().expect("load").is_some(),
             "a failed request must not clear the credentials"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_account_keeps_acceptance_when_gate_closes_during_request() {
+        let harness = logged_in_harness("delete-gate-race").await;
+        harness.mock.push(200, delete_challenge_body());
+        let vault = Arc::clone(&harness.vault);
+        harness.mock.push_fn(move |request| {
+            assert_eq!(request.url, "https://api.test/v1/account/delete");
+            vault.lock().expect("lock closes the network gate");
+            HttpResponse {
+                status: 200,
+                body: json!({
+                    "taskId": "task-race",
+                    "acceptedAt": 456,
+                    "nonce": DELETE_NONCE,
+                })
+                .to_string()
+                .into_bytes(),
+                retry_after_ms: None,
+            }
+        });
+
+        let accepted = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect("accepted 2xx must survive the gate close");
+        assert_eq!(accepted.task_id, "task-race");
+        assert_eq!(accepted.accepted_at, 456);
+        assert_eq!(accepted.nonce, DELETE_NONCE);
+        assert_eq!(accepted.already_accepted, None);
+        assert!(!harness.service.vault().network_enabled());
+    }
+
+    #[tokio::test]
+    async fn ordinary_authorized_json_still_discards_a_response_when_gate_closes_during_request() {
+        for (name, use_deadline) in [
+            ("authorized-gate-race", false),
+            ("authorized-deadline-gate-race", true),
+        ] {
+            let harness = logged_in_harness(name).await;
+            let vault = Arc::clone(&harness.vault);
+            harness.mock.push_fn(move |_request| {
+                vault.lock().expect("lock closes the network gate");
+                HttpResponse {
+                    status: 200,
+                    body: b"{}".to_vec(),
+                    retry_after_ms: None,
+                }
+            });
+            let error = if use_deadline {
+                harness
+                    .service
+                    .authorized_json_with_deadline(HttpMethod::Get, "/v1/ping", None, None)
+                    .await
+                    .expect_err("deadline requests must still discard a response after lock")
+            } else {
+                harness
+                    .service
+                    .authorized_json(HttpMethod::Get, "/v1/ping", None)
+                    .await
+                    .expect_err("ordinary requests must still discard a response after lock")
+            };
+            assert_eq!(error.code, ErrorCode::Network, "{name}");
+            assert!(!harness.service.vault().network_enabled(), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_account_rejects_when_gate_closes_before_request() {
+        let harness = logged_in_harness("delete-gate-before-request").await;
+        let requests_before = harness.mock.requests().len();
+        harness.vault.lock().expect("lock closes the network gate");
+
+        let error = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect_err("closed gate must reject before any request");
+        assert_eq!(error.code, ErrorCode::Network);
+        assert_eq!(harness.mock.requests().len(), requests_before);
+    }
+
+    #[tokio::test]
+    async fn delete_account_does_not_submit_when_gate_closes_after_challenge() {
+        let harness = logged_in_harness("delete-gate-after-challenge").await;
+        let gate = harness.vault.network_gate();
+        harness.mock.push_fn(move |request| {
+            assert_eq!(request.url, "https://api.test/v1/auth/challenge");
+            gate.disable();
+            HttpResponse {
+                status: 200,
+                body: delete_challenge_body(),
+                retry_after_ms: None,
+            }
+        });
+
+        let error = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect_err("gate close after challenge must stop submission");
+        assert_eq!(error.code, ErrorCode::Network);
+        let requests = harness.mock.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.url.ends_with("/v1/account/delete")),
+            "no delete request may be sent after the gate closes"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_account_refreshes_once_after_401_and_replays() {
+        let harness = logged_in_harness("delete-refresh-401").await;
+        harness.mock.push(200, delete_challenge_body());
+        harness
+            .mock
+            .push(401, br#"{"error":{"code":"unauthorized"}}"#.to_vec());
+        harness.mock.push(
+            200,
+            credentials_body(&harness.address, "access-2", "refresh-2"),
+        );
+        harness.mock.push(
+            200,
+            json!({
+                "taskId": "task-refresh",
+                "acceptedAt": 321,
+                "nonce": DELETE_NONCE,
+            })
+            .to_string()
+            .into_bytes(),
+        );
+
+        let accepted = harness
+            .service
+            .delete_account(DELETE_NONCE)
+            .await
+            .expect("delete after one refresh");
+        assert_eq!(accepted.task_id, "task-refresh");
+        assert_eq!(accepted.accepted_at, 321);
+        assert_eq!(accepted.nonce, DELETE_NONCE);
+
+        let requests = harness.mock.requests();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[2].url, "https://api.test/v1/auth/challenge");
+        assert_eq!(requests[3].url, "https://api.test/v1/account/delete");
+        assert_eq!(bearer(&requests[3]).as_deref(), Some("access-1"));
+        assert_eq!(requests[4].url, "https://api.test/v1/auth/refresh");
+        assert!(requests[4].bearer.is_none());
+        assert_eq!(requests[5].url, "https://api.test/v1/account/delete");
+        assert_eq!(bearer(&requests[5]).as_deref(), Some("access-2"));
+        assert_eq!(
+            stored_credential(&harness.service).token.as_str(),
+            "refresh-2"
         );
     }
 

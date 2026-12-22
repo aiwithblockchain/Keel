@@ -13278,6 +13278,7 @@ mod tests {
             "cache_clear",
             "membership_status",
             "purchases_purchase",
+            "purchases_manage",
             "media_image_to_jpeg",
             "media_upload",
             "vault_secret_preview_begin",
@@ -14934,6 +14935,127 @@ mod tests {
             "server acceptance must not erase local data"
         );
         assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn account_delete_keeps_acceptance_when_4409_locks_during_submit() {
+        let (dir, state, _events) = invalidation_shell("delete-4409-race");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        *lock(&state.inner.test_http) = Some(Arc::clone(&http) as Arc<dyn HttpTransport>);
+        let credential = RefreshCredential {
+            token: Zeroizing::new("refresh-old".to_owned()),
+            address: address.clone(),
+            refresh_expires_at: FAR_FUTURE_MS,
+        };
+        tokens.store(credential.encode().as_str()).expect("credential");
+        let challenge = http::base64url_encode(&[0x5A; 32]);
+        http.push(
+            200,
+            format!(
+                "{{\"challengeId\":\"delete-race\",\"challenge\":\"{challenge}\",\
+                 \"purpose\":\"delete\"}}"
+            )
+            .into_bytes(),
+        );
+        http.push(200, credentials_response(&address, FAR_FUTURE_MS));
+        let server_nonce = keel_session::generate_account_delete_nonce().expect("server nonce");
+        let inner_for_hook = Arc::clone(&state.inner);
+        let nonce_for_hook = server_nonce.clone();
+        http.push_fn(move |request| {
+            assert!(
+                request.url.ends_with("/v1/account/delete"),
+                "unexpected request {}",
+                request.url
+            );
+            let generation = inner_for_hook
+                .service_generation
+                .load(Ordering::SeqCst);
+            inner_for_hook
+                .messaging_events
+                .service_sink(generation)
+                .emit(terminal_ws_event(4409));
+            inner_for_hook.force_invalidate_lock();
+            HttpResponse {
+                status: 200,
+                body: format!(
+                    "{{\"taskId\":\"task-race\",\"acceptedAt\":456,\
+                     \"alreadyAccepted\":false,\"nonce\":\"{nonce_for_hook}\"}}"
+                )
+                .into_bytes(),
+                retry_after_ms: None,
+            }
+        });
+        http.push(
+            200,
+            br#"{"status":"pending","acceptedAt":456,"updatedAt":457}"#.to_vec(),
+        );
+
+        let response = state
+            .account_delete(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            })
+            .await
+            .expect("accepted delete must survive the 4409 lock");
+        assert_eq!(response.task_id.as_deref(), Some("task-race"));
+        assert_eq!(response.accepted_at, Some(456));
+        assert_eq!(response.already_accepted, Some(false));
+        assert_eq!(response.nonce.as_deref(), Some(server_nonce.as_str()));
+        assert!(state.inner.session_invalidation_active());
+        assert!(matches!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        ));
+        assert!(!state.inner.session().expect("session").network_enabled());
+        assert_eq!(
+            lock(&state.inner.force_invalidate_calls).as_slice(),
+            &[4409]
+        );
+        match state.inner.read_account_delete_marker() {
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address: marker_address,
+                nonce,
+                task_id,
+                accepted_at,
+            }) => {
+                assert_eq!(marker_address, address);
+                assert_eq!(nonce, server_nonce);
+                assert_eq!(task_id, "task-race");
+                assert_eq!(accepted_at, 456);
+            }
+            other => panic!("4409 race must persist Accepted, got {other:?}"),
+        }
+        assert!(
+            dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists(),
+            "4409 race acceptance must not erase local data"
+        );
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+
+        let status = state
+            .account_delete_status()
+            .await
+            .expect("status query after 4409 acceptance");
+        assert_eq!(status.phase, AccountDeletePhase::Pending);
+        assert_eq!(status.task_id.as_deref(), Some("task-race"));
+        assert_eq!(status.accepted_at, Some(456));
+        let requests = http.requests();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[3].url.ends_with("/v1/account/delete/status"));
+        assert!(requests[3].bearer.is_none());
+        assert!(matches!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. })
+        ));
         teardown_shell_state(&state, &dir);
     }
 

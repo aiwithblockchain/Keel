@@ -15211,6 +15211,159 @@ mod tests {
     }
 
     #[test]
+    fn account_delete_online_acceptance_survives_4409_lock_race() {
+        let (dir, inner, _clock, _events) = imported_core("delete-4409-race");
+        let inner = Arc::new(inner);
+        inner.messaging_events.set_core(Arc::downgrade(&inner));
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        assert!(inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("network enable")
+            .enabled);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let credential = RefreshCredential {
+            token: Zeroizing::new("refresh-old".to_owned()),
+            address: address.clone(),
+            refresh_expires_at: 4_000_000_000_000,
+        };
+        tokens.store(credential.encode().as_str()).expect("credential");
+        *lock(&inner.test_http) = Some(Arc::clone(&http) as Arc<dyn HttpTransport>);
+        *lock(&inner.test_tokens) = Some(Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>);
+
+        let challenge = base64url_encode(&[0x5A; 32]);
+        http.push(
+            200,
+            format!(
+                "{{\"challengeId\":\"delete-race\",\"challenge\":\"{challenge}\",\
+                 \"purpose\":\"delete\"}}"
+            )
+            .into_bytes(),
+        );
+        http.push(
+            200,
+            format!(
+                "{{\"address\":\"{address}\",\"accessToken\":\"access-1\",\
+                 \"accessExpiresAt\":4000000000000,\"refreshToken\":\"refresh-1\",\
+                 \"refreshExpiresAt\":4000000000000,\"isNewAccount\":false}}"
+            )
+            .into_bytes(),
+        );
+        let server_nonce = keel_session::generate_account_delete_nonce().expect("server nonce");
+        let inner_for_hook = Arc::clone(&inner);
+        let nonce_for_hook = server_nonce.clone();
+        http.push_fn(move |request| {
+            assert!(
+                request.url.ends_with("/v1/account/delete"),
+                "unexpected request {}",
+                request.url
+            );
+            let generation = inner_for_hook
+                .service_generation
+                .load(Ordering::SeqCst);
+            inner_for_hook
+                .messaging_events
+                .service_sink(generation)
+                .emit(MessagingEvent::WsStatus(WsStatusPayload {
+                    state: WsConnectionState::Stopped,
+                    attempt: None,
+                    retry_in_ms: None,
+                    close_code: Some(4409),
+                }));
+            inner_for_hook
+                .force_invalidate_lock()
+                .expect("4409 force lock");
+            HttpResponse {
+                status: 200,
+                body: format!(
+                    "{{\"taskId\":\"task-race\",\"acceptedAt\":456,\
+                     \"alreadyAccepted\":false,\"nonce\":\"{nonce_for_hook}\"}}"
+                )
+                .into_bytes(),
+                retry_after_ms: None,
+            }
+        });
+        http.push(
+            200,
+            br#"{"status":"pending","acceptedAt":456,"updatedAt":457}"#.to_vec(),
+        );
+
+        let state = CoreState {
+            inner: Arc::clone(&inner),
+        };
+        let response = tauri::async_runtime::block_on(state.account_delete(
+            AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            },
+        ))
+        .expect("accepted delete must survive the 4409 lock");
+        assert_eq!(response.task_id.as_deref(), Some("task-race"));
+        assert_eq!(response.accepted_at, Some(456));
+        assert_eq!(response.already_accepted, Some(false));
+        assert_eq!(response.nonce.as_deref(), Some(server_nonce.as_str()));
+        assert!(state.inner.session_invalidation_active());
+        assert!(matches!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        ));
+        assert!(!state.inner.session().expect("session").network_enabled());
+        match state.inner.read_account_delete_marker() {
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted {
+                address: marker_address,
+                nonce,
+                task_id,
+                accepted_at,
+            }) => {
+                assert_eq!(marker_address, address);
+                assert_eq!(nonce, server_nonce);
+                assert_eq!(task_id, "task-race");
+                assert_eq!(accepted_at, 456);
+            }
+            other => panic!("4409 race must persist Accepted, got {other:?}"),
+        }
+        assert!(
+            dir.join(KEYSTORE_FILE).exists(),
+            "4409 race acceptance must not erase local data"
+        );
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+
+        let status = tauri::async_runtime::block_on(state.account_delete_status())
+            .expect("status query after 4409 acceptance");
+        assert_eq!(status.phase, AccountDeletePhase::Pending);
+        assert_eq!(status.task_id.as_deref(), Some("task-race"));
+        assert_eq!(status.accepted_at, Some(456));
+        let requests = http.requests();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[3].url.ends_with("/v1/account/delete/status"));
+        assert!(requests[3].bearer.is_none());
+        assert!(matches!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. })
+        ));
+        match state.inner.account_delete_status_local().expect("status local") {
+            AccountDeleteStatusStep::Query {
+                address: query_address,
+                nonce: query_nonce,
+                known_task_id,
+            } => {
+                assert_eq!(query_address, address);
+                assert_eq!(query_nonce, server_nonce);
+                assert_eq!(known_task_id.as_deref(), Some("task-race"));
+            }
+            _ => panic!("expected Query after 4409 acceptance"),
+        }
+        clear_messaging_slot(&state.inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn legacy_marker_online_retry_writes_new_intent_before_offline_return() {
         let (dir, inner, _clock, _events) = imported_core("delete-legacy-retry-offline");
         inner

@@ -25,6 +25,7 @@
 
 import Foundation
 import StoreKit
+import UIKit
 
 typealias RawCallback = @convention(c) (
     UnsafePointer<CChar>?, UnsafeMutableRawPointer?
@@ -67,6 +68,8 @@ private struct BridgePendingTransaction: Encodable {
 private struct BridgeFinishResult: Encodable {
     let finished: Bool
 }
+
+private struct BridgeManageResult: Encodable {}
 
 private struct ErrorPayload: Encodable {
     let code: String
@@ -549,6 +552,73 @@ func keelStoreKitRestore(
             } else {
                 sendFailure(callback, context, code: "restore_failed")
             }
+        }
+    }
+}
+
+/// Explicit failures for the StoreKit 2 manage-subscriptions sheet.
+enum ManageSubscriptionsBridgeError: String, Equatable {
+    case noActiveScene = "no_active_scene"
+    case manageFailed = "manage_failed"
+}
+
+/// Selects the active foreground window scene used to present system UI.
+/// Background/unattached scenes are ignored; foreground-active key windows win.
+@MainActor
+private func keelActiveManageScene() -> UIWindowScene? {
+    let scenes = UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .filter {
+            $0.activationState == .foregroundActive
+                || $0.activationState == .foregroundInactive
+        }
+    return scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
+        ?? scenes.first { $0.activationState == .foregroundActive }
+        ?? scenes.first { $0.keyWindow != nil }
+        ?? scenes.first
+}
+
+/// Runs manage-subscriptions presentation with injectable scene/presenter
+/// hooks so failure paths are testable without a real StoreKit sheet.
+@MainActor
+func keelManageSubscriptionsOutcome<Scene>(
+    activeScene: () -> Scene?,
+    present: (Scene) async throws -> Void
+) async -> ManageSubscriptionsBridgeError? {
+    guard let scene = activeScene() else {
+        return .noActiveScene
+    }
+    do {
+        try await present(scene)
+        return nil
+    } catch {
+        return .manageFailed
+    }
+}
+
+/// Presents the App Store system manage-subscriptions sheet on the active
+/// foreground scene via StoreKit 2. Resolves UIKit on the main actor and
+/// awaits the async StoreKit call without blocking the main thread; replies
+/// exactly once with `{}` or an explicit error code.
+@_cdecl("keel_storekit_manage_subscriptions")
+func keelStoreKitManageSubscriptions(
+    _ callback: RawCallback,
+    _ context: UnsafeMutableRawPointer?
+) {
+    Task { @MainActor in
+        let started = Date()
+        let failure = await keelManageSubscriptionsOutcome(
+            activeScene: keelActiveManageScene,
+            present: { try await AppStore.showManageSubscriptions(in: $0) }
+        )
+        if let failure {
+            iapLog(
+                "stage=sk_manage_result result=failed code=\(failure.rawValue) elapsed_ms=\(iapElapsedMs(since: started))"
+            )
+            sendFailure(callback, context, code: failure.rawValue)
+        } else {
+            iapLog("stage=sk_manage_result result=ok elapsed_ms=\(iapElapsedMs(since: started))")
+            sendSuccess(callback, context, BridgeManageResult())
         }
     }
 }

@@ -14,7 +14,6 @@ import type {
 
 import {
   ACCOUNT_DELETE_MAX_TRANSIENT_RETRIES,
-  accountDeleteFailureReason,
   accountDeleteGateFromFailure,
   accountDeleteRetryDelay,
   accountDeleteStatusErrorText,
@@ -535,10 +534,9 @@ export function AccountDeletionPage({
       setRetrying(false);
       const code = errorCode(failure);
       if (code === "NETWORK" || code === "RATE_LIMITED" || code === "INTERNAL") {
-        setDeleteError({
-          reason: accountDeleteFailureReason(failure),
-          retryMode: "submit",
-        });
+        // The server may already have accepted before the response was lost;
+        // keep the neutral recovery copy and re-read status before resubmitting.
+        setDeleteError({ reason: "generic", retryMode: "submit" });
         setPhase("error");
         return;
       }
@@ -569,10 +567,8 @@ export function AccountDeletionPage({
       setRetrying(false);
       const code = errorCode(failure);
       if (code === "NETWORK" || code === "RATE_LIMITED" || code === "INTERNAL") {
-        setDeleteError({
-          reason: accountDeleteFailureReason(failure),
-          retryMode: "submit",
-        });
+        // Status is unknown after a failed resubmit; use neutral recovery copy.
+        setDeleteError({ reason: "generic", retryMode: "submit" });
         return;
       }
       setDeleteError(null);
@@ -592,7 +588,43 @@ export function AccountDeletionPage({
       setPollReady(true);
       return;
     }
-    await retrySubmit();
+    setRetrying(true);
+    setFormError("");
+    try {
+      const status = await core.accountDeleteStatus();
+      setRetrying(false);
+      if (!isValidAccountDeleteStatus(status)) {
+        setDeleteError({ reason: "internal", retryMode: "status" });
+        setPhase("error");
+        return;
+      }
+      const outcome = accountDeleteStatusOutcome(status, false);
+      if (outcome.kind === "active") {
+        setDeleteError(null);
+        setPhase("progress");
+        setPollReady(true);
+        return;
+      }
+      if (outcome.kind === "completed" || outcome.kind === "receipt-completed") {
+        clearVoicePlayed();
+        setPhase("done");
+        onDone();
+        return;
+      }
+      if (outcome.kind === "failed") {
+        await retrySubmit();
+        return;
+      }
+      // A submit recovery with no server status must fail closed, never
+      // resubmit or treat `none` as completion.
+      setDeleteError({ reason: "generic", retryMode: "status" });
+      setPhase("error");
+    } catch (failure) {
+      setRetrying(false);
+      const classification = classifyAccountDeleteStatusFailure(failure);
+      setDeleteError({ reason: classification.reason, retryMode: "status" });
+      setPhase("error");
+    }
   }
 
   useAppForeground(platform, () => {
@@ -1078,27 +1110,91 @@ export function AccountDeletionGate({
     setRetrying(true);
     setSubmitError("");
     receiptAlreadyAcceptedRef.current = false;
+    let status: AccountDeleteStatusResponse;
     try {
-      const receipt = await accountDeleteWithUnlock(core, recoveryPassword);
-      receiptAlreadyAcceptedRef.current = receipt.alreadyAccepted === true;
-      setRetrying(false);
-      setRecoveryPassword("");
-      setView({
-        kind: "active",
-        status: { phase: "pending" },
-      });
+      const next = await core.accountDeleteStatus();
+      if (!isValidAccountDeleteStatus(next)) {
+        setRetrying(false);
+        const current = viewRef.current;
+        setView({
+          kind: "error",
+          reason: "internal",
+          retrySubmit: current?.kind === "error" ? current.retrySubmit : true,
+          hadStatus: current?.kind === "error" ? current.hadStatus : true,
+        });
+        return;
+      }
+      status = next;
     } catch (failure) {
       setRetrying(false);
-      const code = errorCode(failure);
-      if (code === "NETWORK" || code === "RATE_LIMITED" || code === "INTERNAL") {
-        setSubmitError(
-          accountDeleteStatusErrorText(
-            t,
-            accountDeleteFailureReason(failure),
-          ),
-        );
-      } else {
-        setSubmitError(deletionErrorText(failure as CommandError, t));
+      const current = viewRef.current;
+      const gate = accountDeleteGateFromFailure(failure);
+      const reason: AccountDeletionFailureReason =
+        gate.kind === "recovery" && gate.reason === "offline"
+          ? "offline"
+          : gate.kind === "recovery" && gate.reason === "timeout"
+            ? "timeout"
+            : gate.kind === "recovery" && gate.reason === "internal"
+              ? "internal"
+              : "generic";
+      setView({
+        kind: "error",
+        reason,
+        retrySubmit: current?.kind === "error" ? current.retrySubmit : true,
+        hadStatus: current?.kind === "error" ? current.hadStatus : true,
+      });
+      return;
+    }
+    const outcome = accountDeleteStatusOutcome(status, false);
+    if (outcome.kind === "active") {
+      receiptAlreadyAcceptedRef.current = false;
+      setRetrying(false);
+      setSubmitError("");
+      setView({ kind: "active", status: outcome.status });
+      return;
+    }
+    if (
+      outcome.kind === "completed" ||
+      outcome.kind === "receipt-completed"
+    ) {
+      setRetrying(false);
+      clearVoicePlayed();
+      onCompleted();
+      return;
+    }
+    if (outcome.kind === "none") {
+      setRetrying(false);
+      applyGateStatus(status);
+      return;
+    }
+    if (outcome.kind === "failed") {
+      try {
+        const receipt = await accountDeleteWithUnlock(core, recoveryPassword);
+        receiptAlreadyAcceptedRef.current = receipt.alreadyAccepted === true;
+        setRetrying(false);
+        setRecoveryPassword("");
+        setView({
+          kind: "active",
+          status: { phase: "pending" },
+        });
+      } catch (failure) {
+        setRetrying(false);
+        setView({
+          kind: "error",
+          reason: "generic",
+          retrySubmit: true,
+          hadStatus: true,
+        });
+        const code = errorCode(failure);
+        if (
+          code === "NETWORK" ||
+          code === "RATE_LIMITED" ||
+          code === "INTERNAL"
+        ) {
+          setSubmitError(t.account.deleteErrorBody);
+        } else {
+          setSubmitError(deletionErrorText(failure as CommandError, t));
+        }
       }
     }
   }

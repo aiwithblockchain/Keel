@@ -1076,6 +1076,79 @@ test("quick poll failures are independent from normal refresh backoff and shared
   assert.equal(both.getSnapshot()?.status.active, true, "cached answer kept on failure");
 });
 
+test("cold-start GET shows the neutral ended notice for expired and revoked rows only", async () => {
+  const expired = makeHarness({
+    status: async () => ({
+      active: false,
+      until: now - HOUR,
+      tier: "quarterly",
+      source: "ios",
+    }),
+  });
+  await expired.controller.refreshNow();
+  await flush();
+  assert.equal(membershipTopState(expired.store, expired.clock.value), "FREE");
+  assert.equal(expired.store.notice, "membershipEnded");
+  assert.equal(expired.store.banner, null);
+  expired.controller.stop();
+
+  const revoked = makeHarness({
+    status: async () => ({ active: false, until: 0, tier: "", source: "ios" }),
+  });
+  await revoked.controller.refreshNow();
+  await flush();
+  assert.equal(membershipTopState(revoked.store, revoked.clock.value), "FREE");
+  assert.equal(revoked.store.notice, "membershipEnded");
+  assert.equal(revoked.store.banner, null);
+  revoked.controller.stop();
+
+  const never = makeHarness({
+    status: async () => freeStatus(),
+  });
+  await never.controller.refreshNow();
+  await flush();
+  assert.equal(membershipTopState(never.store, never.clock.value), "FREE");
+  assert.equal(never.store.notice, null);
+  never.controller.stop();
+});
+
+test("runtime expiry tick flips PLUS to FREE with the notice; failed refresh keeps cached PLUS", async () => {
+  let current = activeStatus({ until: now + HOUR });
+  let fail = false;
+  const harness = makeHarness({
+    status: async () => {
+      if (fail) {
+        throw new Error("offline");
+      }
+      return current;
+    },
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  assert.equal(membershipTopState(harness.store, harness.clock.value), "PLUS");
+  assert.equal(harness.store.notice, null);
+
+  fail = true;
+  await harness.controller.refreshNow();
+  await flush();
+  assert.equal(
+    membershipTopState(harness.store, harness.clock.value),
+    "PLUS",
+    "cached PLUS survives a failed refresh",
+  );
+  assert.equal(harness.store.notice, null);
+
+  harness.clock.value += HOUR;
+  assert.equal(harness.store.expireIfDue(harness.clock.value), true);
+  assert.equal(
+    membershipTopState(harness.store, harness.clock.value),
+    "FREE",
+  );
+  assert.equal(harness.store.notice, "membershipEnded");
+  assert.equal(harness.store.banner, null);
+  harness.controller.stop();
+});
+
 test("POLISH: operation overlays preserve two-layer state and local expiry notice", () => {
   const store = createMembershipStore();
   store.switchAccount("kl1a");

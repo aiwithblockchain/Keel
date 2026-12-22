@@ -47,6 +47,13 @@ open class RustPlugin : Plugin<Project> {
         }
 
         afterEvaluate {
+            // Direct instrumentation-test Gradle runs have no Tauri CLI options
+            // server (.tauri/cli-options-server.json) for android-studio-script;
+            // reuse existing jniLibs and skip rustBuild wiring for those runs.
+            val instrumentationTestRun = gradle.startParameter.taskNames.any {
+                it.contains("AndroidTest", ignoreCase = true) ||
+                    it.contains("connectedCheck", ignoreCase = true)
+            }
             for (profile in listOf("debug", "release")) {
                 val profileCapitalized = profile.replaceFirstChar { it.uppercase() }
                 val buildTask = tasks.maybeCreate(
@@ -57,7 +64,9 @@ open class RustPlugin : Plugin<Project> {
                     description = "Build dynamic library in $profile mode for all targets"
                 }
 
-                tasks["mergeUniversal${profileCapitalized}JniLibFolders"].dependsOn(buildTask)
+                if (!instrumentationTestRun) {
+                    tasks["mergeUniversal${profileCapitalized}JniLibFolders"].dependsOn(buildTask)
+                }
 
                 for (targetPair in targetsList.withIndex()) {
                     val targetName = targetPair.value
@@ -75,10 +84,12 @@ open class RustPlugin : Plugin<Project> {
                         release = profile == "release"
                     }
 
-                    buildTask.dependsOn(targetBuildTask)
-                    tasks["merge$targetArchCapitalized${profileCapitalized}JniLibFolders"].dependsOn(
-                        targetBuildTask
-                    )
+                    if (!instrumentationTestRun) {
+                        buildTask.dependsOn(targetBuildTask)
+                        tasks["merge$targetArchCapitalized${profileCapitalized}JniLibFolders"].dependsOn(
+                            targetBuildTask
+                        )
+                    }
                 }
             }
         }

@@ -13,8 +13,10 @@ import {
   membershipStrings,
 } from "../src/membershipI18n.ts";
 import {
+  createMembershipStore,
   MEMBERSHIP_CONFIRM_POLL_DELAYS_MS,
   PENDING_DRAIN_RETRY_DELAYS_MS,
+  membershipTopState,
 } from "../src/membershipState.ts";
 
 const read = (path: string) =>
@@ -556,6 +558,56 @@ test("P3-2 quarterly PLUS with unknown autoRenew shows no pill and generic App S
   // the helper source has the one-day zero-hour branch.
   assert.match(i18n, /days === 1 && remainingHours > 0/);
   assert.match(i18n, /if \(days === 1\) \{\s*return t\.relativeOneDay;/);
+});
+
+test("membership page cold-start ended notice renders for expired/revoked FREE and not never-subscribed", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  const expired = createMembershipStore();
+  expired.apply(
+    { active: false, until: 900, tier: "quarterly", source: "ios" },
+    1_000,
+  );
+  assert.equal(membershipTopState(expired, 1_000), "FREE");
+  assert.equal(expired.notice, "membershipEnded");
+  assert.equal(membershipNoticeText(expired.notice, en), en.membershipEnded);
+  assert.equal(membershipNoticeText(expired.notice, zh), zh.membershipEnded);
+  assert.equal(zh.membershipEnded, "会员已到期，可重新订阅。");
+
+  const revoked = createMembershipStore();
+  revoked.apply(
+    { active: false, until: 0, tier: "", source: "ios" },
+    1_000,
+  );
+  assert.equal(membershipTopState(revoked, 1_000), "FREE");
+  assert.equal(revoked.notice, "membershipEnded");
+
+  const never = createMembershipStore();
+  never.apply(
+    { active: false, until: 0, tier: "", source: "" },
+    1_000,
+  );
+  assert.equal(membershipTopState(never, 1_000), "FREE");
+  assert.equal(never.notice, null);
+  assert.equal(membershipNoticeText(never.notice, en), "");
+
+  // The page keeps both local expiry triggers: the 30s tick and the until timer.
+  assert.match(
+    page,
+    /const timer = setInterval\(\(\) => \{[\s\S]*?const next = Date\.now\(\);[\s\S]*?setNow\(next\);[\s\S]*?store\.expireIfDue\(next\);[\s\S]*?\}, 30_000\);/,
+  );
+  assert.match(
+    page,
+    /const delay = Math\.min\(\s*Math\.max\(0, untilMs - Date\.now\(\)\),\s*86_400_000,\s*\);/,
+  );
+  assert.match(
+    page,
+    /const timer = setTimeout\(\(\) => \{[\s\S]*?const next = Date\.now\(\);[\s\S]*?setNow\(next\);[\s\S]*?store\.expireIfDue\(next\);[\s\S]*?\}, delay\);/,
+  );
+  assert.match(
+    page,
+    /\{\(top === "FREE" \|\| top === "PLUS"\) && noticeText \? \(\s*<p className="membership-note" role="status">\s*\{noticeText\}\s*<\/p>\s*\) : null\}/,
+  );
 });
 
 test("membership page hides store notices during PROCESSING and keeps FREE expiry notice", () => {

@@ -13,6 +13,7 @@ import {
   MembershipStore,
   createMembershipStore,
   gateMediaSend,
+  hadMembership,
   mediaGateDecision,
   membershipEnforced,
   membershipPhase,
@@ -199,6 +200,94 @@ test("an explicit no-membership row reads expired, not unknown", () => {
   assert.equal(store.phase(1_000), "expired");
 });
 
+test("hadMembership distinguishes expired, revoked and never-subscribed rows", () => {
+  assert.equal(
+    hadMembership({ until: 1, tier: "quarterly", source: "ios" }),
+    true,
+  );
+  assert.equal(hadMembership({ until: 0, tier: "", source: "ios" }), true);
+  assert.equal(hadMembership({ until: 1, tier: "", source: "" }), true);
+  assert.equal(hadMembership({ until: 0, tier: "quarterly", source: "" }), true);
+  assert.equal(hadMembership({ until: 0, tier: "", source: "" }), false);
+});
+
+test("cold-start expired and revoked rows show the ended notice; never-subscribed FREE stays quiet", () => {
+  const expired = createMembershipStore();
+  expired.apply(
+    status({ active: false, until: 900, tier: "quarterly", source: "ios" }),
+    1_000,
+  );
+  assert.equal(membershipTopState(expired, 1_000), "FREE");
+  assert.equal(expired.notice, "membershipEnded");
+  assert.equal(expired.banner, null);
+
+  const revoked = createMembershipStore();
+  revoked.apply(
+    status({ active: false, until: 0, tier: "", source: "ios" }),
+    1_000,
+  );
+  assert.equal(membershipTopState(revoked, 1_000), "FREE");
+  assert.equal(revoked.notice, "membershipEnded");
+  assert.equal(revoked.banner, null);
+
+  const never = createMembershipStore();
+  never.apply(
+    status({ active: false, until: 0, tier: "", source: "" }),
+    1_000,
+  );
+  assert.equal(membershipTopState(never, 1_000), "FREE");
+  assert.equal(never.notice, null);
+  assert.equal(never.banner, null);
+});
+
+test("runtime active-to-inactive and expiry ticks preserve the ended notice behavior", () => {
+  const runtime = createMembershipStore();
+  runtime.apply(
+    status({ until: 5_000, tier: "quarterly", source: "ios" }),
+    1_000,
+  );
+  assert.equal(membershipTopState(runtime, 4_999), "PLUS");
+  assert.equal(runtime.notice, null);
+  runtime.apply(
+    status({ active: false, until: 5_000, tier: "quarterly", source: "ios" }),
+    6_000,
+  );
+  assert.equal(membershipTopState(runtime, 6_000), "FREE");
+  assert.equal(runtime.notice, "membershipEnded");
+  assert.equal(runtime.banner, null);
+
+  const ticking = createMembershipStore();
+  ticking.apply(
+    status({ active: true, until: 5_000, tier: "annual", source: "ios" }),
+    1_000,
+  );
+  assert.equal(ticking.expireIfDue(4_999), false);
+  assert.equal(ticking.notice, null);
+  assert.equal(ticking.expireIfDue(5_000), true);
+  assert.equal(membershipTopState(ticking, 5_000), "FREE");
+  assert.equal(ticking.notice, "membershipEnded");
+  assert.equal(ticking.expireIfDue(6_000), false, "notice already visible");
+  assert.equal(ticking.notice, "membershipEnded");
+
+  const revokedTick = createMembershipStore();
+  revokedTick.apply(
+    status({ active: false, until: 0, tier: "", source: "ios" }),
+    1_000,
+  );
+  revokedTick.setNotice(null);
+  assert.equal(revokedTick.expireIfDue(1_000), true);
+  assert.equal(revokedTick.notice, "membershipEnded");
+
+  const freeTick = createMembershipStore();
+  freeTick.apply(
+    status({ active: false, until: 0, tier: "", source: "" }),
+    1_000,
+  );
+  freeTick.setNotice("restoreNone");
+  assert.equal(freeTick.expireIfDue(30_000), false);
+  assert.equal(freeTick.notice, "restoreNone");
+});
+
 test("offline grace stays zero and the refresh constants keep their values", () => {
   assert.equal(MEMBERSHIP_OFFLINE_GRACE_MS, 0);
   assert.equal(MEMBERSHIP_REFRESH_MIN_INTERVAL_MS, 60_000);
@@ -266,6 +355,12 @@ test("a failed refresh keeps the cached answer and counts the failure", async ()
   const phase = await refreshMembership(store, offline, 2_000);
   assert.equal(phase, "active");
   assert.equal(store.retryDelayMs(), 30_000);
+  assert.equal(
+    membershipTopState(store, 2_000),
+    "PLUS",
+    "cached PLUS survives a failed refresh",
+  );
+  assert.equal(store.notice, null, "a failed refresh never fabricates an ended notice");
 
   const online = {
     membershipStatus: () => Promise.resolve(status({ until: 80_000 })),

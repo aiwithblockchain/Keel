@@ -1051,6 +1051,12 @@ html.keel-keyboard-open .content.new-chat {
   padding-bottom: calc(22px + var(--keel-safe-bottom, 0px));
 }
 
+.network-dialog .hint {
+  font-size: 13px;
+  color: var(--text-body);
+  line-height: 1.5;
+}
+
 .network-dialog-actions > button {
   width: 100%;
   min-height: 48px;

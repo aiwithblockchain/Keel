@@ -592,7 +592,7 @@ test("an empty own nickname falls back to the shared peer title", () => {
   assert.doesNotMatch(account, /t\.settings\.account\.you/);
 });
 
-test("Onboarding shows the iOS network explanation before create/import after consent", () => {
+test("Onboarding checks cellularData before showing the iOS network explanation", () => {
   assert.match(
     onboarding,
     /onboardingNetworkPromptAvailable\(platform\.kind, probe\)/,
@@ -600,29 +600,45 @@ test("Onboarding shows the iOS network explanation before create/import after co
   const promptSetup = between(
     onboarding,
     "const networkPrompt = useMemo(() => {",
-    "}, [core, platform.kind]);",
+    "}, [core, platform]);",
   );
   assert.match(
     promptSetup,
-    /createOnboardingNetworkPromptController\(\{\s*probe: \(\) => probe\.call\(core\),\s*\}\)/,
+    /createOnboardingNetworkPromptController\(\{\s*probe: \(\) => probe\.call\(core\),\s*readPermission: \(\) => platform\.getPermission\("cellularData"\),\s*\}\)/,
+  );
+  const finish = between(
+    onboarding,
+    "function finishNetworkEntry(",
+    "\n  }\n\n  function queueNetworkEntry",
+  );
+  assert.match(finish, /if \(!mountedRef\.current \|\| entryGeneration !== generation\.current\)/);
+  assert.match(finish, /if \(entry === "intro"\) \{\s*return;\s*\}/);
+  assert.match(
+    finish,
+    /if \(pendingNetworkActionRef\.current === action\) \{\s*runPendingNetworkAction\(\);\s*\}/,
+  );
+  const queue = between(
+    onboarding,
+    "function queueNetworkEntry(action: () => void) {",
+    "\n  }\n\n  function proceedToMode",
+  );
+  assert.match(queue, /if \(!networkPrompt\) \{\s*action\(\);\s*return;\s*\}/);
+  assert.match(
+    queue,
+    /if \(networkPrompt\.getState\(\) === "intro"\) \{\s*pendingNetworkActionRef\.current = action;\s*return;\s*\}/,
+  );
+  assert.match(queue, /if \(pendingNetworkActionRef\.current\) \{\s*return;\s*\}/);
+  assert.match(
+    queue,
+    /const entryGeneration = generation\.current;\s*pendingNetworkActionRef\.current = action;\s*void networkPrompt\.requestEntry\(\)\.then\(\s*\(entry\) => finishNetworkEntry\(action, entryGeneration, entry\),\s*\(\) => finishNetworkEntry\(action, entryGeneration, "proceed"\),\s*\);/,
   );
   const proceed = between(
     onboarding,
     "function proceedToMode(next: Mode) {",
     "\n  }\n\n  function choose",
   );
-  assert.match(
-    proceed,
-    /if \(!networkPrompt\) \{\s*void enterMode\(next\);\s*return;\s*\}/,
-  );
-  assert.match(
-    proceed,
-    /if \(networkPrompt\.getState\(\) === "intro"\) \{\s*pendingNetworkActionRef\.current = \(\) => void enterMode\(next\);\s*return;\s*\}/,
-  );
-  assert.match(
-    proceed,
-    /if \(networkPrompt\.requestIntro\(\)\) \{\s*pendingNetworkActionRef\.current = \(\) => void enterMode\(next\);\s*return;\s*\}/,
-  );
+  assert.match(proceed, /queueNetworkEntry\(\(\) => void enterMode\(next\)\);/);
+  assert.doesNotMatch(onboarding, /requestIntro/);
   const choose = between(
     onboarding,
     "function choose(next: Mode) {",
@@ -645,7 +661,11 @@ test("Onboarding Continue starts the probe without awaiting while Later enters l
   const cont = between(
     onboarding,
     "function continueNetworkPrompt() {",
-    "\n  }\n\n  function retryNetworkPrompt",
+    "\n  }\n\n  function laterNetworkPrompt",
+  );
+  assert.match(
+    cont,
+    /if \(!networkPrompt \|\| networkPrompt\.getState\(\) !== "intro"\) \{\s*return;\s*\}/,
   );
   assert.match(
     cont,
@@ -659,38 +679,41 @@ test("Onboarding Continue starts the probe without awaiting while Later enters l
   );
   assert.match(
     later,
-    /networkPrompt\.later\(\);\s*if \(state === "intro"\) \{\s*runPendingNetworkAction\(\);\s*\}/,
+    /if \(!networkPrompt \|\| networkPrompt\.getState\(\) !== "intro"\) \{\s*return;\s*\}/,
   );
+  assert.match(later, /networkPrompt\.later\(\);\s*runPendingNetworkAction\(\);/);
   assert.doesNotMatch(later, /networkProbe|continueFromIntro/);
   const effect = between(
     onboarding,
     "const sync = () => setNetworkPromptState",
-    "}, [networkPrompt, platform]);",
+    "}, [networkPrompt]);",
   );
-  assert.match(
-    effect,
-    /platform\.subscribeAppState\(\(state\) => \{\s*networkPrompt\.onAppState\(state\);/,
-  );
-  assert.match(effect, /networkPrompt\.onAppState\(platform\.getAppState\(\)\);/);
+  assert.match(effect, /networkPrompt\.subscribe\(sync\);/);
   assert.match(effect, /networkPrompt\.dispose\(\);/);
   assert.doesNotMatch(
     effect,
-    /requestIntro|continueFromIntro|\.retry\(|networkProbe/,
+    /subscribeAppState|onAppState|requestEntry|requestIntro|continueFromIntro|\.retry\(|networkProbe/,
+  );
+  assert.doesNotMatch(
+    onboarding,
+    /retryNetworkPrompt|onRetry|onAppState|subscribeAppState\(\(state\)/,
   );
   assert.match(
     onboarding,
-    /\{networkPrompt && networkPromptPanel \? \(\s*<OnboardingNetworkPrompt\s+state=\{networkPromptPanel\}/,
+    /\{networkPrompt && showNetworkPrompt \? \(\s*<OnboardingNetworkPrompt\s+t=\{t\}\s+onContinue=\{continueNetworkPrompt\}\s+onLater=\{laterNetworkPrompt\}\s*\/>\s*\) : null\}/,
   );
 });
 
-test("the password-step fallback shows the explanation before local commit without touching the transaction", () => {
+test("the password-step fallback checks permission before local commit without touching the transaction", () => {
   const submit = between(
     onboarding,
     "async function submitPassword() {",
     "\n  }\n\n  function nicknameHelperText",
   );
   const addressAt = submit.indexOf("if (address) {");
-  const gateAt = submit.indexOf("networkPrompt.requestIntro()");
+  const gateAt = submit.indexOf(
+    "if (networkPrompt && !submitGateBypassRef.current)",
+  );
   const submitGenerationAt = submit.indexOf(
     "const submitGeneration = generation.current;",
   );
@@ -704,13 +727,9 @@ test("the password-step fallback shows the explanation before local commit witho
   );
   assert.match(
     submit,
-    /if \(\s*networkPrompt &&\s*!submitGateBypassRef\.current &&\s*networkPrompt\.requestIntro\(\)\s*\) \{/,
+    /if \(networkPrompt && !submitGateBypassRef\.current\) \{\s*queueNetworkEntry\(\(\) => \{\s*submitGateBypassRef\.current = true;\s*try \{\s*void submitPassword\(\);\s*\} finally \{\s*submitGateBypassRef\.current = false;\s*\}\s*\}\);\s*return;\s*\}/,
   );
-  assert.match(
-    submit,
-    /pendingNetworkActionRef\.current = \(\) => \{\s*submitGateBypassRef\.current = true;\s*try \{\s*void submitPassword\(\);\s*\} finally \{\s*submitGateBypassRef\.current = false;\s*\}\s*\};/,
-  );
-  assert.doesNotMatch(submit, /networkProbe/);
+  assert.doesNotMatch(submit, /networkProbe|requestIntro/);
   assert.doesNotMatch(onboarding, /await\s+core\.networkProbe|core\.networkProbe\(\s*\)/);
 });
 

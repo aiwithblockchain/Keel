@@ -738,7 +738,7 @@ test("a confirmed success voids a probe still in flight", async () => {
   assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
 });
 
-test("the onboarding network prompt is separate, neutral and reuses the network copy", () => {
+test("the onboarding network prompt is separate, single-card and neutral", () => {
   const read = (file: string) =>
     readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
   const prompt = read("OnboardingNetworkPrompt.tsx");
@@ -749,6 +749,12 @@ test("the onboarding network prompt is separate, neutral and reuses the network 
   // The onboarding flow owns its own state machine; it never reaches the
   // post-unlock network machine, session store, outbox or enable/login path.
   assert.match(onboarding, /createOnboardingNetworkPromptController\(/);
+  assert.match(
+    onboarding,
+    /readPermission: \(\) => platform\.getPermission\("cellularData"\),/,
+  );
+  assert.doesNotMatch(onboarding, /requestIntro/);
+  assert.match(machine, /onboardingNetworkPermissionDecision/);
   assert.doesNotMatch(
     machine,
     /from "\.\/(networkPermission|sessionState|outbox|sharedQueue|sendQueue)\.ts"/,
@@ -760,68 +766,45 @@ test("the onboarding network prompt is separate, neutral and reuses the network 
   assert.doesNotMatch(machine, /fetch\(|XMLHttpRequest|WebSocket/);
   assert.match(machine, /onboardingNetworkPromptAvailable/);
   assert.match(machine, /kind === "ios" && typeof probe === "function"/);
+  assert.doesNotMatch(
+    machine,
+    /"probing"|"unreachable"|"dismissed"|"skipped"|onAppState|ONBOARDING_NETWORK_PROBE_DEADLINE|ONBOARDING_NETWORK_APP_ACTIVE_DEBOUNCE/,
+  );
+  assert.match(
+    machine,
+    /publish\("done"\);\s*try \{\s*const probe = deps\.probe\(\);\s*void Promise\.resolve\(probe\)\.catch\(\(\) => undefined\);/,
+  );
 
-  // The card is iOS-only; Android renders no iOS-only copy and never probes.
+  // The card is iOS-only and renders only the intro; Android renders no
+  // iOS-only copy and never probes.
   assert.match(prompt, /const ios = platform\.kind === "ios";/);
   assert.match(prompt, /if \(!ios\) \{\s*return null;\s*\}/);
   assert.doesNotMatch(prompt, /androidPath/);
+  assert.doesNotMatch(
+    prompt,
+    /probing|unreachable|onRetry|openAppSettings|checking|network-dialog-path/,
+  );
   assert.match(prompt, /t\.network\.onboarding\.title/);
   assert.match(prompt, /t\.network\.onboarding\.body/);
   assert.match(prompt, /t\.network\.onboarding\.continue/);
-  assert.match(prompt, /t\.network\.onboarding\.checking/);
   assert.match(
     prompt,
-    /ios \? \(\s*<p className="hint">\{t\.network\.unreachable\.iosFirstUse\}<\/p>\s*\) : null/,
-  );
-  assert.match(
-    prompt,
-    /ios \? \(\s*<p className="hint network-dialog-path">\s*\{t\.network\.unreachable\.iosPath\}\s*<\/p>\s*\) : null/,
+    /<p className="hint">\{t\.network\.onboarding\.body\}<\/p>/,
   );
 
-  // Intro: Continue then Later; probing: checking plus Later.
-  const intro = prompt.slice(
-    prompt.indexOf('if (state === "intro")'),
-    prompt.indexOf('if (state === "probing")'),
-  );
-  const introContinue = intro.indexOf("onClick={onContinue}");
-  const introLater = intro.indexOf("onClick={onLater}");
+  // Intro: Continue then Later; no failure layer, retry or settings action.
+  const introContinue = prompt.indexOf("onClick={onContinue}");
+  const introLater = prompt.indexOf("onClick={onLater}");
   assert.ok(introContinue >= 0 && introContinue < introLater);
-  assert.match(intro, /className="primary" type="button" onClick=\{onContinue\}/);
-  assert.match(intro, /t\.network\.onboarding\.continue/);
-  assert.match(intro, /t\.network\.later/);
-  const probing = prompt.slice(
-    prompt.indexOf('if (state === "probing")'),
-    prompt.indexOf("return (\n    <div\n      className=\"sheet-wrap show network-modal\""),
-  );
-  assert.match(probing, /role="status"/);
-  assert.match(probing, /t\.network\.onboarding\.checking/);
-  assert.match(probing, /onClick=\{onLater\}/);
-  assert.match(probing, /t\.network\.later/);
-  assert.doesNotMatch(probing, /onRetry|openAppSettings/);
-
-  // Unreachable: Settings (primary) -> Retry -> Later, reusing the neutral
-  // shared copy; no new "permission denied" wording.
-  const unreachable = prompt.slice(prompt.indexOf("t.network.unreachable.title"));
-  const settings = unreachable.indexOf("openAppSettings(\"network\")");
-  const retry = unreachable.indexOf("onClick={onRetry}");
-  const later = unreachable.indexOf("onClick={onLater}");
-  assert.ok(settings >= 0 && settings < retry && retry < later);
   assert.match(
-    unreachable,
-    /<button\s+className="primary"\s+type="button"\s+onClick=\{\(\) => \{[\s\S]{0,240}openAppSettings\("network"\)[\s\S]{0,120}\}\}\s*>\s*\{t\.network\.openSettings\}/,
+    prompt,
+    /className="primary" type="button" onClick=\{onContinue\}[\s\S]*?\{t\.network\.onboarding\.continue\}/,
   );
   assert.match(
-    unreachable,
-    /className="secondary" type="button" onClick=\{onRetry\}>\s*\{t\.network\.retry\}/,
+    prompt,
+    /className="secondary" type="button" onClick=\{onLater\}[\s\S]*?\{t\.network\.later\}/,
   );
-  assert.match(
-    unreachable,
-    /className="secondary" type="button" onClick=\{onLater\}>\s*\{t\.network\.later\}/,
-  );
-  assert.match(unreachable, /t\.network\.openSettings/);
-  assert.match(unreachable, /t\.network\.retry/);
-  assert.match(unreachable, /t\.network\.later/);
-  assert.doesNotMatch(unreachable, /androidPath/);
+  assert.doesNotMatch(prompt, /role="status"|aria-busy/);
 
   // Back is Later; focus trap + Escape use the existing dialog helper.
   assert.match(prompt, /useDialogFocus\(ios, dialogRef, onLater\)/);
@@ -841,12 +824,42 @@ test("the onboarding network prompt is separate, neutral and reuses the network 
     assert.ok(onboardingCopy.title.trim().length > 0, locale);
     assert.ok(onboardingCopy.body.trim().length > 0, locale);
     assert.ok(onboardingCopy.continue.trim().length > 0, locale);
-    assert.ok(onboardingCopy.checking.trim().length > 0, locale);
+    assert.equal("checking" in onboardingCopy, false, locale);
     assert.doesNotMatch(
-      `${onboardingCopy.title} ${onboardingCopy.body} ${onboardingCopy.checking}`,
+      `${onboardingCopy.title} ${onboardingCopy.body}`,
       /permission denied|权限被拒|拒绝权限|无权限/i,
     );
   }
+});
+
+test("the shared network dialog body uses body-sized text on both cards", () => {
+  const read = (file: string) =>
+    readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  const styles = read("styles.css");
+  const bodyRule =
+    styles.match(/\.network-dialog \.hint\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.match(bodyRule, /font-size:\s*13px;/);
+  assert.match(bodyRule, /color:\s*var\(--text-body\);/);
+  assert.match(bodyRule, /line-height:\s*1\.5;/);
+  // The same shared rule covers the onboarding intro and the post-unlock
+  // neutral dialog; the path helper stays a neutral dialog paragraph too.
+  const prompt = read("OnboardingNetworkPrompt.tsx");
+  const dialog = read("NetworkUnreachableDialog.tsx");
+  assert.match(
+    prompt,
+    /className="sheet network-dialog is-ios"[\s\S]*?<p className="hint">\{t\.network\.onboarding\.body\}<\/p>/,
+  );
+  assert.match(
+    dialog,
+    /className=\{`sheet network-dialog\$\{ios \? " is-ios" : ""\}`\}[\s\S]*?<p className="hint">\{t\.network\.unreachable\.body\}<\/p>/,
+  );
+  // Shared tokens keep light/dark contrast and the iOS width stays bounded.
+  assert.match(styles, /--text-body:\s*rgba\(233, 244, 242, 0\.84\);/);
+  assert.match(styles, /--text-body:\s*#1F2A33;/);
+  assert.match(
+    styles,
+    /\.network-dialog\.is-ios\s*\{[^}]*max-width:\s*320px;/,
+  );
 });
 
 test("retryNetworkPermission reports the probe conclusion", async () => {

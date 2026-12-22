@@ -788,6 +788,16 @@ test("the deletion page implements two-phase polling, progress, errors and retry
     retryFromErrorSource,
     /if \(deleteError\.retryMode === "status"\) \{\s*setDeleteError\(null\);\s*setPhase\("progress"\);\s*setPollReady\(true\);/,
   );
+  assert.match(
+    retryFromErrorSource,
+    /const status = await core\.accountDeleteStatus\(\);/,
+  );
+  assert.match(retryFromErrorSource, /const outcome = accountDeleteStatusOutcome\(status, false\);/);
+  assert.match(
+    retryFromErrorSource,
+    /if \(outcome\.kind === "failed"\) \{\s*await retrySubmit\(\);/,
+  );
+  assert.ok(!retryFromErrorSource.includes("core.accountDelete("));
   assert.ok(!retryFromErrorSource.includes("receiptAlreadyAcceptedRef"));
   const pageSubmitSource = deletion.slice(
     deletion.indexOf("async function submit()"),
@@ -1051,11 +1061,32 @@ test("root recovery gate is full-screen, fail-closed and retries correctly", () 
     /outcome\.kind === "completed" \|\|\s*outcome\.kind === "receipt-completed"[\s\S]*?clearVoicePlayed\(\);[\s\S]*?onCompleted\(\);/,
   );
   assert.match(gate, /onCompleted\(\)/);
-  // failed/unconfirmed require password resubmit; legacy still never erases
-  // without a server-confirmed done.
+  // failed/unconfirmed re-read status first, then require password resubmit;
+  // legacy still never erases without a server-confirmed done.
   assert.match(gate, /retrySubmit: true/);
   assert.match(gate, /accountDeleteWithUnlock\(core, recoveryPassword\)/);
-  assert.match(deletion, /async function accountDeleteWithUnlock\([\s\S]*?await core\.vaultUnlock\(password\);[\s\S]*?await core\.accountDelete\(\{ password, deleteServer: true \}\);/);
+  const gateSubmitSource = gate.slice(
+    gateRetrySubmitStart,
+    gateForegroundStart,
+  );
+  const gateSubmitStatusAt = gateSubmitSource.indexOf(
+    "core.accountDeleteStatus()",
+  );
+  const gateSubmitResubmitAt = gateSubmitSource.indexOf(
+    "accountDeleteWithUnlock",
+  );
+  assert.ok(
+    gateSubmitStatusAt >= 0 && gateSubmitResubmitAt > gateSubmitStatusAt,
+    "gate recovery must read status before resubmitting",
+  );
+  assert.match(
+    gateSubmitSource,
+    /const outcome = accountDeleteStatusOutcome\(status, false\);/,
+  );
+  assert.match(
+    deletion,
+    /async function accountDeleteWithUnlock\([\s\S]*?await core\.vaultUnlock\(password\);[\s\S]*?await core\.accountDelete\(\{ password, deleteServer: true \}\);/,
+  );
   assert.match(gate, /keel-account-delete-recovery-password/);
   assert.match(gate, /t\.account\.passwordLabel/);
   assert.match(deletion, /t\.account\.deleteErrorRetrying/);
@@ -1089,6 +1120,150 @@ test("root recovery gate is full-screen, fail-closed and retries correctly", () 
   assert.match(deletion, /function DeletionErrorView/);
   assert.match(deletion, /className="account-gate"/);
   assert.match(deletion, /role="alert"/);
+});
+
+test("gate and submit recovery are status-first across every status outcome", () => {
+  const gateStart = deletion.indexOf("export function AccountDeletionGate");
+  assert.ok(gateStart > 0);
+  const gate = deletion.slice(gateStart);
+  const gateSubmitStart = gate.indexOf("async function retryGateSubmit()");
+  const gateForegroundStart = gate.indexOf(
+    "useAppForeground(platform, () => {",
+    gateSubmitStart,
+  );
+  assert.ok(
+    gateSubmitStart > 0 && gateForegroundStart > gateSubmitStart,
+  );
+  const gateSubmit = gate.slice(gateSubmitStart, gateForegroundStart);
+
+  const gateStatusAt = gateSubmit.indexOf(
+    "const next = await core.accountDeleteStatus();",
+  );
+  const gateInvalidAt = gateSubmit.indexOf(
+    "if (!isValidAccountDeleteStatus(next))",
+  );
+  const gateOutcomeAt = gateSubmit.indexOf(
+    "const outcome = accountDeleteStatusOutcome(status, false);",
+  );
+  const gateFailedAt = gateSubmit.indexOf('if (outcome.kind === "failed")');
+  const gateResubmitAt = gateSubmit.indexOf("accountDeleteWithUnlock(", gateFailedAt);
+  assert.ok(gateStatusAt >= 0 && gateStatusAt < gateInvalidAt);
+  assert.ok(gateInvalidAt < gateOutcomeAt);
+  assert.ok(gateFailedAt > gateOutcomeAt);
+  assert.ok(gateResubmitAt > gateFailedAt);
+  assert.equal(
+    (gateSubmit.match(/accountDeleteWithUnlock\(/g) ?? []).length,
+    1,
+    "accountDelete is only reachable from the failed/unconfirmed branch",
+  );
+  assert.match(
+    gateSubmit,
+    /if \(!isValidAccountDeleteStatus\(next\)\) \{[\s\S]*?reason: "internal"[\s\S]*?retrySubmit: current\?\.kind === "error" \? current\.retrySubmit : true/,
+  );
+  assert.match(
+    gateSubmit.slice(gateStatusAt, gateOutcomeAt),
+    /catch \(failure\) \{[\s\S]*?accountDeleteGateFromFailure\(failure\)[\s\S]*?retrySubmit: current\?\.kind === "error" \? current\.retrySubmit : true/,
+  );
+  assert.doesNotMatch(
+    gateSubmit.slice(gateStatusAt, gateOutcomeAt),
+    /accountDeleteWithUnlock/,
+  );
+  assert.match(
+    gateSubmit,
+    /if \(outcome\.kind === "active"\) \{[\s\S]*?setView\(\{ kind: "active", status: outcome\.status \}\);/,
+  );
+  assert.match(
+    gateSubmit,
+    /if \(\s*outcome\.kind === "completed" \|\|\s*outcome\.kind === "receipt-completed"\s*\) \{[\s\S]*?clearVoicePlayed\(\);\s*onCompleted\(\);/,
+  );
+  assert.match(
+    gateSubmit,
+    /if \(outcome\.kind === "none"\) \{[\s\S]*?applyGateStatus\(status\);/,
+  );
+  assert.match(
+    gateSubmit,
+    /if \(outcome\.kind === "failed"\) \{[\s\S]*?const receipt = await accountDeleteWithUnlock\(core, recoveryPassword\);[\s\S]*?active[\s\S]*?phase: "pending"/,
+  );
+  assert.match(gateSubmit, /setSubmitError\(t\.account\.deleteErrorBody\);/);
+  assert.ok(!gateSubmit.includes("accountDeleteStatusErrorText("));
+  assert.ok(!gateSubmit.includes("accountDeleteFailureReason"));
+
+  const pageRetryStart = deletion.indexOf("async function retryFromError()");
+  const pageRetryEnd = deletion.indexOf(
+    "useAppForeground(platform, () => {",
+    pageRetryStart,
+  );
+  assert.ok(pageRetryStart > 0 && pageRetryEnd > pageRetryStart);
+  const pageRetry = deletion.slice(pageRetryStart, pageRetryEnd);
+  const statusModeAt = pageRetry.indexOf(
+    'if (deleteError.retryMode === "status")',
+  );
+  const pageStatusAt = pageRetry.indexOf(
+    "const status = await core.accountDeleteStatus();",
+  );
+  const pageInvalidAt = pageRetry.indexOf(
+    "if (!isValidAccountDeleteStatus(status))",
+  );
+  const pageOutcomeAt = pageRetry.indexOf(
+    "const outcome = accountDeleteStatusOutcome(status, false);",
+  );
+  const pageFailedAt = pageRetry.indexOf('if (outcome.kind === "failed")');
+  const pageRetrySubmitAt = pageRetry.indexOf("await retrySubmit()", pageFailedAt);
+  assert.ok(statusModeAt >= 0 && statusModeAt < pageStatusAt);
+  assert.ok(pageStatusAt < pageInvalidAt && pageInvalidAt < pageOutcomeAt);
+  assert.ok(pageFailedAt > pageOutcomeAt && pageRetrySubmitAt > pageFailedAt);
+  assert.equal(
+    (pageRetry.match(/retrySubmit\(\)/g) ?? []).length,
+    1,
+    "retrySubmit is only reachable from the failed/unconfirmed branch",
+  );
+  assert.ok(!pageRetry.includes("core.accountDelete("));
+  assert.match(
+    pageRetry,
+    /if \(!isValidAccountDeleteStatus\(status\)\) \{[\s\S]*?reason: "internal", retryMode: "status"/,
+  );
+  assert.match(
+    pageRetry,
+    /if \(outcome\.kind === "active"\) \{[\s\S]*?setPhase\("progress"\);\s*setPollReady\(true\);/,
+  );
+  assert.match(
+    pageRetry,
+    /if \(outcome\.kind === "completed" \|\| outcome\.kind === "receipt-completed"\) \{[\s\S]*?clearVoicePlayed\(\);\s*setPhase\("done"\);\s*onDone\(\);/,
+  );
+  assert.match(
+    pageRetry,
+    /if \(outcome\.kind === "failed"\) \{\s*await retrySubmit\(\);\s*return;\s*\}/,
+  );
+  assert.match(
+    pageRetry,
+    /setDeleteError\(\{ reason: "generic", retryMode: "status" \}\);/,
+  );
+  const pageCatch = pageRetry.slice(pageRetry.indexOf("} catch (failure) {"));
+  assert.match(pageCatch, /classifyAccountDeleteStatusFailure\(failure\)/);
+  assert.match(pageCatch, /reason: classification\.reason, retryMode: "status"/);
+  assert.ok(!pageCatch.includes("retrySubmit()"));
+  assert.ok(!pageCatch.includes("core.accountDelete("));
+
+  // Submit/status-unknown failures keep neutral recovery copy; only a real
+  // status read failure maps to the offline/timeout wording.
+  const pageSubmit = deletion.slice(
+    deletion.indexOf("async function submit()"),
+    deletion.indexOf("async function retrySubmit()"),
+  );
+  const pageRetrySubmit = deletion.slice(
+    deletion.indexOf("async function retrySubmit()"),
+    pageRetryStart,
+  );
+  assert.match(
+    pageSubmit,
+    /setDeleteError\(\{ reason: "generic", retryMode: "submit" \}\);/,
+  );
+  assert.match(
+    pageRetrySubmit,
+    /setDeleteError\(\{ reason: "generic", retryMode: "submit" \}\);/,
+  );
+  assert.ok(!pageSubmit.includes("accountDeleteFailureReason"));
+  assert.ok(!pageRetrySubmit.includes("accountDeleteFailureReason"));
 });
 
 test("the account page is mounted from the settings account card", () => {

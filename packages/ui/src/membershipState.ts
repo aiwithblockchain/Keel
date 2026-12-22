@@ -165,6 +165,17 @@ export function membershipTierPlan(
   return tier === "quarterly" || tier === "annual" ? tier : null;
 }
 
+/**
+ * True when a status row carries evidence of a past or present membership.
+ * Expired rows keep `until > 0`, revoked rows may keep only `source`, and a
+ * never-subscribed FREE row has all three fields empty.
+ */
+export function hadMembership(
+  status: Pick<MembershipStatus, "until" | "tier" | "source">,
+): boolean {
+  return status.until > 0 || status.tier !== "" || status.source !== "";
+}
+
 export function membershipPlanForProductId(
   productId: string | null | undefined,
   products?: Partial<Record<MembershipPlanName, { id?: string }>> | null,
@@ -433,7 +444,10 @@ export class MembershipStore {
       );
       this.#pendingPlanChange = reconciled;
     }
-    if (!isActive && wasActive) {
+    if (
+      !isActive &&
+      (wasActive || (previous === null && hadMembership(status)))
+    ) {
       this.#notice = "membershipEnded";
       this.#banner = null;
     } else if (isActive) {
@@ -464,11 +478,9 @@ export class MembershipStore {
     if (!snapshot || snapshot.status.until > now) {
       return false;
     }
-    const hadMembership =
-      snapshot.status.active === true ||
-      snapshot.status.until > 0 ||
-      snapshot.status.tier !== "";
-    if (!hadMembership) {
+    const had =
+      snapshot.status.active === true || hadMembership(snapshot.status);
+    if (!had) {
       return false;
     }
     if (
