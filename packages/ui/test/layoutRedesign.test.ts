@@ -638,6 +638,25 @@ test("Settings root values and the permission center stay narrow", () => {
   assert.equal(permissionRow.label(STRINGS.en), STRINGS.en.settings.permissions);
 });
 
+test("Settings rows keep readable type sizes", () => {
+  assert.match(
+    styles,
+    /\.settings-row > span:first-child \{[^}]*font-size: 16px;[^}]*font-weight: 600;/,
+  );
+  assert.match(styles, /\.settings-value \{[^}]*font-size: 14px;/);
+  assert.match(styles, /\.settings-group-head \{[^}]*font-size: 12\.5px;/);
+  assert.match(styles, /\.settings-chevron \{[^}]*font-size: 20px;/);
+  assert.match(styles, /\.perm-chevron > svg \{[^}]*width: 20px;[^}]*height: 20px;/);
+});
+
+test("Settings rows keep roomy height and card spacing", () => {
+  assert.match(styles, /\.settings-row \{[^}]*gap: 14px;[^}]*padding: 16px 16px;/);
+  assert.match(styles, /\.settings-card \{[^}]*margin-bottom: 18px;/);
+  assert.match(styles, /\.settings-account \{[^}]*padding: 16px;[^}]*margin-bottom: 18px;/);
+  assert.match(styles, /\.settings-group-head \{[^}]*padding: 0 4px 10px;/);
+  assert.match(styles, /\.account-page \{[^}]*gap: 18px;/);
+});
+
 test("back handling follows dialog → subpage → root tab → exit order", () => {
   // App-level order: failed lock blocks everything, stacked pages consume via
   // their own onBack, non-chats root delegates to Settings, else exit prompt.

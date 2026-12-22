@@ -426,9 +426,9 @@
 **视觉规格（2026-12-17 裁定，用户确认方案）**
 
 - 轨道与间距：`.chats` 纵向 flex + gap 12（请求条 / 检查条 / 列表 / 空态 / 错误卡间距 12，不粘连；清重复规则与 `.settings` 死 gap）；页头与内容统一 16px 横向轨道；会话行全宽、内距 16px，分隔线全宽通栏，去首行顶线；空态 / 错误内距对齐 14–16px。
-- 行：名称 13px/600 `--ice`（未读行 700；与 Settings 行主字 13px 同级，靠 600 字重维持会话列表层级）；预览 12px muted（未读行 `--ice`）；时间 11px muted 右对齐；头像 40px；空态正文 14px muted（DOM 保持 `.hint`）。
+- 行：名称 13px/600 `--ice`（未读行 700；低于 Settings 行主字 16px/600）；预览 12px muted（未读行 `--ice`）；时间 11px muted 右对齐；头像 40px；空态正文 14px muted（DOM 保持 `.hint`）。
 - 徽标：基础 `.badge` 9px/600 / letter-spacing .06em / padding 2px 6px；未读数字 18×18 / 10px/700；tab 徽标 700，tab 标签统一 11px。`Pending` 使用 **Signal 青绿状态色**（`color: --signal`、`background: --signal-dim`、`border-color: rgba(94,234,212,.42)`），弱于实心青绿未读数字、区别于中性 `Request expired`（`--line-strong` / `--card-2`）；Brass 仅会员相关，常规界面无 Brass。
-- 卡片语言（方案 b：跟 Settings）：请求入口 `.request-banner` 保留卡片按钮形态（`border: 1px solid --line`、radius 14、`--card` 底、padding 12px 14px；`strong` 13px/650；`Review ›` 用 `--ice`）；错误态 `.chats-error` 改 Settings 卡片（`border: 1px solid --line`、radius 14、`--card` 底、padding 16px；`strong` 16/650、`hint` 11px、错误引用 10px `--muted`）；检查条 `.refresh-strip` 11px、`--card` 底、radius 12、padding 8px 12px；骨架高 64px、圆角 12。分组标题 `.settings-group-head` 保持 11px/600 大写 Signal（不回退 400）。
+- 卡片语言（方案 b：跟 Settings）：请求入口 `.request-banner` 保留卡片按钮形态（`border: 1px solid --line`、radius 14、`--card` 底、padding 12px 14px；`strong` 13px/650；`Review ›` 用 `--ice`）；错误态 `.chats-error` 改 Settings 卡片（`border: 1px solid --line`、radius 14、`--card` 底、padding 16px；`strong` 16/650、`hint` 11px、错误引用 10px `--muted`）；检查条 `.refresh-strip` 11px、`--card` 底、radius 12、padding 8px 12px；骨架高 64px、圆角 12。分组标题 `.settings-group-head` 为 12.5px/600 大写 Signal（不回退 400）；Settings 列表行主字 16px/600、右侧值 `.settings-value` 14px；行内距 16px、行 gap 14px、卡片间距 18px、分组标题下留白 10px。
 
 ### 2.12 头像与昵称显示（独立事项）
 
@@ -1249,9 +1249,9 @@
 
 | 项 | 裁定 |
 |---|---|
-| Chats 行名称 | **13px/600** `--ice`（与 Settings 行主字 13px 同级，靠 600 字重维持会话列表层级）；未读行 700；预览 12px（未读 `--ice`）；时间 11px muted 右对齐；头像 40px；空态正文 14px muted |
+| Chats 行名称 | **13px/600** `--ice`（低于 Settings 行主字 16px/600）；未读行 700；预览 12px（未读 `--ice`）；时间 11px muted 右对齐；头像 40px；空态正文 14px muted |
 | Pending 徽标 | **Signal 青绿状态色**（`--signal` 字 + `--signal-dim` 底 + `rgba(94,234,212,.42)` 边），非中性 muted、非 Brass；弱于实心青绿未读数字，与中性 `Request expired` 区分；Brass 仅会员相关 |
-| 轨道与间距（P1-1 / P1-4） | `.chats` 纵向 flex + gap 12，清重复规则与 `.settings` 死 gap；页头/内容统一 16px 同轨；行全宽、内距 16、分隔线通栏、去首行顶线；`.field label` 全局 12px；`.tab-label` 统一 11px；`.settings-group-head` 保持 600 |
+| 轨道与间距（P1-1 / P1-4） | `.chats` 纵向 flex + gap 12，清重复规则与 `.settings` 死 gap；页头/内容统一 16px 同轨；行全宽、内距 16、分隔线通栏、去首行顶线；`.field label` 全局 12px；`.tab-label` 统一 11px；`.settings-group-head` 12.5px/600；Settings 行主字 16px/600、`.settings-value` 14px、行 padding 16px、gap 14px、卡片间距 18px |
 | 请求条 / 错误态（P1-5） | **方案 (b) Settings 卡片语言**：request-banner / chats-error / refresh-strip 统一 `--line` 描边、`--card` 底与 14/12 圆角；`Review ›` 提亮为 `--ice`；同步更新原型与文档 |
 | New chat 结构 | **两步向导 Find address → Send message** + Step 1 底部 `Share your address` 并行替代块（divider → prompt → hint → 描边胶囊按钮）；**方案 B（原单页）不采纳**；不设第三页 |
 | 步骤与禁用原因 | 顶部 2 步进度条、字段可见 `Required`、CTA 下方 18px 固定提示槽（空地址 / 空消息文案，满足后隐藏保留槽位）；错误就近同槽替换、`role="alert"`；Change / 返回 step-aware；Scan 回填留 Step 1 不自动前进 |

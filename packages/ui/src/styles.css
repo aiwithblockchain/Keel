@@ -1402,7 +1402,7 @@ html.keel-keyboard-open .content.new-chat {
   border-radius: 14px;
   background: var(--surface);
   overflow: hidden;
-  margin-bottom: 14px;
+  margin-bottom: 18px;
 }
 
 .settings-row {
@@ -1410,8 +1410,8 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 13px 14px;
+  gap: 14px;
+  padding: 16px 16px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -1480,13 +1480,14 @@ html.keel-keyboard-open .content.new-chat {
 .settings-row > span:first-child {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 13px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .settings-value {
   flex: 0 0 auto;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 14px;
   text-align: right;
   max-width: 150px;
   overflow: hidden;
@@ -1543,7 +1544,7 @@ html.keel-keyboard-open .content.new-chat {
 .settings-chevron {
   flex: 0 0 auto;
   color: var(--accent-ink);
-  font-size: 11px;
+  font-size: 20px;
   line-height: 1;
   text-align: right;
 }
@@ -1560,7 +1561,7 @@ html.keel-keyboard-open .content.new-chat {
 .account-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
 }
 
 /* The page gap already spaces the cards. */
@@ -1687,11 +1688,11 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 15px;
+  padding: 16px;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--surface);
-  margin-bottom: 14px;
+  margin-bottom: 18px;
 }
 
 .settings-account-main {
@@ -1767,9 +1768,9 @@ html.keel-keyboard-open .content.new-chat {
 
 .settings-group-head {
   margin: 0;
-  padding: 0 4px 8px;
+  padding: 0 4px 10px;
   color: var(--accent-ink);
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -1789,7 +1790,7 @@ html.keel-keyboard-open .content.new-chat {
 
 /* Inside a group card the inline editor keeps its own gutter. */
 .settings-card .settings-password {
-  padding: 12px 14px 14px;
+  padding: 12px 16px 16px;
 }
 
 /* A full-width control between rows fills the card edge to edge. */
@@ -2189,12 +2190,12 @@ html.keel-platform-android .account-gate .settings-actions button {
   display: flex;
   flex-direction: column;
   gap: 0;
-  margin-top: 14px;
+  margin-top: 18px;
 }
 
 .storage-section h2 {
   margin: 0;
-  padding: 0 4px 8px;
+  padding: 0 4px 10px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.12em;
@@ -2223,11 +2224,11 @@ html.keel-platform-android .account-gate .settings-actions button {
 }
 
 .settings-card .storage-sub {
-  padding: 0 14px;
+  padding: 0 16px;
 }
 
 .storage-seg-card {
-  padding: 12px 14px;
+  padding: 12px 16px;
 }
 
 .storage-section .hint {
@@ -2440,8 +2441,8 @@ button.perm-row:focus-visible {
 }
 
 .perm-chevron > svg {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
 }
 
 .perm-row.pulse {
