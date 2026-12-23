@@ -6779,7 +6779,7 @@ html.keel-platform-android .chats-delete-confirm {
   min-height: 48px;
 }
 
-.chats-list:focus-visible {
+.content.chats:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }

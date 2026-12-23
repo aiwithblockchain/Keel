@@ -128,6 +128,13 @@ mod test_capture {
     }
 }
 
+/// Test-only capture of lines written through [`log_line`] on the calling
+/// thread. Used by other shell modules to assert diagnostics stay redacted.
+#[cfg(test)]
+pub(crate) fn capture_test_lines<R>(run: impl FnOnce() -> R) -> (R, Vec<String>) {
+    test_capture::capture(run)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

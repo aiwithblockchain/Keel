@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import type {
@@ -935,6 +935,80 @@ test("PUSH_UNAVAILABLE falls back to requestPermission notifications and respect
   }
 });
 
+test("PUSH_UNAVAILABLE fallback failure does not trigger a second notification request", async () => {
+  const h = createHarness();
+  h.control.setPushEnabledImpl = async () => {
+    h.control.push = push({ permission: "granted" });
+    return {
+      ok: false,
+      denied: false,
+      code: "NOTIFICATION_REQUEST_FAILED",
+    };
+  };
+  await h.setup.setupStart();
+  await flush();
+  assert.equal(h.setup.getView().stage, "done");
+  assert.deepEqual(h.calls.setPushEnabled, [true]);
+  assert.deepEqual(h.calls.requestPermission, []);
+  assert.equal(h.calls.readPushStatus, 2);
+  assert.equal(h.promptState.strongShown, true);
+  assert.equal(h.guideStore.read()?.state, "completed");
+});
+
+test("notify TIMEOUT outcomes re-read push status before resolving", async () => {
+  for (const status of ["granted", "denied"] as const) {
+    const h = createHarness();
+    h.control.setPushEnabledImpl = async () => {
+      h.control.push = push({ permission: status });
+      return { ok: false, denied: false, code: "PROMPT_TIMEOUT" };
+    };
+    await h.setup.setupStart();
+    await flush();
+    assert.equal(h.setup.getView().stage, "done", status);
+    assert.equal(h.calls.readPushStatus, 2, status);
+    assert.equal(h.calls.promptWrites.length, 1, status);
+    if (status === "granted") {
+      assert.equal(h.promptState.strongShown, true, status);
+      assert.equal(h.promptState.ignores, 0, status);
+    } else {
+      assert.equal(h.promptState.strongShown, false, status);
+      assert.equal(h.promptState.ignores, 0, status);
+    }
+  }
+});
+
+test("notifyResolved is a public event that resolves notify once and ignores late outcomes", async () => {
+  for (const source of ["probe1Ok", "probe1Fail"] as const) {
+    const h = createHarness();
+    h.control.probe = async () => source === "probe1Ok";
+    const gate = deferred<PushPromptActionOutcome>();
+    h.control.setPushEnabledImpl = () => gate.promise;
+    await h.setup.setupStart();
+    await flush();
+    assert.equal(h.setup.getView().stage, "notify", source);
+    assert.equal(h.setup.getView().notifySource, source);
+    await h.setup.dispatch({
+      type: "notifyResolved",
+      resolution: "granted",
+    });
+    const expected = source === "probe1Ok" ? "done" : "networkGuide";
+    assert.equal(h.setup.getView().stage, expected, source);
+    assert.equal(h.calls.probe, source === "probe1Ok" ? 1 : 2, source);
+    assert.equal(h.calls.promptWrites.length, 1, source);
+    assert.equal(h.promptState.strongShown, true, source);
+
+    gate.resolve({
+      ok: true,
+      denied: false,
+      state: push({ permission: "granted" }),
+    });
+    await flush();
+    assert.equal(h.setup.getView().stage, expected, source);
+    assert.equal(h.calls.probe, source === "probe1Ok" ? 1 : 2, source);
+    assert.equal(h.calls.promptWrites.length, 1, source);
+  }
+});
+
 test("without push controls automatic notification request uses the platform permission", async () => {
   const h = createHarness({
     pushControlsSupported: false,
@@ -1562,6 +1636,15 @@ test("source and integration wiring match the final permissions flow", () => {
   assert.match(setup, /notifySource: NotifySource \| null/);
   assert.match(setup, /notifySource: source/);
   assert.match(setup, /"probe1Ok" \| "probe1Fail"/);
+  assert.match(
+    setup,
+    /\| \{ type: "notifyResolved"; resolution: NotifyResolution \}/,
+  );
+  assert.match(setup, /case "notifyResolved":/);
+  assert.match(
+    setup,
+    /result\.resolution !== "unavailable" &&\s*result\.resolution !== "timeout"/,
+  );
   assert.ok(!setup.includes('stage: "permissions"'));
   assert.match(setup, /stage: "probe2"/);
   assert.match(setup, /finishNotificationPhase/);
@@ -1631,19 +1714,13 @@ test("source and integration wiring match the final permissions flow", () => {
   assert.ok(styles.includes(".perm-row.network-row"));
 
   // No forbidden old permission/network remnants anywhere in UI source.
-  for (const file of [
-    "Onboarding.tsx",
-    "KeelApp.tsx",
-    "SettingsScreen.tsx",
-    "ChatScreen.tsx",
-    "permissionCenter.ts",
-    "permissionSetup.ts",
-    "PermissionSetup.tsx",
-    "permissionGuideStore.ts",
-    "networkPermission.ts",
-    "i18n.ts",
-    "devAdapter.ts",
-  ]) {
+  const sourceRoot = new URL("../src/", import.meta.url);
+  const sourceFiles = readdirSync(sourceRoot, { recursive: true })
+    .map(String)
+    .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+    .sort();
+  assert.ok(sourceFiles.length > 11);
+  for (const file of sourceFiles) {
     const text = ui(file);
     assert.ok(
       !text.includes('getPermission("cellularData")'),

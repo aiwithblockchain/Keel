@@ -20,6 +20,7 @@ import {
   groupConversations,
   markConversationUnread,
   pinConversation,
+  shouldRestoreFoldExpansion,
   totalUnread,
 } from "../src/chats.ts";
 import {
@@ -49,8 +50,10 @@ import { STRINGS } from "../src/i18n.ts";
 import type { MediaAdapter } from "../src/media.ts";
 import { SendQueue } from "../src/sendQueue.ts";
 import {
+  beginDeleteCleanupForAddress,
   clearOutboxForAddress,
   createOutboxStubAdapter,
+  finishDeleteCleanupForAddress,
   getOutboxQueue,
   registerAddressDraftClearer,
 } from "../src/sharedQueue.ts";
@@ -725,6 +728,98 @@ test("SendQueue ignores late failed/expired replies with an id after clearFor", 
   }
 });
 
+test("SendQueue.takeFor restores a cleared peer with fresh ids and ignores stale replies", async () => {
+  const accepted: string[] = [];
+  const pending: ((value: MessageSendResponse) => void)[] = [];
+  let sends = 0;
+  const { adapter } = createOutboxStubAdapter();
+  const queue = new SendQueue(
+    adapter,
+    { onAccepted: (to) => accepted.push(to) },
+    {
+      now: () => 2_000,
+      newId: () => `restore-${++sends}`,
+      sendText: () =>
+        new Promise<MessageSendResponse>((resolve) => {
+          pending.push((value) => resolve(value));
+        }),
+    },
+  );
+  const original = queue.enqueueText({ to: "alice", text: "restore me" });
+  await flush();
+  assert.equal(pending.length, 1);
+  const snapshot = queue.takeFor("alice");
+  assert.ok(snapshot);
+  assert.deepEqual(queue.itemsFor("alice"), []);
+
+  queue.restoreSnapshot(snapshot);
+  await flush();
+  const restored = queue.itemsFor("alice");
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].text, "restore me");
+  assert.equal(restored[0].clientId, original.clientId);
+  assert.notEqual(restored[0].id, original.id);
+  assert.equal(restored[0].state, "sending");
+  assert.equal(pending.length, 2);
+
+  pending[0]({ id: "stale-row", status: "sent" });
+  await flush();
+  assert.deepEqual(accepted, [], "old task reply must be ignored");
+  assert.equal(queue.itemsFor("alice")[0].state, "sending");
+  pending[1]({ id: "new-row", status: "sent" });
+  await flush();
+  assert.deepEqual(accepted, ["alice"]);
+  await queue.abortAll("logout");
+});
+
+test("SendQueue.retryPersisted ignores a failure after clearFor during the retry wait", async () => {
+  const accepted: string[] = [];
+  const notifications: string[] = [];
+  const pending: ((value: MessageSendResponse) => void)[] = [];
+  let resolveRetry!: (value: { id: string; status: "failed" }) => void;
+  let sends = 0;
+  const { adapter } = createOutboxStubAdapter();
+  const queue = new SendQueue(
+    adapter,
+    {
+      onAccepted: (to) => accepted.push(to),
+      onItemsChanged: (to) => notifications.push(to),
+    },
+    {
+      now: () => 3_000,
+      newId: () => `retry-${++sends}`,
+      sendText: () =>
+        new Promise<MessageSendResponse>((resolve) => {
+          pending.push((value) => resolve(value));
+        }),
+      retryStored: () =>
+        new Promise((resolve) => {
+          resolveRetry = resolve;
+        }),
+    },
+  );
+  const item = queue.enqueueText({ to: "alice", text: "retry later" });
+  await flush();
+  pending[0]({ id: "", status: "failed" });
+  await flush();
+  await queue.retry(item.id);
+  await flush();
+  pending[1]({ id: "row-1", status: "failed" });
+  await flush();
+  assert.equal(queue.itemsFor("alice").length, 1);
+
+  queue.clearFor("alice");
+  notifications.length = 0;
+  accepted.length = 0;
+  resolveRetry({ id: "row-1", status: "failed" });
+  await flush();
+  await flush();
+  assert.deepEqual(queue.itemsFor("alice"), []);
+  assert.deepEqual(notifications, []);
+  assert.deepEqual(accepted, []);
+  await queue.abortAll("logout");
+});
+
 test("chatsPhaseForCount moves between ready and empty and preserves loader phases", () => {
   assert.equal(chatsPhaseForCount("ready", 2), "ready");
   assert.equal(chatsPhaseForCount("ready", 1), "ready");
@@ -764,6 +859,40 @@ test("local delete reconciles phase on optimistic removal and rollback", () => {
   );
 });
 
+test("folded expansion rollback is gated by the capture-time group", () => {
+  assert.equal(
+    shouldRestoreFoldExpansion(true, row("kl1folded", { folded: true })),
+    true,
+  );
+  assert.equal(
+    shouldRestoreFoldExpansion(false, row("kl1folded", { folded: true })),
+    false,
+  );
+  assert.equal(shouldRestoreFoldExpansion(true, row("kl1normal")), false);
+  assert.equal(
+    shouldRestoreFoldExpansion(
+      true,
+      row("kl1pinned", { folded: true, pinned: true }),
+    ),
+    false,
+  );
+  const actionStart = chatsScreen.indexOf("async function performConversationAction");
+  const actionEnd = chatsScreen.indexOf("function handleRowAction", actionStart);
+  const actionBlock = chatsScreen.slice(actionStart, actionEnd);
+  assert.match(actionBlock, /const wasFoldedExpanded = expandedFolded;/);
+  assert.match(
+    actionBlock,
+    /shouldRestoreFoldExpansion\(wasFoldedExpanded, conversation\)[\s\S]{0,80}setExpandedFolded\(true\)/,
+  );
+  const deleteStart = chatsScreen.indexOf("function confirmLocalDelete()");
+  const deleteEnd = chatsScreen.indexOf("function openConversation(", deleteStart);
+  const deleteBlock = chatsScreen.slice(deleteStart, deleteEnd);
+  assert.match(
+    deleteBlock,
+    /shouldRestoreFoldExpansion\(wasFoldedExpanded, snapshot\)[\s\S]{0,80}setExpandedFolded\(true\)/,
+  );
+});
+
 test("clearOutboxForAddress clears the shared queue and mounted page drafts", async () => {
   const { adapter } = createOutboxStubAdapter();
   const queue = getOutboxQueue({
@@ -799,6 +928,62 @@ test("clearOutboxForAddress clears the shared queue and mounted page drafts", as
   }
 });
 
+test("delete cleanup snapshots drafts and restores outbox on failure", async () => {
+  const { adapter } = createOutboxStubAdapter();
+  const queue = getOutboxQueue({
+    media: adapter,
+    sendText: () => new Promise(() => {}),
+  });
+  queue.pause("network");
+  try {
+    queue.enqueueText({ to: "alice", text: "keep alice" });
+    queue.enqueueText({ to: "bob", text: "keep bob" });
+    const oldId = queue.itemsFor("alice")[0].id;
+    let clearerCalls = 0;
+    let state = { revision: 2, nonEmpty: true };
+    const stop = registerAddressDraftClearer(
+      "alice",
+      () => {
+        clearerCalls += 1;
+      },
+      () => ({ ...state }),
+    );
+    const failed = beginDeleteCleanupForAddress("alice");
+    assert.deepEqual(queue.itemsFor("alice"), []);
+    assert.equal(queue.itemsFor("bob").length, 1);
+    assert.equal(clearerCalls, 0);
+    finishDeleteCleanupForAddress(failed, false);
+    assert.equal(clearerCalls, 0, "failure preserves the draft");
+    const restored = queue.itemsFor("alice");
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].text, "keep alice");
+    assert.notEqual(restored[0].id, oldId);
+    assert.equal(queue.itemsFor("bob").length, 1);
+
+    const changed = beginDeleteCleanupForAddress("alice");
+    state = { revision: 3, nonEmpty: true };
+    finishDeleteCleanupForAddress(changed, true);
+    assert.equal(clearerCalls, 0, "a changed draft is preserved");
+    assert.deepEqual(queue.itemsFor("alice"), []);
+
+    state = { revision: 4, nonEmpty: false };
+    const empty = beginDeleteCleanupForAddress("alice");
+    finishDeleteCleanupForAddress(empty, true);
+    assert.equal(clearerCalls, 0, "an empty begin-time draft is not cleared");
+
+    queue.enqueueText({ to: "alice", text: "clear me" });
+    state = { revision: 5, nonEmpty: true };
+    const unchanged = beginDeleteCleanupForAddress("alice");
+    finishDeleteCleanupForAddress(unchanged, true);
+    assert.equal(clearerCalls, 1, "unchanged non-empty draft is cleared");
+    assert.deepEqual(queue.itemsFor("alice"), []);
+    stop();
+  } finally {
+    queue.resume("network");
+    await queue.abortAll("logout");
+  }
+});
+
 test("ChatScreen registers a draft clearer that resets draft, voice, media and session", () => {
   assert.match(
     chatScreen,
@@ -815,6 +1000,12 @@ test("ChatScreen registers a draft clearer that resets draft, voice, media and s
   assert.match(chatScreen, /void session\?\.cancelRecording\(\);/);
   assert.match(chatScreen, /setRecording\(null\);/);
   assert.match(chatScreen, /setPickingImages\(false\);/);
+  assert.match(chatScreen, /const draftClearRevisionRef = useRef\(0\);/);
+  assert.match(chatScreen, /draftClearRevisionRef\.current \+= 1;/);
+  assert.match(
+    chatScreen,
+    /revision: draftClearRevisionRef\.current,\s*nonEmpty: draftClearNonEmptyRef\.current,/,
+  );
   assert.match(sharedQueue, /shared\?\.clearFor\(address\)/);
   assert.match(sendQueue, /clearFor\(to: string\): void \{/);
 });
@@ -847,7 +1038,11 @@ test("swipe tray exposes four ordered actions with closed-state inert/tab guards
   assert.match(row, /addEventListener\("pointerdown", cancelForExtraPointer, true\)/);
   assert.match(
     row,
-    /const cancelActiveGesture = \(\) => \{[\s\S]{0,500}onOpenChange\(conversation\.address, false\);/,
+    /const cancelForExtraTouch = \(event: TouchEvent\) => \{[\s\S]{0,180}gesture\.pointerId >= 0[\s\S]{0,80}event\.touches\.length <= 1[\s\S]{0,160}armClickSuppression\(\);\s*cancelActiveGesture\(\);/,
+  );
+  assert.match(
+    row,
+    /const cancelActiveGesture = \(\) => \{[\s\S]{0,500}onOpenChangeRef\.current\(addressRef\.current, false\);/,
   );
   assert.match(
     row,
@@ -862,6 +1057,84 @@ test("swipe tray exposes four ordered actions with closed-state inert/tab guards
     /onAction\(/,
     "a completed swipe only opens/closes; it never triggers an action",
   );
+});
+
+test("swipe cancel states suppress clicks and touch fallback is non-passive", () => {
+  const moveStart = swipeRow.indexOf("function updateGesture");
+  const moveEnd = swipeRow.indexOf("function finishGesture", moveStart);
+  const move = swipeRow.slice(moveStart, moveEnd);
+  assert.match(move, /gesture\.moved = true;/);
+  assert.match(
+    move,
+    /if \(!canStartSwipe\(gesture\.startX, viewportWidth\)\) \{\s*armClickSuppression\(\);\s*gesture\.mode = "cancel";\s*return false;/,
+  );
+  assert.match(
+    move,
+    /if \(locked !== "horizontal"\) \{\s*armClickSuppression\(\);\s*gesture\.mode = "cancel";\s*return false;/,
+  );
+  const finish = swipeRow.slice(
+    moveEnd,
+    swipeRow.indexOf("useEffect(() => {", moveEnd),
+  );
+  assert.match(
+    finish,
+    /if \(longPressTriggered\.current \|\| suppressClick\.current \|\| gesture\.moved\) \{\s*armClickSuppression\(\);/,
+  );
+  assert.match(
+    swipeRow,
+    /if \(gesture\.moved\) \{\s*armClickSuppression\(\);\s*\}\s*clearLongPress\(\);/,
+  );
+  assert.match(swipeRow, /moved: false,/);
+
+  // WKWebView fallback: native non-passive touch listeners share the same
+  // gesture engine; pointer capture stays pointer-only.
+  assert.match(
+    swipeRow,
+    /surface\.addEventListener\("touchstart", onTouchStart, \{ passive: true \}\)/,
+  );
+  assert.match(
+    swipeRow,
+    /surface\.addEventListener\("touchmove", onTouchMove, \{ passive: false \}\)/,
+  );
+  assert.match(
+    swipeRow,
+    /surface\.addEventListener\("touchend", onTouchEnd, \{ passive: true \}\)/,
+  );
+  assert.match(
+    swipeRow,
+    /surface\.addEventListener\("touchcancel", onTouchCancel, \{ passive: true \}\)/,
+  );
+  assert.match(
+    swipeRow,
+    /if \(gestureRef\.current \|\| event\.touches\.length !== 1\) \{\s*return;/,
+  );
+  assert.match(
+    swipeRow,
+    /window\.addEventListener\("touchstart", cancelForExtraTouch, \{\s*capture: true,\s*passive: true,\s*\}\)/,
+  );
+  assert.match(
+    swipeRow,
+    /window\.removeEventListener\("touchstart", cancelForExtraTouch, true\)/,
+  );
+  assert.match(swipeRow, /if \(!gesture \|\| gesture\.pointerId >= 0\) \{\s*return;/);
+  assert.match(
+    swipeRow,
+    /if \(pointerId >= 0\) \{[\s\S]{0,120}setPointerCapture/,
+  );
+  assert.match(
+    swipeRow,
+    /updateGesture\(gesture\.pointerId, touch\.clientX, touch\.clientY\) &&\s*event\.cancelable/,
+  );
+});
+
+test("Chats focus fallback targets the focusable content container", () => {
+  assert.ok(!styles.includes(".chats-list:focus-visible"));
+  assert.match(styles, /\.content\.chats:focus-visible \{\s*outline: 2px solid var\(--focus-ring\);/);
+  assert.match(
+    chatsScreen,
+    /className="content chats"[\s\S]{0,180}tabIndex=\{-1\}/,
+  );
+  assert.match(chatsScreen, /listRef\.current\?\.focus\(\);/);
 });
 
 test("action sheet and delete confirmation keep focus, trap and danger semantics", () => {
@@ -934,11 +1207,37 @@ test("ChatsScreen wires grouping, folded header, modal states and delete cleanup
   assert.match(confirm, /await enqueueAddressCommand\(key, \(\) =>\s*localDeleteCommand\(snapshot\.address\)/);
   assert.match(
     confirm,
-    /await enqueueAddressCommand[\s\S]*?clearOutboxForAddress\(snapshot\.address\);[\s\S]*?showActionToast\(t\.chats\.deletedToast\)/,
+    /await enqueueAddressCommand[\s\S]*?finishDeleteCleanupForAddress\(deleteCleanup, true\);[\s\S]*?showActionToast\(t\.chats\.deletedToast\)/,
   );
   assert.match(
     confirm,
-    /catch \{[\s\S]*?restored\.splice\(Math\.min\(index, restored\.length\), 0, snapshot\);[\s\S]*?setExpandedFolded\(true\);[\s\S]*?showActionToast\(t\.chats\.deleteFailed\)/,
+    /let pendingCleanup: ReturnType<[\s\S]*?> \| null = null;/,
+  );
+  assert.match(
+    confirm,
+    /try \{\s*const deleteCleanup = beginDeleteCleanupForAddress\(snapshot\.address\);\s*pendingCleanup = deleteCleanup;\s*await enqueueAddressCommand/,
+  );
+  assert.equal(
+    confirm.match(/discardDeleteCleanupForAddress\(deleteCleanup\);/g)?.length,
+    1,
+    "success epoch-mismatch early exit releases the cleanup hold",
+  );
+  assert.match(
+    confirm,
+    /catch \{[\s\S]*?if \(actionsEpochRef\.current !== epoch\) \{\s*if \(pendingCleanup\) \{\s*discardDeleteCleanupForAddress\(pendingCleanup\);\s*\}\s*return;\s*\}\s*if \(pendingCleanup\) \{\s*finishDeleteCleanupForAddress\(pendingCleanup, false\);\s*\}/,
+    "failure epoch-mismatch and begin-throw paths release/restore cleanly",
+  );
+  assert.match(
+    confirm,
+    /finishDeleteCleanupForAddress\(deleteCleanup, true\);[\s\S]*?showActionToast\(t\.chats\.deletedToast\)/,
+  );
+  assert.match(
+    chatsScreen,
+    /discardDeleteCleanupForAddress,\s*finishDeleteCleanupForAddress,/,
+  );
+  assert.match(
+    confirm,
+    /catch \{[\s\S]*?if \(pendingCleanup\) \{\s*finishDeleteCleanupForAddress\(pendingCleanup, false\);\s*\}[\s\S]*?restored\.splice\(Math\.min\(index, restored\.length\), 0, snapshot\);[\s\S]*?setExpandedFolded\(true\);[\s\S]*?showActionToast\(t\.chats\.deleteFailed\)/,
   );
   assert.match(confirm, /const wasFoldedExpanded = expandedFolded;/);
 

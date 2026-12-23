@@ -599,7 +599,7 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   );
   assert.match(
     keelFallback,
-    /try \{\s*requested = await platform\.requestPermission\("notifications"\);\s*\} catch \{\s*return \{ ok: false, denied: false, code \};\s*\}/,
+    /try \{\s*requested = await platform\.requestPermission\("notifications"\);\s*\} catch \{[\s\S]*?code: "NOTIFICATION_REQUEST_FAILED",\s*\}/,
   );
   assert.match(keelFallback, /const refreshed = await refreshPushStatus\(\);/);
   assert.match(keelFallback, /fallbackNotificationPermission\(requested, refreshed\)/);
@@ -1042,10 +1042,7 @@ test("NOTIFICATION_DENIED re-reads authoritative state and never flips intent/to
 
   const keel = source("../src/KeelApp.tsx");
   const deniedStart = keel.indexOf('if (code === "NOTIFICATION_DENIED") {');
-  const deniedEnd = keel.indexOf(
-    'return { ok: false, denied: false, code };',
-    deniedStart,
-  );
+  const deniedEnd = keel.indexOf("enabled === true &&", deniedStart);
   assert.ok(deniedStart > 0 && deniedEnd > deniedStart);
   const deniedBlock = keel.slice(deniedStart, deniedEnd);
   assert.match(deniedBlock, /resolveDeniedPushState\(\{/);

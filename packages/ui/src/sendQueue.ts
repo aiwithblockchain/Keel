@@ -75,6 +75,11 @@ export interface OutboxItem {
   seq: number;
 }
 
+export interface SendQueueClearSnapshot {
+  items: OutboxItem[];
+  converted: Array<{ itemId: string; image: ConvertedImage }>;
+}
+
 export interface SendQueueOptions {
   /**
    * Media slots (images + voice together), default 2, capped at 2. Any
@@ -192,6 +197,8 @@ export class SendQueue {
   private wasBusy = false;
   private idleScheduled = false;
   private idleCleaned = false;
+  private readonly idleHolds = new Set<symbol>();
+  private resetEpoch = 0;
 
   constructor(
     adapter: MediaAdapter,
@@ -463,16 +470,120 @@ export class SendQueue {
   /**
    * Local chat deletion: drops every queued/failed item for one peer without
    * touching other conversations. In-flight late responses are ignored by
-   * their existing item-membership guards.
+   * their item-membership guards.
    */
   clearFor(to: string): void {
+    this.snapshotAndClearFor(to);
+  }
+
+  /**
+   * Begins one local-delete cleanup: removes this peer's queued items and
+   * returns a snapshot that can restore them if the kernel delete fails.
+   */
+  takeFor(to: string): SendQueueClearSnapshot | null {
+    return this.snapshotAndClearFor(to);
+  }
+
+  /**
+   * Monotonic reset generation. Local-delete snapshots record this when begun
+   * and must not restore/clear after abortAll/dropAll changed it.
+   */
+  cleanupGeneration(): number {
+    return this.resetEpoch;
+  }
+
+  /**
+   * Holds temp cleanup and idle callbacks while a local-delete snapshot is
+   * pending. The queue may empty meanwhile, but cleanupTemp, onAllIdle and
+   * whenAllIdle wait for the returned idempotent release; failure restores
+   * the snapshot before releasing, success clears drafts before releasing.
+   */
+  holdIdleCleanup(): () => void {
+    const token = Symbol("idle-hold");
+    this.idleHolds.add(token);
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      if (!this.idleHolds.delete(token)) {
+        return;
+      }
+      if (this.idleHolds.size === 0) {
+        // The held deletion cycle owns a fresh idle evaluation: cleanupTemp
+        // may run once if the queue is empty when the gate lifts.
+        this.idleCleaned = false;
+        this.maybeIdle();
+      }
+    };
+  }
+
+  /** Restores a failed local-delete snapshot with fresh local ids. */
+  restoreSnapshot(snapshot: SendQueueClearSnapshot): void {
+    if (snapshot.items.length === 0) {
+      return;
+    }
+    const idMap = new Map<string, string>();
+    const restored: OutboxItem[] = [];
+    for (const item of snapshot.items) {
+      const nextId = `q-${++this.seqCounter}`;
+      idMap.set(item.id, nextId);
+      const next: OutboxItem = {
+        ...item,
+        id: nextId,
+        source: item.source ? { ...item.source } : null,
+        taskId: null,
+      };
+      this.items.set(nextId, next);
+      restored.push(next);
+    }
+    for (const entry of snapshot.converted) {
+      const nextId = idMap.get(entry.itemId);
+      if (nextId) {
+        this.converted.set(nextId, { ...entry.image });
+      }
+    }
+    const peers = new Set(restored.map((item) => item.to));
+    this.wasBusy = true;
+    for (const peer of peers) {
+      this.notify(peer);
+    }
+    this.pump();
+    this.maybeIdle();
+  }
+
+  private snapshotAndClearFor(
+    to: string,
+  ): SendQueueClearSnapshot | null {
     const target = to.toLowerCase();
     const matches = [...this.items.values()].filter(
       (item) => item.to.toLowerCase() === target,
     );
     if (matches.length === 0) {
-      return;
+      return null;
     }
+    const snapshot: SendQueueClearSnapshot = {
+      items: matches.map((item) => {
+        const active =
+          item.state === "sending" ||
+          item.state === "encrypting" ||
+          item.state === "uploading";
+        return {
+          ...item,
+          source: item.source ? { ...item.source } : null,
+          state: active ? "waiting" : item.state,
+          stage: null,
+          progress: active ? null : item.progress,
+          errorCode: active ? null : item.errorCode,
+          taskId: null,
+        };
+      }),
+      converted: matches.flatMap((item) => {
+        const image = this.converted.get(item.id);
+        return image ? [{ itemId: item.id, image: { ...image } }] : [];
+      }),
+    };
     const peers = new Set(matches.map((item) => item.to));
     const taskIds = matches
       .map((item) => item.taskId)
@@ -491,10 +602,12 @@ export class SendQueue {
     this.pump();
     this.maybeIdle();
     void Promise.all(cancels);
+    return snapshot;
   }
 
   /** Discards every item, pause reason and capture without sending anything. */
   dropAll(): void {
+    this.resetEpoch += 1;
     const cancels: Promise<void>[] = [];
     const touched = new Set<string>();
     for (const item of [...this.items.values()]) {
@@ -506,6 +619,7 @@ export class SendQueue {
     }
     this.pausedReasons.clear();
     this.lockIdentity = undefined;
+    this.idleHolds.clear();
     this.notifyPaused();
     for (const to of touched) {
       this.notify(to);
@@ -576,8 +690,10 @@ export class SendQueue {
 
   /** Locks the vault or logs out: in-flight sends are cancelled and dropped. */
   async abortAll(reason: "lock" | "logout" | "startup"): Promise<void> {
+    this.resetEpoch += 1;
     this.pausedReasons.clear();
     this.lockIdentity = undefined;
+    this.idleHolds.clear();
     this.notifyPaused();
     const cancels: Promise<void>[] = [];
     const touched = new Set<string>();
@@ -940,12 +1056,18 @@ export class SendQueue {
     item: OutboxItem,
     rowId: string,
   ): Promise<void> {
+    if (!this.items.has(item.id)) {
+      return;
+    }
     if (!this.retryStored) {
       this.fail(item, "INTERNAL");
       return;
     }
     try {
       const response = await this.retryStored(rowId);
+      if (!this.items.has(item.id)) {
+        return;
+      }
       if (
         response.status === "sent" ||
         response.status === "delivered" ||
@@ -956,6 +1078,9 @@ export class SendQueue {
         this.fail(item, "SEND_FAILED");
       }
     } catch (failure) {
+      if (!this.items.has(item.id)) {
+        return;
+      }
       this.handleSendError(item, mediaErrorCode(failure));
     } finally {
       this.pump();
@@ -1078,6 +1203,9 @@ export class SendQueue {
       this.idleCleaned = false;
       return;
     }
+    if (this.idleHolds.size > 0) {
+      return;
+    }
     if (this.idleScheduled) {
       return;
     }
@@ -1086,6 +1214,9 @@ export class SendQueue {
       this.idleScheduled = false;
       if (this.items.size > 0 || this.draftActive()) {
         this.idleCleaned = false;
+        return;
+      }
+      if (this.idleHolds.size > 0) {
         return;
       }
       if (this.wasBusy) {

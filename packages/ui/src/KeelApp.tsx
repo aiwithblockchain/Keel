@@ -750,7 +750,13 @@ export function KeelApp({
         try {
           requested = await platform.requestPermission("notifications");
         } catch {
-          return { ok: false, denied: false, code };
+          // The fallback request was already attempted; do not let the
+          // original PUSH_UNAVAILABLE code trigger a second request.
+          return {
+            ok: false,
+            denied: false,
+            code: "NOTIFICATION_REQUEST_FAILED",
+          };
         }
         const refreshed = await refreshPushStatus();
         const permission = fallbackNotificationPermission(requested, refreshed);

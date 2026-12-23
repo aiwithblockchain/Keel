@@ -144,7 +144,7 @@ test("missing capabilities degrade to speaker-only without route calls", async (
   await session.start();
   const snap = session.getSnapshot();
   assert.equal(snap.supported, false);
-  assert.equal(snap.formFactor, "desktop-web");
+  assert.equal(snap.formFactor, "tablet");
   assert.equal(snap.hasEarpiece, false);
   assert.equal(snap.hasProximity, false);
   assert.equal(snap.external, "none");
@@ -166,6 +166,10 @@ test("Android without voice routing plays on speaker with controls hidden", asyn
   await session.start();
   let snap = session.getSnapshot();
   assert.equal(snap.supported, false);
+  assert.equal(snap.formFactor, "handset");
+  assert.equal(snap.hasEarpiece, true);
+  assert.equal(snap.hasProximity, true);
+  assert.equal(snap.audible, true);
   assert.equal(snap.route, null);
   assert.equal(snap.toggleVisible, false);
   assert.equal(snap.proximityEnabled, false);
@@ -190,13 +194,162 @@ test("Android without voice routing plays on speaker with controls hidden", asyn
   assert.equal(fake.proximityCalls.length, 0);
 });
 
+test("supported=false keeps real capabilities and audibility updates without setRoute", async () => {
+  const fake = createFake({
+    kind: "android",
+    caps: {
+      supported: false,
+      formFactor: "handset",
+      hasEarpiece: true,
+      hasProximity: true,
+      external: "none",
+      audible: false,
+    },
+  });
+  const session = makeSession(fake);
+  await session.start();
+  let snap = session.getSnapshot();
+  assert.equal(snap.supported, false);
+  assert.equal(snap.formFactor, "handset");
+  assert.equal(snap.hasEarpiece, true);
+  assert.equal(snap.hasProximity, true);
+  assert.equal(snap.audible, false);
+  assert.equal(snap.mutedHintKey, "chat.voiceMutedHint");
+  assert.equal(snap.toggleVisible, false);
+  assert.equal(snap.proximityEnabled, false);
+  assert.deepEqual(await session.beginAttempt({ resume: false }), {
+    ok: false,
+    hintKey: "chat.voiceMutedHint",
+  });
+  assert.equal(fake.setCalls.length, 0);
+  assert.equal(fake.proximityCalls.length, 0);
+
+  fake.emit({ type: "audibility", audible: true });
+  snap = session.getSnapshot();
+  assert.equal(snap.audible, true);
+  assert.equal(snap.mutedHintKey, null);
+  assert.deepEqual(await session.beginAttempt({ resume: false }), {
+    ok: true,
+    route: "speaker",
+  });
+  session.markPlaying();
+  assert.equal(fake.setCalls.length, 0);
+  assert.equal(fake.proximityCalls.length, 0);
+
+  fake.emit({ type: "audibility", audible: false });
+  snap = session.getSnapshot();
+  assert.equal(snap.route, "speaker");
+  assert.equal(snap.mutedHintKey, "chat.voiceMutedHint");
+  assert.equal(snap.toggleVisible, false);
+  assert.equal(snap.proximityEnabled, false);
+  assert.equal(fake.setCalls.length, 0);
+  assert.equal(fake.proximityCalls.length, 0);
+
+  fake.emit({ type: "audibility", audible: true });
+  snap = session.getSnapshot();
+  assert.equal(snap.mutedHintKey, null);
+  assert.equal(snap.route, "speaker");
+});
+
+test("supported=false routes to external on connect and back to speaker on disconnect", async () => {
+  const fake = createFake({
+    kind: "android",
+    caps: {
+      supported: false,
+      formFactor: "tablet",
+      hasEarpiece: false,
+      hasProximity: false,
+      external: "none",
+      audible: true,
+    },
+  });
+  const session = makeSession(fake);
+  await session.start();
+  assert.deepEqual(await session.beginAttempt({ resume: false }), {
+    ok: true,
+    route: "speaker",
+  });
+  session.markPlaying();
+  assert.equal(fake.setCalls.length, 0);
+  assert.equal(fake.proximityCalls.length, 0);
+
+  fake.emit({ type: "externalRoute", external: "wired" });
+  fake.emit({ type: "routeApplied", route: "external", external: "wired" });
+  let snap = session.getSnapshot();
+  assert.equal(snap.external, "wired");
+  assert.equal(snap.route, "external");
+  assert.equal(snap.reportedRoute, "external");
+  assert.equal(snap.externalLineVisible, true);
+  assert.equal(snap.externalLineKey, "chat.playingThroughHeadphones");
+  assert.equal(snap.toggleVisible, false);
+  assert.equal(fake.setCalls.length, 0);
+  assert.equal(fake.proximityCalls.length, 0);
+
+  fake.emit({ type: "audibility", audible: false });
+  snap = session.getSnapshot();
+  assert.equal(snap.mutedHintKey, null);
+
+  fake.emit({ type: "externalRoute", external: "none" });
+  fake.emit({ type: "routeApplied", route: "speaker", external: "none" });
+  snap = session.getSnapshot();
+  assert.equal(snap.external, "none");
+  assert.equal(snap.route, "speaker");
+  assert.equal(snap.reportedRoute, "speaker");
+  assert.equal(snap.externalLineVisible, false);
+  assert.equal(snap.mutedHintKey, "chat.voiceMutedHint");
+  assert.equal(snap.toggleVisible, false);
+  assert.equal(fake.setCalls.length, 0);
+  assert.equal(fake.proximityCalls.length, 0);
+});
+
+test("malformed capabilities fall back to the safe unsupported default", async () => {
+  // The fallback snapshot reports tablet (formerly desktop-web); both behave
+  // speaker-only, so only this snapshot formFactor value changed.
+  const malformed = [
+    { supported: false, formFactor: "handset" },
+    { ...DEFAULT_CAPS, formFactor: "invalid" },
+    { ...DEFAULT_CAPS, external: "unknown" },
+    { ...DEFAULT_CAPS, supported: "false" },
+    { ...DEFAULT_CAPS, hasEarpiece: 1 },
+    { ...DEFAULT_CAPS, audible: "yes" },
+  ];
+  for (const raw of malformed) {
+    const fake = createFake({
+      capabilitiesImpl: async () =>
+        raw as unknown as VoiceRouteCapabilities,
+    });
+    const session = makeSession(fake);
+    await session.start();
+    const snap = session.getSnapshot();
+    assert.equal(snap.supported, false);
+    assert.equal(snap.formFactor, "tablet");
+    assert.equal(snap.hasEarpiece, false);
+    assert.equal(snap.hasProximity, false);
+    assert.equal(snap.external, "none");
+    assert.equal(snap.audible, true);
+    assert.deepEqual(await session.beginAttempt({ resume: false }), {
+      ok: true,
+      route: "speaker",
+    });
+    assert.equal(fake.setCalls.length, 0);
+    assert.equal(fake.proximityCalls.length, 0);
+    session.dispose();
+  }
+});
+
 test("capability failure falls back but still subscribes and unsubscribes", async () => {
   const fake = createFake({ caps: "reject" });
   const session = makeSession(fake);
   await session.start();
   assert.equal(fake.capabilitiesCalls, 1);
   assert.equal(fake.subscriptionCount, 1);
-  assert.equal(session.getSnapshot().supported, false);
+  const snap = session.getSnapshot();
+  assert.equal(snap.supported, false);
+  assert.equal(snap.formFactor, "tablet");
+  assert.equal(snap.hasEarpiece, false);
+  assert.equal(snap.hasProximity, false);
+  assert.equal(snap.external, "none");
+  assert.equal(snap.audible, true);
   session.dispose();
   assert.equal(fake.unsubscribed, 1);
   session.dispose();

@@ -105,16 +105,17 @@ export function showRouteToggle(env: VoiceRouteEnv): boolean {
   );
 }
 
-/** External-route status line is shown while audio is active on a handset
- *  with an earpiece and routed to a wired/Bluetooth/car device; devices
- *  without an earpiece show neither the toggle nor the status line. */
+/** External-route status line is shown while audio is active with external
+ *  audio routed; shells without route control still report real external
+ *  devices, while supported handset devices without an earpiece stay hidden. */
 export function showExternalRouteLine(env: VoiceRouteEnv): boolean {
-  return (
-    isActivePhase(env.phase) &&
-    env.formFactor === "handset" &&
-    env.hasEarpiece &&
-    env.external !== "none"
-  );
+  if (!isActivePhase(env.phase) || env.external === "none") {
+    return false;
+  }
+  if (!env.supported) {
+    return true;
+  }
+  return env.formFactor === "handset" && env.hasEarpiece;
 }
 
 export type ExternalRouteLineKey =
@@ -168,8 +169,10 @@ export function shouldEnableProximity(env: VoiceRouteEnv): boolean {
 
 /**
  * True when the active output is the speaker and the shell reports it muted,
- * or when a speaker-only device (tablet/desktop/no earpiece) is at idle cold
- * start and muted. Handset idle/paused states never show the hint.
+ * or when a speaker-only device is at idle cold start and muted. Devices
+ * without route control are speaker-only regardless of reported hardware, so
+ * their cold-start muted hint still appears without any setRoute call.
+ * Handset idle/paused states never show the hint.
  */
 export function isSpeakerMuted(env: VoiceRouteEnv): boolean {
   if (env.audible) {
@@ -180,7 +183,7 @@ export function isSpeakerMuted(env: VoiceRouteEnv): boolean {
   }
   if (
     env.phase === "idle" &&
-    (env.formFactor !== "handset" || !env.hasEarpiece)
+    (!env.supported || env.formFactor !== "handset" || !env.hasEarpiece)
   ) {
     return outputRoute(env) === "speaker";
   }

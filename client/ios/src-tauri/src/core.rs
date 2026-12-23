@@ -1118,6 +1118,9 @@ struct CoreInner {
     /// Test-only trace of force_invalidate_lock invocations.
     #[cfg(test)]
     force_invalidate_calls: Mutex<Vec<u16>>,
+    /// Test-only per-state count of accepted foreground replay requests.
+    #[cfg(test)]
+    replay_requests: AtomicU64,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -1278,6 +1281,8 @@ impl CoreState {
             ws_status_replays: Mutex::new(Vec::new()),
             #[cfg(test)]
             force_invalidate_calls: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            replay_requests: AtomicU64::new(0),
         });
         messaging_events.attach_boundary(&inner);
         let guard_inner = Arc::downgrade(&inner);
@@ -1688,11 +1693,42 @@ impl CoreState {
         self.inner.set_app_active(active);
     }
 
+    /// Applies the cold-launch UIKit active snapshot after observer
+    /// registration. A stale active snapshot must still trigger the same
+    /// foreground replay path as a live `didBecomeActive` callback, because no
+    /// notification will follow when the event fired before registration.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) fn handle_native_active_snapshot(&self, active: bool) {
+        self.inner.set_app_active(active);
+        if !active {
+            return;
+        }
+        if self.inner.session_invalidation_active() {
+            crate::purchases::cancel_replay("foreground_invalidated");
+        } else {
+            crate::purchases::request_replay(self.clone());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_replay_request_for_test(&self) {
+        self.inner.replay_requests.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replay_requests_for_test(&self) -> u64 {
+        self.inner.replay_requests.load(Ordering::SeqCst)
+    }
+
     /// Native `UIApplicationWillResignActiveNotification` handler. Fails
     /// closed to background before emitting `keel:app-background`, then runs
     /// the background lifecycle bridge / fail-closed lock.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub(crate) fn handle_native_will_resign_active(&self, app: tauri::AppHandle) {
+        // Flip the authoritative state to background before cancelling replay
+        // so a schedule_replay racing this transition can never observe
+        // "active" with the post-cancel generation.
+        self.inner.set_app_active(false);
         crate::log::log_line("keel-ios: iap stage=rust_background source=will_resign_active");
         crate::purchases::on_background();
         self.inner
@@ -1711,17 +1747,34 @@ impl CoreState {
     /// fail-closed background.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub(crate) fn handle_native_became_active(&self, app: tauri::AppHandle) {
-        let inner = Arc::clone(&self.inner);
-        inner.handle_native_became_active_with(move || {
+        self.handle_native_became_active_with_emitter(move || {
             let _ = app.emit(APP_ACTIVE_EVENT, ());
         });
-        // Returning to the foreground replays any staged membership
-        // submissions once the vault/network are usable.
-        if self.inner.session_invalidation_active() {
-            crate::purchases::cancel_replay();
-        } else {
-            crate::purchases::request_replay(self.clone());
+    }
+
+    fn handle_native_became_active_with_emitter<F>(&self, emit_active: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let invalidated_at_entry = self.inner.session_invalidation_active();
+        if invalidated_at_entry {
+            crate::purchases::cancel_replay("foreground_invalidated");
         }
+        let state = self.clone();
+        let inner = Arc::clone(&self.inner);
+        inner.handle_native_became_active_with(move || {
+            emit_active();
+            let invalidated_now = state.inner.session_invalidation_active();
+            if invalidated_now {
+                if !invalidated_at_entry {
+                    crate::purchases::cancel_replay("foreground_invalidated");
+                }
+            } else {
+                // The lock decision succeeded and the authoritative state is
+                // active now; trigger replay after set_app_active(true).
+                crate::purchases::request_replay(state.clone());
+            }
+        });
     }
 
     /// Opens the P0 network gate. The shared UI calls it once Home is on
@@ -1955,7 +2008,7 @@ impl CoreState {
     pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
         // A login (or account switch) invalidates any replay loop bound to the
         // previous session generation.
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("login");
         // Any valid or suspicious account-delete marker blocks session_login
         // in the shell preflight: before kernel, network or WS; consume the
         // fresh-unlock proof, relock, and preserve both markers.
@@ -3452,7 +3505,7 @@ impl CoreInner {
         #[cfg(test)]
         lock(&self.force_invalidate_calls).push(self.effective_terminal_close_code());
         self.service_generation.fetch_add(1, Ordering::SeqCst);
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("force_invalidate_lock");
         self.stop_messaging_ws();
         crate::scanner::lock_vault();
         crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
@@ -4036,7 +4089,7 @@ impl CoreInner {
 
     fn fail_closed_new_vault_invalidation(&self) -> CommandError {
         self.service_generation.fetch_add(1, Ordering::SeqCst);
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("new_vault_invalidation");
         self.stop_messaging_ws();
         if let Err(error) = self
             .session()
@@ -4830,7 +4883,7 @@ impl CoreInner {
     /// `messaging` lock (erase path). Only raises the generation and signals
     /// the WS supervisor's watch channel.
     fn on_session_invalidated(&self) {
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("session_invalidated");
         self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         self.stop_messaging_ws();
     }
@@ -4840,7 +4893,7 @@ impl CoreInner {
     /// and mark a fresh pending login boundary. The pending-membership file is
     /// intentionally kept for the original account (never cleared on logout).
     fn finish_successful_logout(&self) -> bool {
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("logout");
         self.stop_messaging_ws();
         let old = lock(&self.messaging).take();
         if let Some(service) = old {
@@ -5762,7 +5815,7 @@ impl CoreInner {
         crate::scanner::lock_vault();
         crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
         // Stop any pending membership replay before deleting its store.
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("erase");
         // Stay blocked from the first step; only a fully complete erase may
         // lift the block (and a restart retries whatever failed).
         self.erase_failed.store(true, Ordering::SeqCst);
@@ -6180,7 +6233,7 @@ impl CoreInner {
         };
         lease.set_erase_latched();
         let _cleanup = lock(&self.cleanup_ops);
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("residual_cleanup");
         let mut complete = true;
         if cache_view_clear_locked(&lease, &db).is_err() {
             complete = false;
@@ -7019,6 +7072,8 @@ mod tests {
             webview_clear_calls: Mutex::new(Vec::new()),
             ws_status_replays: Mutex::new(Vec::new()),
             force_invalidate_calls: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            replay_requests: AtomicU64::new(0),
         };
         (inner, clock, events)
     }
@@ -9617,14 +9672,17 @@ mod tests {
 
     #[tokio::test]
     async fn network_enable_requests_pending_replay() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("network-enable-replay");
-        let before = crate::purchases::replay_event_requests_for_test();
+        state.sync_native_initial_state(true);
+        let before = state.replay_requests_for_test();
         let response = state.network_enable().await.expect("network enable");
         assert!(response.enabled);
         assert!(
-            crate::purchases::replay_event_requests_for_test() > before,
+            state.replay_requests_for_test() > before,
             "CoreState::network_enable must request an event replay"
         );
+        crate::purchases::cancel_replay("test_network_enable_cleanup");
         teardown_shell_state(&state, &dir);
     }
 
@@ -9870,6 +9928,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_during_pacer_wait_prevents_post_for_old_session() {
         let (dir, state) = imported_shell_state("pacer-cancel");
+        state.sync_native_initial_state(true);
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
         let tokens = Arc::new(MemoryTokenStore::new());
@@ -9901,7 +9960,7 @@ mod tests {
             .await
         });
         tokio::time::sleep(Duration::from_millis(30)).await;
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("test_pacer_cancel");
         let outcome = task.await.expect("join");
         assert!(matches!(
             outcome,
@@ -10357,6 +10416,138 @@ mod tests {
         );
         assert_eq!(inner.app_state_name(), "active");
         drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn native_foreground_requests_replay_after_active_state_flips() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, inner, clock, events) = imported_core("native-active-replay-trigger");
+        let hard = inner.hard_lock_ms.load(Ordering::SeqCst);
+        inner.on_backgrounded(0);
+        clock.advance(hard);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let before = state.replay_requests_for_test();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let events_for_emit = Arc::clone(&events);
+        state.handle_native_became_active_with_emitter(move || {
+            events_for_emit.record_active();
+            done_tx.send(()).unwrap();
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("native active callback ran");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while state.replay_requests_for_test() <= before
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(state.inner.app_state_name(), "active");
+        assert_eq!(events.order(), vec!["app-locked", "app-active"]);
+        assert!(
+            state.replay_requests_for_test() > before,
+            "foreground replay request must be accepted after set_app_active(true)"
+        );
+        crate::purchases::cancel_replay("test_foreground_replay_cleanup");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn native_active_snapshot_after_background_install_requests_replay() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, inner, _clock, _events) = imported_core("native-active-snapshot-replay");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let ((), lines) =
+            crate::log::capture_test_lines(|| crate::purchases::request_replay(state.clone()));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_request skipped=background")),
+            "install before the active snapshot must be skipped: {lines:?}"
+        );
+        assert_eq!(state.replay_requests_for_test(), 0);
+        let ((), snapshot_lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_active_snapshot(true);
+        });
+        assert_eq!(state.inner.app_state_name(), "active");
+        assert_eq!(
+            state.replay_requests_for_test(),
+            1,
+            "active snapshot must accept the deferred foreground replay"
+        );
+        assert!(
+            snapshot_lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_request skipped=")),
+            "active snapshot replay must not be skipped: {snapshot_lines:?}"
+        );
+        crate::purchases::cancel_replay("test_snapshot_replay_cleanup");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn native_active_snapshot_invalidated_cancels_without_replay_request() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, inner, _clock, _events) = imported_core("native-active-snapshot-invalidated");
+        write_invalidation_marker(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let ((), lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_active_snapshot(true);
+        });
+        assert_eq!(state.inner.app_state_name(), "active");
+        assert_eq!(state.replay_requests_for_test(), 0);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("source=foreground_invalidated")),
+            "invalidated snapshot must cancel replay: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_request")),
+            "invalidated snapshot must not request replay: {lines:?}"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_foreground_lock_failure_keeps_background_and_skips_replay() {
+        let (dir, inner, _clock, _events) = imported_core("native-active-replay-fail");
+        let mut inner = inner;
+        inner.clock = Arc::new(MissingClock);
+        inner.set_lock_failure_for_test(true);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let emitted = Arc::new(AtomicBool::new(false));
+        let emitted_in_callback = Arc::clone(&emitted);
+        let ((), lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_became_active_with_emitter(move || {
+                emitted_in_callback.store(true, Ordering::SeqCst);
+            });
+        });
+        assert!(!emitted.load(Ordering::SeqCst));
+        assert_eq!(state.inner.app_state_name(), "background");
+        assert!(
+            lines.iter().all(|line| !line.contains("stage=rust_replay_request")),
+            "failed foreground lock must not request replay: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains("stage=rust_replay_cancel")),
+            "failed foreground lock must not cancel replay: {lines:?}"
+        );
+        drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

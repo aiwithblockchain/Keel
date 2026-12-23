@@ -91,7 +91,7 @@ test("notification permission maps contract statuses onto three push states", ()
   assert.equal(toNotificationPermission(state("unknown")), "undetermined");
 });
 
-test("microphone, faceId and cellularData rebuild supported contract rows", () => {
+test("microphone, faceId and cellularData rebuild contract rows", () => {
   assert.deepEqual(
     permissionState("microphone", "notDetermined", true, true, "microphone"),
     {
@@ -111,13 +111,14 @@ test("microphone, faceId and cellularData rebuild supported contract rows", () =
       canRequest: false,
     },
   );
-  // Cellular data is informational only; the shell still reports supported.
+  // Cellular data is retired from shell/UI use (Q7 keeps the contract enum);
+  // the shell reports it unsupported, and the adapter preserves that flag.
   assert.deepEqual(
-    permissionState("cellularData", "restricted", true, false, "cellularData"),
+    permissionState("cellularData", "unknown", false, false, "cellularData"),
     {
       kind: "cellularData",
-      status: "restricted",
-      supported: true,
+      status: "unknown",
+      supported: false,
       canRequest: false,
     },
   );

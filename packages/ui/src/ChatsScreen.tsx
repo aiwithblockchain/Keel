@@ -29,6 +29,7 @@ import {
   peerTitle,
   pinConversation,
   shortAddress,
+  shouldRestoreFoldExpansion,
   totalUnread,
   unreadLabel,
   type ConversationOptimism,
@@ -54,7 +55,9 @@ import {
 } from "./sessionAutoLogin.ts";
 import { messageExpiry } from "./messageExpiry.ts";
 import {
-  clearOutboxForAddress,
+  beginDeleteCleanupForAddress,
+  discardDeleteCleanupForAddress,
+  finishDeleteCleanupForAddress,
   pauseOutbox,
   resumeOutbox,
 } from "./sharedQueue.ts";
@@ -1177,6 +1180,7 @@ export function ChatsScreen({
     actionInFlightRef.current.add(key);
     setSwipeOpenAddress(null);
     const epoch = actionsEpochRef.current;
+    const wasFoldedExpanded = expandedFolded;
     const rollbackFields: Partial<ConversationSummary> = {};
     let marker: ConversationOptimism | null = null;
     const owns = (candidate: ConversationOptimism) =>
@@ -1287,6 +1291,9 @@ export function ChatsScreen({
         }
         if (Object.keys(rollbackFields).length > 0) {
           rollbackConversationFields(conversation.address, rollbackFields);
+        }
+        if (shouldRestoreFoldExpansion(wasFoldedExpanded, conversation)) {
+          setExpandedFolded(true);
         }
         showActionToast(t.chats.actionFailed);
       }
@@ -1418,24 +1425,38 @@ export function ChatsScreen({
       setPhase(nextPhase);
     }
     focusRowAddress(nextAddress);
+    let pendingCleanup: ReturnType<
+      typeof beginDeleteCleanupForAddress
+    > | null = null;
     void (async () => {
       try {
+        const deleteCleanup = beginDeleteCleanupForAddress(snapshot.address);
+        pendingCleanup = deleteCleanup;
         await enqueueAddressCommand(key, () =>
           localDeleteCommand(snapshot.address),
         );
         if (actionsEpochRef.current !== epoch) {
+          // Session/account changed while deleting: release the idle hold
+          // without restoring old work or touching the new session's drafts.
+          discardDeleteCleanupForAddress(deleteCleanup);
           return;
         }
         if (optimisticRef.current.get(key) === marker) {
           optimisticRef.current.delete(key);
         }
-        // Kernel cleanup succeeded; drop the in-memory outbox and any mounted
-        // page draft for this peer too.
-        clearOutboxForAddress(snapshot.address);
+        // Kernel cleanup succeeded; clear the begin-time draft snapshot and
+        // any outbox work for this peer.
+        finishDeleteCleanupForAddress(deleteCleanup, true);
         showActionToast(t.chats.deletedToast);
       } catch {
         if (actionsEpochRef.current !== epoch) {
+          if (pendingCleanup) {
+            discardDeleteCleanupForAddress(pendingCleanup);
+          }
           return;
+        }
+        if (pendingCleanup) {
+          finishDeleteCleanupForAddress(pendingCleanup, false);
         }
         if (optimisticRef.current.get(key) === marker) {
           optimisticRef.current.delete(key);
@@ -1456,10 +1477,7 @@ export function ChatsScreen({
           loadedPhaseRef.current = restoredPhase;
           setPhase(restoredPhase);
         }
-        if (
-          wasFoldedExpanded &&
-          conversationGroup(snapshot) === "folded"
-        ) {
+        if (shouldRestoreFoldExpansion(wasFoldedExpanded, snapshot)) {
           setExpandedFolded(true);
         }
         showActionToast(t.chats.deleteFailed);

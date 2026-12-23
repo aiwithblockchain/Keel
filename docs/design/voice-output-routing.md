@@ -18,7 +18,7 @@
    - 锁屏、Keel 硬锁/软锁、切后台/回桌面：立即停止播放并释放音频焦点与路由，不后台续播、不出现锁屏媒体控件/通知栏播放器、不在锁屏展示语音内容；回到聊天不自动续播。
    - 来电、Siri/语音助手、其它 App 抢占音频焦点：暂停并保留进度，不自动恢复，用户点按继续时回到默认听筒。
    - 静音/勿扰/媒体音量 0：不因静音自动切扬声器、不替用户改系统音量；听筒/耳机为私密路由（iOS 静音开关不拦听筒，与原生电话一致）；外放尊重系统静音/媒体音量为 0，不进入假播放动画，能可靠检测到静音时给出轻提示「已静音，关闭静音后可外放」。
-   - 蓝牙/有线耳机：系统路由优先，扬声器切换按钮隐藏并提示当前外部设备；播放中断开外部设备，手机回落默认听筒（不落外放），无听筒设备回落外放。
+   - 蓝牙/有线耳机：系统路由优先，扬声器切换按钮隐藏并提示当前外部设备；播放中断开外部设备，手机回落默认听筒（不落外放），无听筒设备回落外放（Android 方案 A `supported=false` 一律回落 `speaker`，见 §4/§12）。
 6. **未播放红点**：收到的语音条未播放时在气泡右上角显示 Signal 色 7px 小圆点（外加 2px navy 描边，外径约 11px；沿用 Keel 未读语义，不用危险红）；首次开始播放即清除；自己发送的语音不显示。**v1 采用本地持久化**（仅本地、不上传），重启后保持已播放状态。
 7. **既有成熟交互保留**：点击语音条/播放键播放；录音按住录制、松手上滑取消、到限 1:00 自动发送、短于 1 秒取消；同一时间只播一条；加载/缓冲 spinner、播放进度条、结束 ↻、失败提示均保留，路由切换不打断播放进度、不重置动画。
 
@@ -82,7 +82,7 @@
 
 ### 决策 5：排期与 v1 妥协清单
 
-- **决定**：本设计作为双端实现口径定稿；0.3.7 出包冻结解除后分三块推进：① 共享 UI 增量（状态机、按钮、状态行、未播放点、本地持久化挂钩）；② iOS 壳侧 AVAudioSession / 接近感应 / 中断 / 释放；③ Android 壳侧 AudioManager / TYPE_PROXIMITY / 音频焦点 / 设备回调。
+- **决定**：本设计作为双端实现口径定稿；0.3.7 出包冻结解除后分三块推进：① 共享 UI 增量（状态机、按钮、状态行、未播放点、本地持久化挂钩）；② iOS 壳侧 AVAudioSession / 接近感应 / 中断 / 释放；③ Android 壳侧按 2026-12-23 方案 A `supported=false`（AudioManager 不切路由/不启接近、`audibility` 监测与设备回调、音频焦点；旧 AudioManager/TYPE_PROXIMITY 口径已被 §12 覆盖）。
 - **v1 明确可妥协**：
   1. 不做全局默认外放偏好设置（每条语音重置听筒）。
   2. 不做跨设备已播放同步与「已听」回执。
@@ -109,18 +109,20 @@
    - 外部设备中途断开：`manualRoute` 重置 `default`；手机回落 `earpiece`。
 5. 开始播放（idle/ended/failed → starting/playing）时 `manualRoute` 重置 `default`；暂停保留 `manualRoute` 与进度；继续播放沿用；结束/失败/后台/锁屏/来电打断后清除。
 
-说明：原型与共享 UI 只描述状态与按钮；真正切通道由壳层执行（见 §12）。Web/桌面无接近传感器、无听筒，只走外放分支。
+说明：原型与共享 UI 只描述状态与按钮；真正切通道由壳层执行（见 §12）。Web/桌面无接近传感器、无听筒，只走外放分支。**Android 方案 A（2026-12-23，Kian 口径）**：Android 壳固定 `supported=false`（无听筒/外放路由控制、无接近感应），共享 UI 按 speaker-only 处理——有外部音频时生效路由 `external`，否则 `speaker`（不出现 `earpiece`）；隐藏切换按钮、不启用接近、不调用 `setRoute`；外设断开回落 `speaker`。
 
 ## 5. 默认输出与设备矩阵
 
 | 设备/外设 | 默认起点 | 扬声器切换按钮 | 距离感应 | 备注 |
 |---|---|---|---|---|
 | 手机，无外设 | 听筒 `earpiece` | 播放中出现 | 启用 | 外放必须由用户点按，单条有效 |
-| 手机 + 有线耳机 | 系统耳机路由 | 隐藏；显示「通过耳机播放」 | 关闭 | 断开耳机→回落听筒 |
-| 手机 + 蓝牙/车载 | 系统蓝牙/车载路由 | 隐藏；显示「通过蓝牙播放」 | 关闭 | 断开→回落听筒 |
+| 手机 + 有线耳机 | 系统耳机路由 | 隐藏；显示「通过耳机播放」 | 关闭 | 断开耳机→回落听筒（Android 方案 A 回落 `speaker`） |
+| 手机 + 蓝牙/车载 | 系统蓝牙/车载路由 | 隐藏；显示「通过蓝牙播放」 | 关闭 | 断开→回落听筒（Android 方案 A 回落 `speaker`） |
 | 平板/iPad，无外设 | 外放 `speaker` | 不显示（无听筒） | 关闭 | 不显示听筒选项 |
 | 桌面/Web | 外放 `speaker` | 不显示 | 关闭 | 原型桌面预览同样不出现切换按钮 |
 | 手机，静音开关/静音模式 | 听筒仍可播；外放受静音约束 | 播放中按手动作答，若被静音拦下给提示 | 播放中启用（同手机） | 不替用户改系统设置、不自动切外放 |
+
+> **Android 方案 A（`supported=false`，2026-12-23）**：Android 所有设备按 speaker-only——默认外放 `speaker`（有外设时 `external`），不显示切换按钮、不启用接近；外设断开回落 `speaker`（不回落听筒）；有外设的 active 阶段显示外部路由状态行；`audibility` 事件驱动静音提示，不调用 `setRoute`。上表「手机」行与 iOS 有听筒设备口径不适用于 Android 方案 A。
 
 ## 6. 扬声器切换按钮
 
@@ -129,7 +131,7 @@
 - **状态反馈**：切换立即更新 `aria-pressed` 与图标；若壳层切换失败，保持原通道并把按钮还原，给一句轻提示 `Couldn’t switch audio output.` / `无法切换播放通道。`（不停止当前播放）。
 - **记忆**：同 §1.3；暂停保留，继续沿用；其它情况重置为默认听筒。
 - **外部设备**：不显示按钮，气泡下方状态行显示 `Playing through headphones` / `Playing through Bluetooth`（中：`通过耳机播放` / `通过蓝牙播放`）；外部设备变化时状态行实时更新。
-- **无听筒设备**：不显示按钮与状态行。
+- **`supported=false` 设备（含无听筒设备与 Android 方案 A 全部设备）**：不显示切换按钮与听筒状态行；但 active + 有外部音频（headphones/Bluetooth/car）时仍显示外部路由状态行（`通过耳机播放` / `通过蓝牙播放`），作为静音/路由的 UI 唯一反馈（Rhea 2026-12-23 评审确认保留；Android 方案 A 固定 `supported=false`，按钮仍隐藏、不启用接近、不调用 `setRoute`）。
 
 ## 7. 距离感应与熄屏
 
@@ -152,7 +154,7 @@
 | 来电 / Siri / 其它 App 音频焦点 | 暂停，保留已播进度（气泡显示 ▶ 与已播时间/进度）；不自动恢复；用户再次点按按默认听筒重新应用路由 | 不抢音频焦点、不自动续播、不自动切外放 |
 | 用户点暂停 | 立即暂停、释放音频会话/传感器，保留进度；再点继续沿用本条 `manualRoute`；不自动外放 | 不把暂停当结束、不清空进度 |
 | 系统静音/勿扰/媒体音量 0 | 听筒/耳机：iOS 静音开关不拦听筒（同原生电话），继续播放；外放：尊重静音开关与媒体音量（为 0 不出声），不进入假播放动画，能可靠检测到时提示 `Silent mode is on — turn off mute to listen.` / `已静音，关闭静音后可外放。`；检测边界见决策 3；不自动切回听筒 | 不改系统音量、不无视静音强行外放、不把静音当切通道理由 |
-| 蓝牙/有线耳机 | 系统路由优先；按钮隐藏并显示外部路由状态；断开时手机回落默认听筒，无听筒设备回落外放；若此前在扬声器也回落听筒 | 不覆盖系统路由、不把外设状态当听筒按钮 |
+| 蓝牙/有线耳机 | 系统路由优先；按钮隐藏并显示外部路由状态；断开时手机回落默认听筒，无听筒设备回落外放；若此前在扬声器也回落听筒；**Android 方案 A `supported=false` 一律回落 `speaker`（不出现听筒）** | 不覆盖系统路由、不把外设状态当听筒按钮 |
 | 按住录音 | 开始录音前若在播语音：先停止播放并释放音频路由/传感器；录音期间不播放语音 | 不边录边播、不残留在播放态 |
 | 另一条语音开始 | 先停止当前语音并重置其状态与路由；新语音从默认听筒开始；同一时间只播一条 | 不叠播、不继承上一条的外放选择 |
 | 离开聊天页/会话卸载 | 停止播放、释放路由与传感器，不保留后台播放 | 不后台继续 |
@@ -224,6 +226,8 @@
 | 外部音频（headphones/Bluetooth/car） | 不显示按钮 | — | 气泡状态行：`Playing through headphones` / `Playing through Bluetooth`（zh 对应） | — |
 | 平板/桌面/无听筒 | 不显示 | — | — | — |
 
+> **例外（Android 方案 A，2026-12-23）**：`supported=false`（Android 固定 speaker-only）且 active + 外部音频（wired/Bluetooth/car）时显示外部路由状态行（`通过耳机播放` / `通过蓝牙播放`），该状态行作为静音/路由的唯一 UI 反馈保留；切换按钮仍隐藏、不启用接近、不调用 `setRoute`。
+
 - 视觉：32×32 圆钮（1px `--line-strong` 边、`--card` 底），`aria-pressed=true` 时 Signal 文字/边/`--signal-dim` 底；`::after` 外扩 6px 得 44×44 热区；矢量图标，非 emoji；切换不改变播放进度、波形与时间。
 - 状态行优先级（最多一行，依次取最高）：`failed`（Voice unavailable）→ `loading`（Loading voice…）→ `sending`（Sending…）→ 外部耳机/蓝牙状态 → 静音且生效通道为扬声器提示 → 无。
 - 贴耳遮罩（`.ear-shield`）覆盖全屏且 `pointer-events:none`，贴耳期间按钮不可点；离开后亮屏恢复。原型简化未单列 `starting`，正式实现按此表在 buffering 时也显示按钮。
@@ -252,12 +256,15 @@
 - 锁屏/后台：停止音频、释放音频会话（`setActive(false, options:.notifyOthersOnDeactivation)`）、关闭接近感应；不配置后台音频能力、不注册 `MPNowPlayingInfoCenter`/远程控制命令。
 - 静音开关与音量：听筒（`.playAndRecord`）不受 Ring/Silent 开关静音；外放若检测到静音/输出音量为 0，按 §8 尽力提示（公开 API 不能读物理静音开关，见决策 3）。
 
-**Android 壳侧（产品要求）**
-- `AudioManager`：语音播放用 `MODE_IN_COMMUNICATION`；默认 `setSpeakerphoneOn(false)`（听筒，参考 Telegram `setUseFrontSpeaker(true)`），用户选外放 `setSpeakerphoneOn(true)`；蓝牙/有线耳机由系统路由优先（`AudioDeviceCallback` 监听变化）。
-- 接近感应：`SensorManager` `TYPE_PROXIMITY` 监听，手机无外部设备且 `starting`/`playing` 时注册（不限于生效通道为听筒，以便手动扬声器时也能感知贴耳），回报 near/far；壳层执行熄屏/恢复（参考 Signal `PROXIMITY_SCREEN_OFF_WAKE_LOCK` 或页面遮罩+禁触摸）；靠近起始约 500ms 内忽略抖动；连接耳机时不注册。
-- 音频焦点：`AudioFocusRequest`（语音播放），失焦/来电暂停并保留进度，不自动恢复；锁屏/后台/离开会话 `abandonAudioFocusRequest`、退出通信模式、注销传感器；不启用后台播放、不建 MediaSession/通知栏播放器。
-- 音量/静音：不改系统音量；媒体音量为 0 或媒体流静音时按 §8 提示、不假播放（不用铃声/DND 误判）；外设断开回落听筒。
-- 录音前由共享 UI 先发 `releaseAudio`，壳层切回录音焦点（录音路由另行既有机制）。
+**Android 壳侧（产品要求 · 方案 A 2026-12-23 覆盖）**
+- **方案 A 口径**：Android 固定 `supported=false`（无听筒/外放路由控制、无接近感应）；`voice_route_capabilities` 在 `supported=false` 时仍返回真实 `formFactor`（handset/tablet）、`hasEarpiece`、`hasProximity`、`external`（none/wired/bluetooth/car）、`audible`（当前 `STREAM_MUSIC` 可发声：音量 0 或流静音→false；读取失败→true），仅格式错误/传输失败回退 `unsupported_capabilities`（tablet/no earpiece/no proximity/none/audible true）。
+- **路由**：共享 UI 按 speaker-only——有外部设备生效 `external`，否则 `speaker`（不出现 `earpiece`）；壳不强制听筒、不调用模式切换；`setRoute` 若仍被调用保持现有返回（OK|speaker|none 或 OK|external|kind），但共享 UI 不需要调用。
+- **外设事件**：连接 `externalRoute{external:kind}` → `routeApplied{route:"external", external:kind}`；断开 `externalRoute{external:"none"}` → `routeApplied{route:"speaker", external:"none"}`（不再回报 earpiece）。
+- **接近感应**：不启用（`supported=false`，共享 UI 隐藏切换按钮、不调用接近/`setRoute`）。
+- **静音/可听性**：初始 `capabilities.audible` 为当前真实值；壳在前台期间持续监测 `STREAM_MUSIC` 音量/流静音变化并发送 `audibility{audible:true|false}`（不依赖 `setRoute`，后台停止），支持 `supported=false` 冷启动/播放中显示与清除静音提示。
+- **音频焦点**：`AudioFocusRequest`（语音播放），失焦/来电暂停并保留进度，不自动恢复；锁屏/后台/离开会话释放焦点；不启用后台播放、不建 MediaSession/通知栏播放器。
+- **录音前**由共享 UI 先发 `releaseAudio`，壳层切回录音焦点（录音路由另行既有机制）。
+- *历史口径（已被方案 A 覆盖，2026-12-23）*：旧文「`MODE_IN_COMMUNICATION`、`setSpeakerphoneOn(false/true)`、`TYPE_PROXIMITY` 接近监听、外设断开回落听筒」仅作历史留档，不再要求。
 
 **接口建议（具体命名由双端定）**：`platform.voiceRoute` capability + `setVoiceRoute({route})` + `subscribeVoiceRoute(events)`（near/far、external route、interruption、audible、routeApplied/failed）；所有调用失败关闭：壳层切路由失败必须回报失败而不是 UI 假装切换。
 
@@ -269,11 +276,12 @@
 - 播完显示 ↻、进度 0、总时长；重播从听筒开始；切另一条语音、暂停继续、失败重试各按 §9。
 - 锁屏/Keel 锁/后台/回桌面立即停播，无锁屏媒体控件；回聊天不自动续播、无进度残留。
 - 来电/其它音频打断暂停保留进度，不自动恢复；恢复后点按默认听筒。
-- 连接/断开蓝牙或有线耳机：播放中路由跟随/回落听筒；按钮隐藏且状态行更新。
+- 连接/断开蓝牙或有线耳机：播放中路由跟随/回落听筒（iOS/有听筒口径）；Android 方案 A `supported=false` 外设断开回落 `speaker`（不出现听筒）；按钮隐藏且状态行更新。
 - 系统静音/勿扰/媒体音量 0：听筒可播；外放被拦提示且不显示假播放（检测边界按决策 3）；不自动改系统音量、不切通道。
 - 按住麦克风录音前停止正在播放的语音；录音中无播放。
 - 未播放点：收到语音显示；首次点按清除；自己发送/失败不显示；本地持久化后重进/重启仍保持已播放（原型只演示会话内清除）。
 - iPad/平板/桌面：默认外放，无切换按钮、无接近感应；原型桌面设备框架同样不显示切换按钮。
+- Android 方案 A（`supported=false`）：隐藏切换按钮、不启用接近、不调用 `setRoute`；默认 `speaker`，有外设 `external` 并显示外部路由状态行，外设断开回落 `speaker`；`audibility=false` 时显示静音提示，恢复/可发声后自动清除（冷启动与播放中均生效）。
 - 按钮无障碍：44×44 热区、`aria-pressed` 随通道变化、`aria-label` 为动作文案；矢量图标非 emoji；旋屏/窄宽不挤压布局。
 
 ## 14. 来源与核验记录（2026-12-16）

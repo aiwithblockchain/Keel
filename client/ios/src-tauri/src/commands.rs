@@ -122,6 +122,71 @@ pub async fn membership_app_account_token(
     state.membership_app_account_token().await
 }
 
+/// Handles a submission superseded before its HTTP call. Kept separate from
+/// the Tauri wrapper so command-level tests cover the fail-closed and staged
+/// branches, finish decisions, and the active/invalidated replay gate.
+async fn handle_superseded_submission(
+    state: &CoreState,
+    request: &AppStoreVerifyRequest,
+    data_dir: Option<&std::path::Path>,
+    account_tag: Option<&str>,
+    current_account_tag: Option<&str>,
+    context: Option<&PendingMembershipContext>,
+    expected_generation: u64,
+    wipe_epoch: u64,
+    origin_label: &str,
+) -> Result<MembershipStatus, CommandError> {
+    let generation_changed = crate::purchases::replay_generation() != expected_generation;
+    let now_ms = keel_session::messaging::clock::SystemClock::new().now_ms();
+    match crate::purchases::record_superseded_submission(
+        data_dir,
+        request,
+        account_tag,
+        current_account_tag,
+        context,
+        now_ms,
+        wipe_epoch,
+    ) {
+        SupersededDecision::FailClosed { reason } => {
+            crate::log::log_line(&format!(
+                "keel-ios: iap stage=rust_submit_superseded reason={reason} generation_changed={generation_changed} decision=fail_closed origin={origin_label} record=no_record"
+            ));
+            Err(CommandError::new(ErrorCode::VaultLocked))
+        }
+        SupersededDecision::Recorded { outcome, record } => {
+            let reason = if generation_changed {
+                "generation"
+            } else {
+                "account"
+            };
+            if record.is_err() {
+                crate::core::log_warn("membership pending store update failed");
+            }
+            let record_label = match &record {
+                Ok(PendingStoreUpdate::Staged) => "staged",
+                Ok(PendingStoreUpdate::Cleared) => "cleared",
+                Ok(PendingStoreUpdate::Unchanged) => "unchanged",
+                Err(_) => "err",
+            };
+            crate::log::log_line(&format!(
+                "keel-ios: iap stage=rust_submit_superseded reason={reason} decision=record_retryable origin={origin_label} record={record_label}"
+            ));
+            let finish_outcome: Result<(), CommandError> = Err(outcome.clone());
+            let finish = crate::purchases::should_finish_submission(&finish_outcome, &record);
+            crate::log::log_line(&format!(
+                "keel-ios: iap stage=rust_finish_decision finish={finish}"
+            ));
+            if finish {
+                crate::purchases::finish_submission(request).await;
+            }
+            if matches!(record, Ok(PendingStoreUpdate::Staged)) {
+                crate::purchases::schedule_replay(state.clone());
+            }
+            Err(outcome)
+        }
+    }
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn membership_submit_appstore(
     state: State<'_, CoreState>,
@@ -175,58 +240,19 @@ pub async fn membership_submit_appstore(
     {
         PacedSubmitOutcome::Done(outcome) => outcome,
         PacedSubmitOutcome::Superseded => {
-            let generation_changed =
-                crate::purchases::replay_generation() != expected_generation;
             let current_account_tag = state.current_account_tag().await;
-            let reason = if generation_changed {
-                "generation"
-            } else {
-                "account"
-            };
-            let now_ms = keel_session::messaging::clock::SystemClock::new().now_ms();
-            match crate::purchases::record_superseded_submission(
-                data_dir.as_deref(),
+            return handle_superseded_submission(
+                state.inner(),
                 &request,
+                data_dir.as_deref(),
                 account_tag.as_deref(),
                 current_account_tag.as_deref(),
                 context.as_ref(),
-                now_ms,
+                expected_generation,
                 wipe_epoch,
-            ) {
-                SupersededDecision::FailClosed => {
-                    crate::log::log_line(&format!(
-                        "keel-ios: iap stage=rust_submit_superseded reason={reason} decision=fail_closed origin={origin_label} record=no_record"
-                    ));
-                    return Err(CommandError::new(ErrorCode::VaultLocked));
-                }
-                SupersededDecision::Recorded { outcome, record } => {
-                    if record.is_err() {
-                        crate::core::log_warn("membership pending store update failed");
-                    }
-                    let record_label = match &record {
-                        Ok(PendingStoreUpdate::Staged) => "staged",
-                        Ok(PendingStoreUpdate::Cleared) => "cleared",
-                        Ok(PendingStoreUpdate::Unchanged) => "unchanged",
-                        Err(_) => "err",
-                    };
-                    crate::log::log_line(&format!(
-                        "keel-ios: iap stage=rust_submit_superseded reason={reason} decision=record_retryable origin={origin_label} record={record_label}"
-                    ));
-                    let finish_outcome: Result<(), CommandError> = Err(outcome.clone());
-                    let finish =
-                        crate::purchases::should_finish_submission(&finish_outcome, &record);
-                    crate::log::log_line(&format!(
-                        "keel-ios: iap stage=rust_finish_decision finish={finish}"
-                    ));
-                    if finish {
-                        crate::purchases::finish_submission(&request).await;
-                    }
-                    if matches!(record, Ok(PendingStoreUpdate::Staged)) {
-                        crate::purchases::schedule_replay(state.inner().clone());
-                    }
-                    return Err(outcome);
-                }
-            }
+                origin_label,
+            )
+            .await;
         }
     };
     let record = match data_dir.as_deref() {
@@ -956,6 +982,10 @@ async fn open_external_impl(url: String) -> Result<(), CommandError> {
 #[cfg(test)]
 mod tests {
     use keel_contracts::error::ErrorCode;
+    use keel_session::AppStoreVerifyRequest;
+
+    use crate::core::CoreState;
+    use crate::purchases::PendingMembershipContext;
 
     /// A rejected scheme must fail before any OS call.
     #[tokio::test]
@@ -989,6 +1019,170 @@ mod tests {
     #[tokio::test]
     async fn biometry_kind_defaults_to_none_when_unavailable() {
         assert_eq!(super::biometry_kind_impl().await.unwrap(), "none");
+    }
+
+    fn superseded_test_state(name: &str) -> (std::path::PathBuf, CoreState) {
+        let dir = std::env::temp_dir().join(format!(
+            "keel-ios-commands-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = CoreState::new(
+            Ok(dir.clone()),
+            std::sync::Arc::new(keel_session::StorageGate::new(dir.clone())),
+        );
+        (dir, state)
+    }
+
+    fn superseded_test_context() -> PendingMembershipContext {
+        PendingMembershipContext {
+            kind: crate::purchases::PendingMembershipKind::Purchase,
+            product_id: Some("keel.membership.annual".to_owned()),
+            from_entitlement: None,
+            origin: Some(crate::purchases::PendingSubmissionOrigin::Manual),
+        }
+    }
+
+    #[test]
+    fn superseded_command_fail_closed_leaves_store_untouched() {
+        let (dir, state) = superseded_test_state("superseded-fail-closed");
+        let request = AppStoreVerifyRequest {
+            transaction_id: Some("tx-secret-fail-closed".to_owned()),
+            original_transaction_id: None,
+        };
+        let context = superseded_test_context();
+        let tag = "a".repeat(64);
+        let expected_generation = crate::purchases::replay_generation().wrapping_add(1);
+        let (result, lines) = crate::log::capture_test_lines(|| {
+            tauri::async_runtime::block_on(super::handle_superseded_submission(
+                &state,
+                &request,
+                Some(&dir),
+                Some(&tag),
+                None,
+                Some(&context),
+                expected_generation,
+                crate::purchases::pending_wipe_epoch(&dir),
+                "manual",
+            ))
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::VaultLocked);
+        assert!(crate::purchases::pending_list(&dir).unwrap().is_empty());
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_submit_superseded"))
+        );
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("decision=fail_closed")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("reason=account generation_changed=true")));
+        assert!(lines.iter().any(|line| line.contains("record=no_record")));
+        assert!(lines
+            .iter()
+            .all(|line| !line.contains("stage=rust_finish_call")));
+        assert!(lines
+            .iter()
+            .all(|line| !line.contains("stage=rust_replay_schedule")));
+        assert!(lines
+            .iter()
+            .all(|line| !line.contains("tx-secret-fail-closed")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn superseded_command_record_retryable_stages_pending_and_blocks_background_replay() {
+        let (dir, state) = superseded_test_state("superseded-record-retryable");
+        let request = AppStoreVerifyRequest {
+            transaction_id: Some("tx-secret-retryable".to_owned()),
+            original_transaction_id: None,
+        };
+        let context = superseded_test_context();
+        let tag = "b".repeat(64);
+        let expected_generation = crate::purchases::replay_generation().wrapping_add(1);
+        let (result, lines) = crate::log::capture_test_lines(|| {
+            tauri::async_runtime::block_on(super::handle_superseded_submission(
+                &state,
+                &request,
+                Some(&dir),
+                Some(&tag),
+                Some(&tag),
+                Some(&context),
+                expected_generation,
+                crate::purchases::pending_wipe_epoch(&dir),
+                "manual",
+            ))
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::VaultLocked);
+        let pending = crate::purchases::pending_list(&dir).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].transaction_id.as_deref(),
+            Some("tx-secret-retryable")
+        );
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("decision=record_retryable")));
+        assert!(lines.iter().any(|line| line.contains("origin=manual")));
+        assert!(lines.iter().any(|line| line.contains("record=staged")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("stage=rust_finish_decision finish=true")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("stage=rust_replay_schedule skipped=background")));
+        assert!(lines.iter().all(|line| {
+            !line.contains("stage=rust_replay_schedule") || line.contains("skipped=")
+        }));
+        assert!(lines
+            .iter()
+            .all(|line| !line.contains("tx-secret-retryable")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn superseded_command_record_retryable_active_schedules_replay() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, state) = superseded_test_state("superseded-active-schedule");
+        state.sync_native_initial_state(true);
+        let request = AppStoreVerifyRequest {
+            transaction_id: Some("tx-secret-active".to_owned()),
+            original_transaction_id: None,
+        };
+        let context = superseded_test_context();
+        let tag = "c".repeat(64);
+        let expected_generation = crate::purchases::replay_generation();
+        let (result, lines) = crate::log::capture_test_lines(|| {
+            tauri::async_runtime::block_on(super::handle_superseded_submission(
+                &state,
+                &request,
+                Some(&dir),
+                Some(&tag),
+                Some(&tag),
+                Some(&context),
+                expected_generation,
+                crate::purchases::pending_wipe_epoch(&dir),
+                "manual",
+            ))
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::VaultLocked);
+        let pending = crate::purchases::pending_list(&dir).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("stage=rust_replay_schedule")
+                && !line.contains("skipped=")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("decision=record_retryable")));
+        assert!(lines
+            .iter()
+            .all(|line| !line.contains("tx-secret-active")));
+        crate::purchases::cancel_replay("test_active_schedule_cleanup");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

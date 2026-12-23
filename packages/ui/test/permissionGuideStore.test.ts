@@ -178,6 +178,24 @@ test("corruption and invalid fields read as absent and the next write repairs", 
   }
 });
 
+test("healthy storage that is missing or corrupt does not fall back to process memory", () => {
+  const { storage, data } = memoryStorage();
+  const store = createPermissionGuideStore(storage, () => 10);
+  store.writePending("addr-1", 10);
+  assert.equal(store.read()?.state, "pending");
+
+  data.delete(PERMISSION_GUIDE_STORAGE_KEY);
+  assert.equal(store.read(), null);
+
+  store.writePending("addr-1", 20);
+  assert.ok(data.has(PERMISSION_GUIDE_STORAGE_KEY));
+  data.set(PERMISSION_GUIDE_STORAGE_KEY, "{");
+  assert.equal(store.read(), null);
+
+  store.writeCompleted("addr-1", 30);
+  assert.equal(store.read()?.state, "completed");
+});
+
 test("storage read and write failures degrade to an in-process marker", () => {
   const throwing: PermissionGuideStorage = {
     getItem() {

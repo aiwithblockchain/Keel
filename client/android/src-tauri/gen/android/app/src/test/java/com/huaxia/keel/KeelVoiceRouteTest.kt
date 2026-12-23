@@ -207,14 +207,14 @@ class KeelVoiceRouteTest {
     }
 
     @Test
-    fun externalDisconnectPlanPrefersEarpieceOnHandsetAndReportsFailure() {
+    fun externalDisconnectPlanReportsSpeakerWhenRouteControlUnsupported() {
         val idle =
             planExternalDisconnect(
                 hasEarpiece = true,
                 sessionActive = false,
                 localApplied = false,
             )
-        assertEquals("earpiece", idle.fallbackRoute)
+        assertEquals("speaker", idle.fallbackRoute)
         assertTrue(idle.emitRouteApplied)
         assertFalse(idle.emitRouteFailed)
 
@@ -224,7 +224,7 @@ class KeelVoiceRouteTest {
                 sessionActive = true,
                 localApplied = true,
             )
-        assertEquals("earpiece", applied.fallbackRoute)
+        assertEquals("speaker", applied.fallbackRoute)
         assertTrue(applied.emitRouteApplied)
         assertFalse(applied.emitRouteFailed)
 
@@ -234,7 +234,7 @@ class KeelVoiceRouteTest {
                 sessionActive = true,
                 localApplied = false,
             )
-        assertEquals("earpiece", handsetFailure.fallbackRoute)
+        assertEquals("speaker", handsetFailure.fallbackRoute)
         assertFalse(handsetFailure.emitRouteApplied)
         assertTrue(handsetFailure.emitRouteFailed)
 
@@ -247,6 +247,50 @@ class KeelVoiceRouteTest {
         assertEquals("speaker", tabletFailure.fallbackRoute)
         assertFalse(tabletFailure.emitRouteApplied)
         assertTrue(tabletFailure.emitRouteFailed)
+    }
+
+    @Test
+    fun externalDisconnectPlanUsesEarpieceOnlyWhenRouteControlSupported() {
+        val supportedIdle =
+            planExternalDisconnect(
+                hasEarpiece = true,
+                sessionActive = false,
+                localApplied = false,
+                supported = true,
+            )
+        assertEquals("earpiece", supportedIdle.fallbackRoute)
+        assertTrue(supportedIdle.emitRouteApplied)
+        assertFalse(supportedIdle.emitRouteFailed)
+
+        val supportedApplied =
+            planExternalDisconnect(
+                hasEarpiece = true,
+                sessionActive = true,
+                localApplied = true,
+                supported = true,
+            )
+        assertEquals("earpiece", supportedApplied.fallbackRoute)
+        assertTrue(supportedApplied.emitRouteApplied)
+
+        val supportedFailure =
+            planExternalDisconnect(
+                hasEarpiece = true,
+                sessionActive = true,
+                localApplied = false,
+                supported = true,
+            )
+        assertEquals("earpiece", supportedFailure.fallbackRoute)
+        assertFalse(supportedFailure.emitRouteApplied)
+        assertTrue(supportedFailure.emitRouteFailed)
+
+        val supportedTablet =
+            planExternalDisconnect(
+                hasEarpiece = false,
+                sessionActive = false,
+                localApplied = false,
+                supported = true,
+            )
+        assertEquals("speaker", supportedTablet.fallbackRoute)
     }
 
     @Test
@@ -274,6 +318,17 @@ class KeelVoiceRouteTest {
                 audible = true,
             ),
         )
+        assertEquals(
+            "0|handset|1|1|bluetooth|0",
+            encodeVoiceCapabilities(
+                supported = false,
+                formFactor = "handset",
+                hasEarpiece = true,
+                hasProximity = true,
+                external = "bluetooth",
+                audible = false,
+            ),
+        )
     }
 
     @Test
@@ -289,6 +344,8 @@ class KeelVoiceRouteTest {
         assertTrue(source.contains("internal const val VOICE_ROUTE_SUPPORTED = false"))
         assertTrue(source.contains("activeRoute = \"speaker\""))
         assertTrue(source.contains("private fun stopForcedRouteOnMain()"))
+        assertTrue(source.contains("private fun requestAudibilityMonitor()"))
+        assertTrue(source.contains("else if (!VOICE_ROUTE_SUPPORTED && audibilityRequested)"))
     }
 }
 

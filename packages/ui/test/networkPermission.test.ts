@@ -254,6 +254,31 @@ test("a persisted auto-prompt marker survives reset and process restart", async 
   assert.equal(state.calls.spend, 1, "Retry never spends the auto marker");
 });
 
+test("markReady is ignored while suspended and leaves the persisted marker intact", async () => {
+  const state = createPromptStore(true);
+  let ready = 0;
+  const machine = createNetworkPermission({
+    probe: async () => false,
+    autoPromptStore: state.store,
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  machine.suspend();
+  const clearsBefore = state.calls.clear;
+  machine.markReady();
+  assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
+  assert.equal(state.spent, true);
+  assert.equal(state.calls.clear, clearsBefore);
+  assert.equal(ready, 0);
+
+  machine.resume();
+  await machine.start();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  assert.equal(state.calls.spend, 0);
+  assert.equal(state.spent, true);
+});
+
 test("reachable probes and markReady clear the persisted auto-prompt marker", async () => {
   const state = createPromptStore(true);
   const machine = createNetworkPermission({
@@ -590,7 +615,7 @@ test("opening settings awaits the bridge and dismisses only when it opens", () =
   );
   assert.match(
     dialog,
-    /const opened = await platform\.openAppSettings\("network"\);\s*if \(opened\) \{[\s\S]*?onLaterRef\.current\(\);/,
+    /const opened = await platform\.openAppSettings\("network"\);\s*if \(opened && mountedRef\.current\) \{[\s\S]*?onLaterRef\.current\(\);/,
   );
   assert.match(
     dialog,

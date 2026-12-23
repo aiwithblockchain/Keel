@@ -11,10 +11,12 @@
 //! The callback whitelist in `event_from_kind_value` still accepts legacy
 //! `interruption` `began`/`ended` tuples even though current Kotlin does not
 //! emit them. Capability answers use the six-field
-//! `supported|formFactor|hasEarpiece|hasProximity|external|audible` tuple;
-//! malformed, unsupported (`supported=false`) or transport-failed answers
-//! normalize to `unsupported_capabilities`. Every parse/transport failure
-//! fails closed.
+//! `supported|formFactor|hasEarpiece|hasProximity|external|audible` tuple.
+//! A well-formed `supported=false` answer keeps the reported hardware,
+//! external-device and audibility fields (route control is unavailable, but
+//! the UI still needs the live muted state and external route); malformed or
+//! transport-failed answers normalize to `unsupported_capabilities`. Every
+//! parse/transport failure fails closed.
 
 use std::sync::OnceLock;
 
@@ -202,9 +204,6 @@ fn parse_capabilities(raw: &str) -> VoiceRouteCapabilities {
     ) else {
         return unsupported_capabilities();
     };
-    if !supported {
-        return unsupported_capabilities();
-    }
     VoiceRouteCapabilities {
         supported,
         form_factor,
@@ -535,14 +534,14 @@ mod tests {
     }
 
     #[test]
-    fn malformed_or_unsupported_capabilities_fail_closed() {
+    fn malformed_capabilities_fail_closed() {
         for raw in [
             "",
             "1|handset|1",
             "1|watch|1|1|none|1",
             "1|handset|1|1|hdmi|1",
             "1|handset|2|1|none|1",
-            "0|handset|1|1|none|1",
+            "0|handset|2|1|none|0",
         ] {
             assert_eq!(
                 parse_capabilities(raw),
@@ -550,6 +549,33 @@ mod tests {
                 "raw={raw:?}"
             );
         }
+        assert!(unsupported_capabilities().audible);
+    }
+
+    #[test]
+    fn unsupported_capabilities_preserve_reported_route_and_audibility() {
+        assert_eq!(
+            parse_capabilities("0|handset|1|1|none|0"),
+            VoiceRouteCapabilities {
+                supported: false,
+                form_factor: FormFactor::Handset,
+                has_earpiece: true,
+                has_proximity: true,
+                external: ExternalAudioRoute::None,
+                audible: false,
+            }
+        );
+        assert_eq!(
+            parse_capabilities("0|handset|1|1|bluetooth|1"),
+            VoiceRouteCapabilities {
+                supported: false,
+                form_factor: FormFactor::Handset,
+                has_earpiece: true,
+                has_proximity: true,
+                external: ExternalAudioRoute::Bluetooth,
+                audible: true,
+            }
+        );
     }
 
     #[test]

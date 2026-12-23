@@ -58,6 +58,7 @@ export type PermissionSetupEvent =
   | { type: "setupStart" }
   | { type: "probe1Ok" }
   | { type: "probe1Fail" }
+  | { type: "notifyResolved"; resolution: NotifyResolution }
   | { type: "probe2Ok" }
   | { type: "probe2Fail" }
   | { type: "networkRetry" }
@@ -362,7 +363,10 @@ export function createPermissionSetup(
     let resolution: NotifyResolution | null = null;
     if (!readback && result) {
       if (result.kind === "resolution") {
-        if (result.resolution !== "unavailable") {
+        if (
+          result.resolution !== "unavailable" &&
+          result.resolution !== "timeout"
+        ) {
           resolution = result.resolution;
         }
       } else if (result.kind === "state") {
@@ -389,6 +393,19 @@ export function createPermissionSetup(
         resolution = "timeout";
       }
     }
+    await resolveNotifyStage(gen, source, resolution);
+  }
+
+  async function resolveNotifyStage(
+    gen: number,
+    source: NotifySource | null,
+    resolution: NotifyResolution,
+  ): Promise<void> {
+    if (gen !== generation || view.stage !== "notify" || source === null) {
+      return;
+    }
+    operationToken += 1;
+    clearNotifyDeadline();
     applyPushPromptResolution(resolution);
     await afterNotifyResolution(gen, source);
   }
@@ -746,6 +763,15 @@ export function createPermissionSetup(
         if (view.stage === "probe1") {
           operationToken += 1;
           await enterNotifyStage(generation, "probe1Fail");
+        }
+        return;
+      case "notifyResolved":
+        if (view.stage === "notify") {
+          await resolveNotifyStage(
+            generation,
+            view.notifySource,
+            event.resolution,
+          );
         }
         return;
       case "probe2Ok":

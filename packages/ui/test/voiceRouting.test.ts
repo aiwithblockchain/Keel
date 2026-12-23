@@ -141,7 +141,9 @@ test("external route line shows only while active on an external device", () => 
     }
   }
   assert.equal(showExternalRouteLine(env({ external: "none" })), false);
-  // Devices without an earpiece show neither the toggle nor the status line.
+  // Supported route-capable devices without an earpiece show neither the
+  // toggle nor the status line. Without route control the UI still reports
+  // the real external device while active.
   for (const overrides of [
     { formFactor: "tablet" as const, hasEarpiece: false },
     { formFactor: "desktop-web" as const, hasEarpiece: false },
@@ -149,6 +151,29 @@ test("external route line shows only while active on an external device", () => 
   ]) {
     assert.equal(
       showExternalRouteLine(env({ external: "wired", ...overrides })),
+      false,
+      JSON.stringify(overrides),
+    );
+  }
+  for (const overrides of [
+    { supported: false, formFactor: "handset" as const, hasEarpiece: true },
+    { supported: false, formFactor: "tablet" as const, hasEarpiece: false },
+    { supported: false },
+  ]) {
+    assert.equal(
+      showExternalRouteLine(env({ external: "wired", ...overrides })),
+      true,
+      JSON.stringify(overrides),
+    );
+    assert.equal(
+      showExternalRouteLine(
+        env({ external: "wired", phase: "idle", ...overrides }),
+      ),
+      false,
+      JSON.stringify(overrides),
+    );
+    assert.equal(
+      showExternalRouteLine(env({ external: "none", ...overrides })),
       false,
       JSON.stringify(overrides),
     );
@@ -336,6 +361,57 @@ test("muted speaker output blocks entry to playing and shows the hint", () => {
       env({ formFactor: "tablet", hasEarpiece: false, phase: "idle", audible: true }),
     ),
     false,
+  );
+  // Without route control the device is speaker-only even when it reports a
+  // handset form factor and earpiece, so the idle cold-start hint still shows.
+  assert.equal(
+    isSpeakerMuted(
+      env({
+        supported: false,
+        formFactor: "handset",
+        hasEarpiece: true,
+        phase: "idle",
+        audible: false,
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    isSpeakerMuted(
+      env({
+        supported: false,
+        formFactor: "handset",
+        hasEarpiece: true,
+        phase: "idle",
+        external: "wired",
+        audible: false,
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isSpeakerMuted(
+      env({
+        supported: false,
+        formFactor: "handset",
+        hasEarpiece: true,
+        phase: "idle",
+        audible: true,
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    isSpeakerMuted(
+      env({
+        supported: false,
+        formFactor: "handset",
+        hasEarpiece: true,
+        phase: "playing",
+        audible: false,
+      }),
+    ),
+    true,
   );
 });
 

@@ -315,6 +315,9 @@ export function createNetworkPermission(
       return inFlight ?? Promise.resolve();
     },
     markReady() {
+      if (suspended) {
+        return;
+      }
       // Only a confirmed server round trip reaches here; it outranks a probe
       // still in flight and never fires onReady.
       generation += 1;
