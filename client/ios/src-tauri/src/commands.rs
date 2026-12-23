@@ -1046,6 +1046,7 @@ mod tests {
 
     #[test]
     fn superseded_command_fail_closed_leaves_store_untouched() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, state) = superseded_test_state("superseded-fail-closed");
         let request = AppStoreVerifyRequest {
             transaction_id: Some("tx-secret-fail-closed".to_owned()),
@@ -1095,6 +1096,7 @@ mod tests {
 
     #[test]
     fn superseded_command_record_retryable_stages_pending_and_blocks_background_replay() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, state) = superseded_test_state("superseded-record-retryable");
         let request = AppStoreVerifyRequest {
             transaction_id: Some("tx-secret-retryable".to_owned()),

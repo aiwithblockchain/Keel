@@ -407,7 +407,11 @@ export class SendQueue {
     }
     const reasons = this.pausedReasonsSnapshot();
     for (const listener of [...this.pauseListeners]) {
-      listener(reasons);
+      try {
+        listener(reasons);
+      } catch {
+        // Isolate pause subscribers from each other and from queue state.
+      }
     }
   }
 
@@ -553,6 +557,14 @@ export class SendQueue {
     this.maybeIdle();
   }
 
+  private cancelTaskSafely(taskId: string): Promise<void> {
+    try {
+      return Promise.resolve(this.adapter.cancelTask(taskId)).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
   private snapshotAndClearFor(
     to: string,
   ): SendQueueClearSnapshot | null {
@@ -594,7 +606,7 @@ export class SendQueue {
       this.removeItem(item.id);
     }
     const cancels = taskIds.map((taskId) =>
-      this.adapter.cancelTask(taskId).catch(() => {}),
+      this.cancelTaskSafely(taskId),
     );
     for (const peer of peers) {
       this.notify(peer);
@@ -613,7 +625,7 @@ export class SendQueue {
     for (const item of [...this.items.values()]) {
       touched.add(item.to);
       if (item.taskId) {
-        cancels.push(this.adapter.cancelTask(item.taskId).catch(() => {}));
+        cancels.push(this.cancelTaskSafely(item.taskId));
       }
       this.removeItem(item.id);
     }
@@ -705,7 +717,7 @@ export class SendQueue {
         item.state === "sent";
       if (item.taskId) {
         const taskId = item.taskId;
-        cancels.push(this.adapter.cancelTask(taskId).catch(() => {}));
+        cancels.push(this.cancelTaskSafely(taskId));
       }
       this.removeItem(item.id);
       if (reason !== "logout" && finished) {
@@ -765,7 +777,11 @@ export class SendQueue {
   }
 
   private notify(to: string): void {
-    this.callbacks.onItemsChanged?.(to, this.itemsFor(to));
+    try {
+      this.callbacks.onItemsChanged?.(to, this.itemsFor(to));
+    } catch {
+      // A broken listener must not abort removal, pumping, snapshots or idle.
+    }
   }
 
   private pump(): void {
@@ -1226,12 +1242,20 @@ export class SendQueue {
             this.idleCleaned = true;
             void this.adapter.cleanupTemp().catch(() => 0);
           }
-          this.callbacks.onAllIdle?.();
+          try {
+            this.callbacks.onAllIdle?.();
+          } catch {
+            // Idle listeners cannot block queued idle actions or cleanup.
+          }
         }
       }
       const actions = this.idleActions.splice(0);
       for (const action of actions) {
-        action();
+        try {
+          action();
+        } catch {
+          // One broken idle action must not starve the others.
+        }
       }
     });
   }

@@ -67,7 +67,11 @@ function fanOut<T>(
     return;
   }
   for (const listener of [...set]) {
-    listener(value);
+    try {
+      listener(value);
+    } catch {
+      // One broken subscriber must not starve the others or queue internals.
+    }
   }
 }
 
@@ -117,7 +121,11 @@ export function getOutboxQueue(deps: OutboxQueueDeps): SendQueue {
       },
       onAllIdle: () => {
         for (const listener of [...idleListeners]) {
-          listener(undefined);
+          try {
+            listener(undefined);
+          } catch {
+            // Isolate idle subscribers from each other and from the queue.
+          }
         }
       },
     },

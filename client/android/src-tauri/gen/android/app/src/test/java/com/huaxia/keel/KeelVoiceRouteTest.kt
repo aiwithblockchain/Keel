@@ -347,6 +347,50 @@ class KeelVoiceRouteTest {
         assertTrue(source.contains("private fun requestAudibilityMonitor()"))
         assertTrue(source.contains("else if (!VOICE_ROUTE_SUPPORTED && audibilityRequested)"))
     }
+
+    @Test
+    fun audibilityEmitStaysBehindMonitorGate() {
+        val source = voiceRouteSource()
+        val reevaluate =
+            voiceRouteFunctionBody(source, "private fun reevaluateAudibility(audio: AudioManager)")
+        val sampleAt = reevaluate.indexOf("audibilityGate.sample(audible)")
+        val emitAt = reevaluate.indexOf("emit(\"audibility\"")
+        assertTrue("reevaluateAudibility must sample the monitor gate", sampleAt >= 0)
+        assertTrue("reevaluateAudibility must emit audibility", emitAt >= 0)
+        assertTrue("audibility emit must follow gate.sample", sampleAt < emitAt)
+        assertTrue(
+            "non-monitoring sample must return before emit",
+            reevaluate.contains("val changed = audibilityGate.sample(audible) ?: return"),
+        )
+
+        val stop = voiceRouteFunctionBody(source, "private fun stopAudibilityMonitor()")
+        assertTrue(stop.contains("audibilityGate.stop()"))
+
+        val start = voiceRouteFunctionBody(source, "private fun startAudibilityMonitor(audio: AudioManager)")
+        assertTrue(start.contains("audibilityGate.start()"))
+
+        assertEquals(1, Regex("emit\\(\"audibility\"").findAll(source).count())
+    }
+}
+
+private fun voiceRouteFunctionBody(source: String, signature: String): String {
+    val start = source.indexOf(signature)
+    require(start >= 0) { "missing $signature" }
+    val open = source.indexOf('{', start)
+    require(open >= 0) { "missing body for $signature" }
+    var depth = 0
+    for (index in open until source.length) {
+        when (source[index]) {
+            '{' -> depth += 1
+            '}' -> {
+                depth -= 1
+                if (depth == 0) {
+                    return source.substring(open, index + 1)
+                }
+            }
+        }
+    }
+    error("unterminated body for $signature")
 }
 
 private fun voiceRouteSource(): String {

@@ -3662,6 +3662,7 @@ mod tests {
 
     #[test]
     fn replay_context_preserves_auto_origin_only_for_auto_staged_entries() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("replay-origin");
         let tag = test_tag('a');
         let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
@@ -3933,6 +3934,7 @@ mod tests {
 
     #[test]
     fn origins_are_cleaned_on_terminal_paths_quarantine_and_orphan_load() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("origin-cleanup");
         let tag = test_tag('a');
         let tx = request(Some("tx-clean"), None);
@@ -4893,6 +4895,7 @@ mod tests {
 
     #[test]
     fn last_error_clears_on_new_initiation_success_account_isolation_and_wipe() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("last-error-clear");
         let tag_a = test_tag('a');
         let tag_b = test_tag('b');
@@ -5151,6 +5154,7 @@ mod tests {
 
     #[test]
     fn clear_pending_store_removes_main_quarantine_and_temp_files() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("clear");
         let tag_a = test_tag('a');
         assert!(record_retryable(
@@ -5181,6 +5185,7 @@ mod tests {
 
     #[test]
     fn wipe_epoch_blocks_in_flight_record_after_clear() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("wipe-epoch");
         let tag_a = test_tag('a');
         let tx = request(Some("tx-wipe-race"), None);
@@ -5421,6 +5426,7 @@ mod tests {
 
     #[test]
     fn superseded_fails_closed_for_account_change_logout_missing_tag_or_epoch() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("superseded-faq");
         let tag = test_tag('a');
         let other_tag = test_tag('b');
@@ -5840,6 +5846,7 @@ mod tests {
 
     #[test]
     fn replay_schedule_gate_blocks_background_and_invalidated_states() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("replay-schedule-gate");
         let gate = std::sync::Arc::new(keel_session::StorageGate::new(dir.clone()));
         let state = crate::core::CoreState::new(Ok(dir.clone()), gate);
@@ -5878,6 +5885,7 @@ mod tests {
 
     #[test]
     fn replay_worker_start_and_restart_gate_close_background_race() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("replay-worker-gate");
         let gate = std::sync::Arc::new(keel_session::StorageGate::new(dir.clone()));
         let state = crate::core::CoreState::new(Ok(dir.clone()), gate);
@@ -6046,6 +6054,7 @@ mod tests {
 
     #[test]
     fn rust_iap_logs_redact_sensitive_markers() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("log-redaction");
         let tag = test_tag('d');
         let tx = "tx-secret-9f8e7d6c";
