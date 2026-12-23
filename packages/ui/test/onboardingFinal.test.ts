@@ -215,9 +215,17 @@ test("Done survives a foreground reconcile until Start, while reset clears the m
   assert.match(reset, /onboardingCreatedRef\.current = false;/);
   assert.match(reset, /permissionSetup\.setupCancel\(\);/);
   assert.match(reset, /clearPermissionGuideState\(\);/);
-  assert.match(
+  const duressReset = between(
     keel,
-    /onResetToOnboarding=\{\(\) => \{[\s\S]{0,220}onboardingCreatedRef\.current = false;[\s\S]{0,260}dispatch\(\{ type: "status", state: "uninitialized" \}\);/,
+    "onResetToOnboarding={() => {",
+    "onLockRetried",
+  );
+  assert.match(duressReset, /onboardingCreatedRef\.current = false;/);
+  assert.match(duressReset, /permissionSetup\.setupCancel\(\);/);
+  assert.match(duressReset, /clearPermissionGuideState\(\);/);
+  assert.match(
+    duressReset,
+    /dispatch\(\{ type: "status", state: "uninitialized" \}\);/,
   );
   assert.match(
     keel,

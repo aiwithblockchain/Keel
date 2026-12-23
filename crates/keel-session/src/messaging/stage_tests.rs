@@ -6157,6 +6157,32 @@ async fn report_unknown_or_outbound_message_is_invalid_input_without_a_request()
     );
 }
 
+// Online (network=true) behavior: a malformed non-empty messageId returns
+// InvalidInput without touching the network; offline the gate returns Network first.
+#[tokio::test]
+async fn report_malformed_non_empty_message_id_is_invalid_input_without_a_request() {
+    let harness = harness("report-malformed-id", true);
+    login(&harness).await;
+    let before = harness.mock.requests().len();
+    let error = harness
+        .service
+        .report_submit(keel_contracts::report::ReportSubmitRequest {
+            target: keel_contracts::report::ReportTarget::Message {
+                message_id: "not-a-valid-id".to_string(),
+            },
+            category: keel_contracts::report::ReportCategory::Spam,
+            include_plaintext: false,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(
+        harness.mock.requests().len(),
+        before,
+        "malformed id never reaches the network"
+    );
+}
+
 #[tokio::test]
 async fn report_tombstoned_or_expired_uncleaned_message_is_invalid_input_without_a_request() {
     let harness = harness("report-dead", true);

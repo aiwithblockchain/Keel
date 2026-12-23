@@ -1912,6 +1912,8 @@ fn replay_block_reason(state: &crate::core::CoreState) -> Option<&'static str> {
         Some("background")
     } else if state.is_invalidation_active() {
         Some("invalidated")
+    } else if state.is_account_delete_marker_active() {
+        Some("account_delete")
     } else {
         None
     }
@@ -5880,6 +5882,71 @@ mod tests {
                 .any(|line| line.contains("stage=rust_replay_schedule skipped=invalidated")),
             "invalidated schedule must be skipped: {lines:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_schedule_gate_blocks_account_delete_marker_and_keeps_pending_entry() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_data_dir("replay-account-delete-gate");
+        let gate = std::sync::Arc::new(keel_session::StorageGate::new(dir.clone()));
+        let state = crate::core::CoreState::new(Ok(dir.clone()), gate);
+        state.sync_native_initial_state(true);
+        let tag = test_tag('a');
+        let tx = request(Some("tx-marker"), None);
+        assert!(
+            record_retryable(
+                &dir,
+                &tx,
+                Some(&tag),
+                None,
+                1_000,
+                CommandError::new(ErrorCode::Network),
+            )
+            .unwrap()
+        );
+        write_file(
+            &dir.join("secure").join("account-delete.json"),
+            br#"{"state":"intent","address":"delete-test-address","nonce":"AAAAAAAAAAAAAAAAAAAAAA"}"#,
+        );
+        assert_eq!(replay_block_reason(&state), Some("account_delete"));
+
+        let control = ReplayControl::new();
+        control.generation.store(7, Ordering::SeqCst);
+        let started = std::sync::atomic::AtomicU32::new(0);
+        let (ok, lines) = crate::log::capture_test_lines(|| {
+            start_replay_worker_at_with(&state, 7, &control, |_, _| {
+                started.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        assert!(!ok, "account-delete marker must not start a worker");
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_worker skipped=account_delete")),
+            "marker start must log skip: {lines:?}"
+        );
+
+        let (_, schedule_lines) = crate::log::capture_test_lines(|| schedule_replay(state.clone()));
+        assert!(
+            schedule_lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_schedule skipped=account_delete")),
+            "marker schedule must be skipped: {schedule_lines:?}"
+        );
+        let (_, request_lines) = crate::log::capture_test_lines(|| request_replay(state.clone()));
+        assert!(
+            request_lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_request skipped=account_delete")),
+            "marker request must be skipped: {request_lines:?}"
+        );
+        assert_eq!(state.replay_requests_for_test(), 0);
+
+        let items = pending_list_for_account(&dir, &tag, 1_000).unwrap();
+        assert_eq!(items.len(), 1, "the pending entry must not be cleared");
+        assert_eq!(items[0].entry.transaction_id.as_deref(), Some("tx-marker"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

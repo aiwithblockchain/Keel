@@ -6,6 +6,8 @@
 > **2026-12-09 用户拍板**：Face ID 属可选项且在系统设置内，不纳入 Phase 4 验收，不再安排专门的 Face ID 真机/模拟器测试；run10 已通过的 S1–S3（开启 Face ID→软锁→Face ID 解锁、改密后生物识别失效、duress 移除生物识别）保留为参考记录，不再补跑。依赖生物识别的 iOS 软锁 E2E 一并推迟。
 >
 > **2026-12-17 对账更新依据**：`debug_advance_clock` 已落地于 `client/ios/src-tauri/src/commands.rs:556`（注册 `client/ios/src-tauri/src/lib.rs:171`；`docs/tech/messaging-mvp-plan.md` S4 行已完成 2026-12-11）；硬锁档位调整为 15/60/240 分钟可配、默认 60（提交 `7becc5f`）；Android 验收脚本目录实有 00–18。
+>
+> **2026-12-23 对账更新**：duress 现与账号删除共用双壳全量本地擦除（Android `EraseReason::Duress`、iOS `"duress-erase"`）：内核走 `.wipe-pending` marker（重试一次）/ `wipe_keeping_placeholder` 零长度 placeholder / `wipe_failed` 失败关闭；壳 `erase_failed` latch 不覆盖原 unlock 错误码，启动残留清理凭续擦证据（含 4409 gate 下）续擦，完整成功才解除 latch；单测覆盖全量擦除与失败关闭。下表 12-09 的 duress E2E 证据仍为界面口径，iOS 无 status/keystore 直断的证据边界不变；历史记录不改写。
 
 ## 矩阵
 
@@ -18,7 +20,7 @@
 | 软锁 | 03（gate 开，默认 SKIP）、12（生物识别软锁→soft 屏→指纹回 Home） | B1 文档真机记录；run10 S1 软锁+Face ID 通过（参考） | 推迟：依赖 Face ID，不纳入本轮 |
 | 硬锁 | 04（1h `app-locked{timeout}`，1h＝默认档；档位 15/60/240 分钟可配 `7becc5f`）、08（息屏 >1h） | `keel-platform/lock.rs` 表驱动单测（阈值/gate/已锁态） | iOS 无硬锁超时 E2E；调试时钟 `debug_advance_clock` 已随 S4 落地（`client/ios/src-tauri/src/commands.rs:556`、`lib.rs:171`），E2E 尚未承接 |
 | 错误码 | 11 `BIOMETRIC_CANCELLED`、13 `BIOMETRIC_UNAVAILABLE`/`KEY_INVALIDATED`、15 `AUTH_FAILED`、16 `AUTH_FAILED`、17 错密码 | Settings 测试只断言文案；无错误码直接断言 | iOS 错误码粒度不足 |
-| duress | 15（擦除 + keystore 消失 + uninitialized + bio 清理）、17（开关 + 改密） | `KeelDuressTests.testDuressWipe`（导入建库→设置开启 duress→锁屏输 duress→擦除回首启页、无提示→relaunch 仍首启）；Settings 测试（开关、relaunch 持久化） | 证据边界：iOS 无 status/keystore 直断，靠界面推断 |
+| duress | 15（擦除 + keystore 消失 + uninitialized + bio 清理）、17（开关 + 改密） | `KeelDuressTests.testDuressWipe`（导入建库→设置开启 duress→锁屏输 duress→擦除回首启页、无提示→relaunch 仍首启）；Settings 测试（开关、relaunch 持久化） | 证据边界：iOS 无 status/keystore 直断，靠界面推断（2026-12-23 对账：已改共享全量本地擦除+失败关闭 latch，单测覆盖，见文首） |
 | 语言 | 17 三向对照通过（2026-12-09，最终包 8025b5dc / R3CRB0JSJPZ / Android 15）：zh-Hans 基线 → en-US 断言英文 → 恢复中文并比对原值一致；zh-Hant 按约定回退英文。 | 模拟器 444E4F41（iPhone 17 / iOS 27.0，2026-12-09 21:13–21:23）三向对照 PASS：zh-Hans / en-US / zh-Hant→en，恢复 zh-Hans 与基线 diff IDENTICAL；截图 `/tmp/keel-acceptance/att2-{hans,en,hant}/`。 | 无（2026-12-09 双端完成） |
 
 内核单测（session/core/platform）覆盖了所有条目的逻辑面，但不能替代上表的端到端缺口。

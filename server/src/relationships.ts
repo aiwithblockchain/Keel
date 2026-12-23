@@ -513,7 +513,14 @@ function rejectReceiptStatement(
   );
 }
 
-/** reject 同批清除待处理请求的 expired 回执：双端守卫且无 accepted 关系才写入。 */
+/**
+ * reject 同批清除待处理请求的 expired 回执：双端守卫且无 accepted 关系才写入。
+ *
+ * 写入前置约束：`PEER_BLOCK_GUARD` 只检查删除任务、不要求 peer 账号行存在
+ * （block 语义允许任意地址），故此处显式要求消息双方 `m.sender`/`m.recipient`
+ * 的 accounts 行都存在，且双方均无 pending/running 删除任务；任一不满足时
+ * 该 INSERT 0 行，不写 expired 回执。
+ */
 function rejectExpiredPendingPairReceiptsStatement(
   env: Env,
   actor: string,

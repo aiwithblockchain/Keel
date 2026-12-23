@@ -36,6 +36,10 @@ impl MessagingService {
         &self,
         request: ReportSubmitRequest,
     ) -> Result<ReportSubmitResponse, CommandError> {
+        // The plaintext-option check runs before the network gate so an invalid
+        // plaintext option fails closed without probing connectivity. Message
+        // existence and peer shape are resolved from local state only after the
+        // gate and are never sent as a server probe.
         if !request.plaintext_option_is_valid() {
             return Err(invalid());
         }

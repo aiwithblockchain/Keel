@@ -269,7 +269,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
 12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 11），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
+> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 12），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -458,13 +458,14 @@ R2：加密媒体
 - 执行顺序（选择删服务端时）：验证密码 → 生成并持久化删除会话（地址+nonce）→ 构造并提交通信钥匙签名的删除请求 → 服务端受理返回任务凭据 → 停在两阶段进度页轮询 `account_delete_status` → **仅服务端确认 `done` 后**执行本地擦除 → 回到首启。**不得先销毁签名钥匙**，否则服务端无法验证且会留下无法删除的残留数据。
 - 两阶段进度（2026-12-21 用户定案）：阶段一“服务器数据正在删除…”等待服务端完成确认（期间禁止重登、恢复购买、购买与返回）；阶段二“本地数据正在擦除…”执行本地擦除；取消 7 天本地 pending 提醒。`phase` 为 `pending`/`running` 时停留阶段一；`done` 才擦本地；`failed`/`unconfirmed`/断网/超时留在进度/重试页且不擦本地（不提供返回/重登/进入主界面）；App 被杀或重启后先恢复删除会话并凭 nonce 免解锁继续查询。
 - 离线（请求发出前）：显式 `deleteServer=false` 只允许本地擦除；`deleteServer=true` 返回 `NETWORK`，不擦本地、保留服务端账号，之后可用助记词找回；不得静默降级为只清本地。
+- 删除恢复锁定解锁（2026-12-23 v12）：删除进度/恢复页在 `account_delete` 返回 `VAULT_LOCKED` 后，必须先调用专用 `account_delete_unlock`（`{ password }` → `VaultStatus`）；无 4409 gate 时解锁成功后由 UI 调用 `networkEnable` 打开网络门，再重试 `account_delete`（4409 gate 下走 Direct）；不得调用普通 `vault_unlock`，避免误输入自毁密码触发静默擦除。`account_delete_unlock` 仅在存在有效删除会话标记时可用（Missing → `FORBIDDEN`，Suspicious → `INTERNAL` 并置 shell `erase_failed` latch）；内核只走正常密码槽位/正常 payload（`unlock_normal`/`verify_password`），自毁密码或错误密码一律返回 `AUTH_FAILED`，不擦除、不锁定、不写 wipe/删除标记、不改 push/网络/生物识别/preview（已解锁状态下输入 duress/错密码同样不改变已解锁态）；不执行普通 unlock 后的 scanner/network/messaging/WS/通知清理副作用，与锁共享 `lock_ops` 并在锁内复核 marker；4409 gate 活跃时成功解锁仅记录 fresh-unlock proof（由 `session_login_preflight` 消费，`account_delete`/`begin` 不消费 proof）。本命令自身不打开 network gate：4409 gate 下 `account_delete` 走 Direct 不依赖网络门；无 4409 的冷启动在线删除恢复由 UI 在 `account_delete_unlock` 成功后调用 `networkEnable` 打开网络门，再重试 `account_delete`（否则 `account_delete` 在 `!invalidation_active && !network_enabled()` 返回 `NETWORK`）。删除会话 marker 有效（Valid 或 Suspicious）且无 4409 gate 时，`networkEnable` 只打开内核网络门并返回 `enabled:true`（4409 gate 下仍返回 `enabled:false`），不构建 messaging service、不启动 WS/前台 reconcile/push 同步或 iOS purchases replay；双壳普通 `messaging()` 在 `ensure_erase_settled` 后按 marker guard 返回 `FORBIDDEN`（复用现有错误码，不新增 IPC 命令/事件/错误码），iOS `replay_block_reason` 为 `"account_delete"` 且保留 pending entry；`account_delete` 在线提交与本地擦除使用的 `messaging_for_remediation()` 旁路保留；marker 清除后恢复正常。
 - 签名证明（通信钥匙挑战签名）→ 删除 D1 `accounts` 行、目录/会员/设备/推送令牌、登录会话与挑战、D1 中该账号的消息与关系、R2 媒体与头像对象；DO 只清理实时连接；举报证据与访问日志按合规保留；本地擦除在服务端 `done` 后走擦除流程。
 - 服务端异步执行（`deletion_jobs`）：`pending→running` 租约抢占，cron 与受理后 `waitUntil` 立即推进并发安全；终态条件更新防 `done` 回退；失败退避重试 `min(attempts×5min, 60min)` 至成功（取消 7 天按龄转 `failed`）；R2 按批 ≤1000 keys 删除、确认成功后再删对应 D1 行，R2/头像失败不置 `done`；末尾全表补扫与残留校验；`done`/`failed` 回执保留 30 天（可配置），`pending`/`running` 永不清理。
 - 受理成功即吊销 token 并关闭旧 WS（4409）；`pending`/`running` 期间拦截 `challenge`/`verify`/`refresh`（403 `forbidden`）、access 路由（401 `unauthorized`）、WS（新握手 4401/旧连接 4409）、membership submit 与 push（409 `conflict`）、ASSN 通知按 `orphaned` 处理不写数据；`done` 后不再拦截，同助记词可重新注册新账号。
 - 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`（向量不变）；响应含 `taskId`、`acceptedAt`、`nonce` 与 `alreadyAccepted`；幂等只命中 `status IN ('pending','running')` 的同址 active 任务，`done`/`failed` 不命中、重建账号后再删新建任务。
 - 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
-- 状态：契约已更新（2026-12-21 v10：`CONTRACT_VERSION` 10，命令 60→65〔旧记 61 为未同步快照〕，新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase`/`AccountDeleteStatusResponse`；2026-12-23 v11：`CONTRACT_VERSION` 11，命令 65→66，新增只读 `message_peer_get`，事件仍 14、错误码仍 23）；服务端与客户端按阶段实现与验收。
+- 状态：契约已更新（2026-12-21 v10：`CONTRACT_VERSION` 10，命令 60→65〔旧记 61 为未同步快照〕，新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase`/`AccountDeleteStatusResponse`；2026-12-23 v11：`CONTRACT_VERSION` 11，命令 65→66，新增只读 `message_peer_get`；2026-12-23 v12：`CONTRACT_VERSION` 12，命令 66→67，新增删除恢复锁定解锁 `account_delete_unlock`；事件仍 14、错误码仍 23）；服务端与客户端按阶段实现与验收。
 
 #### 2.4.9 个人资料与账号（昵称 / 头像；2026-12-16 定稿）
 
@@ -657,22 +658,19 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 1. Argon2id 只跑一次；先试 `password` 包裹，失败再试 `duress` 包裹。
 2. 两个包裹结构相同、AEAD 尝试代价相同；界面显示同样的“正在解锁…”固定时长，不透露路径。
-3. `duress` 包裹打开成功 → 立即擦除，不弹确认、不提示“已销毁”；结束后回到创建/导入界面。
+3. `duress` 包裹打开成功 → 立即擦除，不弹确认、不提示“已销毁”；内核关闭网络门、销毁内存密钥与 vault、清 push/预览后按共享凭证擦除协议擦除凭证，壳执行共享全量本地擦除，结束后回到创建/导入界面（unlock 返回 `AUTH_FAILED`）。
 
-**擦除顺序（先毁密钥，再删数据）：**
+**duress 与账号删除共用凭证擦除与失败关闭协议：**
 
-1. 应用层切断网络：取消所有 HTTP/WS，禁止新请求（Tauri command 层统一拦截）。
-2. `zeroize` 所有内存密钥与明文。
-3. 删除 keystore 文件；删除系统钥匙串/Keystore 中的 MWK、设备令牌、生物识别包裹。
-4. 删除 SQLite 主文件、`-wal`、`-shm`；删除媒体缓存、临时解密文件、缩略图、日志。
-5. 清空 WebView 存储：localStorage、IndexedDB、Cache、cookies。
-6. 重置设置；导航到 onboarding。
-7. 若中途崩溃：下次启动发现“有数据库但无 keystore”则删除数据库并进入 onboarding；若 keystore 存在但损坏，提示“本地密钥损坏，可用助记词恢复”，不静默删除。
+1. 内核先写 `.wipe-pending` 持久化 marker（失败重试一次）。marker 持久化后执行 `wipe`：先 truncate+fsync 再 unlink，任一步成功即视为 keystore 已毁（`Removed`/`Truncated`）；无法持久化 marker 时改用 `wipe_keeping_placeholder`：优先 truncate+fsync 保留零长度 placeholder，否则删除后重建零长度 placeholder；目标是不留下可加载的非空 keystore（极端存储失败见第 4 条残余风险）。
+2. 生物识别包裹仅在 keystore 已毁或 wipe marker 已持久化后删除；keystore 仍可加载或生物识别删除失败时置 `wipe_failed` 失败关闭并返回 `INTERNAL`（当次进程内 unlock/unlock_for_delete/verify_delete_password/启用与解锁生物识别等操作继续失败关闭；仅内核 create/import 建立新 vault 成功时清除 `wipe_failed`，壳侧 commit/import 仍先受 `erase_failed` latch 约束，需完整擦除解除 latch 后才允许建库），全部凭证销毁后才清除 wipe marker；成功时 duress 解锁路径仍返回 `AUTH_FAILED`，账号删除的凭证擦除成功返回 `Ok(())`。
+3. 双壳密码 `unlock` 路径以「keystore 原有且（`vault_wiped` 或 `wipe_failed`）」为门槛：收到 duress 成功或 `wipe_failed` 时走共享全量本地擦除，iOS 以 `"duress-erase"`、Android 以 `EraseReason::Duress` 调用与账号删除同一擦除实现（Android `unlock_biometric` 同口径；iOS `unlock_biometric` Err 分支暂仍仅以 `had_vault && vault_wiped()` 触发既有 duress 清理，尚未纳入 `wipe_failed` 门槛与共享全量擦除，记技术债、后续阶段 2 统一），覆盖锁 vault、清 preview/token、断网停 WS/关库、清 messaging 与凭证、清 refresh token store、清 SQLite（含 `-wal`/`-shm`/`-journal`）、媒体密文与媒体缓存/临时目录、草稿与 pending membership、push 状态（intent 回落 Unset、不发起注册/注销请求）、设置、WebView 浏览数据与已送达通知状态等。擦除一开始即置 shell 进程内 `erase_failed` latch；任一步失败保留 latch（fail-closed，不接受新 service/写/建库），日志记录但不覆盖原 unlock 返回码；完整成功才解除 latch 并清理失效 marker。
+4. 若中途崩溃/重启：启动残留清理识别到 `.wipe-pending` 时重试内核凭证擦除并续擦账号数据；零长度 placeholder 视为已毁并清除残留本地数据；keystore 缺失按 onboarding/首启分支处理（4409 gate 活跃且无其他续擦证据时守卫跳过并保留 onboarding 数据）；非零损坏 keystore、symlink、目录或无法检查时拒绝清理（不静默删除，仍提示“本地密钥损坏，可用助记词恢复”）。续擦证据仅指进程内 `erase_failed` latch、`.wipe-pending` 与 Confirmed 删除 marker；存在时即使 4409 gate 活跃也允许执行残留清理。`erase_failed` 仅是进程内 latch（重启即失），只有完整成功才解除它并清理失效 marker；重启后的落盘续擦证据仅指 `.wipe-pending` 与 Confirmed 删除 marker，存在则续擦并保持失败关闭；keystore 缺失或为零长度不属于 4409 gate 续擦证据（缺失按 onboarding/首启处理，零长度按已毁清残留）；无 `.wipe-pending`/Confirmed 证据且 keystore 非空时按普通 keystore 加载/损坏校验处理（残余风险：极端存储失败使 wipe marker 重试与 truncate/删除/重建都失败时，仅当次进程失败关闭，重启后该证据丢失）。
 
 **安全边界：**
 
 - 闪存磨损均衡，覆盖写不保证物理擦除；真正的保证是密钥销毁（crypto-erasure）。
-- 自毁时网络已断，无法向服务器注销设备令牌；令牌只能等过期/下次登录替换；建议 access token 短期化。
+- 自毁时网络已断，不发起服务端注销/注册请求；本地 refresh token 已清除、push intent 回落 Unset；服务端 push 行只能等过期/同地址重新登录/删号或服务商失效清理；建议 access token 短期化。
 - 服务器上的公钥目录、会员记录、7 天内未过期密文不会被本地删除；未过期密文因密钥销毁不可解。立即删除服务端副本走账号删除流程。
 
 #### 2.6.5 阅后即焚 / 定时清理
@@ -740,7 +738,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - token 刷新：FCM `onNewToken` 由 shell 直接调用 Rust core API（如 `on_push_token_refreshed`），core 再读 `PushRegistrar::current_token`；token 不经过 JS，也不新增 IPC 命令。
 - 请求消息的推送用同一条通用文案，不暴露“陌生人请求”。
 - 第二阶段可做“服务端不可读的预览”：每设备通知公钥，信封内附带加密预览块，NSE 解密展示；首期不做。
-- 契约与验收：v11 新增只读 `message_peer_get`、`push-wake` 可选 `messageId`，`CONTRACT_VERSION` 10→11、命令 65→66（事件仍 14、错误码 23 不变）；完整字段/生命周期/日志脱敏见 [push-v1-draft.md](../contract/push-v1-draft.md) 与 [messaging-v1-draft.md](../contract/messaging-v1-draft.md)。
+- 契约与验收：v11 新增只读 `message_peer_get`、`push-wake` 可选 `messageId`，`CONTRACT_VERSION` 10→11、命令 65→66；v12 新增 `account_delete_unlock`（`CONTRACT_VERSION` 11→12、命令 66→67），事件仍 14、错误码 23 不变；完整字段/生命周期/日志脱敏见 [push-v1-draft.md](../contract/push-v1-draft.md) 与 [messaging-v1-draft.md](../contract/messaging-v1-draft.md)。
 
 ### 2.8 测试向量与验收
 
@@ -802,9 +800,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 11`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9；2026-12-21 v10 新增账号删除状态查询命令 `account_delete_status`、`AccountDeleteResponse.nonce` 与 `AccountDeletePhase`/`AccountDeleteStatusResponse` 故升 10；2026-12-23 v11 方案 A 新增只读 `message_peer_get` 并扩展 `push-wake` 可选 `messageId` 故升 11，事件数仍 14）；66 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条；2026-12-21 新增 `account_delete_status` 一条〔v10 实际 65，旧记 61 为未同步快照〕；2026-12-23 新增 `message_peer_get` 一条）、14 个 UI 事件（2026-12-17 新增 `messages-expired`；2026-12-23 `push-wake` payload 可选 `messageId`，事件数不变）、23 个错误码、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)；推送点击直达与 `message_peer_get` 见 [push-v1-draft.md](../contract/push-v1-draft.md)。
+- 契约版本 `CONTRACT_VERSION = 12`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9；2026-12-21 v10 新增账号删除状态查询命令 `account_delete_status`、`AccountDeleteResponse.nonce` 与 `AccountDeletePhase`/`AccountDeleteStatusResponse` 故升 10；2026-12-23 v11 方案 A 新增只读 `message_peer_get` 并扩展 `push-wake` 可选 `messageId` 故升 11；2026-12-23 v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁，duress/错密码 `AUTH_FAILED` 不擦除）故升 12，事件数仍 14）；67 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条；2026-12-21 新增 `account_delete_status` 一条〔v10 实际 65，旧记 61 为未同步快照〕；2026-12-23 新增 `message_peer_get` 一条；2026-12-23 新增 `account_delete_unlock` 一条〔v12〕）、14 个 UI 事件（2026-12-17 新增 `messages-expired`；2026-12-23 `push-wake` payload 可选 `messageId`，事件数不变）、23 个错误码、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报、删除与 `account_delete_unlock` 的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)；推送点击直达与 `message_peer_get` 见 [push-v1-draft.md](../contract/push-v1-draft.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
-- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 11），媒体加入不再另升。core 与服务端未实现。
+- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 12），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`、`messages-expired`。事件 payload 不得包含密钥、助记词、token 或完整地址；`push-wake` 的 `messageId` 可选（无字段为 `{}`），仅作本地 `message_peer_get` 查找提示，不展示、不写日志。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 14 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。

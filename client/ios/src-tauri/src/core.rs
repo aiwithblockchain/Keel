@@ -338,6 +338,8 @@ const DEFAULT_HARD_LOCK_SETTING_MS: u64 = DEFAULT_AUTO_LOCK_MINUTES as u64 * 60_
 /// How long the native cover stays up after a lock decision so the WebView can
 /// paint its lock screen. Without it the previous page flashes on resume.
 const LOCK_UI_SETTLE_MS: u64 = 300;
+const ERASE_REASON_ACCOUNT: &str = "account-erase";
+const ERASE_REASON_DURESS: &str = "duress-erase";
 /// Unified shell → WebView AppState signals. Payload is always null; no
 /// timestamp or boolean may be attached. `keel:app-active` is emitted only
 /// after the foreground lock decision and its `app-locked`/`soft-locked`
@@ -1369,6 +1371,10 @@ impl CoreState {
         self.inner.session_invalidation_active()
     }
 
+    pub(crate) fn is_account_delete_marker_active(&self) -> bool {
+        self.inner.account_delete_marker_blocks_cleanup()
+    }
+
     pub fn command_blocked(&self, command: &'static str) -> bool {
         self.inner.command_blocked(command)
     }
@@ -1432,6 +1438,20 @@ impl CoreState {
                     Err(CommandError::new(ErrorCode::VaultLocked))
                 }
             }
+        }
+    }
+
+    /// Deletion-recovery unlock preflight. A valid deletion marker is required
+    /// regardless of whether the 4409 gate is active; a suspicious marker
+    /// latches the erase failure, and a missing marker is forbidden.
+    pub(crate) fn guard_account_delete_unlock(&self) -> Result<(), CommandError> {
+        match self.inner.read_account_delete_marker() {
+            AccountDeleteMarkerState::Suspicious => {
+                self.inner.erase_failed.store(true, Ordering::SeqCst);
+                Err(error::internal())
+            }
+            AccountDeleteMarkerState::Missing => Err(CommandError::new(ErrorCode::Forbidden)),
+            AccountDeleteMarkerState::Valid(_) => Ok(()),
         }
     }
 
@@ -2907,6 +2927,41 @@ impl CoreState {
         }
     }
 
+    /// `account_delete_unlock`: deletion-gated password unlock. It accepts
+    /// only the normal vault password and never runs the duress wipe or the
+    /// ordinary post-unlock scanner/network/messaging/notification side
+    /// effects.
+    pub async fn account_delete_unlock(
+        &self,
+        password: String,
+    ) -> Result<VaultStatus, CommandError> {
+        let password = Zeroizing::new(password);
+        self.guard_account_delete_unlock()?;
+        let inner = self.inner.clone();
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            let result = inner.account_delete_unlock(&password);
+            match &result {
+                Ok(status) if matches!(status.state, VaultState::Unlocked) => {}
+                // Failed attempts and non-unlocked results stop the supervisor
+                // like a failed ordinary unlock; nothing else is touched.
+                _ => inner.stop_messaging_ws(),
+            }
+            result
+        })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                self.inner
+                    .invalidation
+                    .fresh_unlock_verified_epoch
+                    .store(0, Ordering::SeqCst);
+                self.inner.stop_messaging_ws();
+                Err(error::internal())
+            }
+        }
+    }
+
     pub async fn enable_biometric(
         &self,
         request: PasswordRequest,
@@ -3773,18 +3828,76 @@ impl CoreInner {
                 // staged StoreKit submissions and push state so they can never
                 // replay or linger under a later account/vault in this process.
                 self.clear_purchases_after_wipe();
-                if had_vault && self.vault_wiped() {
+                let wipe_failed = self
+                    .session()
+                    .map(|session| session.wipe_failed())
+                    .unwrap_or(false);
+                if had_vault && (self.vault_wiped() || wipe_failed) {
                     self.lock_generation.fetch_add(1, Ordering::SeqCst);
                     self.clear_all_previews();
                     crate::push_bridge::rearm_delivered_clear();
-                    if self.reset_push_after_wipe() {
-                        self.reset_session_invalidation_after_wipe();
-                    } else {
-                        log_warn(
-                            "duress wipe: push reset failed; invalidation marker preserved",
-                        );
+                    if let Err(error) = self.erase_local_data_with_reason(ERASE_REASON_DURESS) {
+                        log_warn(&format!(
+                            "duress erase: local erase incomplete ({:?}); staying fail-closed",
+                            error.code
+                        ));
                     }
                 }
+            }
+        }
+        result
+    }
+
+    /// Deletion-gated password unlock for `account_delete_unlock`. Shares
+    /// `lock_ops` with init's re-assert and `lock_with_reason` so the soft
+    /// lock and invalidation proof cannot race a concurrent lock. The kernel
+    /// call accepts only the normal password and rejects duress/wrong
+    /// passwords without wiping or touching markers, so this path never runs
+    /// the duress-wipe cleanup or the ordinary post-unlock side effects.
+    fn account_delete_unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
+        let _ops = lock(&self.lock_ops);
+        // Re-read the deletion marker under the same lock that commits the
+        // unlock: a marker removed or tampered after the command guard still
+        // fails closed without touching the vault.
+        match self.read_account_delete_marker() {
+            AccountDeleteMarkerState::Suspicious => {
+                self.erase_failed.store(true, Ordering::SeqCst);
+                return Err(error::internal());
+            }
+            AccountDeleteMarkerState::Missing => {
+                return Err(CommandError::new(ErrorCode::Forbidden));
+            }
+            AccountDeleteMarkerState::Valid(_) => {}
+        }
+        let attempt_epoch = self.invalidation.begin_unlock_attempt();
+        self.invalidation
+            .explicit_teardown
+            .store(true, Ordering::SeqCst);
+        let _teardown = ExplicitTeardownGuard {
+            flag: &self.invalidation.explicit_teardown,
+        };
+        let result = self.session()?.unlock_for_delete(password);
+        match &result {
+            Ok(status) if matches!(status.state, VaultState::Unlocked) => {
+                self.soft_locked.store(false, Ordering::SeqCst);
+                self.app_locked_reported.store(false, Ordering::SeqCst);
+                self.refresh_account_tag_cache();
+                if self.session_invalidation_active()
+                    && self.invalidation.recovery_epoch.load(Ordering::SeqCst) == attempt_epoch
+                {
+                    self.invalidation
+                        .fresh_unlock_verified_epoch
+                        .store(attempt_epoch, Ordering::SeqCst);
+                } else {
+                    self.invalidation
+                        .fresh_unlock_verified_epoch
+                        .store(0, Ordering::SeqCst);
+                }
+            }
+            _ => {
+                self.invalidation
+                    .fresh_unlock_verified_epoch
+                    .store(0, Ordering::SeqCst);
             }
         }
         result
@@ -3816,14 +3929,19 @@ impl CoreInner {
         }
     }
 
-    /// True when the keystore is gone or marked wipe-pending (duress wipe /
-    /// failed wipe).
+    /// True when the keystore is gone, zero-length or marked wipe-pending
+    /// (duress wipe / failed wipe).
     fn vault_wiped(&self) -> bool {
         let Ok(dir) = self.data_dir.as_ref() else {
             return false;
         };
         let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
-        !keystore.exists() || with_suffix(&keystore, ".wipe-pending").exists()
+        let destroyed = match std::fs::metadata(&keystore) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == 0 => true,
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        destroyed || with_suffix(&keystore, ".wipe-pending").exists()
     }
 
     /// Clears the explicit push intent and kernel push bookkeeping after a
@@ -4168,6 +4286,7 @@ impl CoreInner {
     }
 
     fn commit(&self, request: VaultCommitRequest) -> Result<VaultAddressResponse, CommandError> {
+        let _erase = lock(&self.erase_ops);
         self.ensure_erase_settled()?;
         let result = self.session()?.commit(request);
         if result.is_ok() {
@@ -4189,6 +4308,7 @@ impl CoreInner {
     }
 
     fn import(&self, request: VaultImportRequest) -> Result<VaultAddressResponse, CommandError> {
+        let _erase = lock(&self.erase_ops);
         self.ensure_erase_settled()?;
         let result = self.session()?.import(request);
         if result.is_ok() {
@@ -4832,6 +4952,9 @@ impl CoreInner {
     /// every command fails closed on the vault check without reopening the DB.
     fn messaging(&self) -> Result<Arc<MessagingService>, CommandError> {
         self.ensure_erase_settled()?;
+        if self.account_delete_marker_blocks_cleanup() {
+            return Err(error::forbidden());
+        }
         self.messaging_for_remediation()
     }
 
@@ -5933,6 +6056,10 @@ impl CoreInner {
     /// failures are logged and retried by the startup residual cleanup. The
     /// WebView clear is best effort and never blocks the erase.
     fn erase_local_data(&self) -> Result<(), CommandError> {
+        self.erase_local_data_with_reason(ERASE_REASON_ACCOUNT)
+    }
+
+    fn erase_local_data_with_reason(&self, reason: &'static str) -> Result<(), CommandError> {
         let _guard = lock(&self.erase_ops);
         self.invalidation
             .explicit_teardown
@@ -5969,17 +6096,17 @@ impl CoreInner {
         // lease fail and leave the epoch un-bumped.
         let kernel = session.erase_vault_credentials();
         if kernel.is_err() {
-            log_warn("account erase: keystore wipe failed; unlock stays closed");
+            log_warn(&format!("{reason}: keystore wipe failed; unlock stays closed"));
         }
         self.push_close_gen.fetch_add(1, Ordering::SeqCst);
         let push_intent_ok = if !self.reset_push_intent_for_residual() {
-            log_warn("account erase: push intent could not be cleared");
+            log_warn(&format!("{reason}: push intent could not be cleared"));
             false
         } else {
             true
         };
         let push_bookkeeping_ok = if !self.reset_kernel_push_bookkeeping() {
-            log_warn("account erase: kernel push bookkeeping could not be cleared");
+            log_warn(&format!("{reason}: kernel push bookkeeping could not be cleared"));
             false
         } else {
             true
@@ -6016,7 +6143,7 @@ impl CoreInner {
         // latch refuses every new read/lease, so it must come after the hook
         // (above) and after this lease; it is cleared only once every delete
         // below succeeded.
-        let Some(lease) = self.blocking_maintenance_lease("account erase") else {
+        let Some(lease) = self.blocking_maintenance_lease(reason) else {
             return Err(error::internal());
         };
         lease.set_erase_latched();
@@ -6028,19 +6155,19 @@ impl CoreInner {
             };
             let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
             if dir.join(SECURE_DIR).exists() && cache_view_clear_locked(&lease, &db).is_err() {
-                log_warn("account erase: kernel view cache could not be cleared");
+                log_warn(&format!("{reason}: kernel view cache could not be cleared"));
                 complete = false;
             }
             if crate::media::cleanup_all(dir).is_err() {
-                log_warn("account erase: shell media could not be cleared");
+                log_warn(&format!("{reason}: shell media could not be cleared"));
                 complete = false;
             }
             if !remove_media_objects_dir(dir) {
-                log_warn("account erase: media ciphertext store could not be cleared");
+                log_warn(&format!("{reason}: media ciphertext store could not be cleared"));
                 complete = false;
             }
             if crate::purchases::clear_pending_store(dir).is_err() {
-                log_warn("account erase: pending membership store could not be cleared");
+                log_warn(&format!("{reason}: pending membership store could not be cleared"));
                 complete = false;
             }
             for path in [
@@ -6057,31 +6184,37 @@ impl CoreInner {
             }
             let (removed_temps, temps_ok) = remove_temp_files(&dir.join(SECURE_DIR), ".settings-");
             if !temps_ok {
-                log_warn("account erase: a stale settings temp file could not be removed");
+                log_warn(&format!("{reason}: a stale settings temp file could not be removed"));
                 complete = false;
             } else if removed_temps > 0 {
-                log_warn("account erase: stale settings temp files removed");
+                log_warn(&format!("{reason}: stale settings temp files removed"));
             }
             let (removed_marker_temps, marker_temps_ok) =
                 remove_temp_files(&dir.join(SECURE_DIR), ".account-delete-");
             if !marker_temps_ok {
-                log_warn("account erase: a stale account-delete temp file could not be removed");
+                log_warn(&format!(
+                    "{reason}: a stale account-delete temp file could not be removed"
+                ));
                 complete = false;
             } else if removed_marker_temps > 0 {
-                log_warn("account erase: stale account-delete temp files removed");
+                log_warn(&format!("{reason}: stale account-delete temp files removed"));
             }
             // The session already tried; these are explicit idempotent retries
             // so the erase also covers a session that was never built in this
             // process.
-            if crate::keychain::refresh_token_store().clear().is_err() {
-                log_warn("account erase: refresh token Keychain item could not be cleared");
+            if self.account_delete_token_store().clear().is_err() {
+                log_warn(&format!(
+                    "{reason}: refresh token Keychain item could not be cleared"
+                ));
                 complete = false;
             }
             // Host builds have no biometric Keychain port (a NotConfigured
             // stub), so only a device failure counts here.
             #[cfg(target_os = "ios")]
             if self.platform.delete_biometric_key().is_err() {
-                log_warn("account erase: biometric Keychain item could not be cleared");
+                log_warn(&format!(
+                    "{reason}: biometric Keychain item could not be cleared"
+                ));
                 complete = false;
             }
             // Hidden-temp and 4409 marker cleanup happen only for a fully
@@ -6092,21 +6225,27 @@ impl CoreInner {
                     SESSION_INVALIDATION_TEMP_PREFIX,
                 );
                 if !inv_temps_ok {
-                    log_warn(
-                        "account erase: a stale session-invalidation temp file could not be removed",
-                    );
+                    log_warn(&format!(
+                        "{reason}: a stale session-invalidation temp file could not be removed"
+                    ));
                     complete = false;
                 } else if removed_inv_temps > 0 {
-                    log_warn("account erase: stale session-invalidation temp files removed");
+                    log_warn(&format!(
+                        "{reason}: stale session-invalidation temp files removed"
+                    ));
                 }
                 if complete && !self.remove_session_invalidation_marker() {
-                    log_warn("account erase: session invalidation marker could not be removed");
+                    log_warn(&format!(
+                        "{reason}: session invalidation marker could not be removed"
+                    ));
                     complete = false;
                 }
             } else {
-                log_warn("account erase: incomplete; session invalidation marker preserved");
+                log_warn(&format!(
+                    "{reason}: incomplete; session invalidation marker preserved"
+                ));
             }
-            self.clear_webview_data("account-erase");
+            self.clear_webview_data(reason);
         }
         // A complete erase lifts the latch. A failed one keeps it set: the
         // process stays fail-closed (no erase retry, service build or write is
@@ -6177,12 +6316,13 @@ impl CoreInner {
     }
 
     /// Startup pass for an interrupted erase: when the keystore file is
-    /// **absent**, remove the whitelisted account data an earlier erase may
-    /// have left behind. Runs before the first paint.
+    /// **absent or a zero-length placeholder**, remove the whitelisted account
+    /// data an earlier erase may have left behind. Runs before the first paint.
     ///
-    /// Only `NotFound` triggers this: an unreadable, truncated, zero-length or
-    /// otherwise suspicious keystore keeps every file for the user to resolve,
-    /// so a damaged vault can never silently lose messages.
+    /// Only `NotFound` and a synced zero-length regular file trigger this: an
+    /// unreadable, non-empty truncated or otherwise suspicious keystore keeps
+    /// every file for the user to resolve, so a damaged vault can never
+    /// silently lose messages.
     fn has_erase_continuation_evidence(&self, keystore: &Path) -> bool {
         self.erase_failed.load(Ordering::SeqCst)
             || with_suffix(keystore, ".wipe-pending").exists()
@@ -6323,29 +6463,16 @@ impl CoreInner {
             }
         }
         match std::fs::symlink_metadata(&keystore) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // The keystore is absent (first run or interrupted erase):
-                // no vault may inherit an earlier push intent, pending
-                // unregister marker or registered hint.
-                self.push_close_gen.fetch_add(1, Ordering::SeqCst);
-                if !self.reset_push_intent_for_residual() {
-                    log_warn("residual cleanup: push intent could not be cleared");
-                    self.erase_failed.store(true, Ordering::SeqCst);
-                    latched = true;
-                }
-                if !self.reset_kernel_push_bookkeeping() {
-                    log_warn("residual cleanup: kernel push state could not be cleared");
-                    self.erase_failed.store(true, Ordering::SeqCst);
-                    latched = true;
-                }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(metadata) if metadata.file_type().is_file() && metadata.len() == 0 => {
+                log_warn("residual cleanup: zero-length keystore treated as destroyed");
+                let _ = std::fs::remove_file(&keystore);
             }
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() {
                     log_warn("residual cleanup skipped: keystore path is a symlink");
                 } else if metadata.is_dir() {
                     log_warn("residual cleanup skipped: keystore path is not a file");
-                } else if metadata.len() == 0 {
-                    log_warn("residual cleanup skipped: keystore is empty");
                 }
                 return;
             }
@@ -6353,6 +6480,20 @@ impl CoreInner {
                 log_warn("residual cleanup skipped: keystore could not be inspected");
                 return;
             }
+        }
+        // The keystore is absent or was a zero-length placeholder (first run
+        // or interrupted erase): no vault may inherit an earlier push intent,
+        // pending unregister marker or registered hint.
+        self.push_close_gen.fetch_add(1, Ordering::SeqCst);
+        if !self.reset_push_intent_for_residual() {
+            log_warn("residual cleanup: push intent could not be cleared");
+            self.erase_failed.store(true, Ordering::SeqCst);
+            latched = true;
+        }
+        if !self.reset_kernel_push_bookkeeping() {
+            log_warn("residual cleanup: kernel push state could not be cleared");
+            self.erase_failed.store(true, Ordering::SeqCst);
+            latched = true;
         }
         let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
         // Startup residual cleanup is a destructive segment: fence write side
@@ -6425,7 +6566,7 @@ impl CoreInner {
         }
         // Idempotent credential retries: no session was built in this process,
         // but a previous one may have left the Keychain items behind.
-        if crate::keychain::refresh_token_store().clear().is_err() {
+        if self.account_delete_token_store().clear().is_err() {
             log_warn("residual cleanup: refresh token Keychain item could not be cleared");
             complete = false;
         }
@@ -8525,6 +8666,166 @@ mod tests {
             ErrorCode::VaultUninitialized,
             "the normal password must not open a wiped vault"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_unlock_erases_account_data_and_clears_previews() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, inner, _clock, _events) = imported_core("duress-full-erase");
+        let secure = dir.join(SECURE_DIR);
+        let db = secure.join(MESSAGES_DB_FILE);
+        let wal = with_suffix(&db, "-wal");
+        let shm = with_suffix(&db, "-shm");
+        let journal = with_suffix(&db, "-journal");
+        let settings = secure.join(SETTINGS_FILE);
+        let keystore = secure.join(KEYSTORE_FILE);
+        let kernel = write_file(&secure.join("media-tmp/kernel/a.jpg"), &[1, 2, 3]);
+        let media_object = write_file(&secure.join(MEDIA_OBJECTS_DIR).join("obj.bin"), &[4]);
+        let push_state = write_file(&secure.join("push-state.json"), b"{}");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        write_file(&wal, &[5]);
+        write_file(&shm, &[6]);
+        write_file(&journal, &[7]);
+        write_file(&settings, b"{}");
+        inner.engage_export_preview().expect("export preview");
+
+        assert_eq!(
+            inner.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!keystore.exists(), "keystore erased");
+        for path in [
+            &db,
+            &wal,
+            &shm,
+            &journal,
+            &settings,
+            &push_state,
+            &kernel,
+            &media_object,
+        ] {
+            assert!(!path.exists(), "{} must be erased", path.display());
+        }
+        assert!(!secure.join(MEDIA_OBJECTS_DIR).exists());
+        assert_eq!(inner.webview_clear_calls(), vec!["duress-erase"]);
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            inner.hard_lock_ms.load(Ordering::SeqCst),
+            DEFAULT_HARD_LOCK_SETTING_MS
+        );
+        assert!(lock(&inner.settings_store).is_none());
+        assert!(lock(&inner.messaging).is_none());
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        assert_eq!(
+            inner.unlock(PASSWORD).unwrap_err().code,
+            ErrorCode::VaultUninitialized,
+            "the normal password no longer opens the vault"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_unlock_token_clear_failure_latches_without_overwriting_auth_failed() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, inner, _clock, _events) = imported_core("duress-token-clear-fail");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("enable duress");
+        let tokens = Arc::new(FlakyTokenStore::new());
+        tokens.fail_next_clear();
+        *lock(&inner.test_refresh_tokens) =
+            Some(Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>);
+
+        assert_eq!(
+            inner.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed,
+            "a failed local erase must not overwrite the duress AUTH_FAILED"
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(inner.webview_clear_calls(), vec!["duress-erase"]);
+        assert!(!dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zero_length_keystore_is_destroyed_for_vault_wiped_and_residual_cleanup() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_dir("zero-length-residual");
+        let secure = dir.join(SECURE_DIR);
+        std::fs::create_dir_all(&secure).unwrap();
+        let inner = test_core(dir.clone());
+        let keystore = write_file(&secure.join(KEYSTORE_FILE), b"");
+        assert!(inner.vault_wiped(), "zero-length keystore is destroyed");
+        let db = write_file(&secure.join(MESSAGES_DB_FILE), &[1]);
+        let draft = write_file(&secure.join("media-tmp/shell/drafts/d.jpg"), &[2]);
+
+        inner.cleanup_residual_account_data();
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!keystore.exists(), "the zero-length placeholder is removed");
+        assert!(!db.exists(), "residual cleanup continues past zero-length");
+        assert!(!draft.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_and_import_respect_the_erase_latch_and_erase_ops() {
+        let dir = temp_dir("erase-ops-import");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let inner = Arc::new(test_core(dir.clone()));
+        let request = || VaultImportRequest {
+            words: phrase_words(),
+            password: PASSWORD.to_owned(),
+        };
+        inner.erase_failed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            inner.import(request()).unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            inner
+                .commit(VaultCommitRequest {
+                    password: PASSWORD.to_owned(),
+                    confirm: Vec::new(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        inner.erase_failed.store(false, Ordering::SeqCst);
+
+        let guard = lock(&inner.erase_ops);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = Arc::clone(&inner);
+        let handle = std::thread::spawn(move || {
+            let result = worker.import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_owned(),
+            });
+            let _ = done_tx.send(result);
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "import must wait for an in-flight erase"
+        );
+        drop(guard);
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("import finishes after erase")
+            .expect("import succeeds");
+        handle.join().expect("import thread");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -14965,6 +15266,519 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn account_delete_unlock_under_4409_rejects_duress_and_resumes_with_normal_password() {
+        let (dir, inner, _clock, _events) = imported_core("delete-unlock-4409");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("duress");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let marker = AccountDeleteMarker::Intent {
+            address: address.clone(),
+            nonce: TEST_DELETE_NONCE.to_owned(),
+        };
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("intent");
+        write_invalidation_marker(&dir, None, 4409);
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        let wipe_pending = with_suffix(&keystore, ".wipe-pending");
+        assert!(keystore.exists());
+        assert!(!wipe_pending.exists());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(state.inner.session_invalidation_active());
+        crate::push_bridge::reset_rearm_count_for_test();
+        let messaging_before = lock(&state.inner.messaging).as_ref().map(Arc::as_ptr);
+        let open_ready_before = lock(&state.inner.open_ready_calls).len();
+        let webview_clear_before = state.inner.webview_clear_calls().len();
+
+        let error = state
+            .account_delete_unlock(DURESS.to_string())
+            .await
+            .expect_err("duress must not unlock");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        assert!(keystore.exists(), "duress must never erase");
+        assert!(!wipe_pending.exists(), "duress must not start a wipe");
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker.clone())
+        );
+        assert!(marker_path(&dir).exists());
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&state.inner.messaging).as_ref().map(Arc::as_ptr),
+            messaging_before
+        );
+        assert!(lock(&state.inner.ws).is_none());
+        assert_eq!(lock(&state.inner.open_ready_calls).len(), open_ready_before);
+        assert_eq!(state.inner.webview_clear_calls().len(), webview_clear_before);
+        assert!(!state.inner.session().expect("session").network_enabled());
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            0
+        );
+
+        let error = state
+            .account_delete_unlock("wrong-password".to_string())
+            .await
+            .expect_err("wrong password must fail");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        assert!(keystore.exists());
+        assert!(!wipe_pending.exists());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker.clone())
+        );
+        assert!(marker_path(&dir).exists());
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&state.inner.messaging).as_ref().map(Arc::as_ptr),
+            messaging_before
+        );
+
+        // Clear the cache to observe the success path refreshing it.
+        *lock(&state.inner.current_account_tag) = None;
+        let status = state
+            .account_delete_unlock(PASSWORD.to_string())
+            .await
+            .expect("normal password unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(status.duress_enabled, "duress credentials must survive");
+        assert!(keystore.exists());
+        assert!(!wipe_pending.exists());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker)
+        );
+        assert!(marker_path(&dir).exists());
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!state.inner.soft_locked.load(Ordering::SeqCst));
+        assert!(!state.inner.app_locked_reported.load(Ordering::SeqCst));
+        let epoch = state.inner.invalidation.recovery_epoch.load(Ordering::SeqCst);
+        assert_ne!(epoch, 0);
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            epoch,
+            "a 4409 recovery unlock records the fresh-unlock proof"
+        );
+        assert!(lock(&state.inner.current_account_tag).is_some());
+        // Deletion-gated unlock runs none of the ordinary unlock side effects.
+        assert!(!state.inner.session().expect("session").network_enabled());
+        assert_eq!(
+            lock(&state.inner.messaging).as_ref().map(Arc::as_ptr),
+            messaging_before,
+            "deletion unlock must not rebuild or drop the cached service"
+        );
+        assert!(lock(&state.inner.ws).is_none());
+        assert_eq!(lock(&state.inner.open_ready_calls).len(), open_ready_before);
+        assert_eq!(state.inner.webview_clear_calls().len(), webview_clear_before);
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            0,
+            "deletion unlock must not rearm or clear delivered notifications"
+        );
+        assert!(state.guard_account_delete().is_ok());
+        let outcome = state
+            .inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: true,
+            })
+            .expect("direct preflight after unlock");
+        match outcome {
+            AccountDeleteOutcome::Direct { address: out_address, nonce } => {
+                assert_eq!(out_address, address);
+                assert_eq!(nonce, TEST_DELETE_NONCE);
+            }
+            other => panic!("expected Direct under 4409, got {other:?}"),
+        }
+        assert_eq!(lock(&state.inner.open_ready_calls).len(), open_ready_before);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn account_delete_unlock_without_4409_unlocks_locked_vault_with_valid_marker() {
+        let (dir, inner, _clock, _events) = imported_core("delete-unlock-no-gate");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("duress");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let marker = AccountDeleteMarker::Intent {
+            address,
+            nonce: TEST_DELETE_NONCE.to_owned(),
+        };
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("intent");
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        let wipe_pending = with_suffix(&keystore, ".wipe-pending");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert!(!state.inner.session_invalidation_active());
+        let messaging_before = lock(&state.inner.messaging).as_ref().map(Arc::as_ptr);
+
+        let error = state
+            .account_delete_unlock(DURESS.to_string())
+            .await
+            .expect_err("duress must not unlock");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        assert!(keystore.exists());
+        assert!(!wipe_pending.exists());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker.clone())
+        );
+        assert!(!marker_path(&dir).exists(), "no 4409 marker is written");
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+
+        let status = state
+            .account_delete_unlock(PASSWORD.to_string())
+            .await
+            .expect("normal password unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(status.duress_enabled);
+        assert!(keystore.exists());
+        assert!(!wipe_pending.exists());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker)
+        );
+        assert!(!marker_path(&dir).exists());
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            0,
+            "outside the gate the fresh-unlock proof stays cleared"
+        );
+        assert!(!state.inner.soft_locked.load(Ordering::SeqCst));
+        assert!(!state.inner.session().expect("session").network_enabled());
+        assert_eq!(
+            lock(&state.inner.messaging).as_ref().map(Arc::as_ptr),
+            messaging_before
+        );
+        assert!(lock(&state.inner.ws).is_none());
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn account_delete_unlock_requires_valid_marker_and_fails_closed() {
+        // Missing marker is forbidden even with a 4409 gate active.
+        let (dir, inner, _clock, _events) = imported_core("delete-unlock-missing");
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        let wipe_pending = with_suffix(&keystore, ".wipe-pending");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            state.guard_account_delete_unlock().unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        write_invalidation_marker(&dir, None, 4409);
+        let error = state
+            .account_delete_unlock(PASSWORD.to_string())
+            .await
+            .expect_err("no delete marker");
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        assert!(keystore.exists());
+        assert!(!wipe_pending.exists());
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        teardown_shell_state(&state, &dir);
+
+        // A suspicious marker latches the erase-failure state and stays closed.
+        let (dir, inner, _clock, _events) = imported_core("delete-unlock-suspicious");
+        plant_suspicious_marker(&inner, &dir, SuspiciousMarker::Directory);
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        let wipe_pending = with_suffix(&keystore, ".wipe-pending");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            state.guard_account_delete_unlock().unwrap_err().code,
+            ErrorCode::Internal
+        );
+        assert!(state.inner.erase_failed.load(Ordering::SeqCst));
+        let error = state
+            .account_delete_unlock(PASSWORD.to_string())
+            .await
+            .expect_err("suspicious marker");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(keystore.exists());
+        assert!(!wipe_pending.exists());
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+        teardown_shell_state(&state, &dir);
+
+        // A valid marker over an absent vault maps to VAULT_UNINITIALIZED.
+        let dir = temp_dir("delete-unlock-absent");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = test_state(dir.clone());
+        state
+            .inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address: TEST_DELETE_ADDRESS.to_owned(),
+                nonce: TEST_DELETE_NONCE.to_owned(),
+            })
+            .expect("intent");
+        assert!(state.guard_account_delete_unlock().is_ok());
+        let error = state
+            .account_delete_unlock(PASSWORD.to_string())
+            .await
+            .expect_err("absent vault");
+        assert_eq!(error.code, ErrorCode::VaultUninitialized);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn account_delete_unlock_rejects_duress_while_unlocked_without_locking_or_erasing() {
+        let (dir, inner, _clock, events) = imported_core("delete-unlock-unlocked-duress");
+        inner
+            .enable_duress(VaultEnableDuressRequest {
+                password: PASSWORD.to_string(),
+                duress_password: DURESS.to_string(),
+            })
+            .expect("duress");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let marker = AccountDeleteMarker::Intent {
+            address,
+            nonce: TEST_DELETE_NONCE.to_owned(),
+        };
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("intent");
+        assert!(inner.network_enable().expect("network").enabled);
+        let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        let wipe_pending = with_suffix(&keystore, ".wipe-pending");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+
+        let error = state
+            .account_delete_unlock(DURESS.to_string())
+            .await
+            .expect_err("duress must not unlock");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert_eq!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Unlocked,
+            "a rejected deletion unlock must leave an unlocked vault unlocked"
+        );
+        assert!(keystore.exists());
+        assert!(!wipe_pending.exists());
+        assert_eq!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker)
+        );
+        assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!state.inner.soft_locked.load(Ordering::SeqCst));
+        assert!(events.app_locked().is_empty(), "no app-locked event");
+        assert!(
+            state.inner.session().expect("session").network_enabled(),
+            "the gateway is untouched by a rejected deletion unlock"
+        );
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            0
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn account_delete_unlock_is_registered_in_debug_and_release_handlers() {
+        let source = include_str!("lib.rs");
+        let debug_start = source
+            .find("#[cfg(debug_assertions)]\n    let builder = builder.invoke_handler(")
+            .expect("debug handler");
+        let release_start = source
+            .find("#[cfg(not(debug_assertions))]\n    let builder = builder.invoke_handler(")
+            .expect("release handler");
+        assert!(debug_start < release_start);
+        assert!(source[debug_start..release_start].contains("commands::account_delete_unlock,"));
+        assert!(source[release_start..].contains("commands::account_delete_unlock,"));
+        assert_eq!(source.matches("commands::account_delete_unlock,").count(), 2);
+    }
+
+    #[test]
+    fn account_delete_unlock_concurrent_lock_and_repeated_attempts_never_wipe() {
+        for run in 0..4u32 {
+            let (dir, inner, _clock, _events) =
+                imported_core(&format!("delete-unlock-race-{run}"));
+            inner
+                .enable_duress(VaultEnableDuressRequest {
+                    password: PASSWORD.to_string(),
+                    duress_password: DURESS.to_string(),
+                })
+                .expect("duress");
+            let address = inner
+                .session()
+                .expect("session")
+                .chat_address()
+                .expect("address");
+            let marker = AccountDeleteMarker::Intent {
+                address,
+                nonce: TEST_DELETE_NONCE.to_owned(),
+            };
+            inner
+                .write_account_delete_marker(&marker)
+                .expect("intent");
+            write_invalidation_marker(&dir, None, 4409);
+            inner
+                .lock_with_reason(VaultLockReason::Manual)
+                .expect("lock");
+            let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+            let wipe_pending = with_suffix(&keystore, ".wipe-pending");
+            let state = CoreState {
+                inner: Arc::new(inner),
+            };
+
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let barrier = &barrier;
+                let unlock_state = state.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    let _ = tauri::async_runtime::block_on(
+                        unlock_state.account_delete_unlock(PASSWORD.to_string()),
+                    );
+                });
+                let lock_state = state.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    let _ = lock_state
+                        .inner
+                        .lock_with_reason(VaultLockReason::Manual);
+                });
+            });
+
+            assert!(keystore.exists(), "run {run}: never erased");
+            assert!(!wipe_pending.exists(), "run {run}: no wipe was started");
+            assert_eq!(
+                state.inner.read_account_delete_marker(),
+                AccountDeleteMarkerState::Valid(marker.clone())
+            );
+            assert!(marker_path(&dir).exists());
+            assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+            let status = state.inner.vault_status().expect("status");
+            assert!(matches!(
+                status.state,
+                VaultState::Locked | VaultState::Unlocked
+            ));
+            if matches!(status.state, VaultState::Unlocked) {
+                let epoch = state.inner.invalidation.recovery_epoch.load(Ordering::SeqCst);
+                assert_ne!(epoch, 0);
+                assert_eq!(
+                    state
+                        .inner
+                        .invalidation
+                        .fresh_unlock_verified_epoch
+                        .load(Ordering::SeqCst),
+                    epoch,
+                    "run {run}: an unlocked result owns the fresh-unlock proof"
+                );
+                state
+                    .inner
+                    .lock_with_reason(VaultLockReason::Manual)
+                    .expect("lock before repeated attempts");
+            } else {
+                assert_eq!(
+                    state
+                        .inner
+                        .invalidation
+                        .fresh_unlock_verified_epoch
+                        .load(Ordering::SeqCst),
+                    0,
+                    "run {run}: a lock after unlock consumes the proof"
+                );
+            }
+
+            for _ in 0..2 {
+                let error = tauri::async_runtime::block_on(
+                    state.account_delete_unlock(DURESS.to_string()),
+                )
+                .expect_err("duress must fail");
+                assert_eq!(error.code, ErrorCode::AuthFailed);
+                assert!(keystore.exists());
+                assert!(!wipe_pending.exists());
+                assert_eq!(
+                    state.inner.read_account_delete_marker(),
+                    AccountDeleteMarkerState::Valid(marker.clone())
+                );
+                assert!(marker_path(&dir).exists());
+            }
+            let status = tauri::async_runtime::block_on(
+                state.account_delete_unlock(PASSWORD.to_string()),
+            )
+            .expect("normal unlock");
+            assert_eq!(status.state, VaultState::Unlocked);
+            assert!(keystore.exists());
+            assert!(!wipe_pending.exists());
+            teardown_shell_state(&state, &dir);
+        }
+    }
+
+    #[tokio::test]
     async fn session_login_preflight_blocks_delete_markers_and_preserves_transaction() {
         let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events) = invalidation_shell("delete-login-preflight");
@@ -15250,6 +16064,60 @@ mod tests {
             "duress wipe leaves the account-delete marker alone"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn account_delete_marker_blocks_messaging_but_not_remediation() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state, _events) = invalidation_shell("delete-marker-messaging-gate");
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        state
+            .inner
+            .write_account_delete_marker(&test_delete_intent_marker())
+            .expect("marker");
+        state.sync_native_initial_state(true);
+        assert!(lock(&state.inner.messaging).is_none());
+        assert!(lock(&state.inner.ws).is_none());
+
+        let response = state.network_enable().await.expect("network enable");
+        assert!(response.enabled, "the gate opens even with a delete marker");
+        assert!(
+            lock(&state.inner.open_ready_calls).is_empty(),
+            "no service build may start while the marker is active"
+        );
+        assert!(lock(&state.inner.messaging).is_none());
+        assert!(lock(&state.inner.ws).is_none());
+        assert!(http.requests().is_empty(), "no push HTTP may be sent");
+        assert_eq!(
+            state
+                .inner
+                .messaging()
+                .err()
+                .expect("messaging is blocked by the marker")
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            state.replay_requests_for_test(),
+            0,
+            "membership replay is blocked by the marker"
+        );
+
+        let service = state
+            .inner
+            .messaging_for_remediation()
+            .expect("remediation keeps its bypass");
+        assert!(service.db().is_open());
+        assert_eq!(lock(&state.inner.open_ready_calls).len(), 1);
+        teardown_shell_state(&state, &dir);
     }
 
     #[tokio::test]

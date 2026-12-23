@@ -253,6 +253,81 @@ test("accountDeleteStatus is a required no-arg member invoking account_delete_st
   }
 });
 
+test("accountDeleteUnlock is a required password member invoking account_delete_unlock", async () => {
+  const source = readFileSync(new URL("./core.ts", import.meta.url), "utf8");
+  assert.match(
+    source,
+    /accountDeleteUnlock\(password: string\): Promise<VaultStatus>;/,
+    "IosCoreClient must declare accountDeleteUnlock as required with a password parameter",
+  );
+  assert.doesNotMatch(
+    source,
+    /accountDeleteUnlock\?\(/,
+    "accountDeleteUnlock must not be optional",
+  );
+  assert.equal(
+    (IOS_NOT_IMPLEMENTED as readonly string[]).includes("accountDeleteUnlock"),
+    false,
+  );
+
+  const status = {
+    state: "unlocked",
+    biometric: "none",
+    strongBiometric: false,
+    hasPattern: false,
+    duressEnabled: true,
+  };
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const previous = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        if (command === "plugin:event|listen") {
+          return 1;
+        }
+        if (command === "account_delete_unlock") {
+          return status;
+        }
+        return null;
+      },
+      transformCallback: () => 1,
+      unregisterCallback: () => undefined,
+      convertFileSrc: (path: string) => path,
+    },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: {
+      unregisterListener() {},
+    },
+  };
+  try {
+    const client = createIosCoreClient();
+    try {
+      const response = await client.accountDeleteUnlock("eight8888");
+      assert.deepEqual(response, status);
+      const unlockCalls = calls.filter(
+        (call) => call.command === "account_delete_unlock",
+      );
+      assert.equal(unlockCalls.length, 1);
+      assert.deepEqual(
+        unlockCalls[0]?.args,
+        { password: "eight8888" },
+        "accountDeleteUnlock must send the password under { password }",
+      );
+      await client.whenUiEventsReady();
+      await Promise.resolve();
+    } finally {
+      client.dispose();
+      await Promise.resolve();
+    }
+  } finally {
+    if (previous === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = previous;
+    }
+  }
+});
+
 type TauriEventCallback = (event: unknown) => void;
 
 function installTauriEventMock() {

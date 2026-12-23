@@ -456,9 +456,9 @@ export function RequestsScreen({
     // Keep focus inside the dialog on Cancel while the confirm button is
     // disabled by the in-flight submit.
     rejectSubmittingRef.current = true;
-    cancelRef.current?.focus();
-    setActionError("");
     try {
+      cancelRef.current?.focus();
+      setActionError("");
       await runRequestAction({
         peer,
         action: "reject",
@@ -553,6 +553,10 @@ export function RequestsScreen({
     }
     if (intent === "success" && confirmPeer === null) {
       focusAfterConfirmRef.current = null;
+      if (actionError && inlineActionErrorRef.current) {
+        inlineActionErrorRef.current.focus();
+        return;
+      }
       if (phase === "ready") {
         const first = listRef.current?.querySelector<HTMLElement>(
           ".req-actions button:not([disabled])",

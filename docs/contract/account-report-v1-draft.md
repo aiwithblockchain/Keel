@@ -1,6 +1,6 @@
 # 举报与账号删除契约增量（2026-12-12）
 
-> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照；当前基线 v11 / 66），`CONTRACT_VERSION` 9 → 10；事件与错误码数量不变（14 / 23）。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
+> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照），`CONTRACT_VERSION` 9 → 10；2026-12-23 v11 增 `message_peer_get`（66）、v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁），命令账本 66 → 67、`CONTRACT_VERSION` 11 → 12，事件与错误码数量不变（14 / 23），当前基线 v12 / 67。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
 >
 > 依据：[产品需求 10.2 / 10.8 / 10.14](../product/requirements.md)、[技术要求 2.5.3–2.5.6](../tech/requirements.md)、[技术要求 2.11.3](../tech/requirements.md)（G3 删除签名）、[IPC 矩阵](ipc-matrix.md) CH-01/CH-04/CH-07/CH-08 与 ST-01–ST-02。
 
@@ -80,7 +80,7 @@ interface ReportSubmitResponse {
 - 响应 `{ reportId, receivedAt }`；`csam` 直接进入最高优先级队列。
 - 举报状态查询不做（I8 已关闭，2026-12-18 用户拍板；维持回执口径）。
 
-## 2. 账号删除：`account_delete` / `account_delete_status`
+## 2. 账号删除：`account_delete` / `account_delete_status` / `account_delete_unlock`
 
 ### 2.1 请求与响应
 
@@ -115,7 +115,7 @@ interface AccountDeleteStatusResponse {
 - `deleteServer=true` 且在线：先取 `purpose=delete` 挑战、签名提交；服务端 2xx 必返 `taskId`、`acceptedAt`、`nonce`（规范化 base64url）。首次受理时 `nonce` 回显请求中的 nonce；命中同址 **active**（`pending`/`running`）删除任务时 `alreadyAccepted=true` 且 `nonce` 为该既有任务的 nonce。**受理 ≠ 完成**：客户端不得在 2xx 后立即擦本地，必须进入两阶段进度并轮询 `account_delete_status`，仅在 `phase="done"` 后执行本地擦除并回到首启（详见 §2.3、§3）。
 - `deleteServer=true` 且内核发起请求前判定离线（网络门关闭、请求从未发出）：返回 `NETWORK`，**不擦本地**、保留签名钥匙与删除会话，不静默降级为只清本机；离线时只有显式 `deleteServer=false` 可只清本机。
 - `deleteServer=true`，已发起请求但失败/超时：返回 `NETWORK`，**不擦除本地**、保留签名钥匙与本地删除会话（地址+nonce），用户在进度页重试查询/重新提交；不得静默降级为只清本地（服务端可能已受理，静默擦除会变成不可恢复状态）。
-- 自毁（duress）密码在删除流程中一律按 `AUTH_FAILED` 处理，不删除、不擦除；自毁口令的静默擦除只在解锁场景触发（见 tech 2.6.4），两者不得混用。
+- 自毁（duress）密码在删除流程中一律按 `AUTH_FAILED` 处理，不删除、不擦除；自毁口令的静默擦除只在解锁场景触发（见 tech 2.6.4），两者不得混用。删除恢复页遇到 vault 锁定时必须调用专用 `account_delete_unlock`（§2.5）再重试 `account_delete`，不得调用普通 `vault_unlock`。
 - 顺序红线：服务端删除路径下，本地擦除会销毁签名钥匙，**仅当服务端状态为 `done`（或仅清本机路径）才允许擦除本地**；任何情况下不得先擦本地再提交/等待服务端完成。
 
 ### 2.2 G3 签名与幂等（引用 2.11.3）
@@ -138,6 +138,7 @@ interface AccountDeleteStatusResponse {
    4) 删除消息库（含 `-wal`/`-shm`）、媒体密文、`media-tmp` 全部子树；
    5) 清 WebView localStorage/IndexedDB/Cache/cookies；
    6) 重置设置（含缓存周期）并回到首启。
+   - 凭证擦除采用与 duress 共用协议与失败关闭闩锁（见 [技术要求 2.6.4 · duress 与账号删除共用凭证擦除与失败关闭协议](../tech/requirements.md)）；本 6 步为业务步骤概览。
 3. **失败/未确认/杀进程恢复**：`phase="failed"` 或 `unconfirmed`（HTTP 404）时留在进度/重试页，展示可重试（重新获取挑战并复用同一 nonce）且不擦本地；断网/超时同样不擦除。App 被杀或重启后先读本地删除会话标记（地址+nonce，收到响应后补 taskId）并恢复阶段一进度页，凭 nonce 可免解锁轮询；仅本地删除路径（显式 `deleteServer=false`）不进入此流程。
 
 服务端删除范围（仅 `deleteServer=true`）：目录、会员与 StoreKit 映射、登录会话与挑战、设备与推送令牌、消息/关系/请求/拉黑、R2 媒体（`m/`）与头像（`avatars/`）；举报证据与访问日志（`reports`/`report_access_log`）、`app_store_notifications` 按合规/自然过期保留；举报处置表 `address_enforcement` **不随账号删除**（防删号绕过举报处置），保留至 `until`，到期自动清理。执行约束：
@@ -152,17 +153,29 @@ interface AccountDeleteStatusResponse {
 
 | 错误 | 场景 |
 |---|---|
-| `AUTH_FAILED` | 本地密码错误或服务端签名校验失败 |
-| `VAULT_LOCKED` | vault 未解锁，无法取签名钥匙（`account_delete_status` 可由 shell 在锁库时调用） |
+| `AUTH_FAILED` | 本地密码错误、自毁密码（一律按 `AUTH_FAILED`，不擦除）或服务端签名校验失败；`account_delete_unlock` 仅认正常密码，自毁/错误密码均返回此码 |
+| `VAULT_LOCKED` | vault 未解锁，无法取签名钥匙（`account_delete_status` 可由 shell 在锁库时调用；删除恢复锁定态先调 `account_delete_unlock`） |
+| `FORBIDDEN` | `account_delete_unlock` 无有效删除会话标记（marker missing） |
+| `VAULT_UNINITIALIZED` | `account_delete_unlock` 时本地无 vault |
 | `NETWORK` | 在线删除已发起但失败/超时，或状态轮询网络失败，或 `deleteServer=true` 请求前离线/网络门关闭：返回错误、不擦除、可重试；**不得**转为“只清本地”的静默成功；仅显式 `deleteServer=false` 可离线只清本机（见 2.1） |
 | `NOT_FOUND` | 无（状态端点 404 由内核映射为 `phase="unconfirmed"`，不是命令错误） |
 | `RATE_LIMITED` | 状态端点/删除端点限流（带 `retryAfterMs`） |
 | `INVALID_INPUT` | 请求/响应形状非法（如状态端点 400） |
 | `INTERNAL` | 擦除、存储或其它内部故障 |
 
-- **无新增 IPC 错误码**（维持 23 个，全部复用现有码表）；本次新增命令计入命令数 60→65（旧表 61 为未同步快照；当前基线 v11 / 66）。
+- **无新增 IPC 错误码**（维持 23 个，全部复用现有码表）；本次新增命令计入命令数 60→65（旧表 61 为未同步快照）；v11 `message_peer_get` 后为 66，v12 `account_delete_unlock` 后为 67（当前基线 v12 / 67）。
 - 状态查询 HTTP 映射（内核）：200 → 按 `status` 映射 `phase`；404（未知/不匹配）→ `phase="unconfirmed"`；429 → `RATE_LIMITED`；400 → `INVALID_INPUT`；网络失败 → `NETWORK`。
 - 服务端 pending/running 期间拦截（HTTP 层，复用现有错误码）：`/v1/auth/challenge`、`/v1/auth/verify`、`/v1/auth/refresh` 返回 403 `forbidden`；access token 路由返回 401 `unauthorized`；WS 新握手 4401、已建旧连接 4409；`/v1/membership/appstore` 与 `/v1/devices/push` 返回 409 `conflict`；ASSN 通知按 `orphaned` 处理不写数据。`done` 后不再拦截。
+
+### 2.5 删除恢复锁定解锁：`account_delete_unlock`（2026-12-23 v12）
+
+- 请求 `{ password: string }`（敏感参数必须 Zeroize，不得记录/日志），响应 `VaultStatus`；无新增 DTO 或错误码。
+- 仅当存在有效删除会话标记时可用：命令入口 guard 与 shell `lock_ops` 临界区内各复核一次 marker；`Valid` 才继续，`Missing` → `FORBIDDEN`，`Suspicious` → `INTERNAL` 并置 shell `erase_failed` 失败关闭 latch。
+- 仅验证正常密码槽位/正常 payload（内核 `Vault::unlock_normal` / `verify_password`，session `unlock_for_delete`）：**不调用普通 `Vault::unlock`**，自毁密码或错误密码一律 `AUTH_FAILED`，不擦除、不锁定、不写 wipe/删除 marker、不改 push/网络/生物识别/preview；已解锁状态下输入自毁/错误密码同样保持已解锁，不改变解锁态/凭证/标记/push/网络门等状态（iOS `account_delete_unlock` wrapper 对非 `Ok(Unlocked)` 结果仍会停止现有 WS；Android 仅在 `spawn_blocking` `JoinError` 时停止现有 WS）。
+- 锁定时正确正常密码可解锁 vault 并返回 `VaultStatus`；已解锁时正确正常密码仅校验通过并返回当前 `VaultStatus`。
+- 空/未初始化 vault → `VAULT_UNINITIALIZED`；`wipe_failed`、存储/keystore 内部故障 → `INTERNAL`；错误密码/自毁密码 → `AUTH_FAILED`。
+- 与普通 `vault_unlock` 隔离：不启动 scanner、不打开 network gate、不构建/启动 messaging 或 WS、不清已送达通知、不执行普通解锁后副作用；与锁操作共享 `lock_ops` 串行并在锁内复核 marker；4409 gate 活跃时成功解锁仅记录 fresh-unlock proof（由 `session_login_preflight` 消费，`account_delete`/`begin` 不消费 proof），不启动普通解锁后副作用。UI 在 `account_delete` 返回 `VAULT_LOCKED` 时调用本命令；无 4409 gate 的在线删除恢复由 UI 在解锁成功后调用 `networkEnable` 打开网络门，再重试 `account_delete`（4409 gate 下网络门保持关闭、`account_delete` 走 Direct）；否则 `account_delete` 在 `!invalidation_active && !network_enabled()` 返回 `NETWORK`。
+- 删除会话 marker 有效（`Valid` 或 `Suspicious`）期间，双壳普通 `messaging()` 在 `ensure_erase_settled` 后按 marker guard 返回 `FORBIDDEN`：无 4409 gate 时 `network_enable` 仍只打开内核网络门并返回 `{enabled:true}`，但不构建 messaging service、不启动 WS/前台 reconcile/push 同步，iOS purchases replay 因 `replay_block_reason = "account_delete"` 被跳过且 pending entry 保留；`account_delete` 在线提交与本地擦除使用的 `messaging_for_remediation()` 旁路不受影响；marker 清除后恢复正常。复用 `FORBIDDEN`，不新增 IPC 命令/事件/错误码。
 
 ## 3. 删除进度与状态查询（2026-12-21 新增）
 
@@ -193,13 +206,13 @@ interface AccountDeleteStatusResponse {
 
 | 项 | 旧 | 新 |
 |---|---|---|
-| `CONTRACT_VERSION` | 9 | 10（2026-12-21 新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase` / `AccountDeleteStatusResponse`） |
-| `COMMANDS` | 60 | 65（+`account_delete_status`；旧表 61 为未同步快照；当前 v11 为 66） |
+| `CONTRACT_VERSION` | 9 | 12（10：`account_delete_status` 等；11：`message_peer_get`；12：`account_delete_unlock`） |
+| `COMMANDS` | 60 | 67（+`account_delete_status`、`message_peer_get`、`account_delete_unlock`；旧表 61 为未同步快照；当前 v12 = 67） |
 | UI 事件 | 14 | 14（不变） |
 | 错误码 | 23 | 23（全部复用，无新增） |
 | WS close codes | 10 | 10（不变） |
 
-说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线，本次仅 +1 命令并升版本 10；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
+说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线；v10 增 `account_delete_status`（65）、v11 增 `message_peer_get`（66）、v12 增 `account_delete_unlock`（67）；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
 
 ## 5. 测试与契约向量
 
@@ -207,5 +220,7 @@ interface AccountDeleteStatusResponse {
 - `AccountDeletePhase`：六个值逐一序列化为精确小写字面量 `"none"|"pending"|"running"|"done"|"failed"|"unconfirmed"` 并可反序列化回来；未知 phase 反序列化报错。
 - `AccountDeleteStatusResponse`：完整字段 camelCase（`taskId`/`acceptedAt`/`updatedAt`/`completedAt`）round-trip；仅 `{"phase":"pending"}` 时可选字段缺省省略；缺 `phase` 反序列化报错。
 - G3 固定向量：`docs/contract/vectors/account-delete-g3.json`（固定私钥/challenge/nonce、canonical CBOR、签名 hex/base64url，以及 high-S、DER 70B、r=0、s=0、r≥n、s≥n 拒绝样例）；内核与服务端测试共用该路径，本次不变。
-- `check:contracts`：校验 version 10、commands 61、events 14、error codes 23、ws close codes 10（`contract_dump` 含新命令）；以上为 2026-12-21 v10 当时门禁快照（旧记 commands 61 为未同步快照，实际 v10 为 65；当前基线为 v11 / 66）；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
+- `check:contracts`：当前校验 version 12、commands 67、events 14、error codes 23、ws close codes 10；v10 当时快照为 version 10 / commands 65（旧记 61 为未同步快照），v11 为 version 11 / 66，v12 增 `account_delete_unlock` 后为 version 12 / 67；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
+- `account_delete_unlock` 用例：内核仅正常密码槽位（duress/错密码 `AUTH_FAILED`、无擦除/无锁/无 marker/无 push 变更，已解锁态 duress 不打断解锁）；双壳 guard（Valid 必需、Missing `FORBIDDEN`、Suspicious `INTERNAL`+latch、4409 gate 与无 gate 两路径、并发锁/重复尝试）、命令注册与 UI `AccountDeletionPage` 锁定恢复重试（含无 4409 解锁后 `networkEnable` 再重试 `account_delete`）。
+- 删除 marker guard 用例（双壳单测）：`Valid`/`Suspicious` marker 且无 4409 时 `network_enable` 返回 `enabled:true` 但仍无 messaging service、WS open、push HTTP 与 iOS replay（`replay_block_reason = "account_delete"`，pending entry 保留）；普通 `messaging()` 返回 `FORBIDDEN`（`resume_messaging` 因 `messaging()` 返回 `FORBIDDEN` 不启动 WS）；remediation 旁路（`account_delete` 在线提交/本地擦除）仍可用；marker 清除后下一次触发点恢复同步。
 - 服务端新增/更新用例（Stage 1 落地）：状态端点凭据/404/400/429/no-store、alreadyAccepted 返回 nonce、租约并发/条件终态、R2 批量失败重试、取消 7 天按龄转 failed（超 7 天仍 active）、补扫/残留校验、pending 期间登录/刷新/鉴权/WS/会员/ASSN/push 拦截，以及 `done` 后同助记词重建账号。

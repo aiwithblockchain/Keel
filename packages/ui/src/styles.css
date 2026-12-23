@@ -122,7 +122,7 @@
   --bar-bg: #FFFFFF;
   --tabbar-glass-bg: rgba(233, 241, 239, 0.92);
   --tabbar-glass-border: rgba(11, 18, 32, 0.12);
-  --tabbar-selected-bg: rgba(255, 255, 255, 0.9);
+  --tabbar-selected-bg: rgba(11, 18, 32, 0.08);
   --surface: #FFFFFF;
   --surface-2: #E9F1EF;
   --text: #0B1220;
@@ -188,7 +188,7 @@
     --bar-bg: #FFFFFF;
     --tabbar-glass-bg: rgba(233, 241, 239, 0.92);
     --tabbar-glass-border: rgba(11, 18, 32, 0.12);
-    --tabbar-selected-bg: rgba(255, 255, 255, 0.9);
+    --tabbar-selected-bg: rgba(11, 18, 32, 0.08);
     --surface: #FFFFFF;
     --surface-2: #E9F1EF;
     --text: #0B1220;

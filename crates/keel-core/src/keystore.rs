@@ -324,6 +324,27 @@ impl Vault {
         Ok(UnlockOutcome::Unlocked)
     }
 
+    /// Unlocks the vault using only the normal password slot.
+    ///
+    /// Unlike [`Vault::unlock`], this never probes the duress slot, burns
+    /// unlock work, marks the vault destroyed, or wipes anything. A duress or
+    /// wrong password is just [`KeystoreError::WrongPassword`].
+    pub fn unlock_normal(&mut self, password: &str) -> Result<(), KeystoreError> {
+        if self.destroyed {
+            return Err(KeystoreError::Destroyed);
+        }
+        self.unlocked = None;
+        let salt = self.salt()?.to_vec();
+        let kek = derive_kek(password, &salt, &self.keystore.kdf)?;
+        let (_index, mwk) = self.open_password_slot_indexed(&kek[..])?;
+        if mwk.len() != MWK_LEN {
+            return Err(KeystoreError::Corrupt);
+        }
+        let payload = self.decrypt_payload(&mwk)?;
+        self.unlocked = Some(self.unlocked_from_payload(payload)?);
+        Ok(())
+    }
+
     /// Builds the unlocked session state from an authenticated payload.
     fn unlocked_from_payload(&self, payload: PayloadPlain) -> Result<Unlocked, KeystoreError> {
         if payload.lsk.len() != LSK_LEN {
@@ -1654,6 +1675,61 @@ mod tests {
                     | UnlockOutcome::InvalidPassword)
             ));
         }
+    }
+
+    #[test]
+    fn unlock_normal_opens_only_the_normal_password_slot() {
+        let mut vault = Vault::from_bytes(&hex::decode(FIXED_DURESS_KEYSTORE_HEX).expect("hex"))
+            .expect("parse");
+        assert!(vault.is_locked());
+
+        vault.unlock_normal(PASSWORD).expect("normal unlock");
+        assert!(!vault.is_locked());
+        assert_eq!(vault.has_duress(), Ok(true));
+        assert_eq!(vault.address().expect("address"), COMM_ADDRESS);
+        assert_eq!(vault.lsk().expect("lsk"), &[0x03; LSK_LEN]);
+    }
+
+    #[test]
+    fn unlock_normal_rejects_duress_without_destroying_or_wiping() {
+        let mut vault = Vault::from_bytes(&hex::decode(FIXED_DURESS_KEYSTORE_HEX).expect("hex"))
+            .expect("parse");
+        let before = vault.to_bytes().expect("bytes before");
+
+        assert_eq!(
+            vault.unlock_normal(DURESS),
+            Err(KeystoreError::WrongPassword)
+        );
+        assert!(vault.is_locked());
+        assert_eq!(vault.to_bytes().expect("bytes after"), before);
+
+        vault
+            .unlock_normal(PASSWORD)
+            .expect("normal unlock still works");
+        assert_eq!(vault.has_duress(), Ok(true));
+        assert_eq!(vault.address().expect("address"), COMM_ADDRESS);
+    }
+
+    #[test]
+    fn unlock_normal_rejects_a_wrong_password_without_corrupting_state() {
+        let mut vault = Vault::create_with_material(&test_mnemonic(), PASSWORD, &duress_material())
+            .expect("create");
+        vault.lock();
+        let before = vault.to_bytes().expect("bytes before");
+
+        assert_eq!(
+            vault.unlock_normal("definitely not the password"),
+            Err(KeystoreError::WrongPassword)
+        );
+        assert!(vault.is_locked());
+        assert_eq!(vault.to_bytes().expect("bytes after"), before);
+
+        vault.unlock_normal(PASSWORD).expect("normal unlock");
+        assert_eq!(vault.address().expect("address"), COMM_ADDRESS);
+
+        // The ordinary unlock path still recognizes the duress password.
+        let mut ordinary = Vault::from_bytes(&before).expect("parse");
+        assert_eq!(ordinary.unlock(DURESS), Ok(UnlockOutcome::Duress));
     }
 
     #[test]

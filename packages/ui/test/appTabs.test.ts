@@ -351,7 +351,7 @@ test("reading an open chat refreshes the list and the badge", () => {
   );
   assert.match(
     appTabs,
-    /if \(returnedToChatsRoot\(previousTabs\.current, tabs\)\) \{\s*setReadTick\(\(tick\) => tick \+ 1\);\s*\}\s*previousTabs\.current = tabs;/,
+    /if \(returnedToChatsRoot\(previousTabs\.current, tabs\)\) \{\s*setReadTick\(\(tick\) => tick \+ 1\);\s*if \(topPage\(previousTabs\.current, "chats"\)\?\.kind === "requests"\) \{\s*setListToast\(""\);\s*\}\s*\}\s*previousTabs\.current = tabs;/,
   );
   // The navigation updates stay pure: the bump lives in the effect, never
   // inside a setTabs callback.

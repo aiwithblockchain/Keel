@@ -82,8 +82,9 @@ pub const REPORT_SUBMIT: &str = "report_submit";
 
 pub const ACCOUNT_DELETE: &str = "account_delete";
 pub const ACCOUNT_DELETE_STATUS: &str = "account_delete_status";
+pub const ACCOUNT_DELETE_UNLOCK: &str = "account_delete_unlock";
 
-pub const COMMANDS: [&str; 66] = [
+pub const COMMANDS: [&str; 67] = [
     CORE_INIT,
     ADDRESS_VALIDATE,
     VAULT_STATUS,
@@ -150,6 +151,7 @@ pub const COMMANDS: [&str; 66] = [
     REPORT_SUBMIT,
     ACCOUNT_DELETE,
     ACCOUNT_DELETE_STATUS,
+    ACCOUNT_DELETE_UNLOCK,
 ];
 
 #[cfg(test)]

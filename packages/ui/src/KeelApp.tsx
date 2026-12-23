@@ -2580,13 +2580,21 @@ export function KeelApp({
           }}
           onResetToOnboarding={() => {
             // A duress wipe erased the vault: nothing may carry into the
-            // next one (same reset as `resetAfterErase`).
+            // next one (same reset as `resetAfterErase`, minus the deletion
+            // gate owned by the shell).
             onboardingCreatedRef.current = false;
             clearPendingPushTarget();
             permissionSetup.setupCancel();
             clearPermissionGuideState();
+            syncCursor.clear();
+            clearVoicePlayed();
             discardOutbox();
             resetPromptForUninitialized();
+            setTermsDeleteOpen(false);
+            void core.termsStatus().then(setTermsRecord).catch(() => undefined);
+            networkPermission.reset();
+            setNetworkFailed(false);
+            clearSessionView();
             clearSessionInvalidation();
             dispatch({ type: "status", state: "uninitialized" });
             setBioInvalid(false);

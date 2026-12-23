@@ -157,7 +157,10 @@ test("entering invalidated unmounts AppTabs and clears root overlays and effects
     /if \(vault === "uninitialized" && sessionInvalidated && !deleteGateBlocking\) \{\s*clearSessionInvalidation\(\);/,
   );
   assert.match(keel, /clearSessionView\(\);\s*clearSessionInvalidation\(\);\s*dispatch\(\{ type: "status", state: "uninitialized" \}\);/);
-  assert.match(keel, /resetPromptForUninitialized\(\);\s*clearSessionInvalidation\(\);\s*dispatch\(\{ type: "status", state: "uninitialized" \}\);/);
+  assert.match(
+    keel,
+    /resetPromptForUninitialized\(\);(?:(?!dispatch)[\s\S])*?clearSessionInvalidation\(\);\s*dispatch\(\{ type: "status", state: "uninitialized" \}\);/,
+  );
 });
 
 test("SessionEndedScreen is a static, full-screen third screen without sensitive data", () => {

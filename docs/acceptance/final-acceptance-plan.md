@@ -2,7 +2,7 @@
 
 > 状态：**本轮（§1.2 本版本 15 类改动）已由用户确认并放行执行（2026-12-16）**——用户原话：「先运行门禁，再让 Android 上真机」「Android 真机和 iOS 模拟器可以同时进行，现在可以让 iOS PM 和 Android PM 分别安装模拟器和真机构建包，然后把你的验收计划说清楚，让他们开始执行验收」。设备停令已由用户本人解除；§11 其余开口项不影响本轮按 §1.2 范围执行。
 > 起草：2026-12-16｜版本 v1（草稿）
-> 权威来源：`docs/product/requirements.md`、`docs/tech/requirements.md`、`docs/design/ui.md`、`_meta/ui-redesign-20261215/scan-spec.md`、`scan-interaction.md`、`docs/contract/*`（契约 v11／命令 66／事件 14／错误码 23／WS 关闭码 10）。
+> 权威来源：`docs/product/requirements.md`、`docs/tech/requirements.md`、`docs/design/ui.md`、`_meta/ui-redesign-20261215/scan-spec.md`、`scan-interaction.md`、`docs/contract/*`（契约 v12／命令 67／事件 14／错误码 23／WS 关闭码 10）。
 > 与代码或规格冲突时以规格为准；本文只写"验什么、怎么验、谁验、怎么算过、留什么证据"，不写实现方案、不排日历。
 
 ---
@@ -63,7 +63,7 @@
 | P-04 | 包来源与环境 | 外发/商店包必须是 `release` 且连生产地址；`debug` 只连预发，禁止外发。**设备验收包按历次做法用 debug APK**（验收脚本经 CDP + `KEEL_TEST_PASSWORD` 注入建库/解锁，release 关闭 WebView 调试无法自动化）；仅 release 专属现象（如 `scan.stop result=gate_timeout` 日志）另行用 release 包取证，并在报告注明包身份（debug/release、versionName/versionCode、sha256） | 平台 PM |
 | P-05 | 零 GMS 审计（两层） | `bash scripts/check-android.sh` 通过，且 Gradle 依赖审计（`releaseRuntimeClasspath`）解析结果无 `gms`/`play-services`/`mlkit`；审计默认开启，release 路径强制 | Android PM |
 | P-06 | iOS 用途说明 | `ios-plist-usage-check.sh` 对归档产物通过（相机、麦克风两条非空）；归档仅 release | iOS PM |
-| P-07 | 契约一致性 | `npm run check:contracts -w @keel/contracts` 输出 `version 11, 66 commands`，事件 14、错误码 23、WS 关闭码 10 | 主 PM |
+| P-07 | 契约一致性 | `npm run check:contracts -w @keel/contracts` 输出 `version 12, 67 commands`，事件 14、错误码 23、WS 关闭码 10 | 主 PM |
 | P-08 | 构建期测试 | 两端 typecheck、单测、宿主 `cargo test`、目标侧 check 全绿（见 6.1）；由各平台 PM 自行执行 | 平台 PM |
 | P-09 | 设备矩阵与归属 | 每台设备写明 serial/UDID、系统版本、执行者；同一设备同一时刻只有一个执行者（`flock`） | 平台 PM |
 | P-10 | 账号与数据口径 | 开发期数据可直接清空重来；破坏性操作仍需用户本人确认 | 主 PM |
@@ -156,6 +156,7 @@
 | SET-04 | 账号删除 | 测试账号 | 删除 → 选本地/联网 | 本地擦除；联网路径可选；签名先于擦除 | 录屏 + 服务端记录 | 双端 + Cloudflare |
 | SET-05 | 关于与条款入口 | 已登录 | 打开关于 | 产品边界、支持链接、举报邮箱正确（`keel.dessage.org/support/`、`omniwin@dessage.org`） | 截图 | 双端 |
 | SET-06 | 修改密码整页 | 已登录 | 进入修改密码 → 两次不一致 → 取消/返回 | 整页展示（非弹层）；错误行按设计位于动作区上方；Cancel 与系统返回等价、丢弃输入；离开页面清空三个字段（ui.md §6.2） | 录屏 | 双端 |
+| SET-07 | 删号恢复防自毁误擦（2026-12-23 v12） | 测试账号已发起删号并停在恢复/锁定页（分别覆盖 4409 gate 与无 4409 gate 冷启动锁定） | 在删除恢复锁定页依次输入自毁密码、错误密码（无 gate 锁定由 `account_delete` 验密；4409 锁定经 `account_delete_unlock` 验密；已解锁态无论有无 4409 均由 `account_delete` 内 `verify_delete_password` 直接验密），再输入正常密码：无 gate 经 `VAULT_LOCKED → account_delete_unlock → networkEnable` 打开网络门后重试删除；4409 gate 经 `account_delete_unlock` 后 Direct 提交 | 自毁/错密码均 `AUTH_FAILED`，不擦除、不锁定、不写 wipe/删除 marker、keystore/删除会话仍在；正常密码解锁后 `account_delete` 可继续并完成（无 gate 网络门在解锁后由 UI 显式打开，4409 不依赖网络门）；无自毁擦除/onboarding 误跳 | 录屏 + 状态/文件记录 | 双端 |
 
 ### 3.7 导入导出
 
@@ -188,7 +189,7 @@
 |---|---|---|---|---|---|---|
 | UI-01 | 全量单测 | — | `npm test -w @keel/ui` | 全绿（当前约 743 例） | 命令输出 | 主 PM |
 | UI-02 | typecheck | — | `npm run typecheck -w @keel/ui` | 0 错误 | 命令输出 | 主 PM |
-| UI-03 | 契约检查 | — | `npm run check:contracts -w @keel/contracts` | `version 11, 66 commands` | 命令输出 | 主 PM |
+| UI-03 | 契约检查 | — | `npm run check:contracts -w @keel/contracts` | `version 12, 67 commands` | 命令输出 | 主 PM |
 | UI-04 | 双端文案一致性 | 双端已装 | 抽 10 处关键文案 | 中英一致、随系统语言切换 | 对照表 | 双端 |
 | UI-05 | 设备日志可观测 | 双端已装 | 触发扫码超时/重试、网络断开等关键路径 | 关键事件在 Android `logcat`（tag `keel`）与 iOS `oslog` 中可见；仅 `eprintln`/`console.warn` 不可见 | 日志片段（脱敏） | 平台 PM |
 | UI-06 | 事件词表逐条对齐 | 双端已装 | 按 `docs/tech/device-log-events.md` 逐事件触发：`scan.start` 五种 result、`scan.stop` 四种 source、`scan.no_frames`、`scan.stop_retry`、`app.lifecycle`、`vault.lock`、`permission.change` | 事件名与字段名逐字一致；`gen` 单调且与本次会话对应；后台停帧不产生 `scan.no_frames`；旧代次结果不写行；两端端差（D0–D4）按文档记录而非判 FAIL | 内生日志片段（脱敏，地址前 6+后 6） | 平台 PM |
@@ -327,7 +328,7 @@ IAP 交易、收据校验、跨设备权益同步待 IAP 工作流落地后另�
 | 命令 | 判定 |
 |---|---|
 | `npm run typecheck -w @keel/ui` / `npm test -w @keel/ui` | 0 错 / 全绿 |
-| `npm run check:contracts -w @keel/contracts` | `version 11, 66 commands` |
+| `npm run check:contracts -w @keel/contracts` | `version 12, 67 commands` |
 | `npm test -w @keel/server` / `npm run typecheck -w @keel/server` | 全绿 / 0 错 |
 | `npm run typecheck -w @keel/ios` / `npm test -w @keel/ios` | 0 错 / 全绿 |
 | `cargo check --manifest-path client/ios/src-tauri/Cargo.toml --target aarch64-apple-ios` | 0 error / 0 warning |

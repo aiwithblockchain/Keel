@@ -163,6 +163,7 @@ export function ReportSheet({
     if (submitting || rateLimitWaiting) {
       return;
     }
+    onSubmittingChangeRef.current?.(true);
     setSubmitting(true);
     setError(null);
     setRateLimitUntilAt(null);
@@ -212,6 +213,7 @@ export function ReportSheet({
       setError({ kind: "generic", message: t.report.errorGeneric });
     } finally {
       setSubmitting(false);
+      onSubmittingChangeRef.current?.(false);
     }
   }
 

@@ -109,7 +109,7 @@ test("B3 reject in-flight blocks Cancel, Escape and system back until settled", 
   // ref so the long-lived focus/back handlers never read a stale closure.
   assert.match(
     requests,
-    /rejectSubmittingRef\.current = true;\s*cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*try \{\s*await runRequestAction\(\{\s*peer,\s*action: "reject",[\s\S]*?\}\);\s*\} finally \{\s*rejectSubmittingRef\.current = false;\s*\}/,
+    /rejectSubmittingRef\.current = true;\s*try \{\s*cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*await runRequestAction\(\{\s*peer,\s*action: "reject",[\s\S]*?\}\);\s*\} finally \{\s*rejectSubmittingRef\.current = false;\s*\}/,
   );
   // closeConfirm returns before mutating any state, covering Cancel click,
   // Escape via useDialogFocus, and system back.
@@ -148,6 +148,73 @@ test("B3 reject in-flight blocks Cancel, Escape and system back until settled", 
   assert.match(
     requests,
     /onSuccess: \(\) => \{\s*removePeerRequest\(peer\);\s*focusAfterConfirmRef\.current = "success";\s*confirmReturnRef\.current = null;\s*confirmOpenerRef\.current = null;\s*setConfirmPeer\(null\);\s*onRejected\?\.\(\);\s*\},/,
+  );
+  // The stale effect must rerun when busy settles so an in-flight reject is
+  // re-evaluated only after submission releases its guard.
+  assert.match(
+    requests,
+    /if \(!requests\.some\(\(request\) => request\.peer === confirmPeer\)\) \{[\s\S]*?setConfirmPeer\(null\);\s*\}\s*\}, \[busy, confirmPeer, phase, requests\]\);/,
+  );
+});
+
+test("B4 stale confirm close prioritizes inline actionError over next card/back", () => {
+  assert.match(
+    requests,
+    /if \(intent === "success" && confirmPeer === null\) \{\s*focusAfterConfirmRef\.current = null;\s*if \(actionError && inlineActionErrorRef\.current\) \{\s*inlineActionErrorRef\.current\.focus\(\);\s*return;\s*\}\s*if \(phase === "ready"\) \{/,
+  );
+  // The failure-path focus call sits inside try so an extreme focus throw still
+  // releases the reject guard through finally.
+  assert.match(
+    requests,
+    /rejectSubmittingRef\.current = true;\s*try \{\s*cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*await runRequestAction\(\{\s*peer,\s*action: "reject",/,
+  );
+  // B3 still returns before state mutation on all three close paths.
+  assert.match(
+    requests,
+    /function closeConfirm\(\) \{\s*if \(rejectSubmittingRef\.current\) \{\s*return;\s*\}\s*focusAfterConfirmRef\.current = null;/,
+  );
+  assert.match(
+    requests,
+    /useDialogFocus\(\s*confirmPeer !== null,\s*confirmDialogRef,\s*closeConfirm,\s*"\[data-confirm-cancel\]",\s*\)/,
+  );
+  assert.match(
+    requests,
+    /if \(confirmRef\.current !== null\) \{\s*closeConfirm\(\);\s*return true;/,
+  );
+});
+
+test("report submit notifies the parent synchronously at start and finish", () => {
+  assert.match(
+    sheet,
+    /if \(submitting \|\| rateLimitWaiting\) \{\s*return;\s*\}\s*onSubmittingChangeRef\.current\?\.\(true\);\s*setSubmitting\(true\);/,
+  );
+  assert.match(
+    sheet,
+    /\} finally \{\s*setSubmitting\(false\);\s*onSubmittingChangeRef\.current\?\.\(false\);\s*\}/,
+  );
+});
+
+test("AppTabs rejected toast resets its 4.5s timer on identical text and clears on root return", () => {
+  assert.match(tabs, /const \[listToast, setListToastState\] = useState\(""\);/);
+  assert.match(
+    tabs,
+    /const listToastTimer = useRef<ReturnType<typeof setTimeout> \| null>\(null\);/,
+  );
+  assert.match(
+    tabs,
+    /function setListToast\(message: string\) \{\s*if \(listToastTimer\.current !== null\) \{\s*clearTimeout\(listToastTimer\.current\);\s*listToastTimer\.current = null;\s*\}\s*setListToastState\(message\);\s*if \(message\) \{\s*listToastTimer\.current = setTimeout\(\(\) => \{\s*listToastTimer\.current = null;\s*setListToastState\(""\);\s*\}, 4500\);\s*\}\s*\}/,
+  );
+  assert.match(
+    tabs,
+    /useEffect\(\s*\(\) => \(\) => \{\s*if \(listToastTimer\.current !== null\) \{\s*clearTimeout\(listToastTimer\.current\);\s*listToastTimer\.current = null;\s*\}\s*\},\s*\[\],\s*\);/,
+  );
+  // The old value-keyed effect never reran for two identical toasts.
+  assert.doesNotMatch(tabs, /useEffect\(\(\) => \{\s*if \(!listToast\)/);
+  // A requests-page toast must not surface again on the Chats root; chat
+  // block toasts still go through setListToast and remain visible there.
+  assert.match(
+    tabs,
+    /if \(returnedToChatsRoot\(previousTabs\.current, tabs\)\) \{\s*setReadTick\(\(tick\) => tick \+ 1\);\s*if \(topPage\(previousTabs\.current, "chats"\)\?\.kind === "requests"\) \{\s*setListToast\(""\);\s*\}\s*\}/,
   );
 });
 

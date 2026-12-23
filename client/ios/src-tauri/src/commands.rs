@@ -428,6 +428,14 @@ pub async fn account_delete_status(
 }
 
 #[tauri::command]
+pub async fn account_delete_unlock(
+    state: State<'_, CoreState>,
+    password: String,
+) -> Result<VaultStatus, CommandError> {
+    state.account_delete_unlock(password).await
+}
+
+#[tauri::command]
 pub async fn directory_lookup(
     state: State<'_, CoreState>,
     request: DirectoryLookupRequest,

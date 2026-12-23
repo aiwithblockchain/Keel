@@ -75,6 +75,39 @@ async function expectCode(promise: Promise<unknown>, code: string) {
   });
 }
 
+type RecoveryCore = {
+  accountDelete(request: {
+    password: string;
+    deleteServer: boolean;
+  }): Promise<unknown>;
+  accountDeleteUnlock(password: string): Promise<unknown>;
+  networkEnable?(): Promise<unknown>;
+};
+
+// Load the real recovery helper from the TSX source so behavior tests exercise
+// the production call sequence without a DOM/React runtime.
+function productionAccountDeleteWithUnlock(): (
+  core: RecoveryCore,
+  password: string,
+) => Promise<unknown> {
+  const start = deletion.indexOf("async function accountDeleteWithUnlock(");
+  const endMarker = "\n}\n";
+  const end = deletion.indexOf(endMarker, start);
+  assert.ok(start > 0 && end > start);
+  const raw = deletion.slice(start, end + endMarker.length);
+  const source = raw.replace(
+    /async function accountDeleteWithUnlock\(\s*core: VaultCoreClient,\s*password: string,\s*\)/,
+    "async function accountDeleteWithUnlock(core, password)",
+  );
+  assert.ok(!source.includes("VaultCoreClient"));
+  const errorCode = (failure: unknown) =>
+    (failure as { code?: string } | null | undefined)?.code;
+  return new Function(
+    "errorCode",
+    `${source}\nreturn accountDeleteWithUnlock;`,
+  )(errorCode) as (core: RecoveryCore, password: string) => Promise<unknown>;
+}
+
 test("offline is only a signal; server deletion never downgrades to local", () => {
   assert.equal(readOnline(null), true);
   assert.equal(readOnline({}), true);
@@ -657,6 +690,216 @@ test("duress and wrong passwords are rejected without network, erase or marker c
   assert.notEqual((await core.accountDeleteStatus()).phase, "none");
 });
 
+test("accountDeleteUnlock requires a valid or legacy marker and fails closed on suspicious or absent vault", async () => {
+  const uninitialized = createDevCoreClient();
+  await expectCode(
+    uninitialized.accountDeleteUnlock("devpass123"),
+    "FORBIDDEN",
+  );
+
+  const noMarker = await unlockedClient();
+  await expectCode(noMarker.accountDeleteUnlock("devpass123"), "FORBIDDEN");
+  assert.equal((await noMarker.vaultStatus()).state, "unlocked");
+
+  const suspicious = await unlockedClient();
+  await suspicious.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  await suspicious.vaultLock("manual");
+  const suspiciousWin = installWindow({
+    __keelTestSuspiciousAccountDelete: true,
+  });
+  await expectCode(suspicious.accountDeleteUnlock("devpass123"), "INTERNAL");
+  assert.equal((await suspicious.vaultStatus()).state, "locked");
+  delete suspiciousWin.__keelTestSuspiciousAccountDelete;
+  assert.notEqual((await suspicious.accountDeleteStatus()).phase, "none");
+
+  installWindow({ __keelTestLegacyAccountDelete: "accepted" });
+  const absent = createDevCoreClient();
+  await expectCode(absent.accountDeleteUnlock("devpass123"), "VAULT_UNINITIALIZED");
+
+  const legacy = await unlockedClient();
+  await legacy.vaultLock("manual");
+  assert.equal(
+    (await legacy.accountDeleteUnlock("devpass123")).state,
+    "unlocked",
+  );
+});
+
+test("accountDeleteUnlock gate rejects duress/wrong while locked and resumes valid deletion", async () => {
+  installWindow({ __keelTestAccountDeleteStatusPhase: "pending" });
+  const core = await unlockedClient();
+  await core.vaultEnableDuress({
+    password: "devpass123",
+    duressPassword: "duresspass123",
+  });
+  const receipt = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  await core.vaultLock("manual");
+  await expectCode(
+    core.accountDelete({ password: "devpass123", deleteServer: true }),
+    "VAULT_LOCKED",
+  );
+  assert.notEqual((await core.accountDeleteStatus()).phase, "none");
+
+  // Locked with a valid marker: duress/wrong reject without unlocking,
+  // erasing the vault or clearing the marker.
+  for (const password of ["duresspass123", "wrongpass123"]) {
+    await expectCode(core.accountDeleteUnlock(password), "AUTH_FAILED");
+    assert.equal((await core.vaultStatus()).state, "locked");
+    assert.notEqual((await core.accountDeleteStatus()).phase, "none");
+  }
+  assert.equal((await core.vaultStatus()).state, "locked");
+
+  const unlocked = await core.accountDeleteUnlock("devpass123");
+  assert.equal(unlocked.state, "unlocked");
+  assert.equal(unlocked.duressEnabled, true);
+  const retried = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  assert.equal(retried.alreadyAccepted, true);
+  assert.equal(retried.nonce, receipt.nonce);
+});
+
+test("accountDeleteUnlock rejects duress while already unlocked without wiping", async () => {
+  const core = await unlockedClient();
+  await core.vaultEnableDuress({
+    password: "devpass123",
+    duressPassword: "duresspass123",
+  });
+  await core.accountDelete({ password: "devpass123", deleteServer: true });
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+
+  for (const password of ["duresspass123", "wrongpass123"]) {
+    await expectCode(core.accountDeleteUnlock(password), "AUTH_FAILED");
+    assert.equal((await core.vaultStatus()).state, "unlocked");
+    assert.notEqual((await core.accountDeleteStatus()).phase, "none");
+  }
+  const stillUnlocked = await core.accountDeleteUnlock("devpass123");
+  assert.equal(stillUnlocked.state, "unlocked");
+  assert.equal(stillUnlocked.duressEnabled, true);
+});
+
+test("accountDeleteWithUnlock rejects duress/wrong without opening network and resumes normal recovery", async () => {
+  installWindow({ __keelTestAccountDeleteStatusPhase: "pending" });
+  const accountDeleteWithUnlock = productionAccountDeleteWithUnlock();
+  const core = await unlockedClient();
+  await core.vaultEnableDuress({
+    password: "devpass123",
+    duressPassword: "duresspass123",
+  });
+  const receipt = await core.accountDelete({
+    password: "devpass123",
+    deleteServer: true,
+  });
+  await core.vaultLock("manual");
+  const calls: string[] = [];
+  const wrapped: RecoveryCore = {
+    accountDelete: async (request) => {
+      calls.push(`accountDelete:${request.deleteServer}`);
+      return core.accountDelete(request);
+    },
+    accountDeleteUnlock: async (password) => {
+      calls.push(`accountDeleteUnlock:${password}`);
+      return core.accountDeleteUnlock(password);
+    },
+    networkEnable: async () => {
+      calls.push("networkEnable");
+      return core.networkEnable?.();
+    },
+  };
+
+  for (const password of ["duresspass123", "wrongpass123"]) {
+    calls.length = 0;
+    await expectCode(accountDeleteWithUnlock(wrapped, password), "AUTH_FAILED");
+    assert.deepEqual(calls, [
+      "accountDelete:true",
+      `accountDeleteUnlock:${password}`,
+    ]);
+    assert.equal((await core.vaultStatus()).state, "locked");
+    assert.notEqual((await core.accountDeleteStatus()).phase, "none");
+  }
+
+  // No 4409 gate: normal password unlocks, opens the network gate, then
+  // retries deletion against the same accepted marker.
+  calls.length = 0;
+  const retried = (await accountDeleteWithUnlock(wrapped, "devpass123")) as {
+    alreadyAccepted?: boolean;
+    nonce?: string;
+  };
+  assert.deepEqual(calls, [
+    "accountDelete:true",
+    "accountDeleteUnlock:devpass123",
+    "networkEnable",
+    "accountDelete:true",
+  ]);
+  assert.equal(retried.alreadyAccepted, true);
+  assert.equal(retried.nonce, receipt.nonce);
+  assert.equal((await core.vaultStatus()).state, "unlocked");
+});
+
+test("accountDeleteWithUnlock tolerates no-op and missing networkEnable under 4409", async () => {
+  const accountDeleteWithUnlock = productionAccountDeleteWithUnlock();
+  for (const withNoop of [true, false]) {
+    const calls: string[] = [];
+    let unlocked = false;
+    const core: RecoveryCore = {
+      async accountDelete(request) {
+        calls.push(`accountDelete:${request.deleteServer}`);
+        if (!unlocked) {
+          throw { code: "VAULT_LOCKED" };
+        }
+        return {
+          taskId: "task-1",
+          acceptedAt: 1,
+          alreadyAccepted: false,
+          nonce: "nonce-1",
+        };
+      },
+      async accountDeleteUnlock(password) {
+        calls.push(`accountDeleteUnlock:${password}`);
+        unlocked = true;
+        return { state: "unlocked" };
+      },
+      ...(withNoop
+        ? {
+            async networkEnable() {
+              calls.push("networkEnable");
+              // 4409 shell no-op reports enabled:false; the helper ignores it.
+              return { enabled: false };
+            },
+          }
+        : {}),
+    };
+    const result = await accountDeleteWithUnlock(core, "devpass123");
+    assert.deepEqual(result, {
+      taskId: "task-1",
+      acceptedAt: 1,
+      alreadyAccepted: false,
+      nonce: "nonce-1",
+    });
+    assert.deepEqual(
+      calls,
+      withNoop
+        ? [
+            "accountDelete:true",
+            "accountDeleteUnlock:devpass123",
+            "networkEnable",
+            "accountDelete:true",
+          ]
+        : [
+            "accountDelete:true",
+            "accountDeleteUnlock:devpass123",
+            "accountDelete:true",
+          ],
+    );
+  }
+});
+
 test("status errors never erase local data and can be injected", async () => {
   const win = installWindow();
   const core = await unlockedClient();
@@ -702,6 +945,18 @@ test("the client type requires accountDeleteStatus and shells fail closed when m
   assert.match(app, /\.then\(\(\{ response, session, deletionGate \}\) => \{/);
   assert.match(app, /if \(deletionGate\.kind === "completed"\)/);
   assert.match(app, /resetAfterErase\(\);/);
+});
+
+test("the client type requires accountDeleteUnlock without optional fallback", () => {
+  assert.match(
+    types,
+    /accountDeleteUnlock\(password: string\): Promise<VaultStatus>;/,
+  );
+  assert.doesNotMatch(types, /accountDeleteUnlock\?:/);
+  assert.match(
+    dev,
+    /async accountDeleteUnlock\(password: string\): Promise<VaultStatus>/,
+  );
 });
 
 test("the deletion page implements two-phase polling, progress, errors and retry", () => {
@@ -1018,6 +1273,43 @@ test("root gate has priority, recovery, back/overlay blocking and reset clearing
   assert.ok(!duressBlock.includes("setDeleteGate"));
 });
 
+test("duress reset to onboarding clears cross-vault UI state and refreshes terms", () => {
+  const duressStart = app.indexOf("onResetToOnboarding={() => {");
+  assert.ok(duressStart > 0);
+  const duressBlock = app.slice(
+    duressStart,
+    app.indexOf("onLockRetried", duressStart),
+  );
+  for (const [label, pattern] of [
+    ["onboarding marker", /onboardingCreatedRef\.current = false;/],
+    ["pending push target", /clearPendingPushTarget\(\);/],
+    ["permission setup", /permissionSetup\.setupCancel\(\);/],
+    ["permission guide", /clearPermissionGuideState\(\);/],
+    ["sync cursor", /syncCursor\.clear\(\);/],
+    ["voice played", /clearVoicePlayed\(\);/],
+    ["outbox discard", /discardOutbox\(\);/],
+    ["prompt reset", /resetPromptForUninitialized\(\);/],
+    ["terms delete page", /setTermsDeleteOpen\(false\);/],
+    [
+      "terms refresh",
+      /void core\.termsStatus\(\)\.then\(setTermsRecord\)\.catch\(\(\) => undefined\);/,
+    ],
+    ["network permission", /networkPermission\.reset\(\);/],
+    ["network failure", /setNetworkFailed\(false\);/],
+    ["session view", /clearSessionView\(\);/],
+    ["session invalidation", /clearSessionInvalidation\(\);/],
+    ["status dispatch", /dispatch\(\{ type: "status", state: "uninitialized" \}\);/],
+    ["biometric invalid", /setBioInvalid\(false\);/],
+  ] as const) {
+    assert.match(duressBlock, pattern, `duress reset must clear ${label}`);
+  }
+  assert.match(
+    duressBlock,
+    /syncCursor\.clear\(\);\s*clearVoicePlayed\(\);\s*discardOutbox\(\);[\s\S]*?void core\.termsStatus\(\)\.then\(setTermsRecord\)\.catch\(\(\) => undefined\);\s*networkPermission\.reset\(\);\s*setNetworkFailed\(false\);\s*clearSessionView\(\);/,
+  );
+  assert.ok(!duressBlock.includes("setDeleteGate"));
+});
+
 test("root recovery gate is full-screen, fail-closed and retries correctly", () => {
   const gateStart = deletion.indexOf("export function AccountDeletionGate");
   assert.ok(gateStart > 0);
@@ -1083,10 +1375,46 @@ test("root recovery gate is full-screen, fail-closed and retries correctly", () 
     gateSubmitSource,
     /const outcome = accountDeleteStatusOutcome\(status, false\);/,
   );
-  assert.match(
-    deletion,
-    /async function accountDeleteWithUnlock\([\s\S]*?await core\.vaultUnlock\(password\);[\s\S]*?await core\.accountDelete\(\{ password, deleteServer: true \}\);/,
+  const recoveryHelperStart = deletion.indexOf(
+    "async function accountDeleteWithUnlock(",
   );
+  const recoveryHelperEnd = deletion.indexOf(
+    "export function AccountDeletionGate",
+    recoveryHelperStart,
+  );
+  assert.ok(
+    recoveryHelperStart > 0 && recoveryHelperEnd > recoveryHelperStart,
+  );
+  const recoveryHelper = deletion.slice(
+    recoveryHelperStart,
+    recoveryHelperEnd,
+  );
+  assert.match(
+    recoveryHelper,
+    /if \(errorCode\(failure\) !== "VAULT_LOCKED"\) \{\s*throw failure;\s*\}/,
+  );
+  const recoveryUnlockAt = recoveryHelper.indexOf(
+    "await core.accountDeleteUnlock(password);",
+  );
+  const recoveryNetworkAt = recoveryHelper.indexOf(
+    "await core.networkEnable?.();",
+  );
+  const recoveryRetryAt = recoveryHelper.lastIndexOf(
+    "return await core.accountDelete({ password, deleteServer: true });",
+  );
+  assert.ok(
+    recoveryUnlockAt >= 0 &&
+      recoveryNetworkAt > recoveryUnlockAt &&
+      recoveryRetryAt > recoveryNetworkAt,
+    "recovery must unlock, open the network gate, then retry accountDelete",
+  );
+  assert.equal(
+    (recoveryHelper.match(/core\.networkEnable\?\.\(\)/g) ?? []).length,
+    1,
+  );
+  assert.ok(!recoveryHelper.includes("vaultUnlock"));
+  assert.ok(!deletion.includes("core.vaultUnlock"));
+  assert.ok(!recoveryHelper.includes("shell's normal unlock path"));
   assert.match(gate, /keel-account-delete-recovery-password/);
   assert.match(gate, /t\.account\.passwordLabel/);
   assert.match(deletion, /t\.account\.deleteErrorRetrying/);

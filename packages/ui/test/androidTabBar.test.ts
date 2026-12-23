@@ -60,6 +60,97 @@ function declarations(body: string): Record<string, string> {
   return result;
 }
 
+type Rgba = [number, number, number, number];
+
+function parseColorToken(value: string): Rgba {
+  const text = value.trim();
+  const hex = /^#([0-9a-f]{6})$/i.exec(text);
+  if (hex) {
+    const raw = hex[1];
+    return [
+      parseInt(raw.slice(0, 2), 16),
+      parseInt(raw.slice(2, 4), 16),
+      parseInt(raw.slice(4, 6), 16),
+      1,
+    ];
+  }
+  const rgba =
+    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(
+      text,
+    );
+  assert.ok(rgba, `unsupported color token ${value}`);
+  return [
+    Number(rgba[1]),
+    Number(rgba[2]),
+    Number(rgba[3]),
+    rgba[4] === undefined ? 1 : Number(rgba[4]),
+  ];
+}
+
+function composite(foreground: Rgba, background: Rgba): Rgba {
+  const alpha = foreground[3] + background[3] * (1 - foreground[3]);
+  if (alpha <= 0) {
+    return [0, 0, 0, 1];
+  }
+  const channel = (front: number, back: number) =>
+    (front * foreground[3] +
+      back * background[3] * (1 - foreground[3])) /
+    alpha;
+  return [
+    channel(foreground[0], background[0]),
+    channel(foreground[1], background[1]),
+    channel(foreground[2], background[2]),
+    alpha,
+  ];
+}
+
+function linear(channel: number): number {
+  const value = channel / 255;
+  return value <= 0.04045
+    ? value / 12.92
+    : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+function luminance(color: Rgba): number {
+  return (
+    0.2126 * linear(color[0]) +
+    0.7152 * linear(color[1]) +
+    0.0722 * linear(color[2])
+  );
+}
+
+function contrastRatio(foreground: Rgba, background: Rgba): number {
+  const first = luminance(foreground);
+  const second = luminance(background);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+function rounded(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function capsuleContrast(tokens: Record<string, string>) {
+  const page = parseColorToken(tokens["--bg"]);
+  const glass = composite(parseColorToken(tokens["--tabbar-glass-bg"]), page);
+  const selected = composite(
+    parseColorToken(tokens["--tabbar-selected-bg"]),
+    glass,
+  );
+  const selectedText = composite(
+    parseColorToken(tokens["--accent-ink"]),
+    selected,
+  );
+  const unselectedText = composite(
+    parseColorToken(tokens["--text-muted"]),
+    glass,
+  );
+  return {
+    selectedText: contrastRatio(selectedText, selected),
+    unselectedText: contrastRatio(unselectedText, glass),
+    selectedVsGlass: contrastRatio(selected, glass),
+  };
+}
+
 const androidMedia = blockAfter(styles, "@media (max-width: 899.98px) {");
 const androidBar = ruleBody(androidMedia, "html.keel-platform-android .tabbar");
 const androidList = ruleBody(androidMedia, "html.keel-platform-android .tablist");
@@ -189,7 +280,7 @@ test("floating tab theme tokens are defined in dark, light and media fallback", 
   assert.equal(dark["--tabbar-selected-bg"], "rgba(233, 244, 242, 0.16)");
   assert.equal(light["--tabbar-glass-bg"], "rgba(233, 241, 239, 0.92)");
   assert.equal(light["--tabbar-glass-border"], "rgba(11, 18, 32, 0.12)");
-  assert.equal(light["--tabbar-selected-bg"], "rgba(255, 255, 255, 0.9)");
+  assert.equal(light["--tabbar-selected-bg"], "rgba(11, 18, 32, 0.08)");
   for (const name of [
     "--tabbar-glass-bg",
     "--tabbar-glass-border",
@@ -201,6 +292,47 @@ test("floating tab theme tokens are defined in dark, light and media fallback", 
   assert.match(
     styles,
     /@media \(max-width: 899\.98px\) and \(prefers-reduced-motion: reduce\) \{\s*html\.keel-platform-android \.tab \{\s*transition: none;\s*\}\s*\}/,
+  );
+});
+
+test("Android capsule contrast keeps AA text and a distinct light selected pill", () => {
+  const dark = declarations(blockAfter(styles, ":root {"));
+  const light = declarations(blockAfter(styles, ':root[data-theme="light"] {'));
+  const fallback = declarations(
+    blockAfter(
+      blockAfter(styles, "@media (prefers-color-scheme: light)"),
+      ':root[data-appearance="on"]:not([data-theme]) {',
+    ),
+  );
+  const darkRatios = capsuleContrast(dark);
+  const lightRatios = capsuleContrast(light);
+  const fallbackRatios = capsuleContrast(fallback);
+
+  // Selected and unselected labels stay above WCAG AA after compositing the
+  // translucent glass and selected pill over each theme's page background.
+  assert.equal(rounded(darkRatios.selectedText), 7.32);
+  assert.equal(rounded(darkRatios.unselectedText), 5.91);
+  assert.equal(rounded(lightRatios.selectedText), 4.57);
+  assert.equal(rounded(lightRatios.unselectedText), 5.64);
+  assert.ok(darkRatios.selectedText >= 4.5);
+  assert.ok(darkRatios.unselectedText >= 4.5);
+  assert.ok(lightRatios.selectedText >= 4.5);
+  assert.ok(lightRatios.unselectedText >= 4.5);
+  // Dark already separates the pill at 1.59; light previously sat at 1.12
+  // (white pill on mint glass). The ink tint lifts it to 1.18 while keeping
+  // the accent-ink label above AA; fallback mirrors light exactly.
+  assert.equal(rounded(darkRatios.selectedVsGlass), 1.59);
+  assert.ok(darkRatios.selectedVsGlass >= 1.5);
+  assert.equal(rounded(lightRatios.selectedVsGlass), 1.18);
+  assert.ok(lightRatios.selectedVsGlass >= 1.15);
+  assert.equal(rounded(fallbackRatios.selectedText), rounded(lightRatios.selectedText));
+  assert.equal(
+    rounded(fallbackRatios.unselectedText),
+    rounded(lightRatios.unselectedText),
+  );
+  assert.equal(
+    rounded(fallbackRatios.selectedVsGlass),
+    rounded(lightRatios.selectedVsGlass),
   );
 });
 

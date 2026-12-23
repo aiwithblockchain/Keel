@@ -6,19 +6,24 @@
 //   2. Provision this device's vault through the app UI: restore its recorded
 //      seed via KEEL_DEVICE_MNEMONIC (reuse path), or create a new account only
 //      with explicit KEEL_CREATE_DEVICE_ACCOUNT=1. Then enable a duress password
-//      (no product UI yet, so the command is driven directly through the Tauri
-//      bridge) and lock.
+//      (the Settings UI also exposes this; the script drives the Tauri command
+//      directly for deterministic setup) and lock.
 //   3. Unlock with the duress password through the real lock screen: the
 //      primary operation fails with AUTH_FAILED, the keystore disappears, the
 //      status turns uninitialized, the normal password no longer unlocks, and
-//      biometrics stay off.
+//      biometrics stay off. The same wipe must remove the local database and
+//      its sidecars, media ciphertext store, settings, WebView storage and the
+//      refresh token store.
 //   4. The app falls back to onboarding in the same process (no reload/init):
 //      the window must still hold FLAG_SECURE. This is the hole under test.
-//   5. Rebuild the vault through the UI (same recorded seed when supplied) and
-//      prove Home is reachable and the flag is released.
+//   5. EXPLICIT REBUILD: rebuild the vault through the UI (same recorded seed
+//      when supplied, or an explicit KEEL_CREATE_DEVICE_ACCOUNT=1) and prove
+//      Home is reachable and the flag is released.
 //   6. The logcat buffer must never contain the password or either phrase.
 //
-// Destroys the current test vault. Run explicitly, never from `run.sh all`:
+// Destroys the current test vault and rebuilds it explicitly. This scenario is
+// standalone and is never part of `run.sh all`; run it only with one explicit
+// rebuild source:
 //   KEEL_ALLOW_CLEAR=1 KEEL_DEVICE_MNEMONIC="<this device's recorded seed>" \
 //     KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 15
 // or, only when the checklist explicitly asks for a new account:
@@ -156,6 +161,83 @@ function keystoreExists() {
   }
 }
 
+const ERASED_PATHS = [
+  "messages.db",
+  "messages.db-wal",
+  "messages.db-shm",
+  "messages.db-journal",
+  "media-objects",
+  "settings.json",
+];
+
+function appPathExists(path) {
+  try {
+    return (
+      adb(
+        "shell",
+        `run-as ${PKG} sh -c "test -e ${path} && echo yes || echo no"`,
+      ) === "yes"
+    );
+  } catch {
+    return false;
+  }
+}
+
+const MEDIA_OBJECT_PROBE = "media-objects/acceptance-duress-probe.bin";
+
+function seedMediaObjectProbe() {
+  try {
+    adb(
+      "shell",
+      `run-as ${PKG} sh -c "mkdir -p media-objects && printf synthetic > ${MEDIA_OBJECT_PROBE}"`,
+    );
+    return appPathExists(MEDIA_OBJECT_PROBE);
+  } catch {
+    return false;
+  }
+}
+
+function refreshTokenPresent() {
+  try {
+    const xml = adb(
+      "shell",
+      `run-as ${PKG} cat shared_prefs/keel.messaging.xml 2>/dev/null || true`,
+    );
+    return xml.includes("refresh_token");
+  } catch {
+    return false;
+  }
+}
+
+const WEBVIEW_PROBE_KEY = "__keel_duress_wipe_probe";
+
+async function writeWebviewProbe(conn) {
+  return evalValue(
+    conn,
+    `(() => {
+      try {
+        localStorage.setItem(${JSON.stringify(WEBVIEW_PROBE_KEY)}, "probe");
+        return { ok: true, value: localStorage.getItem(${JSON.stringify(WEBVIEW_PROBE_KEY)}) };
+      } catch (error) {
+        return { ok: false, reason: String(error) };
+      }
+    })()`,
+  );
+}
+
+async function readWebviewProbe(conn) {
+  return evalValue(
+    conn,
+    `(() => {
+      try {
+        return localStorage.getItem(${JSON.stringify(WEBVIEW_PROBE_KEY)});
+      } catch {
+        return null;
+      }
+    })()`,
+  );
+}
+
 /** Save a dumpsys snapshot plus a best-effort screenshot and its luma. */
 function captureSecureEvidence(dir, name, summary, key) {
   const info = secureWindowInfo();
@@ -252,6 +334,73 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     secureAfterCreate.secure === false,
   );
   step("the keystore file exists", true, keystoreExists(), keystoreExists());
+
+  const webviewProbe = await writeWebviewProbe(conn);
+  step(
+    "a WebView localStorage probe is written before the wipe",
+    { value: "probe" },
+    webviewProbe,
+    webviewProbe?.ok === true && webviewProbe.value === "probe",
+  );
+
+  const settingsBefore = await invoke(conn, "settings_get", null, 30000);
+  step(
+    "precondition: settings_get creates the settings file",
+    { ok: true },
+    { ok: settingsBefore?.ok === true },
+    settingsBefore?.ok === true,
+  );
+  const networkBefore = await invoke(conn, "network_enable", null, 30000);
+  step(
+    "precondition: network_enable opens the gate for login",
+    { ok: true, enabled: true },
+    {
+      ok: networkBefore?.ok === true,
+      enabled: networkBefore?.value?.enabled ?? null,
+    },
+    networkBefore?.ok === true && networkBefore?.value?.enabled === true,
+  );
+  if (!refreshTokenPresent()) {
+    const login = await invoke(conn, "session_login", null, 90000);
+    step(
+      "precondition: session_login stores a refresh token",
+      { loggedIn: true },
+      {
+        ok: login?.ok === true,
+        code: login?.error?.code ?? null,
+        loggedIn: login?.value?.loggedIn ?? null,
+      },
+      login?.ok === true && login?.value?.loggedIn === true,
+    );
+  }
+  const mediaSeeded = seedMediaObjectProbe();
+  step(
+    "precondition: a synthetic media-object is seeded for the wipe",
+    { seeded: true },
+    { seeded: mediaSeeded },
+    mediaSeeded === true,
+  );
+  const refreshTokenBefore = refreshTokenPresent();
+  const erasedBefore = Object.fromEntries(
+    ERASED_PATHS.map((path) => [path, appPathExists(path)]),
+  );
+  const requiredBefore = {
+    db: erasedBefore["messages.db"],
+    settings: erasedBefore["settings.json"],
+    mediaObjects: erasedBefore["media-objects"],
+    refreshToken: refreshTokenBefore,
+  };
+  summary.eraseBefore = {
+    refreshTokenPresent: refreshTokenBefore,
+    paths: erasedBefore,
+    required: requiredBefore,
+  };
+  step(
+    "erase preconditions exist before the wipe",
+    { db: true, settings: true, mediaObjects: true, refreshToken: true },
+    requiredBefore,
+    Object.values(requiredBefore).every(Boolean),
+  );
 
   const enabled = await invoke(
     conn,
@@ -353,6 +502,37 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     keystoreExists(),
     keystoreExists() === false,
   );
+  const erasedAfter = Object.fromEntries(
+    ERASED_PATHS.map((path) => [path, appPathExists(path)]),
+  );
+  summary.eraseAfter = {
+    refreshTokenPresent: refreshTokenPresent(),
+    paths: erasedAfter,
+  };
+  step(
+    "the duress wipe removes the database, sidecars, media store and settings",
+    { allAbsent: true, requiredBefore: true },
+    { paths: erasedAfter, requiredBefore },
+    Object.values(erasedAfter).every((exists) => exists === false) &&
+      Object.values(requiredBefore).every(Boolean),
+  );
+  const webviewProbeAfter = await readWebviewProbe(conn);
+  step(
+    "the duress wipe clears WebView localStorage",
+    { probe: null },
+    { before: webviewProbe?.value ?? null, after: webviewProbeAfter },
+    webviewProbeAfter === null,
+  );
+  step(
+    "the duress wipe clears the refresh token store",
+    { before: true, after: false },
+    {
+      before: refreshTokenBefore,
+      after: summary.eraseAfter.refreshTokenPresent,
+    },
+    refreshTokenBefore === true &&
+      summary.eraseAfter.refreshTokenPresent === false,
+  );
 
   const exportAfterWipe = await invoke(
     conn,
@@ -410,7 +590,7 @@ await runScenario(EVIDENCE_SCENARIO, async ({ dir, summary, step, device }) => {
     afterDuress.info.secure === true,
   );
 
-  // --- 5. rebuild the per-device vault through onboarding ----------------
+  // --- 5. explicit rebuild of the per-device vault through onboarding -----
   const rebuilt = await provisionForDuress(conn);
   phrasesInMemory.push(rebuilt.phrase);
   step(

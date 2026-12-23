@@ -96,27 +96,39 @@ test("MessageStatusIcon renders five inline SVG glyphs with shared geometry attr
   assert.doesNotMatch(icon, /role=|aria-label=|onClick=|onKeyDown=|tabIndex=/);
   assert.doesNotMatch(icon, /<text|✓|✔|⏳|❗/);
 
-  const sending = stateSlice('status === "sending"', 'status === "sent"');
+  const sending = stateSlice('case "sending":', 'case "sent":');
   assert.match(sending, /<circle cx="8" cy="8" r="5\.6" \/>/);
   assert.match(sending, /<path d="M8 5\.1V8\.2l2 1\.2" \/>/);
 
-  const sent = stateSlice('status === "sent"', 'status === "delivered"');
+  const sent = stateSlice('case "sent":', 'case "delivered":');
   assert.match(sent, /<path d="M5\.2 9\.2l2\.2 2\.2L10\.8 5\.8" \/>/);
 
-  const delivered = stateSlice('status === "delivered"', 'status === "failed"');
+  const delivered = stateSlice('case "delivered":', 'case "failed":');
   assert.match(delivered, /<path d="M1\.2 9\.2l2\.2 2\.2L6\.8 5\.8" \/>/);
   assert.match(delivered, /<path d="M9 9\.2l2\.2 2\.2L14\.6 5\.8" \/>/);
   assert.doesNotMatch(delivered, /#|cyan|blue|var\(--accent/i);
 
-  const failed = stateSlice('status === "failed"', "else {");
+  const failed = stateSlice('case "failed":', 'case "expired":');
   assert.match(failed, /<circle cx="8" cy="8" r="5\.7" \/>/);
   assert.match(failed, /<path d="M8 4\.9v4\.2" \/>/);
   assert.match(failed, /<path d="M8 11\.4h\.01" \/>/);
 
-  const expired = icon.slice(icon.lastIndexOf(") : ("));
+  const expired = stateSlice('case "expired":', "default:");
   assert.match(expired, /<circle cx="8" cy="8" r="5\.3" \/>/);
   assert.match(expired, /<path d="M8 5\.2v2\.9l1\.9 1\.1" \/>/);
   assert.match(expired, /<path d="M2\.7 2\.7l10\.6 10\.6" \/>/);
+});
+
+test("MessageStatusIcon switches exhaustively over all five states with a never fallback", () => {
+  assert.match(icon, /switch \(status\) \{/);
+  for (const status of ["sending", "sent", "delivered", "failed", "expired"]) {
+    assert.match(icon, new RegExp(`case "${status}":`));
+  }
+  assert.doesNotMatch(icon, /status === "sending" \?[\s\S]*status === "sent"/);
+  assert.match(
+    icon,
+    /default: \{\s*const exhaustive: never = status;\s*throw new Error\(`unhandled message status: \$\{String\(exhaustive\)\}`\);\s*\}/,
+  );
 });
 
 type Point = [number, number];
@@ -179,7 +191,7 @@ function segmentsCross(a: Segment, b: Segment): boolean {
 }
 
 test("delivered double check has identical non-crossing ticks with safe separation", () => {
-  const sentBlock = stateSlice('status === "sent"', 'status === "delivered"');
+  const sentBlock = stateSlice('case "sent":', 'case "delivered":');
   const sentD = /d="([^"]+)"/.exec(sentBlock)?.[1];
   assert.ok(sentD);
   const sent = parseTick(sentD);
@@ -192,7 +204,7 @@ test("delivered double check has identical non-crossing ticks with safe separati
   assert.deepEqual(sentDelta1, [2.2, 2.2]);
   assert.deepEqual(sentDelta2, [3.4, -5.6]);
 
-  const deliveredBlock = stateSlice('status === "delivered"', 'status === "failed"');
+  const deliveredBlock = stateSlice('case "delivered":', 'case "failed":');
   const ticks = [...deliveredBlock.matchAll(/d="([^"]+)"/g)].map((m) =>
     parseTick(m[1]),
   );

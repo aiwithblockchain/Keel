@@ -192,7 +192,30 @@ export function AppTabs({
   // list and the tab badge reread the authoritative counts.
   const [readTick, setReadTick] = useState(0);
   // The list shows a block outcome after the chat that caused it closed.
-  const [listToast, setListToast] = useState("");
+  const [listToast, setListToastState] = useState("");
+  const listToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function setListToast(message: string) {
+    if (listToastTimer.current !== null) {
+      clearTimeout(listToastTimer.current);
+      listToastTimer.current = null;
+    }
+    setListToastState(message);
+    if (message) {
+      listToastTimer.current = setTimeout(() => {
+        listToastTimer.current = null;
+        setListToastState("");
+      }, 4500);
+    }
+  }
+  useEffect(
+    () => () => {
+      if (listToastTimer.current !== null) {
+        clearTimeout(listToastTimer.current);
+        listToastTimer.current = null;
+      }
+    },
+    [],
+  );
   // One-shot: the list drops the row a chat just blocked, before its refresh.
   const [blockedPeer, setBlockedPeer] = useState<{
     address: string;
@@ -662,17 +685,12 @@ export function AppTabs({
   useEffect(() => {
     if (returnedToChatsRoot(previousTabs.current, tabs)) {
       setReadTick((tick) => tick + 1);
+      if (topPage(previousTabs.current, "chats")?.kind === "requests") {
+        setListToast("");
+      }
     }
     previousTabs.current = tabs;
   }, [tabs]);
-
-  useEffect(() => {
-    if (!listToast) {
-      return;
-    }
-    const timer = setTimeout(() => setListToast(""), 4500);
-    return () => clearTimeout(timer);
-  }, [listToast]);
 
   // Each inactive tab gets its own adapter that drops back subscriptions, so
   // hidden pages never consume a press meant for the active tab.

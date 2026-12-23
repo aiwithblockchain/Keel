@@ -119,6 +119,12 @@ export interface IosCoreClient extends VaultCoreClient {
   accountDelete(
     request: AccountDeleteRequest,
   ): Promise<AccountDeleteResponse>;
+  /**
+   * Deletion-recovery unlock: only the normal vault password is accepted.
+   * Duress and wrong passwords fail with AUTH_FAILED without erasing,
+   * unlocking or touching any deletion marker.
+   */
+  accountDeleteUnlock(password: string): Promise<VaultStatus>;
   /** Two-phase deletion progress; required, no request parameters. */
   accountDeleteStatus(): Promise<AccountDeleteStatusResponse>;
   directoryLookup(
@@ -520,6 +526,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     accountDelete(request) {
       return invoke<AccountDeleteResponse>("account_delete", { request });
+    },
+
+    accountDeleteUnlock(password) {
+      return invoke<VaultStatus>("account_delete_unlock", { password });
     },
 
     accountDeleteStatus() {

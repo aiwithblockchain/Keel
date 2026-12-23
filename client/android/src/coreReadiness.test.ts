@@ -304,3 +304,29 @@ test("accountDeleteStatus invokes the command with no request payload", async ()
     calls[0].args === undefined || Object.keys(calls[0].args).length === 0,
   );
 });
+
+test("accountDeleteUnlock invokes the command with the password payload", async () => {
+  const calls: { cmd: string; args: Record<string, unknown> | undefined }[] = [];
+  const status = {
+    state: "unlocked",
+    biometric: "available",
+    strongBiometric: true,
+    hasPattern: false,
+    duressEnabled: true,
+    biometricEnabled: false,
+  };
+  await withTauriEvents(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      return status;
+    },
+    async () => {
+      const client = createAndroidCoreClient();
+      const response = await client.accountDeleteUnlock("synthetic-pass");
+      assert.deepEqual(response, status);
+    },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, "account_delete_unlock");
+  assert.deepEqual(calls[0].args, { password: "synthetic-pass" });
+});

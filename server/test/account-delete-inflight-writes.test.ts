@@ -730,6 +730,156 @@ describe("relationships TOCTOU", () => {
     expect(await count("message_receipts")).toBe(0);
   });
 
+  it("rejects an expired request with 404 and only lazy expiry cleanup (no block or undelivered)", async () => {
+    const peer = await login(0xb1);
+    const actor = await login(0xb2);
+    const sent = await sendMessage(peer, actor.address);
+    await env.DB.prepare(
+      `UPDATE requests SET expires_at = ?
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(Date.now() - 1, peer.address, actor.address)
+      .run();
+
+    await expect(
+      handleRejectRequest(peer.address, env, authOf(actor)),
+    ).rejects.toMatchObject({ status: 404, code: "not_found" });
+
+    expect(await count("blocks")).toBe(0);
+    expect(await count("requests")).toBe(0);
+    expect(await count("messages")).toBe(0);
+    const receipts = await env.DB.prepare(
+      "SELECT status FROM message_receipts WHERE sender = ? AND id = ?",
+    )
+      .bind(peer.address, sent.id)
+      .all<{ status: string }>();
+    expect(receipts.results).toEqual([{ status: "expired" }]);
+  });
+
+  it("returns 409 with no mutation when an expired request's pair already has an accepted relation", async () => {
+    const peer = await login(0xb3);
+    const actor = await login(0xb4);
+    const sent = await sendMessage(peer, actor.address);
+    const now = Date.now();
+    await env.DB.prepare(
+      `UPDATE requests SET expires_at = ?
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(now - 1, peer.address, actor.address)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO requests
+         (from_address, to_address, message_id, state, created_at, expires_at, accepted_at)
+       VALUES (?, ?, 'accepted-reverse', 'accepted', ?, ?, ?)`,
+    )
+      .bind(actor.address, peer.address, now, now + 60_000, now)
+      .run();
+
+    await expect(
+      handleRejectRequest(peer.address, env, authOf(actor)),
+    ).rejects.toMatchObject({ status: 409, code: "conflict" });
+
+    expect(await count("blocks")).toBe(0);
+    expect(await count("message_receipts")).toBe(0);
+    expect(await count("requests")).toBe(2);
+    const expiredRow = await env.DB.prepare(
+      `SELECT state FROM requests WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(peer.address, actor.address)
+      .first<{ state: string }>();
+    expect(expiredRow).toEqual({ state: "requested" });
+    const reverseRow = await env.DB.prepare(
+      `SELECT state, message_id FROM requests
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(actor.address, peer.address)
+      .first<{ state: string; message_id: string }>();
+    expect(reverseRow).toEqual({
+      state: "accepted",
+      message_id: "accepted-reverse",
+    });
+    expect(
+      await count(
+        "messages WHERE sender = ? AND id = ?",
+        peer.address,
+        sent.id,
+      ),
+    ).toBe(1);
+  });
+
+  it("rejects an expired request with 401 and no expiry mutation when the peer has an active deletion", async () => {
+    const peer = await login(0xb7);
+    const actor = await login(0xb8);
+    await sendMessage(peer, actor.address);
+    await env.DB.prepare(
+      `UPDATE requests SET expires_at = ?
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(Date.now() - 1, peer.address, actor.address)
+      .run();
+    await insertActiveJob(env, peer.address);
+
+    await expect(
+      handleRejectRequest(peer.address, env, authOf(actor)),
+    ).rejects.toMatchObject({ status: 401, code: "unauthorized" });
+
+    expect(await count("blocks")).toBe(0);
+    expect(await count("message_receipts")).toBe(0);
+    expect(await count("requests")).toBe(1);
+    expect(await count("messages")).toBe(1);
+  });
+
+  it("returns 404 with no expiry mutation when accept wins the batch race on an expired reject", async () => {
+    const peer = await login(0xb5);
+    const actor = await login(0xb6);
+    const sent = await sendMessage(peer, actor.address);
+    const now = Date.now();
+    await env.DB.prepare(
+      `UPDATE requests SET expires_at = ?
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(now - 1, peer.address, actor.address)
+      .run();
+    const acceptedAt = now;
+    const hooked = withBeforeBatch(env, async () => {
+      await env.DB.prepare(
+        `UPDATE requests SET state = 'accepted', accepted_at = ?
+          WHERE from_address = ? AND to_address = ?`,
+      )
+        .bind(acceptedAt, peer.address, actor.address)
+        .run();
+    });
+
+    await expect(
+      handleRejectRequest(peer.address, hooked, authOf(actor)),
+    ).rejects.toMatchObject({ status: 404, code: "not_found" });
+
+    const row = await env.DB.prepare(
+      `SELECT state, accepted_at, message_id FROM requests
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(peer.address, actor.address)
+      .first<{
+        state: string;
+        accepted_at: number | null;
+        message_id: string;
+      }>();
+    expect(row).toEqual({
+      state: "accepted",
+      accepted_at: acceptedAt,
+      message_id: sent.id,
+    });
+    expect(
+      await count(
+        "messages WHERE sender = ? AND id = ?",
+        peer.address,
+        sent.id,
+      ),
+    ).toBe(1);
+    expect(await count("blocks")).toBe(0);
+    expect(await count("message_receipts")).toBe(0);
+  });
+
   it("rejects block with 401 without blocks, receipts, or request deletion", async () => {
     const peer = await login(0x85);
     const actor = await login(0x86);

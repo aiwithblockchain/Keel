@@ -956,9 +956,14 @@ async function accountDeleteWithUnlock(
       throw failure;
     }
     // Recovery can start with a locked vault. The user explicitly entered the
-    // password here; the shell's normal unlock path handles it (duress stays
-    // the shell's decision and never clears the deletion marker).
-    await core.vaultUnlock(password);
+    // password here; accountDeleteUnlock accepts only the normal vault
+    // password, so duress and wrong passwords fail with AUTH_FAILED without
+    // erasing or touching the deletion marker.
+    await core.accountDeleteUnlock(password);
+    // Without a 4409 gate, unlocking closes/leaves the network gate closed;
+    // open it so the retried deletion can take the Online path. Under 4409
+    // the shell's no-op (enabled:false) is harmless for the Direct path.
+    await core.networkEnable?.();
     return await core.accountDelete({ password, deleteServer: true });
   }
 }

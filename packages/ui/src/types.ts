@@ -249,6 +249,12 @@ export interface VaultCoreClient extends CoreClient {
    */
   accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
   /**
+   * Unlocks a locked vault for deletion recovery. Only the normal vault
+   * password is accepted; the duress password and wrong passwords fail with
+   * AUTH_FAILED without erasing, unlocking or touching any deletion marker.
+   */
+  accountDeleteUnlock(password: string): Promise<VaultStatus>;
+  /**
    * Two-phase deletion progress. Required and lockable: callers may poll while
    * the vault is locked. Any missing/failed call must be handled fail-closed,
    * never as `none`.

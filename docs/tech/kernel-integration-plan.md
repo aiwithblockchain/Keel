@@ -80,6 +80,7 @@
 
 - 软锁：按需求启用，仅当用户开启生物识别时生效（退后台超过 2 分钟回前台要求重新解锁），Phase 2 实现。
 - Duress：触发后擦除真实库并回到创建/导入界面，不提示「已销毁」（2026-12-09 用户确认以 requirements 2.6.4 为准，取代此前「显示正常的已解锁空壳界面」表述）；两端已按此实现并验收。
+- Duress 现状对账（2026-12-23）：duress 与账号删除共用双壳全量本地擦除（Android `EraseReason::Duress`、iOS `"duress-erase"`）；内核 `.wipe-pending` marker（失败重试一次）/ `wipe_keeping_placeholder` 零长度 placeholder / `wipe_failed` fail-closed，生物识别仅在 keystore 已毁或 marker 持久化后删除；壳 `erase_failed` latch 不覆盖原 unlock 返回码，启动残留清理凭续擦证据（含 4409 gate 下）续擦，完整成功才解除 latch。历史待办以 requirements 2.6.4 与当前代码现状为准；本节 12-08/12-09 历史记录不改写。
 - `DuressSameAsPassword` 错误码：留档不夹带，等 duress 命令暴露时与 iOS 一并对齐。
 - 推送开关状态：暂不持久化，保持内存态并登记为已知风险，推送联调时补。
 - 生物识别失败计数：暂不做，依赖系统 BiometricPrompt 自身的失败与锁定策略，Phase 3 真机联调时再评估。

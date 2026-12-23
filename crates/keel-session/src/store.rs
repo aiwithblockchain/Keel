@@ -30,6 +30,24 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+/// Outcome of destroying the keystore file.
+///
+/// `Removed` and `Truncated` both leave no loadable vault behind; `Truncated`
+/// means the zero-length placeholder is still on disk (for example because
+/// unlinking failed or the fail-closed marker could not be written).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WipeOutcome {
+    Removed,
+    Truncated,
+    Failed,
+}
+
+impl WipeOutcome {
+    pub fn is_destroyed(self) -> bool {
+        !matches!(self, Self::Failed)
+    }
+}
+
 /// A single keystore file with atomic, owner-only writes.
 #[derive(Clone, Debug)]
 pub struct FileStore {
@@ -181,32 +199,85 @@ impl FileStore {
         }
     }
 
-    /// Removes the file and any temp siblings; returns false if the keystore
-    /// is still reachable afterwards. A file that cannot be deleted is
-    /// truncated and fsynced first so a restart can never treat it as valid.
-    pub fn wipe(&self) -> bool {
+    /// Destroys the keystore file and any temp siblings.
+    ///
+    /// The file is truncated and fsynced before the unlink so a crash between
+    /// the two steps leaves a zero-length placeholder that every reader treats
+    /// as absent. `Removed` and `Truncated` both mean the old vault can no
+    /// longer load; `Truncated` keeps the synced placeholder on disk.
+    pub fn wipe(&self) -> WipeOutcome {
+        let truncated = self.truncate_and_sync();
+        let outcome = match std::fs::remove_file(&self.path) {
+            Ok(()) => WipeOutcome::Removed,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => WipeOutcome::Removed,
+            Err(_) if truncated => WipeOutcome::Truncated,
+            Err(_) => WipeOutcome::Failed,
+        };
+        self.remove_temp_files();
+        if outcome.is_destroyed() {
+            self.sync_parent();
+        }
+        outcome
+    }
+
+    /// Destroys the keystore content but keeps a synced zero-length placeholder
+    /// when truncation works, so startup residual cleanup can recognize the
+    /// destroyed keystore even without a wipe marker.
+    pub fn wipe_keeping_placeholder(&self) -> WipeOutcome {
+        let existed_regular = std::fs::symlink_metadata(&self.path)
+            .map(|metadata| metadata.file_type().is_file())
+            .unwrap_or(false);
+        if self.truncate_and_sync() {
+            self.remove_temp_files();
+            self.sync_parent();
+            return WipeOutcome::Truncated;
+        }
         let removed = match std::fs::remove_file(&self.path) {
             Ok(()) => true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Err(_) => {
-                let truncated = std::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .open(&self.path)
-                    .and_then(|file| file.sync_all())
-                    .is_ok();
-                if !truncated {
-                    return false;
-                }
-                let _ = std::fs::remove_file(&self.path);
-                !self.path.exists()
-            }
+            Err(_) => false,
+        };
+        if !removed {
+            self.remove_temp_files();
+            return WipeOutcome::Failed;
+        }
+        let outcome = if existed_regular && self.create_zero_length_placeholder() {
+            WipeOutcome::Truncated
+        } else {
+            WipeOutcome::Removed
         };
         self.remove_temp_files();
-        if removed {
-            self.sync_parent();
+        self.sync_parent();
+        outcome
+    }
+
+    fn create_zero_length_placeholder(&self) -> bool {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        removed
+        match options.open(&self.path) {
+            Ok(file) => file.sync_all().is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    fn truncate_and_sync(&self) -> bool {
+        let regular = std::fs::symlink_metadata(&self.path)
+            .map(|metadata| metadata.file_type().is_file())
+            .unwrap_or(false);
+        if !regular {
+            return false;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&self.path)
+            .and_then(|file| file.sync_all())
+            .is_ok()
     }
 
     /// A persistent fail-closed marker beside the keystore.

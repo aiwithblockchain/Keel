@@ -178,6 +178,17 @@ final class KeelDuressTests: XCTestCase {
         TestOnboarding.createFreshIdentity(app)
         shot("d02-home-unlocked")
 
+        // Prove the normal password works before the duress wipe; after the
+        // wipe the same password has no lock screen left to open.
+        tap("Lock now")
+        waitForStaticText("Locked", timeout: 15)
+        let preDuressField = app.secureTextFields.firstMatch
+        XCTAssertTrue(preDuressField.waitForExistence(timeout: 10), "lock password field missing")
+        typeText(preDuressField, password)
+        dismissKeyboard()
+        tap("Unlock")
+        waitForHome(timeout: 15)
+
         // --- enable duress from Settings ----------------------------------
         openSecurity()
         let row = duressRow()
@@ -227,9 +238,23 @@ final class KeelDuressTests: XCTestCase {
         // uninitialized, keystore missing). On iOS the observable equivalent
         // is that a relaunch still lands on the first-run page: no lock screen
         // and no home, so the old password has no surface left to unlock.
+        // iOS has no Android FLAG_SECURE; the screen-guard/preview order is
+        // covered by Rust host tests, not by XCUITest.
         app.terminate()
         app.launch()
         assertFirstRunOnboarding()
         shot("d06-relaunch-onboarding")
+
+        // --- re-import after the wipe -------------------------------------
+        // A fresh in-memory BIP-39 phrase restores a usable vault in the same
+        // install; the old vault and its normal password stay gone.
+        let freshPhrase = TestMnemonic.freshWords(count: 12).joined(separator: " ")
+        TestOnboarding.restoreIdentity(app, phrase: freshPhrase)
+        waitForHome(timeout: 30)
+        XCTAssertFalse(
+            app.staticTexts["Create or import"].exists,
+            "re-import must leave the first-run page\n\(app.debugDescription)"
+        )
+        shot("d07-reimport-home")
     }
 }

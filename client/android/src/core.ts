@@ -223,6 +223,7 @@ export interface AndroidCoreClient extends VaultCoreClient {
   relationsSync(cursor?: string): Promise<RelationsSyncResponse>;
   reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
   accountDelete(request: AccountDeleteRequest): Promise<AccountDeleteResponse>;
+  accountDeleteUnlock(password: string): Promise<VaultStatus>;
   accountDeleteStatus(): Promise<AccountDeleteStatusResponse>;
 
   /** Installation-level terms record; no record means not accepted. */
@@ -619,6 +620,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     accountDelete(request) {
       return invoke<AccountDeleteResponse>("account_delete", { request });
+    },
+
+    accountDeleteUnlock(password) {
+      return invoke<VaultStatus>("account_delete_unlock", { password });
     },
 
     accountDeleteStatus() {

@@ -152,10 +152,11 @@ test("reject/block confirm reuses useDialogFocus and keeps focus in the dialog",
     /onClick=\{\(event\) => openConfirm\(request\.peer, event\.currentTarget\)\}/,
   );
 
-  // Submitting keeps focus on the still-enabled Cancel button.
+  // Submitting keeps focus on the still-enabled Cancel button; the focus call
+  // lives inside try so an extreme throw still resets the guard in finally.
   assert.match(
     requests,
-    /rejectSubmittingRef\.current = true;\s*cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*try \{\s*await runRequestAction\(\{\s*peer,\s*action: "reject",[\s\S]*?setBusy,/,
+    /rejectSubmittingRef\.current = true;\s*try \{\s*cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*await runRequestAction\(\{\s*peer,\s*action: "reject",[\s\S]*?setBusy,/,
   );
   assert.match(
     requests,

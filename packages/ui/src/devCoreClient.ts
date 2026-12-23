@@ -1248,6 +1248,29 @@ export function createDevCoreClient(): DevCoreClient {
       };
     },
 
+    async accountDeleteUnlock(password: string): Promise<VaultStatus> {
+      // Mirror the shell guard: a suspicious marker fails closed first, then a
+      // missing new/legacy marker is forbidden, and a valid marker on an
+      // absent vault reports uninitialized before any password check.
+      if (testFlag("__keelTestSuspiciousAccountDelete")) {
+        throw { code: "INTERNAL" } satisfies CommandError;
+      }
+      if (deleteMarker === null && legacyDeleteMarker() === null) {
+        throw { code: "FORBIDDEN" } satisfies CommandError;
+      }
+      if (!initialized) {
+        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
+      }
+      // Deletion recovery must never take the duress branch: only the normal
+      // vault password may unlock; duress/wrong stay AUTH_FAILED with no
+      // erase, marker or unlock side effect.
+      if (password !== vaultPassword) {
+        throw { code: "AUTH_FAILED" } satisfies CommandError;
+      }
+      unlocked = true;
+      return status();
+    },
+
     async accountDelete(
       request: AccountDeleteRequest,
     ): Promise<AccountDeleteResponse> {

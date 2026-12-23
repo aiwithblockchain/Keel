@@ -361,7 +361,7 @@ pub use push_registration::{PushPlatform, PushRegistration};
 pub(crate) use push_registration::PushStateStore;
 pub use settings::{CleanupResult, SettingsStore};
 pub use storage::{GateError, GuardedError, Lease, ReadGuard, StorageGate};
-pub use store::{FileStore, StoreError};
+pub use store::{FileStore, StoreError, WipeOutcome};
 pub use terms::TermsStore;
 
 /// An inbound envelope opened by [`VaultSession::open_envelope`].
@@ -970,6 +970,15 @@ impl VaultSession {
         Ok(VaultValidateMnemonicResponse { reason })
     }
 
+    /// Whether a failed wipe left this process fail-closed.
+    ///
+    /// Shells use this alongside the on-disk keystore check so a duress branch
+    /// still runs its full local erase when both the marker and the file wipe
+    /// failed.
+    pub fn wipe_failed(&self) -> bool {
+        self.wipe_failed.load(Ordering::SeqCst)
+    }
+
     /// Verifies the password even when the vault is already unlocked: a failed
     /// check locks the vault instead of failing open.
     pub fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
@@ -1027,16 +1036,36 @@ impl VaultSession {
         self.push.set_pending_unregister(false);
         self.push.set_registered(false);
         self.push.clear_last_success();
-        // Persist the fail-closed marker before anything is removed: a restart
-        // must see an uninitialized vault even if the file deletion fails.
-        let marked = self.store.mark_wipe_pending().is_ok();
+        *self.lock_preview() = None;
+        self.destroy_vault_credentials(removed_bio)
+    }
+
+    /// Destroys the keystore and its biometric wrap with the fail-closed marker
+    /// protocol shared by duress and explicit account deletion.
+    ///
+    /// The marker is attempted first and retried once. The keystore is always
+    /// destroyed regardless of the marker result; without a persisted marker a
+    /// synced zero-length placeholder is kept when possible so startup residual
+    /// cleanup recognizes the destroyed keystore. The biometric blob is deleted
+    /// only when the keystore is already destroyed or the marker is persisted.
+    /// The marker is cleared only after every credential is gone.
+    fn destroy_vault_credentials(&self, removed_bio: Option<String>) -> Result<(), CommandError> {
+        let mut marker_persisted = self.store.mark_wipe_pending().is_ok();
+        if !marker_persisted {
+            marker_persisted = self.store.mark_wipe_pending().is_ok();
+        }
+        let outcome = if marker_persisted {
+            self.store.wipe()
+        } else {
+            self.store.wipe_keeping_placeholder()
+        };
+        let bio_allowed = outcome.is_destroyed() || marker_persisted;
         let bio_cleared = match removed_bio {
-            Some(blob) => self.env.delete_biometric(&blob),
+            Some(blob) if bio_allowed => self.env.delete_biometric(&blob),
+            Some(_) => false,
             None => true,
         };
-        *self.lock_preview() = None;
-        let store_cleared = self.store.wipe();
-        if !marked || !bio_cleared || !store_cleared {
+        if !outcome.is_destroyed() || !bio_cleared {
             // Fail closed: a wipe that leaves a loadable keystore or a usable
             // biometric key behind must never fall back to the normal password.
             self.wipe_failed.store(true, Ordering::SeqCst);
@@ -1062,10 +1091,9 @@ impl VaultSession {
     /// A failed pre-load (a leftover marker beside a live keystore, or a
     /// corrupt keystore) does not abort the erase: the biometric blob is
     /// simply unavailable and the file is still wiped.
-    /// With the marker persisted the biometric blob goes first; when the
-    /// marker could not be written the keystore is removed first and the blob
-    /// only afterwards, so a failure never leaves a partially destroyed vault
-    /// without a marker.
+    /// The shared marker protocol deletes the blob only once the keystore is
+    /// destroyed or the marker is persisted, and keeps a zero-length
+    /// placeholder when no marker could be written.
     /// Idempotent once the vault is absent.
     pub fn erase_vault_credentials(&self) -> Result<(), CommandError> {
         self.network.disable();
@@ -1097,38 +1125,7 @@ impl VaultSession {
         };
         self.fire_lock_hook(LockSignal::Wiped);
         *self.lock_preview() = None;
-        // Persist the fail-closed marker before anything is removed, exactly
-        // like the duress path: a restart must not load a half-erased vault.
-        let marked = self.store.mark_wipe_pending().is_ok();
-        if marked {
-            let bio_cleared = match removed_bio {
-                Some(blob) => self.env.delete_biometric(&blob),
-                None => true,
-            };
-            let store_cleared = self.store.wipe();
-            if !bio_cleared || !store_cleared {
-                self.wipe_failed.store(true, Ordering::SeqCst);
-                return Err(internal());
-            }
-        } else {
-            // Without a marker, a surviving keystore must keep its biometric
-            // credential: remove the file first and only then the blob, so
-            // no restart can find a partially destroyed vault with no marker.
-            if !self.store.wipe() {
-                self.wipe_failed.store(true, Ordering::SeqCst);
-                return Err(internal());
-            }
-            let bio_cleared = match removed_bio {
-                Some(blob) => self.env.delete_biometric(&blob),
-                None => true,
-            };
-            if !bio_cleared {
-                self.wipe_failed.store(true, Ordering::SeqCst);
-                return Err(internal());
-            }
-        }
-        self.store.clear_wipe_marker();
-        Ok(())
+        self.destroy_vault_credentials(removed_bio)
     }
 
     /// Verifies the password for the account-delete flow without changing any
@@ -1149,11 +1146,37 @@ impl VaultSession {
             // the duress password falls through to `WrongPassword` here.
             Loaded::Ready(vault) => vault
                 .verify_password(password)
-                .map_err(|error| match error {
-                    KeystoreError::WrongPassword => CommandError::new(ErrorCode::AuthFailed),
-                    other => map_keystore(other),
-                }),
+                .map_err(map_delete_password_error),
         }
+    }
+
+    /// Unlocks the vault for the account-delete flow using only the normal
+    /// password. A duress or wrong password is `AUTH_FAILED` and never triggers
+    /// the duress wipe, a lock, or any network/push/marker side effect.
+    pub fn unlock_for_delete(&self, password: &str) -> Result<VaultStatus, CommandError> {
+        if self.wipe_failed.load(Ordering::SeqCst) {
+            return Err(internal());
+        }
+        let snapshot = {
+            let mut slot = self.lock_vault();
+            self.ensure_loaded(&mut slot)?;
+            match &mut *slot {
+                Loaded::Absent => return Err(CommandError::new(ErrorCode::VaultUninitialized)),
+                Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
+                Loaded::Ready(vault) if vault.is_locked() => {
+                    vault
+                        .unlock_normal(password)
+                        .map_err(map_delete_password_error)?;
+                }
+                Loaded::Ready(vault) => {
+                    vault
+                        .verify_password(password)
+                        .map_err(map_delete_password_error)?;
+                }
+            }
+            self.snapshot_from(&slot)
+        };
+        Ok(self.status_from(snapshot))
     }
 
     pub fn lock(&self) -> Result<VaultStatus, CommandError> {
@@ -1904,6 +1927,13 @@ fn internal() -> CommandError {
     CommandError::new(ErrorCode::Internal)
 }
 
+fn map_delete_password_error(error: KeystoreError) -> CommandError {
+    match error {
+        KeystoreError::WrongPassword => CommandError::new(ErrorCode::AuthFailed),
+        other => map_keystore(other),
+    }
+}
+
 fn map_keystore(error: KeystoreError) -> CommandError {
     match error {
         KeystoreError::InvalidInput
@@ -2554,6 +2584,7 @@ mod tests {
             session.erase_vault_credentials().unwrap_err().code,
             ErrorCode::Internal
         );
+        assert!(session.wipe_failed());
         assert_eq!(
             session.unlock(PASSWORD).unwrap_err().code,
             ErrorCode::Internal,
@@ -2578,13 +2609,16 @@ mod tests {
             Some(BIO_BLOB.to_vec())
         );
 
-        // Neither the marker nor the keystore can be created or removed.
+        // Neither the marker nor the keystore can be created, truncated or removed.
+        let keystore = dir.path().join("keystore.v1");
+        std::fs::remove_file(&keystore).expect("remove fixture file");
+        std::fs::create_dir(&keystore).expect("make the wipe fail");
         set_dir_mode(dir.path(), 0o500);
         let error = session.erase_vault_credentials().unwrap_err();
         set_dir_mode(dir.path(), 0o700);
 
         assert_eq!(error.code, ErrorCode::Internal);
-        assert!(dir.path().join("keystore.v1").exists());
+        assert!(keystore.exists());
         assert!(
             !dir.path().join("keystore.v1.wipe-pending").exists(),
             "the marker could not be written"
@@ -2644,6 +2678,201 @@ mod tests {
         assert_eq!(
             session.status().expect("status").state,
             VaultState::Uninitialized
+        );
+    }
+
+    #[test]
+    fn unlock_for_delete_uses_only_normal_password_without_duress_side_effects() {
+        let dir = TestDir::new("unlock-for-delete-duress");
+        let session = open_session(&dir);
+        let address = import_words(&session, PASSWORD).address;
+        session.enable_duress(PASSWORD, DURESS).expect("duress");
+        let keystore = dir.path().join("keystore.v1");
+        let keystore_before = std::fs::read(&keystore).expect("keystore bytes");
+        session.push_store().set_pending_unregister(true);
+        session.push_store().set_registered(true);
+        let push_path = dir.path().join("push-state.json");
+        let push_before = std::fs::read(&push_path).expect("push state");
+        assert!(session.network_enable().expect("network").enabled);
+
+        session.lock().expect("lock");
+        assert!(!session.network_enabled());
+        let state_generation = session.state_generation.load(Ordering::SeqCst);
+
+        assert_eq!(
+            session.unlock_for_delete(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed,
+            "duress must be rejected like a wrong password"
+        );
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+        assert_eq!(
+            std::fs::read(&keystore).expect("keystore bytes"),
+            keystore_before,
+            "the rejected duress password must not alter the keystore"
+        );
+        assert!(
+            !dir.path().join("keystore.v1.wipe-pending").exists(),
+            "the rejected duress password must not write a wipe marker"
+        );
+        assert_eq!(
+            std::fs::read(&push_path).expect("push state"),
+            push_before,
+            "push bookkeeping must not change"
+        );
+        assert!(session.push_store().pending_unregister());
+        assert!(session.push_store().registered());
+        assert_eq!(
+            session.state_generation.load(Ordering::SeqCst),
+            state_generation
+        );
+        assert!(!session.network_enabled());
+        assert_eq!(session.biometric_blob().expect("biometric blob"), None);
+
+        assert_eq!(
+            session
+                .unlock_for_delete("wrong password value")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+        assert_eq!(
+            std::fs::read(&keystore).expect("keystore bytes"),
+            keystore_before
+        );
+
+        let status = session
+            .unlock_for_delete(PASSWORD)
+            .expect("normal delete unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(status.duress_enabled);
+        assert_eq!(session.chat_address().expect("address"), address);
+
+        // The ordinary unlock path still wipes on the duress password.
+        session.lock().expect("lock");
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        assert!(!keystore.exists());
+    }
+
+    #[test]
+    fn unlock_for_delete_keeps_an_unlocked_vault_and_gate_on_duress() {
+        let dir = TestDir::new("unlock-for-delete-unlocked");
+        let session = open_session(&dir);
+        import_words(&session, PASSWORD);
+        session.enable_duress(PASSWORD, DURESS).expect("duress");
+        assert!(session.network_enable().expect("network").enabled);
+        session.push_store().set_pending_unregister(true);
+        session.push_store().set_registered(true);
+        let push_path = dir.path().join("push-state.json");
+        let push_before = std::fs::read(&push_path).expect("push state");
+        let keystore = dir.path().join("keystore.v1");
+        let keystore_before = std::fs::read(&keystore).expect("keystore bytes");
+        let state_generation = session.state_generation.load(Ordering::SeqCst);
+
+        assert_eq!(
+            session.unlock_for_delete(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked,
+            "an already unlocked vault must not be locked by a rejected delete unlock"
+        );
+        assert!(
+            session.network_enabled(),
+            "the rejected delete unlock must not close the network gate"
+        );
+        assert_eq!(
+            std::fs::read(&keystore).expect("keystore bytes"),
+            keystore_before
+        );
+        assert!(!dir.path().join("keystore.v1.wipe-pending").exists());
+        assert_eq!(std::fs::read(&push_path).expect("push state"), push_before);
+        assert_eq!(
+            session.state_generation.load(Ordering::SeqCst),
+            state_generation
+        );
+
+        assert_eq!(
+            session
+                .unlock_for_delete("wrong password value")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Unlocked
+        );
+        assert!(session.network_enabled());
+    }
+
+    #[test]
+    fn unlock_for_delete_rejects_wrong_password_without_touching_biometric_blob() {
+        let dir = TestDir::new("unlock-for-delete-biometric");
+        let env = StrongRecordingEnv::new(true);
+        let session = strong_session(&dir, &env);
+        import_words(&session, PASSWORD);
+        enable_biometric(&session, PASSWORD);
+        let blob_before = session
+            .biometric_blob()
+            .expect("blob")
+            .expect("biometric blob present");
+        let keystore = dir.path().join("keystore.v1");
+        let keystore_before = std::fs::read(&keystore).expect("keystore bytes");
+        session.lock().expect("lock");
+
+        assert_eq!(
+            session
+                .unlock_for_delete("wrong password value")
+                .unwrap_err()
+                .code,
+            ErrorCode::AuthFailed
+        );
+        assert_eq!(session.status().expect("status").state, VaultState::Locked);
+        assert_eq!(
+            session.biometric_blob().expect("blob"),
+            Some(blob_before),
+            "the biometric wrap must survive a rejected delete unlock"
+        );
+        assert!(
+            env.calls().is_empty(),
+            "the delete unlock must not delete the OS biometric credential"
+        );
+        assert_eq!(
+            std::fs::read(&keystore).expect("keystore bytes"),
+            keystore_before
+        );
+        assert!(!dir.path().join("keystore.v1.wipe-pending").exists());
+
+        let status = session
+            .unlock_for_delete(PASSWORD)
+            .expect("normal delete unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(status.biometric_enabled);
+    }
+
+    #[test]
+    fn unlock_for_delete_maps_absent_and_wipe_failed() {
+        let dir = TestDir::new("unlock-for-delete-absent");
+        let session = open_session(&dir);
+        assert_eq!(
+            session.unlock_for_delete(PASSWORD).unwrap_err().code,
+            ErrorCode::VaultUninitialized
+        );
+
+        import_words(&session, PASSWORD);
+        session.wipe_failed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            session.unlock_for_delete(PASSWORD).unwrap_err().code,
+            ErrorCode::Internal
         );
     }
 
@@ -3162,9 +3391,46 @@ mod tests {
         std::fs::write(store.path(), b"keystore").expect("write");
         let sibling = dir.path().join("keystore.v1.tmp.123.0");
         std::fs::write(&sibling, b"partial").expect("sibling");
-        assert!(store.wipe());
+        assert_eq!(store.wipe(), WipeOutcome::Removed);
         assert!(!store.path().exists());
         assert!(!sibling.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_store_wipe_truncates_before_unlink_when_unlink_fails() {
+        let dir = TestDir::new("store-wipe-truncated");
+        let store = FileStore::new(dir.path().join("keystore.v1"));
+        std::fs::write(store.path(), b"secret").expect("write");
+
+        set_dir_mode(dir.path(), 0o500);
+        let outcome = store.wipe();
+        set_dir_mode(dir.path(), 0o700);
+
+        assert_eq!(outcome, WipeOutcome::Truncated);
+        assert!(store.path().exists(), "the placeholder stays when unlink fails");
+        assert_eq!(
+            std::fs::metadata(store.path()).expect("metadata").len(),
+            0,
+            "the content must be truncated and synced first"
+        );
+        assert!(store.load().expect("load").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_store_wipe_keeping_placeholder_leaves_a_synced_zero_length_file() {
+        let dir = TestDir::new("store-wipe-placeholder");
+        let store = FileStore::new(dir.path().join("keystore.v1"));
+        std::fs::write(store.path(), b"secret").expect("write");
+
+        assert_eq!(store.wipe_keeping_placeholder(), WipeOutcome::Truncated);
+        assert_eq!(
+            std::fs::metadata(store.path()).expect("metadata").len(),
+            0
+        );
+        assert_eq!(store.wipe(), WipeOutcome::Removed);
+        assert!(!store.path().exists());
     }
 
     #[test]
@@ -3744,6 +4010,47 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn duress_wipe_without_marker_keeps_zero_length_placeholder_and_deletes_bio() {
+        let dir = TestDir::new("duress-marker-fail-placeholder");
+        let path = dir.path().join("keystore.v1");
+        let mnemonic = Mnemonic::from_entropy(&[0u8; 16]).expect("mnemonic");
+        let mut vault = Vault::create(&mnemonic, PASSWORD).expect("create");
+        vault.enable_duress(PASSWORD, DURESS).expect("duress");
+        vault.set_biometric_blob_for_test("bio-ref", &[0x01; 61]);
+        std::fs::write(&path, vault.to_bytes().expect("bytes")).expect("write");
+
+        let env = Arc::new(RecordingEnv {
+            calls: Mutex::new(Vec::new()),
+            delete_ok: true,
+        });
+        let session = VaultSession::new(FileStore::new(path.clone()), env.clone());
+
+        // The directory refuses the marker, but the keystore file itself can
+        // still be truncated and synced.
+        set_dir_mode(dir.path(), 0o500);
+        assert_eq!(
+            session.unlock(DURESS).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        set_dir_mode(dir.path(), 0o700);
+
+        assert_eq!(*env.calls.lock().expect("calls"), vec!["bio-ref".to_string()]);
+        assert!(!session.wipe_failed());
+        assert!(
+            !dir.path().join("keystore.v1.wipe-pending").exists(),
+            "the marker could not be written"
+        );
+        assert!(path.exists(), "the zero-length placeholder stays for startup");
+        assert_eq!(std::fs::metadata(&path).expect("metadata").len(), 0);
+        assert_eq!(
+            session.status().expect("status").state,
+            VaultState::Uninitialized,
+            "the old vault must no longer be loadable"
+        );
+    }
+
     #[test]
     fn disable_duress_turns_off_the_wipe_password() {
         let dir = TestDir::new("disable-duress");
@@ -4191,9 +4498,9 @@ mod tests {
         let dir = TestDir::new("wipe-missing");
         let store = FileStore::new(dir.path().join("missing.v1"));
 
-        assert!(store.wipe());
+        assert_eq!(store.wipe(), WipeOutcome::Removed);
         assert!(!store.path().exists());
-        assert!(store.wipe());
+        assert_eq!(store.wipe(), WipeOutcome::Removed);
     }
 
     const BIO_BLOB: [u8; 61] = [0x01; 61];
@@ -4872,6 +5179,7 @@ mod tests {
             session.unlock(DURESS).unwrap_err().code,
             ErrorCode::AuthFailed
         );
+        assert!(!session.wipe_failed());
         assert!(!path.exists());
         assert!(!dir.path().join("keystore.v1.wipe-pending").exists());
     }

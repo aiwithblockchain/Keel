@@ -1,8 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="Keel app icon, light surface">
   <rect width="1024" height="1024" fill="#E9F4F2"/>
-  <g transform="translate(512 512) scale(1.24033) translate(-512 -512)">
-    <path d="M336 272V752" stroke="#0B1220" stroke-width="48.37" stroke-linecap="round"/>
-    <path d="M336 512L688 304" stroke="#0D9488" stroke-width="48.37" stroke-linecap="round"/>
-    <path d="M336 512L688 720" stroke="#0B1220" stroke-width="48.37" stroke-linecap="round"/>
-  </g>
+  <rect x="233.6" y="209.8" width="142.7" height="604.6" rx="12.6" fill="#0B1220"/>
+  <path d="M626.3 215.9 A14 14 0 0 1 637.9 209.8 L776.8 209.8 A14 14 0 0 1 788.3 231.7 L596.6 512.1 L788.3 792.5 A14 14 0 0 1 776.8 814.4 L637.9 814.4 A14 14 0 0 1 626.3 808.3 L428.8 520.0 A14 14 0 0 1 428.8 504.2 Z" fill="#0D9488"/>
 </svg>
