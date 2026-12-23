@@ -157,6 +157,18 @@ export interface MessageAckResponse {
   acked: string[];
 }
 
+export interface MessagePeerGetRequest {
+  /** Canonical 22-char base64url message id; malformed rejects INVALID_INPUT. */
+  messageId: string;
+}
+
+export interface MessagePeerGetResponse {
+  /** Canonical lowercase peer address; both fields omitted when no live local row matches. */
+  address?: string;
+  /** Current local relation: accepted opens chat; blocked opens existing blocked notice; requested/rejected/none falls back. */
+  relation?: Relation;
+}
+
 export interface MessageListRequest {
   address: string;
   beforeSeq?: number;

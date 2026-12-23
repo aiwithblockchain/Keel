@@ -411,7 +411,7 @@ flowchart TD
   - Camera/Microphone：`notDetermined && canRequest` → `platform.requestPermission(kind)` 系统权限请求（仅用户点行触发，不自动连弹）；其余未允许/不可请求 → `openAppSettings("app")`；已允许只读；不承诺直达单权限开关，禁用私有 URL。
   - Face ID：「管理」→ Lock & password；不弹认证。
 - 返回前台自动重检相机/麦克风/通知状态并就地刷新（网络行不读状态）；功能入口返回且已允许时继续原待办（拍照/录音继续；语音回输入区提示「按住录音」，不自动开始）。
-- App permissions 页不设应用级通知开关或分区；D31 强/弱提示变体（强提示底部弹层；弱提示 undetermined / denied iOS / denied Android 冷却后重试）见高保真 §4，所有申请走 D31 门控；统一检查已处理通知后聊天列表不再重复弹强/弱提示。
+- App permissions 页不设应用级通知开关或分区；D31 强/弱提示变体（强提示底部弹层；弱提示 undetermined / denied iOS / denied Android 冷却后重试）见高保真 §4，所有申请走 D31 门控；统一检查已处理通知后聊天列表不再重复弹强/弱提示。**2026-12-23 口径**：新建/导入身份首次进入 Chats 的统一检查 `notify` 直接自动触发系统通知权限框，强提示仅保留为无 `pending` 引导标记时的运行期/兜底提示。
 - 会员门槛先于权限：非会员点媒体入口打开统一会员门槛说明弹窗（iOS FREE 说明 +「查看会员方案」→ 关闭弹窗 → 设置 Tab 会员页 /「暂不」；Android/桌面同文案 + `androidNote`/`desktopNote` +「关闭」；无购买/恢复/价格/商品加载），不进入系统权限流程。旧「Members only」toast/inline notice 口径由 2026-12-21 方案 A 取代，`membersOnlyShort` 保留用于锁标记/短 toast。
 
 ### 4.11 会话列表（CH-00）

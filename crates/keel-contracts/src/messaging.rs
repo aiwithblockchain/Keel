@@ -25,6 +25,14 @@ pub enum Relation {
     Blocked,
 }
 
+/// Whether `value` is a 22-character base64url message id (`^[A-Za-z0-9_-]{22}$`).
+pub fn is_valid_message_id(value: &str) -> bool {
+    value.len() == 22
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 /// Direction of a stored message relative to this account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -355,6 +363,21 @@ pub struct MessageAckRequest {
 #[serde(rename_all = "camelCase")]
 pub struct MessageAckResponse {
     pub acked: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePeerGetRequest {
+    pub message_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePeerGetResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation: Option<Relation>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1827,5 +1850,72 @@ mod tests {
         // The release gate pins 144 (96 emoji + 48 scenery); expanding it needs
         // a design change because default avatars derive with this modulus.
         assert_eq!(AVATAR_POOL_SIZE, 144);
+    }
+
+    #[test]
+    fn message_peer_get_uses_camel_case_and_omits_missing_fields() {
+        let valid = "QkJCQkJCQkJCQkJCQkJCQg";
+        let request = MessagePeerGetRequest {
+            message_id: valid.to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({"messageId": valid})
+        );
+        let decoded: MessagePeerGetRequest =
+            serde_json::from_value(json!({"messageId": valid})).unwrap();
+        assert_eq!(decoded, request);
+
+        let empty = MessagePeerGetResponse {
+            address: None,
+            relation: None,
+        };
+        assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
+
+        let blocked = MessagePeerGetResponse {
+            address: Some("kl1peer".to_string()),
+            relation: Some(Relation::Blocked),
+        };
+        assert_eq!(
+            serde_json::to_value(&blocked).unwrap(),
+            json!({"address": "kl1peer", "relation": "blocked"})
+        );
+        let decoded: MessagePeerGetResponse =
+            serde_json::from_value(json!({"address": "kl1peer", "relation": "blocked"})).unwrap();
+        assert_eq!(decoded, blocked);
+
+        for relation in [
+            Relation::None,
+            Relation::Requested,
+            Relation::Accepted,
+            Relation::Rejected,
+        ] {
+            let value = serde_json::to_value(MessagePeerGetResponse {
+                address: Some("kl1peer".to_string()),
+                relation: Some(relation),
+            })
+            .unwrap();
+            assert_eq!(value["relation"], serde_json::to_value(relation).unwrap());
+        }
+    }
+
+    #[test]
+    fn message_id_requires_22_base64url_chars() {
+        assert!(is_valid_message_id("QkJCQkJCQkJCQkJCQkJCQg"));
+        assert!(is_valid_message_id("AAAAAAAAAAAAAAAAAAAAAA"));
+        assert!(is_valid_message_id("abcdefghijklmnopqrstuv"));
+        assert!(is_valid_message_id("abcDEF0123_-abcdefghij"));
+        for invalid in [
+            "",
+            "QkJCQkJCQkJCQkJCQkJCQ",
+            "QkJCQkJCQkJCQkJCQkJCQgA",
+            "QkJCQkJCQkJCQkJCQkJCQ!",
+            "QkJCQkJCQkJCQkJCQkJCQ=",
+        ] {
+            assert!(
+                !is_valid_message_id(invalid),
+                "accepted invalid id: {invalid}"
+            );
+        }
     }
 }

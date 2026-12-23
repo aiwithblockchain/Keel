@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -16,10 +17,14 @@ void keel_push_install_delegate(void);
 // queue before installing.
 void keel_push_install_app_delegate_methods(void);
 
-// Wake callback is invoked with no arguments for foreground delivery and
-// notification taps; any notification payload is ignored and never logged.
+// Wake callback receives a canonical 22-char message id for a notification
+// tap, or NULL for foreground delivery / notifications without a valid mid.
+// The pointer is valid only while the callback runs; payloads are never logged.
+typedef void (*KeelPushWakeCallback)(const char *message_id);
+void keel_push_set_wake_handler(KeelPushWakeCallback handler);
+
+// Shared no-argument callback for token and permission-change signals.
 typedef void (*KeelPushCallback)(void);
-void keel_push_set_wake_handler(KeelPushCallback handler);
 
 // Token callback is invoked after a new APNs device token is cached in memory.
 // The token bytes never cross this callback; Rust reads them via
@@ -62,6 +67,32 @@ int32_t keel_push_register_remote(void);
 // Returns the byte count, or 0 when no token exists or it does not fit.
 // Never logs or persists the token.
 size_t keel_push_copy_token(uint8_t *buffer, size_t capacity);
+
+// Reads the current delivered-notification clear latch generation. Call before
+// evaluating the gate; any rearm in between makes the later update stale.
+uint64_t keel_push_delivered_clear_generation(void);
+
+// Returns true when the generation still matches (no rearm since scheduling).
+// The main-queue clear block checks this immediately before removing delivered
+// notifications so a post-schedule lock/soft lock/erase/background skips it.
+bool keel_push_delivered_clear_execute_if_current(uint64_t generation);
+
+// Updates the delivered-notification clear latch. On a ready entry edge
+// (active + unlocked + gate ready) removes all delivered notifications for
+// this app on the main queue after re-checking UIApplicationStateActive.
+// Returns true when this call crossed the ready edge (clear scheduled).
+// A stale generation (rearm happened after the snapshot) is ignored.
+// Never prompts, sets no badge, never logs and ignores API/permission limits.
+bool keel_push_update_delivered_clear(
+    bool app_active,
+    bool unlocked,
+    bool gate_ready,
+    uint64_t generation
+);
+
+// Re-arms the delivered-notification clear latch (background, lock, soft lock,
+// erase, invalidation) so the next ready entry clears once. No UI work/logging.
+void keel_push_rearm_delivered_clear(void);
 
 #ifdef __cplusplus
 }

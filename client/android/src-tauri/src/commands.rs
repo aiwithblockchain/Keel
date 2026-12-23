@@ -13,13 +13,13 @@ use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
     ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
-    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
-    MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
-    MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
-    NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
-    ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse,
-    RequestAcceptRequest, RequestListResponse, RequestRejectRequest, RequestRejectResponse,
-    SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
+    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest, MessageAckResponse,
+    MessageListRequest, MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse,
+    MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
+    NetworkEnableResponse, NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse,
+    ProfileGetResponse, ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest,
+    RelationsSyncResponse, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
+    RequestRejectResponse, SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::push::PushState;
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
@@ -582,6 +582,22 @@ pub async fn message_list(
 ) -> Result<MessageListResponse, CommandError> {
     guard_not_invalidated(&state)?;
     state.message_list(request).await
+}
+
+#[tauri::command]
+pub async fn message_peer_get(
+    state: State<'_, CoreState>,
+    request: MessagePeerGetRequest,
+) -> Result<MessagePeerGetResponse, CommandError> {
+    message_peer_get_impl(&state, request).await
+}
+
+pub(crate) async fn message_peer_get_impl(
+    state: &CoreState,
+    request: MessagePeerGetRequest,
+) -> Result<MessagePeerGetResponse, CommandError> {
+    state.guard_not_invalidated()?;
+    state.message_peer_get(request).await
 }
 
 #[tauri::command]

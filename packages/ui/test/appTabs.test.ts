@@ -535,3 +535,129 @@ test("paywall membership entry routes to Settings membership without touching Ch
     /onOpenMembership=\{onOpenMembership\}/,
   );
 });
+
+test("push target waits for Chats readiness, retries bounded misses, and falls back cleanly", () => {
+  assert.match(
+    appTabs,
+    /import \{[\s\S]*?disposePushLookup,[\s\S]*?expirePushTargetFallback,[\s\S]*?isPushMessageReceivedForTarget,[\s\S]*?pushLookupTimeoutDelayMs,[\s\S]*?requestPushRetryNow,[\s\S]*?resolvePushLookup,[\s\S]*?retryPushLookup,[\s\S]*?startPushLookup,[\s\S]*?syncPushLookupTarget,[\s\S]*?timeoutPushLookup,[\s\S]*?\} from "\.\/pushTarget\.ts";/,
+  );
+  assert.match(appTabs, /pendingPushTarget\?: PendingPushTarget \| null;/);
+  assert.match(appTabs, /onPendingPushTargetHandled\?: \(nonce: number\) => void;/);
+  assert.match(appTabs, /pendingPushTarget = null,/);
+  assert.match(
+    appTabs,
+    /const \[pushFallbackRefreshTick, setPushFallbackRefreshTick\] = useState\(0\);/,
+  );
+  // List readiness is tracked independently of the active tab so another tab
+  // or chat can receive a deeplink without remounting until it is applied.
+  assert.match(appTabs, /const \[chatsListReady, setChatsListReady\] = useState\(false\);/);
+  assert.match(appTabs, /onListReady=\{setChatsListReady\}/);
+  // Not ready: consume nothing. Once the Chats list is ready, start the pure
+  // lookup state machine for the current nonce.
+  assert.match(
+    appTabs,
+    /Consume once the Chats list is ready[\s\S]*?if \(!pendingPushTarget \|\| !chatsListReady\) \{\s*return;\s*\}\s*beginPushLookup\(pendingPushTarget\);/,
+  );
+  assert.match(
+    appTabs,
+    /function getMessagePeerGet\(\) \{\s*return core\.messagePeerGet;\s*\}/,
+  );
+  assert.equal(
+    (appTabs.match(/core\.messagePeerGet/g) ?? []).length,
+    1,
+    "one guarded property access",
+  );
+  assert.equal(
+    (appTabs.match(/\.call\(core, \{ messageId: action\.messageId \}\)/g) ?? []).length,
+    1,
+    "one lookup invocation site",
+  );
+  assert.match(
+    appTabs,
+    /const transition = startPushLookup\(pushLookupStateRef\.current, \{\s*target,\s*ready: true,\s*vaultInteractive: vaultInteractiveRef\.current,\s*lookupAvailable: typeof getMessagePeerGet\(\) === "function",\s*now: Date\.now\(\),\s*\}\);\s*applyPushLookupTransition\(transition\);/,
+  );
+  // Transition dispatcher: open/fallback terminal actions notify handled
+  // once; lookup/retry funnel through the single issue/retry helpers.
+  assert.match(
+    appTabs,
+    /if \(action\.kind === "open"\) \{\s*setAccountEntry\(null\);\s*setMembershipEntry\(null\);\s*openChat\(action\.address, \{\s*relation: action\.relation,\s*messageId: action\.messageId,\s*resetChatsStack: true,\s*\}\);\s*onPendingPushTargetHandledRef\.current\?\.\(action\.nonce\);\s*\} else if \(action\.kind === "fallback"\) \{\s*performPushFallback\(action\.nonce\);\s*\} else if \(action\.kind === "lookup"\) \{\s*issuePushLookup\(action\);\s*\} else if \(action\.kind === "retry"\) \{\s*schedulePushLookupRetry\(action\);\s*\}/,
+  );
+  assert.match(
+    appTabs,
+    /function performPushFallback\(nonce: number\): void \{\s*setAccountEntry\(null\);\s*setMembershipEntry\(null\);\s*setTabs\(\(current\) => resetStack\(activateTab\(current, "chats"\), "chats"\)\);\s*setPushFallbackRefreshTick\(\(tick\) => tick \+ 1\);\s*onPendingPushTargetHandledRef\.current\?\.\(nonce\);/,
+  );
+  // Retry and timeout timers are distinct kinds; retry preserves the target
+  // and never notifies handled until a terminal open/fallback.
+  assert.match(
+    appTabs,
+    /kind: "timeout",\s*dueAt: null,/,
+  );
+  assert.match(
+    appTabs,
+    /kind: "retry",\s*dueAt: action\.dueAt,/,
+  );
+  assert.match(
+    appTabs,
+    /function schedulePushLookupRetry\([\s\S]*?entry\.timer = setTimeout\(\(\) => \{\s*if \(pushLookupTimerRef\.current !== entry\) \{\s*return;\s*\}\s*pushLookupTimerRef\.current = null;\s*const retried = retryPushLookup\(pushLookupStateRef\.current, \{\s*nonce: entry\.nonce,\s*epoch: entry\.epoch,\s*activeTargetNonce: pendingPushTargetRef\.current\?\.nonce \?\? null,\s*vaultInteractive: vaultInteractiveRef\.current,\s*lookupAvailable: typeof getMessagePeerGet\(\) === "function",\s*now: Date\.now\(\),\s*\}\);\s*applyPushLookupTransition\(retried\);\s*\}, action\.delayMs\);/,
+  );
+  assert.ok(
+    (appTabs.match(/if \(pushLookupTimerRef\.current !== entry\) \{\s*return;\s*\}/g) ?? []).length >= 2,
+    "both timeout and retry callbacks discard stale timers by entry identity",
+  );
+  const retryBlock = appTabs.slice(
+    appTabs.indexOf("function schedulePushLookupRetry("),
+    appTabs.indexOf("function issuePushLookup("),
+  );
+  assert.ok(!retryBlock.includes("onPendingPushTargetHandledRef"));
+  assert.ok(!retryBlock.includes("performPushFallback"));
+  assert.ok(!retryBlock.includes("setPushFallbackRefreshTick"));
+  // The single issue helper owns the guarded call, timeout, sync throw and
+  // async rejection paths; all failures resolve to immediate fallback.
+  assert.match(
+    appTabs,
+    /function issuePushLookup\([\s\S]*?const lookup = getMessagePeerGet\(\);[\s\S]*?const timedOut = timeoutPushLookup\(pushLookupStateRef\.current, \{\s*nonce: entry\.nonce,\s*epoch: entry\.epoch,\s*activeTargetNonce: pendingPushTargetRef\.current\?\.nonce \?\? null,\s*vaultInteractive: vaultInteractiveRef\.current,\s*\}\);\s*applyPushLookupTransition\(timedOut\);\s*\}, pushLookupTimeoutDelayMs\(pushLookupStateRef\.current, Date\.now\(\)\)\);/,
+  );
+  assert.match(appTabs, /promise = lookup\.call\(core, \{ messageId: action\.messageId \}\);/);
+  assert.equal(
+    (appTabs.match(/const failed = resolvePushLookup\(/g) ?? []).length,
+    3,
+    "missing lookup, sync throw and async rejection all fall back",
+  );
+  assert.match(
+    appTabs,
+    /const resolved = resolvePushLookup\(pushLookupStateRef\.current, \{\s*nonce: entry\.nonce,\s*epoch: entry\.epoch,\s*response,\s*failed: false,\s*activeTargetNonce: pendingPushTargetRef\.current\?\.nonce \?\? null,\s*vaultInteractive: vaultInteractiveRef\.current,\s*now: Date\.now\(\),\s*\}\);/,
+  );
+  // A matching persisted-message event retries immediately in memory only.
+  assert.match(
+    appTabs,
+    /core\.subscribeUiEvent\("message-received", \(payload\) => \{\s*const target = pendingPushTargetRef\.current;\s*if \(\s*target === null \|\|\s*!isPushMessageReceivedForTarget\(target, payload\)\s*\) \{\s*return;\s*\}\s*const transition = requestPushRetryNow\(pushLookupStateRef\.current, \{\s*nonce: target\.nonce,\s*activeTargetNonce: target\.nonce,\s*vaultInteractive: vaultInteractiveRef\.current,\s*lookupAvailable: typeof getMessagePeerGet\(\) === "function",\s*now: Date\.now\(\),\s*\}\);\s*applyPushLookupTransition\(transition\);\s*\}\);/,
+  );
+  // Timer invalidation covers target switch/clear and terminal transitions.
+  assert.match(
+    appTabs,
+    /if \(entry\.kind === "timeout"\) \{\s*if \(\s*next\.lookup === null \|\|\s*next\.lookup\.nonce !== entry\.nonce \|\|\s*next\.lookup\.epoch !== entry\.epoch\s*\) \{\s*clearPushLookupTimer\(\);\s*\}\s*return;\s*\}\s*if \(\s*next\.retry === null \|\|\s*next\.retry\.nonce !== entry\.nonce \|\|\s*next\.retry\.epoch !== entry\.epoch \|\|\s*next\.retry\.dueAt !== entry\.dueAt\s*\) \{\s*clearPushLookupTimer\(\);\s*\}/,
+  );
+  // Target changes invalidate in-flight lookups via nonce/epoch.
+  assert.match(
+    appTabs,
+    /useEffect\(\(\) => \{\s*const nonce = pendingPushTarget\?\.nonce \?\? null;\s*applyPushLookupState\(\s*syncPushLookupTarget\(pushLookupStateRef\.current, nonce\),\s*\);\s*\}, \[pendingPushTarget\?\.nonce\]\);/,
+  );
+  // Expiry always routes through the fallback transition so refreshTick bumps
+  // even when the list was not ready or the lookup never started.
+  assert.match(
+    appTabs,
+    /const transition = expirePushTargetFallback\(pushLookupStateRef\.current, \{\s*target: current,\s*now,\s*\}\);\s*if \(transition\.action\.kind === "fallback"\) \{\s*applyPushLookupTransition\(transition\);\s*return;\s*\}/,
+  );
+  assert.match(
+    appTabs,
+    /timer = setTimeout\(\s*arm,\s*Math\.max\(1, pushTargetExpiryDelayMs\(current, now\)\),\s*\);/,
+  );
+  assert.match(
+    appTabs,
+    /useEffect\(\s*\(\) => \(\) => \{\s*pushLookupStateRef\.current = disposePushLookup\(pushLookupStateRef\.current\);\s*clearPushLookupTimer\(\);\s*\},\s*\[\],\s*\);/,
+  );
+  assert.match(appTabs, /refreshTick=\{pushFallbackRefreshTick\}/);
+  // No message id rendering or payload logging in AppTabs.
+  assert.ok(!appTabs.includes("console."));
+  assert.doesNotMatch(appTabs, /target\.messageId\}/);
+});

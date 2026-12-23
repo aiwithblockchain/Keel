@@ -1,7 +1,8 @@
 /**
  * D31 推送投递（P2）：APNs / FCM 通用 payload 投递与失效清理（push-v1 草案 §3）。
  *
- * - payload 完全通用：无消息内容/发件人/类型/条数/会话 ID；无 badge、无 mutable-content、
+ * - payload 完全通用：无消息内容/发件人/类型/条数/会话 ID；仅可带随机消息 ID `mid`
+ *   （22 字符规范 base64url；缺失/非法省略，仍投递通用通知）；无 badge、无 mutable-content、
  *   无按会话 collapse-id。
  * - APNs：ES256 JWT（≤55 分钟进程内缓存）+ HTTP/2 `fetch()`；FCM HTTP v1：服务账号
  *   RS256 断言换 OAuth2 access token（≤55 分钟缓存）。
@@ -30,19 +31,40 @@ const FCM_TOKEN_MAX_TTL_MS = 55 * 60 * 1000;
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const FCM_OAUTH_URL = "https://oauth2.googleapis.com/token";
 
-export const APNS_PAYLOAD = JSON.stringify({
-  aps: {
-    alert: { "loc-key": "KEEL_GENERIC_MSG" },
-    "content-available": 1,
-    sound: "default",
-  },
-});
+export const PUSH_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 
+function normalizeMessageId(messageId: string | null | undefined): string | null {
+  return typeof messageId === "string" && PUSH_MESSAGE_ID_PATTERN.test(messageId)
+    ? messageId
+    : null;
+}
+
+export function apnsPayload(messageId?: string | null): string {
+  const mid = normalizeMessageId(messageId);
+  return JSON.stringify({
+    aps: {
+      alert: { "loc-key": "KEEL_GENERIC_MSG" },
+      "content-available": 1,
+      sound: "default",
+    },
+    ...(mid === null ? {} : { mid }),
+  });
+}
+
+export const APNS_PAYLOAD = apnsPayload();
+
+/**
+ * FCM HTTP v1 顶层 `message.notification` 仅允许 title/body/image；
+ * Android 本地化键必须放在 `message.android.notification`。
+ */
 export const FCM_NOTIFICATION = {
-  title_loc_key: "KEEL_GENERIC_MSG_TITLE",
-  body_loc_key: "KEEL_GENERIC_MSG_BODY",
   title: "New message",
   body: "Open Keel to check your messages.",
+};
+
+export const FCM_ANDROID_NOTIFICATION = {
+  title_loc_key: "KEEL_GENERIC_MSG_TITLE",
+  body_loc_key: "KEEL_GENERIC_MSG_BODY",
 };
 
 const APNS_INVALID_TOKEN_REASONS = new Set([
@@ -64,6 +86,8 @@ export interface PushDeliveryOptions {
   now?: number;
   clock?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Optional canonical 22-char message id; invalid/absent omits `mid`. */
+  messageId?: string | null;
 }
 
 interface ApnsConfig {
@@ -263,6 +287,7 @@ async function sendApnsOnce(
   token: string,
   fetchImpl: FetchLike,
   timeoutMs: number,
+  messageId?: string | null,
 ): Promise<ProviderResult> {
   const origin =
     cfg.environment === "sandbox"
@@ -280,7 +305,7 @@ async function sendApnsOnce(
         "apns-priority": "10",
         "content-type": "application/json",
       },
-      body: APNS_PAYLOAD,
+      body: apnsPayload(messageId),
       signal: controller.signal,
     });
     let reason: string | null = null;
@@ -333,6 +358,7 @@ async function deliverApns(
   sleep: (ms: number) => Promise<void>,
   deadline: number,
   clock: () => number,
+  messageId?: string | null,
 ): Promise<void> {
   const jwt = await buildApnsJwt(cfg, now);
   if (jwt === null) {
@@ -346,14 +372,21 @@ async function deliverApns(
         logWarn("apns", addressTag, "platform=ios outcome=budget_exhausted");
         return;
       }
-      let result = await sendApnsOnce(cfg, jwt, token, fetchImpl, timeoutMs);
+      let result = await sendApnsOnce(cfg, jwt, token, fetchImpl, timeoutMs, messageId);
       if (result.status === 429 || result.status === 503) {
         const plan = retryPlan(result.retryAfterMs, deadline - clock());
         if (plan !== null) {
           await sleep(plan.delayMs);
           timeoutMs = fetchTimeoutMs(deadline, clock);
           if (timeoutMs > 0) {
-            result = await sendApnsOnce(cfg, jwt, token, fetchImpl, timeoutMs);
+            result = await sendApnsOnce(
+              cfg,
+              jwt,
+              token,
+              fetchImpl,
+              timeoutMs,
+              messageId,
+            );
           }
         }
       }
@@ -536,10 +569,12 @@ async function sendFcmOnce(
   token: string,
   fetchImpl: FetchLike,
   timeoutMs: number,
+  messageId?: string | null,
 ): Promise<{ result: ProviderResult; error: FcmErrorInfo }> {
   const url = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/messages:send`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const mid = normalizeMessageId(messageId);
   try {
     const response = await fetchImpl(url, {
       method: "POST",
@@ -551,8 +586,11 @@ async function sendFcmOnce(
         message: {
           token,
           notification: FCM_NOTIFICATION,
-          data: { v: "1" },
-          android: { priority: "HIGH" },
+          data: mid === null ? { v: "1" } : { v: "1", mid },
+          android: {
+            priority: "HIGH",
+            notification: FCM_ANDROID_NOTIFICATION,
+          },
         },
       }),
       signal: controller.signal,
@@ -594,6 +632,7 @@ async function deliverFcm(
   sleep: (ms: number) => Promise<void>,
   deadline: number,
   clock: () => number,
+  messageId?: string | null,
 ): Promise<void> {
   const accessToken = await fetchFcmAccessToken(
     cfg,
@@ -611,7 +650,14 @@ async function deliverFcm(
         logWarn("fcm", addressTag, "platform=android outcome=budget_exhausted");
         return;
       }
-      let sent = await sendFcmOnce(cfg, accessToken, token, fetchImpl, timeoutMs);
+      let sent = await sendFcmOnce(
+        cfg,
+        accessToken,
+        token,
+        fetchImpl,
+        timeoutMs,
+        messageId,
+      );
       if (sent.result.status === 429 || sent.result.status === 503) {
         const plan = retryPlan(sent.result.retryAfterMs, deadline - clock());
         if (plan !== null) {
@@ -624,6 +670,7 @@ async function deliverFcm(
               token,
               fetchImpl,
               timeoutMs,
+              messageId,
             );
           }
         }
@@ -675,6 +722,7 @@ export async function deliverGenericPush(
   const clock = options.clock ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;
   const deadline = clock() + DELIVERY_BUDGET_MS;
+  const messageId = normalizeMessageId(options.messageId);
   try {
     const rows = await env.DB.prepare(
       "SELECT platform, token FROM push_tokens WHERE address = ? AND push_enabled = 1",
@@ -707,6 +755,7 @@ export async function deliverGenericPush(
           sleep,
           deadline,
           clock,
+          messageId,
         );
       }
     }
@@ -726,6 +775,7 @@ export async function deliverGenericPush(
           sleep,
           deadline,
           clock,
+          messageId,
         );
       }
     }

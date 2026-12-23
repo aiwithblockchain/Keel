@@ -827,7 +827,7 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
 });
 
 
-test("push-wake stays ChatsScreen-only and a pending wake refreshes once after ready", () => {
+test("push-wake routing lives only in KeelApp and ChatsScreen and pending wake refreshes once after ready", () => {
   // Pending-wake state machine: windows before ready remember the wake, and
   // logout/ended/unmount clear it instead of refreshing.
   assert.equal(
@@ -919,9 +919,8 @@ test("push-wake stays ChatsScreen-only and a pending wake refreshes once after r
     chatsScreen,
     /if \(code === "AUTH_FAILED"\) \{[\s\S]{0,400}?pendingWakeRef\.current = false;/,
   );
-  // Only ChatsScreen subscribes to push-wake across the shared UI sources;
-  // the D31 prompt/Settings/KeelApp code only uses coreInit.push, pushStatus
-  // and the app-state/lifecycle refreshes.
+  // Only KeelApp (pending target lifecycle) and ChatsScreen (list refresh)
+  // subscribe to push-wake across shared UI sources; no other screen sees it.
   const srcDir = new URL("../src/", import.meta.url);
   const subscribers: string[] = [];
   for (const file of readdirSync(srcDir, {
@@ -936,11 +935,14 @@ test("push-wake stays ChatsScreen-only and a pending wake refreshes once after r
       subscribers.push(file.replace(/\\/g, "/"));
     }
   }
-  assert.deepEqual(subscribers, ["ChatsScreen.tsx"]);
+  assert.deepEqual(subscribers.sort(), ["ChatsScreen.tsx", "KeelApp.tsx"]);
+  assert.match(
+    source("../src/KeelApp.tsx"),
+    /return core\.subscribeUiEvent\("push-wake", \(payload\) => \{\s*queuePendingPushTarget\(payload\);\s*\}\);/,
+  );
   for (const name of [
     "pushPrompt.ts",
     "SettingsScreen.tsx",
-    "KeelApp.tsx",
     "ChatScreen.tsx",
     "AppTabs.tsx",
   ]) {
@@ -1053,7 +1055,6 @@ test("NOTIFICATION_DENIED re-reads authoritative state and never flips intent/to
   assert.ok(!keel.includes("observePushEnabled"));
   assert.doesNotMatch(deniedBlock, /enabled\s*\|\|\s*current\.enabled/);
   assert.doesNotMatch(deniedBlock, /tokenAvailable\s*:/);
-  assert.ok(!keel.includes("push-wake"));
 });
 
 

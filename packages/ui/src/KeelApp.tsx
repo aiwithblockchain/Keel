@@ -54,6 +54,16 @@ import { TermsGate } from "./TermsGate.tsx";
 import { termsGateVisible } from "./terms.ts";
 import { createHomeNetworkGate, isNetworkGateHomeVisible, isNetworkGateUnlocked } from "./networkGate.ts";
 import {
+  clearPushTargetState,
+  enqueuePushTarget,
+  handlePushTargetHandled,
+  initialPushTargetState,
+  lockPushTargetState,
+  syncPushTargetEnvironment,
+  type PushTargetEnvironment,
+  type PushTargetState,
+} from "./pushTarget.ts";
+import {
   createNetworkPermission,
   notifyNetworkReady,
   registerNetworkPermission,
@@ -539,6 +549,86 @@ export function KeelApp({
   const sessionInvalidated = sessionInvalidation !== null;
   const [pageVisible, setPageVisible] = useState(true);
 
+  // In-memory push deeplink target (opaque message id only): latest valid
+  // notification click wins; never rendered, logged or persisted.
+  const pushTargetTermsStale = termsGateVisible(termsRecord ?? undefined);
+  const pushTargetVaultLocked =
+    vaultUi.vault !== "unlocked" || vaultUi.lock !== null;
+  const pushTargetEnvRef = useRef<PushTargetEnvironment>({
+    locked: pushTargetVaultLocked,
+    deleteGateBlocking: deleteGateStateBlocking,
+    termsStale: pushTargetTermsStale,
+    sessionInvalidated,
+    vaultUninitialized: vaultUi.vault === "uninitialized",
+    sessionAddress: sessionAddressRef.current,
+  });
+  const pushTargetEnv: PushTargetEnvironment = {
+    locked: pushTargetVaultLocked,
+    deleteGateBlocking: deleteGateStateBlocking,
+    termsStale: pushTargetTermsStale,
+    sessionInvalidated,
+    vaultUninitialized: vaultUi.vault === "uninitialized",
+    sessionAddress: sessionView.address || null,
+  };
+  pushTargetEnvRef.current = pushTargetEnv;
+  const [pushTargetState, setPushTargetState] = useState<PushTargetState>(
+    () => initialPushTargetState(pushTargetVaultLocked),
+  );
+  const pushTargetStateRef = useRef(pushTargetState);
+  pushTargetStateRef.current = pushTargetState;
+
+  const applyPushTargetState = useCallback((next: PushTargetState) => {
+    if (next === pushTargetStateRef.current) {
+      return;
+    }
+    pushTargetStateRef.current = next;
+    setPushTargetState(next);
+  }, []);
+
+  const clearPendingPushTarget = useCallback(() => {
+    applyPushTargetState(clearPushTargetState(pushTargetStateRef.current));
+  }, [applyPushTargetState]);
+
+  const queuePendingPushTarget = useCallback(
+    (payload: unknown) => {
+      const env = pushTargetEnvRef.current;
+      applyPushTargetState(
+        enqueuePushTarget(pushTargetStateRef.current, {
+          payload,
+          now: Date.now(),
+          env: {
+            ...env,
+            sessionInvalidated: env.sessionInvalidated || isSessionInvalidated(),
+          },
+        }),
+      );
+    },
+    [applyPushTargetState],
+  );
+
+  const handlePendingPushTargetHandled = useCallback(
+    (nonce: number) => {
+      applyPushTargetState(
+        handlePushTargetHandled(pushTargetStateRef.current, nonce),
+      );
+    },
+    [applyPushTargetState],
+  );
+
+  useEffect(() => {
+    applyPushTargetState(
+      syncPushTargetEnvironment(pushTargetStateRef.current, pushTargetEnv),
+    );
+  }, [
+    applyPushTargetState,
+    deleteGateStateBlocking,
+    pushTargetTermsStale,
+    pushTargetVaultLocked,
+    sessionInvalidated,
+    sessionView.address,
+    vaultUi.vault,
+  ]);
+
   // A screen that saw a real NETWORK failure also marks the connection view
   // offline; the banner and the permission dialog stay separate judgments.
   useEffect(
@@ -1021,6 +1111,7 @@ export function KeelApp({
           abortOutbox("logout");
           clearVoicePlayed();
           clearSessionView();
+          clearPendingPushTarget();
         }
         // Replaying a cold-start marker before core_init must not race the
         // boot status read; once ready, refresh the authoritative lock state.
@@ -1032,6 +1123,7 @@ export function KeelApp({
         // Lock now so the UI cannot flash unlocked, then reconcile with the
         // authoritative status (which may carry a different reason/timeout).
         // Unmounting the tab shell resets every tab stack on lock.
+        applyPushTargetState(lockPushTargetState(pushTargetStateRef.current));
         syncCursor.clear();
         abortOutbox("lock");
         // A hard lock hides the vault; its address must not linger in the
@@ -1049,6 +1141,7 @@ export function KeelApp({
         if (isSessionInvalidated()) {
           return;
         }
+        applyPushTargetState(lockPushTargetState(pushTargetStateRef.current));
         syncCursor.clear();
         // A soft lock keeps the network open (in-flight sends finish); new
         // sends wait until the same account unlocks. The capture is awaited
@@ -1067,6 +1160,7 @@ export function KeelApp({
         if (!payload.loggedIn) {
           abortOutbox("logout");
           clearVoicePlayed();
+          clearPendingPushTarget();
         }
       }),
       core.subscribeUiEvent("bio-invalidated", () => {
@@ -1079,7 +1173,20 @@ export function KeelApp({
         stop();
       }
     };
-  }, [core, reconcile, networkPermission, permissionSetup]);
+  }, [
+    core,
+    reconcile,
+    networkPermission,
+    permissionSetup,
+    applyPushTargetState,
+    clearPendingPushTarget,
+  ]);
+
+  useEffect(() => {
+    return core.subscribeUiEvent("push-wake", (payload) => {
+      queuePendingPushTarget(payload);
+    });
+  }, [core, queuePendingPushTarget]);
 
   // Single source for the signed-in address: boot read, every session event
   // (its payload carries no address), and the unlock effect below. Pages only
@@ -1565,6 +1672,7 @@ export function KeelApp({
   const vault = vaultUi.vault;
   const lock = vaultUi.lock;
   const locked = lock !== null || vault === "locked";
+  const pendingPushTarget = pushTargetState.target;
 
   function beginDeletionProbe() {
     deletionProbeCountRef.current += 1;
@@ -1838,6 +1946,7 @@ export function KeelApp({
     abortOutbox("logout");
     clearVoicePlayed();
     clearSessionView();
+    clearPendingPushTarget();
     permissionSetup.setupCancel();
     networkPermission.reset();
     setNetworkFailed(false);
@@ -1855,6 +1964,7 @@ export function KeelApp({
     void stopScan();
   }, [
     sessionInvalidated,
+    clearPendingPushTarget,
     connectionMonitor,
     finishStrongPrompt,
     networkPermission,
@@ -2159,6 +2269,7 @@ export function KeelApp({
    */
   function resetAfterErase() {
     onboardingCreatedRef.current = false;
+    clearPendingPushTarget();
     permissionSetup.setupCancel();
     clearPermissionGuideState();
     setDeleteGate({ kind: "idle" });
@@ -2470,6 +2581,7 @@ export function KeelApp({
             // A duress wipe erased the vault: nothing may carry into the
             // next one (same reset as `resetAfterErase`).
             onboardingCreatedRef.current = false;
+            clearPendingPushTarget();
             permissionSetup.setupCancel();
             clearPermissionGuideState();
             discardOutbox();
@@ -2512,9 +2624,10 @@ export function KeelApp({
           onStatus={applyVaultStatus}
           syncTick={syncTick}
           onAccountDeleted={resetAfterErase}
-          onLocked={() =>
-            dispatch({ type: "lock-self", reason: "manual", failed: false })
-          }
+          onLocked={() => {
+            clearPendingPushTarget();
+            dispatch({ type: "lock-self", reason: "manual", failed: false });
+          }}
           appVersion={appVersion}
           appBuild={appBuild}
           onScanRequest={() => setScanOpen(true)}
@@ -2523,6 +2636,9 @@ export function KeelApp({
           addressFocusRequest={addressFocusRequest}
           vaultInteractive={unlockedNow}
           pushPrompt={pushPromptController}
+          pendingPushTarget={pendingPushTarget}
+          onPendingPushTargetHandled={handlePendingPushTargetHandled}
+          onAuthFailed={clearPendingPushTarget}
           modalOpen={strongOpen || permissionSetupActive}
           onMainSurfaceChange={setMainSurfaceReady}
           onEdgeSwipeRouteChange={handleEdgeSwipeRouteChange}

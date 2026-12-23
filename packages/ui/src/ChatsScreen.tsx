@@ -118,12 +118,15 @@ export function ChatsScreen({
   onCountsChange,
   readTick,
   syncTick,
+  refreshTick,
   toast,
   blockedAddress,
   lockBusy,
   onLockNow,
   surfaceActive,
   onSurfaceReady,
+  onListReady,
+  onAuthFailed,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -138,6 +141,8 @@ export function ChatsScreen({
   readTick?: number;
   /** Advances when `sync_pull` found increments; refetch through the list. */
   syncTick?: number;
+  /** Advances after a push-target fallback; refresh once the list is ready. */
+  refreshTick?: number;
   /** Block outcome surfaced after the chat closed, like BlockedAccounts. */
   toast?: string;
   /** A peer the chat just blocked, dropped here before the refresh lands. */
@@ -150,6 +155,10 @@ export function ChatsScreen({
   surfaceActive?: boolean;
   /** Reports when the list is ready for quiet-surface gates (strong prompt). */
   onSurfaceReady?: (ready: boolean) => void;
+  /** Reports list readiness regardless of which tab is active (push deeplink). */
+  onListReady?: (ready: boolean) => void;
+  /** Drops push targets when the kernel rejects the session as AUTH_FAILED. */
+  onAuthFailed?: () => void;
 }) {
   const [phase, setPhase] = useState<Phase>("session");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -201,6 +210,8 @@ export function ChatsScreen({
   // after phase becomes ready; logout/unmount clears it.
   const pendingWakeRef = useRef(false);
 
+  const onAuthFailedRef = useRef(onAuthFailed);
+  onAuthFailedRef.current = onAuthFailed;
   const mounted = useRef(true);
   const hasLoadedRef = useRef(false);
   const loadedPhaseRef = useRef<"ready" | "empty">("empty");
@@ -594,6 +605,7 @@ export function ChatsScreen({
         hasLoadedRef.current = false;
         loadedPhaseRef.current = "empty";
         pendingWakeRef.current = false;
+        onAuthFailedRef.current?.();
         setRefreshErrorCode("");
         setConversations([]);
         setRequestCount(0);
@@ -775,6 +787,9 @@ export function ChatsScreen({
       console.warn(
         `[keel] login failed code=${outcome.code ?? "UNKNOWN"}${outcome.retryAfterMs !== undefined ? ` retryAfterMs=${outcome.retryAfterMs}` : ""}`,
       );
+      if (outcome.code === "AUTH_FAILED") {
+        onAuthFailedRef.current?.();
+      }
       setErrorCode(outcome.code ?? "AUTH_FAILED");
       setPhase("error");
     } catch (failure) {
@@ -798,6 +813,9 @@ export function ChatsScreen({
       console.warn(
         `[keel] login failed code=${code}${error?.retryAfterMs !== undefined ? ` retryAfterMs=${error.retryAfterMs}` : ""}`,
       );
+      if (code === "AUTH_FAILED") {
+        onAuthFailedRef.current?.();
+      }
       setErrorCode(code);
       setPhase("error");
     }
@@ -926,9 +944,16 @@ export function ChatsScreen({
   useEffect(() => {
     onSurfaceReadyRef.current?.(surfaceReady);
   }, [surfaceReady]);
+  const onListReadyRef = useRef(onListReady);
+  onListReadyRef.current = onListReady;
+  const listReady = isPushWakeReadyPhase(phase);
+  useEffect(() => {
+    onListReadyRef.current?.(listReady);
+  }, [listReady]);
   useEffect(
     () => () => {
       onSurfaceReadyRef.current?.(false);
+      onListReadyRef.current?.(false);
     },
     [],
   );
@@ -1080,6 +1105,26 @@ export function ChatsScreen({
       void refreshList();
     }
   }, [syncTick, refreshList]);
+
+  // A push-target fallback increments refreshTick; wait for the list to be
+  // ready/empty before running the same wake refresh path. No message id ever
+  // reaches this screen.
+  const lastRefreshTick = useRef(refreshTick);
+  const pendingRefreshTick = useRef(false);
+  useEffect(() => {
+    if (refreshTick === undefined) {
+      return;
+    }
+    if (refreshTick !== lastRefreshTick.current) {
+      lastRefreshTick.current = refreshTick;
+      pendingRefreshTick.current = true;
+    }
+    if (!pendingRefreshTick.current || !isPushWakeReadyPhase(phase)) {
+      return;
+    }
+    pendingRefreshTick.current = false;
+    runWakeRefresh();
+  }, [phase, refreshTick, runWakeRefresh]);
 
   async function pinSetCommand(address: string, pinned: boolean) {
     if (__KEEL_DEMO__ === true && isDemoAddress(address)) {

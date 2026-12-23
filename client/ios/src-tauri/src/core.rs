@@ -31,13 +31,13 @@ use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
     ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
-    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
-    MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
-    MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
-    PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse, ProfileSetRequest,
-    ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse, RequestAcceptRequest,
-    RequestListResponse, RequestRejectRequest, RequestRejectResponse, SessionLoginRequest,
-    SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
+    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest, MessageAckResponse,
+    MessageListRequest, MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse,
+    MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
+    NetworkEnableResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
+    ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse,
+    RequestAcceptRequest, RequestListResponse, RequestRejectRequest, RequestRejectResponse,
+    SessionLoginRequest, SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::push::PushState;
@@ -178,6 +178,31 @@ enum AccountDeleteMarkerState {
     Missing,
     Suspicious,
     Valid(AccountDeleteMarker),
+}
+
+/// Pure inputs for the delivered-notification clear gate. Kept separate so the
+/// gate matrix is unit-testable without a live vault, filesystem or UIKit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DeliveredClearInputs {
+    app_active: bool,
+    ui_ready: bool,
+    invalidation_active: bool,
+    soft_locked: bool,
+    unlocked: bool,
+    network_enabled: bool,
+    delete_gate_blocking: bool,
+    terms_gate_visible: bool,
+}
+
+fn delivered_clear_gate_ready(inputs: DeliveredClearInputs) -> bool {
+    inputs.app_active
+        && inputs.ui_ready
+        && !inputs.invalidation_active
+        && !inputs.soft_locked
+        && inputs.unlocked
+        && inputs.network_enabled
+        && !inputs.delete_gate_blocking
+        && !inputs.terms_gate_visible
 }
 
 /// Result of the synchronous account-delete preflight: either the erase
@@ -1185,6 +1210,7 @@ async fn relock_for_delete_marker_async(inner: &Arc<CoreInner>) {
         inner.clear_all_previews();
         inner.soft_locked.store(false, Ordering::SeqCst);
         inner.app_locked_reported.store(true, Ordering::SeqCst);
+        crate::push_bridge::rearm_delivered_clear();
     })
     .await;
 }
@@ -1786,9 +1812,15 @@ impl CoreState {
         // The gate check takes the vault lock (keystore load on a cold call),
         // so keep it off the async runtime like the other blocking commands.
         let inner = self.inner.clone();
-        let response = tauri::async_runtime::spawn_blocking(move || inner.network_enable())
-            .await
-            .map_err(|_| error::internal())??;
+        let response = tauri::async_runtime::spawn_blocking(move || {
+            let response = inner.network_enable()?;
+            if response.enabled {
+                inner.maybe_clear_delivered_notifications();
+            }
+            Ok::<_, CommandError>(response)
+        })
+        .await
+        .map_err(|_| error::internal())??;
         if response.enabled {
             self.inner.resume_messaging();
             // Gate just opened: retry any pending unregister first, then the
@@ -2002,7 +2034,15 @@ impl CoreState {
     /// version with `INVALID_INPUT` and a failed write with `INTERNAL`.
     pub fn terms_accept(&self, request: TermsAcceptRequest) -> Result<TermsStatus, CommandError> {
         let now = SystemClock::new().now_ms();
-        self.terms_store()?.accept(request, now)
+        let status = self.terms_store()?.accept(request, now)?;
+        // Synchronous Tauri commands run inline on the iOS IPC/main thread;
+        // gate evaluation may read the terms store and delete marker, so keep
+        // it off the main thread.
+        let inner = Arc::clone(&self.inner);
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            inner.maybe_clear_delivered_notifications();
+        });
+        Ok(status)
     }
 
     pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
@@ -2305,6 +2345,16 @@ impl CoreState {
     ) -> Result<MessageListResponse, CommandError> {
         let service = self.inner.messaging()?;
         tauri::async_runtime::spawn_blocking(move || service.message_list(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn message_peer_get(
+        &self,
+        request: MessagePeerGetRequest,
+    ) -> Result<MessagePeerGetResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.message_peer_get(request))
             .await
             .map_err(|_| error::internal())?
     }
@@ -3542,6 +3592,7 @@ impl CoreInner {
             self.invalidation.cleanup_pending.store(true, Ordering::SeqCst);
             self.schedule_invalidation_cleanup_retry(0);
         }
+        crate::push_bridge::rearm_delivered_clear();
     }
 
     /// Clears marker sidecar temps under the secure directory.
@@ -3725,6 +3776,7 @@ impl CoreInner {
                 if had_vault && self.vault_wiped() {
                     self.lock_generation.fetch_add(1, Ordering::SeqCst);
                     self.clear_all_previews();
+                    crate::push_bridge::rearm_delivered_clear();
                     if self.reset_push_after_wipe() {
                         self.reset_session_invalidation_after_wipe();
                     } else {
@@ -4231,6 +4283,7 @@ impl CoreInner {
         // Locked or wiped: the supervisor must stop before the service's
         // database and session state are rebuilt on the next unlock.
         self.stop_messaging_ws();
+        crate::push_bridge::rearm_delivered_clear();
         Ok(status)
     }
 
@@ -4296,6 +4349,7 @@ impl CoreInner {
         F: FnOnce(),
     {
         self.set_app_active(false);
+        crate::push_bridge::rearm_delivered_clear();
         emit_background();
         match self.sample_clock() {
             Some(clock) => {
@@ -4414,6 +4468,7 @@ impl CoreInner {
                 if !self.soft_locked.swap(true, Ordering::SeqCst) {
                     self.emit_soft_locked();
                 }
+                crate::push_bridge::rearm_delivered_clear();
             }
             LockAction::None => {}
         }
@@ -4476,6 +4531,7 @@ impl CoreInner {
                 // applied (a hard lock leaves the vault locked, so the worker
                 // stays idle).
                 self.spawn_push_foreground_reconcile();
+                self.maybe_clear_delivered_notifications();
             }
         }
     }
@@ -4529,6 +4585,80 @@ impl CoreInner {
                 ..
             })
         )
+    }
+
+    fn delivered_clear_terms_gate_visible(&self) -> bool {
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return true;
+        };
+        let path = dir.join(SECURE_DIR).join(TERMS_FILE);
+        let store = {
+            let mut guard = lock(&self.terms_store);
+            match guard.as_ref() {
+                Some(store) => Arc::clone(store),
+                None => {
+                    let Ok(opened) = TermsStore::open(path) else {
+                        return true;
+                    };
+                    let store = Arc::new(opened);
+                    *guard = Some(Arc::clone(&store));
+                    store
+                }
+            }
+        };
+        let vault_present = dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists();
+        let status = store.status(vault_present, SystemClock::new().now_ms());
+        status
+            .accepted_version
+            .is_some_and(|accepted| accepted < status.current_version)
+    }
+
+    fn delivered_clear_gate_ready(&self) -> bool {
+        let app_active = self.app_active.load(Ordering::SeqCst);
+        let ui_ready = self.ui_ready.load(Ordering::SeqCst);
+        let invalidation_active = self.session_invalidation_active();
+        let soft_locked = self.soft_locked.load(Ordering::SeqCst);
+        let unlocked = self.is_unlocked();
+        if !app_active || !ui_ready || invalidation_active || soft_locked || !unlocked {
+            return false;
+        }
+        let network_enabled = self
+            .session()
+            .map(|session| session.network_enabled())
+            .unwrap_or(false);
+        if !network_enabled {
+            return false;
+        }
+        let delete_gate_blocking = !matches!(
+            self.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        let terms_gate_visible = self.delivered_clear_terms_gate_visible();
+        delivered_clear_gate_ready(DeliveredClearInputs {
+            app_active,
+            ui_ready,
+            invalidation_active,
+            soft_locked,
+            unlocked,
+            network_enabled,
+            delete_gate_blocking,
+            terms_gate_visible,
+        })
+    }
+
+    /// Evaluates the delivered-notification clear latch. Only call from
+    /// blocking paths: the gate may read the local terms store. A rearm that
+    /// lands during evaluation invalidates the generation snapshot so this
+    /// update cannot re-set the latch after it.
+    fn maybe_clear_delivered_notifications(&self) {
+        let generation = crate::push_bridge::delivered_clear_generation();
+        if !self.app_active.load(Ordering::SeqCst) {
+            crate::push_bridge::update_delivered_clear(false, false, false, generation);
+            return;
+        }
+        let unlocked = self.is_unlocked();
+        let gate_ready = unlocked && self.delivered_clear_gate_ready();
+        crate::push_bridge::update_delivered_clear(true, unlocked, gate_ready, generation);
     }
 
     fn emit_app_locked(&self, reason: VaultLockReason) {
@@ -4917,6 +5047,7 @@ impl CoreInner {
             self.invalidation
                 .terminal_close_code
                 .store(0, Ordering::SeqCst);
+            crate::push_bridge::rearm_delivered_clear();
         } else {
             log_warn("logout: session invalidation marker removal failed; staying fail-closed");
             self.invalidation.pending.store(true, Ordering::SeqCst);
@@ -5030,6 +5161,7 @@ impl CoreInner {
         let push_lock = Arc::clone(&self.push_lock);
         let inner = Arc::clone(self);
         self.start_messaging_ws(service);
+        self.maybe_clear_delivered_notifications();
         tauri::async_runtime::spawn(async move {
             let _push_guard = push_lock.lock().await;
             inner.settle_late_push_enable();
@@ -5824,6 +5956,7 @@ impl CoreInner {
         // discards anything that was already in flight.
         session.network_gate().disable();
         self.stop_messaging_ws();
+        crate::push_bridge::rearm_delivered_clear();
         if let Some(service) = lock(&self.messaging).as_ref() {
             service.erase_credentials();
             // Close the SQLite handle explicitly before the file disappears:
@@ -10356,6 +10489,50 @@ mod tests {
         teardown_shell_state(&state, &dir);
     }
 
+    #[tokio::test]
+    async fn message_peer_get_forwards_to_kernel_and_respects_shell_guards() {
+        let (dir, state) = imported_shell_state("message-peer-get-shell");
+        let service = state.inner.messaging().expect("service");
+        let message_id = "QkJCQkJCQkJCQkJCQkJCQg";
+        seed_message_row(service.db(), message_id, CONVERSATION_PEER_A, 1, None);
+        let response = state
+            .message_peer_get(MessagePeerGetRequest {
+                message_id: message_id.to_owned(),
+            })
+            .await
+            .expect("peer get");
+        assert_eq!(response.address.as_deref(), Some(CONVERSATION_PEER_A));
+        assert_eq!(
+            response.relation,
+            Some(keel_contracts::messaging::Relation::None)
+        );
+
+        write_invalidation_marker(&dir, None, 4409);
+        assert!(state.command_blocked("message_peer_get"));
+        assert_eq!(
+            state.guard_command("message_peer_get").unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn message_peer_get_rejects_a_locked_vault_from_the_shell() {
+        let (dir, state) = imported_shell_state("message-peer-get-locked");
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let error = state
+            .message_peer_get(MessagePeerGetRequest {
+                message_id: "QkJCQkJCQkJCQkJCQkJCQg".to_owned(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        teardown_shell_state(&state, &dir);
+    }
+
     struct MissingClock;
 
     impl Clock for MissingClock {
@@ -11295,7 +11472,13 @@ mod tests {
             &[4, 5],
         );
 
+        crate::push_bridge::reset_rearm_count_for_test();
         state.session_logout().await.expect("logout");
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            1,
+            "successful logout rearms the delivered-notification clear latch"
+        );
         assert_ne!(
             state.inner.login_boundary_gen.load(Ordering::SeqCst),
             0,
@@ -11493,8 +11676,14 @@ mod tests {
         let shutdown = current_ws_shutdown(&state.inner);
 
         tokens.fail_next_clear();
+        crate::push_bridge::reset_rearm_count_for_test();
         let error = state.session_logout().await.expect_err("token clear fails");
         assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            0,
+            "failed logout must not rearm the delivered-notification clear latch"
+        );
         assert_eq!(
             state.inner.login_boundary_gen.load(Ordering::SeqCst),
             0,
@@ -11512,7 +11701,13 @@ mod tests {
             .is_some_and(|cached| Arc::ptr_eq(cached, &service)));
         assert!(service.db().is_open(), "the DB stays open on failure");
 
+        crate::push_bridge::reset_rearm_count_for_test();
         state.session_logout().await.expect("retry succeeds");
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            1,
+            "successful retry rearms the delivered-notification clear latch"
+        );
         assert_ne!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
         assert!(lock(&state.inner.ws).is_none());
         assert!(*shutdown.borrow());
@@ -14023,7 +14218,13 @@ mod tests {
         push_login_responses(&http, &address);
         state.session_login().await.expect("login");
         write_invalidation_marker(&dir, None, 4409);
+        crate::push_bridge::reset_rearm_count_for_test();
         state.session_logout().await.expect("logout clears marker");
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            1,
+            "successful logout rearms the delivered-notification clear latch"
+        );
         assert!(!marker_path(&dir).exists());
         assert!(!state.inner.session_invalidation_active());
         assert!(!state.inner.invalidation.pending.load(Ordering::SeqCst));
@@ -14041,8 +14242,14 @@ mod tests {
                 std::fs::create_dir_all(path.join("child")).unwrap();
                 write_file(&path.join("child").join("keep"), b"k");
             }
+            crate::push_bridge::reset_rearm_count_for_test();
             let error = state.session_logout().await.expect_err("marker removal fails");
             assert_eq!(error.code, ErrorCode::Internal);
+            assert_eq!(
+                crate::push_bridge::rearm_count_for_test(),
+                0,
+                "marker-failed logout must not rearm the delivered-notification clear latch"
+            );
             assert!(state.inner.session_invalidation_active());
             assert!(state.inner.invalidation.pending.load(Ordering::SeqCst));
             assert!(path.is_dir(), "directory marker is never removed");
@@ -16206,5 +16413,59 @@ mod tests {
         );
         assert!(!marker_path(&dir).exists());
         teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn delivered_clear_gate_requires_every_entry_condition() {
+        let ready = DeliveredClearInputs {
+            app_active: true,
+            ui_ready: true,
+            invalidation_active: false,
+            soft_locked: false,
+            unlocked: true,
+            network_enabled: true,
+            delete_gate_blocking: false,
+            terms_gate_visible: false,
+        };
+        assert!(delivered_clear_gate_ready(ready));
+        for blocked in [
+            DeliveredClearInputs {
+                app_active: false,
+                ..ready
+            },
+            DeliveredClearInputs {
+                ui_ready: false,
+                ..ready
+            },
+            DeliveredClearInputs {
+                invalidation_active: true,
+                ..ready
+            },
+            DeliveredClearInputs {
+                soft_locked: true,
+                ..ready
+            },
+            DeliveredClearInputs {
+                unlocked: false,
+                ..ready
+            },
+            DeliveredClearInputs {
+                network_enabled: false,
+                ..ready
+            },
+            DeliveredClearInputs {
+                delete_gate_blocking: true,
+                ..ready
+            },
+            DeliveredClearInputs {
+                terms_gate_visible: true,
+                ..ready
+            },
+        ] {
+            assert!(
+                !delivered_clear_gate_ready(blocked),
+                "must stay closed for {blocked:?}"
+            );
+        }
     }
 }

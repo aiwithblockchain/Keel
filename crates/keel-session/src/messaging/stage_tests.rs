@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use keel_contracts::error::ErrorCode;
 use keel_contracts::messaging::{
     AvatarSource, BlockListResponse, BlockRequest, ConversationListResponse, DeliveryStatus,
-    MessageAckRequest, MessageDirection, MessageKind, MessageListRequest, MessageRetryRequest,
-    MessageSendRequest, MessageStatus, PeerProfileGetRequest, ProfileSetRequest, Relation,
-    RelationsSyncRequest, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
-    SyncPullRequest,
+    MessageAckRequest, MessageDirection, MessageKind, MessageListRequest, MessagePeerGetRequest,
+    MessageRetryRequest, MessageSendRequest, MessageStatus, PeerProfileGetRequest,
+    ProfileSetRequest, Relation, RelationsSyncRequest, RequestAcceptRequest, RequestListResponse,
+    RequestRejectRequest, SyncPullRequest,
 };
 use keel_contracts::push::{NotificationPermission, PushState};
 use keel_contracts::settings::{SettingsPatch, SettingsUpdateRequest};
@@ -2957,6 +2957,214 @@ async fn message_list_before_seq_pages_backward_by_local_seq() {
     assert_eq!(older.messages.len(), 1);
     assert!(!older.has_more);
     assert_eq!(older.messages[0].text.as_deref(), Some("m21"));
+}
+
+#[tokio::test]
+async fn message_peer_get_returns_peer_and_current_relation_for_live_rows() {
+    let harness = harness("peer-get-relations", false);
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let id = [0x91u8; 16];
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        id,
+        1_700_000_000_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("secret body"),
+    )
+    .expect("seal");
+    harness
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 1)
+        .expect("apply")
+        .expect("inserted");
+    let message_id = rows::message_id_text(&id);
+
+    for (relation_name, expected) in [
+        ("none", Relation::None),
+        ("requested", Relation::Requested),
+        ("accepted", Relation::Accepted),
+        ("rejected", Relation::Rejected),
+        ("blocked", Relation::Blocked),
+    ] {
+        harness
+            .service
+            .set_relation(&peer_address, relation_name, None, None)
+            .expect("set relation");
+        let response = harness
+            .service
+            .message_peer_get(MessagePeerGetRequest {
+                message_id: message_id.clone(),
+            })
+            .expect("peer get");
+        assert_eq!(response.address.as_deref(), Some(peer_address.as_str()));
+        assert_eq!(response.relation, Some(expected));
+        let value = serde_json::to_value(&response).expect("serialize response");
+        assert_eq!(
+            value,
+            json!({"address": peer_address, "relation": expected})
+        );
+        let object = value.as_object().expect("response object");
+        assert_eq!(object.len(), 2);
+        assert!(!value.to_string().contains("secret body"));
+        assert!(!object.contains_key("text"));
+        assert!(!object.contains_key("sentAt"));
+        assert!(!object.contains_key("kind"));
+    }
+}
+
+#[tokio::test]
+async fn message_peer_get_omits_deleted_expired_missing_and_rejects_malformed_ids() {
+    let harness = harness("peer-get-liveness", false);
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let live = [0x92u8; 16];
+    let deleted = [0x93u8; 16];
+    let expired = [0x94u8; 16];
+    for (index, (id, seq)) in [(live, 1u64), (deleted, 2), (expired, 3)]
+        .into_iter()
+        .enumerate()
+    {
+        let sealed = envelope::seal(
+            &peer_key,
+            &peer_address,
+            &own,
+            &own_public,
+            id,
+            1_700_000_000_000 + index as u64,
+            envelope::KIND_TEXT,
+            &envelope::text_inner("body"),
+        )
+        .expect("seal");
+        harness
+            .service
+            .apply_inbound(&envelope::encode(&sealed), seq)
+            .expect("apply")
+            .expect("inserted");
+    }
+    let live_id = rows::message_id_text(&live);
+    let deleted_id = rows::message_id_text(&deleted);
+    let expired_id = rows::message_id_text(&expired);
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET deleted_at = 1 WHERE id = ?1",
+                [&deleted_id],
+            )?;
+            Ok(())
+        })
+        .expect("tombstone");
+    set_row_expire_at(&harness, &expired_id, 1);
+
+    let response = harness
+        .service
+        .message_peer_get(MessagePeerGetRequest {
+            message_id: live_id.clone(),
+        })
+        .expect("live row");
+    assert_eq!(response.address.as_deref(), Some(peer_address.as_str()));
+
+    for hidden in [deleted_id, expired_id, rows::message_id_text(&[0x95u8; 16])] {
+        let response = harness
+            .service
+            .message_peer_get(MessagePeerGetRequest { message_id: hidden })
+            .expect("hidden row");
+        assert!(response.address.is_none());
+        assert!(response.relation.is_none());
+        assert_eq!(serde_json::to_value(&response).unwrap(), json!({}));
+    }
+
+    let valid = "QkJCQkJCQkJCQkJCQkJCQg";
+    for malformed in [
+        String::new(),
+        "short".to_string(),
+        valid[..21].to_string(),
+        format!("{valid}A"),
+        "QkJCQkJCQkJCQkJCQkJCQ!".to_string(),
+    ] {
+        let error = harness
+            .service
+            .message_peer_get(MessagePeerGetRequest {
+                message_id: malformed,
+            })
+            .expect_err("malformed id must reject");
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+}
+
+#[tokio::test]
+async fn message_peer_get_rejects_a_locked_vault() {
+    let harness = harness("peer-get-locked", false);
+    let own = own_address(&harness);
+    let own_public = harness.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let id = [0x96u8; 16];
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        id,
+        1_700_000_000_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("body"),
+    )
+    .expect("seal");
+    harness
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 1)
+        .expect("apply")
+        .expect("inserted");
+    let message_id = rows::message_id_text(&id);
+    harness.vault.lock().expect("lock");
+
+    let error = harness
+        .service
+        .message_peer_get(MessagePeerGetRequest { message_id })
+        .expect_err("locked vault must reject");
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+}
+
+#[tokio::test]
+async fn message_peer_get_returns_empty_when_the_account_database_does_not_match() {
+    let first = harness("peer-get-account-a", false);
+    let own = own_address(&first);
+    let own_public = first.vault.comm_public_key().expect("own key");
+    let (peer_key, peer_address) = peer();
+    let id = [0x97u8; 16];
+    let sealed = envelope::seal(
+        &peer_key,
+        &peer_address,
+        &own,
+        &own_public,
+        id,
+        1_700_000_000_000,
+        envelope::KIND_TEXT,
+        &envelope::text_inner("body"),
+    )
+    .expect("seal");
+    first
+        .service
+        .apply_inbound(&envelope::encode(&sealed), 1)
+        .expect("apply")
+        .expect("inserted");
+    let message_id = rows::message_id_text(&id);
+
+    let second = harness("peer-get-account-b", false);
+    let response = second
+        .service
+        .message_peer_get(MessagePeerGetRequest { message_id })
+        .expect("other account lookup");
+    assert!(response.address.is_none());
+    assert!(response.relation.is_none());
+    assert_eq!(serde_json::to_value(&response).unwrap(), json!({}));
 }
 
 #[tokio::test]

@@ -8,8 +8,8 @@ use keel_contracts::media::MediaKind;
 use keel_contracts::messaging::{
     AVATAR_POOL_SIZE, DeliveryStatus, Message, MessageAckRequest, MessageAckResponse,
     MessageAttachment, MessageDirection, MessageKind, MessageListRequest, MessageListResponse,
-    MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
-    MessageStatus, Relation,
+    MessagePeerGetRequest, MessagePeerGetResponse, MessageRetryRequest, MessageRetryResponse,
+    MessageSendRequest, MessageSendResponse, MessageStatus, Relation, is_valid_message_id,
 };
 use keel_contracts::settings::is_transmissible_message_expiry_secs;
 use serde::Deserialize;
@@ -654,6 +654,50 @@ impl MessagingService {
             })
             .collect::<Result<Vec<_>, CommandError>>()?;
         Ok(MessageListResponse { messages, has_more })
+    }
+
+    /// Local-only lookup from a live message id to its peer and current
+    /// relation. Never reads message content, timestamps or attachment
+    /// metadata, and never touches the network.
+    pub fn message_peer_get(
+        &self,
+        request: MessagePeerGetRequest,
+    ) -> Result<MessagePeerGetResponse, CommandError> {
+        if !self.vault.is_unlocked() {
+            return Err(super::vault_locked_error());
+        }
+        if !is_valid_message_id(&request.message_id) {
+            return Err(invalid());
+        }
+        let epoch = self.storage_epoch();
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let peer: Option<String> = self
+            .db
+            .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
+                use rusqlite::OptionalExtension;
+
+                Ok(connection
+                    .query_row(
+                        "SELECT peer FROM messages WHERE id = ?1 \
+                         AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?2) \
+                         LIMIT 1",
+                        rusqlite::params![request.message_id, now],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
+            })
+            .map_err(|error| guarded_db_error("message_peer_get", error))?;
+        let Some(peer) = peer else {
+            return Ok(MessagePeerGetResponse {
+                address: None,
+                relation: None,
+            });
+        };
+        let relation = self.relation_of(&peer)?;
+        Ok(MessagePeerGetResponse {
+            address: Some(peer),
+            relation: Some(relation),
+        })
     }
 
     /// Kind, text body/caption and attachment metadata for one stored row.

@@ -13,13 +13,13 @@ use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
     ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
-    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
-    MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
-    MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
-    NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
-    ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse,
-    RequestAcceptRequest, RequestListResponse, RequestRejectRequest, RequestRejectResponse,
-    SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
+    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest, MessageAckResponse,
+    MessageListRequest, MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse,
+    MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
+    NetworkEnableResponse, NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse,
+    ProfileGetResponse, ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest,
+    RelationsSyncResponse, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
+    RequestRejectResponse, SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::push::PushState;
@@ -502,6 +502,15 @@ pub async fn message_list(
 ) -> Result<MessageListResponse, CommandError> {
     state.guard_command("message_list")?;
     state.message_list(request).await
+}
+
+#[tauri::command]
+pub async fn message_peer_get(
+    state: State<'_, CoreState>,
+    request: MessagePeerGetRequest,
+) -> Result<MessagePeerGetResponse, CommandError> {
+    state.guard_command("message_peer_get")?;
+    state.message_peer_get(request).await
 }
 
 #[tauri::command]

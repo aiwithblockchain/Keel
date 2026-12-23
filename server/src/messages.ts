@@ -1088,7 +1088,7 @@ export async function handleSendMessage(
 
   // D31 通用推送：仅首次插入且 D1 已提交后 best-effort 触发，不影响 202。
   if (inserted) {
-    const delivery = deliverGenericPush(env, header.to);
+    const delivery = deliverGenericPush(env, header.to, { messageId: header.id });
     if (ctx !== undefined) ctx.waitUntil(delivery);
     else void delivery;
   }

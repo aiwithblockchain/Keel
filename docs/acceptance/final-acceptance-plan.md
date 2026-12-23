@@ -2,7 +2,7 @@
 
 > 状态：**本轮（§1.2 本版本 15 类改动）已由用户确认并放行执行（2026-12-16）**——用户原话：「先运行门禁，再让 Android 上真机」「Android 真机和 iOS 模拟器可以同时进行，现在可以让 iOS PM 和 Android PM 分别安装模拟器和真机构建包，然后把你的验收计划说清楚，让他们开始执行验收」。设备停令已由用户本人解除；§11 其余开口项不影响本轮按 §1.2 范围执行。
 > 起草：2026-12-16｜版本 v1（草稿）
-> 权威来源：`docs/product/requirements.md`、`docs/tech/requirements.md`、`docs/design/ui.md`、`_meta/ui-redesign-20261215/scan-spec.md`、`scan-interaction.md`、`docs/contract/*`（契约 v7／命令 60／事件 13／错误码 23／WS 关闭码 10）。
+> 权威来源：`docs/product/requirements.md`、`docs/tech/requirements.md`、`docs/design/ui.md`、`_meta/ui-redesign-20261215/scan-spec.md`、`scan-interaction.md`、`docs/contract/*`（契约 v11／命令 66／事件 14／错误码 23／WS 关闭码 10）。
 > 与代码或规格冲突时以规格为准；本文只写"验什么、怎么验、谁验、怎么算过、留什么证据"，不写实现方案、不排日历。
 
 ---
@@ -63,7 +63,7 @@
 | P-04 | 包来源与环境 | 外发/商店包必须是 `release` 且连生产地址；`debug` 只连预发，禁止外发。**设备验收包按历次做法用 debug APK**（验收脚本经 CDP + `KEEL_TEST_PASSWORD` 注入建库/解锁，release 关闭 WebView 调试无法自动化）；仅 release 专属现象（如 `scan.stop result=gate_timeout` 日志）另行用 release 包取证，并在报告注明包身份（debug/release、versionName/versionCode、sha256） | 平台 PM |
 | P-05 | 零 GMS 审计（两层） | `bash scripts/check-android.sh` 通过，且 Gradle 依赖审计（`releaseRuntimeClasspath`）解析结果无 `gms`/`play-services`/`mlkit`；审计默认开启，release 路径强制 | Android PM |
 | P-06 | iOS 用途说明 | `ios-plist-usage-check.sh` 对归档产物通过（相机、麦克风两条非空）；归档仅 release | iOS PM |
-| P-07 | 契约一致性 | `npm run check:contracts -w @keel/contracts` 输出 `version 7, 60 commands`，事件 13、错误码 23、WS 关闭码 10 | 主 PM |
+| P-07 | 契约一致性 | `npm run check:contracts -w @keel/contracts` 输出 `version 11, 66 commands`，事件 14、错误码 23、WS 关闭码 10 | 主 PM |
 | P-08 | 构建期测试 | 两端 typecheck、单测、宿主 `cargo test`、目标侧 check 全绿（见 6.1）；由各平台 PM 自行执行 | 平台 PM |
 | P-09 | 设备矩阵与归属 | 每台设备写明 serial/UDID、系统版本、执行者；同一设备同一时刻只有一个执行者（`flock`） | 平台 PM |
 | P-10 | 账号与数据口径 | 开发期数据可直接清空重来；破坏性操作仍需用户本人确认 | 主 PM |
@@ -177,9 +177,10 @@
 | NET-02 | 下拉重连 | 断网 | 下拉 | 出现「正在重连…」；成功后恢复 | 录屏 | 双端 |
 | NET-03 | 网络权限未开（iOS 无线数据） | iOS 真机 | 关闭无线数据 | 明确提示；开启后恢复 | 截图 | iOS 真机 |
 | NET-04 | 错误码落地 | 受控 | 触发 400 类错误 | 21+ 错误码按契约映射，UI 有可读文案 | 错误码对照表 | 平台 PM |
-| NET-05 | 推送到达（FCM/APNs） | 后台 | 收消息 | 收到通知；点开进入会话 | 录屏 | 真机 |
+| NET-05 | 推送到达（FCM/APNs） | 后台 | 收消息 | 收到通知（通用文案）；点击后解锁且列表就绪开始 8s 查询窗口：窗口内结算且本地有效 accepted → 立即直达发送者会话并定位，blocked → 立即打开会话显示 blocked 提示；严格空 plain-object `{}` 本地未命中（含本地尚未同步的竞态）窗口内退避重试（`[250,500,1000,1500,2000,2000]`ms，单次查询超时 `min(5s, 窗口剩余)`），`message-received` 匹配 pending `messageId` 立即重试；requested/rejected/none/非法地址/缺字段（非精确 `{}`）/未知 relation/异常/超时立即回退；到达时 `now >= deadline` 或窗口到期后到达的任何结果（含 accepted/blocked/miss）回退 Chats 根并刷新；TTL 10 分钟不变，无新 IPC/事件/版本 | 录屏 | 真机 |
 | NET-06 | 推送不含明文 | 后台 | 抓通知内容 | 不含消息正文 | 截图 | 平台 PM |
-| NET-07 | 通知权限首授权 | 首次安装 | Android 13+（SDK 33）与 iOS 分别首授；再测拒绝路径 | Android < 33 无运行时权限、不弹窗；33+ 首次请求；拒绝后给出可去系统设置的提示且不阻塞使用 | 录屏 | 真机 |
+| NET-07 | 通知权限首授权 | 首次安装 | 完整走完创建/导入引导，进入空聊天列表触发统一检查；Android 13+（SDK 33）与 iOS 分别覆盖允许与拒绝路径 | 引导期零权限框；进入 Chats 后统一检查 `probe1`（成功或失败）→ `notify`：仅通知权限未询问且可请求时直接自动弹系统通知权限框（D31 门控），不先展示应用内强推荐层/自绘说明页/权限列表页；已允许/已拒绝/受限/不可请求静默跳过；Android < 33 无运行时权限、不弹窗；拒绝后不阻塞使用，Settings → App permissions 通知行显示未开启并可去系统设置（Open Settings），冷却/弱提示按 §1.6；统一检查完成后聊天列表不立即补弹强/弱提示 | 录屏 | 真机 |
+| NET-08 | 已送达通知清除（2026-12-23） | 后台产生多条本 App 通知 | 多条通知到达后进入 App 并解锁+门禁通过；分别覆盖冷启动未解锁/锁屏/引导期/门关、ready 持续期间新到通知、后台/锁定/软锁/invalidation/擦除/duress/登出后重新 ready（双端成功登出均 reset/rearm）、点击通知进入与点开会话 | ready 的 false→true 上升沿清全部本 App 已送达通知（Android `NotificationManager.cancelAll()` / iOS `removeAllDeliveredNotifications()`）；冷启动未解锁、锁屏、引导期、门关、TermsGate/删除门控、软锁均不清；ready 持续期间新到通知不被清；前述 reset 后重新布防，下次 ready 上升沿再清（Android 成功登出 reset；iOS 成功登出在 `finish_successful_logout` 调 `scanner::lock_vault()`（扫描器锁）并在 marker 清理成功时 rearm，完整 UI 登出随后经 `vault_lock(manual)`→`lock_with_reason` 锁定 vault 并再次 rearm，ready 回落，下次 ready 上升沿清；登出清理失败保持 fail-closed）；点通知进入导致 ready 上升沿时清全部本 App 通知，但该点击的 `messageId` 仍按 NET-05 消费；单纯点开会话/读消息不额外清通知；不触碰其它 App、无 badge/角标、无新 IPC/事件/错误码、不崩溃 | 录屏（通知栏前后对比）+ 日志脱敏检查 | 真机 |
 
 ### 3.9 共享 UI、契约与回归
 
@@ -187,7 +188,7 @@
 |---|---|---|---|---|---|---|
 | UI-01 | 全量单测 | — | `npm test -w @keel/ui` | 全绿（当前约 743 例） | 命令输出 | 主 PM |
 | UI-02 | typecheck | — | `npm run typecheck -w @keel/ui` | 0 错误 | 命令输出 | 主 PM |
-| UI-03 | 契约检查 | — | `npm run check:contracts -w @keel/contracts` | `version 7, 60 commands` | 命令输出 | 主 PM |
+| UI-03 | 契约检查 | — | `npm run check:contracts -w @keel/contracts` | `version 11, 66 commands` | 命令输出 | 主 PM |
 | UI-04 | 双端文案一致性 | 双端已装 | 抽 10 处关键文案 | 中英一致、随系统语言切换 | 对照表 | 双端 |
 | UI-05 | 设备日志可观测 | 双端已装 | 触发扫码超时/重试、网络断开等关键路径 | 关键事件在 Android `logcat`（tag `keel`）与 iOS `oslog` 中可见；仅 `eprintln`/`console.warn` 不可见 | 日志片段（脱敏） | 平台 PM |
 | UI-06 | 事件词表逐条对齐 | 双端已装 | 按 `docs/tech/device-log-events.md` 逐事件触发：`scan.start` 五种 result、`scan.stop` 四种 source、`scan.no_frames`、`scan.stop_retry`、`app.lifecycle`、`vault.lock`、`permission.change` | 事件名与字段名逐字一致；`gen` 单调且与本次会话对应；后台停帧不产生 `scan.no_frames`；旧代次结果不写行；两端端差（D0–D4）按文档记录而非判 FAIL | 内生日志片段（脱敏，地址前 6+后 6） | 平台 PM |
@@ -326,7 +327,7 @@ IAP 交易、收据校验、跨设备权益同步待 IAP 工作流落地后另�
 | 命令 | 判定 |
 |---|---|
 | `npm run typecheck -w @keel/ui` / `npm test -w @keel/ui` | 0 错 / 全绿 |
-| `npm run check:contracts -w @keel/contracts` | `version 7, 60 commands` |
+| `npm run check:contracts -w @keel/contracts` | `version 11, 66 commands` |
 | `npm test -w @keel/server` / `npm run typecheck -w @keel/server` | 全绿 / 0 错 |
 | `npm run typecheck -w @keel/ios` / `npm test -w @keel/ios` | 0 错 / 全绿 |
 | `cargo check --manifest-path client/ios/src-tauri/Cargo.toml --target aarch64-apple-ios` | 0 error / 0 warning |

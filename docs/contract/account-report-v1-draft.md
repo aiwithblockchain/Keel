@@ -1,6 +1,6 @@
 # 举报与账号删除契约增量（2026-12-12）
 
-> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 61，`CONTRACT_VERSION` 9 → 10；事件与错误码数量不变（14 / 23）。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
+> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照；当前基线 v11 / 66），`CONTRACT_VERSION` 9 → 10；事件与错误码数量不变（14 / 23）。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
 >
 > 依据：[产品需求 10.2 / 10.8 / 10.14](../product/requirements.md)、[技术要求 2.5.3–2.5.6](../tech/requirements.md)、[技术要求 2.11.3](../tech/requirements.md)（G3 删除签名）、[IPC 矩阵](ipc-matrix.md) CH-01/CH-04/CH-07/CH-08 与 ST-01–ST-02。
 
@@ -160,7 +160,7 @@ interface AccountDeleteStatusResponse {
 | `INVALID_INPUT` | 请求/响应形状非法（如状态端点 400） |
 | `INTERNAL` | 擦除、存储或其它内部故障 |
 
-- **无新增 IPC 错误码**（维持 23 个，全部复用现有码表）；本次新增命令计入命令数 60→61。
+- **无新增 IPC 错误码**（维持 23 个，全部复用现有码表）；本次新增命令计入命令数 60→65（旧表 61 为未同步快照；当前基线 v11 / 66）。
 - 状态查询 HTTP 映射（内核）：200 → 按 `status` 映射 `phase`；404（未知/不匹配）→ `phase="unconfirmed"`；429 → `RATE_LIMITED`；400 → `INVALID_INPUT`；网络失败 → `NETWORK`。
 - 服务端 pending/running 期间拦截（HTTP 层，复用现有错误码）：`/v1/auth/challenge`、`/v1/auth/verify`、`/v1/auth/refresh` 返回 403 `forbidden`；access token 路由返回 401 `unauthorized`；WS 新握手 4401、已建旧连接 4409；`/v1/membership/appstore` 与 `/v1/devices/push` 返回 409 `conflict`；ASSN 通知按 `orphaned` 处理不写数据。`done` 后不再拦截。
 
@@ -168,7 +168,7 @@ interface AccountDeleteStatusResponse {
 
 ### 3.1 IPC 命令 `account_delete_status`
 
-- 命令名 `account_delete_status`（命令账本 60→61），无请求参数（不新增 request struct）；shell 可在 vault 锁定状态调用（仅查询本地删除会话/服务端状态，不需要解锁签名密钥）。
+- 命令名 `account_delete_status`（命令账本 60→65〔旧表 61 为未同步快照〕），无请求参数（不新增 request struct）；shell 可在 vault 锁定状态调用（仅查询本地删除会话/服务端状态，不需要解锁签名密钥）。
 - 响应 `AccountDeleteStatusResponse`：`phase: "none" | "pending" | "running" | "done" | "failed" | "unconfirmed"`，可选 `taskId`、`acceptedAt`、`updatedAt`、`completedAt`（camelCase；可选字段缺省省略，`phase` 必返）。
 - `phase` 来源：`none` = 本机无删除会话/未受理；`pending`/`running` = 服务端返回同名状态（阶段一等待）；`done` = 服务端确认删除完成（进入本地擦除阶段二）；`failed` = 服务端失败终态（本地不擦除，可重试）；`unconfirmed` **仅内核本地映射** HTTP 404，表示凭据在服务端查不到任务（未受理/已过期清理/非本机发起），UI 可引导重试重新提交（不擦本地；不提供返回/重新登录/进入主界面）。
 - 轮询节奏由内核/UI 控制（建议立即一次、之后 1s→2s→4s→8s 封顶 5–10s；断网/429 退避重试并保持进度页）。
@@ -194,7 +194,7 @@ interface AccountDeleteStatusResponse {
 | 项 | 旧 | 新 |
 |---|---|---|
 | `CONTRACT_VERSION` | 9 | 10（2026-12-21 新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase` / `AccountDeleteStatusResponse`） |
-| `COMMANDS` | 60 | 61（+`account_delete_status`） |
+| `COMMANDS` | 60 | 65（+`account_delete_status`；旧表 61 为未同步快照；当前 v11 为 66） |
 | UI 事件 | 14 | 14（不变） |
 | 错误码 | 23 | 23（全部复用，无新增） |
 | WS close codes | 10 | 10（不变） |
@@ -207,5 +207,5 @@ interface AccountDeleteStatusResponse {
 - `AccountDeletePhase`：六个值逐一序列化为精确小写字面量 `"none"|"pending"|"running"|"done"|"failed"|"unconfirmed"` 并可反序列化回来；未知 phase 反序列化报错。
 - `AccountDeleteStatusResponse`：完整字段 camelCase（`taskId`/`acceptedAt`/`updatedAt`/`completedAt`）round-trip；仅 `{"phase":"pending"}` 时可选字段缺省省略；缺 `phase` 反序列化报错。
 - G3 固定向量：`docs/contract/vectors/account-delete-g3.json`（固定私钥/challenge/nonce、canonical CBOR、签名 hex/base64url，以及 high-S、DER 70B、r=0、s=0、r≥n、s≥n 拒绝样例）；内核与服务端测试共用该路径，本次不变。
-- `check:contracts`：校验 version 10、commands 61、events 14、error codes 23、ws close codes 10（`contract_dump` 含新命令）；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
+- `check:contracts`：校验 version 10、commands 61、events 14、error codes 23、ws close codes 10（`contract_dump` 含新命令）；以上为 2026-12-21 v10 当时门禁快照（旧记 commands 61 为未同步快照，实际 v10 为 65；当前基线为 v11 / 66）；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
 - 服务端新增/更新用例（Stage 1 落地）：状态端点凭据/404/400/429/no-store、alreadyAccepted 返回 nonce、租约并发/条件终态、R2 批量失败重试、取消 7 天按龄转 failed（超 7 天仍 active）、补扫/残留校验、pending 期间登录/刷新/鉴权/WS/会员/ASSN/push 拦截，以及 `done` 后同助记词重建账号。

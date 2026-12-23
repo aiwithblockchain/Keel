@@ -5,11 +5,13 @@
 //! UNUserNotificationCenter delegate, the in-memory APNs token and the
 //! permission/registration primitives; this module forwards its three signals:
 //!
-//! * wake -> `push-wake` with the frozen empty payload `{}`. A cold-start wake
-//!   is buffered until the WebView page is ready (`on_page_ready`); later
-//!   flush calls are gated on that readiness, and `on_page_unload` clears it
-//!   for a WebView reload so no wake is consumed before the page/JS listeners
-//!   can observe it. Notification payloads are never read.
+//! * wake -> `push-wake` with an optional canonical message id (empty `{}`
+//!   when absent). A cold-start wake is buffered until the WebView page is
+//!   ready (`on_page_ready`); later flush calls are gated on that readiness,
+//!   and `on_page_unload` clears it for a WebView reload so no wake is consumed
+//!   before the page/JS listeners can observe it. Only the notification's
+//!   `mid` hint is read; content and other userInfo fields are never read or
+//!   logged.
 //! * APNs token refreshed -> the registered shell observer (the core's
 //!   `on_push_token_refreshed` sync trigger). The token bytes stay in Rust /
 //!   Objective-C and never cross into JS or logs.
@@ -19,21 +21,33 @@
 //!   permission loss is unregistered even when the refresh callback lands
 //!   after DidBecomeActive already ran.
 
+use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use keel_contracts::events::{PushWakePayload, PUSH_WAKE_EVENT};
+use keel_contracts::messaging::is_valid_message_id;
 use tauri::{AppHandle, Emitter};
 
 #[cfg(target_os = "ios")]
 mod native {
+    use std::ffi::c_char;
+
     extern "C" {
         fn keel_push_install_delegate();
         fn keel_push_install_app_delegate_methods();
-        fn keel_push_set_wake_handler(handler: Option<extern "C" fn()>);
+        fn keel_push_set_wake_handler(handler: Option<extern "C" fn(*const c_char)>);
         fn keel_push_set_token_handler(handler: Option<extern "C" fn()>);
         fn keel_push_set_permission_handler(handler: Option<extern "C" fn()>);
         fn keel_push_refresh_permission();
+        fn keel_push_delivered_clear_generation() -> u64;
+        fn keel_push_update_delivered_clear(
+            app_active: bool,
+            unlocked: bool,
+            gate_ready: bool,
+            generation: u64,
+        ) -> bool;
+        fn keel_push_rearm_delivered_clear();
     }
 
     pub(super) fn install_delegate() {
@@ -46,7 +60,7 @@ mod native {
         unsafe { keel_push_install_app_delegate_methods() }
     }
 
-    pub(super) fn set_wake_handler(handler: Option<extern "C" fn()>) {
+    pub(super) fn set_wake_handler(handler: Option<extern "C" fn(*const c_char)>) {
         // SAFETY: the handler is a 'static Rust function pointer.
         unsafe { keel_push_set_wake_handler(handler) }
     }
@@ -66,22 +80,60 @@ mod native {
         // pointers and never blocks.
         unsafe { keel_push_refresh_permission() }
     }
+
+    pub(super) fn delivered_clear_generation() -> u64 {
+        // SAFETY: plain C latch read; synchronized in the native bridge.
+        unsafe { keel_push_delivered_clear_generation() }
+    }
+
+    pub(super) fn update_delivered_clear(
+        app_active: bool,
+        unlocked: bool,
+        gate_ready: bool,
+        generation: u64,
+    ) -> bool {
+        // SAFETY: plain C latch update; the native side synchronizes the state
+        // and dispatches the actual clear to the main queue.
+        unsafe {
+            keel_push_update_delivered_clear(app_active, unlocked, gate_ready, generation)
+        }
+    }
+
+    pub(super) fn rearm_delivered_clear() {
+        // SAFETY: plain C latch reset; no pointers or UI work.
+        unsafe { keel_push_rearm_delivered_clear() }
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
 mod native {
+    use std::ffi::c_char;
+
     pub(super) fn install_delegate() {}
     pub(super) fn install_app_delegate_methods() {}
-    pub(super) fn set_wake_handler(_handler: Option<extern "C" fn()>) {}
+    pub(super) fn set_wake_handler(_handler: Option<extern "C" fn(*const c_char)>) {}
     pub(super) fn set_token_handler(_handler: Option<extern "C" fn()>) {}
     pub(super) fn set_permission_handler(_handler: Option<extern "C" fn()>) {}
     pub(super) fn refresh_permission() {}
+    pub(super) fn delivered_clear_generation() -> u64 {
+        0
+    }
+    pub(super) fn update_delivered_clear(
+        _app_active: bool,
+        _unlocked: bool,
+        _gate_ready: bool,
+        _generation: u64,
+    ) -> bool {
+        false
+    }
+    pub(super) fn rearm_delivered_clear() {}
 }
 
 struct WakeState {
     page_ready: bool,
     consumer_ready: bool,
     pending_wake: bool,
+    pending_message_id: Option<String>,
 }
 
 impl WakeState {
@@ -90,6 +142,7 @@ impl WakeState {
             page_ready: false,
             consumer_ready: false,
             pending_wake: false,
+            pending_message_id: None,
         }
     }
 
@@ -98,31 +151,36 @@ impl WakeState {
         self.consumer_ready = false;
     }
 
-    fn on_page_ready(&mut self) -> bool {
+    fn on_page_ready(&mut self) -> Option<Option<String>> {
         self.page_ready = true;
         self.take_ready_wake()
     }
 
-    fn on_consumer_ready(&mut self) -> bool {
+    fn on_consumer_ready(&mut self) -> Option<Option<String>> {
         self.consumer_ready = true;
         self.take_ready_wake()
     }
 
-    fn wake(&mut self, can_emit: bool) -> bool {
+    fn wake(&mut self, can_emit: bool, message_id: Option<String>) -> Option<Option<String>> {
         if can_emit && self.page_ready && self.consumer_ready {
             self.pending_wake = false;
-            true
+            let pending_message_id = self.pending_message_id.take();
+            Some(message_id.or(pending_message_id))
         } else {
             self.pending_wake = true;
-            false
+            if message_id.is_some() {
+                self.pending_message_id = message_id;
+            }
+            None
         }
     }
 
-    fn take_ready_wake(&mut self) -> bool {
-        if self.page_ready && self.consumer_ready {
-            std::mem::replace(&mut self.pending_wake, false)
+    fn take_ready_wake(&mut self) -> Option<Option<String>> {
+        if self.page_ready && self.consumer_ready && self.pending_wake {
+            self.pending_wake = false;
+            Some(self.pending_message_id.take())
         } else {
-            false
+            None
         }
     }
 }
@@ -141,8 +199,18 @@ fn lock_wake() -> std::sync::MutexGuard<'static, WakeState> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn emit_wake(app: &AppHandle) {
-    let _ = app.emit(PUSH_WAKE_EVENT, PushWakePayload {});
+fn emit_wake(app: &AppHandle, message_id: Option<String>) {
+    let _ = app.emit(PUSH_WAKE_EVENT, PushWakePayload { message_id });
+}
+
+fn wake_message_id_from_native(message_id: *const c_char) -> Option<String> {
+    if message_id.is_null() {
+        return None;
+    }
+    // SAFETY: the native callback contract guarantees either NULL or a
+    // NUL-terminated string that stays valid while the callback runs.
+    let text = unsafe { CStr::from_ptr(message_id) }.to_str().ok()?;
+    is_valid_message_id(text).then(|| text.to_owned())
 }
 
 /// Attaches the native push bridge to the Tauri app during `setup`.
@@ -160,6 +228,51 @@ pub(crate) fn attach(app: AppHandle) {
     native::refresh_permission();
 }
 
+/// Reads the delivered-notification clear latch generation before evaluating
+/// the gate; a rearm in between makes the later update stale and ignored.
+pub(crate) fn delivered_clear_generation() -> u64 {
+    native::delivered_clear_generation()
+}
+
+/// Updates the native delivered-notification clear latch. A ready entry
+/// (active + unlocked + gate ready) schedules one clear; staying ready does
+/// not clear again. Only a fixed event name is logged, never notification
+/// content, message ids or tokens.
+pub(crate) fn update_delivered_clear(
+    app_active: bool,
+    unlocked: bool,
+    gate_ready: bool,
+    generation: u64,
+) {
+    if native::update_delivered_clear(app_active, unlocked, gate_ready, generation) {
+        crate::log::log_line("keel-ios: push delivered clear");
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REARM_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_rearm_count_for_test() {
+    TEST_REARM_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn rearm_count_for_test() -> u64 {
+    TEST_REARM_COUNT.with(|count| count.get())
+}
+
+/// Re-arms the delivered-notification clear latch (background, lock, soft
+/// lock, erase, invalidation, successful logout) so the next ready entry
+/// clears once.
+pub(crate) fn rearm_delivered_clear() {
+    #[cfg(test)]
+    TEST_REARM_COUNT.with(|count| count.set(count.get() + 1));
+    native::rearm_delivered_clear();
+}
+
 /// Called when a new WebView page load starts / the page reloads: subsequent
 /// wakes buffer again until the new page is ready and its JS listeners report
 /// ready through `on_consumer_ready`.
@@ -171,18 +284,16 @@ pub(crate) fn on_page_unload() {
 /// cold-start wake stays buffered until `on_consumer_ready` confirms the JS
 /// `push-wake` bridge listener is attached.
 pub(crate) fn on_page_ready(app: &AppHandle) {
-    let should_emit = lock_wake().on_page_ready();
-    if should_emit {
-        emit_wake(app);
+    if let Some(message_id) = lock_wake().on_page_ready() {
+        emit_wake(app, message_id);
     }
 }
 
 /// Called once JS has finished subscribing its event bridge (`core_init`):
 /// makes wake delivery immediate and flushes any buffered cold-start wake.
 pub(crate) fn on_consumer_ready(app: &AppHandle) {
-    let should_emit = lock_wake().on_consumer_ready();
-    if should_emit {
-        emit_wake(app);
+    if let Some(message_id) = lock_wake().on_consumer_ready() {
+        emit_wake(app, message_id);
     }
 }
 
@@ -251,16 +362,17 @@ pub(crate) fn set_permission_change_hook(hook: Option<PermissionHook>) {
     replay_pending_permission_change(current.as_ref(), &PENDING_PERMISSION_CHANGE);
 }
 
-extern "C" fn on_native_wake() {
+extern "C" fn on_native_wake(message_id: *const c_char) {
+    let message_id = wake_message_id_from_native(message_id);
     // One mutex serializes pending/ready transitions (including reload reset)
     // so a wake cannot be stranded or consumed twice by a concurrent flush.
-    let emit_now = {
+    let ready = {
         let mut state = lock_wake();
-        state.wake(APP.get().is_some())
+        state.wake(APP.get().is_some(), message_id)
     };
-    if emit_now {
+    if let Some(message_id) = ready {
         if let Some(app) = APP.get() {
-            emit_wake(app);
+            emit_wake(app, message_id);
         }
     }
 }
@@ -283,32 +395,54 @@ extern "C" fn on_native_permission_changed() {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CString;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
+    const VALID_MID: &str = "QkJCQkJCQkJCQkJCQkJCQg";
+    const OTHER_MID: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+
     #[test]
     fn wake_buffers_until_page_and_js_consumer_are_ready() {
         let mut state = WakeState::new();
-        assert!(!state.wake(true), "no page yet: must buffer");
-        assert!(!state.on_page_ready(), "page ready alone must not flush");
-        assert!(
-            state.on_consumer_ready(),
-            "both gates open: buffered wake flushes"
+        assert_eq!(
+            state.wake(true, Some(VALID_MID.to_string())),
+            None,
+            "no page yet: must buffer"
         );
-        assert!(!state.take_ready_wake(), "flushed exactly once");
+        assert_eq!(
+            state.on_page_ready(),
+            None,
+            "page ready alone must not flush"
+        );
+        assert_eq!(
+            state.on_consumer_ready(),
+            Some(Some(VALID_MID.to_string())),
+            "both gates open: buffered wake flushes with its message id"
+        );
+        assert_eq!(state.take_ready_wake(), None, "flushed exactly once");
     }
 
     #[test]
     fn wake_flushes_once_when_both_gates_open() {
         let mut state = WakeState::new();
-        assert!(!state.wake(true));
-        assert!(!state.on_page_ready());
-        assert!(state.on_consumer_ready(), "buffered wake flushes once");
-        assert!(!state.take_ready_wake(), "no duplicate flush");
-        assert!(state.wake(true), "immediate wake once ready");
-        assert!(
-            !state.take_ready_wake(),
+        assert_eq!(state.wake(true, None), None);
+        assert_eq!(state.on_page_ready(), None);
+        assert_eq!(
+            state.on_consumer_ready(),
+            Some(None),
+            "buffered wake flushes once without a message id"
+        );
+        assert_eq!(state.take_ready_wake(), None, "no duplicate flush");
+        assert_eq!(
+            state.wake(true, None),
+            Some(None),
+            "immediate wake once ready"
+        );
+        assert_eq!(
+            state.take_ready_wake(),
+            None,
             "immediate wake left nothing pending"
         );
     }
@@ -316,22 +450,105 @@ mod tests {
     #[test]
     fn reload_resets_both_gates_and_buffers_again() {
         let mut state = WakeState::new();
-        assert!(!state.wake(false));
-        assert!(!state.on_page_ready());
-        assert!(state.on_consumer_ready());
+        assert_eq!(state.wake(false, Some(VALID_MID.to_string())), None);
+        assert_eq!(state.on_page_ready(), None);
+        assert_eq!(state.on_consumer_ready(), Some(Some(VALID_MID.to_string())));
         state.on_unload();
-        assert!(!state.wake(true), "reloaded page must buffer again");
-        assert!(!state.on_page_ready());
-        assert!(state.on_consumer_ready(), "new core_init flushes the wake");
+        assert_eq!(
+            state.wake(true, Some(OTHER_MID.to_string())),
+            None,
+            "reloaded page must buffer again"
+        );
+        assert_eq!(state.on_page_ready(), None);
+        assert_eq!(
+            state.on_consumer_ready(),
+            Some(Some(OTHER_MID.to_string())),
+            "new core_init flushes the wake"
+        );
     }
 
     #[test]
     fn page_ready_after_consumer_flushes_only_with_buffered_wake() {
         let mut state = WakeState::new();
-        assert!(!state.on_consumer_ready());
-        assert!(!state.on_page_ready(), "no buffered wake to flush");
-        assert!(!state.wake(false), "no app handle yet: buffer");
-        assert!(state.wake(true), "ready pair emits immediately");
+        assert_eq!(state.on_consumer_ready(), None);
+        assert_eq!(state.on_page_ready(), None, "no buffered wake to flush");
+        assert_eq!(state.wake(false, None), None, "no app handle yet: buffer");
+        assert_eq!(
+            state.wake(true, None),
+            Some(None),
+            "ready pair emits immediately"
+        );
+    }
+
+    #[test]
+    fn multiple_buffered_wakes_keep_latest_valid_message_id() {
+        let mut state = WakeState::new();
+        assert_eq!(state.wake(true, Some(VALID_MID.to_string())), None);
+        assert_eq!(state.wake(true, Some(OTHER_MID.to_string())), None);
+        assert_eq!(state.wake(true, None), None);
+        assert_eq!(state.on_page_ready(), None);
+        assert_eq!(
+            state.on_consumer_ready(),
+            Some(Some(OTHER_MID.to_string())),
+            "latest valid id wins and a later id-less wake keeps it"
+        );
+        assert_eq!(state.take_ready_wake(), None);
+    }
+
+    #[test]
+    fn late_ready_wake_keeps_a_previously_buffered_message_id() {
+        let mut state = WakeState::new();
+        assert_eq!(state.on_consumer_ready(), None);
+        assert_eq!(state.on_page_ready(), None);
+        assert_eq!(state.wake(false, Some(VALID_MID.to_string())), None);
+        assert_eq!(
+            state.wake(true, None),
+            Some(Some(VALID_MID.to_string())),
+            "a wake that becomes emittable keeps the latest buffered id"
+        );
+        assert_eq!(state.take_ready_wake(), None);
+    }
+
+    #[test]
+    fn ready_wake_without_message_id_emits_empty_payload() {
+        let mut state = WakeState::new();
+        assert_eq!(state.on_consumer_ready(), None);
+        assert_eq!(state.on_page_ready(), None);
+        assert_eq!(state.wake(true, None), Some(None));
+        assert_eq!(state.take_ready_wake(), None);
+        assert_eq!(
+            serde_json::to_string(&PushWakePayload { message_id: None }).unwrap(),
+            "{}"
+        );
+        assert_eq!(
+            serde_json::to_string(&PushWakePayload {
+                message_id: Some(VALID_MID.to_string()),
+            })
+            .unwrap(),
+            format!("{{\"messageId\":\"{VALID_MID}\"}}")
+        );
+    }
+
+    #[test]
+    fn native_wake_callback_parses_only_a_22_char_base64url_message_id() {
+        assert_eq!(wake_message_id_from_native(std::ptr::null()), None);
+        for raw in [
+            String::new(),
+            "short".to_string(),
+            VALID_MID[..21].to_string(),
+            format!("{VALID_MID}A"),
+            "QkJCQkJCQkJCQkJCQkJCQ!".to_string(),
+        ] {
+            let value = CString::new(raw).expect("c string");
+            assert_eq!(wake_message_id_from_native(value.as_ptr()), None);
+        }
+        let invalid_utf8 = CString::new(vec![0xFFu8, b'a']).expect("c string");
+        assert_eq!(wake_message_id_from_native(invalid_utf8.as_ptr()), None);
+        let valid = CString::new(VALID_MID).expect("c string");
+        assert_eq!(
+            wake_message_id_from_native(valid.as_ptr()),
+            Some(VALID_MID.to_string())
+        );
     }
 
     #[test]

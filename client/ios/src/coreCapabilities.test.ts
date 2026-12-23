@@ -252,3 +252,164 @@ test("accountDeleteStatus is a required no-arg member invoking account_delete_st
     }
   }
 });
+
+type TauriEventCallback = (event: unknown) => void;
+
+function installTauriEventMock() {
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const callbacks = new Map<number, TauriEventCallback>();
+  const listeners = new Map<
+    number,
+    { event: string; handler: TauriEventCallback }
+  >();
+  let nextCallbackId = 1;
+  let nextListenerId = 1;
+  const previous = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        if (command === "plugin:event|listen") {
+          const listenerId = nextListenerId++;
+          const event = String(args?.event ?? "");
+          const handler = callbacks.get(Number(args?.handler ?? 0));
+          if (handler) {
+            listeners.set(listenerId, { event, handler });
+          }
+          return listenerId;
+        }
+        if (command === "message_peer_get") {
+          return { address: "kl1peer", relation: "accepted" };
+        }
+        return null;
+      },
+      transformCallback: (callback: TauriEventCallback) => {
+        const id = nextCallbackId++;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback: () => undefined,
+      convertFileSrc: (path: string) => path,
+    },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: {
+      unregisterListener: (_event: string, listenerId: number) => {
+        listeners.delete(listenerId);
+      },
+    },
+  };
+  return {
+    calls,
+    emit(event: string, payload: unknown) {
+      for (const [id, listener] of listeners) {
+        if (listener.event === event) {
+          listener.handler({ event, id, payload });
+        }
+      }
+    },
+    restore() {
+      if (previous === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = previous;
+      }
+    },
+  };
+}
+
+test("push-wake eager bridge merges buffered payloads and replays to late subscribers", async () => {
+  const mock = installTauriEventMock();
+  try {
+    const client = createIosCoreClient();
+    try {
+      await client.whenUiEventsReady();
+      mock.emit("push-wake", { messageId: "QkJCQkJCQkJCQkJCQkJCQg" });
+      mock.emit("push-wake", { messageId: "not-a-valid-mid" });
+      mock.emit("push-wake", { messageId: "AAAAAAAAAAAAAAAAAAAAAA" });
+
+      const first: unknown[] = [];
+      const second: unknown[] = [];
+      const offFirst = client.subscribeUiEvent("push-wake", (payload) => {
+        first.push(payload);
+      });
+      const offSecond = client.subscribeUiEvent("push-wake", (payload) => {
+        second.push(payload);
+      });
+      await Promise.resolve();
+      assert.deepEqual(first, [{ messageId: "AAAAAAAAAAAAAAAAAAAAAA" }]);
+      assert.deepEqual(second, [{ messageId: "AAAAAAAAAAAAAAAAAAAAAA" }]);
+
+      const late: unknown[] = [];
+      client.subscribeUiEvent("push-wake", (payload) => {
+        late.push(payload);
+      });
+      await Promise.resolve();
+      assert.deepEqual(late, [], "a flushed wake is not replayed to later subscribers");
+
+      mock.emit("push-wake", {});
+      assert.deepEqual(first, [
+        { messageId: "AAAAAAAAAAAAAAAAAAAAAA" },
+        {},
+      ]);
+      assert.deepEqual(second, [
+        { messageId: "AAAAAAAAAAAAAAAAAAAAAA" },
+        {},
+      ]);
+      assert.deepEqual(late, [{}]);
+      offFirst();
+      offSecond();
+    } finally {
+      client.dispose();
+      await Promise.resolve();
+    }
+  } finally {
+    mock.restore();
+  }
+});
+
+test("push-wake eager bridge replays an empty payload when no valid mid is present", async () => {
+  const mock = installTauriEventMock();
+  try {
+    const client = createIosCoreClient();
+    try {
+      await client.whenUiEventsReady();
+      mock.emit("push-wake", { messageId: "invalid" });
+      const received: unknown[] = [];
+      client.subscribeUiEvent("push-wake", (payload) => {
+        received.push(payload);
+      });
+      await Promise.resolve();
+      assert.deepEqual(received, [{}]);
+    } finally {
+      client.dispose();
+      await Promise.resolve();
+    }
+  } finally {
+    mock.restore();
+  }
+});
+
+test("messagePeerGet forwards the request to message_peer_get", async () => {
+  assert.ok(
+    (IOS_CLIENT_CAPABILITIES as readonly string[]).includes("messagePeerGet"),
+    "iOS capability list must declare messagePeerGet",
+  );
+  const mock = installTauriEventMock();
+  try {
+    const client = createIosCoreClient();
+    try {
+      await client.whenUiEventsReady();
+      const request = { messageId: "QkJCQkJCQkJCQkJCQkJCQg" };
+      const response = await client.messagePeerGet(request);
+      assert.deepEqual(response, { address: "kl1peer", relation: "accepted" });
+      const call = mock.calls.find(
+        (entry) => entry.command === "message_peer_get",
+      );
+      assert.deepEqual(call?.args, { request });
+    } finally {
+      client.dispose();
+      await Promise.resolve();
+    }
+  } finally {
+    mock.restore();
+  }
+});

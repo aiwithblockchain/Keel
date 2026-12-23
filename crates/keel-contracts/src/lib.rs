@@ -27,7 +27,7 @@ pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 10;
+pub const CONTRACT_VERSION: u32 = 11;
 
 #[cfg(test)]
 mod tests {
@@ -53,12 +53,12 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 10);
+        assert_eq!(super::CONTRACT_VERSION, 11);
     }
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 65);
+        assert_eq!(COMMANDS.len(), 66);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }
@@ -410,10 +410,84 @@ mod tests {
             .unwrap(),
             json!({"reason": "screenLock"})
         );
-        assert_eq!(serde_json::to_value(PushWakePayload {}).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::to_value(PushWakePayload { message_id: None }).unwrap(),
+            json!({})
+        );
         assert_eq!(
             serde_json::to_value(SoftLockedPayload {}).unwrap(),
             json!({})
         );
+    }
+
+    #[test]
+    fn push_wake_payload_carries_only_a_canonical_message_id() {
+        let valid = "QkJCQkJCQkJCQkJCQkJCQg";
+        assert_eq!(valid.len(), 22);
+        assert_eq!(
+            serde_json::to_string(&PushWakePayload { message_id: None }).unwrap(),
+            "{}"
+        );
+        assert_eq!(
+            serde_json::to_string(&PushWakePayload {
+                message_id: Some(valid.to_string()),
+            })
+            .unwrap(),
+            format!("{{\"messageId\":\"{valid}\"}}")
+        );
+
+        let decoded: PushWakePayload = serde_json::from_value(json!({"messageId": valid})).unwrap();
+        assert_eq!(decoded.message_id.as_deref(), Some(valid));
+
+        let absent: PushWakePayload = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(absent.message_id, None);
+        assert_eq!(serde_json::to_string(&absent).unwrap(), "{}");
+
+        let mut invalid_values = vec![
+            String::new(),
+            "short".to_string(),
+            valid[..21].to_string(),
+            format!("{valid}A"),
+            "QkJCQkJCQkJCQkJCQkJCQ!".to_string(),
+            "QkJCQkJCQkJCQkJCQkJCQ".to_string(),
+        ];
+        invalid_values.push("!".repeat(22));
+        for invalid in invalid_values {
+            assert_eq!(
+                serde_json::to_value(PushWakePayload {
+                    message_id: Some(invalid.clone()),
+                })
+                .unwrap(),
+                json!({}),
+                "invalid value must serialize as absent: {invalid}"
+            );
+            let decoded: PushWakePayload =
+                serde_json::from_value(json!({"messageId": invalid})).unwrap();
+            assert_eq!(
+                decoded.message_id, None,
+                "invalid value must decode as absent"
+            );
+        }
+
+        for invalid in [
+            json!(123),
+            json!(true),
+            json!(null),
+            json!(["x"]),
+            json!({"x": 1}),
+        ] {
+            let decoded: PushWakePayload =
+                serde_json::from_value(json!({"messageId": invalid})).unwrap();
+            assert_eq!(decoded.message_id, None);
+        }
+
+        let debug = format!(
+            "{:?}",
+            PushWakePayload {
+                message_id: Some(valid.to_string()),
+            }
+        );
+        assert!(!debug.contains(valid));
+        assert!(debug.contains("<redacted>"));
     }
 }
