@@ -23,6 +23,7 @@ import {
   textByteLength,
 } from "./chatText.ts";
 import type { Strings } from "./i18n.ts";
+import { BackIcon } from "./NavIcons.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { scanEntryAvailable } from "./scan.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -494,9 +495,10 @@ export function NewChatScreen({
           className="icon-btn"
           type="button"
           aria-label={t.back}
+          data-native-action="back"
           onClick={() => handleBack()}
         >
-          ←
+          <BackIcon />
         </button>
         <h1>{t.newChat.title}</h1>
       </div>

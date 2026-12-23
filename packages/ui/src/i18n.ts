@@ -2249,13 +2249,13 @@ const zhHans: Strings = {
     exportDelete: "导出并删除身份",
   },
   lock: {
-    title: "已锁定",
-    timeoutLede: "因长时间未活动已锁定。输入密码以继续。",
-    defaultLede: "Keel 已锁定。输入密码以继续。",
+    title: "Keel已被锁定",
+    timeoutLede: "输入密码以继续",
+    defaultLede: "输入密码以继续",
     bioInvalidated:
       "生物识别登录已被重置。请用密码解锁，然后在设置中重新开启。",
     passwordLabel: "密码",
-    passwordPlaceholder: "密码",
+    passwordPlaceholder: "请输入密码",
     unlock: "解锁",
     unlocking: "解锁中…",
     usePassword: "使用密码",

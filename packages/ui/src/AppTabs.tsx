@@ -28,6 +28,7 @@ import {
 } from "./backRouter.ts";
 import { ChatScreen } from "./ChatScreen.tsx";
 import { ChatsScreen } from "./ChatsScreen.tsx";
+import { NewChatIcon } from "./NewChatIcon.tsx";
 import { displayAddress } from "./chats.ts";
 import {
   edgeSwipeRouteCovered,
@@ -1019,9 +1020,7 @@ export function AppTabs({
           aria-label={t.chats.newChat}
           onClick={openNewChat}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
+          <NewChatIcon />
           <span>{t.chats.newChat}</span>
         </button>
       ) : null}

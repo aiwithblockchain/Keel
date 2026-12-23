@@ -17,6 +17,7 @@ import { resolveLocale } from "./i18n.ts";
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AccountPage } from "./AccountPage.tsx";
 import { AvatarImage } from "./AvatarImage.tsx";
+import { BackIcon } from "./NavIcons.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { shortAddress } from "./chats.ts";
 import { ExportSecretPage } from "./ExportSecretPage.tsx";
@@ -1867,6 +1868,7 @@ export function SettingsScreen({
               className="icon-btn"
               type="button"
               aria-label={t.back}
+              data-native-action="back"
               onClick={() => {
                 if (page === "account") {
                   // The account page closes its dialogs, the delete page or
@@ -1915,7 +1917,7 @@ export function SettingsScreen({
                 }
               }}
             >
-              ←
+              <BackIcon />
             </button>
           ) : null}
             <h1>

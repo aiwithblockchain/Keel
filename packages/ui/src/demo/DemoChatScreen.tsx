@@ -55,6 +55,7 @@ export function DemoChatScreen({
             className="icon-btn"
             type="button"
             aria-label={t.back}
+            data-native-action="back"
             onClick={() => backRef.current()}
           >
             ←

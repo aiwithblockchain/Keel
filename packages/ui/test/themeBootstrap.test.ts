@@ -175,9 +175,9 @@ test("iOS shell static items follow the automatic first-frame theme", () => {
         appearance.value === "dark",
     ),
   );
-  assert.equal(anyColor?.color?.components?.red?.toUpperCase(), "0XF4");
-  assert.equal(anyColor?.color?.components?.green?.toUpperCase(), "0XF8");
-  assert.equal(anyColor?.color?.components?.blue?.toUpperCase(), "0XF7");
+  assert.equal(anyColor?.color?.components?.red?.toUpperCase(), "0XFF");
+  assert.equal(anyColor?.color?.components?.green?.toUpperCase(), "0XFF");
+  assert.equal(anyColor?.color?.components?.blue?.toUpperCase(), "0XFF");
   assert.equal(darkColor?.color?.components?.red?.toUpperCase(), "0X0B");
   assert.equal(darkColor?.color?.components?.green?.toUpperCase(), "0X12");
   assert.equal(darkColor?.color?.components?.blue?.toUpperCase(), "0X20");

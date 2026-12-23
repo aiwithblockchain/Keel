@@ -8,7 +8,7 @@ import org.junit.Test
 
 class KeelSystemBarsTest {
     private val navy = 0xFF0B1220.toInt()
-    private val background = 0xFFF4F8F7.toInt()
+    private val background = 0xFFFFFFFF.toInt()
 
     @Test
     fun darkSurfaceSelectsLightIconsAndLightSurfaceDarkIcons() {
@@ -119,7 +119,7 @@ class KeelSystemBarsTest {
 
     @Test
     fun windowBackgroundIsNavyForDarkSurfaceAndLightForLightSurface() {
-        // dark=false always uses the fixed #F4F8F7 backdrop, even if uiMode is night.
+        // dark=false always uses the fixed #FFFFFF backdrop, even if uiMode is night.
         assertEquals(navy, systemBarBackgroundArgb(true, navy, background))
         assertEquals(background, systemBarBackgroundArgb(false, navy, background))
     }

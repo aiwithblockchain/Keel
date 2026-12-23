@@ -2,11 +2,11 @@
     <!-- Page/launch background for the DayNight day theme. Matches the shared
          UI background token so the launch window and WebView first frame have
          no colour jump; values-night/colors.xml overrides it. -->
-    <color name="keel_background">#F4F8F7</color>
+    <color name="keel_background">#FFFFFF</color>
     <!-- Fixed light-surface window backdrop for runtime system-bar sync. Never
          night-qualified: dark=false names a light effective surface even when
          the system uiMode is night. -->
-    <color name="keel_light_background">#F4F8F7</color>
+    <color name="keel_light_background">#FFFFFF</color>
     <!-- Brand navy: the fixed dark surface/scanner backdrop colour and the
          night page background. Icons and launch art keep this brand colour. -->
     <color name="keel_navy">#0B1220</color>

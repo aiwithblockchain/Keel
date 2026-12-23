@@ -178,7 +178,7 @@ class MainActivity : TauriActivity() {
    * `dark` means a dark surface behind the bars: light icons and the brand
    * navy window backdrop (#0B1220, including behind the scanner's transparent
    * WebView); `false` restores dark icons and the light window backdrop
-   * (#F4F8F7), independent of the current uiMode. Repeated identical requests
+   * (#FFFFFF), independent of the current uiMode. Repeated identical requests
    * are a no-op.
    */
   internal fun applySystemBars(dark: Boolean) {

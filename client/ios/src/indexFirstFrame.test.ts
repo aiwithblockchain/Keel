@@ -80,7 +80,7 @@ test("ios first-frame gate is enabled, ES5-compatible and inline colors follow d
   assert.match(style, /html,\s*body\s*\{\s*background:\s*#0b1220;/i);
   assert.match(
     style,
-    /html\[data-theme="light"\],\s*html\[data-theme="light"\] body\s*\{\s*background:\s*#f4f8f7;/i,
+    /html\[data-theme="light"\],\s*html\[data-theme="light"\] body\s*\{\s*background:\s*#ffffff;/i,
   );
   assert.doesNotMatch(style, /prefers-color-scheme/);
 });

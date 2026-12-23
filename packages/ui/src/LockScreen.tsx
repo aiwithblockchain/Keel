@@ -7,6 +7,10 @@ import {
 
 import type { CommandError, VaultLockReason, VaultStatus } from "@keel/contracts";
 
+import lockedIcon1x from "../assets/locked-icon/locked-icon.png";
+import lockedIcon2x from "../assets/locked-icon/locked-icon@2x.png";
+import lockedIcon3x from "../assets/locked-icon/locked-icon@3x.png";
+
 import type { Strings } from "./i18n.ts";
 import { shouldActivateOnClick } from "./clickGuard.ts";
 import {
@@ -17,6 +21,17 @@ import {
 import { usePlatform } from "./PlatformProvider.tsx";
 import { useSystemBarsSurface } from "./SystemBarsProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
+
+const LOCK_ICON = (
+  <img
+    className="lock-icon"
+    src={lockedIcon1x}
+    srcSet={`${lockedIcon1x} 1x, ${lockedIcon2x} 2x, ${lockedIcon3x} 3x`}
+    width={55}
+    height={92}
+    alt=""
+  />
+);
 
 export function LockScreen({
   core,
@@ -235,16 +250,14 @@ export function LockScreen({
 
   return (
     <div className="lock-screen">
-      <div className="lock-brand">
-        <span className="brand-mark">K</span>
-        <strong>{t.brand}</strong>
-      </div>
-
       {mode === "failed" ? (
         <>
-          <div className="lock-head">
-            <h1>{copy.lockFailedTitle}</h1>
-            <p className="lede">{copy.lockFailedLede}</p>
+          <div className="lock-top">
+            {LOCK_ICON}
+            <div className="lock-head">
+              <h1>{copy.lockFailedTitle}</h1>
+              <p className="lede">{copy.lockFailedLede}</p>
+            </div>
           </div>
           <div className="lock-main">
             {error ? <p className="lock-error">{error}</p> : null}
@@ -260,11 +273,14 @@ export function LockScreen({
         </>
       ) : mode === "soft" ? (
         <>
-          <div className="lock-head">
-            <h1>{copy.title}</h1>
-            <p className="lede">
-              {canBiometric ? copy.softLede : copy.softUnavailable}
-            </p>
+          <div className="lock-top">
+            {LOCK_ICON}
+            <div className="lock-head">
+              <h1>{copy.title}</h1>
+              <p className="lede">
+                {canBiometric ? copy.softLede : copy.softUnavailable}
+              </p>
+            </div>
           </div>
           <div className="lock-main soft">
             {canBiometric ? (
@@ -285,18 +301,23 @@ export function LockScreen({
         </>
       ) : (
         <>
-          <div className="lock-head">
-            <h1>{copy.title}</h1>
-            <p className="lede">
-              {reason === "timeout" ? copy.timeoutLede : copy.defaultLede}
-            </p>
-            {bioInvalid ? (
-              <p className="lede bio-note">{copy.bioInvalidated}</p>
-            ) : null}
+          <div className="lock-top">
+            {LOCK_ICON}
+            <div className="lock-head">
+              <h1>{copy.title}</h1>
+              <p className="lede">
+                {reason === "timeout" ? copy.timeoutLede : copy.defaultLede}
+              </p>
+              {bioInvalid ? (
+                <p className="lede bio-note">{copy.bioInvalidated}</p>
+              ) : null}
+            </div>
           </div>
           <div className="lock-main">
             <div className="field">
-              <label htmlFor="keel-lock-password">{copy.passwordLabel}</label>
+              <label className="sr-only" htmlFor="keel-lock-password">
+                {copy.passwordLabel}
+              </label>
               <input
                 id="keel-lock-password"
                 type="password"

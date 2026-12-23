@@ -74,7 +74,7 @@ class KeelScannerBackgroundRestoreTest {
     @Test
     fun themeColorWebViewBackgroundGoesTransparentForScanAndRestoresThemeColor() {
         val navy = 0xFF0B1220.toInt()
-        val lightBackground = 0xFFF4F8F7.toInt()
+        val lightBackground = 0xFFFFFFFF.toInt()
         val themeColors = listOf(
             webViewInitialBackgroundArgb(
                 requestedDark = null,

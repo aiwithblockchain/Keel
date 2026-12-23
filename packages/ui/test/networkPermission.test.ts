@@ -354,10 +354,45 @@ test("suspend pauses probes and never spends the auto marker while the guide is 
 
   machine.resume();
   await machine.start();
-  assert.equal(probes, 1);
+  assert.equal(probes, 2, "a failed automatic probe is confirmed once before prompting");
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
   assert.equal(state.spent, true);
   assert.equal(state.calls.spend, 1);
+});
+
+test("a transient automatic probe failure is confirmed without flashing the dialog", async () => {
+  const gate = deferredProbe();
+  const machine = createNetworkPermission({ probe: gate.probe });
+  const started = machine.start();
+  assert.equal(gate.calls.count, 1);
+  gate.resolve(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(gate.calls.count, 2, "the failed auto probe is confirmed");
+  assert.deepEqual(machine.getView(), { state: "probing", dialogOpen: false });
+  // A business success while the confirmation is in flight voids the attempt.
+  machine.markReady();
+  gate.resolve(false);
+  await started;
+  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
+});
+
+test("a recovered confirmation probe turns ready without ever opening the dialog", async () => {
+  let ready = 0;
+  let probes = 0;
+  const machine = createNetworkPermission({
+    probe: async () => {
+      probes += 1;
+      return probes > 1;
+    },
+    onReady: () => {
+      ready += 1;
+    },
+  });
+  await machine.start();
+  assert.equal(probes, 2);
+  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
+  assert.equal(ready, 1);
 });
 
 test("suspend invalidates an in-flight probe without publishing or spending", async () => {
@@ -385,6 +420,10 @@ test("suspend invalidates an in-flight probe without publishing or spending", as
   machine.resume();
   const next = machine.start();
   assert.equal(machine.getView().state, "probing");
+  gate.resolve(false);
+  while (gate.pending === 0) {
+    await Promise.resolve();
+  }
   gate.resolve(false);
   await next;
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });

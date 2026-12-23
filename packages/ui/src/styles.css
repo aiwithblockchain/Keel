@@ -21,6 +21,7 @@
   /* Semantic theme tokens. Dark values equal the shipped theme; legacy
      tokens above stay untouched until the phase B migration finishes. */
   --bg: #0b1220;
+  --bar-bg: #0b1220;
   --surface: rgba(233, 244, 242, 0.055);
   --surface-2: rgba(233, 244, 242, 0.095);
   --text: #e9f4f2;
@@ -63,6 +64,14 @@
   --doc-text: rgba(233, 244, 242, 0.82);
   --text-body: rgba(233, 244, 242, 0.84);
   --shadow: rgba(0, 0, 0, 0.35);
+  /* Lock screen: blurred ambient backdrop and centered unlock form. */
+  --lock-glow-1: rgba(94, 234, 212, 0.16);
+  --lock-glow-2: rgba(59, 130, 246, 0.14);
+  --lock-field-bg: rgba(233, 244, 242, 0.055);
+  --lock-placeholder: rgba(233, 244, 242, 0.4);
+  --lock-icon-filter: brightness(0) invert(1);
+  --lock-subtitle: var(--text-muted);
+  --lock-focus-ring: #54EFD1;
   /* Fixed surfaces: QR, scanner overlay and full-screen viewer never flip. */
   --qr-fg: #0B1220;
   --qr-bg: #E9F4F2;
@@ -106,7 +115,8 @@
    legacy --line/--line-strong/--danger tokens carry light values for the
    migrated core rules; fixed QR/scanner/viewer tokens never flip. */
 :root[data-theme="light"] {
-  --bg: #F4F8F7;
+  --bg: #FFFFFF;
+  --bar-bg: #FFFFFF;
   --surface: #FFFFFF;
   --surface-2: #E9F1EF;
   --text: #0B1220;
@@ -150,6 +160,13 @@
   --doc-text: #1F2A33;
   --text-body: #1F2A33;
   --shadow: rgba(11, 18, 32, 0.12);
+  --lock-glow-1: rgba(94, 234, 212, 0.26);
+  --lock-glow-2: rgba(147, 197, 253, 0.22);
+  --lock-field-bg: #EDEEEF;
+  --lock-placeholder: #B2B4BA;
+  --lock-icon-filter: none;
+  --lock-subtitle: #767A82;
+  --lock-focus-ring: #54EFD1;
   color-scheme: light;
 }
 
@@ -161,7 +178,8 @@
    color-scheme. */
 @media (prefers-color-scheme: light) {
   :root[data-appearance="on"]:not([data-theme]) {
-    --bg: #F4F8F7;
+    --bg: #FFFFFF;
+    --bar-bg: #FFFFFF;
     --surface: #FFFFFF;
     --surface-2: #E9F1EF;
     --text: #0B1220;
@@ -205,6 +223,13 @@
     --doc-text: #1F2A33;
     --text-body: #1F2A33;
     --shadow: rgba(11, 18, 32, 0.12);
+    --lock-glow-1: rgba(94, 234, 212, 0.26);
+    --lock-glow-2: rgba(147, 197, 253, 0.22);
+    --lock-field-bg: #EDEEEF;
+    --lock-placeholder: #B2B4BA;
+    --lock-icon-filter: none;
+    --lock-subtitle: #767A82;
+    --lock-focus-ring: #54EFD1;
   }
 }
 
@@ -409,6 +434,38 @@ p {
    gone. */
 html.keel-keyboard-open .keel-app {
   padding-bottom: 0;
+}
+
+/* The shell keeps the safe-area padding so content stays clear of the system
+   UI, while the white bar surface extends behind the status bar and (when the
+   mobile tab bar is visible) behind the home indicator. */
+.keel-app:has(.app-tabs) {
+  isolation: isolate;
+}
+
+.keel-app:has(.app-tabs)::before,
+.keel-app:has(.tab-panels + .tabbar)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--bar-bg);
+}
+
+.keel-app:has(.app-tabs)::before {
+  top: 0;
+  height: env(safe-area-inset-top);
+}
+
+.keel-app:has(.tab-panels + .tabbar)::after {
+  bottom: 0;
+  height: var(--keel-safe-bottom, 0px);
+}
+
+html.keel-keyboard-open .keel-app:has(.tab-panels + .tabbar)::after {
+  content: none;
 }
 
 html.keel-keyboard-open .tabbar {
@@ -909,38 +966,71 @@ html.keel-keyboard-open .content.new-chat {
   margin-top: 6px;
 }
 
+/* Lock screen: centered unlock stack over a blurred ambient backdrop. */
 .lock-screen {
+  position: relative;
+  isolation: isolate;
   flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  justify-items: center;
+  padding: 0 24px;
+  text-align: center;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.lock-screen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse 65% 45% at 18% 16%,
+      var(--lock-glow-1),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 60% 45% at 84% 80%,
+      var(--lock-glow-2),
+      transparent 70%
+    );
+  filter: blur(56px);
+}
+
+.lock-top {
+  grid-row: 1;
+  align-self: end;
   display: flex;
   flex-direction: column;
-  padding: 44px 24px 34px;
-}
-
-.lock-brand {
-  display: flex;
   align-items: center;
-  gap: 10px;
+  margin-bottom: 24px;
 }
 
-.lock-brand strong {
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.lock-head {
-  margin-top: 30px;
+.lock-icon {
+  display: block;
+  width: 55px;
+  height: 92px;
+  margin-bottom: 26px;
+  filter: var(--lock-icon-filter);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .lock-head h1 {
-  font-size: 24px;
+  font-size: 20px;
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.01em;
 }
 
 .lock-head .lede {
-  color: var(--text-muted);
-  font-size: 13px;
+  color: var(--lock-subtitle);
+  font-size: 14px;
   margin-top: 8px;
   line-height: 1.5;
 }
@@ -950,31 +1040,61 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .lock-main {
-  margin-top: auto;
+  grid-row: 2;
+  width: min(302px, 100%);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.lock-main.soft {
-  flex: 1;
-  justify-content: center;
-  margin-top: 0;
+  gap: 14px;
 }
 
 .lock-main .field {
   margin-bottom: 0;
 }
 
-/* The iOS keyboard's form-assistant bar floats over the resized webview. */
-.lock-screen:has(input:focus) .lock-main {
-  padding-bottom: 44px;
+.lock-main input {
+  height: 48px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--lock-field-bg);
+  text-align: center;
+}
+
+.lock-main input::placeholder {
+  color: var(--lock-placeholder);
+  font-size: 14px;
+  opacity: 1;
+}
+
+.lock-main input:focus {
+  box-shadow: 0 0 0 1px var(--lock-focus-ring) inset;
+}
+
+.lock-main .primary {
+  height: 48px;
+  padding: 0 16px;
+  border-radius: 6px;
+  font-size: 16px;
+}
+
+/* With the keyboard open the header flows from the top of the shortened
+   viewport so the icon and title are never clipped above the form. */
+html.keel-keyboard-open .lock-screen {
+  grid-template-rows: auto auto minmax(0, 1fr);
+  overflow-y: auto;
+}
+
+html.keel-keyboard-open .lock-top {
+  align-self: start;
+  padding-top: 16px;
+  margin-bottom: 16px;
 }
 
 .lock-error {
   font-size: 12px;
   color: var(--accent-ink);
   line-height: 1.5;
+  text-align: center;
 }
 
 /* Modal layers sit on the viewport, not the page content: sheets are mounted
@@ -1302,12 +1422,12 @@ html.keel-keyboard-open .content.new-chat {
 
 .chats-head {
   border-bottom: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--bar-bg);
 }
 
 .settings-head {
   border-bottom: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--bar-bg);
 }
 
 .chats-head h1,
@@ -1328,22 +1448,20 @@ html.keel-keyboard-open .content.new-chat {
   pointer-events: none;
 }
 
-/* Chats header primary action (§1.1.1): 32px visual, 44×44 hit area. */
+/* Chats header primary action (§1.1.1): icon-only 32px visual, 44×44 hit area. */
 .header-cta {
   position: relative;
   flex: 0 0 auto;
-  height: 32px;
-  padding: 0 11px;
-  border-radius: 10px;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 4px;
-  border: 1px solid var(--accent-ink);
-  background: var(--accent-dim);
-  color: var(--accent-ink);
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
 }
 
 .header-cta::after {
@@ -1353,13 +1471,11 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .header-cta svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   display: block;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.2;
-  stroke-linecap: round;
+  fill: currentColor;
+  stroke: none;
 }
 
 .icon-btn {
@@ -1399,6 +1515,14 @@ html.keel-keyboard-open .content.new-chat {
   border: 0;
   background: transparent;
   font-size: 22px;
+}
+
+.chats-head .icon-btn svg,
+.settings-head .icon-btn svg,
+.chat-head .icon-btn svg {
+  width: 24px;
+  height: 24px;
+  display: block;
 }
 
 /* A settings group is a card; its title sits outside (design: prototype
@@ -2583,8 +2707,23 @@ button.perm-row:focus-visible {
 }
 
 .chats-lock svg {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+}
+
+.chats-share {
+  flex: none;
+}
+
+.chats-share svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* Fail-closed lock overlay: covers the tabs and every page until a retry
@@ -2939,6 +3078,7 @@ button.perm-row:focus-visible {
   gap: 10px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
+  background: var(--bar-bg);
 }
 
 /* The title block (avatar, name, short address) centres on the header;
@@ -4439,7 +4579,7 @@ button.msg-voice-play:disabled {
   flex-direction: row;
   gap: 4px;
   border-top: 1px solid var(--line);
-  background: var(--bg);
+  background: var(--bar-bg);
   /* The shell's bottom safe area already clears the system navigation/gesture
      area, so the bar keeps only its own 5px inset here. */
   padding: 5px 0;
@@ -4598,13 +4738,11 @@ button.msg-voice-play:disabled {
   }
 
   .tabbar-new svg {
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     display: block;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 2.2;
-    stroke-linecap: round;
+    fill: currentColor;
+    stroke: none;
   }
 
   .tablist {
@@ -5195,6 +5333,7 @@ button.msg-voice-play:disabled {
   gap: 6px;
   flex: none;
   padding: 6px 12px 4px 6px;
+  background: var(--bar-bg);
 }
 
 .export-back {
@@ -5211,11 +5350,11 @@ button.msg-voice-play:disabled {
 }
 
 .export-back svg {
-  width: 21px;
-  height: 21px;
+  width: 24px;
+  height: 24px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -6859,4 +6998,92 @@ html.keel-platform-android .chats-delete-confirm {
   .chats-sheet {
     animation: none;
   }
+}
+
+/* Native iOS chrome: NativeChromeBridge toggles these classes and injects the
+   measured bar insets as CSS variables only after it has applied a state, so
+   the plain web bars stay in place whenever the bridge is absent. Content
+   scrolls under the native glass bars; the first resting row starts below the
+   measured nav bar and the last row clears the tab bar and home indicator. */
+html.keel-native-nav-visible .keel-app:has(.app-tabs) {
+  padding-top: var(--keel-native-safe-top, env(safe-area-inset-top));
+  padding-bottom: 0;
+}
+
+html.keel-native-nav-visible .keel-app:has(.app-tabs)::before,
+html.keel-native-nav-visible .keel-app:has(.app-tabs)::after {
+  content: none;
+}
+
+html.keel-native-nav-visible .chats-head,
+html.keel-native-nav-visible .settings-head,
+html.keel-native-nav-visible .chat-head,
+html.keel-native-nav-visible .export-head {
+  display: none;
+}
+
+html.keel-native-tabs-visible .tabbar {
+  display: none;
+}
+
+html.keel-native-nav-visible .keel-app:has(.app-tabs) .content {
+  padding-top: calc(
+    16px + var(--keel-native-nav-h, 0px) -
+      var(--keel-native-safe-top, env(safe-area-inset-top))
+  );
+  padding-bottom: calc(
+    24px + max(var(--keel-safe-bottom, 0px), var(--keel-native-tab-h, 0px))
+  );
+}
+
+/* The chat page's own scroll area starts below the native bar so notices
+   above the messages stay visible; the chat list and settings scrollers keep
+   their content under the glass bars. */
+html.keel-native-nav-visible .keel-app:has(.app-tabs) .chat:not(.content) {
+  padding-top: calc(
+    var(--keel-native-nav-h, 0px) -
+      var(--keel-native-safe-top, env(safe-area-inset-top))
+  );
+}
+
+/* Notices sit between the native nav bar and the page body, so the app
+   reserves the full nav bar height and the scrollers below drop the extra
+   nav-bar offset they otherwise add. */
+html.keel-native-nav-visible .keel-app:has(.app-tabs):has(> .connection-banner),
+html.keel-native-nav-visible .keel-app:has(.app-tabs):has(> .network-notice) {
+  padding-top: var(--keel-native-nav-h, 0px);
+}
+
+html.keel-native-nav-visible
+  .keel-app:has(.app-tabs):has(> .connection-banner)
+  .content,
+html.keel-native-nav-visible
+  .keel-app:has(.app-tabs):has(> .network-notice)
+  .content {
+  padding-top: 16px;
+}
+
+html.keel-native-nav-visible
+  .keel-app:has(.app-tabs):has(> .connection-banner)
+  .chat:not(.content),
+html.keel-native-nav-visible
+  .keel-app:has(.app-tabs):has(> .network-notice)
+  .chat:not(.content) {
+  padding-top: 0;
+}
+
+html.keel-native-nav-visible .keel-app:has(.app-tabs) .composer {
+  padding-bottom: calc(10px + var(--keel-safe-bottom, 0px));
+}
+
+html.keel-native-nav-visible.keel-keyboard-open
+  .keel-app:has(.app-tabs)
+  .content {
+  padding-bottom: 24px;
+}
+
+html.keel-native-nav-visible.keel-keyboard-open
+  .keel-app:has(.app-tabs)
+  .composer {
+  padding-bottom: 10px;
 }

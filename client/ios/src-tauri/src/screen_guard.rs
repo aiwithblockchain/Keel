@@ -1,15 +1,17 @@
-//! iOS screen privacy guard: an opaque cover over the whole window while the
-//! app is resigning active (app switcher snapshots) or while the screen is
-//! being captured during a mnemonic or export preview.
+//! iOS screen privacy guard: a cover over the whole window while the app is
+//! resigning active (app switcher snapshots) or while the screen is being
+//! captured during a mnemonic or export preview.
 //!
-//! Requirements: background/app-switcher snapshots must never show a frame of
-//! content, and a captured screen must not show a recovery phrase or exported
-//! key. Hardware screenshots cannot be intercepted on iOS, so no post-hoc
-//! detection is offered.
+//! Requirements: background/app-switcher snapshots must never show legible
+//! content (an ordinary page is covered by a heavy frosted blur), and a
+//! captured screen must not show a recovery phrase or exported key. Hardware
+//! screenshots cannot be intercepted on iOS, so no post-hoc detection is
+//! offered.
 //!
 //! The guard is app-wide (onboarding, locked and unlocked) and fails closed:
-//! when the cover cannot be built, the snapshot still happens without it only
-//! if UIKit itself is unusable, which is logged.
+//! secret previews and the foreground lock hold keep an opaque black cover,
+//! and when the cover cannot be built the snapshot still happens without it
+//! only if UIKit itself is unusable, which is logged.
 
 use std::sync::{Arc, OnceLock};
 
@@ -94,6 +96,15 @@ pub fn cover_visible(
     previewing: bool,
 ) -> bool {
     shielded || holding || (captured && previewing)
+}
+
+/// Whether the cover must be an opaque black sheet rather than a frost blur.
+/// The app switcher over an ordinary page gets the blurred last frame; a
+/// guarded secret preview (mnemonic or export) or the foreground lock hold
+/// never puts its content into a blur that could be reconstructed.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub fn cover_opaque(holding: bool, previewing: bool) -> bool {
+    holding || previewing
 }
 
 /// A release or fallback may clear the hold only when it still owns the
@@ -194,23 +205,33 @@ mod imp {
 
     use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::ProtocolObject;
+    use objc2::runtime::{AnyObject, ProtocolObject};
+    use objc2::AnyThread;
     use objc2::MainThreadMarker;
+    use objc2::MainThreadOnly;
+    use objc2_core_image::{CIContext, CIFilter, CIImage};
     use objc2_foundation::{
-        NSNotification, NSNotificationCenter, NSNotificationName, NSObjectProtocol,
-        NSOperationQueue,
+        NSNotification, NSNotificationCenter, NSNotificationName, NSNumber,
+        NSObjectNSKeyValueCoding, NSObjectProtocol, NSOperationQueue, NSString,
     };
     use objc2_ui_kit::{
         UIApplication, UIApplicationDidBecomeActiveNotification,
-        UIApplicationWillResignActiveNotification, UIColor, UIScreen,
-        UIScreenCapturedDidChangeNotification, UIView, UIViewAutoresizing, UIWindow,
+        UIApplicationWillResignActiveNotification, UIColor, UIGraphicsImageRenderer,
+        UIGraphicsImageRendererContext, UIGraphicsImageRendererFormat, UIImage, UIImageView,
+        UIScreen, UIScreenCapturedDidChangeNotification, UIView, UIViewAutoresizing,
+        UIViewContentMode, UIWindow,
     };
 
     use super::{
-        arm_hold, cover_visible, hold_id_of, previewing, probe_ready, settle_keep,
+        arm_hold, cover_opaque, cover_visible, hold_id_of, previewing, probe_ready, settle_keep,
         settle_release, HOLD_ID_MASK,
     };
     use crate::log::log_line;
+
+    struct Cover {
+        view: Retained<UIView>,
+        opaque: bool,
+    }
 
     thread_local! {
         /// Tokens returned by `addObserverForName:...`; retaining them keeps the
@@ -218,7 +239,7 @@ mod imp {
         static OBSERVERS: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
             const { RefCell::new(Vec::new()) };
         /// The cover currently attached to the window, if any.
-        static COVER: RefCell<Option<Retained<UIView>>> = const { RefCell::new(None) };
+        static COVER: RefCell<Option<Cover>> = const { RefCell::new(None) };
         /// Set between will-resign-active and did-become-active.
         static SHIELDED: Cell<bool> = const { Cell::new(false) };
         /// Last evaluated cover visibility, so only transitions are logged.
@@ -461,17 +482,20 @@ mod imp {
         if CAPTURED.replace(captured) != captured {
             log_line(&format!("keel: screen capture state changed to {captured}"));
         }
-        let visible = cover_visible(shielded, holding, captured, previewing());
+        let previewing = previewing();
+        let visible = cover_visible(shielded, holding, captured, previewing);
+        let opaque = cover_opaque(holding, previewing);
         // Transition-only log; carries no content and is the evidence used by
         // simulator acceptance when the app switcher cannot be captured.
         if VISIBLE.replace(visible) != visible {
             log_line(&format!(
-                "keel: screen cover {} (shielded={shielded}, holding={holding}, captured={captured})",
-                if visible { "shown" } else { "removed" }
+                "keel: screen cover {} (shielded={shielded}, holding={holding}, captured={captured}, style={})",
+                if visible { "shown" } else { "removed" },
+                if opaque { "opaque" } else { "blur" }
             ));
         }
         if visible {
-            show(mtm);
+            show(mtm, opaque);
         } else {
             hide();
         }
@@ -481,56 +505,132 @@ mod imp {
     // shell never adopts scenes and the deprecated call still returns the app
     // window; switching would require carrying a UIWindowSceneRef through setup.
     #[allow(deprecated)]
-    fn show(mtm: MainThreadMarker) {
-        COVER.with(|cover| {
-            if cover.borrow().is_some() {
-                return;
-            }
-            let app = UIApplication::sharedApplication(mtm);
-            let windows = app.windows();
-            // The key window holds the webview; `UIApplication.windows` has no
-            // documented order, so fall back to the largest window when no
-            // window reports itself as key.
-            let mut chosen: Option<Retained<UIWindow>> =
-                windows.iter().find(|window| window.isKeyWindow());
-            if chosen.is_none() {
-                let mut largest: Option<Retained<UIWindow>> = None;
-                let mut largest_area = 0.0;
-                for window in windows.iter() {
-                    let size = window.bounds().size;
-                    let area = size.width * size.height;
-                    if largest.is_none() || area > largest_area {
-                        largest = Some(window);
-                        largest_area = area;
-                    }
+    fn show(mtm: MainThreadMarker, opaque: bool) {
+        let current = COVER.with(|cover| cover.borrow().as_ref().map(|cover| cover.opaque));
+        if current == Some(opaque) {
+            return;
+        }
+        if current.is_some() {
+            COVER.with(|cover| {
+                if let Some(existing) = cover.borrow_mut().take() {
+                    existing.view.removeFromSuperview();
                 }
-                chosen = largest;
+            });
+        }
+        let app = UIApplication::sharedApplication(mtm);
+        let windows = app.windows();
+        // The key window holds the webview; `UIApplication.windows` has no
+        // documented order, so fall back to the largest window when no
+        // window reports itself as key.
+        let mut chosen: Option<Retained<UIWindow>> =
+            windows.iter().find(|window| window.isKeyWindow());
+        if chosen.is_none() {
+            let mut largest: Option<Retained<UIWindow>> = None;
+            let mut largest_area = 0.0;
+            for window in windows.iter() {
+                let size = window.bounds().size;
+                let area = size.width * size.height;
+                if largest.is_none() || area > largest_area {
+                    largest = Some(window);
+                    largest_area = area;
+                }
             }
-            let Some(window) = chosen else {
-                crate::log::log_line("keel: screen guard found no window; snapshot is uncovered");
-                return;
-            };
-            let view = UIView::new(mtm);
-            view.setBackgroundColor(Some(&UIColor::blackColor()));
-            view.setOpaque(true);
-            // Swallow touches while the cover is up: a blind tap must not reach
-            // the preview page underneath.
-            view.setUserInteractionEnabled(true);
-            view.setFrame(window.bounds());
-            view.setAutoresizingMask(
-                UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
-            );
-            window.addSubview(&view);
-            *cover.borrow_mut() = Some(view);
-        });
+            chosen = largest;
+        }
+        let Some(window) = chosen else {
+            crate::log::log_line("keel: screen guard found no window; snapshot is uncovered");
+            return;
+        };
+        let view: Retained<UIView> = if opaque {
+            opaque_cover(mtm)
+        } else {
+            match blurred_cover(mtm, &window) {
+                Some(view) => view,
+                None => {
+                    log_line("keel: screen guard blur capture failed; using opaque cover");
+                    opaque_cover(mtm)
+                }
+            }
+        };
+        // Swallow touches while the cover is up: a blind tap must not reach
+        // the preview page underneath.
+        view.setUserInteractionEnabled(true);
+        view.setFrame(window.bounds());
+        view.setAutoresizingMask(
+            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+        );
+        window.addSubview(&view);
+        COVER.with(|cover| *cover.borrow_mut() = Some(Cover { view, opaque }));
     }
 
     fn hide() {
         COVER.with(|cover| {
-            if let Some(view) = cover.borrow_mut().take() {
-                view.removeFromSuperview();
+            if let Some(existing) = cover.borrow_mut().take() {
+                existing.view.removeFromSuperview();
             }
         });
+    }
+
+    fn opaque_cover(mtm: MainThreadMarker) -> Retained<UIView> {
+        let view = UIView::new(mtm);
+        view.setBackgroundColor(Some(&UIColor::blackColor()));
+        view.setOpaque(true);
+        view
+    }
+
+    /// Renders the current window at 1x, blurs it with Core Image, and returns
+    /// an image view for the cover. The system's app switcher snapshot renders
+    /// `UIVisualEffectView` backdrops as a flat material colour, so the blur
+    /// has to be baked into pixels before the snapshot is taken.
+    fn blurred_cover(
+        mtm: MainThreadMarker,
+        window: &Retained<UIWindow>,
+    ) -> Option<Retained<UIView>> {
+        let bounds = window.bounds();
+        if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+            return None;
+        }
+        let format = UIGraphicsImageRendererFormat::preferredFormat();
+        format.setOpaque(true);
+        format.setScale(1.0);
+        let renderer = UIGraphicsImageRenderer::initWithSize_format(
+            UIGraphicsImageRenderer::alloc(),
+            bounds.size,
+            &format,
+        );
+        let source_window = window.clone();
+        let draw: RcBlock<dyn Fn(NonNull<UIGraphicsImageRendererContext>)> =
+            RcBlock::new(move |_context: NonNull<UIGraphicsImageRendererContext>| {
+                // SAFETY: runs on the main thread inside the renderer's
+                // synchronous drawing pass; the window is retained.
+                let _ = source_window
+                    .drawViewHierarchyInRect_afterScreenUpdates(bounds, false);
+            });
+        // SAFETY: the renderer consumes the block synchronously before this
+        // function continues.
+        let captured = unsafe { renderer.imageWithActions(RcBlock::as_ptr(&draw)) };
+        // SAFETY: CGImage copies what it needs; the retained object is valid.
+        let cg_image = unsafe { captured.CGImage() }?;
+        // SAFETY: the Core Image objects are used on this thread only.
+        unsafe {
+            let ci_image = CIImage::imageWithCGImage(&cg_image);
+            let extent = ci_image.extent();
+            let clamped = ci_image.imageByClampingToExtent();
+            let filter = CIFilter::filterWithName(&NSString::from_str("CIGaussianBlur"))?;
+            let radius = NSNumber::numberWithDouble(16.0);
+            let image_any: &AnyObject = clamped.as_ref();
+            let radius_any: &AnyObject = radius.as_ref();
+            filter.setValue_forKey(Some(image_any), &NSString::from_str("inputImage"));
+            filter.setValue_forKey(Some(radius_any), &NSString::from_str("inputRadius"));
+            let blurred = filter.outputImage()?;
+            let cropped = blurred.imageByCroppingToRect(extent);
+            let context = CIContext::context();
+            let blurred_cg = context.createCGImage_fromRect(&cropped, extent)?;
+            let image = UIImage::imageWithCGImage(&blurred_cg);
+            let image_view = UIImageView::initWithImage(UIImageView::alloc(mtm), Some(&image));
+            image_view.setContentMode(UIViewContentMode::ScaleAspectFill);
+            Some(image_view.into_super())
+        }
     }
 }
 
@@ -558,8 +658,8 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{
-        arm_hold, cover_visible, hold_id_of, is_hold_pinned, keep_transition, may_release_hold,
-        release_transition, settle_keep, settle_release,
+        arm_hold, cover_opaque, cover_visible, hold_id_of, is_hold_pinned, keep_transition,
+        may_release_hold, release_transition, settle_keep, settle_release,
     };
 
     #[test]
@@ -587,6 +687,23 @@ mod tests {
             !cover_visible(false, false, false, true),
             "an uncaptured preview must not be covered by the capture rule"
         );
+    }
+
+    #[test]
+    fn an_ordinary_app_switcher_snapshot_is_blurred_while_secrets_stay_opaque() {
+        assert!(
+            !cover_opaque(false, false),
+            "ordinary page in the app switcher gets the blurred last frame"
+        );
+        assert!(
+            cover_opaque(true, false),
+            "foreground lock hold must stay opaque"
+        );
+        assert!(
+            cover_opaque(false, true),
+            "mnemonic/export preview must stay opaque even in the app switcher"
+        );
+        assert!(cover_opaque(true, true));
     }
 
     #[test]

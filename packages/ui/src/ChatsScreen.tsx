@@ -72,6 +72,7 @@ import {
   FoldIcon,
   PinIcon,
 } from "./ConversationActionIcons.tsx";
+import { NewChatIcon } from "./NewChatIcon.tsx";
 import {
   ConversationSwipeRow,
 } from "./ConversationSwipeRow.tsx";
@@ -1754,6 +1755,28 @@ export function ChatsScreen({
   return (
     <div className="page">
       <div className="chats-head">
+        <button
+          className="icon-btn chats-share"
+          type="button"
+          aria-label={t.chats.shareAddress}
+          data-native-action="share"
+          onClick={() => onShareAddress?.()}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            focusable="false"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M12 15V4" />
+            <path d="M8 8l4-4 4 4" />
+            <path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" />
+          </svg>
+        </button>
         <h1>{t.chats.title}</h1>
         {__KEEL_DEMO__ === true ? (
           <span className="demo-badge">{t.demo.badge}</span>
@@ -1762,6 +1785,7 @@ export function ChatsScreen({
           className="icon-btn chats-lock"
           type="button"
           aria-label={t.settings.account.lockNow}
+          data-native-action="lock"
           disabled={lockBusy}
           onClick={onLockNow}
         >
@@ -1782,12 +1806,10 @@ export function ChatsScreen({
           className="header-cta"
           type="button"
           aria-label={t.chats.newChat}
+          data-native-action="newChat"
           onClick={() => onNewChat?.()}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          <span>{t.chats.newChat}</span>
+          <NewChatIcon />
         </button>
       </div>
       <div
@@ -1970,13 +1992,6 @@ export function ChatsScreen({
                 onClick={() => onNewChat?.()}
               >
                 {t.chats.newChat}
-              </button>
-              <button
-                className="secondary empty-cta"
-                type="button"
-                onClick={() => onShareAddress?.()}
-              >
-                {t.chats.shareAddress}
               </button>
             </div>
           </div>

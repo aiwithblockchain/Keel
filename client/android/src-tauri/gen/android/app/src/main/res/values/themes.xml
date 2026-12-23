@@ -1,6 +1,6 @@
 <resources>
     <!-- DayNight launch theme: the launch window follows system uiMode
-         (keel_background is #F4F8F7 in day and #0B1220 at night) and the
+         (keel_background is #FFFFFF in day and #0B1220 at night) and the
          runtime system-bar style/background is synced by MainActivity. -->
     <style name="Theme.keel_android" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/keel_background</item>

@@ -88,7 +88,8 @@ const LEGACY_DARK_TOKENS: Record<string, string> = {
 };
 
 const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
-  "--bg": "#F4F8F7",
+  "--bg": "#FFFFFF",
+  "--bar-bg": "#FFFFFF",
   "--surface": "#FFFFFF",
   "--surface-2": "#E9F1EF",
   "--text": "#0B1220",
@@ -380,22 +381,22 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
   }
 
   // Pin the §3.2 reference pairs so a palette drift is caught immediately.
-  assert.equal(rounded(contrastIn(lightBlock, "--text", "--bg")), 17.49);
+  assert.equal(rounded(contrastIn(lightBlock, "--text", "--bg")), 18.72);
   assert.equal(rounded(contrastIn(lightBlock, "--text", "--surface")), 18.72);
-  assert.equal(rounded(contrastIn(lightBlock, "--text-muted", "--bg")), 5.98);
+  assert.equal(rounded(contrastIn(lightBlock, "--text-muted", "--bg")), 6.4);
   assert.equal(rounded(contrastIn(lightBlock, "--text-muted", "--surface")), 6.4);
-  assert.equal(rounded(contrastIn(lightBlock, "--text-faint", "--bg")), 4.92);
+  assert.equal(rounded(contrastIn(lightBlock, "--text-faint", "--bg")), 5.27);
   assert.equal(rounded(contrastIn(lightBlock, "--text-faint", "--surface")), 5.27);
   assert.equal(rounded(contrastIn(lightBlock, "--text-faint", "--surface-2")), 4.59);
-  assert.equal(rounded(contrastIn(lightBlock, "--accent-ink", "--bg")), 5.71);
+  assert.equal(rounded(contrastIn(lightBlock, "--accent-ink", "--bg")), 6.11);
   assert.equal(rounded(contrastIn(lightBlock, "--accent-ink", "--surface")), 6.11);
   assert.equal(rounded(contrastIn(lightBlock, "--accent-ink", "--accent-dim")), 5.34);
   assert.equal(rounded(contrastIn(lightBlock, "--on-accent", "--accent")), 12.66);
   assert.equal(rounded(contrastIn(lightBlock, "--on-accent", "--warn")), 10.26);
-  assert.equal(rounded(contrastIn(lightBlock, "--warn-ink", "--bg")), 5.53);
+  assert.equal(rounded(contrastIn(lightBlock, "--warn-ink", "--bg")), 5.92);
   assert.equal(rounded(contrastIn(lightBlock, "--warn-ink", "--surface")), 5.92);
   assert.equal(rounded(contrastIn(lightBlock, "--warn-ink", "--warn-dim")), 5.02);
-  assert.equal(rounded(contrastIn(lightBlock, "--danger-ink", "--bg")), 6.14);
+  assert.equal(rounded(contrastIn(lightBlock, "--danger-ink", "--bg")), 6.57);
   assert.equal(rounded(contrastIn(lightBlock, "--danger-ink", "--surface")), 6.57);
   assert.equal(rounded(contrastIn(lightBlock, "--danger-ink", "--danger-bg")), 5.75);
   assert.equal(
@@ -811,7 +812,7 @@ test("phase B1b surfaces keep their semantic mappings and fixed QR graphic", () 
     [".consent .box", /color:\s*var\(--on-accent\)/],
     [".identity-addr", /background:\s*var\(--bg\)/],
     [".identity-addr", /color:\s*var\(--text\)/],
-    [".settings-head", /background:\s*var\(--bg\)/],
+    [".settings-head", /background:\s*var\(--bar-bg\)/],
     [".switch", /border:\s*1px solid var\(--border-control\)/],
     [".switch.on", /background:\s*var\(--accent\)/],
     [".switch-knob", /background:\s*var\(--text\)/],
