@@ -49,6 +49,7 @@ import {
   shortAddress,
 } from "./chats.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
+import { BackIcon, MoreIcon } from "./NavIcons.tsx";
 import {
   PENDING_SEND_COMMIT_TIMEOUT_MS,
   sendButtonAction,
@@ -3172,9 +3173,10 @@ export function ChatScreen({
               className="icon-btn"
               type="button"
               aria-label={t.back}
+              data-native-action="back"
               onClick={() => setContactOpen(false)}
             >
-              ←
+              <BackIcon />
             </button>
             <h1>{t.profile.contactTitle}</h1>
           </div>
@@ -3225,9 +3227,10 @@ export function ChatScreen({
             className="icon-btn"
             type="button"
             aria-label={t.back}
+            data-native-action="back"
             onClick={onBack}
           >
-            ←
+            <BackIcon />
           </button>
           <div className="chat-title">
             <div className="chat-title-row">
@@ -3250,6 +3253,7 @@ export function ChatScreen({
             className="icon-btn"
             type="button"
             aria-label={t.report.headerMenuTitle}
+            data-native-action="menu"
             aria-haspopup="dialog"
             aria-expanded={headerMenu}
             onClick={() => {
@@ -3258,7 +3262,7 @@ export function ChatScreen({
               setHeaderMenu(true);
             }}
           >
-            ⋯
+            <MoreIcon />
           </button>
         </div>
 

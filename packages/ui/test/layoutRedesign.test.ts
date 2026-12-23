@@ -117,11 +117,19 @@ test("root headers carry no back arrow; Chats has title + lock + New chat", () =
   const chatsHeadEnd = chats.indexOf("</div>", chatsHeadStart);
   const chatsHead = chats.slice(chatsHeadStart, chatsHeadEnd);
   assert.match(chatsHead, /<h1>\{t\.chats\.title\}<\/h1>/);
+  assert.match(chatsHead, /className="icon-btn chats-share"/);
+  assert.match(chatsHead, /aria-label=\{t\.chats\.shareAddress\}/);
+  assert.match(chatsHead, /onClick=\{\(\) => onShareAddress\?\.\(\)\}/);
+  assert.ok(
+    chatsHead.indexOf('className="icon-btn chats-share"') <
+      chatsHead.indexOf("<h1>"),
+  );
   assert.match(chatsHead, /className="icon-btn chats-lock"/);
   assert.match(chatsHead, /aria-label=\{t\.settings\.account\.lockNow\}/);
   assert.match(chatsHead, /className="header-cta"/);
   assert.match(chatsHead, /aria-label=\{t\.chats\.newChat\}/);
-  assert.match(chatsHead, /<span>\{t\.chats\.newChat\}<\/span>/);
+  assert.match(chatsHead, /<NewChatIcon \/>/);
+  assert.ok(!chatsHead.includes("<span>{t.chats.newChat}</span>"));
   assert.ok(!chatsHead.includes("←"));
   assert.ok(!chatsHead.includes("t.back"));
 
@@ -131,7 +139,7 @@ test("root headers carry no back arrow; Chats has title + lock + New chat", () =
     settingsHeadStart,
   );
   const settingsHead = settings.slice(settingsHeadStart, settingsHeadEnd);
-  assert.match(settingsHead, /\{page !== "root" \? \([\s\S]*?←[\s\S]*?\) : null\}/);
+  assert.match(settingsHead, /\{page !== "root" \? \([\s\S]*?<BackIcon \/>[\s\S]*?\) : null\}/);
   assert.match(settingsHead, /<h1>/);
   assert.match(
     settingsHead,
@@ -145,24 +153,24 @@ test("root headers carry no back arrow; Chats has title + lock + New chat", () =
   const newHeadEnd = newChat.indexOf("</div>", newHeadStart);
   const newHead = newChat.slice(newHeadStart, newHeadEnd);
   assert.match(newHead, /aria-label=\{t\.back\}/);
-  assert.match(newHead, /←/);
+  assert.match(newHead, /<BackIcon \/>/);
   assert.match(newHead, /<h1>\{t\.newChat\.title\}<\/h1>/);
   const requestsHeadStart = requests.indexOf('<div className="chats-head">');
   const requestsHeadEnd = requests.indexOf("</div>", requestsHeadStart);
   const requestsHead = requests.slice(requestsHeadStart, requestsHeadEnd);
   assert.match(requestsHead, /aria-label=\{t\.back\}/);
-  assert.match(requestsHead, /←/);
+  assert.match(requestsHead, /<BackIcon \/>/);
   assert.match(requestsHead, /<h1>\{t\.requests\.title\}<\/h1>/);
 });
 
 test("header actions keep a 44px hit area and stable 130% text scaling", () => {
   const cta = styles.match(/\.header-cta \{[^}]*\}/);
   assert.ok(cta);
+  assert.match(cta![0], /width: 32px/);
   assert.match(cta![0], /height: 32px/);
-  assert.match(cta![0], /border: 1px solid var\(--accent-ink\)/);
-  assert.match(cta![0], /background: var\(--accent-dim\)/);
-  assert.match(cta![0], /color: var\(--accent-ink\)/);
-  assert.match(cta![0], /white-space: nowrap/);
+  assert.match(cta![0], /border: 0/);
+  assert.match(cta![0], /background: transparent/);
+  assert.match(cta![0], /color: var\(--text\)/);
   assert.match(cta![0], /flex: 0 0 auto/);
   assert.match(styles, /\.header-cta::after \{[^}]*inset: -6px/);
   assert.match(styles, /\.icon-btn \{[^}]*width: 32px;[^}]*height: 32px/);
@@ -183,12 +191,78 @@ test("header actions keep a 44px hit area and stable 130% text scaling", () => {
   assert.match(barIcon![0], /border: 0/);
   assert.match(barIcon![0], /background: transparent/);
   assert.match(barIcon![0], /font-size: 22px/);
+  const navSvg = styles.match(
+    /\.chats-head \.icon-btn svg,\s*\.settings-head \.icon-btn svg,\s*\.chat-head \.icon-btn svg \{[^}]*\}/,
+  );
+  assert.ok(navSvg);
+  assert.match(navSvg![0], /width: 24px/);
+  assert.match(navSvg![0], /height: 24px/);
+  assert.match(navSvg![0], /display: block/);
+  const navIcons = source("../src/NavIcons.tsx");
+  assert.match(navIcons, /export function BackIcon/);
+  assert.match(navIcons, /export function MoreIcon/);
+  assert.match(source("../src/ChatScreen.tsx"), /<BackIcon \/>/);
+  assert.match(source("../src/ChatScreen.tsx"), /<MoreIcon \/>/);
   const lockIcon = styles.match(/\.chats-lock svg \{[^}]*\}/);
   assert.ok(lockIcon);
-  assert.match(lockIcon![0], /width: 22px/);
-  assert.match(lockIcon![0], /height: 22px/);
+  assert.match(lockIcon![0], /width: 24px/);
+  assert.match(lockIcon![0], /height: 24px/);
+  const shareIcon = styles.match(/\.chats-share svg \{[^}]*\}/);
+  assert.ok(shareIcon);
+  assert.match(shareIcon![0], /width: 24px/);
+  assert.match(shareIcon![0], /height: 24px/);
+  assert.match(shareIcon![0], /stroke: currentColor/);
   assert.match(cta![0], /height: 32px/);
-  assert.match(styles.match(/\.header-cta svg \{[^}]*\}/)![0], /width: 16px;[^}]*height: 16px/);
+  assert.match(styles.match(/\.header-cta svg \{[^}]*\}/)![0], /width: 18px;[^}]*height: 18px/);
+});
+
+test("navigation bars and the tab bar use the white bar background in light", () => {
+  assert.match(
+    styles,
+    /\.keel-app:has\(\.app-tabs\)::before,\s*\.keel-app:has\(\.tab-panels \+ \.tabbar\)::after \{[^}]*background: var\(--bar-bg\)/,
+  );
+  const topStrip = styles.match(/\.keel-app:has\(\.app-tabs\)::before \{[^}]*\}/);
+  assert.ok(topStrip);
+  assert.match(topStrip![0], /height: env\(safe-area-inset-top\)/);
+  const bottomStrip = styles.match(
+    /\.keel-app:has\(\.tab-panels \+ \.tabbar\)::after \{[^}]*height: var\(--keel-safe-bottom, 0px\);/,
+  );
+  assert.ok(bottomStrip);
+  assert.match(
+    styles,
+    /html\.keel-keyboard-open \.keel-app:has\(\.tab-panels \+ \.tabbar\)::after \{[^}]*content: none;/,
+  );
+  for (const selector of [
+    ".chats-head",
+    ".settings-head",
+    ".chat-head",
+    ".tabbar",
+    ".export-head",
+  ]) {
+    assert.match(
+      styles,
+      new RegExp(`^\\${selector} \\{[^}]*background: var\\(--bar-bg\\);`, "m"),
+      `${selector} must use the bar background`,
+    );
+  }
+  const light = styles.match(/:root\[data-theme="light"\] \{[^}]*\}/);
+  assert.ok(light);
+  assert.match(light![0], /--bar-bg: #FFFFFF;/);
+});
+
+test("New chat uses the bubble-plus icon in the header CTA and desktop sidebar", () => {
+  const icon = source("../src/NewChatIcon.tsx");
+  assert.match(icon, /viewBox="-115 -61 792 792"/);
+  assert.match(icon, /fill="currentColor"/);
+  assert.equal((icon.match(/<path /g) ?? []).length, 2);
+  assert.match(chats, /<NewChatIcon \/>/);
+  assert.match(appTabs, /<NewChatIcon \/>/);
+  const ctaIcon = styles.match(/\.header-cta svg \{[^}]*\}/);
+  assert.ok(ctaIcon);
+  assert.match(ctaIcon![0], /fill: currentColor;[^}]*stroke: none;/);
+  const sidebarIcon = desktopCss.match(/\.tabbar-new svg \{[^}]*\}/);
+  assert.ok(sidebarIcon);
+  assert.match(sidebarIcon![0], /fill: currentColor;[^}]*stroke: none;/);
 });
 
 test("navigation bar titles center on the bar at every page level", () => {
@@ -230,7 +304,7 @@ test("navigation bar titles center on the bar at every page level", () => {
   assert.match(styles, /\.scan-top h1 \{[^}]*left: 50%;[^}]*text-align: center/);
 });
 
-test("Chats empty state offers New chat and Share your address, never address/QR", () => {
+test("Chats empty state offers New chat, never address/QR", () => {
   const emptyAt = chats.indexOf("phase === \"empty\" ? (");
   const emptyBlockStart = chats.indexOf("<div className=\"chats-empty\">", emptyAt);
   const emptyBlockEnd = chats.indexOf("phase === \"ready\" ? (", emptyBlockStart);
@@ -242,9 +316,8 @@ test("Chats empty state offers New chat and Share your address, never address/QR
   assert.match(empty, /className="primary empty-cta"/);
   assert.match(empty, /onClick=\{\(\) => onNewChat\?\.\(\)\}/);
   assert.match(empty, /\{t\.chats\.newChat\}/);
-  assert.match(empty, /className="secondary empty-cta"/);
-  assert.match(empty, /onClick=\{\(\) => onShareAddress\?\.\(\)\}/);
-  assert.match(empty, /\{t\.chats\.shareAddress\}/);
+  assert.ok(!empty.includes("secondary empty-cta"));
+  assert.ok(!empty.includes("t.chats.shareAddress"));
   assert.ok(!empty.includes("displayAddress"));
   assert.ok(!empty.includes("qrTitle"));
   assert.ok(!empty.includes("addressGroup"));

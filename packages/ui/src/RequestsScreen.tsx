@@ -9,6 +9,7 @@ import {
   shortAddress,
 } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
+import { BackIcon } from "./NavIcons.tsx";
 import { useDialogFocus } from "./dialogFocus.ts";
 import {
   markNetworkReady,
@@ -510,10 +511,11 @@ export function RequestsScreen({
           className="icon-btn"
           type="button"
           aria-label={t.back}
+          data-native-action="back"
           ref={backRef}
           onClick={onBack}
         >
-          ←
+          <BackIcon />
         </button>
         <h1>{t.requests.title}</h1>
       </div>

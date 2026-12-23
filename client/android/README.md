@@ -78,10 +78,10 @@
 
 - 外观开关已翻转开启，四处开关均为 `true` 且须保持同步：`packages/ui/src/settingsSections.ts`、`packages/ui/index.html`（C4-UI 同批改）、`client/android/index.html` 首帧门控的 `APPEARANCE_SETTING_ENABLED=true`，以及 Android `res/values/bools.xml` 的 `keel_appearance_enabled=true`。
 - 当前行为：
-  - 首帧门控开启分支生效：`data-appearance="on"`，读取 localStorage `keel.theme.v1`，`system` 时用 matchMedia 解析并同步写 `data-theme`；`client/android/index.html` 内联底色默认 `#0B1220`，命中 `html[data-theme="light"]`/`html[data-theme="light"] body` 时切到 `#F4F8F7`，不残留深色根画布。关闭分支（写 `data-theme="dark"`、不写 `data-appearance`）保留供回退。
-  - `res/values/themes.xml` 与 `res/values-night/themes.xml` 使用 `Theme.Material3.DayNight.NoActionBar` + `android:windowBackground=@color/keel_background`（day `#F4F8F7` / night `#0B1220`），`windowLightStatusBar/windowLightNavigationBar` 在 values 为 `true`、values-night 为 `false`，启动窗口随系统 uiMode。
-  - `MainActivity` 在 `requestedDark == null` 时按 `keel_appearance_enabled=true` 由 uiMode 选初始样式：夜间 → dark（亮色图标 + `#0B1220` 窗口背景），日间 → light（深色图标 + `#F4F8F7` 窗口背景）。运行时 `setSystemBars({dark})` 请求（深色主题、扫码叠层、全屏查看器、锁屏覆盖等）始终优先、幂等且吞失败；`requestedDark != null` 在 Activity 重建后仍保留。
-  - 颜色资源 `keel_background`/`keel_light_background`/`keel_navy` 与 `KeelScanner` 固定深色/透明契约不变；`setSystemBars` dark=true → `#0B1220`、dark=false → `#F4F8F7`。
+  - 首帧门控开启分支生效：`data-appearance="on"`，读取 localStorage `keel.theme.v1`，`system` 时用 matchMedia 解析并同步写 `data-theme`；`client/android/index.html` 内联底色默认 `#0B1220`，命中 `html[data-theme="light"]`/`html[data-theme="light"] body` 时切到 `#FFFFFF`，不残留深色根画布。关闭分支（写 `data-theme="dark"`、不写 `data-appearance`）保留供回退。
+  - `res/values/themes.xml` 与 `res/values-night/themes.xml` 使用 `Theme.Material3.DayNight.NoActionBar` + `android:windowBackground=@color/keel_background`（day `#FFFFFF` / night `#0B1220`），`windowLightStatusBar/windowLightNavigationBar` 在 values 为 `true`、values-night 为 `false`，启动窗口随系统 uiMode。
+  - `MainActivity` 在 `requestedDark == null` 时按 `keel_appearance_enabled=true` 由 uiMode 选初始样式：夜间 → dark（亮色图标 + `#0B1220` 窗口背景），日间 → light（深色图标 + `#FFFFFF` 窗口背景）。运行时 `setSystemBars({dark})` 请求（深色主题、扫码叠层、全屏查看器、锁屏覆盖等）始终优先、幂等且吞失败；`requestedDark != null` 在 Activity 重建后仍保留。
+  - 颜色资源 `keel_background`/`keel_light_background`/`keel_navy` 与 `KeelScanner` 固定深色/透明契约不变；`setSystemBars` dark=true → `#0B1220`、dark=false → `#FFFFFF`。
 - 回退：把上述四处开关同步改回 `false`，并将 `res/values/themes.xml`、`res/values-night/themes.xml` 改回固定 `Theme.Material3.Dark.NoActionBar` + `windowBackground=@color/keel_navy` + `windowLightStatusBar/windowLightNavigationBar=false`；关闭期首帧门控固定 `data-theme="dark"` 与 `keel_appearance_enabled=false` 初始 dark 保持一致。
 
 ## 支持面

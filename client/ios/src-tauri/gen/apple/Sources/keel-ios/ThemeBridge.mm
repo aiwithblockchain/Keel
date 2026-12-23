@@ -56,9 +56,9 @@ static UIColor *KeelThemeBackgroundColor(BOOL dark) {
                                 blue:(32.0 / 255.0)
                                alpha:1.0];
     }
-    return [UIColor colorWithRed:(244.0 / 255.0)
-                           green:(248.0 / 255.0)
-                            blue:(247.0 / 255.0)
+    return [UIColor colorWithRed:(255.0 / 255.0)
+                           green:(255.0 / 255.0)
+                            blue:(255.0 / 255.0)
                            alpha:1.0];
 }
 

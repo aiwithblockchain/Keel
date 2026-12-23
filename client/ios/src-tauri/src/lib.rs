@@ -10,6 +10,7 @@ mod log;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 mod media;
 mod messaging;
+mod native_chrome;
 mod navigation_gesture;
 mod permissions;
 mod purchases;
@@ -125,6 +126,8 @@ pub fn run() {
             // Install the native WKWebView message handler used by
             // PlatformAdapter.setSystemBars (C0: no Tauri command/event).
             theme::install();
+            // Native Liquid Glass navigation/tab bars mirror the shared chrome.
+            native_chrome::install();
             Ok(())
         })
         // The shared layout pads with env(safe-area-inset-bottom), which is 0
@@ -142,10 +145,12 @@ pub fn run() {
                 // Install before the document's scripts run so the first
                 // setSystemBars post is not lost.
                 theme::install();
+                native_chrome::install();
             }
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let app = webview.app_handle().clone();
                 theme::install();
+                native_chrome::install();
                 crate::push_bridge::on_page_ready(&app);
                 if let Some(window) = app.get_webview_window(webview.label()) {
                     safe_area::apply(&window);
@@ -168,6 +173,7 @@ pub fn run() {
                 }
                 if matches!(event, tauri::WindowEvent::Focused(true)) {
                     theme::install();
+                    native_chrome::install();
                 }
             }
         });

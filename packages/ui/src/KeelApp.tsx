@@ -134,6 +134,7 @@ import { clearVoicePlayed } from "./voicePlayed.ts";
 import { useVisualViewportLayout } from "./viewport.ts";
 import { forceDarkAppearance, initTheme } from "./theme.ts";
 import { APPEARANCE_SETTING_ENABLED } from "./settingsSections.ts";
+import "./nativeChrome.ts";
 import "./styles.css";
 
 // Apply the saved/system theme before React's first render so every entry

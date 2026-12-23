@@ -1,0 +1,778 @@
+// Native iOS navigation and tab bars with the system Liquid Glass appearance.
+//
+// The shared web UI posts its derived chrome state through the WKWebView
+// script message handler `keelNativeChrome` (no new Tauri command or event).
+// The bridge mirrors that state onto a real UINavigationBar/UITabBar placed
+// over the WebView, relays native taps back through
+// `window.__keelNativeChromeAction`, and reports the measured bar insets to
+// the page as CSS variables. The web chrome is hidden only through classes
+// the bridge toggles after it has applied a state, so a missing bridge leaves
+// the plain web bars in place.
+//
+// All bar views get their own overrideUserInterfaceStyle; the root window
+// and WebView are never overridden, so `prefers-color-scheme` in the page
+// keeps following the shared theme.
+
+#import "NativeChromeBridge.h"
+
+#import <UIKit/UIKit.h>
+#import <WebKit/WebKit.h>
+#import <objc/runtime.h>
+#import <stdbool.h>
+#import <stdint.h>
+
+static NSString *const kKeelChromeHandlerName = @"keelNativeChrome";
+static char kKeelActionIDKey;
+
+static const int kKeelChromeFastRetryAttempts = 200;
+static const int64_t kKeelChromeFastRetryDelayMs = 50;
+static const int64_t kKeelChromeSlowRetryDelayMs = 500;
+
+@class KeelChromeController;
+@class KeelChromeOverlayView;
+
+static KeelChromeController *gKeelChromeController = nil;
+static KeelChromeOverlayView *gKeelChromeOverlay = nil;
+static UINavigationBar *gKeelNavBar = nil;
+static UINavigationItem *gKeelNavItem = nil;
+static UITabBar *gKeelTabBar = nil;
+static UITabBarItem *gKeelChatsItem = nil;
+static UITabBarItem *gKeelSettingsItem = nil;
+static __weak WKWebView *gKeelChromeWebView = nil;
+static BOOL gKeelNavVisible = NO;
+static BOOL gKeelTabsVisible = NO;
+static BOOL gKeelKeyboardVisible = NO;
+static BOOL gKeelChromeDark = NO;
+static NSString *gKeelLastChromeJS = @"";
+static CGFloat gKeelWebSafeTop = 0.0;
+static CGFloat gKeelWebSafeBottom = 0.0;
+static CGFloat gKeelAppliedSafeTop = 0.0;
+static BOOL gKeelChromeRetryScheduled = NO;
+static uint64_t gKeelChromeRetryToken = 0;
+static int gKeelChromeAttachAttempts = 0;
+
+static void KeelReportChrome(BOOL force);
+static void KeelLayoutChrome(void);
+static void KeelInstallAttemptOnMain(void);
+static void KeelScheduleChromeRetryOnMain(void);
+
+static UIWindow *KeelChromeMainWindow(void) {
+    UIApplication *application = [UIApplication sharedApplication];
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        UIWindow *keyWindow = windowScene.keyWindow;
+        if (keyWindow != nil) {
+            return keyWindow;
+        }
+    }
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        for (UIWindow *window in windowScene.windows) {
+            return window;
+        }
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return application.windows.firstObject;
+#pragma clang diagnostic pop
+}
+
+static void KeelCollectWebViews(UIView *view, NSMutableArray<WKWebView *> *webViews) {
+    if ([view isKindOfClass:[WKWebView class]]) {
+        [webViews addObject:(WKWebView *)view];
+    }
+    for (UIView *subview in view.subviews) {
+        KeelCollectWebViews(subview, webViews);
+    }
+}
+
+static WKWebView *KeelChromeWebView(void) {
+    if (gKeelChromeWebView != nil) {
+        return gKeelChromeWebView;
+    }
+    UIWindow *window = KeelChromeMainWindow();
+    if (window == nil) {
+        return nil;
+    }
+    UIView *root = window.rootViewController.view ?: window;
+    NSMutableArray<WKWebView *> *webViews = [NSMutableArray array];
+    KeelCollectWebViews(root, webViews);
+    WKWebView *first = webViews.firstObject;
+    gKeelChromeWebView = first;
+    return first;
+}
+
+static UIImage *KeelFirstSymbol(NSArray<NSString *> *names) {
+    if (@available(iOS 13.0, *)) {
+        for (NSString *name in names) {
+            UIImage *image = [UIImage systemImageNamed:name];
+            if (image != nil) {
+                return image;
+            }
+        }
+    }
+    return nil;
+}
+
+static UIImage *KeelActionImage(NSString *action) {
+    if ([action isEqualToString:@"back"]) {
+        return KeelFirstSymbol(@[ @"chevron.backward", @"chevron.left" ]);
+    }
+    if ([action isEqualToString:@"share"]) {
+        return KeelFirstSymbol(@[ @"square.and.arrow.up" ]);
+    }
+    if ([action isEqualToString:@"lock"]) {
+        return KeelFirstSymbol(@[ @"lock" ]);
+    }
+    if ([action isEqualToString:@"newChat"]) {
+        return KeelFirstSymbol(@[ @"plus.bubble.fill", @"plus.bubble", @"square.and.pencil" ]);
+    }
+    if ([action isEqualToString:@"menu"]) {
+        return KeelFirstSymbol(@[ @"ellipsis", @"ellipsis.circle" ]);
+    }
+    return nil;
+}
+
+static UIImage *KeelTabImage(NSString *tab, BOOL selected) {
+    if ([tab isEqualToString:@"chats"]) {
+        return KeelFirstSymbol(selected ? @[ @"bubble.left.fill", @"bubble.left" ]
+                                        : @[ @"bubble.left", @"bubble.left.fill" ]);
+    }
+    return KeelFirstSymbol(selected ? @[ @"gearshape.fill", @"gearshape" ]
+                                    : @[ @"gearshape", @"gearshape.fill" ]);
+}
+
+static BOOL KeelIsKnownAction(NSString *action) {
+    return [action isEqualToString:@"back"] ||
+           [action isEqualToString:@"share"] ||
+           [action isEqualToString:@"lock"] ||
+           [action isEqualToString:@"newChat"] ||
+           [action isEqualToString:@"menu"];
+}
+
+static NSString *KeelTrimmedString(id value, NSUInteger maxLength) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return @"";
+    }
+    NSString *text = [(NSString *)value
+        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (text.length > maxLength) {
+        text = [text substringToIndex:maxLength];
+    }
+    return text;
+}
+
+static NSArray<NSDictionary *> *KeelActionArray(id value) {
+    if (![value isKindOfClass:[NSArray class]]) {
+        return @[];
+    }
+    NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
+    for (id entry in (NSArray *)value) {
+        if (![entry isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *dict = (NSDictionary *)entry;
+        id actionValue = [dict objectForKey:@"id"];
+        if (![actionValue isKindOfClass:[NSString class]] ||
+            !KeelIsKnownAction((NSString *)actionValue)) {
+            continue;
+        }
+        if (result.count >= 4) {
+            break;
+        }
+        NSString *label = KeelTrimmedString([dict objectForKey:@"label"], 120);
+        id disabledValue = [dict objectForKey:@"disabled"];
+        BOOL disabled = [disabledValue isKindOfClass:[NSNumber class]] &&
+                        [(NSNumber *)disabledValue boolValue];
+        [result addObject:@{
+            @"id": actionValue,
+            @"label": label,
+            @"disabled": @(disabled),
+        }];
+    }
+    return result;
+}
+
+static UIColor *KeelColorFromHex(NSString *hex) {
+    if (![hex isKindOfClass:[NSString class]] || hex.length != 7 ||
+        ![hex hasPrefix:@"#"]) {
+        return nil;
+    }
+    unsigned int value = 0;
+    NSScanner *scanner = [NSScanner scannerWithString:[hex substringFromIndex:1]];
+    if (![scanner scanHexInt:&value]) {
+        return nil;
+    }
+    return [UIColor colorWithRed:((value >> 16) & 0xFF) / 255.0
+                           green:((value >> 8) & 0xFF) / 255.0
+                            blue:(value & 0xFF) / 255.0
+                           alpha:1.0];
+}
+
+static void KeelSendEvent(NSDictionary *event) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            KeelSendEvent(event);
+        });
+        return;
+    }
+    WKWebView *webView = KeelChromeWebView();
+    if (webView == nil) {
+        return;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+    if (data == nil) {
+        return;
+    }
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (json == nil) {
+        return;
+    }
+    NSString *js = [NSString
+        stringWithFormat:@"window.__keelNativeChromeAction && window.__keelNativeChromeAction(%@);",
+                         json];
+    [webView evaluateJavaScript:js completionHandler:nil];
+}
+
+@interface KeelChromeOverlayView : UIView
+@end
+
+@implementation KeelChromeOverlayView
+
+// The overlay spans the whole window so the bars can sit over scrolling
+// content; touches outside the bar views must reach the WebView below.
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self ? nil : hit;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    KeelLayoutChrome();
+}
+
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self setNeedsLayout];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [self setNeedsLayout];
+}
+
+@end
+
+@interface KeelChromeController : NSObject <WKScriptMessageHandler, UITabBarDelegate>
+- (void)createViews;
+- (void)applyStateOnMain:(NSDictionary *)state;
+@end
+
+@implementation KeelChromeController
+
+- (void)createViews {
+    gKeelChromeOverlay = [[KeelChromeOverlayView alloc] initWithFrame:CGRectZero];
+    gKeelChromeOverlay.backgroundColor = [UIColor clearColor];
+    gKeelChromeOverlay.opaque = NO;
+
+    gKeelNavBar = [[UINavigationBar alloc] initWithFrame:CGRectZero];
+    gKeelNavBar.prefersLargeTitles = NO;
+    gKeelNavBar.translucent = YES;
+    gKeelNavBar.hidden = YES;
+    gKeelNavItem = [[UINavigationItem alloc] initWithTitle:@""];
+    gKeelNavBar.items = @[ gKeelNavItem ];
+    [gKeelChromeOverlay addSubview:gKeelNavBar];
+
+    gKeelTabBar = [[UITabBar alloc] initWithFrame:CGRectZero];
+    gKeelTabBar.delegate = self;
+    gKeelTabBar.hidden = YES;
+    gKeelChatsItem =
+        [[UITabBarItem alloc] initWithTitle:@""
+                                      image:KeelTabImage(@"chats", NO)
+                              selectedImage:KeelTabImage(@"chats", YES)];
+    gKeelSettingsItem =
+        [[UITabBarItem alloc] initWithTitle:@""
+                                      image:KeelTabImage(@"settings", NO)
+                              selectedImage:KeelTabImage(@"settings", YES)];
+    gKeelTabBar.items = @[ gKeelChatsItem, gKeelSettingsItem ];
+    gKeelTabBar.selectedItem = gKeelChatsItem;
+    [gKeelChromeOverlay addSubview:gKeelTabBar];
+
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:self
+               selector:@selector(keyboardWillShow:)
+                   name:UIKeyboardWillShowNotification
+                 object:nil];
+    [center addObserver:self
+               selector:@selector(keyboardWillHide:)
+                   name:UIKeyboardWillHideNotification
+                 object:nil];
+    [center addObserver:self
+               selector:@selector(chromeLayoutNeeded:)
+                   name:UIApplicationDidBecomeActiveNotification
+                 object:nil];
+    [center addObserver:self
+               selector:@selector(chromeLayoutNeeded:)
+                   name:UIWindowDidBecomeKeyNotification
+                 object:nil];
+}
+
+- (void)chromeLayoutNeeded:(NSNotification *)note {
+    (void)note;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self chromeLayoutNeeded:nil];
+        });
+        return;
+    }
+    if (gKeelChromeOverlay != nil) {
+        [gKeelChromeOverlay setNeedsLayout];
+        [gKeelChromeOverlay layoutIfNeeded];
+    }
+    KeelReportChrome(NO);
+}
+
+- (NSArray<UIBarButtonItem *> *)barItemsForActions:(NSArray<NSDictionary *> *)actions {
+    NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray array];
+    for (NSDictionary *action in actions) {
+        NSString *actionId = [action objectForKey:@"id"];
+        UIImage *image = KeelActionImage(actionId);
+        UIBarButtonItem *item =
+            image != nil
+                ? [[UIBarButtonItem alloc] initWithImage:image
+                                                   style:UIBarButtonItemStylePlain
+                                                  target:self
+                                                  action:@selector(handleBarAction:)]
+                : [[UIBarButtonItem alloc] initWithTitle:actionId
+                                                   style:UIBarButtonItemStylePlain
+                                                  target:self
+                                                  action:@selector(handleBarAction:)];
+        NSString *label = [action objectForKey:@"label"];
+        if ([label isKindOfClass:[NSString class]] && label.length > 0) {
+            item.accessibilityLabel = label;
+        }
+        NSNumber *disabled = [action objectForKey:@"disabled"];
+        if ([disabled isKindOfClass:[NSNumber class]]) {
+            item.enabled = ![disabled boolValue];
+        }
+        objc_setAssociatedObject(item, &kKeelActionIDKey, actionId,
+                                 OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [items addObject:item];
+    }
+    return items;
+}
+
+- (void)handleBarAction:(UIBarButtonItem *)sender {
+    if (!gKeelNavVisible) {
+        return;
+    }
+    NSString *actionId = objc_getAssociatedObject(sender, &kKeelActionIDKey);
+    if (![actionId isKindOfClass:[NSString class]] ||
+        !KeelIsKnownAction(actionId)) {
+        return;
+    }
+    KeelSendEvent(@{@"type": @"action", @"id": actionId});
+}
+
+- (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
+    (void)tabBar;
+    if (!gKeelTabsVisible || gKeelKeyboardVisible) {
+        return;
+    }
+    NSString *tab = item == gKeelSettingsItem ? @"settings" : @"chats";
+    KeelSendEvent(@{@"type": @"tab", @"tab": tab});
+}
+
+- (void)keyboardWillShow:(NSNotification *)note {
+    (void)note;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self keyboardWillShow:nil];
+        });
+        return;
+    }
+    if (gKeelKeyboardVisible) {
+        return;
+    }
+    gKeelKeyboardVisible = YES;
+    if (gKeelTabBar != nil) {
+        gKeelTabBar.hidden = YES;
+    }
+    KeelReportChrome(YES);
+}
+
+- (void)keyboardWillHide:(NSNotification *)note {
+    (void)note;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self keyboardWillHide:nil];
+        });
+        return;
+    }
+    if (!gKeelKeyboardVisible) {
+        return;
+    }
+    gKeelKeyboardVisible = NO;
+    if (gKeelTabBar != nil) {
+        gKeelTabBar.hidden = !gKeelTabsVisible;
+    }
+    KeelReportChrome(YES);
+}
+
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)userContentController;
+    if (![message.name isEqualToString:kKeelChromeHandlerName]) {
+        return;
+    }
+    id body = message.body;
+    if (![body isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+    NSDictionary *state = (NSDictionary *)body;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self applyStateOnMain:state];
+        });
+        return;
+    }
+    [self applyStateOnMain:state];
+}
+
+- (void)applyStateOnMain:(NSDictionary *)state {
+    if (gKeelChromeOverlay == nil || gKeelNavBar == nil || gKeelTabBar == nil) {
+        return;
+    }
+    id darkValue = [state objectForKey:@"dark"];
+    if ([darkValue isKindOfClass:[NSNumber class]]) {
+        gKeelChromeDark = [(NSNumber *)darkValue boolValue];
+    }
+    UIUserInterfaceStyle style = gKeelChromeDark ? UIUserInterfaceStyleDark
+                                                 : UIUserInterfaceStyleLight;
+    gKeelChromeOverlay.overrideUserInterfaceStyle = style;
+    gKeelNavBar.overrideUserInterfaceStyle = style;
+    gKeelTabBar.overrideUserInterfaceStyle = style;
+
+    UIColor *tint =
+        KeelColorFromHex(KeelTrimmedString([state objectForKey:@"accent"], 7));
+    gKeelNavBar.tintColor = tint;
+    gKeelTabBar.tintColor = tint;
+
+    id insetsValue = [state objectForKey:@"insets"];
+    if ([insetsValue isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *insets = (NSDictionary *)insetsValue;
+        id topValue = [insets objectForKey:@"top"];
+        if ([topValue isKindOfClass:[NSNumber class]]) {
+            gKeelWebSafeTop = MAX(0.0, MIN(120.0, [(NSNumber *)topValue doubleValue]));
+        }
+        id bottomValue = [insets objectForKey:@"bottom"];
+        if ([bottomValue isKindOfClass:[NSNumber class]]) {
+            gKeelWebSafeBottom = MAX(0.0, MIN(80.0, [(NSNumber *)bottomValue doubleValue]));
+        }
+    }
+
+    id navValue = [state objectForKey:@"nav"];
+    NSDictionary *nav =
+        [navValue isKindOfClass:[NSDictionary class]] ? (NSDictionary *)navValue : nil;
+    id navVisibleValue = [nav objectForKey:@"visible"];
+    BOOL navVisible = [navVisibleValue isKindOfClass:[NSNumber class]] &&
+                      [(NSNumber *)navVisibleValue boolValue];
+    NSString *title = KeelTrimmedString([nav objectForKey:@"title"], 200);
+    NSString *subtitle = KeelTrimmedString([nav objectForKey:@"subtitle"], 120);
+    NSArray<UIBarButtonItem *> *leftItems =
+        [self barItemsForActions:KeelActionArray([nav objectForKey:@"left"])];
+    NSArray<UIBarButtonItem *> *rightItems =
+        [self barItemsForActions:KeelActionArray([nav objectForKey:@"right"])];
+    gKeelNavItem.title = title;
+    if (@available(iOS 26.0, *)) {
+        gKeelNavItem.subtitle = subtitle.length > 0 ? subtitle : nil;
+    }
+    gKeelNavItem.leftBarButtonItems = leftItems.count > 0 ? leftItems : nil;
+    // rightBarButtonItems places the first item at the outer right edge.
+    gKeelNavItem.rightBarButtonItems =
+        rightItems.count > 0
+            ? [[rightItems reverseObjectEnumerator] allObjects]
+            : nil;
+    gKeelNavVisible = navVisible;
+    gKeelNavBar.hidden = !navVisible;
+
+    id tabsValue = [state objectForKey:@"tabs"];
+    NSDictionary *tabs =
+        [tabsValue isKindOfClass:[NSDictionary class]] ? (NSDictionary *)tabsValue : nil;
+    id tabsVisibleValue = [tabs objectForKey:@"visible"];
+    BOOL tabsVisible = [tabsVisibleValue isKindOfClass:[NSNumber class]] &&
+                       [(NSNumber *)tabsVisibleValue boolValue];
+    NSString *active = KeelTrimmedString([tabs objectForKey:@"active"], 16);
+    NSString *badge = KeelTrimmedString([tabs objectForKey:@"badge"], 8);
+    NSString *chatsLabel = KeelTrimmedString([tabs objectForKey:@"chats"], 40);
+    NSString *settingsLabel = KeelTrimmedString([tabs objectForKey:@"settings"], 40);
+    gKeelChatsItem.title = chatsLabel;
+    gKeelSettingsItem.title = settingsLabel;
+    gKeelChatsItem.badgeValue = badge.length > 0 ? badge : nil;
+    BOOL settingsActive = [active isEqualToString:@"settings"];
+    gKeelTabBar.selectedItem = settingsActive ? gKeelSettingsItem : gKeelChatsItem;
+    gKeelTabsVisible = tabsVisible;
+    gKeelTabBar.hidden = !tabsVisible || gKeelKeyboardVisible;
+
+    [gKeelChromeOverlay setNeedsLayout];
+    [gKeelChromeOverlay layoutIfNeeded];
+    KeelReportChrome(YES);
+}
+
+@end
+
+static UIEdgeInsets KeelChromeSafeInsets(void) {
+    UIEdgeInsets insets = UIEdgeInsetsZero;
+    UIWindow *window = KeelChromeMainWindow();
+    if (window != nil) {
+        insets = window.safeAreaInsets;
+        UIView *root = window.rootViewController.view;
+        if (root != nil) {
+            UIEdgeInsets rootInsets = root.safeAreaInsets;
+            insets.top = MAX(insets.top, rootInsets.top);
+            insets.bottom = MAX(insets.bottom, rootInsets.bottom);
+            insets.left = MAX(insets.left, rootInsets.left);
+            insets.right = MAX(insets.right, rootInsets.right);
+        }
+    }
+    if (gKeelChromeOverlay != nil) {
+        UIEdgeInsets overlayInsets = gKeelChromeOverlay.safeAreaInsets;
+        insets.top = MAX(insets.top, overlayInsets.top);
+        insets.bottom = MAX(insets.bottom, overlayInsets.bottom);
+        insets.left = MAX(insets.left, overlayInsets.left);
+        insets.right = MAX(insets.right, overlayInsets.right);
+    }
+    // UIKit sometimes reports zero insets for this shell's window/view
+    // hierarchy; the page's measured env()/--keel-safe-bottom values are the
+    // authoritative fallback.
+    insets.top = MAX(insets.top, gKeelWebSafeTop);
+    insets.bottom = MAX(insets.bottom, gKeelWebSafeBottom);
+    return insets;
+}
+
+static void KeelLayoutChrome(void) {
+    if (gKeelChromeOverlay == nil || gKeelNavBar == nil || gKeelTabBar == nil) {
+        return;
+    }
+    CGFloat width = CGRectGetWidth(gKeelChromeOverlay.bounds);
+    CGFloat height = CGRectGetHeight(gKeelChromeOverlay.bounds);
+    if (width <= 0.0 || height <= 0.0) {
+        return;
+    }
+    UIEdgeInsets safe = KeelChromeSafeInsets();
+    gKeelAppliedSafeTop = safe.top;
+    // Start the system bar below the status bar so UIKit cannot place the
+    // title or items inside the status-bar band when bar safe insets are
+    // unavailable.
+    gKeelNavBar.frame = CGRectMake(0.0, safe.top, width, 44.0);
+
+    // On iOS 26+ UITabBar.sizeThatFits already reports the floating glass
+    // bar's full height including its bottom margin; adding the safe-area
+    // inset again would push it up. Older systems use the classic 49pt bar
+    // plus the home-indicator inset.
+    CGFloat tabHeight = 0.0;
+    if (@available(iOS 26.0, *)) {
+        CGSize fit = [gKeelTabBar sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
+        if (fit.height >= 40.0 && fit.height <= 140.0) {
+            tabHeight = fit.height;
+        }
+    }
+    if (tabHeight <= 0.0) {
+        tabHeight = 49.0 + safe.bottom;
+    }
+    gKeelTabBar.frame = CGRectMake(0.0, height - tabHeight, width, tabHeight);
+    KeelReportChrome(NO);
+}
+
+static void KeelReportChrome(BOOL force) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            KeelReportChrome(force);
+        });
+        return;
+    }
+    WKWebView *webView = KeelChromeWebView();
+    if (webView == nil || gKeelChromeOverlay == nil || gKeelNavBar == nil) {
+        return;
+    }
+    BOOL navVisible = gKeelNavVisible && !gKeelNavBar.hidden;
+    BOOL tabsVisible =
+        gKeelTabsVisible && !gKeelKeyboardVisible && gKeelTabBar != nil &&
+        !gKeelTabBar.hidden;
+    CGFloat navHeight = navVisible ? CGRectGetMaxY(gKeelNavBar.frame) : 0.0;
+    CGFloat tabHeight = 0.0;
+    if (tabsVisible) {
+        tabHeight =
+            MAX(0.0, CGRectGetHeight(gKeelChromeOverlay.bounds) -
+                         CGRectGetMinY(gKeelTabBar.frame));
+    }
+    NSString *js = [NSString
+        stringWithFormat:
+            @"(function(){var d=document.documentElement;if(!d){return;}"
+             "d.classList.toggle('keel-native-nav-visible',%@);"
+             "d.classList.toggle('keel-native-tabs-visible',%@);"
+             "d.style.setProperty('--keel-native-safe-top','%.1fpx');"
+             "d.style.setProperty('--keel-native-nav-h','%.1fpx');"
+             "d.style.setProperty('--keel-native-tab-h','%.1fpx');})();",
+            navVisible ? @"true" : @"false",
+            tabsVisible ? @"true" : @"false", (double)gKeelAppliedSafeTop,
+            (double)navHeight, (double)tabHeight];
+    if (!force && [js isEqualToString:gKeelLastChromeJS]) {
+        return;
+    }
+    gKeelLastChromeJS = js;
+    __weak WKWebView *weakWebView = webView;
+    [webView evaluateJavaScript:js
+              completionHandler:^(id result, NSError *error) {
+                (void)result;
+                if (error != nil && weakWebView != nil) {
+                  // The document may still be loading; retry once after a
+                  // short beat instead of leaving stale insets behind.
+                  dispatch_after(
+                      dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                      dispatch_get_main_queue(), ^{
+                        gKeelLastChromeJS = @"";
+                        KeelReportChrome(NO);
+                      });
+                }
+              }];
+}
+
+static BOOL KeelEnsureOverlayInstalledOnMain(void) {
+    UIWindow *window = KeelChromeMainWindow();
+    if (window == nil) {
+        return NO;
+    }
+    if (KeelChromeWebView() == nil) {
+        return NO;
+    }
+    if (gKeelChromeController == nil) {
+        gKeelChromeController = [[KeelChromeController alloc] init];
+    }
+    if (gKeelChromeOverlay == nil) {
+        [gKeelChromeController createViews];
+    }
+    // Host in the root view controller's view so UIKit propagates the window
+    // safe area insets to the bars (a direct window subview reported zero).
+    UIView *host = window.rootViewController.view ?: window;
+    if (gKeelChromeOverlay.superview != host) {
+        [gKeelChromeOverlay removeFromSuperview];
+        gKeelChromeOverlay.frame = host.bounds;
+        gKeelChromeOverlay.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [host addSubview:gKeelChromeOverlay];
+    }
+    [host bringSubviewToFront:gKeelChromeOverlay];
+    [gKeelChromeOverlay setNeedsLayout];
+    [gKeelChromeOverlay layoutIfNeeded];
+    return YES;
+}
+
+static BOOL KeelEnsureHandlerInstalledOnMain(void) {
+    UIWindow *window = KeelChromeMainWindow();
+    if (window == nil) {
+        return NO;
+    }
+    UIView *root = window.rootViewController.view ?: window;
+    NSMutableArray<WKWebView *> *webViews = [NSMutableArray array];
+    KeelCollectWebViews(root, webViews);
+    if (webViews.count == 0) {
+        return NO;
+    }
+    if (gKeelChromeController == nil) {
+        gKeelChromeController = [[KeelChromeController alloc] init];
+    }
+    static const void *kInstalledKey = &kInstalledKey;
+    BOOL complete = YES;
+    for (WKWebView *webView in webViews) {
+        WKUserContentController *controller = webView.configuration.userContentController;
+        if (controller == nil) {
+            complete = NO;
+            continue;
+        }
+        if (objc_getAssociatedObject(controller, kInstalledKey) != nil) {
+            continue;
+        }
+        [controller addScriptMessageHandler:gKeelChromeController
+                                       name:kKeelChromeHandlerName];
+        objc_setAssociatedObject(controller, kInstalledKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (objc_getAssociatedObject(controller, kInstalledKey) == nil) {
+            complete = NO;
+        }
+    }
+    return complete;
+}
+
+static void KeelInstallAttemptOnMain(void) {
+    if (!KeelEnsureOverlayInstalledOnMain() ||
+        !KeelEnsureHandlerInstalledOnMain()) {
+        KeelScheduleChromeRetryOnMain();
+        return;
+    }
+    WKWebView *webView = KeelChromeWebView();
+    if (webView == nil) {
+        KeelScheduleChromeRetryOnMain();
+        return;
+    }
+    [webView
+        evaluateJavaScript:
+            @"(typeof window.__keelNativeChromeAttach === 'function') ? window.__keelNativeChromeAttach() : false"
+       completionHandler:^(id result, NSError *error) {
+         BOOL attached = error == nil && [result isKindOfClass:[NSNumber class]] &&
+                         [(NSNumber *)result boolValue];
+         if (attached) {
+             gKeelChromeAttachAttempts = 0;
+             KeelReportChrome(YES);
+             return;
+         }
+         KeelScheduleChromeRetryOnMain();
+       }];
+}
+
+static void KeelScheduleChromeRetryOnMain(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            KeelScheduleChromeRetryOnMain();
+        });
+        return;
+    }
+    if (gKeelChromeRetryScheduled) {
+        return;
+    }
+    gKeelChromeRetryScheduled = YES;
+    const uint64_t token = ++gKeelChromeRetryToken;
+    const int64_t delayMs = gKeelChromeAttachAttempts < kKeelChromeFastRetryAttempts
+                                ? kKeelChromeFastRetryDelayMs
+                                : kKeelChromeSlowRetryDelayMs;
+    gKeelChromeAttachAttempts += 1;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMs * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+                     if (token != gKeelChromeRetryToken) {
+                         return;
+                     }
+                     gKeelChromeRetryScheduled = NO;
+                     KeelInstallAttemptOnMain();
+                   });
+}
+
+void keel_native_chrome_install_bridge(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            keel_native_chrome_install_bridge();
+        });
+        return;
+    }
+    // Each lifecycle call starts a fresh fast burst and invalidates any
+    // pending slow retry. Repeated calls are idempotent.
+    gKeelChromeAttachAttempts = 0;
+    gKeelChromeRetryToken += 1;
+    gKeelChromeRetryScheduled = NO;
+    KeelInstallAttemptOnMain();
+}

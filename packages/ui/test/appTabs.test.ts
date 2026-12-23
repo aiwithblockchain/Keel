@@ -239,7 +239,7 @@ test("root tabs carry no back arrow; every subpage has a real back", () => {
   assert.ok(newHeadStart >= 0 && newHeadEnd > newHeadStart);
   const newHead = newChat.slice(newHeadStart, newHeadEnd);
   assert.match(newHead, /aria-label=\{t\.back\}/);
-  assert.match(newHead, /←/);
+  assert.match(newHead, /aria-label=\{t\.back\}[\s\S]{0,120}<BackIcon \/>/);
   assert.match(newHead, /<h1>\{t\.newChat\.title\}<\/h1>/);
   assert.match(newHead, /onClick=\{\(\) => handleBack\(\)\}/);
   assert.match(newChat, /platform\.subscribeBackButton/);
@@ -256,6 +256,7 @@ test("root tabs carry no back arrow; every subpage has a real back", () => {
   assert.match(chatsHead, /aria-label=\{t\.chats\.newChat\}/);
   assert.match(chatsHead, /\{t\.chats\.newChat\}/);
   assert.ok(!chatsHead.includes("←"));
+  assert.ok(!chatsHead.includes("<BackIcon />"));
   assert.ok(!chatsHead.includes("t.back"));
 
   // Settings: the back arrow is guarded by page !== "root".
@@ -268,7 +269,7 @@ test("root tabs carry no back arrow; every subpage has a real back", () => {
   const settingsHead = settings.slice(settingsHeadStart, settingsHeadEnd);
   assert.match(
     settingsHead,
-    /\{page !== "root" \? \(\s*<button[\s\S]*?←[\s\S]*?\) : null\}/,
+    /\{page !== "root" \? \(\s*<button[\s\S]*?<BackIcon \/>[\s\S]*?\) : null\}/,
   );
 
   // Subpages keep their back arrow. The export page's back action clears the
@@ -277,7 +278,7 @@ test("root tabs carry no back arrow; every subpage has a real back", () => {
     source("../src/ChatScreen.tsx"),
     source("../src/RequestsScreen.tsx"),
   ]) {
-    assert.match(page, /aria-label=\{t\.back\}[\s\S]{0,160}←/);
+    assert.match(page, /aria-label=\{t\.back\}[\s\S]{0,160}<BackIcon \/>/);
   }
   assert.match(
     source("../src/ExportSecretPage.tsx"),
@@ -293,7 +294,8 @@ test("the chats header carries Lock now and the New chat primary action", () => 
   assert.match(chats, /className="header-cta"/);
   assert.match(chats, /aria-label=\{t\.chats\.newChat\}/);
   assert.match(chats, /onClick=\{\(\) => onNewChat\?\.\(\)\}/);
-  assert.match(chats, /<span>\{t\.chats\.newChat\}<\/span>/);
+  assert.match(chats, /<NewChatIcon \/>/);
+  assert.ok(!chats.includes("<span>{t.chats.newChat}</span>"));
   assert.match(appTabs, /onNewChat=\{\(\) => openNewChat\(\)\}/);
 });
 

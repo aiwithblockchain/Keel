@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Scheme
-   LastUpgradeVersion = "2730"
-   version = "1.3">
+   LastUpgradeVersion = "1430"
+   version = "1.7">
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES"
-      buildArchitectures = "Automatic">
+      runPostActionsOnFailure = "NO">
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"
@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "45437E788A60FDDEE0BA4CBA"
-               BuildableName = "Keel.app"
+               BuildableName = "keel-ios_iOS.app"
                BlueprintName = "keel-ios_iOS"
                ReferencedContainer = "container:keel-ios.xcodeproj">
             </BuildableReference>
@@ -27,16 +27,21 @@
       buildConfiguration = "debug"
       selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
-      shouldUseLaunchSchemeArgsEnv = "NO">
+      shouldUseLaunchSchemeArgsEnv = "NO"
+      onlyGenerateCoverageForSpecifiedTargets = "NO">
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "45437E788A60FDDEE0BA4CBA"
-            BuildableName = "Keel.app"
+            BuildableName = "keel-ios_iOS.app"
             BlueprintName = "keel-ios_iOS"
             ReferencedContainer = "container:keel-ios.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
+      <Testables>
+      </Testables>
+      <CommandLineArguments>
+      </CommandLineArguments>
       <EnvironmentVariables>
          <EnvironmentVariable
             key = "RUST_BACKTRACE"
@@ -49,8 +54,6 @@
             isEnabled = "YES">
          </EnvironmentVariable>
       </EnvironmentVariables>
-      <Testables>
-      </Testables>
    </TestAction>
    <LaunchAction
       buildConfiguration = "debug"
@@ -67,11 +70,13 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "45437E788A60FDDEE0BA4CBA"
-            BuildableName = "Keel.app"
+            BuildableName = "keel-ios_iOS.app"
             BlueprintName = "keel-ios_iOS"
             ReferencedContainer = "container:keel-ios.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <CommandLineArguments>
+      </CommandLineArguments>
       <EnvironmentVariables>
          <EnvironmentVariable
             key = "RUST_BACKTRACE"
@@ -99,11 +104,13 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "45437E788A60FDDEE0BA4CBA"
-            BuildableName = "Keel.app"
+            BuildableName = "keel-ios_iOS.app"
             BlueprintName = "keel-ios_iOS"
             ReferencedContainer = "container:keel-ios.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <CommandLineArguments>
+      </CommandLineArguments>
       <EnvironmentVariables>
          <EnvironmentVariable
             key = "RUST_BACKTRACE"

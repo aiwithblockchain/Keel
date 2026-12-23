@@ -11,7 +11,7 @@ import java.lang.ref.WeakReference
  * `dark` means the surface behind the bars is dark (dark theme or a fixed dark
  * surface such as the scanner overlay or full-screen viewer), so the shell
  * draws light icons and the #0B1220 window backdrop; `false` asks for dark
- * icons on the light #F4F8F7 window background.
+ * icons on the light #FFFFFF window background.
  */
 internal enum class SystemBarTone {
     DarkSurfaceLightIcons,

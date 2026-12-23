@@ -240,9 +240,20 @@ export function createNetworkPermission(
     publish("probing", false);
     let attempt: Promise<void> = Promise.resolve();
     attempt = (async () => {
-      const reachable = await deps.probe().catch(() => null);
+      let reachable = await deps.probe().catch(() => null);
       if (gen !== generation || suspended) {
         return;
+      }
+      if (auto && reachable === false) {
+        // One failed automatic probe can be a cold-start false negative
+        // (slow DNS/TLS or a pending wireless-data grant) that the first
+        // business success would immediately retract, flashing the dialog.
+        // Confirm before prompting; markReady during the second probe bumps
+        // the generation and voids this attempt.
+        reachable = await deps.probe().catch(() => null);
+        if (gen !== generation || suspended) {
+          return;
+        }
       }
       if (reachable === null) {
         // The probe could not answer: no conclusion, no dialog.
