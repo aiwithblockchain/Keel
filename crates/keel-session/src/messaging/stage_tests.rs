@@ -6106,8 +6106,8 @@ async fn report_peer_target_has_exactly_one_target_key() {
 }
 
 #[tokio::test]
-async fn report_unknown_or_outbound_message_is_not_found_without_a_request() {
-    let harness = harness("report-not-found", true);
+async fn report_unknown_or_outbound_message_is_invalid_input_without_a_request() {
+    let harness = harness("report-invalid", true);
     login(&harness).await;
     let before = harness.mock.requests().len();
     let error = harness
@@ -6121,7 +6121,7 @@ async fn report_unknown_or_outbound_message_is_not_found_without_a_request() {
         })
         .await
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(error.code, ErrorCode::InvalidInput);
 
     // An outbound row is not something this address received; the server
     // would reject it, so the kernel does not ask.
@@ -6149,7 +6149,7 @@ async fn report_unknown_or_outbound_message_is_not_found_without_a_request() {
         })
         .await
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(error.code, ErrorCode::InvalidInput);
     assert_eq!(
         harness.mock.requests().len(),
         before,
@@ -6158,7 +6158,7 @@ async fn report_unknown_or_outbound_message_is_not_found_without_a_request() {
 }
 
 #[tokio::test]
-async fn report_tombstoned_or_expired_uncleaned_message_is_not_found_without_a_request() {
+async fn report_tombstoned_or_expired_uncleaned_message_is_invalid_input_without_a_request() {
     let harness = harness("report-dead", true);
     let (_, peer_address) = peer();
     let expired_id = http::base64url_encode(&[0x58u8; 16]);
@@ -6205,7 +6205,7 @@ async fn report_tombstoned_or_expired_uncleaned_message_is_not_found_without_a_r
             })
             .await
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::NotFound, "{message_id} is gone");
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{message_id} is gone");
     }
     assert_eq!(
         harness.mock.requests().len(),

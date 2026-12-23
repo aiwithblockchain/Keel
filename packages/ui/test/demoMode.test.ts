@@ -240,9 +240,11 @@ test("demo restart clears the demo world and report reuses the shared sheet", ()
   // One flow, one set of copy: only the submit/block target is swapped.
   assert.match(
     sheet,
-    /demoSubmit\s*\n?\s*\?\s*await demoSubmit\(request\)\s*\n?\s*:\s*await core\.reportSubmit\(request\)/,
+    /submit: \(request\) =>\s*demoSubmit \? demoSubmit\(request\) : core\.reportSubmit\(request\)/,
   );
-  assert.match(sheet, /demoBlock\s*\n?\s*\?\s*|if \(demoBlock\)/);
+  assert.match(sheet, /const blockAdd = core\.blockAdd;/);
+  assert.match(sheet, /demoBlock\s*\?\s*async \(peer\) => \{\s*await demoBlock\(peer\);/);
+  assert.match(sheet, /await blockAdd\(\{ address: peer \}\)/);
 });
 
 test("demo copy exists in both locales", () => {

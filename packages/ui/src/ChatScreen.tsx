@@ -66,6 +66,7 @@ import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { useMenuKeyboard } from "./menuKeyboard.ts";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
+import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { MediaViewer } from "./MediaViewer.tsx";
 import { messageExpiry, type MessageExpiryEvent } from "./messageExpiry.ts";
 import { MembershipPaywall } from "./MembershipPaywall.tsx";
@@ -108,6 +109,7 @@ import {
   type WeakPromptKind,
 } from "./pushPrompt.ts";
 import { ReportSheet } from "./ReportSheet.tsx";
+import { isBlockedAddress } from "./requestsFlow.ts";
 import { reportEvidenceAvailable } from "./reportText.ts";
 import {
   createOutboxStubAdapter,
@@ -472,6 +474,11 @@ export function ChatScreen({
   const blockConfirmRef = useRef(false);
   const onPeerBlockedRef = useRef(onPeerBlocked);
   onPeerBlockedRef.current = onPeerBlocked;
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+  const blockExitHandledRef = useRef(false);
+  const reportBlockedExitRef = useRef(false);
+  const reportSubmittingRef = useRef(false);
   const messageReturnRef = useRef<HTMLElement | null>(null);
   const headerButtonRef = useRef<HTMLButtonElement | null>(null);
   const reportReturnRef = useRef<HTMLElement | null>(null);
@@ -1713,6 +1720,24 @@ export function ChatScreen({
     headerButtonRef.current?.focus();
   }
 
+  function settlePeerBlocked(exitAfterReport: boolean): void {
+    setRelation("blocked");
+    setPeerBlocked(true);
+    if (exitAfterReport) {
+      reportBlockedExitRef.current = true;
+    }
+    if (blockExitHandledRef.current) {
+      return;
+    }
+    blockExitHandledRef.current = true;
+    // The row leaves the list now, not after the next sync: the list drops
+    // it optimistically, refreshes, and a plain block returns at once.
+    onPeerBlockedRef.current?.(address);
+    if (!exitAfterReport) {
+      onBackRef.current();
+    }
+  }
+
   async function blockPeer(): Promise<void> {
     if (blockBusy || typeof core.blockAdd !== "function") {
       return;
@@ -1721,12 +1746,8 @@ export function ChatScreen({
     setBlockError("");
     try {
       await core.blockAdd({ address });
-      setPeerBlocked(true);
       setBlockConfirm(false);
-      // The row leaves the list now, not after the next sync: the list drops
-      // it optimistically, refreshes, and this chat returns at once.
-      onPeerBlockedRef.current?.(address);
-      onBackRef.current();
+      settlePeerBlocked(false);
     } catch {
       setBlockError(t.blocked.blockFailed);
     } finally {
@@ -1742,6 +1763,7 @@ export function ChatScreen({
     setBlockError("");
     try {
       const response = await core.blockRemove({ address });
+      blockExitHandledRef.current = false;
       setPeerBlocked(false);
       // The server owns the cooldown; fall back to the 24-hour copy when it
       // does not report one.
@@ -1787,11 +1809,34 @@ export function ChatScreen({
     }
   }
 
+  function handleReportBlocked(peer: string): void {
+    if (peer.toLowerCase() !== address.toLowerCase()) {
+      return;
+    }
+    settlePeerBlocked(true);
+  }
+
   function closeReport() {
+    if (reportSubmittingRef.current) {
+      return;
+    }
+    const shouldExit = reportBlockedExitRef.current;
+    reportBlockedExitRef.current = false;
     setReportTarget(null);
     setReportAllowEvidence(false);
     setReportMessageSummary("");
-    reportReturnRef.current?.focus();
+    reportSubmittingRef.current = false;
+    const returnTo = reportReturnRef.current;
+    reportReturnRef.current = null;
+    if (shouldExit) {
+      onBackRef.current();
+      return;
+    }
+    if (returnTo instanceof HTMLElement && returnTo.isConnected) {
+      returnTo.focus();
+      return;
+    }
+    headerButtonRef.current?.focus();
   }
 
   /** Restores focus to the thumbnail (or its row) after the viewer closes. */
@@ -2003,10 +2048,6 @@ export function ChatScreen({
 
   // A chat page always consumes the system back press and returns to the
   // list; falling through to the dispatcher would finish the Activity.
-  const onBackRef = useRef(onBack);
-  useEffect(() => {
-    onBackRef.current = onBack;
-  }, [onBack]);
   useEffect(
     () =>
       platform.subscribeBackButton(() => {
@@ -2016,7 +2057,9 @@ export function ChatScreen({
           return true;
         }
         if (reportTargetRef.current) {
-          closeReport();
+          if (!reportSubmittingRef.current) {
+            closeReport();
+          }
           return true;
         }
         if (blockConfirmRef.current) {
@@ -2681,22 +2724,38 @@ export function ChatScreen({
           return;
         }
         const lockEpoch = lockEpochRef.current;
-        void core
-          .conversationList()
-          .then((list) => {
-            const row = list.conversations.find(
-              (conversation) => conversation.address === address,
-            );
-            if (
-              row &&
-              mounted.current &&
-              vaultInteractiveRef.current &&
-              lockEpochRef.current === lockEpoch
-            ) {
-              setRelation(row.relation);
+        const blocks =
+          typeof core.blockList === "function"
+            ? core.blockList().catch(() => null)
+            : Promise.resolve(null);
+        void Promise.all([
+          core.conversationList().catch(() => null),
+          blocks,
+        ]).then(([list, blockList]) => {
+          if (
+            !mounted.current ||
+            !vaultInteractiveRef.current ||
+            lockEpochRef.current !== lockEpoch
+          ) {
+            return;
+          }
+          // A blocked peer disappears from conversationList, so the block
+          // list is authoritative for the blocked transition.
+          if (blockList && isBlockedAddress(blockList.blocks, address)) {
+            settlePeerBlocked(reportTargetRef.current !== null);
+            return;
+          }
+          const row = list?.conversations.find(
+            (conversation) => conversation.address === address,
+          );
+          if (row) {
+            setRelation(row.relation);
+            if (blockList) {
+              blockExitHandledRef.current = false;
+              setPeerBlocked(false);
             }
-          })
-          .catch(() => undefined);
+          }
+        });
       }),
       // Locks normally unmount the tab shell (cleanup stops playback); these
       // keep a still-mounted page silent if a lock event arrives first.
@@ -3004,8 +3063,9 @@ export function ChatScreen({
       : t.pushPrompt.weakBodyDenied;
   }
 
-  const notice = chatNoticeState(relation, requestExpired);
-  const locked = composerLocked(relation, requestExpired);
+  const effectiveRelation = peerBlocked === true ? "blocked" : relation;
+  const notice = chatNoticeState(effectiveRelation, requestExpired);
+  const locked = composerLocked(effectiveRelation, requestExpired);
   const draftState = composerTextState(textByteLength(draft));
   const overLimit = draftState === "over";
   // The composer styles members-only media with a dashed outline + brass dot;
@@ -3680,8 +3740,15 @@ export function ChatScreen({
                               ? " expired"
                               : ""
                         }`}
+                        role="img"
+                        aria-label={statusLabel(message.status)}
                       >
-                        {statusLabel(message.status)}
+                        <MessageStatusIcon status={message.status} />
+                        {failed || message.status === "expired" ? (
+                          <span className="status-text">
+                            {statusLabel(message.status)}
+                          </span>
+                        ) : null}
                       </span>
                     ) : null}
                   </div>
@@ -3690,6 +3757,10 @@ export function ChatScreen({
                       className="ghost msg-retry"
                       type="button"
                       disabled={retrying.has(message.id)}
+                      aria-label={t.retry}
+                      aria-busy={
+                        retrying.has(message.id) ? true : undefined
+                      }
                       onClick={() => void retry(message.id)}
                     >
                       {retrying.has(message.id) ? "…" : t.retry}
@@ -4510,6 +4581,10 @@ export function ChatScreen({
           target={reportTarget}
           messageSummary={reportMessageSummary}
           allowEvidence={reportAllowEvidence}
+          onBlocked={handleReportBlocked}
+          onSubmittingChange={(submitting) => {
+            reportSubmittingRef.current = submitting;
+          }}
           onClose={closeReport}
         />
       ) : null}

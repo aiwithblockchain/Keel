@@ -39,11 +39,13 @@ export function mediaFailureCopy(
   }
 }
 
+export type OutboxStatus = "sending" | "failed" | "expired";
+
 export interface OutboxBubbleModel {
   /** Status line under the bubble; empty only for a canceled item. */
   label: string;
-  /** Render the status line with the failure color. */
-  failed: boolean;
+  /** Icon state shared with committed bubbles; null for a canceled item. */
+  status: OutboxStatus | null;
   /** Show the Retry affordance (failed/expired, never canceled). */
   retryable: boolean;
 }
@@ -59,13 +61,21 @@ export function outboxBubbleModel(
 ): OutboxBubbleModel {
   switch (item.state) {
     case "waiting":
-      return { label: copy.outboxQueued, failed: false, retryable: false };
+      return { label: copy.outboxQueued, status: "sending", retryable: false };
     case "sending":
-      return { label: copy.sending, failed: false, retryable: false };
+      return { label: copy.sending, status: "sending", retryable: false };
     case "encrypting":
-      return { label: copy.mediaEncrypting, failed: false, retryable: false };
+      return {
+        label: copy.mediaEncrypting,
+        status: "sending",
+        retryable: false,
+      };
     case "uploading":
-      return { label: copy.mediaUploading, failed: false, retryable: false };
+      return {
+        label: copy.mediaUploading,
+        status: "sending",
+        retryable: false,
+      };
     case "sent":
       // Accepted, still waiting for its row to land on screen.
       return {
@@ -73,7 +83,7 @@ export function outboxBubbleModel(
           item.kind === "text"
             ? copy.outboxSyncing
             : copy.mediaUploadedWaiting,
-        failed: false,
+        status: "sending",
         retryable: false,
       };
     case "failed":
@@ -84,13 +94,13 @@ export function outboxBubbleModel(
             : item.kind === "image"
               ? mediaFailureCopy(item.errorCode, copy.mediaSendFailed, copy)
               : copy.voiceSendFailed,
-        failed: true,
+        status: "failed",
         retryable: true,
       };
     case "expired":
-      return { label: copy.expired, failed: true, retryable: true };
+      return { label: copy.expired, status: "expired", retryable: true };
     case "canceled":
-      return { label: "", failed: false, retryable: false };
+      return { label: "", status: null, retryable: false };
   }
 }
 

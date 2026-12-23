@@ -1,7 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type {
-  CommandError,
   ReportCategory,
   ReportSubmitRequest,
   ReportSubmitResponse,
@@ -17,6 +16,15 @@ import {
   reportMessageQuote,
   reportPeerTargetLabel,
 } from "./reportText.ts";
+import {
+  rateLimitClock,
+  rateLimitRemaining,
+  rateLimitUntil,
+} from "./sessionAutoLogin.ts";
+import {
+  submitReportFlow,
+  type ReportErrorKind,
+} from "./requestsFlow.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -35,6 +43,8 @@ export function ReportSheet({
   allowEvidence = false,
   demoSubmit,
   demoBlock,
+  onBlocked,
+  onSubmittingChange,
   onClose,
 }: {
   core: VaultCoreClient;
@@ -53,19 +63,93 @@ export function ReportSheet({
   demoSubmit?: (request: ReportSubmitRequest) => Promise<ReportSubmitResponse>;
   /** Demo builds block locally too, so the same sheet offers the opt-in. */
   demoBlock?: (address: string) => Promise<void>;
+  /** Called once the optional block succeeds, before the receipt is shown. */
+  onBlocked?: (address: string) => void;
+  /** Lets the parent suppress system back while a submission is in flight. */
+  onSubmittingChange?: (submitting: boolean) => void;
   onClose: () => void;
 }) {
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{
+    kind: ReportErrorKind;
+    message: string;
+  } | null>(null);
   const [receipt, setReceipt] = useState<ReportSubmitResponse | null>(null);
   const [includePlaintext, setIncludePlaintext] = useState(false);
   const [alsoBlock, setAlsoBlock] = useState(false);
   const [blockFailed, setBlockFailed] = useState(false);
+  const [rateLimitUntilAt, setRateLimitUntilAt] = useState<number | null>(
+    null,
+  );
+  const [rateLimitNow, setRateLimitNow] = useState(() => Date.now());
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const receiptDoneRef = useRef<HTMLButtonElement | null>(null);
+  const onSubmittingChangeRef = useRef(onSubmittingChange);
+  onSubmittingChangeRef.current = onSubmittingChange;
+
+  const rateLimitLeftMs = rateLimitRemaining(rateLimitUntilAt, rateLimitNow);
+  const rateLimitWaiting = rateLimitLeftMs > 0;
+  const rateLimitLeft = rateLimitClock(rateLimitLeftMs);
+
+  function requestClose() {
+    if (submitting) {
+      return;
+    }
+    onClose();
+  }
 
   // The sheet owns the whole screen while it is up; Escape closes it and
-  // focus starts inside the dialog.
-  useDialogFocus(true, dialogRef, onClose);
+  // focus starts inside the dialog. Close/Escape are locked while submitting
+  // so the receipt cannot be lost and Also block cannot finish after cancel.
+  useDialogFocus(true, dialogRef, requestClose);
+
+  useEffect(() => {
+    onSubmittingChangeRef.current?.(submitting);
+  }, [submitting]);
+
+  useEffect(
+    () => () => {
+      onSubmittingChangeRef.current?.(false);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (receipt) {
+      receiptDoneRef.current?.focus();
+    }
+  }, [receipt]);
+
+  useEffect(() => {
+    if (rateLimitUntilAt === null) {
+      return undefined;
+    }
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const tick = (): boolean => {
+      const now = Date.now();
+      setRateLimitNow(now);
+      if (rateLimitRemaining(rateLimitUntilAt, now) > 0) {
+        return false;
+      }
+      setRateLimitUntilAt(null);
+      setError((current) =>
+        current?.kind === "rateLimited" ? null : current,
+      );
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+      return true;
+    };
+    if (!tick()) {
+      timer = setInterval(tick, 1000);
+    }
+    return () => {
+      if (timer !== null) {
+        clearInterval(timer);
+      }
+    };
+  }, [rateLimitUntilAt]);
 
   // A message target only offers plaintext when the message is text; media
   // messages are rejected by the kernel and never send includePlaintext.
@@ -76,44 +160,56 @@ export function ReportSheet({
     : reportPeerTargetLabel(peerNickname, address);
 
   async function submit(category: ReportCategory) {
-    if (submitting) {
+    if (submitting || rateLimitWaiting) {
       return;
     }
     setSubmitting(true);
-    setError("");
+    setError(null);
+    setRateLimitUntilAt(null);
+    setRateLimitNow(Date.now());
+    const blockAdd = core.blockAdd;
     try {
-      const request: ReportSubmitRequest = {
+      const outcome = await submitReportFlow({
+        address,
         target,
         category,
-        ...(messageTarget && includePlaintext
-          ? { includePlaintext: true }
-          : {}),
-      };
-      const response = demoSubmit
-        ? await demoSubmit(request)
-        : await core.reportSubmit(request);
-      // The report already landed; a failed block never hides the receipt.
-      if (alsoBlock) {
-        if (demoBlock) {
-          await demoBlock(address).catch(() => {
-            setBlockFailed(true);
-          });
-        } else if (typeof core.blockAdd === "function") {
-          await core.blockAdd({ address }).catch(() => {
-            setBlockFailed(true);
-          });
-        }
+        includePlaintext,
+        alsoBlock,
+        submit: (request) =>
+          demoSubmit ? demoSubmit(request) : core.reportSubmit(request),
+        block: demoBlock
+          ? async (peer) => {
+              await demoBlock(peer);
+            }
+          : typeof blockAdd === "function"
+            ? async (peer) => {
+                await blockAdd({ address: peer });
+              }
+            : undefined,
+        onBlocked,
+      });
+      if (outcome.kind === "receipt") {
+        setReceipt(outcome.receipt);
+        setBlockFailed(outcome.blockFailed);
+        return;
       }
-      setReceipt(response);
-    } catch (failure) {
-      const code = (failure as CommandError | null)?.code ?? "INTERNAL";
-      setError(
-        code === "NETWORK"
+      const info = outcome.error;
+      const message =
+        info.kind === "network"
           ? t.report.errorNetwork
-          : code === "INVALID_INPUT"
+          : info.kind === "invalid"
             ? t.report.errorInvalid
-            : t.report.errorGeneric,
-      );
+            : info.kind === "rateLimited"
+              ? t.report.errorRateLimited
+              : t.report.errorGeneric;
+      setError({ kind: info.kind, message });
+      if (info.kind === "rateLimited") {
+        const now = Date.now();
+        setRateLimitNow(now);
+        setRateLimitUntilAt(rateLimitUntil(info.retryAfterMs, now));
+      }
+    } catch {
+      setError({ kind: "generic", message: t.report.errorGeneric });
     } finally {
       setSubmitting(false);
     }
@@ -136,8 +232,9 @@ export function ReportSheet({
           <button
             className="ghost"
             type="button"
+            disabled={submitting}
             aria-label={t.report.close}
-            onClick={onClose}
+            onClick={requestClose}
           >
             {t.close}
           </button>
@@ -168,7 +265,12 @@ export function ReportSheet({
               </p>
             ) : null}
             <div className="report-actions">
-              <button className="primary" type="button" onClick={onClose}>
+              <button
+                ref={receiptDoneRef}
+                className="primary"
+                type="button"
+                onClick={onClose}
+              >
                 {t.report.receiptDone}
               </button>
             </div>
@@ -185,7 +287,7 @@ export function ReportSheet({
                 className={`report-check${includePlaintext ? " on" : ""}`}
                 type="button"
                 aria-pressed={includePlaintext}
-                disabled={submitting}
+                disabled={submitting || rateLimitWaiting}
                 onClick={() => setIncludePlaintext(!includePlaintext)}
               >
                 <span className="box" aria-hidden="true">
@@ -201,7 +303,7 @@ export function ReportSheet({
                   key={category}
                   className="report-category"
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || rateLimitWaiting}
                   onClick={() => void submit(category)}
                 >
                   {reportCategoryLabel(t, category)}
@@ -214,7 +316,7 @@ export function ReportSheet({
                 className={`report-check${alsoBlock ? " on" : ""}`}
                 type="button"
                 aria-pressed={alsoBlock}
-                disabled={submitting}
+                disabled={submitting || rateLimitWaiting}
                 onClick={() => setAlsoBlock(!alsoBlock)}
               >
                 <span className="box" aria-hidden="true">
@@ -233,7 +335,13 @@ export function ReportSheet({
             ) : null}
             {error ? (
               <p className="report-error" role="alert">
-                {error} {t.report.retryHint}
+                {error.message}
+                {error.kind === "rateLimited" ? null : ` ${t.report.retryHint}`}
+              </p>
+            ) : null}
+            {rateLimitWaiting ? (
+              <p className="hint report-rate-limit" role="status">
+                {t.report.rateLimitWait(rateLimitLeft)}
               </p>
             ) : null}
           </>

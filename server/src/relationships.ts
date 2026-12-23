@@ -26,7 +26,7 @@ import { clientIp, enforceRateLimit } from "./ratelimit";
 import { pushReceiptChange, pushRelationChange, pushRequestChange } from "./push";
 import {
   expiredPendingPairReceiptsStatement,
-  expiredReceiptStatement,
+  RECEIPT_RETAIN_MS,
   receiptStatement,
 } from "./receipts";
 
@@ -54,6 +54,30 @@ const PEER_BLOCK_GUARD = `NOT EXISTS (
        )
      )
 )`;
+
+/** 同批 CAS：本对（双向）不存在 accepted 关系时才允许后续写入。 */
+const NO_ACCEPTED_RELATIONSHIP = `NOT EXISTS (
+  SELECT 1 FROM requests accepted_r
+   WHERE ((accepted_r.from_address = ? AND accepted_r.to_address = ?)
+       OR (accepted_r.from_address = ? AND accepted_r.to_address = ?))
+     AND accepted_r.state = 'accepted'
+)`;
+
+async function acceptedRelationshipExists(
+  env: Env,
+  a: string,
+  b: string,
+): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS found FROM requests
+      WHERE ((from_address = ? AND to_address = ?) OR (from_address = ? AND to_address = ?))
+        AND state = 'accepted'
+      LIMIT 1`,
+  )
+    .bind(a, b, b, a)
+    .first<{ found: number }>();
+  return row !== null;
+}
 
 async function addressWriteAllowed(
   env: Env,
@@ -157,27 +181,81 @@ async function expireRequest(
   guardAddress: string,
 ): Promise<void> {
   const now = Date.now();
+  // 另一方的删除守卫：发送方/接收方中不是 actor 的那个地址。
+  const peerAddress =
+    row.from_address === guardAddress ? row.to_address : row.from_address;
+  // 整批带双方守卫且要求请求仍为 requested：并发 accept 胜出时 0 mutation，
+  // 不会误删 accepted 行/消息，也不写 expired 回执。
   const results = await env.DB.batch([
-    expiredReceiptStatement(
-      env,
+    env.DB.prepare(
+      `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
+       SELECT ?, ?, 'expired', ?, ?
+        WHERE ${ACTOR_WRITE_GUARD}
+          AND ${ACTOR_WRITE_GUARD}
+          AND EXISTS (
+                SELECT 1 FROM requests r
+                 WHERE r.from_address = ? AND r.to_address = ?
+                   AND r.message_id = ? AND r.state = 'requested'
+              )
+       ON CONFLICT(sender, id) DO NOTHING
+       RETURNING sender, id`,
+    ).bind(
       row.from_address,
       row.message_id,
       now,
+      now + RECEIPT_RETAIN_MS,
       guardAddress,
+      guardAddress,
+      peerAddress,
+      peerAddress,
+      row.from_address,
+      row.to_address,
+      row.message_id,
     ),
     env.DB.prepare(
       `DELETE FROM messages
-        WHERE sender = ? AND id = ? AND ${ACTOR_WRITE_GUARD}`,
-    ).bind(row.from_address, row.message_id, guardAddress, guardAddress),
+        WHERE sender = ? AND id = ?
+          AND ${ACTOR_WRITE_GUARD}
+          AND ${ACTOR_WRITE_GUARD}
+          AND EXISTS (
+                SELECT 1 FROM requests r
+                 WHERE r.from_address = ? AND r.to_address = ?
+                   AND r.message_id = ? AND r.state = 'requested'
+              )`,
+    ).bind(
+      row.from_address,
+      row.message_id,
+      guardAddress,
+      guardAddress,
+      peerAddress,
+      peerAddress,
+      row.from_address,
+      row.to_address,
+      row.message_id,
+    ),
     env.DB.prepare(
       `DELETE FROM requests
-        WHERE from_address = ? AND to_address = ? AND ${ACTOR_WRITE_GUARD}`,
-    ).bind(row.from_address, row.to_address, guardAddress, guardAddress),
+        WHERE from_address = ? AND to_address = ? AND message_id = ?
+          AND state = 'requested'
+          AND ${ACTOR_WRITE_GUARD}
+          AND ${ACTOR_WRITE_GUARD}`,
+    ).bind(
+      row.from_address,
+      row.to_address,
+      row.message_id,
+      guardAddress,
+      guardAddress,
+      peerAddress,
+      peerAddress,
+    ),
   ]);
   const receiptReturned = results[0]?.results.length ?? 0;
   if (receiptReturned === 0) {
     await assertAddressWriteAllowed(env, guardAddress);
     await assertAddressWriteAllowed(env, row.from_address);
+    if (peerAddress !== row.from_address) {
+      await assertAddressWriteAllowed(env, peerAddress);
+    }
   }
   // 只有本次真正写入 expired（此前无终态）才推；已 delivered/undelivered 不覆盖也不推。
   if (receiptReturned > 0) {
@@ -309,6 +387,13 @@ export function requestRollbackStatement(
   ).bind(sender, messageId, sender, recipient, messageId, sender, sender);
 }
 
+interface PendingMessagesDeleteOptions {
+  /** 可选 peer 守卫：reject/block 传入本对另一方地址（PEER_BLOCK_GUARD）。 */
+  peerAddress?: string;
+  /** reject 并发 CAS：只有本对不存在 accepted 关系时才删除。 */
+  requireNoAccepted?: boolean;
+}
+
 /**
  * 删除该对全部待处理请求消息（双向），按 `requests` 行关联，而不是批前快照。
  *
@@ -321,7 +406,14 @@ function deletePendingRequestMessagesStatement(
   a: string,
   b: string,
   guardAddress: string,
+  options: PendingMessagesDeleteOptions = {},
 ): D1PreparedStatement {
+  const peerGuard =
+    options.peerAddress === undefined ? "" : `AND ${PEER_BLOCK_GUARD}`;
+  const acceptedGuard =
+    options.requireNoAccepted === true
+      ? `AND ${NO_ACCEPTED_RELATIONSHIP}`
+      : "";
   return env.DB.prepare(
     `DELETE FROM messages
       WHERE EXISTS (
@@ -332,22 +424,138 @@ function deletePendingRequestMessagesStatement(
            AND r.from_address = messages.sender
            AND r.message_id = messages.id
       )
-        AND ${ACTOR_WRITE_GUARD}`,
-  ).bind(a, b, b, a, guardAddress, guardAddress);
+        AND ${ACTOR_WRITE_GUARD}
+        ${peerGuard}
+        ${acceptedGuard}`,
+  ).bind(
+    a,
+    b,
+    b,
+    a,
+    guardAddress,
+    guardAddress,
+    ...(options.peerAddress === undefined ? [] : [options.peerAddress]),
+    ...(options.requireNoAccepted === true ? [a, b, b, a] : []),
+  );
 }
 
-/** 删除两个方向上所有关系行（关系重置）。 */
+interface RelationshipsDeleteOptions {
+  /** 可选 peer 守卫：reject/block 传入本对另一方地址（PEER_BLOCK_GUARD）。 */
+  peerAddress?: string;
+  /** 不删除 accepted 行（reject 防并发 accept 误删；block/unblock 仍需整对重置）。 */
+  protectAccepted?: boolean;
+  /** reject 并发 CAS：只有本对不存在 accepted 关系时才删除。 */
+  requireNoAccepted?: boolean;
+}
+
+/** 删除两个方向上所有关系行（关系重置）；reject 可收敛为仅删非 accepted 行。 */
 function deleteRelationshipsStatement(
   env: Env,
   a: string,
   b: string,
   guardAddress: string,
+  options: RelationshipsDeleteOptions = {},
 ): D1PreparedStatement {
+  const protectAccepted =
+    options.protectAccepted === true ? "AND state <> 'accepted'" : "";
+  const peerGuard =
+    options.peerAddress === undefined ? "" : `AND ${PEER_BLOCK_GUARD}`;
+  const acceptedGuard =
+    options.requireNoAccepted === true
+      ? `AND ${NO_ACCEPTED_RELATIONSHIP}`
+      : "";
   return env.DB.prepare(
     `DELETE FROM requests
       WHERE ((from_address = ? AND to_address = ?) OR (from_address = ? AND to_address = ?))
-        AND ${ACTOR_WRITE_GUARD}`,
-  ).bind(a, b, b, a, guardAddress, guardAddress);
+        ${protectAccepted}
+        AND ${ACTOR_WRITE_GUARD}
+        ${peerGuard}
+        ${acceptedGuard}`,
+  ).bind(
+    a,
+    b,
+    b,
+    a,
+    guardAddress,
+    guardAddress,
+    ...(options.peerAddress === undefined ? [] : [options.peerAddress]),
+    ...(options.requireNoAccepted === true ? [a, b, b, a] : []),
+  );
+}
+
+/** reject 同批 undelivered 回执：双端守卫且仅在本对无 accepted 关系时写入。 */
+function rejectReceiptStatement(
+  env: Env,
+  actor: string,
+  peer: string,
+  messageId: string,
+  now: number,
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
+     SELECT ?, ?, 'undelivered', ?, ?
+      WHERE ${ACTOR_WRITE_GUARD}
+        AND ${PEER_BLOCK_GUARD}
+        AND ${NO_ACCEPTED_RELATIONSHIP}
+     ON CONFLICT(sender, id) DO NOTHING`,
+  ).bind(
+    peer,
+    messageId,
+    now,
+    now + RECEIPT_RETAIN_MS,
+    actor,
+    actor,
+    peer,
+    actor,
+    peer,
+    peer,
+    actor,
+  );
+}
+
+/** reject 同批清除待处理请求的 expired 回执：双端守卫且无 accepted 关系才写入。 */
+function rejectExpiredPendingPairReceiptsStatement(
+  env: Env,
+  actor: string,
+  peer: string,
+  now: number,
+): D1PreparedStatement {
+  return env.DB.prepare(
+    `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
+     SELECT m.sender, m.id, 'expired', ?, ?
+       FROM messages m
+       JOIN requests r
+         ON r.state = 'requested'
+        AND r.from_address = m.sender
+        AND r.message_id = m.id
+      WHERE ((r.from_address = ? AND r.to_address = ?)
+          OR (r.from_address = ? AND r.to_address = ?))
+        AND ${ACTOR_WRITE_GUARD}
+        AND ${PEER_BLOCK_GUARD}
+        AND ${NO_ACCEPTED_RELATIONSHIP}
+        AND EXISTS (SELECT 1 FROM accounts a WHERE a.address = m.sender)
+        AND EXISTS (SELECT 1 FROM accounts rc WHERE rc.address = m.recipient)
+        AND NOT EXISTS (
+              SELECT 1 FROM deletion_jobs d
+               WHERE d.status IN ('pending', 'running')
+                 AND d.address IN (m.sender, m.recipient)
+            )
+     ON CONFLICT(sender, id) DO NOTHING`,
+  ).bind(
+    now,
+    now + RECEIPT_RETAIN_MS,
+    actor,
+    peer,
+    peer,
+    actor,
+    actor,
+    actor,
+    peer,
+    actor,
+    peer,
+    peer,
+    actor,
+  );
 }
 
 export async function handleListRequests(
@@ -648,14 +856,7 @@ export async function handleRejectRequest(
     return jsonResponse({ blockedAt: mine.blocked_at });
   }
 
-  const accepted = await env.DB.prepare(
-    `SELECT 1 AS found FROM requests
-      WHERE ((from_address = ? AND to_address = ?) OR (from_address = ? AND to_address = ?))
-        AND state = 'accepted'`,
-  )
-    .bind(auth.address, peer, peer, auth.address)
-    .first<{ found: number }>();
-  if (accepted !== null) {
+  if (await acceptedRelationshipExists(env, auth.address, peer)) {
     throw conflict("Relationship already accepted");
   }
 
@@ -674,27 +875,24 @@ export async function handleRejectRequest(
   }
 
   // 拒绝 = 拉黑 + 删除本对全部待处理请求消息；回执先于删行写入（契约 §10）。
+  // 整批带 actor+peer 守卫与「本对无 accepted 关系」同批条件：并发 accept 在
+  // 预检后提交时，本批 0 mutation，随后抛 409 而不是删掉刚 accepted 的关系。
   const results = await env.DB.batch([
-    receiptStatement(
-      env,
-      peer,
-      inbound.message_id,
-      "undelivered",
-      now,
-      auth.address,
-    ),
-    expiredPendingPairReceiptsStatement(env, auth.address, peer, now, auth.address),
+    rejectReceiptStatement(env, auth.address, peer, inbound.message_id, now),
+    rejectExpiredPendingPairReceiptsStatement(env, auth.address, peer, now),
     env.DB.prepare(
       `INSERT INTO blocks (blocker, blocked, blocked_at)
        SELECT ?, ?, ?
         WHERE ${ACTOR_WRITE_GUARD}
           AND ${PEER_BLOCK_GUARD}
+          AND ${NO_ACCEPTED_RELATIONSHIP}
        ON CONFLICT(blocker, blocked) DO UPDATE SET
          blocked_at = excluded.blocked_at,
          unblocked_at = NULL,
          cooldown_until = NULL
        WHERE ${ACTOR_WRITE_GUARD}
-         AND ${PEER_BLOCK_GUARD}`,
+         AND ${PEER_BLOCK_GUARD}
+         AND ${NO_ACCEPTED_RELATIONSHIP}`,
     ).bind(
       auth.address,
       peer,
@@ -703,13 +901,31 @@ export async function handleRejectRequest(
       auth.address,
       peer,
       auth.address,
+      peer,
+      peer,
+      auth.address,
+      auth.address,
       auth.address,
       peer,
+      auth.address,
+      peer,
+      peer,
+      auth.address,
     ),
-    deletePendingRequestMessagesStatement(env, auth.address, peer, auth.address),
-    deleteRelationshipsStatement(env, auth.address, peer, auth.address),
+    deletePendingRequestMessagesStatement(env, auth.address, peer, auth.address, {
+      peerAddress: peer,
+      requireNoAccepted: true,
+    }),
+    deleteRelationshipsStatement(env, auth.address, peer, auth.address, {
+      peerAddress: peer,
+      protectAccepted: true,
+      requireNoAccepted: true,
+    }),
   ]);
   if ((results[2]?.meta.changes ?? 0) === 0) {
+    if (await acceptedRelationshipExists(env, auth.address, peer)) {
+      throw conflict("Relationship already accepted");
+    }
     await assertAddressWriteAllowed(env, auth.address);
     await assertPeerBlockAllowed(env, peer);
   }
@@ -766,8 +982,12 @@ export async function handleBlock(
       auth.address,
       peer,
     ),
-    deletePendingRequestMessagesStatement(env, auth.address, peer, auth.address),
-    deleteRelationshipsStatement(env, auth.address, peer, auth.address),
+    deletePendingRequestMessagesStatement(env, auth.address, peer, auth.address, {
+      peerAddress: peer,
+    }),
+    deleteRelationshipsStatement(env, auth.address, peer, auth.address, {
+      peerAddress: peer,
+    }),
   ]);
   if ((results[1]?.meta.changes ?? 0) === 0) {
     await assertAddressWriteAllowed(env, auth.address);

@@ -637,6 +637,99 @@ describe("relationships TOCTOU", () => {
     expect(await count("messages")).toBe(1);
   });
 
+  it("returns 409 with no mutation when accept commits after reject's accepted precheck", async () => {
+    const peer = await login(0xab);
+    const actor = await login(0xac);
+    const sent = await sendMessage(peer, actor.address);
+    const acceptedAt = Date.now();
+    const hooked = withBeforeBatch(env, async () => {
+      await env.DB.prepare(
+        `UPDATE requests SET state = 'accepted', accepted_at = ?
+          WHERE from_address = ? AND to_address = ? AND state = 'requested'`,
+      )
+        .bind(acceptedAt, peer.address, actor.address)
+        .run();
+    });
+
+    await expect(
+      handleRejectRequest(peer.address, hooked, authOf(actor)),
+    ).rejects.toMatchObject({ status: 409, code: "conflict" });
+
+    const row = await env.DB.prepare(
+      `SELECT state, accepted_at, message_id FROM requests
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(peer.address, actor.address)
+      .first<{
+        state: string;
+        accepted_at: number | null;
+        message_id: string;
+      }>();
+    expect(row).toEqual({
+      state: "accepted",
+      accepted_at: acceptedAt,
+      message_id: sent.id,
+    });
+    expect(await count("requests")).toBe(1);
+    expect(
+      await count(
+        "messages WHERE sender = ? AND id = ?",
+        peer.address,
+        sent.id,
+      ),
+    ).toBe(1);
+    expect(await count("blocks")).toBe(0);
+    expect(await count("message_receipts")).toBe(0);
+  });
+
+  it("expire leaves an accepted request and message intact when accept wins the batch race", async () => {
+    const peer = await login(0xad);
+    const actor = await login(0xae);
+    const sent = await sendMessage(peer, actor.address);
+    const now = Date.now();
+    await env.DB.prepare(
+      `UPDATE requests SET expires_at = ?
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(now - 1, peer.address, actor.address)
+      .run();
+    const acceptedAt = now;
+    const hooked = withBeforeBatch(env, async () => {
+      await env.DB.prepare(
+        `UPDATE requests SET state = 'accepted', accepted_at = ?
+          WHERE from_address = ? AND to_address = ?`,
+      )
+        .bind(acceptedAt, peer.address, actor.address)
+        .run();
+    });
+
+    await evaluateSendGate(hooked, actor.address, peer.address, now);
+
+    const row = await env.DB.prepare(
+      `SELECT state, accepted_at, message_id FROM requests
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(peer.address, actor.address)
+      .first<{
+        state: string;
+        accepted_at: number | null;
+        message_id: string;
+      }>();
+    expect(row).toEqual({
+      state: "accepted",
+      accepted_at: acceptedAt,
+      message_id: sent.id,
+    });
+    expect(
+      await count(
+        "messages WHERE sender = ? AND id = ?",
+        peer.address,
+        sent.id,
+      ),
+    ).toBe(1);
+    expect(await count("message_receipts")).toBe(0);
+  });
+
   it("rejects block with 401 without blocks, receipts, or request deletion", async () => {
     const peer = await login(0x85);
     const actor = await login(0x86);
@@ -788,16 +881,18 @@ describe("push device TOCTOU", () => {
 });
 
 describe("peer-side deletion guards (actor normal, peer deleting/deleted)", () => {
-  type PeerState = "active" | "doneDeleted";
+  type PeerState = "active" | "doneDeleted" | "failedDeleted";
 
   async function markPeerState(peer: Account, state: PeerState): Promise<void> {
     if (state === "active") {
       await insertDeletionJob(peer.address, "pending");
       return;
     }
-    await insertDeletionJob(peer.address, "done", {
-      nonce: b64url(crypto.getRandomValues(new Uint8Array(16))),
-    });
+    await insertDeletionJob(
+      peer.address,
+      state === "failedDeleted" ? "failed" : "done",
+      { nonce: b64url(crypto.getRandomValues(new Uint8Array(16))) },
+    );
     await env.DB.prepare("DELETE FROM accounts WHERE address = ?")
       .bind(peer.address)
       .run();
@@ -841,6 +936,8 @@ describe("peer-side deletion guards (actor normal, peer deleting/deleted)", () =
 
     expect(await count("message_receipts")).toBe(0);
     expect(await count("blocks")).toBe(0);
+    expect(await count("requests")).toBe(1);
+    expect(await count("messages")).toBe(1);
   }
 
   async function blockScenario(state: PeerState): Promise<void> {
@@ -861,6 +958,8 @@ describe("peer-side deletion guards (actor normal, peer deleting/deleted)", () =
 
     expect(await count("message_receipts")).toBe(0);
     expect(await count("blocks")).toBe(0);
+    expect(await count("requests")).toBe(1);
+    expect(await count("messages")).toBe(1);
   }
 
   async function expireScenario(state: PeerState): Promise<void> {
@@ -887,6 +986,8 @@ describe("peer-side deletion guards (actor normal, peer deleting/deleted)", () =
     ).rejects.toMatchObject({ status: 401, code: "unauthorized" });
 
     expect(await count("message_receipts")).toBe(0);
+    expect(await count("requests")).toBe(1);
+    expect(await count("messages")).toBe(1);
   }
 
   async function ackScenario(state: PeerState): Promise<void> {
@@ -918,7 +1019,7 @@ describe("peer-side deletion guards (actor normal, peer deleting/deleted)", () =
     expect(await count("message_receipts")).toBe(0);
   }
 
-  for (const state of ["active", "doneDeleted"] as const) {
+  for (const state of ["active", "doneDeleted", "failedDeleted"] as const) {
     it(`accept leaves no receipt when peer is ${state}`, async () => {
       await acceptScenario(state);
     });

@@ -888,10 +888,12 @@ export function AppTabs({
           t={t}
           locale={locale}
           syncTick={syncTick}
+          toast={surfaceActive ? listToast : ""}
           onBack={() => pop("chats")}
           onOpenConversation={(address, relation) => {
             openChat(address, { relation });
           }}
+          onRejected={() => setListToast(t.requests.rejectedToast)}
         />
       );
     }
@@ -957,7 +959,9 @@ export function AppTabs({
               onCountsChange={setChatsUnread}
               readTick={readTick}
               refreshTick={pushFallbackRefreshTick}
-              toast={listToast}
+              toast={
+                tabs.active === "chats" && atTabRoot(tabs) ? listToast : ""
+              }
               blockedAddress={blockedPeer}
               surfaceActive={chatsRootActive}
               onSurfaceReady={setChatsSurfaceReady}

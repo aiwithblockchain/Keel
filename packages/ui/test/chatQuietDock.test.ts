@@ -133,6 +133,21 @@ test("message bubbles group same-sender rows and mark the group tail", () => {
     chat,
     /className=\{`msg-status\$\{\s*failed\s*\?\s*" failed"\s*:\s*message\.status === "expired"\s*\?\s*" expired"/,
   );
+  assert.match(chat, /import \{ MessageStatusIcon \} from "\.\/MessageStatusIcon\.tsx";/);
+  assert.match(
+    chat,
+    /role="img"\s*\n\s*aria-label=\{statusLabel\(message\.status\)\}/,
+  );
+  assert.match(chat, /<MessageStatusIcon status=\{message\.status\} \/>/);
+  assert.match(
+    chat,
+    /\{failed \|\| message\.status === "expired" \? \(\s*<span className="status-text">\s*\{statusLabel\(message\.status\)\}\s*<\/span>\s*\) : null\}/,
+  );
+  assert.match(chat, /aria-label=\{t\.retry\}/);
+  assert.match(
+    chat,
+    /aria-busy=\{\s*retrying\.has\(message\.id\) \? true : undefined\s*\}/,
+  );
   const msg = cssRule(".msg");
   assert.match(msg, /border-radius: 16px/);
   assert.match(msg, /padding: 10px 12px 8px/);
@@ -150,8 +165,26 @@ test("message bubbles group same-sender rows and mark the group tail", () => {
   assert.match(foot, /font-size: 10\.5px/);
   assert.match(foot, /color: var\(--text-muted\)/);
   assert.match(foot, /margin-top: 4px/);
-  assert.match(cssRule(".msg-status.failed"), /color: var\(--danger-ink\)/);
+  assert.match(foot, /gap: 4px/);
+  const status = cssRule(".msg-status");
+  assert.match(status, /display: inline-flex/);
+  assert.match(status, /align-items: center/);
+  assert.match(status, /gap: 3px/);
+  assert.match(status, /white-space: nowrap/);
+  assert.match(status, /flex: 0 0 auto/);
+  assert.match(status, /color: var\(--text-muted\)/);
+  assert.match(cssRule(".msg-status .st"), /width: 14px/);
+  assert.match(cssRule(".msg-status .st"), /height: 14px/);
+  assert.match(cssRule(".msg-status .st-sending"), /animation: msg-status-spin/);
+  assert.match(cssRule(".msg-status.failed"), /color: var\(--msg-status-failed-ink\)/);
+  assert.match(cssRule(".msg-status.failed"), /font-weight: 600/);
+  assert.match(cssRule(".msg-status.expired"), /color: var\(--msg-status-expired-ink\)/);
   assert.match(cssRule(".msg-retry"), /min-height: 44px/);
+  assert.match(cssRule(".msg-retry"), /min-width: 44px/);
+  assert.match(
+    styles,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.msg-status \.st-sending \{\s*animation: none;\s*\}\s*\}/,
+  );
   assert.match(cssRule(".messages"), /gap: 12px/);
 });
 

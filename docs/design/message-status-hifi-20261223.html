@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-motion="normal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 消息气泡状态图标 Hi-Fi（2026-12-23）</title>
+<style>
+  /* Semantic tokens aligned with packages/ui/src/styles.css and prior hi-fi prototypes. */
+  :root, [data-theme="dark"] {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.86);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.5);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --warn-ink: #e8b86d;
+    --danger-ink: #f87171;
+    --msg-status-failed-ink: #ff8a8a;
+    --msg-status-expired-ink: #c79a55;
+    --focus-ring: #5eead4;
+    --page-bg: #070c16;
+    --device-shell: #1b2434;
+    --shadow: rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+  [data-theme="light"] {
+    --bg: #f4f8f7;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --warn-ink: #8a5a0b;
+    --danger-ink: #b42318;
+    --msg-status-failed-ink: #b42318;
+    --msg-status-expired-ink: #8a5a0b;
+    --focus-ring: #0b6e66;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    --shadow: rgba(11, 18, 32, 0.12);
+    color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+
+  /* Toolbar */
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; letter-spacing: 0.01em; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.08em; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-muted); font: inherit;
+    font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px;
+    cursor: pointer; min-height: 36px;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 0 24px 64px; }
+  .hero { padding: 36px 0 10px; max-width: 940px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.16; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 80ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+
+  section { margin-top: 34px; }
+  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; margin-bottom: 14px; }
+  .section-head h2 { margin: 0; font-size: 19px; letter-spacing: -0.01em; }
+  .section-head p { margin: 0; color: var(--text-muted); font-size: 12.5px; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 16px;
+  }
+  .card h3 { margin: 0 0 8px; font-size: 14px; }
+  .card p { margin: 0; color: var(--text-body); font-size: 12.5px; line-height: 1.65; }
+
+  /* Status glyphs */
+  .st {
+    display: block;
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    color: inherit;
+  }
+  .st.lg { width: 44px; height: 44px; }
+  .st.md { width: 28px; height: 28px; }
+  .st-sending { animation: msg-status-spin 1.2s linear infinite; transform-origin: 50% 50%; }
+  [data-motion="reduced"] .st-sending { animation: none; }
+  @keyframes msg-status-spin { to { transform: rotate(360deg); } }
+
+  .msg-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+    flex: 0 0 auto;
+    font-size: 10.5px;
+    line-height: 1.2;
+    color: var(--text-muted);
+  }
+  .msg-status.sending, .msg-status.sent { color: var(--text-muted); }
+  .msg-status.delivered { color: var(--text-muted); }
+  .msg-status.failed { color: var(--msg-status-failed-ink); font-weight: 600; }
+  .msg-status.expired { color: var(--msg-status-expired-ink); }
+  .msg-status.wrap { white-space: normal; align-items: flex-start; text-align: left; flex: 0 1 auto; min-width: 0; max-width: min(190px, calc(100% - 34px)); }
+  .msg-status.wrap .st { margin-top: 1px; }
+  .msg-status.wrap .status-text { min-width: 0; overflow-wrap: anywhere; }
+
+  /* Five-state spec grid */
+  .spec-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+  .spec-card {
+    position: relative;
+    display: flex; flex-direction: column; gap: 10px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px;
+  }
+  .spec-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .spec-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); }
+  .spec-glyph {
+    display: grid; place-items: center;
+    width: 68px; height: 68px; border-radius: 16px;
+    border: 1px solid var(--line); background: var(--accent-dim);
+  }
+  .spec-actual {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .spec-actual .msg-status { font-size: 10.5px; }
+  .spec-meta { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-body); }
+  .spec-meta strong { font-size: 12.5px; color: var(--text); }
+  .spec-meta code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); }
+  .spec-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+  .tag { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); font-size: 10.5px; color: var(--text-muted); background: var(--bg); }
+  .tag.warn { color: var(--msg-status-expired-ink); border-color: currentColor; }
+  .tag.danger { color: var(--msg-status-failed-ink); border-color: currentColor; }
+
+  /* Theme comparison */
+  .theme-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .theme-panel {
+    border-radius: 16px; border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .theme-panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 650; color: var(--text-muted); }
+  .theme-rows { display: flex; flex-direction: column; gap: 8px; }
+  .theme-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 11px; border-radius: 12px; background: var(--accent-dim); border: 1px solid var(--accent-border);
+  }
+  .theme-row .who { font-size: 12px; color: var(--text-body); }
+  .theme-row .when { font-size: 10.5px; color: var(--text-muted); margin-right: 4px; }
+  .theme-row .foot-inline { display: inline-flex; align-items: center; gap: 4px; }
+  .contrast-note { font-size: 11px; color: var(--text-muted); line-height: 1.6; }
+
+  /* Chat phones */
+  .scene-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .phone-caption { font-size: 11.5px; color: var(--text-muted); text-align: center; max-width: 340px; }
+  .phone {
+    width: 375px; max-width: 100%;
+    border-radius: 34px; padding: 10px;
+    background: var(--device-shell);
+    border: 1px solid var(--line);
+    box-shadow: 0 18px 50px var(--shadow);
+  }
+  .screen {
+    border-radius: 26px; overflow: hidden; background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; min-height: 640px;
+    border: 1px solid var(--line);
+  }
+  .chat-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 14px; border-bottom: 1px solid var(--line);
+    background: var(--bg);
+  }
+  .back-ic { width: 18px; height: 18px; color: var(--text-muted); flex: 0 0 auto; }
+  .avatar {
+    width: 34px; height: 34px; border-radius: 50%;
+    background: var(--accent-dim); border: 1px solid var(--accent-border);
+    display: grid; place-items: center; font-size: 12.5px; font-weight: 700; color: var(--accent-ink);
+    flex: 0 0 auto;
+  }
+  .chat-title { min-width: 0; }
+  .chat-title h4 { margin: 0; font-size: 14.5px; line-height: 1.25; font-weight: 650; }
+  .chat-title p { margin: 1px 0 0; font-size: 11px; color: var(--text-muted); }
+  .messages {
+    flex: 1;
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 14px 16px 12px;
+  }
+  .msg {
+    position: relative; max-width: 78%;
+    padding: 10px 12px 8px; border-radius: 16px;
+    background: var(--surface-2);
+    display: flex; flex-direction: column;
+    font-size: 14px; line-height: 1.45; color: var(--text);
+  }
+  .msg.them { align-self: flex-start; border: 1px solid var(--line); border-bottom-left-radius: 6px; }
+  .msg.me { align-self: flex-end; background: var(--accent-dim); border: 1px solid var(--accent-border); border-bottom-right-radius: 6px; }
+  .msg.grouped { margin-top: -8px; }
+  .msg .body { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+  .msg .foot {
+    display: flex; align-items: center; justify-content: flex-end; gap: 4px;
+    margin-top: 4px; min-height: 16px;
+    font-size: 10.5px; line-height: 1.2; color: var(--text-muted);
+  }
+  .msg .foot .time { white-space: nowrap; }
+  .msg.narrow { max-width: 46%; }
+  .msg.long { max-width: 86%; }
+  .msg-retry {
+    align-self: flex-end;
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 44px; min-width: 44px; padding: 0 8px; margin: 2px 0 0;
+    border-radius: 12px; border: 1px solid var(--line-strong);
+    background: transparent; color: var(--accent-ink);
+    font: inherit; font-size: 12px;
+  }
+  .msg-retry:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+  .media-card {
+    width: 220px; max-width: 100%; height: 138px; border-radius: 10px;
+    border: 1px solid var(--line);
+    background:
+      radial-gradient(circle at 28% 34%, rgba(94, 234, 212, 0.5), transparent 38%),
+      radial-gradient(circle at 72% 66%, rgba(232, 184, 109, 0.36), transparent 44%),
+      linear-gradient(140deg, #21344a, #122033);
+    display: grid; place-items: end start; padding: 8px;
+    font-size: 10px; color: rgba(233, 244, 242, 0.86);
+  }
+  [data-theme="light"] .media-card { color: #f4f8f7; }
+  .voice-row { display: flex; align-items: center; gap: 9px; min-width: 170px; }
+  .voice-play {
+    width: 30px; height: 30px; border-radius: 50%;
+    border: 1px solid var(--accent-border); background: var(--bg);
+    display: grid; place-items: center; color: var(--accent-ink); font-size: 11px;
+  }
+  .voice-wave { display: inline-flex; align-items: center; gap: 2px; height: 20px; flex: 1; }
+  .voice-wave i { display: block; width: 2px; border-radius: 2px; background: var(--text-muted); opacity: 0.7; }
+  .voice-time { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+  /* Anatomy / spacing / motion */
+  .anatomy { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 14px; align-items: stretch; }
+  .anatomy-diagram {
+    display: flex; flex-direction: column; gap: 12px; justify-content: center;
+    padding: 18px; border-radius: 16px; border: 1px solid var(--line); background: var(--surface);
+  }
+  .bubble-demo {
+    align-self: flex-end; max-width: 260px; padding: 10px 12px 8px; border-radius: 16px;
+    background: var(--accent-dim); border: 1px solid var(--accent-border); font-size: 14px;
+  }
+  .bubble-demo .foot { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 4px; font-size: 10.5px; color: var(--text-muted); }
+  .measure-row { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px; color: var(--text-muted); }
+  .measure-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); }
+  .measure-chip b { color: var(--text); font-weight: 650; }
+  .icon-size-row { display: flex; align-items: flex-end; gap: 22px; padding: 12px 16px; border-radius: 16px; border: 1px solid var(--line); background: var(--bg); }
+  .zoom-pair { display: flex; gap: 16px; align-items: stretch; flex-wrap: wrap; }
+  .zoom-cell { display: flex; flex-direction: column; gap: 6px; justify-content: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-height: 76px; }
+  .zoom-icons { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
+  .zoomed { min-width: 170px; overflow: hidden; justify-content: flex-start; padding-top: 12px; padding-bottom: 12px; }
+  .zoomed .zoom-icons { transform: scale(4); transform-origin: left center; margin-left: 2px; height: 56px; }
+  .zoom-caption { font-size: 10.5px; color: var(--text-muted); }
+  .icon-size-item { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 10.5px; color: var(--text-muted); }
+
+  .rules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .rule-card { padding: 14px; border-radius: 16px; border: 1px solid var(--line); background: var(--surface); }
+  .rule-card h3 { margin: 0 0 6px; font-size: 13px; }
+  .rule-card p { margin: 0; font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  .do-mark { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; margin-right: 6px; }
+  .do-mark.ok { background: var(--accent-dim); color: var(--accent-ink); border: 1px solid var(--accent-border); }
+  .do-mark.no { background: rgba(248, 113, 113, 0.14); color: var(--danger-ink); border: 1px solid currentColor; }
+  .forbidden-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-body); line-height: 1.7; }
+
+  .a11y-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .a11y-table th, .a11y-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .a11y-table th { color: var(--text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .a11y-table code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+
+  .foot-note { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--text-muted); font-size: 11.5px; line-height: 1.7; }
+
+  @media (max-width: 1040px) {
+    .spec-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .scene-grid, .anatomy { grid-template-columns: 1fr; }
+    .rules { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 720px) {
+    main { padding: 0 14px 44px; }
+    .toolbar { padding: 10px 14px; }
+    .theme-compare { grid-template-columns: 1fr; }
+    .spec-grid { grid-template-columns: 1fr; }
+    .phone { width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+    .st-sending { animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="st-sending" viewBox="0 0 16 16">
+    <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="8" cy="8" r="5.6"/>
+      <path d="M8 5.1V8.2l2 1.2"/>
+    </g>
+  </symbol>
+  <symbol id="st-sent" viewBox="0 0 16 16">
+    <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5.2 9.2l2.2 2.2L10.8 5.8"/>
+    </g>
+  </symbol>
+  <symbol id="st-delivered" viewBox="0 0 16 16">
+    <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M1.2 9.2l2.2 2.2L6.8 5.8"/>
+      <path d="M9 9.2l2.2 2.2L14.6 5.8"/>
+    </g>
+  </symbol>
+  <symbol id="st-failed" viewBox="0 0 16 16">
+    <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="8" cy="8" r="5.7"/>
+      <path d="M8 4.9v4.2"/>
+      <path d="M8 11.4h.01"/>
+    </g>
+  </symbol>
+  <symbol id="st-expired" viewBox="0 0 16 16">
+    <g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="8" cy="8" r="5.3"/>
+      <path d="M8 5.2v2.9l1.9 1.1"/>
+      <path d="M2.7 2.7l10.6 10.6"/>
+    </g>
+  </symbol>
+  <symbol id="i-back" viewBox="0 0 24 24">
+    <path d="m15 5-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 消息气泡状态图标 Hi-Fi<span class="zh">高保真稿（2026-12-23）</span><span class="en">High-fidelity design (2026-12-23)</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+    <button id="themeLight" type="button" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button id="langZh" type="button" aria-pressed="true">中文</button>
+    <button id="langEn" type="button" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Motion</span>
+  <div class="seg" role="group" aria-label="Motion">
+    <button id="motionNormal" type="button" aria-pressed="true">Normal</button>
+    <button id="motionReduced" type="button" aria-pressed="false">Reduced</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">安静地告诉你：消息走到哪一步。</span><span class="en">Quietly tells you how far a message got.</span></h1>
+    <p class="zh">出站气泡右下角用 14px 内联 SVG 表达五种状态：发送中时钟、单勾已发送、双勾已送达、红色感叹号未送达、斜杠时钟已过期。<strong>Keel 不做已读回执</strong>：双勾只表示已送达，绝不出现蓝/青双勾或“已读”暗示；失败态保留可见文字与 Retry 入口。</p>
+    <p class="en">A 14px inline SVG in the outgoing bubble meta row expresses five states: a sending clock, a single check for sent, double checks for delivered, a red alert for failed, and a slashed clock for expired. <strong>Keel has no read receipts</strong>: double checks mean delivered only — never blue/teal checks or “read” hints. Failed keeps visible text and the Retry entry.</p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>14×14</strong> grid 16 · stroke 1.75</span>
+      <span class="meta-chip"><span class="zh"><strong>浅色 / 深色</strong> · 中文 / English</span><span class="en"><strong>Light / Dark</strong> · English / 中文</span></span>
+      <span class="meta-chip"><span class="zh">图标 SVG · 无新依赖</span><span class="en">Inline SVG · no new deps</span></span>
+    </div>
+  </section>
+
+  <section aria-labelledby="specTitle">
+    <div class="section-head">
+      <h2 id="specTitle"><span class="zh">五态同屏对比</span><span class="en">Five states, side by side</span></h2>
+      <p><span class="zh">大号形态检视 + 真实 14px 元信息尺寸；所有状态均非交互元素。</span><span class="en">Large glyph inspection + real 14px meta size; none of these are interactive.</span></p>
+    </div>
+    <div class="spec-grid">
+      <article class="spec-card">
+        <div class="spec-top"><span class="spec-key">sending</span><span class="tag"><span class="zh">进行中</span><span class="en">In progress</span></span></div>
+        <div class="spec-glyph"><svg class="st lg st-sending" aria-hidden="true"><use href="#st-sending"/></svg></div>
+        <div class="spec-actual">
+          <span class="when">10:24</span>
+          <span class="msg-status sending" role="img" aria-label="发送中…" data-a11y-zh="发送中…" data-a11y-en="Sending…">
+            <svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg>
+          </span>
+        </div>
+        <div class="spec-meta">
+          <strong><span class="zh">发送中 · 时钟</span><span class="en">Sending · clock</span></strong>
+          <span><span class="zh">整圈 1.2s 线性旋转；减少动效时静止，仍可读作“进行中”。</span><span class="en">Rotates 1.2s linear; static under reduced motion and still reads as pending.</span></span>
+          <code>--text-muted</code>
+        </div>
+      </article>
+
+      <article class="spec-card">
+        <div class="spec-top"><span class="spec-key">sent</span><span class="tag"><span class="zh">单勾</span><span class="en">Single check</span></span></div>
+        <div class="spec-glyph"><svg class="st lg" aria-hidden="true"><use href="#st-sent"/></svg></div>
+        <div class="spec-actual">
+          <span class="when">10:24</span>
+          <span class="msg-status sent" role="img" aria-label="已发送" data-a11y-zh="已发送" data-a11y-en="Sent">
+            <svg class="st" aria-hidden="true"><use href="#st-sent"/></svg>
+          </span>
+        </div>
+        <div class="spec-meta">
+          <strong><span class="zh">已发送 · 单勾</span><span class="en">Sent · single check</span></strong>
+          <span><span class="zh">交给服务端；圆头圆角，同 muted 色。</span><span class="en">Handed to the server; round caps and joins, muted ink.</span></span>
+          <code>--text-muted</code>
+        </div>
+      </article>
+
+      <article class="spec-card">
+        <div class="spec-top"><span class="spec-key">delivered</span><span class="tag"><span class="zh">双勾 · 仅已送达</span><span class="en">Double check · delivered only</span></span></div>
+        <div class="spec-glyph"><svg class="st lg" aria-hidden="true"><use href="#st-delivered"/></svg></div>
+        <div class="spec-actual">
+          <span class="when">10:24</span>
+          <span class="msg-status delivered" role="img" aria-label="已送达" data-a11y-zh="已送达" data-a11y-en="Delivered">
+            <svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg>
+          </span>
+        </div>
+        <div class="spec-meta">
+          <strong><span class="zh">已送达 · 双勾</span><span class="en">Delivered · double check</span></strong>
+          <span><span class="zh">与单勾同色同线宽，仅勾数不同；禁止蓝/青/品牌色，严禁“已读”。</span><span class="en">Same ink and stroke as sent; differs only by check count. No blue/teal/accent, never “read”.</span></span>
+          <code>--text-muted</code>
+        </div>
+      </article>
+
+      <article class="spec-card">
+        <div class="spec-top"><span class="spec-key">failed</span><span class="tag danger"><span class="zh">醒目 · 可重试</span><span class="en">Loud · retryable</span></span></div>
+        <div class="spec-glyph"><svg class="st lg" aria-hidden="true" style="color:var(--msg-status-failed-ink)"><use href="#st-failed"/></svg></div>
+        <div class="spec-actual">
+          <span class="when">10:24</span>
+          <span class="msg-status failed" role="img" aria-label="未送达" data-a11y-zh="未送达" data-a11y-en="Not delivered">
+            <svg class="st" aria-hidden="true"><use href="#st-failed"/></svg>
+            <span class="status-text"><span class="zh">未送达</span><span class="en">Not delivered</span></span>
+          </span>
+        </div>
+        <div class="spec-meta">
+          <strong><span class="zh">未送达 · 感叹号</span><span class="en">Not delivered · alert</span></strong>
+          <span><span class="zh">红色（最高警示层级）+ 形状 + 加粗可见文字三重冗余；保留 44×44 Retry；不出现“对方拒绝”。</span><span class="en">Red + shape + visible text; keeps a 44px Retry; never “rejected”.</span></span>
+          <code>--msg-status-failed-ink</code>
+        </div>
+      </article>
+
+      <article class="spec-card">
+        <div class="spec-top"><span class="spec-key">expired</span><span class="tag warn"><span class="zh">已过期</span><span class="en">Expired</span></span></div>
+        <div class="spec-glyph"><svg class="st lg" aria-hidden="true" style="color:var(--msg-status-expired-ink)"><use href="#st-expired"/></svg></div>
+        <div class="spec-actual">
+          <span class="when">10:24</span>
+          <span class="msg-status expired" role="img" aria-label="已过期" data-a11y-zh="已过期" data-a11y-en="Expired">
+            <svg class="st" aria-hidden="true"><use href="#st-expired"/></svg>
+            <span class="status-text"><span class="zh">已过期</span><span class="en">Expired</span></span>
+          </span>
+        </div>
+        <div class="spec-meta">
+          <strong><span class="zh">已过期 · 斜杠时钟</span><span class="en">Expired · slashed clock</span></strong>
+          <span><span class="zh">暗色压暗的琥珀警示色 + 可见文字，与失败红明确区分；警示层级低于失败。</span><span class="en">Neutral warning ink + visible text, clearly apart from failure red.</span></span>
+          <code>--msg-status-expired-ink</code>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <section aria-labelledby="themeTitle">
+    <div class="section-head">
+      <h2 id="themeTitle"><span class="zh">浅色 / 深色对照</span><span class="en">Light / dark comparison</span></h2>
+      <p><span class="zh">两栏同时展示同一套 token 在各自主题气泡底上的效果（不随页面工具栏切换）。</span><span class="en">Both themes rendered side by side on their own bubble fills, independent of the toolbar toggle.</span></p>
+    </div>
+    <div class="theme-compare">
+      <div class="theme-panel" data-theme="dark">
+        <div class="theme-panel-head"><span><span class="zh">深色主题</span><span class="en">Dark theme</span></span><span>#0b1220 · accent-dim 14%</span></div>
+        <div class="theme-rows">
+          <div class="theme-row"><span class="who"><span class="zh">正在发送一条较长的消息…</span><span class="en">Sending a longer message…</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status sending" role="img" aria-label="发送中…" data-a11y-zh="发送中…" data-a11y-en="Sending…"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg></span></span></div>
+          <div class="theme-row"><span class="who"><span class="zh">已交给服务端</span><span class="en">Handed to the server</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status sent" role="img" aria-label="已发送" data-a11y-zh="已发送" data-a11y-en="Sent"><svg class="st" aria-hidden="true"><use href="#st-sent"/></svg></span></span></div>
+          <div class="theme-row"><span class="who"><span class="zh">对方设备已收到</span><span class="en">Recipient’s device confirmed receipt</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status delivered" role="img" aria-label="已送达" data-a11y-zh="已送达" data-a11y-en="Delivered"><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></span></span></div>
+          <div class="theme-row"><span class="who"><span class="zh">这条没有送出去</span><span class="en">This one did not send</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status failed" role="img" aria-label="未送达" data-a11y-zh="未送达" data-a11y-en="Not delivered"><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">未送达</span><span class="en">Not delivered</span></span></span></span></div>
+          <div class="theme-row"><span class="who"><span class="zh">未送达的密文已到期</span><span class="en">Undelivered ciphertext expired</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status expired" role="img" aria-label="已过期" data-a11y-zh="已过期" data-a11y-en="Expired"><svg class="st" aria-hidden="true"><use href="#st-expired"/></svg><span class="status-text"><span class="zh">已过期</span><span class="en">Expired</span></span></span></span></div>
+        </div>
+        <p class="contrast-note">sent / delivered ≈ 5.2:1 · failed ≈ 6.1:1 · expired ≈ 5.4:1</p>
+      </div>
+      <div class="theme-panel" data-theme="light">
+        <div class="theme-panel-head"><span><span class="zh">浅色主题</span><span class="en">Light theme</span></span><span>#f4f8f7 · accent-dim #e3f3f0</span></div>
+        <div class="theme-rows">
+          <div class="theme-row"><span class="who"><span class="zh">正在发送一条较长的消息…</span><span class="en">Sending a longer message…</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status sending" role="img" aria-label="发送中…" data-a11y-zh="发送中…" data-a11y-en="Sending…"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg></span></span></div>
+          <div class="theme-row"><span class="who"><span class="zh">已交给服务端</span><span class="en">Handed to the server</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status sent" role="img" aria-label="已发送" data-a11y-zh="已发送" data-a11y-en="Sent"><svg class="st" aria-hidden="true"><use href="#st-sent"/></svg></span></span></div>
+          <div class="theme-row"><span class="who"><span class="zh">对方设备已收到</span><span class="en">Recipient’s device confirmed receipt</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status delivered" role="img" aria-label="已送达" data-a11y-zh="已送达" data-a11y-en="Delivered"><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></span></span></div>
+          <div class="theme-row"><span class="who"><span class="zh">这条没有送出去</span><span class="en">This one did not send</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status failed" role="img" aria-label="未送达" data-a11y-zh="未送达" data-a11y-en="Not delivered"><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">未送达</span><span class="en">Not delivered</span></span></span></span></div>
+          <div class="theme-row"><span class="who"><span class="zh">未送达的密文已到期</span><span class="en">Undelivered ciphertext expired</span></span><span class="foot-inline"><span class="when">10:24</span><span class="msg-status expired" role="img" aria-label="已过期" data-a11y-zh="已过期" data-a11y-en="Expired"><svg class="st" aria-hidden="true"><use href="#st-expired"/></svg><span class="status-text"><span class="zh">已过期</span><span class="en">Expired</span></span></span></span></div>
+        </div>
+        <p class="contrast-note">sent / delivered ≈ 5.6:1 · failed ≈ 5.7:1 · expired ≈ 5.2:1</p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="sceneTitle">
+    <div class="section-head">
+      <h2 id="sceneTitle"><span class="zh">真实聊天场景</span><span class="en">Real chat scenes</span></h2>
+      <p><span class="zh">单条 / 连续多条 / 长文本 / 极窄 / 媒体 / 语音 / 失败可重试 / 过期；outbox 8 态场景见下方 C/D。</span><span class="en">Single / consecutive / long / narrow / media / voice / failed-retry / expired; outbox 8-state scenes C/D below.</span></p>
+    </div>
+    <div class="scene-grid">
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen">
+            <div class="chat-head">
+              <svg class="back-ic" aria-hidden="true"><use href="#i-back"/></svg>
+              <div class="avatar">夏</div>
+              <div class="chat-title">
+                <h4><span class="zh">林夏</span><span class="en">Lin Xia</span></h4>
+                <p><span class="zh">端到端加密</span><span class="en">End-to-end encrypted</span></p>
+              </div>
+            </div>
+            <div class="messages">
+              <div class="msg them"><div class="body"><span class="zh">明天下午的评审还开吗？</span><span class="en">Is tomorrow afternoon’s review still on?</span></div><div class="foot"><span class="time">10:21</span></div></div>
+
+              <div class="msg me"><div class="body"><span class="zh">开，三点开始。</span><span class="en">Yes, starts at three.</span></div><div class="foot"><span class="time">10:22</span><span class="msg-status sent" role="img" aria-label="已发送" data-a11y-zh="已发送" data-a11y-en="Sent"><svg class="st" aria-hidden="true"><use href="#st-sent"/></svg></span></div></div>
+
+              <div class="msg me grouped"><div class="body"><span class="zh">我把最新稿发你。</span><span class="en">I’ll send you the latest draft.</span></div><div class="foot"><span class="time">10:22</span><span class="msg-status delivered" role="img" aria-label="已送达" data-a11y-zh="已送达" data-a11y-en="Delivered"><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></span></div></div>
+
+              <div class="msg me grouped"><div class="body"><span class="zh">重点看第三页的流程图。</span><span class="en">Focus on the flow chart on page three.</span></div><div class="foot"><span class="time">10:23</span><span class="msg-status delivered" role="img" aria-label="已送达" data-a11y-zh="已送达" data-a11y-en="Delivered"><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></span></div></div>
+
+              <div class="msg me"><div class="body"><span class="zh">收到后回我一声。</span><span class="en">Let me know once you’ve got it.</span></div><div class="foot"><span class="time">10:24</span><span class="msg-status sending" role="img" aria-label="发送中…" data-a11y-zh="发送中…" data-a11y-en="Sending…"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg></span></div></div>
+
+              <div class="msg me failed-bubble"><div class="body"><span class="zh">那我把会议室链接也带上。</span><span class="en">I’ll bring the meeting room link too.</span></div><div class="foot"><span class="time">10:24</span><span class="msg-status failed" role="img" aria-label="未送达" data-a11y-zh="未送达" data-a11y-en="Not delivered"><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">未送达</span><span class="en">Not delivered</span></span></span></div><button class="msg-retry" type="button"><span class="zh">重试</span><span class="en">Retry</span></button></div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh">场景 A：五态全览。连续多条消息仍逐条显示各自状态；失败气泡保留 44px Retry 按钮。</span><span class="en">Scene A: all five states. Every grouped bubble keeps its own status; the failed bubble retains a 44px Retry button.</span></p>
+      </div>
+
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen">
+            <div class="chat-head">
+              <svg class="back-ic" aria-hidden="true"><use href="#i-back"/></svg>
+              <div class="avatar">周</div>
+              <div class="chat-title">
+                <h4><span class="zh">周屿</span><span class="en">Zhou Yu</span></h4>
+                <p><span class="zh">端到端加密</span><span class="en">End-to-end encrypted</span></p>
+              </div>
+            </div>
+            <div class="messages">
+              <div class="msg me long"><div class="body"><span class="zh">长文本气泡换行后，时间与状态仍然固定在右下角元信息行：图标保持 14px，不随气泡宽度缩放，也不会单独折到下一行。</span><span class="en">After a long bubble wraps, time and status stay pinned in the bottom-right meta row: the glyph stays 14px, never scales with bubble width, and never wraps alone onto a new line.</span></div><div class="foot"><span class="time">09:48</span><span class="msg-status delivered" role="img" aria-label="已送达" data-a11y-zh="已送达" data-a11y-en="Delivered"><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></span></div></div>
+
+              <div class="msg them narrow"><div class="body"><span class="zh">收到</span><span class="en">Got it</span></div><div class="foot"><span class="time">09:49</span></div></div>
+
+              <div class="msg me narrow"><div class="body"><span class="zh">好</span><span class="en">OK</span></div><div class="foot"><span class="time">09:49</span><span class="msg-status sent" role="img" aria-label="已发送" data-a11y-zh="已发送" data-a11y-en="Sent"><svg class="st" aria-hidden="true"><use href="#st-sent"/></svg></span></div></div>
+
+              <div class="msg me"><div class="media-card"><span class="zh">图片 · 1.2 MB</span><span class="en">Photo · 1.2 MB</span></div><div class="body msg-caption" style="margin-top:6px"><span class="zh">场地布置草图</span><span class="en">Venue layout sketch</span></div><div class="foot"><span class="time">09:52</span><span class="msg-status delivered" role="img" aria-label="已送达" data-a11y-zh="已送达" data-a11y-en="Delivered"><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></span></div></div>
+
+              <div class="msg me"><div class="voice-row"><span class="voice-play" aria-hidden="true">▶</span><span class="voice-wave" aria-hidden="true"><i style="height:6px"></i><i style="height:12px"></i><i style="height:18px"></i><i style="height:9px"></i><i style="height:15px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:5px"></i><i style="height:10px"></i><i style="height:16px"></i><i style="height:8px"></i><i style="height:4px"></i></span><span class="voice-time">0:12</span></div><div class="foot"><span class="time">09:54</span><span class="msg-status sending" role="img" aria-label="发送中…" data-a11y-zh="发送中…" data-a11y-en="Sending…"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg></span></div></div>
+
+              <div class="msg me"><div class="body"><span class="zh">上周那条还没送达的消息。</span><span class="en">That undelivered message from last week.</span></div><div class="foot"><span class="time">上周</span><span class="msg-status expired" role="img" aria-label="已过期" data-a11y-zh="已过期" data-a11y-en="Expired"><svg class="st" aria-hidden="true"><use href="#st-expired"/></svg><span class="status-text"><span class="zh">已过期</span><span class="en">Expired</span></span></span></div></div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh">场景 B：长文本、极窄气泡、媒体/语音气泡与过期态。每个气泡共用同一 14px 图标规格与右下角对齐。</span><span class="en">Scene B: long text, narrow bubbles, media/voice bubbles and expired. Every bubble shares the same 14px spec and bottom-right alignment.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="outboxTitle">
+    <div class="section-head">
+      <h2 id="outboxTitle"><span class="zh">Outbox 乐观气泡（覆盖全部 SendState）</span><span class="en">Outbox optimistic bubbles (all SendState values)</span></h2>
+      <p><span class="zh">进行中阶段统一 sending 时钟 + 保留阶段文字；accepted-waiting 的 sent 绝不显示单勾“已发送”；failed 保留分类型/错误码文案；expired 独立琥珀色 + Retry；canceled 不渲染。</span><span class="en">All in-progress stages use the sending clock plus their stage text; accepted-waiting sent never shows a single check; failed keeps per-kind/error-code copy; expired uses its own amber state + Retry; canceled is not rendered.</span></p>
+    </div>
+    <div class="scene-grid">
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen">
+            <div class="chat-head">
+              <svg class="back-ic" aria-hidden="true"><use href="#i-back"/></svg>
+              <div class="avatar">夏</div>
+              <div class="chat-title">
+                <h4><span class="zh">林夏</span><span class="en">Lin Xia</span></h4>
+                <p><span class="zh">Outbox · 进行中</span><span class="en">Outbox · in progress</span></p>
+              </div>
+            </div>
+            <div class="messages">
+              <div class="msg me outbox-bubble">
+                <div class="body"><span class="zh">这条在队列里排队。</span><span class="en">Waiting in the queue.</span></div>
+                <div class="foot"><span class="time">10:30</span><span class="msg-status sending" role="img" aria-label="排队中" data-a11y-zh="排队中" data-a11y-en="Queued"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg><span class="status-text"><span class="zh">排队中</span><span class="en">Queued</span></span></span></div>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="body"><span class="zh">这条正在发送。</span><span class="en">Sending this one now.</span></div>
+                <div class="foot"><span class="time">10:31</span><span class="msg-status sending" role="img" aria-label="发送中…" data-a11y-zh="发送中…" data-a11y-en="Sending…"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg><span class="status-text"><span class="zh">发送中…</span><span class="en">Sending…</span></span></span></div>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="voice-row"><span class="voice-play" aria-hidden="true">▶</span><span class="voice-wave" aria-hidden="true"><i style="height:6px"></i><i style="height:12px"></i><i style="height:18px"></i><i style="height:9px"></i><i style="height:15px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:5px"></i></span><span class="voice-time">0:08</span></div>
+                <div class="foot"><span class="time">10:31</span><span class="msg-status sending" role="img" aria-label="加密中…" data-a11y-zh="加密中…" data-a11y-en="Encrypting…"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg><span class="status-text"><span class="zh">加密中…</span><span class="en">Encrypting…</span></span></span></div>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="media-card"><span class="zh">图片 · 上传中</span><span class="en">Photo · uploading</span></div>
+                <div class="foot"><span class="time">10:32</span><span class="msg-status sending" role="img" aria-label="上传中…" data-a11y-zh="上传中…" data-a11y-en="Uploading…"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg><span class="status-text"><span class="zh">上传中…</span><span class="en">Uploading…</span></span></span></div>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="body"><span class="zh">内核已接受，等待写入本地。</span><span class="en">Accepted by the kernel, waiting to land.</span></div>
+                <div class="foot"><span class="time">10:33</span><span class="msg-status sending" role="img" aria-label="同步中…" data-a11y-zh="同步中…" data-a11y-en="Syncing…"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg><span class="status-text"><span class="zh">同步中…</span><span class="en">Syncing…</span></span></span></div>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="media-card"><span class="zh">图片 · 已上传</span><span class="en">Photo · uploaded</span></div>
+                <div class="body msg-caption" style="margin-top:6px"><span class="zh">上传完了，等待确认。</span><span class="en">Uploaded and waiting for confirmation.</span></div>
+                <div class="foot"><span class="time">10:34</span><span class="msg-status sending wrap" role="img" aria-label="已上传，等待确认" data-a11y-zh="已上传，等待确认" data-a11y-en="Uploaded, waiting for confirmation"><svg class="st st-sending" aria-hidden="true"><use href="#st-sending"/></svg><span class="status-text"><span class="zh">已上传，等待确认</span><span class="en">Uploaded, waiting for confirmation</span></span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh">场景 C：waiting / sending / encrypting / uploading / sent（text 同步中、media 上传后等待确认）。所有进行中状态均为 sending 时钟 + 阶段文字，绝不显示单勾“已发送”。</span><span class="en">Scene C: waiting / sending / encrypting / uploading / sent (text syncing; media uploaded-waiting). Every in-progress state uses the sending clock + stage text, never a single check or “Sent”.</span></p>
+      </div>
+
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen">
+            <div class="chat-head">
+              <svg class="back-ic" aria-hidden="true"><use href="#i-back"/></svg>
+              <div class="avatar">夏</div>
+              <div class="chat-title">
+                <h4><span class="zh">林夏</span><span class="en">Lin Xia</span></h4>
+                <p><span class="zh">Outbox · 失败与过期</span><span class="en">Outbox · failed and expired</span></p>
+              </div>
+            </div>
+            <div class="messages">
+              <div class="msg me outbox-bubble">
+                <div class="body"><span class="zh">这条没发出去。</span><span class="en">This one did not send.</span></div>
+                <div class="foot"><span class="time">10:35</span><span class="msg-status failed wrap" role="img" aria-label="发送失败，请重试。" data-a11y-zh="发送失败，请重试。" data-a11y-en="Couldn’t send. Try again."><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">发送失败，请重试。</span><span class="en">Couldn’t send. Try again.</span></span></span></div>
+                <button class="msg-retry" type="button"><span class="zh">重试</span><span class="en">Retry</span></button>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="media-card"><span class="zh">图片 · 超过上限</span><span class="en">Photo · over limit</span></div>
+                <div class="foot"><span class="time">10:36</span><span class="msg-status failed wrap" role="img" aria-label="照片超过 10 MB 上限。" data-a11y-zh="照片超过 10 MB 上限。" data-a11y-en="This photo is over the 10 MB limit."><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">照片超过 10 MB 上限。</span><span class="en">This photo is over the 10 MB limit.</span></span></span></div>
+                <button class="msg-retry" type="button"><span class="zh">重试</span><span class="en">Retry</span></button>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="media-card"><span class="zh">图片 · 发送失败</span><span class="en">Photo · send failed</span></div>
+                <div class="foot"><span class="time">10:36</span><span class="msg-status failed wrap" role="img" aria-label="图片发送失败，请重试。" data-a11y-zh="图片发送失败，请重试。" data-a11y-en="Couldn’t send the photo. Try again."><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">图片发送失败，请重试。</span><span class="en">Couldn’t send the photo. Try again.</span></span></span></div>
+                <button class="msg-retry" type="button"><span class="zh">重试</span><span class="en">Retry</span></button>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="body"><span class="zh">这个格式不支持。</span><span class="en">This format isn’t supported.</span></div>
+                <div class="foot"><span class="time">10:36</span><span class="msg-status failed wrap" role="img" aria-label="不支持此格式，请使用 JPEG、PNG 或 WebP。" data-a11y-zh="不支持此格式，请使用 JPEG、PNG 或 WebP。" data-a11y-en="This format isn’t supported. Use JPEG, PNG or WebP."><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">不支持此格式，请使用 JPEG、PNG 或 WebP。</span><span class="en">This format isn’t supported. Use JPEG, PNG or WebP.</span></span></span></div>
+                <button class="msg-retry" type="button"><span class="zh">重试</span><span class="en">Retry</span></button>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="voice-row"><span class="voice-play" aria-hidden="true">▶</span><span class="voice-wave" aria-hidden="true"><i style="height:6px"></i><i style="height:12px"></i><i style="height:18px"></i><i style="height:9px"></i><i style="height:15px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:5px"></i></span><span class="voice-time">0:08</span></div>
+                <div class="foot"><span class="time">10:37</span><span class="msg-status failed wrap" role="img" aria-label="语音发送失败，请重试。" data-a11y-zh="语音发送失败，请重试。" data-a11y-en="Couldn’t send the voice message. Try again."><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">语音发送失败，请重试。</span><span class="en">Couldn’t send the voice message. Try again.</span></span></span></div>
+                <button class="msg-retry" type="button"><span class="zh">重试</span><span class="en">Retry</span></button>
+              </div>
+
+              <div class="msg me outbox-bubble">
+                <div class="body"><span class="zh">未送达的密文已到期。</span><span class="en">Undelivered ciphertext expired.</span></div>
+                <div class="foot"><span class="time">10:38</span><span class="msg-status expired" role="img" aria-label="已过期" data-a11y-zh="已过期" data-a11y-en="Expired"><svg class="st" aria-hidden="true"><use href="#st-expired"/></svg><span class="status-text"><span class="zh">已过期</span><span class="en">Expired</span></span></span></div>
+                <button class="msg-retry" type="button"><span class="zh">重试</span><span class="en">Retry</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh">场景 D：failed 保留文本/图片/语音与错误码详细文案（无“对方拒绝”）+ Retry；expired 用琥珀色斜杠时钟 + Retry，不再落入红色 failed 类；canceled 不渲染。</span><span class="en">Scene D: failed keeps detailed text/image/voice and error-code copy (never “rejected”) + Retry; expired uses the amber slashed clock + Retry instead of the red failed class; canceled is not rendered.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="anatomyTitle">
+    <div class="section-head">
+      <h2 id="anatomyTitle"><span class="zh">尺寸、间距与动效</span><span class="en">Size, spacing and motion</span></h2>
+      <p><span class="zh">元信息行：时间 + 4px 间距 + 状态图标；图标 14px，网格 16，线宽 1.75。</span><span class="en">Meta row: time + 4px gap + status glyph; 14px glyph on a 16 grid, 1.75 stroke.</span></p>
+    </div>
+    <div class="anatomy">
+      <div class="anatomy-diagram">
+        <div class="bubble-demo">
+          <div><span class="zh">元信息行解剖示例。</span><span class="en">Meta-row anatomy sample.</span></div>
+          <div class="foot">
+            <span class="time">10:24</span>
+            <span class="msg-status delivered" role="img" aria-label="已送达" data-a11y-zh="已送达" data-a11y-en="Delivered"><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></span>
+          </div>
+        </div>
+        <div class="measure-row">
+          <span class="measure-chip"><b>14px</b> <span class="zh">图标渲染</span><span class="en">glyph render</span></span>
+          <span class="measure-chip"><b>1.75</b> <span class="zh">描边（16 网格）</span><span class="en">stroke (16 grid)</span></span>
+          <span class="measure-chip"><b>4px</b> <span class="zh">时间—状态间距</span><span class="en">time–status gap</span></span>
+          <span class="measure-chip"><b>3px</b> <span class="zh">图标—文字间距</span><span class="en">icon–text gap</span></span>
+          <span class="measure-chip"><b>44px</b> <span class="zh">Retry 触控高度</span><span class="en">Retry touch height</span></span>
+        </div>
+        <div class="zoom-pair">
+          <div class="zoom-cell">
+            <div class="zoom-icons"><svg class="st" aria-hidden="true"><use href="#st-sent"/></svg><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></div>
+            <span class="zoom-caption"><span class="zh">14px 实尺寸：单勾 / 双勾</span><span class="en">14px actual: single / double</span></span>
+          </div>
+          <div class="zoom-cell zoomed">
+            <div class="zoom-icons"><svg class="st" aria-hidden="true"><use href="#st-sent"/></svg><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg></div>
+            <span class="zoom-caption"><span class="zh">4× 放大核对：双勾互不相交（中心线净距 3.645 &gt; 1.75）</span><span class="en">4× zoom: separate checks (centerline gap 3.645 &gt; 1.75)</span></span>
+          </div>
+        </div>
+      </div>
+      <div class="anatomy-diagram">
+        <div class="icon-size-row">
+          <div class="icon-size-item"><svg class="st lg st-sending" aria-hidden="true"><use href="#st-sending"/></svg><span>44px</span></div>
+          <div class="icon-size-item"><svg class="st md" aria-hidden="true"><use href="#st-delivered"/></svg><span>28px</span></div>
+          <div class="icon-size-item"><svg class="st" aria-hidden="true"><use href="#st-delivered"/></svg><span>14px</span></div>
+          <div class="icon-size-item"><span class="msg-status failed" role="img" aria-label="未送达" data-a11y-zh="未送达" data-a11y-en="Not delivered"><svg class="st" aria-hidden="true"><use href="#st-failed"/></svg><span class="status-text"><span class="zh">未送达</span><span class="en">Not delivered</span></span></span><span>10.5px</span></div>
+        </div>
+        <p class="contrast-note zh">动效仅在 <code>sending</code> 上：整圈旋转 1.2s linear infinite。工具栏可切换 Reduced，或在系统开启“减少动态效果”时自动静止；失败态不闪烁、不脉冲。</p>
+        <p class="contrast-note en">Motion lives only on <code>sending</code>: full rotation, 1.2s linear infinite. Use the toolbar Reduced toggle or OS Reduce Motion to freeze it; failed never blinks or pulses.</p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="rulesTitle">
+    <div class="section-head">
+      <h2 id="rulesTitle"><span class="zh">设计约束与无障碍</span><span class="en">Rules and accessibility</span></h2>
+      <p><span class="zh">图标只表达送达进度；状态容器为 <code>role="img"</code> 并带 zh/en 标签，不进入 Tab 顺序。</span><span class="en">Glyphs express delivery progress only; the status container is <code>role="img"</code> with zh/en labels and is not focusable.</span></p>
+    </div>
+    <div class="rules">
+      <div class="rule-card">
+        <h3><span class="do-mark ok">✓</span><span class="zh">避免与已读混淆</span><span class="en">Avoid read-receipt confusion</span></h3>
+        <p><span class="zh">单勾与双勾使用同一 muted 墨色，不出现蓝色、青色或品牌强调色；双勾无障碍文案固定为“已送达 / Delivered”。已读禁令仅限消息送达状态/自身气泡状态文案，不影响会话列表 markRead/swipeReadShort 已读操作。</span><span class="en">Single and double checks share the same muted ink — no blue, teal or brand accent; the delivered label is always “Delivered”.</span></p>
+      </div>
+      <div class="rule-card">
+        <h3><span class="do-mark ok">✓</span><span class="zh">失败醒目但克制</span><span class="en">Failure loud but calm</span></h3>
+        <p><span class="zh">红色圆环感叹号 + 可见“未送达 / Not delivered”+ 现有 Retry 入口；无自动重发，无“对方拒绝”文案。</span><span class="en">Red alert glyph + visible “Not delivered” + the existing Retry entry; no auto-resend, no “rejected” copy.</span></p>
+      </div>
+      <div class="rule-card">
+        <h3><span class="do-mark ok">✓</span><span class="zh">实现映射</span><span class="en">Implementation mapping</span></h3>
+        <p><span class="zh">内联 SVG 组件 <code>MessageStatusIcon</code> 由已提交气泡与 <code>OutboxBubble</code> 共用；样式落在 <code>styles.css</code> 的 <code>.msg-status</code> 区；不改数据模型/契约。</span><span class="en">One inline SVG component <code>MessageStatusIcon</code> shared by committed and <code>OutboxBubble</code>; styles live in <code>styles.css</code> under <code>.msg-status</code>; no data-model/contract change.</span></p>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <table class="a11y-table">
+        <thead>
+          <tr>
+            <th><span class="zh">状态</span><span class="en">State</span></th>
+            <th><span class="zh">可见内容</span><span class="en">Visible</span></th>
+            <th><span class="zh">无障碍标签（zh / en）</span><span class="en">Accessible name (zh / en)</span></th>
+            <th><span class="zh">禁止</span><span class="en">Forbidden</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>sending</code></td><td><span class="zh">旋转时钟图标</span><span class="en">Spinning clock glyph</span></td><td>发送中… / Sending…</td><td>—</td></tr>
+          <tr><td><code>sent</code></td><td><span class="zh">单勾图标</span><span class="en">Single check</span></td><td>已发送 / Sent</td><td>—</td></tr>
+          <tr><td><code>delivered</code></td><td><span class="zh">双勾图标（同 muted 色）</span><span class="en">Double checks (same muted ink)</span></td><td>已送达 / Delivered</td><td><span class="zh">蓝/青双勾、“已读/Read”</span><span class="en">Blue/teal checks, “Read”</span></td></tr>
+          <tr><td><code>failed</code></td><td><span class="zh">红感叹号 + “未送达” + Retry</span><span class="en">Red alert + “Not delivered” + Retry</span></td><td>未送达 / Not delivered（重试由 Retry 按钮读出）</td><td><span class="zh">“对方拒绝 / Rejected”、仅靠颜色</span><span class="en">“Rejected”, color-only</span></td></tr>
+          <tr><td><code>expired</code></td><td><span class="zh">斜杠时钟 + “已过期”</span><span class="en">Slashed clock + “Expired”</span></td><td>已过期 / Expired</td><td><span class="zh">与失败红混淆</span><span class="en">Sharing failure red</span></td></tr>
+        </tbody>
+      </table>
+      <p class="contrast-note" style="margin-top:10px"><span class="zh">适用范围：本表适用于已提交/持久化气泡；outbox 各阶段与失败详细文案的可见文字/aria-label 等于其 <code>model.label</code>（见规范 §5.6，场景 C/D）。</span><span class="en">Scope: this table applies to committed/persisted bubbles; outbox stage and detailed failure labels use their visible <code>model.label</code> as the aria-label (see spec §5.6 and scenes C/D).</span></p>
+    </div>
+  </section>
+
+  <div class="foot-note">
+    <p class="zh">文件：<code>docs/design/message-status-hifi-20261223.html</code> · 规范：<code>docs/design/message-status-icons-20261223.md</code>。本稿为设计交付，不修改产品代码；内联 SVG 路径与规范第 4.2 节一致，实现阶段请直接复用。</p>
+    <p class="en">File: <code>docs/design/message-status-hifi-20261223.html</code> · Spec: <code>docs/design/message-status-icons-20261223.md</code>. This is a design deliverable; product code is unchanged. Inline SVG paths match spec section 4.2 and should be reused in implementation.</p>
+  </div>
+</main>
+
+<script>
+  (function () {
+    var html = document.documentElement;
+    function syncA11y() {
+      var lang = html.getAttribute("data-lang") === "en" ? "en" : "zh";
+      var nodes = document.querySelectorAll("[data-a11y-zh]");
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        var label = node.getAttribute(lang === "en" ? "data-a11y-en" : "data-a11y-zh");
+        if (label) node.setAttribute("aria-label", label);
+      }
+    }
+    function setPressed(ids, activeId) {
+      for (var i = 0; i < ids.length; i++) {
+        var el = document.getElementById(ids[i]);
+        if (el) el.setAttribute("aria-pressed", ids[i] === activeId ? "true" : "false");
+      }
+    }
+    function setTheme(theme) {
+      html.setAttribute("data-theme", theme);
+      setPressed(["themeDark", "themeLight"], theme === "light" ? "themeLight" : "themeDark");
+    }
+    function setLang(lang) {
+      html.setAttribute("data-lang", lang);
+      html.setAttribute("lang", lang === "en" ? "en" : "zh-Hans");
+      setPressed(["langZh", "langEn"], lang === "en" ? "langEn" : "langZh");
+      syncA11y();
+    }
+    function setMotion(motion) {
+      html.setAttribute("data-motion", motion);
+      setPressed(["motionNormal", "motionReduced"], motion === "reduced" ? "motionReduced" : "motionNormal");
+    }
+    document.getElementById("themeDark").addEventListener("click", function () { setTheme("dark"); });
+    document.getElementById("themeLight").addEventListener("click", function () { setTheme("light"); });
+    document.getElementById("langZh").addEventListener("click", function () { setLang("zh"); });
+    document.getElementById("langEn").addEventListener("click", function () { setLang("en"); });
+    document.getElementById("motionNormal").addEventListener("click", function () { setMotion("normal"); });
+    document.getElementById("motionReduced").addEventListener("click", function () { setMotion("reduced"); });
+
+    var params = new URLSearchParams(window.location.search);
+    if (params.get("theme") === "light") setTheme("light");
+    if (params.get("lang") === "en") setLang("en");
+    if (params.get("motion") === "reduced") setMotion("reduced");
+    syncA11y();
+  })();
+</script>
+</body>
+</html>

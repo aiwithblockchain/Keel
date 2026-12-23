@@ -19,6 +19,10 @@ import {
 } from "./networkPermission.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { ReportSheet } from "./ReportSheet.tsx";
+import {
+  removeRequestByPeer,
+  runRequestAction,
+} from "./requestsFlow.ts";
 import { isPossibleSpam } from "./spamFilter.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
@@ -50,15 +54,21 @@ export function RequestsScreen({
   locale,
   onBack,
   onOpenConversation,
+  onRejected,
   syncTick,
+  toast = "",
 }: {
   core: VaultCoreClient;
   t: Strings;
   locale: string;
   onBack: () => void;
   onOpenConversation: (address: string, relation: Relation) => void;
+  /** Fired after a reject/block succeeds (shared list toast). */
+  onRejected?: () => void;
   /** Advances when `sync_pull` found increments; refetch through the list. */
   syncTick?: number;
+  /** Shared one-shot toast supplied by the tab shell while this page is top. */
+  toast?: string;
 }) {
   const [requests, setRequests] = useState<MessageRequest[]>([]);
   const [phase, setPhase] = useState<Phase>("loading");
@@ -87,10 +97,18 @@ export function RequestsScreen({
     undefined,
   );
   const reportReturnRef = useRef<HTMLButtonElement | null>(null);
+  const reportSubmittingRef = useRef(false);
+  const requestsRef = useRef<MessageRequest[]>([]);
+  requestsRef.current = requests;
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = useState("");
   const platform = usePlatform();
-  useDialogFocus(confirmPeer !== null, confirmDialogRef, closeConfirm);
+  useDialogFocus(
+    confirmPeer !== null,
+    confirmDialogRef,
+    closeConfirm,
+    "[data-confirm-cancel]",
+  );
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -99,6 +117,7 @@ export function RequestsScreen({
       retryingRef.current = false;
     };
   }, []);
+
 
   useEffect(() => {
     const epoch = onlineEpoch.current;
@@ -149,6 +168,7 @@ export function RequestsScreen({
               })
             : []),
         ];
+        requestsRef.current = rows;
         setRequests(rows);
         setErrorCode("");
         onlineEpoch.current += 1;
@@ -169,6 +189,7 @@ export function RequestsScreen({
             dave: t.demo.spamPreview,
           });
           if (demo.length > 0) {
+            requestsRef.current = demo;
             setRequests(demo);
             setPhase("ready");
             return;
@@ -288,6 +309,14 @@ export function RequestsScreen({
     [core, refresh],
   );
 
+  useEffect(
+    () =>
+      core.subscribeUiEvent("relation-updated", () => {
+        void refresh();
+      }),
+    [core, refresh],
+  );
+
   // A dropped session (logout, token expiry) must not leave this page on an
   // error card whose Retry can never pass.
   useEffect(
@@ -327,16 +356,47 @@ export function RequestsScreen({
   // Closing by close button, Escape or system back all return focus to the
   // Report button that opened the sheet.
   function closeReport() {
+    if (reportSubmittingRef.current) {
+      return;
+    }
     setReportPeer(null);
     setReportNickname(undefined);
-    reportReturnRef.current?.focus();
+    reportSubmittingRef.current = false;
+    const returnTo = reportReturnRef.current;
+    reportReturnRef.current = null;
+    if (
+      returnTo instanceof HTMLElement &&
+      returnTo.isConnected &&
+      (returnTo as HTMLButtonElement).disabled !== true
+    ) {
+      returnTo.focus();
+      return;
+    }
+    const first = listRef.current?.querySelector<HTMLElement>(
+      ".req-actions button:not([disabled])",
+    );
+    (first ?? backRef.current)?.focus();
+  }
+
+  function removePeerRequest(peer: string) {
+    const result = removeRequestByPeer(requestsRef.current, peer);
+    requestsRef.current = result.requests;
+    setRequests(result.requests);
+    setPhase(result.phase);
+  }
+
+  function handleReportBlocked(peer: string) {
+    removePeerRequest(peer);
+    void refresh();
   }
 
   useEffect(
     () =>
       platform.subscribeBackButton(() => {
         if (reportRef.current !== null) {
-          closeReport();
+          if (!reportSubmittingRef.current) {
+            closeReport();
+          }
           return true;
         }
         if (confirmRef.current !== null) {
@@ -358,23 +418,23 @@ export function RequestsScreen({
       onOpenConversation(request.peer, "accepted");
       return;
     }
-    setBusy({ peer: request.peer, action: "accept" });
     setActionError("");
-    try {
-      const summary = await core.requestAccept({ peer: request.peer });
-      if (!mounted.current) {
-        return;
-      }
-      // Accepting lands in the new conversation; this screen unmounts.
-      onOpenConversation(summary.address, summary.relation);
-    } catch {
-      if (mounted.current) {
+    await runRequestAction({
+      peer: request.peer,
+      action: "accept",
+      isMounted: () => mounted.current,
+      setBusy,
+      run: () => core.requestAccept({ peer: request.peer }),
+      onSuccess: (summary) => {
+        // The chat pushes above this page; requests stays mounted underneath.
+        onOpenConversation(summary.address, summary.relation);
+      },
+      onFailure: () => {
         setActionError(t.requests.actionFailed);
-        setBusy(null);
         // The request may have changed server-side while we were offline.
         void refresh();
-      }
-    }
+      },
+    });
   }
 
   async function reject(peer: string) {
@@ -383,42 +443,39 @@ export function RequestsScreen({
     }
     if (__KEEL_DEMO__ === true && isDemoAddress(peer)) {
       demoReject(peer);
-      const next = requests.filter((request) => request.peer !== peer);
+      removePeerRequest(peer);
       focusAfterConfirmRef.current = "success";
       confirmReturnRef.current = null;
       confirmOpenerRef.current = null;
-      setRequests(next);
-      setPhase(next.length > 0 ? "ready" : "empty");
       setConfirmPeer(null);
+      onRejected?.();
       return;
     }
     // Keep focus inside the dialog on Cancel while the confirm button is
     // disabled by the in-flight submit.
     cancelRef.current?.focus();
-    setBusy({ peer, action: "reject" });
     setActionError("");
-    try {
-      await core.requestReject({ peer });
-      if (!mounted.current) {
-        return;
-      }
-      const next = requests.filter((request) => request.peer !== peer);
-      focusAfterConfirmRef.current = "success";
-      confirmReturnRef.current = null;
-      confirmOpenerRef.current = null;
-      setRequests(next);
-      setPhase(next.length > 0 ? "ready" : "empty");
-      setConfirmPeer(null);
-    } catch {
-      if (mounted.current) {
+    await runRequestAction({
+      peer,
+      action: "reject",
+      isMounted: () => mounted.current,
+      setBusy,
+      run: () => core.requestReject({ peer }),
+      onSuccess: () => {
+        removePeerRequest(peer);
+        focusAfterConfirmRef.current = "success";
+        confirmReturnRef.current = null;
+        confirmOpenerRef.current = null;
+        setConfirmPeer(null);
+        onRejected?.();
+      },
+      onFailure: () => {
         setActionError(t.requests.actionFailed);
         focusAfterConfirmRef.current = "failure";
-      }
-    } finally {
-      if (mounted.current) {
-        setBusy(null);
-      }
-    }
+        // A failed reject may be stale (expired or handled elsewhere).
+        void refresh();
+      },
+    });
   }
 
   function reveal(id: string) {
@@ -498,6 +555,20 @@ export function RequestsScreen({
       backRef.current?.focus();
     }
   }, [actionError, busy, confirmPeer, phase, requests]);
+
+  // A stale confirmation (expired or handled elsewhere) closes once the
+  // refreshed list no longer contains its peer.
+  useEffect(() => {
+    if (confirmPeer === null || phase === "loading" || phase === "error") {
+      return;
+    }
+    if (!requests.some((request) => request.peer === confirmPeer)) {
+      if (focusAfterConfirmRef.current === null) {
+        focusAfterConfirmRef.current = "success";
+      }
+      setConfirmPeer(null);
+    }
+  }, [confirmPeer, phase, requests]);
 
   const sorted = [...requests].sort(
     (a, b) => activityOf(b) - activityOf(a),
@@ -748,6 +819,7 @@ export function RequestsScreen({
                 className="ghost"
                 type="button"
                 ref={cancelRef}
+                data-confirm-cancel
                 onClick={closeConfirm}
               >
                 {t.requests.cancel}
@@ -776,8 +848,17 @@ export function RequestsScreen({
                 }
               : undefined
           }
+          onBlocked={handleReportBlocked}
+          onSubmittingChange={(submitting) => {
+            reportSubmittingRef.current = submitting;
+          }}
           onClose={closeReport}
         />
+      ) : null}
+      {toast ? (
+        <div className="ob-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
       ) : null}
     </div>
   );

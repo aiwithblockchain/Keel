@@ -42,6 +42,8 @@
   --warn-ink: #e8b86d;
   --warn-dim: rgba(232, 184, 109, 0.14);
   --danger-ink: #f87171;
+  --msg-status-failed-ink: #ff8a8a;
+  --msg-status-expired-ink: #c79a55;
   --danger-soft: #f4a3a3;
   --danger-bg: rgba(248, 113, 113, 0.12);
   --danger-bg-armed: rgba(248, 113, 113, 0.18);
@@ -127,6 +129,8 @@
   --warn-ink: #8A5A0B;
   --warn-dim: #F7EBD6;
   --danger-ink: #B42318;
+  --msg-status-failed-ink: #B42318;
+  --msg-status-expired-ink: #8A5A0B;
   --danger-soft: #B42318;
   --danger-bg: #FDECEA;
   --danger-bg-armed: #F9DAD6;
@@ -180,6 +184,8 @@
     --warn-ink: #8A5A0B;
     --warn-dim: #F7EBD6;
     --danger-ink: #B42318;
+    --msg-status-failed-ink: #B42318;
+    --msg-status-expired-ink: #8A5A0B;
     --danger-soft: #B42318;
     --danger-bg: #FDECEA;
     --danger-bg-armed: #F9DAD6;
@@ -3141,7 +3147,7 @@ button.perm-row:focus-visible {
 .msg .foot {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   justify-content: flex-end;
   margin-top: 4px;
   font-size: 10.5px;
@@ -3150,15 +3156,62 @@ button.perm-row:focus-visible {
 }
 
 .msg-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  flex: 0 0 auto;
   color: var(--text-muted);
+}
+
+.msg-status .st {
+  display: block;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.msg-status .st-sending {
+  animation: msg-status-spin 1.2s linear infinite;
 }
 
 .msg-status.failed {
-  color: var(--danger-ink);
+  color: var(--msg-status-failed-ink);
+  font-weight: 600;
 }
 
 .msg-status.expired {
-  color: var(--text-muted);
+  color: var(--msg-status-expired-ink);
+}
+
+.msg-status.wrap {
+  white-space: normal;
+  align-items: flex-start;
+  text-align: left;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(190px, calc(100% - 34px));
+}
+
+.msg-status.wrap .st {
+  margin-top: 1px;
+}
+
+.msg-status.wrap .status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@keyframes msg-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-status .st-sending {
+    animation: none;
+  }
 }
 
 .msg-retry {
@@ -3166,6 +3219,7 @@ button.perm-row:focus-visible {
   align-items: center;
   justify-content: center;
   min-height: 44px;
+  min-width: 44px;
   padding: 0 8px;
   margin: 0 0 0 auto;
   align-self: flex-end;
@@ -4600,7 +4654,7 @@ button.msg-voice-play:disabled {
   gap: 4px;
 }
 
-.outbox-bubble .msg-status {
+.outbox-bubble .msg-status:not(.wrap) {
   white-space: nowrap;
 }
 

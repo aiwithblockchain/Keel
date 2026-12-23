@@ -1,6 +1,7 @@
 import { formatMessageTime } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { formatVoiceDuration } from "./media.ts";
+import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { outboxBubbleModel, visibleOutboxItems } from "./outbox.ts";
 import type { OutboxItem } from "./sendQueue.ts";
 
@@ -30,6 +31,14 @@ export function OutboxBubble({
   onOpenImage?: (item: OutboxItem) => void;
 }) {
   const model = outboxBubbleModel(item, t.chat);
+  const statusWrap =
+    model.status === "failed" ||
+    (model.status === "sending" &&
+      item.kind !== "text" &&
+      item.state === "sent");
+  const statusClass = model.status
+    ? `msg-status ${model.status}${statusWrap ? " wrap" : ""}`
+    : "";
   const imageSource =
     item.kind === "image" ? (item.previewPath ?? item.source?.path ?? null) : null;
   const imageUrl = imageSource
@@ -82,9 +91,16 @@ export function OutboxBubble({
       ) : null}
       <div className="foot">
         <span>{formatMessageTime(item.createdAt, locale)}</span>
-        <span className={`msg-status${model.failed ? " failed" : ""}`}>
-          {model.label}
-        </span>
+        {model.status ? (
+          <span
+            className={statusClass}
+            role="img"
+            aria-label={model.label}
+          >
+            <MessageStatusIcon status={model.status} />
+            <span className="status-text">{model.label}</span>
+          </span>
+        ) : null}
       </div>
       {model.retryable && onRetry ? (
         <button

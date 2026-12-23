@@ -451,6 +451,7 @@ export interface Strings {
     rejectTitle: string;
     rejectBody: string;
     rejectConfirm: string;
+    rejectedToast: string;
     cancel: string;
     actionFailed: string;
     errorTitle: string;
@@ -586,6 +587,8 @@ export interface Strings {
     blockFailedNote: string;
     errorNetwork: string;
     errorInvalid: string;
+    errorRateLimited: string;
+    rateLimitWait: (clock: string) => string;
     errorGeneric: string;
     retryHint: string;
     targetLine: (label: string) => string;
@@ -1435,6 +1438,7 @@ const en: Strings = {
     rejectTitle: "Reject and block?",
     rejectBody: "They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours.",
     rejectConfirm: "Reject and block",
+    rejectedToast: "Rejected and blocked",
     cancel: "Cancel",
     actionFailed: "Something went wrong. Try again.",
     errorTitle: "Couldn’t load message requests",
@@ -1574,9 +1578,11 @@ const en: Strings = {
     receiptTimeLabel: "Received at",
     receiptDone: "Done",
     receiptNote: "Reports go straight to the relay’s automated filters and are acted on without individual review. We don’t promise a personal outcome.",
-    blockFailedNote: "The report was submitted, but blocking failed. You can try again from the chat menu.",
+    blockFailedNote: "The report was submitted, but blocking failed. You can try blocking again from this screen.",
     errorNetwork: "Network error. The report wasn’t sent.",
     errorInvalid: "That report couldn’t be sent as requested.",
+    errorRateLimited: "Too many reports. Wait before trying again.",
+    rateLimitWait: (clock) => `You can try again in ${clock}.`,
     errorGeneric: "The report didn’t go through.",
     retryHint: "Choose a category to try again.",
     targetLine: (label) => `Target: ${label}`,
@@ -2476,6 +2482,7 @@ const zhHans: Strings = {
     rejectTitle: "拒绝并拉黑？",
     rejectBody: "对方将无法再给你发消息。你可以在设置中解除拉黑；24 小时后对方可以再次发送请求。",
     rejectConfirm: "拒绝并拉黑",
+    rejectedToast: "已拒绝并拉黑",
     cancel: "取消",
     actionFailed: "操作失败，请重试。",
     errorTitle: "消息请求加载失败",
@@ -2609,9 +2616,11 @@ const zhHans: Strings = {
     receiptTimeLabel: "受理时间",
     receiptDone: "完成",
     receiptNote: "举报直接进入中继的自动过滤并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。",
-    blockFailedNote: "举报已提交，但拉黑失败，可在会话菜单重试。",
+    blockFailedNote: "举报已提交，但拉黑失败，可在此页重新拉黑。",
     errorNetwork: "网络错误，举报未发出。",
     errorInvalid: "该举报无法按所选方式提交。",
+    errorRateLimited: "举报次数过于频繁，请稍后再试。",
+    rateLimitWait: (clock) => `请在 ${clock} 后重试。`,
     errorGeneric: "举报提交失败。",
     retryHint: "重新选择分类即可重试。",
     targetLine: (label) => `举报对象：${label}`,

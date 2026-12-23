@@ -31,10 +31,6 @@ fn invalid() -> CommandError {
     CommandError::new(keel_contracts::error::ErrorCode::InvalidInput)
 }
 
-fn not_found() -> CommandError {
-    CommandError::new(keel_contracts::error::ErrorCode::NotFound)
-}
-
 impl MessagingService {
     pub async fn report_submit(
         &self,
@@ -74,22 +70,22 @@ impl MessagingService {
     /// The server only accepts messages this address is the recipient of, so
     /// an outbound or unknown id is rejected locally without a request.
     /// Tombstoned rows and expired-but-uncleaned rows are treated as gone:
-    /// they fail closed as `NotFound` before plaintext, envelope or network
+    /// they fail closed as `InvalidInput` before plaintext, envelope or network
     /// handling.
     fn message_report_body(
         &self,
         message_id: &str,
         request: &ReportSubmitRequest,
     ) -> Result<Value, CommandError> {
-        let row = self.message_row(message_id)?.ok_or_else(not_found)?;
+        let row = self.message_row(message_id)?.ok_or_else(invalid)?;
         let now = self.clock.now_ms();
         if row.deleted_at.is_some() || row.expire_at.is_some_and(|expire_at| expire_at <= now) {
-            return Err(not_found());
+            return Err(invalid());
         }
         // Only inbound rows are reportable; outbound rows the server would
         // reject, so refuse them locally.
         if row.direction != rows::DIRECTION_IN {
-            return Err(not_found());
+            return Err(invalid());
         }
         // A plaintext request is invalid for anything but a live text row
         // before evidence is even considered.

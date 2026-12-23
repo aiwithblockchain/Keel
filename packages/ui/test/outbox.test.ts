@@ -139,8 +139,9 @@ test("waiting shows the queued copy for every kind", () => {
       STRINGS.en.chat,
     );
     assert.equal(model.label, STRINGS.en.chat.outboxQueued);
-    assert.equal(model.failed, false);
+    assert.equal(model.status, "sending");
     assert.equal(model.retryable, false);
+    assert.equal("failed" in model, false);
   }
 });
 
@@ -150,11 +151,13 @@ test("media stages use the encryption and upload copy", () => {
     STRINGS.en.chat,
   );
   assert.equal(encrypting.label, STRINGS.en.chat.mediaEncrypting);
+  assert.equal(encrypting.status, "sending");
   const uploading = outboxBubbleModel(
     outboxItem({ to: "kl1a", kind: "voice", state: "uploading" }),
     STRINGS.en.chat,
   );
   assert.equal(uploading.label, STRINGS.en.chat.mediaUploading);
+  assert.equal(uploading.status, "sending");
 });
 
 test("accepted items wait for their row without claiming success", () => {
@@ -163,13 +166,29 @@ test("accepted items wait for their row without claiming success", () => {
     STRINGS.en.chat,
   );
   assert.equal(text.label, STRINGS.en.chat.outboxSyncing);
+  assert.equal(text.status, "sending");
   for (const kind of ["image", "voice"] as const) {
     const media = outboxBubbleModel(
       outboxItem({ to: "kl1a", kind, state: "sent" }),
       STRINGS.en.chat,
     );
     assert.equal(media.label, STRINGS.en.chat.mediaUploadedWaiting);
+    assert.equal(media.status, "sending");
   }
+});
+
+test("sending uses the medium and every state maps to the narrow status union", () => {
+  const sending = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "text", state: "sending" }),
+    STRINGS.en.chat,
+  );
+  assert.equal(sending.label, STRINGS.en.chat.sending);
+  assert.equal(sending.status, "sending");
+  const canceled = outboxBubbleModel(
+    outboxItem({ to: "kl1a", kind: "image", state: "canceled" }),
+    STRINGS.en.chat,
+  );
+  assert.deepEqual(canceled, { label: "", status: null, retryable: false });
 });
 
 test("failures use per-kind copy and offer Retry", () => {
@@ -184,7 +203,7 @@ test("failures use per-kind copy and offer Retry", () => {
       STRINGS.en.chat,
     );
     assert.equal(model.label, expected[kind]);
-    assert.equal(model.failed, true);
+    assert.equal(model.status, "failed");
     assert.equal(model.retryable, true);
   }
   const expired = outboxBubbleModel(
@@ -192,7 +211,7 @@ test("failures use per-kind copy and offer Retry", () => {
     STRINGS.en.chat,
   );
   assert.equal(expired.label, STRINGS.en.chat.expired);
-  assert.equal(expired.failed, true);
+  assert.equal(expired.status, "expired");
   assert.equal(expired.retryable, true);
 });
 
@@ -225,7 +244,7 @@ test("image failures map size and format codes to dedicated copy", () => {
       en,
     );
     assert.equal(model.label, label);
-    assert.equal(model.failed, true);
+    assert.equal(model.status, "failed");
     assert.equal(model.retryable, retryable);
   }
   // Voice and text keep their original failure copy.
@@ -288,6 +307,7 @@ test("the Chinese copy follows the same states", () => {
     zh,
   );
   assert.equal(failed.label, "语音发送失败，请重试。");
+  assert.equal(failed.status, "failed");
 });
 
 test("OutboxBubble renders each kind through the shared bubble classes", () => {
@@ -306,12 +326,56 @@ test("OutboxBubble renders each kind through the shared bubble classes", () => {
 });
 
 test("OutboxBubble wires status, retry and the image preview callback", () => {
-  assert.match(bubbleSource, /model\.failed \? " failed" : ""/);
-  assert.match(bubbleSource, /\{model\.label\}/);
+  assert.match(bubbleSource, /import \{ MessageStatusIcon \} from "\.\/MessageStatusIcon\.tsx";/);
+  assert.match(
+    bubbleSource,
+    /const statusWrap =\s*model\.status === "failed" \|\|\s*\(model\.status === "sending" &&\s*item\.kind !== "text" &&\s*item\.state === "sent"\);/,
+  );
+  assert.match(
+    bubbleSource,
+    /const statusClass = model\.status\s*\? `msg-status \$\{model\.status\}\$\{statusWrap \? " wrap" : ""\}`\s*: "";/,
+  );
+  assert.match(
+    bubbleSource,
+    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<span className="status-text">\{model\.label\}<\/span>\s*<\/span>\s*\) : null\}/,
+  );
   assert.match(bubbleSource, /model\.retryable && onRetry/);
   assert.match(bubbleSource, /onRetry\(item\.id\)/);
   assert.match(bubbleSource, /onOpenImage\?\.\(item\)/);
   assert.match(bubbleSource, /formatMessageTime\(item\.createdAt, locale\)/);
+  assert.doesNotMatch(bubbleSource, /model\.failed/);
+});
+
+test("wrap triggers only for media accepted-waiting and every failed state", () => {
+  const bubbleSource = readFileSync(
+    new URL("../src/OutboxBubble.tsx", import.meta.url),
+    "utf8",
+  );
+  const wrapRule = styles.match(/^\.msg-status\.wrap \{[^}]*\}/m);
+  assert.ok(wrapRule, "the wrap status rule exists");
+  assert.match(wrapRule[0], /white-space: normal/);
+  assert.match(wrapRule[0], /align-items: flex-start/);
+  assert.match(wrapRule[0], /text-align: left/);
+  assert.match(wrapRule[0], /flex: 0 1 auto/);
+  assert.match(wrapRule[0], /min-width: 0/);
+  assert.match(wrapRule[0], /max-width: min\(190px, calc\(100% - 34px\)\)/);
+  assert.match(
+    styles,
+    /^\.msg-status\.wrap \.st \{\s*margin-top: 1px;\s*\}/m,
+  );
+  assert.match(
+    styles,
+    /^\.msg-status\.wrap \.status-text \{\s*min-width: 0;\s*overflow-wrap: anywhere;\s*\}/m,
+  );
+  // The later outbox rule must not cancel wrap: only non-wrap stays nowrap.
+  assert.match(
+    styles,
+    /^\.outbox-bubble \.msg-status:not\(\.wrap\) \{\s*white-space: nowrap;\s*\}/m,
+  );
+  assert.doesNotMatch(styles, /^\.outbox-bubble \.msg-status \{\s*white-space: nowrap;/m);
+  assert.match(bubbleSource, /item\.kind !== "text"/);
+  assert.match(bubbleSource, /item\.state === "sent"/);
+  assert.match(bubbleSource, /model\.status === "failed"/);
 });
 
 test("outbox styles reuse the media bubble sizes and add no new width rule", () => {

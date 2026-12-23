@@ -16,6 +16,7 @@ function source(path: string): string {
 const chat = source("../src/ChatScreen.tsx");
 const requests = source("../src/RequestsScreen.tsx");
 const sheet = source("../src/ReportSheet.tsx");
+const flow = source("../src/requestsFlow.ts");
 const dev = source("../src/devCoreClient.ts");
 const dialog = source("../src/dialogFocus.ts");
 const styles = source("../src/styles.css");
@@ -116,8 +117,14 @@ test("all chat sheets share Escape, focus entry and focus return", () => {
   assert.match(sheet, /useDialogFocus\(true/);
   assert.match(chat, /messageReturnRef\.current\?\.focus\(\)/);
   assert.match(chat, /headerButtonRef\.current\?\.focus\(\)/);
-  assert.match(chat, /reportReturnRef\.current\?\.focus\(\)/);
-  assert.match(requests, /reportReturnRef\.current\?\.focus\(\)/);
+  assert.match(
+    chat,
+    /const returnTo = reportReturnRef\.current;[\s\S]*?returnTo instanceof HTMLElement && returnTo\.isConnected[\s\S]*?returnTo\.focus\(\);[\s\S]*?headerButtonRef\.current\?\.focus\(\);/,
+  );
+  assert.match(
+    requests,
+    /const returnTo = reportReturnRef\.current;[\s\S]*?returnTo instanceof HTMLElement &&\s*returnTo\.isConnected &&[\s\S]*?returnTo\.focus\(\);[\s\S]*?\(first \?\? backRef\.current\)\?\.focus\(\);/,
+  );
 });
 
 test("both request card variants offer Report before blocking or rejecting", () => {
@@ -131,7 +138,10 @@ test("both request card variants offer Report before blocking or rejecting", () 
   assert.match(requests, /function closeReport\(\)/);
   assert.match(requests, /setReportNickname\(undefined\)/);
   assert.match(requests, /onClose=\{closeReport\}/);
-  assert.match(requests, /closeReport\(\);\s*\n\s*return true;/);
+  assert.match(
+    requests,
+    /if \(reportRef\.current !== null\) \{\s*if \(!reportSubmittingRef\.current\) \{\s*closeReport\(\);\s*\}\s*return true;\s*\}/,
+  );
 });
 
 test("C-18 request cards show nickname plus short address and never the full address", () => {
@@ -166,10 +176,10 @@ test("choosing a category submits with the plaintext opt-in off by default", () 
   assert.match(sheet, /const \[includePlaintext, setIncludePlaintext\] = useState\(false\)/);
   assert.match(sheet, /REPORT_CATEGORIES\.map/);
   assert.match(sheet, /onClick=\{\(\) => void submit\(category\)\}/);
-  assert.match(sheet, /disabled=\{submitting\}/);
+  assert.match(sheet, /disabled=\{submitting \|\| rateLimitWaiting\}/);
   // Plaintext is only attached for a message target and only when opted in.
-  assert.match(sheet, /messageTarget && includePlaintext/);
-  assert.match(sheet, /includePlaintext: true/);
+  assert.match(flow, /messageTarget && input\.includePlaintext/);
+  assert.match(flow, /includePlaintext: true/);
   // The toggle exists only with a message target.
   assert.match(sheet, /\{messageTarget \? \(/);
 });
@@ -180,8 +190,16 @@ test("the receipt shows the id and absolute time", () => {
   assert.match(sheet, /className="value mono">\{receipt\.reportId\}/);
   assert.match(sheet, /\{t\.report\.receiptTimeLabel\}/);
   assert.match(sheet, /formatReportTime\(receipt\.receivedAt, locale\)/);
-  assert.match(sheet, /className="primary" type="button" onClick=\{onClose\}/);
+  assert.match(
+    sheet,
+    /ref=\{receiptDoneRef\}\s*className="primary"\s*type="button"\s*onClick=\{onClose\}/,
+  );
   assert.match(sheet, /\{t\.report\.receiptDone\}/);
+  // Receipt arrival moves focus to Done, not body.
+  assert.match(
+    sheet,
+    /useEffect\(\(\) => \{\s*if \(receipt\) \{\s*receiptDoneRef\.current\?\.focus\(\);\s*\}\s*\}, \[receipt\]\);/,
+  );
   assert.match(sheet, /role="status"/);
   // The old inline-sentence labels and secondary Close must not return.
   assert.doesNotMatch(sheet, /t\.report\.receiptId\(/);
@@ -205,12 +223,16 @@ test("saving a contact note shows the Note saved toast", () => {
   assert.match(contact, /setTimeout\(\(\) => setSavedToast\(""\), 2400\)/);
 });
 
-test("failures map to NETWORK / INVALID_INPUT with a retry path", () => {
-  assert.match(sheet, /code === "NETWORK"/);
-  assert.match(sheet, /code === "INVALID_INPUT"/);
+test("failures map to NETWORK / INVALID_INPUT / RATE_LIMITED with a retry path", () => {
+  assert.match(flow, /code === "NETWORK"/);
+  assert.match(flow, /code === "INVALID_INPUT"/);
+  assert.match(flow, /code === "RATE_LIMITED"/);
   assert.match(sheet, /retryHint/);
-  // Categories stay enabled after a failure; only an in-flight call blocks.
-  assert.match(sheet, /if \(submitting\)/);
+  assert.match(sheet, /errorRateLimited/);
+  assert.match(sheet, /rateLimitWaiting/);
+  // Categories stay enabled after a retryable failure; in-flight and the
+  // active rate-limit cooldown block submission.
+  assert.match(sheet, /if \(submitting \|\| rateLimitWaiting\)/);
 });
 
 test("media messages hide the evidence opt-in and never send plaintext", () => {
@@ -313,7 +335,11 @@ test("blocking returns at once; the list drops the row and shows the toast", () 
   // The call and the return are adjacent: no delayed navigation.
   assert.match(
     chat,
-    /onPeerBlockedRef\.current\?\.\(address\);\s*\n\s*onBackRef\.current\(\);/,
+    /setBlockConfirm\(false\);\s*settlePeerBlocked\(false\);/,
+  );
+  assert.match(
+    chat,
+    /onPeerBlockedRef\.current\?\.\(address\);\s*\n\s*if \(!exitAfterReport\) \{\s*\n\s*onBackRef\.current\(\);\s*\n\s*\}/,
   );
   assert.ok(!chat.includes("BLOCK_BACK_MS"));
   // One reread on mount, one on every header-menu open.
@@ -333,21 +359,27 @@ test("blocking returns at once; the list drops the row and shows the toast", () 
 });
 
 test("a failed optional block keeps the report receipt and says so", () => {
-  assert.match(sheet, /setBlockFailed\(true\)/);
+  assert.match(flow, /blockFailed = true/);
+  assert.match(flow, /return \{ kind: "receipt", receipt: response, blockFailed \}/);
+  assert.match(sheet, /setBlockFailed\(outcome\.blockFailed\)/);
   assert.match(sheet, /t\.report\.blockFailedNote/);
   // The receipt is still shown after the block failure.
   assert.ok(
-    sheet.indexOf("setBlockFailed(true)") < sheet.indexOf("setReceipt(response)"),
+    sheet.indexOf("setReceipt(outcome.receipt)") <
+      sheet.indexOf("setBlockFailed(outcome.blockFailed)"),
   );
   assert.match(sheet, /role="status"/);
 });
 
 test("the report sheet offers to block only after the report is accepted", () => {
   assert.match(sheet, /t\.report\.alsoBlock/);
-  const report = sheet.indexOf("core.reportSubmit(");
-  const block = sheet.indexOf("core.blockAdd(");
-  assert.ok(report >= 0, "the sheet submits the report");
-  assert.ok(block > report, "blocking follows the accepted report");
+  assert.match(sheet, /core\.reportSubmit\(request\)/);
+  assert.match(sheet, /const blockAdd = core\.blockAdd;/);
+  // The flow blocks only after the report accepted (including peer fallback).
+  assert.match(
+    flow,
+    /response = await input\.submit\([\s\S]*?if \(input\.alsoBlock && input\.block\) \{[\s\S]*?await input\.block\(input\.address\);/,
+  );
 });
 
 test("the chats list filters blocked peers as an idempotent guard", () => {

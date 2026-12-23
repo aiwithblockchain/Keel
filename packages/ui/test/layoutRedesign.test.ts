@@ -368,7 +368,10 @@ test("New chat is a two-step wizard with stepper, hint slots and Send request", 
   assert.match(newChat, /aria-required="true"/);
   // The pending chat explains the waiting state and locks the composer.
   assert.match(chatScreen, /t\.chat\.pendingNotice/);
-  assert.match(chatScreen, /const locked = composerLocked\(relation, requestExpired\)/);
+  assert.match(
+    chatScreen,
+    /const effectiveRelation = peerBlocked === true \? "blocked" : relation;[\s\S]*?const locked = composerLocked\(effectiveRelation, requestExpired\)/,
+  );
   assert.match(chatScreen, /disabled=\{locked\}/);
   assert.match(chatScreen, /media && !locked \? \(/);
   // No attachments entry on the New page.

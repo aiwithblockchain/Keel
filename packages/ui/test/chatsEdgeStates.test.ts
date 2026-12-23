@@ -124,7 +124,7 @@ test("reject/block confirm reuses useDialogFocus and keeps focus in the dialog",
   );
   assert.match(
     requests,
-    /useDialogFocus\(confirmPeer !== null, confirmDialogRef, closeConfirm\)/,
+    /useDialogFocus\(\s*confirmPeer !== null,\s*confirmDialogRef,\s*closeConfirm,\s*"\[data-confirm-cancel\]",\s*\)/,
   );
   assert.match(
     requests,
@@ -148,11 +148,11 @@ test("reject/block confirm reuses useDialogFocus and keeps focus in the dialog",
   // Submitting keeps focus on the still-enabled Cancel button.
   assert.match(
     requests,
-    /cancelRef\.current\?\.focus\(\);\s*setBusy\(\{ peer, action: "reject" \}\);/,
+    /cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*await runRequestAction\(\{\s*peer,\s*action: "reject",[\s\S]*?setBusy,/,
   );
   assert.match(
     requests,
-    /<button\s+className="ghost"\s+type="button"\s+ref=\{cancelRef\}\s+onClick=\{closeConfirm\}\s*>/,
+    /<button\s+className="ghost"\s+type="button"\s+ref=\{cancelRef\}\s+data-confirm-cancel\s+onClick=\{closeConfirm\}\s*>/,
     "Cancel stays enabled while Reject is in flight",
   );
   assert.match(requests, /aria-busy=\{busy\?\.action === "reject" \|\| undefined\}/);
@@ -164,8 +164,8 @@ test("reject/block confirm reuses useDialogFocus and keeps focus in the dialog",
   );
   assert.equal(
     requests.match(/focusAfterConfirmRef\.current = "success"/g)?.length,
-    2,
-    "both the demo and real reject paths clear the opener and focus forward",
+    3,
+    "demo/real reject success and stale-confirm close focus forward",
   );
   assert.equal(
     requests.match(/confirmOpenerRef\.current = null;/g)?.length,
