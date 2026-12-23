@@ -99,6 +99,58 @@ test("P2-2 and P2-3 reject confirmation starts on Cancel and failure refreshes",
   );
 });
 
+test("B3 reject in-flight blocks Cancel, Escape and system back until settled", () => {
+  assert.match(requests, /const rejectSubmittingRef = useRef\(false\);/);
+  assert.match(
+    requests,
+    /async function reject\(peer: string\) \{\s*if \(busy \|\| rejectSubmittingRef\.current \|\| !online\) \{\s*return;\s*\}/,
+  );
+  // The guard is set synchronously before awaiting the command and lives in a
+  // ref so the long-lived focus/back handlers never read a stale closure.
+  assert.match(
+    requests,
+    /rejectSubmittingRef\.current = true;\s*cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*try \{\s*await runRequestAction\(\{\s*peer,\s*action: "reject",[\s\S]*?\}\);\s*\} finally \{\s*rejectSubmittingRef\.current = false;\s*\}/,
+  );
+  // closeConfirm returns before mutating any state, covering Cancel click,
+  // Escape via useDialogFocus, and system back.
+  assert.match(
+    requests,
+    /function closeConfirm\(\) \{\s*if \(rejectSubmittingRef\.current\) \{\s*return;\s*\}\s*focusAfterConfirmRef\.current = null;/,
+  );
+  assert.match(
+    requests,
+    /useDialogFocus\(\s*confirmPeer !== null,\s*confirmDialogRef,\s*closeConfirm,\s*"\[data-confirm-cancel\]",\s*\)/,
+  );
+  assert.match(
+    requests,
+    /if \(confirmRef\.current !== null\) \{\s*closeConfirm\(\);\s*return true;/,
+  );
+  assert.match(
+    requests,
+    /<button\s+className="ghost"\s+type="button"\s+ref=\{cancelRef\}\s+data-confirm-cancel\s+onClick=\{closeConfirm\}\s*>/,
+  );
+  // Cancel stays focusable while Reject is disabled, and a stale-list refresh
+  // cannot close the dialog mid-flight either.
+  assert.match(
+    requests,
+    /disabled=\{busy\?\.action === "reject" \|\| !online\}/,
+  );
+  assert.match(
+    requests,
+    /if \(\s*confirmPeer === null \|\|\s*phase === "loading" \|\|\s*phase === "error" \|\|\s*rejectSubmittingRef\.current\s*\) \{\s*return;\s*\}/,
+  );
+  // Failure keeps the dialog open with the inline error and refresh; both
+  // success and failure release the ref in finally so Close works again.
+  assert.match(
+    requests,
+    /onFailure: \(\) => \{\s*setActionError\(t\.requests\.actionFailed\);\s*focusAfterConfirmRef\.current = "failure";\s*\/\/ A failed reject may be stale[\s\S]*?void refresh\(\);\s*\},/,
+  );
+  assert.match(
+    requests,
+    /onSuccess: \(\) => \{\s*removePeerRequest\(peer\);\s*focusAfterConfirmRef\.current = "success";\s*confirmReturnRef\.current = null;\s*confirmOpenerRef\.current = null;\s*setConfirmPeer\(null\);\s*onRejected\?\.\(\);\s*\},/,
+  );
+});
+
 test("P2-4 RATE_LIMITED shows its copy, countdown and disables retry until expiry", () => {
   assert.match(
     flow,

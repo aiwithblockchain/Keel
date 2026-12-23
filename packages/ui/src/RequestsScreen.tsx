@@ -99,6 +99,7 @@ export function RequestsScreen({
   );
   const reportReturnRef = useRef<HTMLButtonElement | null>(null);
   const reportSubmittingRef = useRef(false);
+  const rejectSubmittingRef = useRef(false);
   const requestsRef = useRef<MessageRequest[]>([]);
   requestsRef.current = requests;
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
@@ -439,7 +440,7 @@ export function RequestsScreen({
   }
 
   async function reject(peer: string) {
-    if (busy || !online) {
+    if (busy || rejectSubmittingRef.current || !online) {
       return;
     }
     if (__KEEL_DEMO__ === true && isDemoAddress(peer)) {
@@ -454,29 +455,34 @@ export function RequestsScreen({
     }
     // Keep focus inside the dialog on Cancel while the confirm button is
     // disabled by the in-flight submit.
+    rejectSubmittingRef.current = true;
     cancelRef.current?.focus();
     setActionError("");
-    await runRequestAction({
-      peer,
-      action: "reject",
-      isMounted: () => mounted.current,
-      setBusy,
-      run: () => core.requestReject({ peer }),
-      onSuccess: () => {
-        removePeerRequest(peer);
-        focusAfterConfirmRef.current = "success";
-        confirmReturnRef.current = null;
-        confirmOpenerRef.current = null;
-        setConfirmPeer(null);
-        onRejected?.();
-      },
-      onFailure: () => {
-        setActionError(t.requests.actionFailed);
-        focusAfterConfirmRef.current = "failure";
-        // A failed reject may be stale (expired or handled elsewhere).
-        void refresh();
-      },
-    });
+    try {
+      await runRequestAction({
+        peer,
+        action: "reject",
+        isMounted: () => mounted.current,
+        setBusy,
+        run: () => core.requestReject({ peer }),
+        onSuccess: () => {
+          removePeerRequest(peer);
+          focusAfterConfirmRef.current = "success";
+          confirmReturnRef.current = null;
+          confirmOpenerRef.current = null;
+          setConfirmPeer(null);
+          onRejected?.();
+        },
+        onFailure: () => {
+          setActionError(t.requests.actionFailed);
+          focusAfterConfirmRef.current = "failure";
+          // A failed reject may be stale (expired or handled elsewhere).
+          void refresh();
+        },
+      });
+    } finally {
+      rejectSubmittingRef.current = false;
+    }
   }
 
   function reveal(id: string) {
@@ -493,6 +499,9 @@ export function RequestsScreen({
   }
 
   function closeConfirm() {
+    if (rejectSubmittingRef.current) {
+      return;
+    }
     focusAfterConfirmRef.current = null;
     setConfirmPeer(null);
     setActionError("");
@@ -560,7 +569,12 @@ export function RequestsScreen({
   // A stale confirmation (expired or handled elsewhere) closes once the
   // refreshed list no longer contains its peer.
   useEffect(() => {
-    if (confirmPeer === null || phase === "loading" || phase === "error") {
+    if (
+      confirmPeer === null ||
+      phase === "loading" ||
+      phase === "error" ||
+      rejectSubmittingRef.current
+    ) {
       return;
     }
     if (!requests.some((request) => request.peer === confirmPeer)) {
@@ -569,7 +583,7 @@ export function RequestsScreen({
       }
       setConfirmPeer(null);
     }
-  }, [confirmPeer, phase, requests]);
+  }, [busy, confirmPeer, phase, requests]);
 
   const sorted = [...requests].sort(
     (a, b) => activityOf(b) - activityOf(a),

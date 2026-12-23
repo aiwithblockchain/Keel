@@ -84,7 +84,14 @@ test("requests offline disables writes but Show stays available", () => {
     /disabled=\{busy\?\.action === "reject" \|\| !online\}/,
     "confirming Reject also disables offline",
   );
-  assert.equal(requests.match(/if \(busy \|\| !online\)/g)?.length, 2);
+  assert.match(
+    requests,
+    /async function accept\(request: MessageRequest\) \{\s*if \(busy \|\| !online\) \{\s*return;\s*\}/,
+  );
+  assert.match(
+    requests,
+    /async function reject\(peer: string\) \{\s*if \(busy \|\| rejectSubmittingRef\.current \|\| !online\) \{\s*return;\s*\}/,
+  );
 });
 
 test("requests NETWORK errors distinguish online and offline with probe Retry", () => {
@@ -132,7 +139,7 @@ test("reject/block confirm reuses useDialogFocus and keeps focus in the dialog",
   );
   assert.match(
     requests,
-    /function closeConfirm\(\) \{\s*focusAfterConfirmRef\.current = null;\s*setConfirmPeer\(null\);/,
+    /function closeConfirm\(\) \{\s*if \(rejectSubmittingRef\.current\) \{\s*return;\s*\}\s*focusAfterConfirmRef\.current = null;\s*setConfirmPeer\(null\);/,
   );
   assert.match(requests, /confirmReturnRef\.current = trigger;/);
   assert.match(
@@ -148,7 +155,7 @@ test("reject/block confirm reuses useDialogFocus and keeps focus in the dialog",
   // Submitting keeps focus on the still-enabled Cancel button.
   assert.match(
     requests,
-    /cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*await runRequestAction\(\{\s*peer,\s*action: "reject",[\s\S]*?setBusy,/,
+    /rejectSubmittingRef\.current = true;\s*cancelRef\.current\?\.focus\(\);\s*setActionError\(""\);\s*try \{\s*await runRequestAction\(\{\s*peer,\s*action: "reject",[\s\S]*?setBusy,/,
   );
   assert.match(
     requests,
