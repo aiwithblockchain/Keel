@@ -22,6 +22,9 @@
      tokens above stay untouched until the phase B migration finishes. */
   --bg: #0b1220;
   --bar-bg: #0b1220;
+  --tabbar-glass-bg: rgba(19, 29, 44, 0.86);
+  --tabbar-glass-border: rgba(233, 244, 242, 0.18);
+  --tabbar-selected-bg: rgba(233, 244, 242, 0.16);
   --surface: rgba(233, 244, 242, 0.055);
   --surface-2: rgba(233, 244, 242, 0.095);
   --text: #e9f4f2;
@@ -117,6 +120,9 @@
 :root[data-theme="light"] {
   --bg: #FFFFFF;
   --bar-bg: #FFFFFF;
+  --tabbar-glass-bg: rgba(233, 241, 239, 0.92);
+  --tabbar-glass-border: rgba(11, 18, 32, 0.12);
+  --tabbar-selected-bg: rgba(255, 255, 255, 0.9);
   --surface: #FFFFFF;
   --surface-2: #E9F1EF;
   --text: #0B1220;
@@ -180,6 +186,9 @@
   :root[data-appearance="on"]:not([data-theme]) {
     --bg: #FFFFFF;
     --bar-bg: #FFFFFF;
+    --tabbar-glass-bg: rgba(233, 241, 239, 0.92);
+    --tabbar-glass-border: rgba(11, 18, 32, 0.12);
+    --tabbar-selected-bg: rgba(255, 255, 255, 0.9);
     --surface: #FFFFFF;
     --surface-2: #E9F1EF;
     --text: #0B1220;
@@ -4783,6 +4792,80 @@ button.msg-voice-play:disabled {
 
   .tab-exit-hint {
     bottom: 24px;
+  }
+}
+
+/* Android has no native UITabBar bridge, so the web bar mirrors the iOS 26
+   floating Liquid Glass capsule: a centered translucent pill above the
+   shell's safe area. iOS keeps its native bar (html.keel-native-tabs-visible
+   hides this web bar) and desktop (>=900px) keeps the 220px sidebar. */
+@media (max-width: 899.98px) {
+  html.keel-platform-android .tabbar {
+    min-height: 0;
+    padding: 8px 16px 10px;
+    border-top: 0;
+    background: transparent;
+    justify-content: center;
+  }
+
+  html.keel-platform-android .tablist {
+    flex: 0 1 280px;
+    width: min(280px, 100%);
+    max-width: 100%;
+    min-width: 0;
+    margin: 0 auto;
+    padding: 4px;
+    gap: 2px;
+    border: 1px solid var(--tabbar-glass-border);
+    border-radius: 999px;
+    background: var(--tabbar-glass-bg);
+    -webkit-backdrop-filter: blur(20px) saturate(1.5);
+    backdrop-filter: blur(20px) saturate(1.5);
+    box-shadow: 0 8px 24px var(--shadow);
+  }
+
+  html.keel-platform-android .tab {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 48px;
+    padding: 4px 8px;
+    gap: 2px;
+    border-radius: 999px;
+    background: transparent;
+    transition:
+      background-color 0.18s ease,
+      color 0.18s ease;
+  }
+
+  html.keel-platform-android .tab[aria-selected="true"] {
+    background: var(--tabbar-selected-bg);
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+
+  html.keel-platform-android .tab-label {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  html.keel-platform-android .badge.tab-badge {
+    top: -6px;
+    right: -10px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    font-size: 9px;
+    line-height: 1;
+    white-space: nowrap;
+    box-shadow: 0 0 0 2px var(--tabbar-glass-bg);
+  }
+}
+
+@media (max-width: 899.98px) and (prefers-reduced-motion: reduce) {
+  html.keel-platform-android .tab {
+    transition: none;
   }
 }
 
