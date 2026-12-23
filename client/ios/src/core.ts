@@ -30,6 +30,8 @@ import type {
   MessageAckResponse,
   MessageListRequest,
   MessageListResponse,
+  MessagePeerGetRequest,
+  MessagePeerGetResponse,
   MessageRetryRequest,
   MessageRetryResponse,
   MessageSendRequest,
@@ -134,6 +136,9 @@ export interface IosCoreClient extends VaultCoreClient {
   messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
   messageList(request: MessageListRequest): Promise<MessageListResponse>;
+  messagePeerGet(
+    request: MessagePeerGetRequest,
+  ): Promise<MessagePeerGetResponse>;
   conversationList(): Promise<ConversationListResponse>;
   conversationMarkRead(
     address: string,
@@ -256,6 +261,7 @@ export const IOS_CLIENT_CAPABILITIES = [
   "membershipAppAccountToken",
   "membershipSubmitAppstore",
   "addressValidate",
+  "messagePeerGet",
 ] as const satisfies readonly OptionalVaultMember[];
 
 /**
@@ -291,18 +297,61 @@ export function assertClientCapabilities(client: IosCoreClient): void {
   }
 }
 
+const PUSH_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
+
+function normalizePushWakePayload(
+  payload: unknown,
+): UiEventPayloads["push-wake"] {
+  if (payload === null || typeof payload !== "object") {
+    return {};
+  }
+  const messageId = (payload as { messageId?: unknown }).messageId;
+  return typeof messageId === "string" &&
+    PUSH_MESSAGE_ID_PATTERN.test(messageId)
+    ? { messageId }
+    : {};
+}
+
+function mergePushWakePayload(
+  current: UiEventPayloads["push-wake"] | null,
+  incoming: unknown,
+): UiEventPayloads["push-wake"] {
+  const next = normalizePushWakePayload(incoming);
+  return next.messageId !== undefined ? next : (current ?? {});
+}
+
 export function createIosCoreClient(): IosCoreClient {
   // Every `subscribeUiEvent` starts an async `listen`; `core_init` must wait
   // for these before the core replays lock events, or the replay is dropped.
   const pendingUiEventListens: Promise<unknown>[] = [];
   const teardowns = new Set<() => void>();
   // The native push-wake bridge listener is registered eagerly so a cold-start
-  // wake flushed by `core_init` is never emitted before JS can hear it. A wake
-  // that arrives before a screen subscribes is buffered and replayed once.
+  // wake flushed by `core_init` is never emitted before JS can hear it. Wakes
+  // that arrive before any screen subscribes merge into one payload (latest
+  // valid messageId) and replay to every subscriber present at flush time.
   const pushWakeSubscribers = new Set<
     (payload: UiEventPayloads["push-wake"]) => void
   >();
-  let pendingPushWake = false;
+  let pendingPushWake: UiEventPayloads["push-wake"] | null = null;
+  let pendingPushWakeScheduled = false;
+  const flushPendingPushWake = () => {
+    pendingPushWakeScheduled = false;
+    if (pendingPushWake === null || pushWakeSubscribers.size === 0) {
+      return;
+    }
+    const payload = pendingPushWake;
+    pendingPushWake = null;
+    for (const handler of [...pushWakeSubscribers]) {
+      handler(payload);
+    }
+  };
+  const schedulePendingPushWakeReplay = () => {
+    if (pendingPushWakeScheduled) {
+      return;
+    }
+    pendingPushWakeScheduled = true;
+    queueMicrotask(flushPendingPushWake);
+  };
   let pushWakeBridgeActive = true;
   let pushWakeBridgeUnlisten: UnlistenFn | null = null;
   const stopPushWakeBridge = () => {
@@ -314,12 +363,17 @@ export function createIosCoreClient(): IosCoreClient {
   const pushWakeBridge = listen<UiEventPayloads["push-wake"]>(
     "push-wake",
     (event) => {
-      if (pushWakeSubscribers.size === 0) {
-        pendingPushWake = true;
+      if (pendingPushWake !== null) {
+        pendingPushWake = mergePushWakePayload(pendingPushWake, event.payload);
         return;
       }
+      if (pushWakeSubscribers.size === 0) {
+        pendingPushWake = mergePushWakePayload(null, event.payload);
+        return;
+      }
+      const payload = normalizePushWakePayload(event.payload);
       for (const handler of [...pushWakeSubscribers]) {
-        handler(event.payload);
+        handler(payload);
       }
     },
   ).then((stop) => {
@@ -341,18 +395,11 @@ export function createIosCoreClient(): IosCoreClient {
         const wakeHandler = handler as (
           payload: UiEventPayloads["push-wake"],
         ) => void;
-        let active = true;
         pushWakeSubscribers.add(wakeHandler);
-        if (pendingPushWake) {
-          pendingPushWake = false;
-          queueMicrotask(() => {
-            if (active) {
-              wakeHandler({});
-            }
-          });
+        if (pendingPushWake !== null) {
+          schedulePendingPushWakeReplay();
         }
         const teardown = () => {
-          active = false;
           pushWakeSubscribers.delete(wakeHandler);
         };
         teardowns.add(teardown);
@@ -501,6 +548,10 @@ export function createIosCoreClient(): IosCoreClient {
 
     messageList(request) {
       return invoke<MessageListResponse>("message_list", { request });
+    },
+
+    messagePeerGet(request) {
+      return invoke<MessagePeerGetResponse>("message_peer_get", { request });
     },
 
     conversationList() {

@@ -1152,13 +1152,18 @@ pub(crate) fn clear_last_error(
     Ok(())
 }
 
-/// Cancels any in-flight pending replay loop (background/logout/erase).
-pub(crate) fn cancel_replay() {
+/// Cancels any in-flight pending replay loop. The caller passes its own
+/// source label so the diagnostic line distinguishes background, logout,
+/// erase and invalidation instead of labeling every caller as background.
+pub(crate) fn cancel_replay(source: &'static str) {
     REPLAY_CONTROL.cancel();
-    crate::log::log_line(&format!(
-        "keel-ios: iap stage=rust_background cancel_replay=1 generation={}",
-        REPLAY_CONTROL.generation()
-    ));
+    crate::log::log_line(&replay_cancel_log_line(source, REPLAY_CONTROL.generation()));
+}
+
+fn replay_cancel_log_line(source: &'static str, generation: u64) -> String {
+    format!(
+        "keel-ios: iap stage=rust_replay_cancel source={source} cancel_replay=1 generation={generation}"
+    )
 }
 
 /// Removes the pending store, its quarantine file and all temp files under the
@@ -1166,7 +1171,7 @@ pub(crate) fn cancel_replay() {
 /// success. Used by account erase/duress wipe/startup residual cleanup so a
 /// retired account can never replay a staged transaction under a later login.
 pub(crate) fn clear_pending_store(data_dir: &Path) -> Result<(), CommandError> {
-    cancel_replay();
+    cancel_replay("pending_store_clear");
     let _guard = pending_lock();
     {
         let mut epochs = PENDING_WIPE_EPOCHS
@@ -1277,7 +1282,7 @@ pub(crate) enum SupersededDecision {
         outcome: CommandError,
         record: Result<PendingStoreUpdate, CommandError>,
     },
-    FailClosed,
+    FailClosed { reason: &'static str },
 }
 
 pub(crate) fn record_superseded_submission(
@@ -1290,13 +1295,22 @@ pub(crate) fn record_superseded_submission(
     captured_wipe_epoch: u64,
 ) -> SupersededDecision {
     let Some(dir) = data_dir else {
-        return SupersededDecision::FailClosed;
+        return SupersededDecision::FailClosed {
+            reason: "data_dir",
+        };
     };
     let Some(tag) = captured_account_tag else {
-        return SupersededDecision::FailClosed;
+        return SupersededDecision::FailClosed {
+            reason: "account_tag",
+        };
     };
-    if current_account_tag != Some(tag) || pending_wipe_epoch(dir) != captured_wipe_epoch {
-        return SupersededDecision::FailClosed;
+    if current_account_tag != Some(tag) {
+        return SupersededDecision::FailClosed { reason: "account" };
+    }
+    if pending_wipe_epoch(dir) != captured_wipe_epoch {
+        return SupersededDecision::FailClosed {
+            reason: "wipe_epoch",
+        };
     }
     let error = CommandError::new(ErrorCode::VaultLocked);
     let outcome: Result<MembershipStatus, CommandError> = Err(error.clone());
@@ -1702,7 +1716,7 @@ fn due_pending_replay_items(
 
 /// Cancels any in-flight pending replay loop (called when the app backgrounds).
 pub(crate) fn on_background() {
-    cancel_replay();
+    cancel_replay("background");
 }
 
 /// Emits the shell→WebView pending-transaction notification when the app
@@ -1811,48 +1825,151 @@ pub(crate) fn replay_generation() -> u64 {
 
 fn start_replay_worker(state: crate::core::CoreState) {
     let generation = REPLAY_CONTROL.generation();
-    if REPLAY_CONTROL.begin_worker() {
-        if REPLAY_CONTROL.generation() != generation {
-            REPLAY_CONTROL.finish_worker();
-            return;
-        }
-        tauri::async_runtime::spawn(run_pending_replay(state, generation));
+    start_replay_worker_at(state, generation);
+}
+
+fn spawn_replay_worker(state: crate::core::CoreState, generation: u64) {
+    tauri::async_runtime::spawn(run_pending_replay(state, generation));
+}
+
+fn replay_start_block_reason(
+    state: &crate::core::CoreState,
+    control: &ReplayControl,
+    generation: u64,
+) -> Option<&'static str> {
+    if let Some(reason) = replay_block_reason(state) {
+        return Some(reason);
     }
+    if control.generation() != generation {
+        return Some("generation");
+    }
+    None
+}
+
+fn start_replay_worker_at_with<F>(
+    state: &crate::core::CoreState,
+    generation: u64,
+    control: &ReplayControl,
+    spawn: F,
+) -> bool
+where
+    F: FnOnce(crate::core::CoreState, u64),
+{
+    if let Some(reason) = replay_start_block_reason(state, control, generation) {
+        crate::log::log_line(&format!(
+            "keel-ios: iap stage=rust_replay_worker skipped={reason}"
+        ));
+        return false;
+    }
+    if control.begin_worker() {
+        if let Some(reason) = replay_start_block_reason(state, control, generation) {
+            control.finish_worker();
+            crate::log::log_line(&format!(
+                "keel-ios: iap stage=rust_replay_worker skipped={reason}"
+            ));
+            return false;
+        }
+        spawn(state.clone(), generation);
+        return true;
+    }
+    false
+}
+
+fn start_replay_worker_at(state: crate::core::CoreState, generation: u64) {
+    start_replay_worker_at_with(&state, generation, &REPLAY_CONTROL, spawn_replay_worker);
 }
 
 #[cfg(test)]
-static REPLAY_EVENT_REQUESTS: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(test)]
-pub(crate) fn replay_event_requests_for_test() -> u64 {
-    REPLAY_EVENT_REQUESTS.load(Ordering::SeqCst)
-}
+pub(crate) static REPLAY_TEST_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
 
 /// Event-triggered replay: foreground, network-gate open, restore completion,
 /// new StoreKit update or user query. Coalesces with an in-flight worker,
-/// resets the strategy tier and wakes the loop without cancelling it.
+/// resets the strategy tier and wakes the loop without cancelling it. A
+/// background or invalidated shell must not start a worker; the event is
+/// re-raised by the next foreground/network trigger.
 pub(crate) fn request_replay(state: crate::core::CoreState) {
+    if let Some(reason) = replay_block_reason(&state) {
+        crate::log::log_line(&format!(
+            "keel-ios: iap stage=rust_replay_request skipped={reason}"
+        ));
+        return;
+    }
     #[cfg(test)]
-    REPLAY_EVENT_REQUESTS.fetch_add(1, Ordering::SeqCst);
+    state.record_replay_request_for_test();
     REPLAY_CONTROL.request_event();
     start_replay_worker(state);
 }
 
 /// Schedule replay after a direct submission staged a retryable failure. The
 /// first pass waits the 5 s strategy step (or the server retry floor), not an
-/// immediate event retry.
+/// immediate event retry. A background or invalidated shell must not start a
+/// new replay worker: the staged entry waits for the next foreground/event
+/// trigger, and the generation captured before the check closes the race with
+/// a concurrent background cancellation.
+fn replay_block_reason(state: &crate::core::CoreState) -> Option<&'static str> {
+    if state.current_app_state() != "active" {
+        Some("background")
+    } else if state.is_invalidation_active() {
+        Some("invalidated")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn schedule_replay(state: crate::core::CoreState) {
+    let generation = REPLAY_CONTROL.generation();
+    if let Some(reason) = replay_block_reason(&state) {
+        crate::log::log_line(&format!(
+            "keel-ios: iap stage=rust_replay_schedule skipped={reason}"
+        ));
+        return;
+    }
+    if REPLAY_CONTROL.generation() != generation {
+        crate::log::log_line(
+            "keel-ios: iap stage=rust_replay_schedule skipped=generation",
+        );
+        return;
+    }
     crate::log::log_line("keel-ios: iap stage=rust_replay_schedule");
     REPLAY_CONTROL.schedule();
-    start_replay_worker(state);
+    start_replay_worker_at(state, generation);
+}
+
+fn restart_replay_worker_if_requested_with<F>(
+    state: &crate::core::CoreState,
+    seen_seq: u64,
+    control: &ReplayControl,
+    spawn: F,
+) where
+    F: FnOnce(crate::core::CoreState, u64),
+{
+    if control.request_seq() == seen_seq {
+        return;
+    }
+    if let Some(reason) = replay_block_reason(state) {
+        crate::log::log_line(&format!(
+            "keel-ios: iap stage=rust_replay_restart skipped={reason}"
+        ));
+        return;
+    }
+    let generation = control.generation();
+    start_replay_worker_at_with(state, generation, control, spawn);
+}
+
+fn restart_replay_worker_if_requested(state: &crate::core::CoreState, seen_seq: u64) {
+    restart_replay_worker_if_requested_with(
+        state,
+        seen_seq,
+        &REPLAY_CONTROL,
+        spawn_replay_worker,
+    );
 }
 
 async fn run_pending_replay(state: crate::core::CoreState, generation: u64) {
     let seen_seq = run_pending_replay_loop(&state, generation).await;
     REPLAY_CONTROL.finish_worker();
-    if REPLAY_CONTROL.request_seq() != seen_seq {
-        start_replay_worker(state);
-    }
+    restart_replay_worker_if_requested(&state, seen_seq);
 }
 
 async fn run_pending_replay_loop(
@@ -1865,6 +1982,12 @@ async fn run_pending_replay_loop(
     let mut seen_seq = REPLAY_CONTROL.request_seq();
     loop {
         if REPLAY_CONTROL.generation() != generation {
+            return seen_seq;
+        }
+        if let Some(reason) = replay_block_reason(state) {
+            crate::log::log_line(&format!(
+                "keel-ios: iap stage=rust_replay_loop stopped={reason}"
+            ));
             return seen_seq;
         }
         let event = REPLAY_CONTROL.take_event_trigger();
@@ -1962,7 +2085,9 @@ async fn run_pending_replay_loop(
         let pass_started = Instant::now();
         last_pass_at = Some(pass_started);
         for item in due_pending_replay_items(pending, now_wall) {
-            if REPLAY_CONTROL.generation() != generation {
+            if REPLAY_CONTROL.generation() != generation
+                || replay_block_reason(state).is_some()
+            {
                 return seen_seq;
             }
             let PendingReplayItem { entry, origin } = item;
@@ -2128,7 +2253,9 @@ async fn submission_is_live(
     expected_generation: u64,
     account_tag: Option<&str>,
 ) -> bool {
-    if REPLAY_CONTROL.generation() != expected_generation {
+    if REPLAY_CONTROL.generation() != expected_generation
+        || replay_block_reason(state).is_some()
+    {
         return false;
     }
     state.current_account_tag().await.as_deref() == account_tag
@@ -3535,6 +3662,7 @@ mod tests {
 
     #[test]
     fn replay_context_preserves_auto_origin_only_for_auto_staged_entries() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("replay-origin");
         let tag = test_tag('a');
         let auto_ctx = pending_context(Some(PendingSubmissionOrigin::Auto));
@@ -3806,6 +3934,7 @@ mod tests {
 
     #[test]
     fn origins_are_cleaned_on_terminal_paths_quarantine_and_orphan_load() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("origin-cleanup");
         let tag = test_tag('a');
         let tx = request(Some("tx-clean"), None);
@@ -4766,6 +4895,7 @@ mod tests {
 
     #[test]
     fn last_error_clears_on_new_initiation_success_account_isolation_and_wipe() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("last-error-clear");
         let tag_a = test_tag('a');
         let tag_b = test_tag('b');
@@ -5024,6 +5154,7 @@ mod tests {
 
     #[test]
     fn clear_pending_store_removes_main_quarantine_and_temp_files() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("clear");
         let tag_a = test_tag('a');
         assert!(record_retryable(
@@ -5054,6 +5185,7 @@ mod tests {
 
     #[test]
     fn wipe_epoch_blocks_in_flight_record_after_clear() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("wipe-epoch");
         let tag_a = test_tag('a');
         let tx = request(Some("tx-wipe-race"), None);
@@ -5165,7 +5297,7 @@ mod tests {
         );
         let (outcome, record) = match decision {
             SupersededDecision::Recorded { outcome, record } => (outcome, record),
-            SupersededDecision::FailClosed => panic!("expected recorded"),
+            SupersededDecision::FailClosed { .. } => panic!("expected recorded"),
         };
         assert_eq!(outcome.code, ErrorCode::VaultLocked);
         assert!(submission_is_retryable(&outcome));
@@ -5294,6 +5426,7 @@ mod tests {
 
     #[test]
     fn superseded_fails_closed_for_account_change_logout_missing_tag_or_epoch() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_data_dir("superseded-faq");
         let tag = test_tag('a');
         let other_tag = test_tag('b');
@@ -5316,7 +5449,7 @@ mod tests {
                 epoch,
             );
             assert!(
-                matches!(decision, SupersededDecision::FailClosed),
+                matches!(decision, SupersededDecision::FailClosed { .. }),
                 "{name}"
             );
             assert!(
@@ -5335,7 +5468,7 @@ mod tests {
                 1_000,
                 epoch
             ),
-            SupersededDecision::FailClosed
+            SupersededDecision::FailClosed { .. }
         ));
 
         // A wipe epoch change (clear_pending_store bumps the epoch) is
@@ -5350,7 +5483,10 @@ mod tests {
             1_000,
             epoch,
         );
-        assert!(matches!(stale_epoch, SupersededDecision::FailClosed));
+        assert!(matches!(
+            stale_epoch,
+            SupersededDecision::FailClosed { .. }
+        ));
         assert!(!pending_path(&dir).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5387,7 +5523,7 @@ mod tests {
         );
         let (outcome, record) = match decision {
             SupersededDecision::Recorded { outcome, record } => (outcome, record),
-            SupersededDecision::FailClosed => panic!("expected recorded path"),
+            SupersededDecision::FailClosed { .. } => panic!("expected recorded path"),
         };
         assert!(record.is_err());
         let outcome_result: Result<(), CommandError> = Err(outcome);
@@ -5420,7 +5556,7 @@ mod tests {
             std::fs::set_permissions(&secure, std::fs::Permissions::from_mode(0o700)).unwrap();
             let (outcome, record) = match decision {
                 SupersededDecision::Recorded { outcome, record } => (outcome, record),
-                SupersededDecision::FailClosed => panic!("expected recorded path"),
+                SupersededDecision::FailClosed { .. } => panic!("expected recorded path"),
             };
             assert!(record.is_err());
             let outcome_result: Result<(), CommandError> = Err(outcome);
@@ -5444,7 +5580,7 @@ mod tests {
         );
         let (outcome, record) = match decision {
             SupersededDecision::Recorded { outcome, record } => (outcome, record),
-            SupersededDecision::FailClosed => panic!("expected recorded path"),
+            SupersededDecision::FailClosed { .. } => panic!("expected recorded path"),
         };
         assert!(record.is_err());
         let outcome_result: Result<(), CommandError> = Err(outcome);
@@ -5668,5 +5804,387 @@ mod tests {
             completed_at + Duration::from_millis(1)
         )
         .is_none());
+    }
+
+    fn swift_log_call_bodies(source: &str) -> Vec<String> {
+        let mut bodies = Vec::new();
+        let mut rest = source;
+        while let Some(index) = rest.find("iapLog(") {
+            let start = index + "iapLog(".len();
+            let bytes = rest.as_bytes();
+            let mut depth = 1usize;
+            let mut in_string = false;
+            let mut escaped = false;
+            let mut i = start;
+            while i < bytes.len() && depth > 0 {
+                let byte = bytes[i];
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if byte == b'\\' {
+                        escaped = true;
+                    } else if byte == b'"' {
+                        in_string = false;
+                    }
+                } else if byte == b'"' {
+                    in_string = true;
+                } else if byte == b'(' {
+                    depth += 1;
+                } else if byte == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            bodies.push(rest[start..i].to_owned());
+            rest = &rest[(i + 1).min(rest.len())..];
+        }
+        bodies
+    }
+
+    #[test]
+    fn replay_schedule_gate_blocks_background_and_invalidated_states() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_data_dir("replay-schedule-gate");
+        let gate = std::sync::Arc::new(keel_session::StorageGate::new(dir.clone()));
+        let state = crate::core::CoreState::new(Ok(dir.clone()), gate);
+        assert_eq!(replay_block_reason(&state), Some("background"));
+        let (_, lines) = crate::log::capture_test_lines(|| schedule_replay(state.clone()));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_schedule skipped=background")),
+            "background schedule must be skipped: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_schedule") || line.contains("skipped=")),
+            "background schedule must not emit an active schedule line: {lines:?}"
+        );
+
+        state.sync_native_initial_state(true);
+        assert_eq!(replay_block_reason(&state), None);
+        let marker = crate::session_invalidation::SessionInvalidationMarker::new(None, 4409);
+        assert!(crate::session_invalidation::write_session_invalidation_marker_at(
+            &crate::session_invalidation::marker_path(&dir),
+            &marker
+        ));
+        assert_eq!(replay_block_reason(&state), Some("invalidated"));
+        let (_, lines) = crate::log::capture_test_lines(|| schedule_replay(state.clone()));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_schedule skipped=invalidated")),
+            "invalidated schedule must be skipped: {lines:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_worker_start_and_restart_gate_close_background_race() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_data_dir("replay-worker-gate");
+        let gate = std::sync::Arc::new(keel_session::StorageGate::new(dir.clone()));
+        let state = crate::core::CoreState::new(Ok(dir.clone()), gate);
+        let control = ReplayControl::new();
+        control.generation.store(7, Ordering::SeqCst);
+
+        let started = std::sync::atomic::AtomicU32::new(0);
+        let (ok, lines) = crate::log::capture_test_lines(|| {
+            start_replay_worker_at_with(&state, 7, &control, |_, _| {
+                started.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        assert!(!ok, "background state must not start a worker");
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_worker skipped=background")),
+            "background start must log skip: {lines:?}"
+        );
+
+        let (_, request_lines) =
+            crate::log::capture_test_lines(|| request_replay(state.clone()));
+        assert!(
+            request_lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_request skipped=background")),
+            "background request must be skipped: {request_lines:?}"
+        );
+
+        state.sync_native_initial_state(true);
+        let marker = crate::session_invalidation::SessionInvalidationMarker::new(None, 4409);
+        assert!(crate::session_invalidation::write_session_invalidation_marker_at(
+            &crate::session_invalidation::marker_path(&dir),
+            &marker
+        ));
+        let invalidated_started = std::sync::atomic::AtomicU32::new(0);
+        let (ok, lines) = crate::log::capture_test_lines(|| {
+            start_replay_worker_at_with(&state, 7, &control, |_, _| {
+                invalidated_started.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        assert!(!ok, "invalidated state must not start a worker");
+        assert_eq!(invalidated_started.load(Ordering::SeqCst), 0);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_worker skipped=invalidated")),
+            "invalidated start must log skip: {lines:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_data_dir("replay-worker-active");
+        let gate = std::sync::Arc::new(keel_session::StorageGate::new(dir.clone()));
+        let state = crate::core::CoreState::new(Ok(dir.clone()), gate);
+        state.sync_native_initial_state(true);
+        let active_control = ReplayControl::new();
+        active_control.generation.store(7, Ordering::SeqCst);
+        let active_started = std::sync::atomic::AtomicU32::new(0);
+        let (ok, _) = crate::log::capture_test_lines(|| {
+            start_replay_worker_at_with(&state, 7, &active_control, |_, _| {
+                active_started.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        assert!(ok, "active state must start a worker");
+        assert_eq!(active_started.load(Ordering::SeqCst), 1);
+        assert!(active_control.running.load(Ordering::SeqCst));
+        active_control.finish_worker();
+
+        let mismatch_started = std::sync::atomic::AtomicU32::new(0);
+        let (ok, lines) = crate::log::capture_test_lines(|| {
+            start_replay_worker_at_with(&state, 6, &active_control, |_, _| {
+                mismatch_started.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        assert!(!ok, "stale generation must not start a worker");
+        assert_eq!(mismatch_started.load(Ordering::SeqCst), 0);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_worker skipped=generation")),
+            "stale generation start must log skip: {lines:?}"
+        );
+
+        // Existing old worker W saw sequence S. A direct submission schedules
+        // while a concurrent background cancel bumps generation; W exits and
+        // the restart path must not start a post-cancel worker in background.
+        let race_control = ReplayControl::new();
+        race_control.generation.store(7, Ordering::SeqCst);
+        assert!(race_control.begin_worker());
+        let seen_seq = race_control.request_seq();
+        state.sync_native_initial_state(false);
+        race_control.cancel();
+        race_control.schedule();
+        race_control.finish_worker();
+        let restart_started = std::sync::atomic::AtomicU32::new(0);
+        let ((), restart_lines) = crate::log::capture_test_lines(|| {
+            restart_replay_worker_if_requested_with(
+                &state,
+                seen_seq,
+                &race_control,
+                |_, _| {
+                    restart_started.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        });
+        assert_eq!(
+            restart_started.load(Ordering::SeqCst),
+            0,
+            "background restart must not start a new worker"
+        );
+        assert!(
+            restart_lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_restart skipped=background")),
+            "background restart must log skip: {restart_lines:?}"
+        );
+        let old_gen_started = std::sync::atomic::AtomicU32::new(0);
+        let (ok, _) = crate::log::capture_test_lines(|| {
+            start_replay_worker_at_with(&state, 7, &race_control, |_, _| {
+                old_gen_started.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        assert!(!ok);
+        assert_eq!(old_gen_started.load(Ordering::SeqCst), 0);
+        let new_gen_started = std::sync::atomic::AtomicU32::new(0);
+        let (ok, _) = crate::log::capture_test_lines(|| {
+            start_replay_worker_at_with(&state, 8, &race_control, |_, _| {
+                new_gen_started.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        assert!(!ok);
+        assert_eq!(new_gen_started.load(Ordering::SeqCst), 0);
+
+        // Foreground restart still works after the gate reopens.
+        state.sync_native_initial_state(true);
+        let seen_active = race_control.request_seq();
+        race_control.schedule();
+        let active_restart = std::sync::atomic::AtomicU32::new(0);
+        crate::log::capture_test_lines(|| {
+            restart_replay_worker_if_requested_with(
+                &state,
+                seen_active,
+                &race_control,
+                |_, _| {
+                    active_restart.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        });
+        assert_eq!(active_restart.load(Ordering::SeqCst), 1);
+        assert!(race_control.running.load(Ordering::SeqCst));
+        race_control.finish_worker();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_replay_logs_caller_source_and_generation() {
+        let _guard = REPLAY_TEST_LOCK.blocking_lock();
+        let (_, lines) = crate::log::capture_test_lines(|| cancel_replay("logout"));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with(
+            "keel-ios: iap stage=rust_replay_cancel source=logout cancel_replay=1 generation="
+        ));
+        assert!(replay_cancel_log_line("erase", 42).contains("source=erase"));
+    }
+
+    #[test]
+    fn rust_iap_logs_redact_sensitive_markers() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let dir = temp_data_dir("log-redaction");
+        let tag = test_tag('d');
+        let tx = "tx-secret-9f8e7d6c";
+        let full_address =
+            "kl1qypuucxc454zyjs8hd4fwm8rudm03p7ac8k3nle8rav6y3xqgvfwqkqkg3qd0";
+        let token = "123e4567-e89b-12d3-a456-426614174000";
+        let jws = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJzZWNyZXQifQ.signature";
+        let receipt = "receipt-secret-blob";
+        let ctx = pending_context(Some(PendingSubmissionOrigin::Manual));
+        let req = request(Some(tx), None);
+        let sensitive_error = CommandError {
+            code: ErrorCode::Network,
+            message: Some(format!("{jws} {token} {full_address} {receipt}")),
+            retry_after_ms: None,
+        };
+        let (record, lines) = crate::log::capture_test_lines(|| {
+            record_submission_outcome(
+                &dir,
+                &req,
+                PendingAttempt {
+                    account_tag: Some(&tag),
+                    context: Some(&ctx),
+                    now_ms: 1_000,
+                    wipe_epoch: pending_wipe_epoch(&dir),
+                },
+                &Err::<(), CommandError>(sensitive_error),
+            )
+        });
+        assert_eq!(record.unwrap(), PendingStoreUpdate::Staged);
+        assert!(lines.iter().any(|line| line.contains("stage=rust_record")));
+
+        let req2 = request(Some("tx-superseded-secret"), None);
+        let (decision, superseded_lines) = crate::log::capture_test_lines(|| {
+            record_superseded_submission(
+                Some(&dir),
+                &req2,
+                Some(&tag),
+                Some(&tag),
+                Some(&ctx),
+                2_000,
+                pending_wipe_epoch(&dir),
+            )
+        });
+        assert!(matches!(decision, SupersededDecision::Recorded { .. }));
+        assert!(
+            superseded_lines
+                .iter()
+                .any(|line| line.contains("stage=rust_record"))
+        );
+
+        let gate = std::sync::Arc::new(keel_session::StorageGate::new(dir.clone()));
+        let state = crate::core::CoreState::new(Ok(dir.clone()), gate);
+        let (_, schedule_lines) =
+            crate::log::capture_test_lines(|| schedule_replay(state.clone()));
+        let (_, request_lines) =
+            crate::log::capture_test_lines(|| request_replay(state.clone()));
+        let paced_tx = "tx-paced-secret";
+        let paced_req = request(Some(paced_tx), None);
+        let (paced_outcome, paced_lines) = crate::log::capture_test_lines(|| {
+            tauri::async_runtime::block_on(submit_appstore_paced(
+                &state,
+                paced_req,
+                Some(&tag),
+                replay_generation().wrapping_add(1),
+            ))
+        });
+        assert!(matches!(paced_outcome, PacedSubmitOutcome::Superseded));
+        assert!(
+            paced_lines
+                .iter()
+                .any(|line| line.contains("stage=rust_paced"))
+        );
+        let cancel_line = replay_cancel_log_line("logout", 42);
+
+        for line in lines
+            .iter()
+            .chain(superseded_lines.iter())
+            .chain(schedule_lines.iter())
+            .chain(request_lines.iter())
+            .chain(paced_lines.iter())
+            .chain(std::iter::once(&cancel_line))
+        {
+            for sensitive in [
+                tx,
+                "tx-superseded-secret",
+                paced_tx,
+                full_address,
+                token,
+                jws,
+                receipt,
+            ] {
+                assert!(!line.contains(sensitive), "log leaked {sensitive}: {line}");
+            }
+            assert!(!line.contains("eyJ"), "log leaked a JWS-like value: {line}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swift_storekit_logs_do_not_interpolate_sensitive_values() {
+        let source =
+            include_str!("../gen/apple/Sources/keel-ios/StoreKitBridge.swift");
+        assert!(source.contains("NSLog(\"%@\", \"keel-ios: iap \\(message)\")"));
+        let bodies = swift_log_call_bodies(source);
+        assert!(!bodies.is_empty(), "Swift log calls were not found");
+        for forbidden in [
+            "transaction.id",
+            "transaction.originalID",
+            "originalTransactionId",
+            "transactionId",
+            "tokenPointer",
+            "\\(token",
+            "\\(uuid",
+            "\\(productId)",
+            "\\(identifier",
+            "\\(trimmed",
+            "receipt",
+            "jws",
+            "JWS",
+            "appAccountToken",
+            "localizedDescription",
+            "String(describing:",
+            "String(reflecting:",
+        ] {
+            for body in &bodies {
+                assert!(
+                    !body.contains(forbidden),
+                    "Swift log call leaks {forbidden}: {body}"
+                );
+            }
+        }
     }
 }

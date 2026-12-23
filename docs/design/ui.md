@@ -287,7 +287,7 @@
 | 手动锁定 | Chats（1）→ 标题栏锁形图标（1） | 1 |
 | 退出登录 | Settings（1）→ Log out（1）→ Log out（1） | 3 |
 | 修改密码 | Settings（1）→ Lock & password（1）→ Change password（1）→ 输入当前密码 + 新密码 + 确认 → Save（1） | 4 + 输入 |
-| 查看通知权限 | Settings（1）→ App permissions（1）→ Notifications 系统权限行（1）；Not asked 且可请求走 D31 门控（1），其余未允许整行直接跳系统通知设置页（1），返回自动重检 | 3；强推荐首次进入 Chats 主界面 1 次（§2.17）；设置内无第二处通知入口 |
+| 查看通知权限 | Settings（1）→ App permissions（1）→ Notifications 系统权限行（1）；Not asked 且可请求走 D31 门控（1），其余未允许整行直接跳系统通知设置页（1），返回自动重检 | 3；新建/导入身份后统一检查自动触发系统通知授权（§6.4）；无 pending 标记时的运行期强推荐最多 1 次（§2.17）；设置内无第二处通知入口 |
 | 打开账号页 | Settings（1）→ 账号卡（1） | 2 |
 | 修改昵称 | Settings（1）→ 账号卡（1）→ 昵称（1）→ Save（1） | 4 + 输入 |
 | 修改头像 | Settings（1）→ 账号卡（1）→ 头像（1）→ 网格选择（1）→ Done（1） | 4 |
@@ -612,7 +612,8 @@
 
 ### 2.17 D31 推送提示与通知设置（2026-12-18 落码；2026-12-20 权限中心 IA 收敛：通知入口并入 App permissions，设置根页不再有独立 Notifications 页）
 
-> 契约依据 `docs/contract/push-v1-draft.md` §1.6 / §1.7。**2026-12-20 用户口径 + 总架构师平台事实**：设置根页不再另设 Notifications / 通知独立入口；App permissions 是唯一权限中心入口，只展示与系统一致的系统权限行与平台事实只读行，不设应用级通知开关或分区。D31 强/弱提示仅在 core 同时提供 `pushStatus()` 与 `pushSetEnabled(enabled)` 时启用；任一缺失按能力缺失处理，不弹强/弱提示、不伪造开关、不调用 `platform.requestNotificationPermission()`；**通知权限申请必须经现有 D31 门控（`push_set_enabled` / `pushPrompt.setEnabled(true)`），不得绕过门控直调系统弹窗**；未允许且不可请求时整行跳系统通知设置页并返回重检。iOS/Android 壳接线后自动启用。
+> 契约依据 `docs/contract/push-v1-draft.md` §1.6 / §1.7。**2026-12-20 用户口径 + 总架构师平台事实**：设置根页不再另设 Notifications / 通知独立入口；App permissions 是唯一权限中心入口，只展示与系统一致的系统权限行与平台事实只读行，不设应用级通知开关或分区。D31 强/弱提示仅在 core 同时提供 `pushStatus()` 与 `pushSetEnabled(enabled)` 时启用；任一缺失按能力缺失处理，不弹强/弱提示、不伪造开关、不调用 `platform.requestNotificationPermission()`（例外：统一检查 `notify` 与 App permissions 通知行在推送能力缺失时按 §6.4 于本机未询问且可请求时回退 `platform.requestPermission("notifications")`；强/弱提示仍不弹）；**通知权限申请必须经现有 D31 门控（`push_set_enabled` / `pushPrompt.setEnabled(true)`），不得绕过门控直调系统弹窗**；未允许且不可请求时整行跳系统通知设置页并返回重检。iOS/Android 壳接线后自动启用。
+> **2026-12-23 统一检查口径覆盖**：新建/导入身份后首次进入可交互 Chats 的统一检查 `notify` 在通知权限未询问且可请求时**直接自动触发系统通知权限框**（经 D31 门控），不先展示应用内强推荐层；强推荐层（下述）仅保留为无 `pending` 引导标记时的运行期/兜底提示（已有身份/升级用户等），统一检查 `notify` 已写 `keel.pushPrompt.v1` 后聊天列表不立即补弹强/弱提示；弱提示、Open Settings 与冷却/忽略规则不变。详见 [`permission-redesign-20261222.md`](permission-redesign-20261222.md) §2.3/§5.2 与契约 §1.6。
 
 - **频控本地状态**：`packages/ui/src/pushPrompt.ts`，localStorage 键 `keel.pushPrompt.v1`，仅存非敏感频控字段：`strongShown`、`ignores`（累计忽略次数）、`cooldownUntil`（毫秒时间戳）、可选 `lastPromptAt`。读取/解析/写入异常或记录损坏一律**失败关闭**（返回安全默认、不弹强/弱提示）。`resetPushPromptState()` 仅在 `coreInit` / `vaultStatus` 明确为 `uninitialized` 时调用；锁屏/登出不重置。
 - **强推荐（每安装最多 1 次）**：条件为 `push.enabled === true`、`push.permission === "undetermined"`、`!strongShown`，且 vault 已解锁、App active、网络门开、已离开 onboarding/条款/创建导入/锁屏/登录/支付/发送关键流程、位于 Chats 主 tab 根界面且无阻塞弹层/扫码/网络弹框（显式判断 `!networkPermissionView.dialogOpen`；条款状态须已读出且不显示条款门 `termsRecord !== null && !termsGateVisible(termsRecord)`，未读出时也顺延）。若强弹层已展示而随后锁屏/网络阻塞弹框/条款门出现，则无忽略关闭并顺延。主界面就绪还要求 ChatsScreen 已离开冷启动 `session` / `loading` / `error` / `ended`，仅 `surfaceActive && (phase === "ready" || phase === "empty")` 才向 AppTabs 报告 ready（卸载/非 active/加载/错误态一律 false），避免骨架屏或自动登录期间弹强推荐。条件不满足只顺延、不提前消费；真正展示时即写 `strongShown=true`。
@@ -627,7 +628,7 @@
   - 状态重读成功后按新 PushState 重判弱条，不再适用（如已授权或开关状态已变）即清除；弱提示 Open Settings 打开失败时保留弱条并显示错误。不再有根页 Notifications 行值或 Notifications 独立页；不显示任何应用级通知开关或分区。
 - **通知权限说明**：App permissions 页只展示系统权限行；不提供应用级通知开关或提示文案，不把系统权限描述成可由应用内开关改变。隐私政策继续披露推送默认开启、通用提醒不含消息内容或发送者。
 - **i18n 与隐私政策**：en / zh-Hans 同步 `pushPrompt.*` 与权限中心 `permission.*` 文案（含强/弱提示、错误与忽略文案）；隐私政策段落由“当前未启用推送/不收集推送令牌”改为与默认开启一致：说明推送默认开启；允许通知后推送令牌与平台会发送到自有中继，仅用于通过 Apple Push Notification service（iOS）或 Google Firebase Cloud Messaging（Android）投递通用提醒；通知不含消息内容或发送者；可随时在系统设置关闭。Onboarding 数据使用说明同步该披露口径（令牌与平台发自有中继、仅用于经 APNs/FCM 投递通用提醒）。
-- **推送唤醒（`push-wake`）**：仅 ChatsScreen 订阅；列表尚未就绪（`session` / `loading` / `error`）时记 pending，到达 `ready` 或 `empty` 后补一次刷新（不重跑首屏 bootstrap）；`empty`（含仅有待接受请求）与 `ready` 同等处理，收到唤醒即刷新列表，不等 phase 变化；logout / ended / AUTH_FAILED / 卸载清 pending。提示 UI 不订阅 `push-wake`。
+- **推送唤醒（`push-wake`）**：`ChatsScreen` 继续订阅并负责列表刷新：列表尚未就绪（`session` / `loading` / `error`）时记 pending，到达 `ready` 或 `empty` 后补一次刷新（不重跑首屏 bootstrap）；`empty`（含仅有待接受请求）与 `ready` 同等处理，收到唤醒即刷新列表，不等 phase 变化；logout / ended / AUTH_FAILED / 卸载清 pending。`KeelApp` 也订阅 `push-wake`，仅在内存持有单槽 pending target（可选 `messageId`；不展示、不落盘、不日志）并在解锁+门禁通过+Chats 列表就绪后经 `message_peer_get` 消费：窗口内结算 `accepted`/`blocked` 立即打开会话；严格空 plain-object `{}`（非数组、无自有键，null 原型空对象计入；畸形/异常 fail-closed 立即回退）本地未命中在总 8s 查询窗口内退避重试（`[250,500,1000,1500,2000,2000]`ms；单次查询超时 `min(5s, 窗口剩余)`），`message-received` 内存比对 pending `messageId` 匹配时立即重试（不延长窗口、不占退避槽）；到达时 `now >= deadline` 或窗口到期后到达的任何结果（含 `accepted`/`blocked`/miss）回退 Chats 根并刷新；其余非法/失败/超时立即回退；TTL 10 分钟不变，无新 IPC/事件/版本（详见 `docs/contract/push-v1-draft.md` §1.3/§7#12）。强/弱提示 UI（pushPrompt）不订阅 `push-wake`。
 - **样式**：强提示底部弹层、弱提示 inline、App permissions 页权限行新控件使用语义 token（`--sheet-bg`/`--scrim`/`--surface`/`--text`/`--text-muted`/`--accent`/`--on-accent`/`--danger-ink`/`--border-control` 等），不新增硬编码颜色，阶段 B1a/B1b 已迁移（见 §2.16）。
 
 ---
@@ -965,7 +966,7 @@
 - Done 页与账号页一致：地址以界面大写展示（canonical `kl1…`，连续等宽不分组）；二维码只在 Settings → 账号页查看；账号页 Copy、二维码与协议字段均为同一 `kl1…` 地址（canonical 小写，界面大写）；品牌前缀与协议前缀重合。
 - Done 页不显示语言与生物识别提示；这些能力只在 Settings 内；不在首启收集生物识别。
 - 首启第 1 步同时展示数据使用说明（2026-12-07 已确认）：放在条款勾选上方，用一句 12px 说明写清收集了什么（聊天地址、昵称、头像、消息元数据、推送令牌）、给谁（自有中继；允许通知后推送令牌与平台发自有中继，仅用于通过 Apple Push Notification service（iOS）或 Google Firebase Cloud Messaging（Android）投递通用提醒）、为什么（投递消息与通知）、保留期（7 天或送达即删）；确认前不发起与身份无关的外部请求。
-- 通知权限不在首启强制弹出，也不在首次进入 Settings 或 App permissions 时弹框（**2026-12-07 已确认**；2026-12-20 收敛：未允许时按 §6.4 走 D31 门控请求或跳系统设置）；任何自动路径（含 `pushStatus` 读取、强/弱提示展示）都不弹系统框。core 提供推送命令时，按 §2.17：强推荐底部弹层每安装最多 1 次、主按钮走 D31 门控 `pushPrompt.setEnabled(true)` → `push_set_enabled`（未询问时由门控路径发起系统权限请求，不绕过门控直调 `requestNotificationPermission`），失败显示 `enableFailed`；次按钮/遮罩/返回只关闭并计第 1 次忽略 + 7 天冷却。弱提示在首次成功发/收消息与 App permissions 页出现，非模态、可关闭、不拦路，共用冷却/忽略次数/会话额度；undetermined 主按钮走 D31 门控，denied iOS 只给 Open Settings，Android 冷却结束可重试（D31 门控）+ Open Settings。设置内唯一手动入口为 Settings → App permissions（仅 Notifications 等系统权限行；页面不设应用级通知开关或分区）；能力缺失时不弹强/弱提示、系统权限行只读/回退。
+- 通知权限不在首启引导过程中强制弹出，也不在首次进入 Settings 或 App permissions 时弹框（**2026-12-07 已确认**；**2026-12-23 统一检查口径**：新建/导入身份成功后首次进入 Chats 的统一检查 `notify` 按 §6.4 在未询问且可请求时直接自动触发系统通知授权弹窗，不属于引导期弹框；2026-12-20 收敛：未允许时按 §6.4 走 D31 门控请求或跳系统设置）；core/壳自动同步路径（含 `pushStatus` 读取、强/弱提示展示）不弹系统框；统一检查 `notify` 也是经 D31 门控 `pushPrompt.setEnabled(true)` 触发。core 提供推送命令时，按 §2.17：强推荐（无 pending 引导标记的运行期/兜底路径）底部弹层每安装最多 1 次、主按钮走 D31 门控 `pushPrompt.setEnabled(true)` → `push_set_enabled`（未询问时由门控路径发起系统权限请求，不绕过门控直调 `requestNotificationPermission`），失败显示 `enableFailed`；次按钮/遮罩/返回只关闭并计第 1 次忽略 + 7 天冷却。弱提示在首次成功发/收消息与 App permissions 页出现，非模态、可关闭、不拦路，共用冷却/忽略次数/会话额度；undetermined 主按钮走 D31 门控，denied iOS 只给 Open Settings，Android 冷却结束可重试（D31 门控）+ Open Settings。设置内唯一手动入口为 Settings → App permissions（仅 Notifications 等系统权限行；页面不设应用级通知开关或分区）；能力缺失时不弹强/弱提示、系统权限行只读/回退（例外：统一检查 `notify` 与 App permissions 通知行在推送能力缺失时按 §6.4 于本机未询问且可请求时回退 `platform.requestPermission("notifications")`）。
 - 条款、隐私、社区准则文本随包内置；首启不发起与身份无关的外部请求。**2026-12-22 最终口径（覆盖旧 iOS 一次性说明卡/探针例外，历史条款已废止）**：引导期（创建/导入身份）双端全程零权限提示、零权限检查、不发起 `core.networkProbe()`；旧 `OnboardingNetworkPrompt` 说明卡与 `cellularData` 判定废止；创建/导入成功后默认进入空聊天列表，首次进入执行统一权限检查（无权限列表页；两次 `GET /v1/health` + 失败时直接系统通知弹窗 + 仍失败「开启网络访问」界面），详见 §6.4/§7.1 与 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)。历史口径（2026-12-09）：引导期零网络、零权限申请。
 - 年龄：分级 17+，首启不做年龄自述，只保留 “You must be 17 or older.”（2026-12-07 已确认）。
 
@@ -1079,7 +1080,7 @@
 - 锁状态只来自 `app-locked` / `soft-locked` 事件与 `VaultStatus`；UI 不自行合成锁定状态。
 - 软锁：固定 2 分钟，不开放配置；仅在已启用生物识别、设备生物识别为强（Android Class 2 不计）且未启用自毁密码时存在。移动端后台满 2 分钟，返回时要求生物识别；未启用或设备不支持则直接进入；不清理内存密钥、只遮罩与清 UI 明文。
 - 硬锁：默认 1 小时，设置内可改 15 分钟 / 1 小时 / 4 小时（`autoLockMinutes`，默认 60），不可关闭；锁屏、手动锁定、进程死亡、到期触发；软锁状态下继续后台满硬锁时长升级为硬锁。
-- `bio-invalidated` 只触发“重新验证密码并重新登记生物识别”；`push-wake` 只触发拉取，不携带内容。
+- `bio-invalidated` 只触发“重新验证密码并重新登记生物识别”；`push-wake` 只触发拉取/本地查找提示（可选 `messageId`，不携带内容/发件人/地址/token，不展示不日志）。
 - 自毁密码与正常密码同一解锁界面、同一加载时长；不提示销毁；触发后回到 onboarding。
 - 语言：shell 读取 OS locale，经 `core_init.locale` 传入 Rust core；UI 不提供语言设置，也不在应用内即时切换。
 - Done 与账号页均以界面大写展示完整地址（canonical `kl1…`，连续等宽不分组），复制、二维码与协议字段使用同一 `kl1…` 地址；品牌前缀与协议前缀重合。

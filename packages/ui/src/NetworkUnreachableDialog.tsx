@@ -45,7 +45,7 @@ export function NetworkUnreachableDialog({
     setOpeningSettings(true);
     try {
       const opened = await platform.openAppSettings("network");
-      if (opened) {
+      if (opened && mountedRef.current) {
         // Dismiss as "Later" so the existing foreground recheck can run
         // silently against restricted/blocked when the app returns.
         onLaterRef.current();

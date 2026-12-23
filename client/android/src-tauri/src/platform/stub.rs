@@ -3,6 +3,8 @@
 //! The Android build replaces this module with the JNI-backed implementation.
 
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -47,6 +49,18 @@ pub struct AndroidPlatform {
     #[cfg(test)]
     clipboard_text: Mutex<Option<String>>,
     #[cfg(test)]
+    clear_notifications_calls: AtomicUsize,
+    #[cfg(test)]
+    clear_notifications_attempts: AtomicUsize,
+    #[cfg(test)]
+    clear_notifications_fail: AtomicBool,
+    #[cfg(test)]
+    clear_notifications_generation: AtomicU64,
+    #[cfg(test)]
+    clear_notifications_resets: AtomicUsize,
+    #[cfg(test)]
+    clear_notifications_generation_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    #[cfg(test)]
     set_enabled_hook: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
     /// Runs before the controller captures its generation, modeling a close
     /// that lands before `request_permission_blocking` starts.
@@ -78,6 +92,38 @@ impl AndroidPlatform {
 
     pub(crate) fn clipboard_text_for_test(&self) -> Option<String> {
         self.lock_clipboard().clone()
+    }
+
+    pub(crate) fn clear_delivered_notifications_calls(&self) -> usize {
+        self.clear_notifications_calls.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn clear_delivered_notifications_attempts(&self) -> usize {
+        self.clear_notifications_attempts.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn clear_delivered_notifications_resets(&self) -> usize {
+        self.clear_notifications_resets.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn bump_clear_delivered_notifications_generation_for_test(&self) {
+        self.clear_notifications_generation
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn set_clear_delivered_notifications_fail_for_test(&self, fail: bool) {
+        self.clear_notifications_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub(crate) fn set_clear_delivered_notifications_generation_hook_for_test(
+        &self,
+        hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        let mut slot = match self.clear_notifications_generation_hook.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *slot = hook;
     }
 
     pub(crate) fn set_push_permission_for_test(&self, permission: PushPermission) {
@@ -139,6 +185,58 @@ impl AndroidPlatform {
 
     pub fn clear_clipboard(&self) -> Result<(), PlatformError> {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
+    }
+
+    pub fn clear_delivered_notifications(
+        &self,
+        expected_generation: u64,
+    ) -> Result<bool, PlatformError> {
+        #[cfg(test)]
+        {
+            self.clear_notifications_attempts
+                .fetch_add(1, Ordering::SeqCst);
+            if self.clear_notifications_generation.load(Ordering::SeqCst) != expected_generation {
+                return Ok(false);
+            }
+            self.clear_notifications_calls
+                .fetch_add(1, Ordering::SeqCst);
+            return Ok(!self.clear_notifications_fail.load(Ordering::SeqCst));
+        }
+        #[cfg(not(test))]
+        {
+            let _ = expected_generation;
+            Ok(true)
+        }
+    }
+
+    pub fn notification_clear_generation(&self) -> Result<u64, PlatformError> {
+        #[cfg(test)]
+        {
+            let generation = self.clear_notifications_generation.load(Ordering::SeqCst);
+            let hook = match self.clear_notifications_generation_hook.lock() {
+                Ok(guard) => guard.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
+            return Ok(generation);
+        }
+        #[cfg(not(test))]
+        {
+            Ok(0)
+        }
+    }
+
+    pub fn reset_notification_clear_generation(&self) -> Result<(), PlatformError> {
+        #[cfg(test)]
+        {
+            self.clear_notifications_generation
+                .fetch_add(1, Ordering::SeqCst);
+            self.clear_notifications_resets
+                .fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     pub fn read_clipboard_text(&self) -> Result<Option<String>, PlatformError> {

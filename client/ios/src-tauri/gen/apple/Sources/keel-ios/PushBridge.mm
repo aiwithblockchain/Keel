@@ -7,6 +7,7 @@
 // It never logs notification payloads, custom data, errors or token bytes.
 
 #import "PushBridge.h"
+#import "PushBridgeLogic.h"
 
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
@@ -16,8 +17,9 @@ typedef void (*KeelPushCallback)(void);
 
 @class KeelPushDelegate;
 static __strong KeelPushDelegate *gDelegate = nil;
-static KeelPushCallback gWakeHandler = NULL;
-static BOOL gPendingWake = NO;
+static KeelPushWakeCallback gWakeHandler = NULL;
+static KeelPushWakeState gPendingWake;
+static KeelPushClearDeliveredState gClearDeliveredState;
 static KeelPushCallback gTokenHandler = NULL;
 static BOOL gPendingToken = NO;
 static KeelPushCallback gPermissionHandler = NULL;
@@ -27,7 +29,7 @@ static int32_t gCachedPermissionStatus = -1;
 static __strong id gForegroundObserver = nil;
 static __strong id gActiveObserver = nil;
 
-static void KeelPushSignalWake(void);
+static void KeelPushSignalWake(NSString *messageId);
 static void KeelPushRecordToken(NSData *deviceToken);
 static void KeelPushSignalPermissionChanged(void);
 static void KeelPushStorePermissionStatus(int32_t status);
@@ -42,9 +44,9 @@ static void KeelPushStorePermissionStatus(int32_t status);
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
     (void)center;
     (void)notification;
-    // Foreground delivery is suppressed; the UI only gets the empty wake event
-    // and refreshes through its existing sync path.
-    KeelPushSignalWake();
+    // Foreground delivery is suppressed; the UI only gets a wake without a
+    // message id and refreshes through its existing sync path.
+    KeelPushSignalWake(nil);
     completionHandler(UNNotificationPresentationOptionNone);
 }
 
@@ -52,24 +54,55 @@ static void KeelPushStorePermissionStatus(int32_t status);
  didReceiveNotificationResponse:(UNNotificationResponse *)response
           withCompletionHandler:(void (^)(void))completionHandler {
     (void)center;
-    if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
-        KeelPushSignalWake();
+    BOOL isDefaultAction = [response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier];
+    bool rawIsString = false;
+    size_t rawUtf16Length = 0;
+    size_t rawUtf8Length = 0;
+    const char *rawMidText = NULL;
+    if (isDefaultAction) {
+        NSDictionary *userInfo = response.notification.request.content.userInfo;
+        if ([userInfo isKindOfClass:[NSDictionary class]]) {
+            id value = userInfo[@"mid"];
+            rawIsString = [value isKindOfClass:[NSString class]];
+            if (rawIsString) {
+                NSString *text = (NSString *)value;
+                rawUtf16Length = (size_t)text.length;
+                if (rawUtf16Length == KEEL_PUSH_MID_LENGTH) {
+                    NSUInteger utf8Length = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+                    if (utf8Length == KEEL_PUSH_MID_LENGTH) {
+                        rawUtf8Length = (size_t)utf8Length;
+                        rawMidText = text.UTF8String;
+                    }
+                }
+            }
+        }
+    }
+    bool rawCanonical = keel_push_mid_source_is_canonical(
+        rawIsString, rawUtf16Length, rawUtf8Length, rawMidText);
+    KeelPushWakeDecision decision = keel_push_wake_decide(
+        isDefaultAction,
+        rawCanonical ? rawMidText : NULL,
+        rawCanonical ? rawUtf8Length : 0);
+    if (decision.signal) {
+        KeelPushSignalWake(decision.has_mid ? [NSString stringWithUTF8String:decision.mid] : nil);
     }
     completionHandler();
 }
 
 @end
 
-static void KeelPushSignalWake(void) {
-    KeelPushCallback handler = NULL;
+static void KeelPushSignalWake(NSString *messageId) {
+    KeelPushWakeCallback handler = NULL;
     @synchronized([KeelPushDelegate class]) {
         handler = gWakeHandler;
         if (handler == NULL) {
-            gPendingWake = YES;
+            const char *text = messageId != nil ? messageId.UTF8String : NULL;
+            keel_push_wake_state_record(&gPendingWake, text);
         }
     }
     if (handler != NULL) {
-        handler();
+        const char *text = messageId != nil ? messageId.UTF8String : NULL;
+        handler(text);
     }
 }
 
@@ -194,17 +227,18 @@ void keel_push_install_app_delegate_methods(void) {
     }
 }
 
-void keel_push_set_wake_handler(KeelPushCallback handler) {
-    BOOL notify = NO;
+void keel_push_set_wake_handler(KeelPushWakeCallback handler) {
+    bool notify = false;
+    bool hasMid = false;
+    char pendingMid[KEEL_PUSH_MID_BUFFER_SIZE] = {0};
     @synchronized([KeelPushDelegate class]) {
         gWakeHandler = handler;
-        if (handler != NULL && gPendingWake) {
-            gPendingWake = NO;
-            notify = YES;
+        if (handler != NULL) {
+            notify = keel_push_wake_state_take(&gPendingWake, &hasMid, pendingMid);
         }
     }
     if (notify && handler != NULL) {
-        handler();
+        handler(hasMid ? pendingMid : NULL);
     }
 }
 
@@ -310,4 +344,62 @@ size_t keel_push_copy_token(uint8_t *buffer, size_t capacity) {
         }
     }
     return length;
+}
+
+static void KeelPushClearDeliveredOnMain(uint64_t generation) {
+    UIApplication *application = [UIApplication sharedApplication];
+    if (application.applicationState != UIApplicationStateActive) {
+        return;
+    }
+    if (!keel_push_delivered_clear_execute_if_current(generation)) {
+        return;
+    }
+    [[UNUserNotificationCenter currentNotificationCenter] removeAllDeliveredNotifications];
+}
+
+uint64_t keel_push_delivered_clear_generation(void) {
+    uint64_t generation = 0;
+    @synchronized([KeelPushDelegate class]) {
+        generation = keel_push_clear_delivered_state_generation(&gClearDeliveredState);
+    }
+    return generation;
+}
+
+bool keel_push_delivered_clear_execute_if_current(uint64_t generation) {
+    bool current = false;
+    @synchronized([KeelPushDelegate class]) {
+        current = keel_push_clear_delivered_execute_if_current(
+            &gClearDeliveredState, generation);
+    }
+    return current;
+}
+
+bool keel_push_update_delivered_clear(
+    bool app_active,
+    bool unlocked,
+    bool gate_ready,
+    uint64_t generation
+) {
+    bool shouldClear = false;
+    @synchronized([KeelPushDelegate class]) {
+        shouldClear = keel_push_clear_delivered_decide_at(
+            &gClearDeliveredState, generation, app_active, unlocked, gate_ready);
+    }
+    if (!shouldClear) {
+        return false;
+    }
+    if ([NSThread isMainThread]) {
+        KeelPushClearDeliveredOnMain(generation);
+        return true;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        KeelPushClearDeliveredOnMain(generation);
+    });
+    return true;
+}
+
+void keel_push_rearm_delivered_clear(void) {
+    @synchronized([KeelPushDelegate class]) {
+        keel_push_clear_delivered_state_rearm(&gClearDeliveredState);
+    }
 }

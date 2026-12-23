@@ -39,8 +39,11 @@ impl PermissionInfo {
     }
 }
 
-/// Runtime permissions the Android shell can read and request. Photos and
-/// network stay UI-only info rows; faceId/cellularData do not exist here.
+/// Runtime permissions the Android shell can read and request: notifications,
+/// microphone and camera. Photos go through the system picker without a
+/// runtime permission, so they no longer occupy a permission row; network is a
+/// UI-only open-settings row rather than a runtime permission. faceId and
+/// cellularData remain unsupported (the contract enum is retained).
 #[cfg(any(target_os = "android", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimePermission {

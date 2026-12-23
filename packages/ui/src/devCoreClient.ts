@@ -32,6 +32,8 @@ import {
   type MessageAckResponse,
   type MessageListRequest,
   type MessageListResponse,
+  type MessagePeerGetRequest,
+  type MessagePeerGetResponse,
   type MessageRetryRequest,
   type MessageRetryResponse,
   type MessageSendRequest,
@@ -77,6 +79,7 @@ import {
 import { validateNickname } from "./avatar.ts";
 import { validateNote } from "./note.ts";
 import { MIN_PASSWORD_CHARS, passwordLength } from "./password.ts";
+import { isValidPushMessageId } from "./pushTarget.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 type AnyHandler = (payload: unknown) => void;
@@ -271,7 +274,16 @@ function isUiEventPayload(name: UiEventName, payload: unknown): boolean {
         )
       );
     }
-    case "push-wake":
+    case "push-wake": {
+      const keys = Object.keys(payload);
+      if (keys.length === 0) {
+        return true;
+      }
+      if (keys.length !== 1 || keys[0] !== "messageId") {
+        return false;
+      }
+      return isValidPushMessageId(payload.messageId);
+    }
     case "soft-locked":
     case "media-upload-progress":
     case "media-download-progress":
@@ -282,6 +294,9 @@ function isUiEventPayload(name: UiEventName, payload: unknown): boolean {
 }
 
 export interface DevCoreClient extends VaultCoreClient {
+  messagePeerGet(
+    request: MessagePeerGetRequest,
+  ): Promise<MessagePeerGetResponse>;
   /** Removes the dev event bridge and drops all subscribers. */
   dispose(): void;
 }
@@ -1614,6 +1629,31 @@ export function createDevCoreClient(): DevCoreClient {
         messages: page,
         hasMore: eligible.length > page.length,
       };
+    },
+
+    async messagePeerGet(
+      request: MessagePeerGetRequest,
+    ): Promise<MessagePeerGetResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      if (!isValidPushMessageId(request.messageId)) {
+        throw invalidInput();
+      }
+      for (const [address, messages] of messageStore) {
+        if (!messages.some((message) => message.id === request.messageId)) {
+          continue;
+        }
+        const row = conversations.find(
+          (candidate) =>
+            candidate.address.toLowerCase() === address.toLowerCase(),
+        );
+        return {
+          address: address.toLowerCase(),
+          relation: row?.relation ?? "none",
+        };
+      }
+      return {};
     },
 
     async messageSend(request: MessageSendRequest): Promise<MessageSendResponse> {

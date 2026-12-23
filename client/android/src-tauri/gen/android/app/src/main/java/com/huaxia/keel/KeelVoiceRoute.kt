@@ -164,6 +164,35 @@ internal class AudibilityTracker {
     }
 }
 
+/**
+ * Lifecycle gate for audibility reporting. Samples outside a started monitor
+ * (background, after stop, or late observer/device callbacks) are dropped
+ * without touching the baseline; restarting resets the baseline so the first
+ * foreground sample always emits the current truth.
+ */
+internal class AudibilityMonitorGate {
+    private val tracker = AudibilityTracker()
+    var isMonitoring: Boolean = false
+        private set
+
+    fun start() {
+        isMonitoring = true
+        tracker.stop()
+    }
+
+    fun stop() {
+        isMonitoring = false
+        tracker.stop()
+    }
+
+    fun sample(audible: Boolean): Boolean? {
+        if (!isMonitoring) {
+            return null
+        }
+        return tracker.onSample(audible)
+    }
+}
+
 internal const val AUDIBILITY_POLL_INTERVAL_MS = 500L
 
 /**
@@ -218,8 +247,11 @@ internal fun planExternalDisconnect(
     hasEarpiece: Boolean,
     sessionActive: Boolean,
     localApplied: Boolean,
+    supported: Boolean = VOICE_ROUTE_SUPPORTED,
 ): ExternalDisconnectPlan {
-    val fallback = if (hasEarpiece) "earpiece" else "speaker"
+    // Without route control the shell never forces the earpiece; the actual
+    // media route falls back to the system default (speaker).
+    val fallback = if (supported && hasEarpiece) "earpiece" else "speaker"
     return when {
         !sessionActive -> ExternalDisconnectPlan(fallback, emitRouteApplied = true, emitRouteFailed = false)
         localApplied -> ExternalDisconnectPlan(fallback, emitRouteApplied = true, emitRouteFailed = false)
@@ -391,15 +423,19 @@ object KeelVoiceRoute {
     private var proximityPendingRunnable: Runnable? = null
     private var audibilityObserver: ContentObserver? = null
     private var audibilityResolver: ContentResolver? = null
-    private var audibilityMonitoring = false
+    @Volatile
+    private var audibilityRequested = false
     private var audibilityPollRunnable: Runnable? = null
     private var audibilityPollToken = 0L
     private val audibilityPoller = AudibilityPoller()
-    private val audibilityTracker = AudibilityTracker()
+    private val audibilityGate = AudibilityMonitorGate()
 
     @JvmStatic
-    fun capabilities(context: Context): String =
-        try {
+    fun capabilities(context: Context): String {
+        if (!VOICE_ROUTE_SUPPORTED) {
+            requestAudibilityMonitor()
+        }
+        return try {
             val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             if (audio == null) {
                 encodeVoiceCapabilities(false, "tablet", false, false, "none", true)
@@ -425,6 +461,26 @@ object KeelVoiceRoute {
         } catch (_: Throwable) {
             encodeVoiceCapabilities(false, "tablet", false, false, "none", true)
         }
+    }
+
+    /**
+     * Without route control the shared UI never calls setRoute, so start the
+     * media audibility monitor as soon as the voice UI reads capabilities and
+     * keep it alive while foreground (restarted on foreground resume).
+     */
+    private fun requestAudibilityMonitor() {
+        audibilityRequested = true
+        mainHandler.post {
+            if (!KeelPlatform.isForeground()) {
+                return@post
+            }
+            val audio =
+                KeelPlatform.activity()?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    ?: return@post
+            audioManager = audio
+            startAudibilityMonitor(audio)
+        }
+    }
 
     @JvmStatic
     fun setRoute(route: String): String {
@@ -531,11 +587,14 @@ object KeelVoiceRoute {
     private fun onAppBackgroundedOnMain() {
         stopForcedRouteOnMain()
         releaseOnMain(emitSuspended = true)
+        stopAudibilityMonitor()
     }
 
     private fun onAppDetachedOnMain() {
         stopForcedRouteOnMain()
         releaseOnMain(emitSuspended = false)
+        stopAudibilityMonitor()
+        audibilityRequested = false
         stopProximityOnMain()
         unregisterDeviceCallback(audioManager)
         audioManager = null
@@ -550,6 +609,8 @@ object KeelVoiceRoute {
         stopForcedRoute(audio)
         if (sessionActive) {
             reevaluateAudibility(audio)
+        } else if (!VOICE_ROUTE_SUPPORTED && audibilityRequested) {
+            startAudibilityMonitor(audio)
         }
         val types =
             try {
@@ -619,15 +680,14 @@ object KeelVoiceRoute {
      * contract).
      */
     private fun startAudibilityMonitor(audio: AudioManager) {
-        if (audibilityMonitoring) {
+        if (audibilityGate.isMonitoring) {
             reevaluateAudibility(audio)
             return
         }
-        audibilityMonitoring = true
+        audibilityGate.start()
         // Every active session reports its current truth once: the value may
         // have changed while paused/idle and the UI only tracks events after
         // its one-time capabilities read.
-        audibilityTracker.stop()
         audibilityPollToken = audibilityPoller.start()
         scheduleAudibilityPoll()
         val activity = KeelPlatform.activity()
@@ -664,7 +724,7 @@ object KeelVoiceRoute {
     }
 
     private fun onAudibilityPollTick(token: Long) {
-        if (!audibilityMonitoring || !audibilityPoller.shouldRun(token)) {
+        if (!audibilityGate.isMonitoring || !audibilityPoller.shouldRun(token)) {
             return
         }
         audioManager?.let { reevaluateAudibility(it) }
@@ -676,12 +736,11 @@ object KeelVoiceRoute {
         val resolver = audibilityResolver
         audibilityObserver = null
         audibilityResolver = null
-        audibilityMonitoring = false
+        audibilityGate.stop()
         audibilityPoller.stop()
         audibilityPollToken = 0L
         audibilityPollRunnable?.let { mainHandler.removeCallbacks(it) }
         audibilityPollRunnable = null
-        audibilityTracker.stop()
         if (observer != null) {
             try {
                 resolver?.unregisterContentObserver(observer)
@@ -696,7 +755,7 @@ object KeelVoiceRoute {
 
     private fun reevaluateAudibility(audio: AudioManager) {
         val audible = readAudible(audio)
-        val changed = audibilityTracker.onSample(audible) ?: return
+        val changed = audibilityGate.sample(audible) ?: return
         emit("audibility", if (changed) "audible" else "muted")
     }
 
@@ -916,7 +975,7 @@ object KeelVoiceRoute {
             activeExternal = external
             applyExternalChange(audio, types, external)
         }
-        if (sessionActive) {
+        if (sessionActive || !VOICE_ROUTE_SUPPORTED) {
             reevaluateAudibility(audio)
         }
     }
@@ -939,6 +998,7 @@ object KeelVoiceRoute {
                 hasEarpiece = hasEarpiece,
                 sessionActive = sessionActive,
                 localApplied = sessionActive && applyLocalRoute(),
+                supported = VOICE_ROUTE_SUPPORTED,
             )
         if (sessionActive) {
             activeRoute = if (plan.emitRouteApplied) plan.fallbackRoute else null
@@ -958,7 +1018,12 @@ object KeelVoiceRoute {
         sessionActive = false
         proximityRequested = false
         stopProximityOnMain()
-        stopAudibilityMonitor()
+        // Without route control the shared UI never calls setRoute; keep the
+        // foreground audibility monitor alive across release so later
+        // playback still updates the muted hint. Background/detach stop it.
+        if (VOICE_ROUTE_SUPPORTED) {
+            stopAudibilityMonitor()
+        }
         if (shouldEmitSuspended(wasActive, emitSuspended)) {
             emit("suspended", "")
         }

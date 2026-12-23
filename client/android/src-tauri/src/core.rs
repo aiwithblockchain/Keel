@@ -31,12 +31,14 @@ use keel_contracts::messaging::{
     ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
     DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
-    MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
+    MessageAckResponse, MessageListRequest, MessageListResponse, MessagePeerGetRequest,
+    MessagePeerGetResponse, MessageRetryRequest,
     MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
     NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
     ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse,
     RequestAcceptRequest, RequestListResponse, RequestRejectRequest, RequestRejectResponse,
     SessionLoginRequest, SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
+    is_valid_message_id,
 };
 use keel_contracts::push::PushState;
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
@@ -932,10 +934,23 @@ pub trait EventSink: Send + Sync {
     fn emit_bio_invalidated(&self, payload: BioInvalidatedPayload);
     fn emit_app_active(&self);
     fn emit_app_background(&self);
-    /// Empty `{}` wake for a notification click; never carries push content.
-    fn emit_push_wake(&self);
+    /// Notification-click wake with an optional canonical 22-char message id;
+    /// never carries push content or addresses.
+    fn emit_push_wake(&self, message_id: Option<&str>);
     /// Production implementations store the app handle; tests ignore it.
     fn set_app(&self, _app: tauri::AppHandle) {}
+}
+
+pub(crate) fn normalize_push_message_id(message_id: Option<String>) -> Option<String> {
+    message_id.filter(|value| is_valid_message_id(value))
+}
+
+pub(crate) fn normalize_push_mid(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        None
+    } else {
+        normalize_push_message_id(Some(raw.to_owned()))
+    }
 }
 
 /// Stops the camera barrier silently for a forced invalidation: no
@@ -1043,9 +1058,14 @@ impl EventSink for TauriEventSink {
         }
     }
 
-    fn emit_push_wake(&self) {
+    fn emit_push_wake(&self, message_id: Option<&str>) {
         if let Some(app) = self.app.get() {
-            let _ = app.emit(PUSH_WAKE_EVENT, PushWakePayload {});
+            let _ = app.emit(
+                PUSH_WAKE_EVENT,
+                PushWakePayload {
+                    message_id: message_id.map(str::to_owned),
+                },
+            );
         }
     }
 
@@ -1418,7 +1438,21 @@ struct CoreInner {
     /// the UI registered its event listeners; a cold-start push-wake click is
     /// held in `pending_push_wake` until then and flushed once.
     ui_ready: AtomicBool,
+    /// Non-zero owner generation for the current ready edge (0 = not ready).
+    /// CAS 0→generation+1 elects one clearer; stale attempts may only clear
+    /// their own owner via compare_exchange(owner, 0), never a newer edge.
+    notifications_ready_generation: AtomicU64,
+    /// Advanced by every notification-clear reset; a clear captures it before
+    /// eligibility and rechecks after CAS under `notifications_clear_gate`.
+    notifications_generation: AtomicU64,
+    /// Dedicated gate serializing reset publication with the platform clear
+    /// call; never taken while holding `app_lifecycle` or `lock_ops`.
+    notifications_clear_gate: Mutex<()>,
     pending_push_wake: AtomicBool,
+    pending_push_message_id: Mutex<Option<String>>,
+    /// Serializes `ui_ready` publication, pending flush and live emission so a
+    /// click arriving during init cannot overtake the buffered cold-start wake.
+    push_wake_serial: Mutex<()>,
     /// Serializes biometric key lifecycle commands (enable, disable, unlock and
     /// vault mutations that clear the key) across the system prompt.
     bio_ops: Arc<BioOpsGate>,
@@ -1486,6 +1520,12 @@ struct CoreInner {
     secure_calls: Mutex<Vec<bool>>,
     #[cfg(test)]
     export_test_hook: Mutex<Option<Box<dyn FnOnce(&CoreInner) + Send>>>,
+    #[cfg(test)]
+    notifications_reset_before_cas: AtomicBool,
+    #[cfg(test)]
+    notifications_reset_after_cas: AtomicBool,
+    #[cfg(test)]
+    notifications_after_cas_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -1989,6 +2029,7 @@ impl CoreState {
         };
         let result = finish_session_logout(outcome, || self.inner.retire_messaging_generation());
         if result.is_ok() {
+            self.inner.reset_notifications_ready();
             // Signing out ends the unlocked session; drafts stay for the next
             // session, only received display copies go. The deletion is a
             // write-lock segment (design §5.4), so it runs off the async
@@ -2749,6 +2790,16 @@ impl CoreState {
             .map_err(|_| error::internal())?
     }
 
+    pub async fn message_peer_get(
+        &self,
+        request: MessagePeerGetRequest,
+    ) -> Result<MessagePeerGetResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.message_peer_get(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
     pub async fn conversation_list(&self) -> Result<ConversationListResponse, CommandError> {
         let service = self.inner.messaging()?;
         tauri::async_runtime::spawn_blocking(move || service.conversation_list())
@@ -2952,7 +3003,12 @@ impl CoreState {
     /// one is INVALID_INPUT; the kernel's write errors pass through.
     pub fn terms_accept(&self, request: TermsAcceptRequest) -> Result<TermsStatus, CommandError> {
         let store = self.inner.terms_store()?;
-        store.accept(request, SystemClock::new().now_ms())
+        let status = store.accept(request, SystemClock::new().now_ms())?;
+        let inner = self.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.maybe_clear_delivered_notifications("terms_accept");
+        });
+        Ok(status)
     }
 
     pub async fn unlock(&self, password: String) -> Result<VaultStatus, CommandError> {
@@ -3360,12 +3416,13 @@ impl CoreState {
         });
     }
 
-    /// Native callback for a notification click. Emits `push-wake` with `{}`
-    /// immediately once the UI is ready; before first `core_init` it buffers
-    /// one pending wake that `init` flushes after the listeners exist.
+    /// Native callback for a notification click. Emits `push-wake` with an
+    /// optional canonical message id immediately once the UI is ready; before
+    /// first `core_init` it buffers one pending wake carrying the latest valid
+    /// id that `init` flushes after the listeners exist.
     #[allow(dead_code)]
-    pub(crate) fn on_native_push_wake(&self) {
-        self.inner.on_push_wake();
+    pub(crate) fn on_native_push_wake(&self, message_id: Option<String>) {
+        self.inner.on_push_wake(message_id);
     }
 }
 
@@ -3423,7 +3480,12 @@ impl CoreInner {
             push_lock: Arc::new(AsyncMutex::new(())),
             push_close_gen: AtomicU64::new(0),
             ui_ready: AtomicBool::new(false),
+            notifications_ready_generation: AtomicU64::new(0),
+            notifications_generation: AtomicU64::new(0),
+            notifications_clear_gate: Mutex::new(()),
             pending_push_wake: AtomicBool::new(false),
+            pending_push_message_id: Mutex::new(None),
+            push_wake_serial: Mutex::new(()),
             bio_ops: Arc::new(BioOpsGate::new()),
             secure: AtomicBool::new(false),
             preview_reasons: AtomicU8::new(0),
@@ -3463,6 +3525,12 @@ impl CoreInner {
             secure_calls: Mutex::new(Vec::new()),
             #[cfg(test)]
             export_test_hook: Mutex::new(None),
+            #[cfg(test)]
+            notifications_reset_before_cas: AtomicBool::new(false),
+            #[cfg(test)]
+            notifications_reset_after_cas: AtomicBool::new(false),
+            #[cfg(test)]
+            notifications_after_cas_hook: Mutex::new(None),
         }
     }
 
@@ -3581,8 +3649,8 @@ impl CoreInner {
         self.refresh_app_state(true);
         // Listeners are registered before core_init; release any cold-start
         // notification-click wake now (one pending wake, never replayed).
-        self.ui_ready.store(true, Ordering::SeqCst);
-        self.flush_pending_push_wake();
+        self.mark_ui_ready_and_flush_push_wake();
+        self.maybe_clear_delivered_notifications("init");
         // Terminal invalidation hydration: run the first received-only pass
         // and replay the synthetic stopped status after listeners exist so the
         // third screen is driven without a visible flash of AppTabs.
@@ -3593,31 +3661,56 @@ impl CoreInner {
         Ok(response)
     }
 
-    fn on_push_wake(&self) {
+    fn mark_ui_ready_and_flush_push_wake(&self) {
+        let _serial = lock(&self.push_wake_serial);
+        self.ui_ready.store(true, Ordering::SeqCst);
+        self.flush_pending_push_wake_locked();
+    }
+
+    fn on_push_wake(&self, message_id: Option<String>) {
+        let mid = normalize_push_message_id(message_id);
+        let _serial = lock(&self.push_wake_serial);
         if self.session_invalidation_active() {
+            self.discard_pending_push_wake_locked();
             return;
         }
         if self.ui_ready.load(Ordering::SeqCst) {
             if !self.session_invalidation_active() {
-                self.events.emit_push_wake();
+                self.events.emit_push_wake(mid.as_deref());
             }
             return;
         }
-        self.pending_push_wake.store(true, Ordering::SeqCst);
-        // Close the race with init setting `ui_ready` after our check.
-        if self.ui_ready.load(Ordering::SeqCst) {
-            self.flush_pending_push_wake();
+        let mut pending_mid = lock(&self.pending_push_message_id);
+        if mid.is_some() {
+            *pending_mid = mid;
         }
+        self.pending_push_wake.store(true, Ordering::SeqCst);
     }
 
     fn flush_pending_push_wake(&self) {
+        let _serial = lock(&self.push_wake_serial);
+        self.flush_pending_push_wake_locked();
+    }
+
+    fn flush_pending_push_wake_locked(&self) {
         if self.session_invalidation_active() {
-            self.pending_push_wake.store(false, Ordering::SeqCst);
+            self.discard_pending_push_wake_locked();
             return;
         }
-        if self.pending_push_wake.swap(false, Ordering::SeqCst) {
-            self.events.emit_push_wake();
+        let pending = self.pending_push_wake.swap(false, Ordering::SeqCst);
+        let message_id = lock(&self.pending_push_message_id).take();
+        if !pending {
+            return;
         }
+        if self.session_invalidation_active() {
+            return;
+        }
+        self.events.emit_push_wake(message_id.as_deref());
+    }
+
+    fn discard_pending_push_wake_locked(&self) {
+        self.pending_push_wake.store(false, Ordering::SeqCst);
+        *lock(&self.pending_push_message_id) = None;
     }
 
     fn session(&self) -> Result<&VaultSession, CommandError> {
@@ -4153,6 +4246,7 @@ impl CoreInner {
     /// stopped event: memory pending first, then the durable marker. No
     /// messaging slot lock or database access.
     fn begin_terminal_invalidation(&self, close_code: u16) {
+        self.reset_notifications_ready();
         self.invalidation.pending.store(true, Ordering::SeqCst);
         self.invalidation
             .terminal_close_code
@@ -4219,6 +4313,7 @@ impl CoreInner {
     /// dedicated invalidation transition and never emits `app-locked` or runs
     /// ordinary draft-deleting cleanup.
     fn force_invalidate_lock(&self) -> Result<VaultStatus, CommandError> {
+        self.reset_notifications_ready();
         let result = {
             let _ops = lock(&self.lock_ops);
             if !self.session_invalidation_active() {
@@ -4560,6 +4655,7 @@ impl CoreInner {
         };
         if outcome.is_ok() {
             self.update_current_account_tag();
+            self.maybe_clear_delivered_notifications("session_login");
         }
         outcome
     }
@@ -5260,6 +5356,7 @@ impl CoreInner {
 
     fn erase_local_data(&self) -> Result<(), CommandError> {
         let _guard = lock(&self.erase_ops);
+        self.reset_notifications_ready();
         self.invalidation.bump_epoch();
         // Stay blocked from the first step; only a fully complete erase may
         // lift the block (and a restart retries whatever failed).
@@ -5776,7 +5873,154 @@ impl CoreInner {
         if self.session_invalidation_active() {
             return Ok(NetworkEnableResponse { enabled: false });
         }
-        self.session()?.network_enable()
+        let response = self.session()?.network_enable()?;
+        if response.enabled {
+            self.maybe_clear_delivered_notifications("network_enable");
+        }
+        Ok(response)
+    }
+
+    fn terms_gate_visible(&self) -> bool {
+        let Ok(store) = self.terms_store() else {
+            return true;
+        };
+        let vault_present = self
+            .keystore_path()
+            .map(|path| path.exists())
+            .unwrap_or(false);
+        let status = store.status(vault_present, SystemClock::new().now_ms());
+        status
+            .accepted_version
+            .is_some_and(|accepted| accepted < status.current_version)
+    }
+
+    fn native_foreground_authorized(&self) -> bool {
+        let state = lock(&self.app_lifecycle);
+        state.native_observed
+            && state.native_foreground
+            && state.decisions_in_flight == 0
+            && state.foreground_authorized == Some(state.generation)
+    }
+
+    fn notifications_clear_eligible(&self) -> bool {
+        if !self.ui_ready.load(Ordering::SeqCst)
+            || self.soft_locked.load(Ordering::SeqCst)
+            || !self.native_foreground_authorized()
+            || self.session_invalidation_active()
+            || self.account_delete_marker_blocks_cleanup()
+            || self.terms_gate_visible()
+            || !self.vault_unlocked()
+        {
+            return false;
+        }
+        self.session()
+            .map(|session| session.network_enabled())
+            .unwrap_or(false)
+    }
+
+    fn maybe_clear_delivered_notifications(&self, reason: &str) {
+        let generation = self.notifications_generation.load(Ordering::SeqCst);
+        let owner = generation.wrapping_add(1);
+        if !self.notifications_clear_eligible() {
+            self.reset_notifications_ready();
+            return;
+        }
+        #[cfg(test)]
+        if self
+            .notifications_reset_before_cas
+            .swap(false, Ordering::SeqCst)
+        {
+            self.reset_notifications_ready();
+        }
+        if self
+            .notifications_ready_generation
+            .compare_exchange(0, owner, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        #[cfg(test)]
+        if self
+            .notifications_reset_after_cas
+            .swap(false, Ordering::SeqCst)
+        {
+            self.reset_notifications_ready();
+        }
+        #[cfg(test)]
+        {
+            let hook = {
+                let mut slot = match self.notifications_after_cas_hook.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                slot.take()
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let result = {
+            let _gate = lock(&self.notifications_clear_gate);
+            if self.notifications_generation.load(Ordering::SeqCst) != generation {
+                let _ = self.notifications_ready_generation.compare_exchange(
+                    owner,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
+                return;
+            }
+            let shell_generation = match self.platform.notification_clear_generation() {
+                Ok(generation) => generation,
+                Err(_) => {
+                    let _ = self.notifications_ready_generation.compare_exchange(
+                        owner,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
+                    crate::scanner::log_event(&format!(
+                        "notifications.clear reason={reason} result=failed"
+                    ));
+                    return;
+                }
+            };
+            match self
+                .platform
+                .clear_delivered_notifications(shell_generation)
+            {
+                Ok(true) => "ok",
+                Ok(false) => {
+                    if self.platform.notification_clear_generation().ok() != Some(shell_generation)
+                    {
+                        let _ = self.notifications_ready_generation.compare_exchange(
+                            owner,
+                            0,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        );
+                    }
+                    "failed"
+                }
+                Err(_) => "failed",
+            }
+        };
+        crate::scanner::log_event(&format!(
+            "notifications.clear reason={reason} result={result}"
+        ));
+    }
+
+    #[cfg(test)]
+    fn set_notifications_after_cas_hook_for_test(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *lock(&self.notifications_after_cas_hook) = hook;
+    }
+
+    fn reset_notifications_ready(&self) {
+        let _gate = lock(&self.notifications_clear_gate);
+        self.notifications_ready_generation
+            .store(0, Ordering::SeqCst);
+        self.notifications_generation.fetch_add(1, Ordering::SeqCst);
+        let _ = self.platform.reset_notification_clear_generation();
     }
 
     fn push_state(&self) -> PushState {
@@ -5986,6 +6230,9 @@ impl CoreInner {
                     self.after_unlock_ready(&status);
                 }
                 self.refresh_app_state(false);
+                if matches!(status.state, VaultState::Unlocked) {
+                    self.maybe_clear_delivered_notifications("unlock_biometric");
+                }
                 Ok(status)
             }
             Err(error) => {
@@ -6005,6 +6252,7 @@ impl CoreInner {
     /// fail-closed if removal fails), advance epochs/generations and run the
     /// ordinary draft-deleting cleanup reserved for explicit erase/duress.
     fn handle_duress_wipe_shell(&self) {
+        self.reset_notifications_ready();
         let cleared = self.clear_session_invalidation_state();
         if !cleared {
             log_warn("duress wipe: invalidation marker could not be cleared");
@@ -6136,6 +6384,9 @@ impl CoreInner {
                     self.after_unlock_ready(&status);
                 }
                 self.refresh_app_state(false);
+                if matches!(status.state, VaultState::Unlocked) {
+                    self.maybe_clear_delivered_notifications("unlock");
+                }
                 Ok(status)
             }
             Err(error) => {
@@ -6219,6 +6470,7 @@ impl CoreInner {
             self.emit_app_locked(reason);
             crate::scanner::log_event(&format!("vault.lock source={}", lock_source(reason)));
         }
+        self.reset_notifications_ready();
         // Reconcile the shell-side preview state only after the lock has been
         // decided and announced. The locked reason now holds FLAG_SECURE, so
         // dropping every preview reason cannot open a window with the flag off.
@@ -6260,6 +6512,7 @@ impl CoreInner {
             LockAction::SoftLock => {
                 // Keep the atomic swap: concurrent or repeated resumes emit at
                 // most one soft-locked event.
+                self.reset_notifications_ready();
                 if !self.soft_locked.swap(true, Ordering::SeqCst) {
                     self.emit_soft_locked();
                 }
@@ -6385,6 +6638,7 @@ impl CoreInner {
         if should_refresh {
             self.refresh_app_state(false);
         }
+        self.maybe_clear_delivered_notifications("resume");
         // Reconcile push permission/intent after the lock decision has applied
         // (a hard lock leaves the vault locked, so the worker stays idle).
         self.spawn_push_foreground_reconcile();
@@ -6495,6 +6749,7 @@ impl CoreInner {
             state.last_emitted_active = Some(false);
             self.events.emit_app_background();
         }
+        self.reset_notifications_ready();
         match self.sample_clock() {
             Some(now) => self.on_backgrounded(now),
             None => {
@@ -6562,6 +6817,10 @@ impl CoreInner {
             self.release_secure_if_idle();
             self.refresh_app_state(false);
             self.spawn_push_foreground_reconcile();
+            let clear_inner = Arc::clone(self);
+            tauri::async_runtime::spawn_blocking(move || {
+                clear_inner.maybe_clear_delivered_notifications("resume");
+            });
             return;
         };
         self.refresh_app_state(false);
@@ -8454,6 +8713,8 @@ mod tests {
         app_active: AtomicUsize,
         app_background: AtomicUsize,
         push_wake: AtomicUsize,
+        push_wake_mids: Mutex<Vec<Option<String>>>,
+        push_wake_hook: Mutex<Option<Arc<dyn Fn(Option<&str>) + Send + Sync>>>,
         order: Mutex<Vec<&'static str>>,
     }
 
@@ -8462,12 +8723,21 @@ mod tests {
             lock(&self.order).clone()
         }
 
+        fn push_wake_mids(&self) -> Vec<Option<String>> {
+            lock(&self.push_wake_mids).clone()
+        }
+
+        fn set_push_wake_hook(&self, hook: Option<Arc<dyn Fn(Option<&str>) + Send + Sync>>) {
+            *lock(&self.push_wake_hook) = hook;
+        }
+
         fn clear(&self) {
             lock(&self.app_locked).clear();
             self.soft_locked.store(0, Ordering::SeqCst);
             self.app_active.store(0, Ordering::SeqCst);
             self.app_background.store(0, Ordering::SeqCst);
             self.push_wake.store(0, Ordering::SeqCst);
+            lock(&self.push_wake_mids).clear();
             lock(&self.order).clear();
         }
     }
@@ -8495,8 +8765,13 @@ mod tests {
             lock(&self.order).push("app-background");
         }
 
-        fn emit_push_wake(&self) {
+        fn emit_push_wake(&self, message_id: Option<&str>) {
+            let hook = lock(&self.push_wake_hook).clone();
+            if let Some(hook) = hook {
+                hook(message_id);
+            }
             self.push_wake.fetch_add(1, Ordering::SeqCst);
+            lock(&self.push_wake_mids).push(message_id.map(str::to_owned));
             lock(&self.order).push("push-wake");
         }
     }
@@ -9576,16 +9851,20 @@ mod tests {
     }
 
     #[test]
-    fn native_push_wake_buffers_until_first_init_and_emits_empty_payload_once() {
+    fn native_push_wake_buffers_latest_mid_until_first_init_and_emits_once() {
         let dir = temp_dir("push-wake-native");
         let (inner, _clock, events) = test_core_ports(dir.clone());
         let inner = Arc::new(inner);
         inner.messaging_events.set_core(Arc::downgrade(&inner));
         let state = CoreState { inner };
+        let first = "QkJCQkJCQkJCQkJCQkJCQg";
+        let second = "AAAAAAAAAAAAAAAAAAAAAA";
 
-        // Two cold-start clicks before core_init collapse to one pending wake.
-        state.on_native_push_wake();
-        state.on_native_push_wake();
+        // Cold-start clicks collapse to one pending wake carrying the latest
+        // valid mid; a later no-mid wake does not erase it.
+        state.on_native_push_wake(Some(first.to_string()));
+        state.on_native_push_wake(None);
+        state.on_native_push_wake(Some(second.to_string()));
         assert_eq!(events.push_wake.load(Ordering::SeqCst), 0);
         assert!(events.order().iter().all(|event| *event != "push-wake"));
 
@@ -9596,21 +9875,171 @@ mod tests {
             "pending wake flushes once after listeners are ready"
         );
         assert_eq!(
-            events.order().iter().filter(|event| **event == "push-wake").count(),
+            events.push_wake_mids(),
+            vec![Some(second.to_string())],
+            "pending wake carries the latest valid message id"
+        );
+        assert_eq!(
+            events
+                .order()
+                .iter()
+                .filter(|event| **event == "push-wake")
+                .count(),
             1
         );
 
         // Live clicks after init emit once each, never replaying the pending
-        // one again.
-        state.on_native_push_wake();
-        assert_eq!(events.push_wake.load(Ordering::SeqCst), 2);
-        state.on_native_push_wake();
-        assert_eq!(events.push_wake.load(Ordering::SeqCst), 3);
+        // one again; absent or malformed ids degrade to refresh-only.
+        state.on_native_push_wake(None);
+        state.on_native_push_wake(Some(first.to_string()));
+        state.on_native_push_wake(Some("not-a-valid-mid".to_string()));
+        assert_eq!(events.push_wake.load(Ordering::SeqCst), 4);
         assert_eq!(
-            std::mem::size_of::<PushWakePayload>(),
-            0,
-            "push-wake payload is empty {{}}"
+            events.push_wake_mids(),
+            vec![
+                Some(second.to_string()),
+                None,
+                Some(first.to_string()),
+                None,
+            ]
         );
+        assert_eq!(normalize_push_mid(""), None);
+        assert_eq!(normalize_push_mid(first), Some(first.to_string()));
+        assert_eq!(normalize_push_mid("short"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_wake_serializes_init_flush_before_live_click() {
+        let dir = temp_dir("push-wake-serial");
+        let (inner, _clock, events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        let old_mid = "A".repeat(22);
+        let new_mid = "B".repeat(22);
+        inner.on_push_wake(Some(old_mid.clone()));
+        assert!(inner.pending_push_wake.load(Ordering::SeqCst));
+
+        let gate = Arc::new((Mutex::new(0u8), Condvar::new()));
+        let hook_gate = Arc::clone(&gate);
+        let hook_mid = old_mid.clone();
+        let hook: Arc<dyn Fn(Option<&str>) + Send + Sync> = Arc::new(move |mid: Option<&str>| {
+            if mid != Some(hook_mid.as_str()) {
+                return;
+            }
+            let (state, wake) = &*hook_gate;
+            let mut phase = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *phase = 1;
+            wake.notify_all();
+            while *phase < 2 {
+                phase = wake
+                    .wait(phase)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        });
+        events.set_push_wake_hook(Some(hook));
+
+        let init_inner = Arc::clone(&inner);
+        let init_thread = std::thread::spawn(move || {
+            init_inner.mark_ui_ready_and_flush_push_wake();
+        });
+        {
+            let (state, wake) = &*gate;
+            let mut phase = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while *phase < 1 {
+                phase = wake
+                    .wait(phase)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+
+        let live_inner = Arc::clone(&inner);
+        let live_mid = new_mid.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let live_thread = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            live_inner.on_push_wake(Some(live_mid));
+        });
+        started_rx.recv().expect("live click started");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        {
+            let (state, wake) = &*gate;
+            let mut phase = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *phase = 2;
+            wake.notify_all();
+        }
+        init_thread.join().expect("init thread");
+        live_thread.join().expect("live thread");
+
+        assert_eq!(
+            events.push_wake_mids(),
+            vec![Some(old_mid), Some(new_mid)],
+            "buffered wake must emit before a live click arriving during init flush"
+        );
+        assert_eq!(events.push_wake.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn message_peer_get_command_rejects_locked_vault() {
+        let dir = temp_dir("message-peer-get-locked");
+        let _address = locked_vault_fixture(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let err = tauri::async_runtime::block_on(crate::commands::message_peer_get_impl(
+            &state,
+            MessagePeerGetRequest {
+                message_id: "A".repeat(22),
+            },
+        ))
+        .expect_err("locked vault rejects message_peer_get");
+        assert_eq!(err.code, ErrorCode::VaultLocked);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn message_peer_get_command_rejects_invalidated_session_before_service() {
+        let (dir, state, inner, _http, _tokens, _ws, _address) =
+            invalidation_login_fixture("message-peer-get-invalidated", None, 4409);
+        let unlocked = tauri::async_runtime::block_on(state.unlock(PASSWORD.to_string()))
+            .expect("proof unlock");
+        assert!(matches!(unlocked.state, VaultState::Unlocked));
+        assert!(inner.session_invalidation_active());
+        let err = tauri::async_runtime::block_on(crate::commands::message_peer_get_impl(
+            &state,
+            MessagePeerGetRequest {
+                message_id: "A".repeat(22),
+            },
+        ))
+        .expect_err("invalidated session rejects message_peer_get");
+        assert_eq!(err.code, ErrorCode::VaultLocked);
+        assert!(lock(&inner.messaging).is_none());
+        assert!(lock(&inner.open_ready_boundaries).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn message_peer_get_command_returns_empty_for_missing_message() {
+        let (dir, inner, _clock, _events) = imported_core("message-peer-get-missing");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let response = tauri::async_runtime::block_on(crate::commands::message_peer_get_impl(
+            &state,
+            MessagePeerGetRequest {
+                message_id: "A".repeat(22),
+            },
+        ))
+        .expect("unlocked message_peer_get");
+        assert!(response.address.is_none());
+        assert!(response.relation.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -14595,14 +15024,19 @@ mod tests {
         let dir = temp_dir("active-wake-cleanup");
         let (inner, _clock, events) = test_core_ports(dir.clone());
         write_marker_file(&dir, None, 4409);
+        let valid_mid = "QkJCQkJCQkJCQkJCQkJCQg";
         inner.ui_ready.store(true, Ordering::SeqCst);
-        inner.on_push_wake();
+        inner.on_push_wake(Some(valid_mid.to_string()));
         assert_eq!(events.push_wake.load(Ordering::SeqCst), 0);
+        assert!(!inner.pending_push_wake.load(Ordering::SeqCst));
+        assert_eq!(*lock(&inner.pending_push_message_id), None);
         inner.ui_ready.store(false, Ordering::SeqCst);
         inner.pending_push_wake.store(true, Ordering::SeqCst);
+        *lock(&inner.pending_push_message_id) = Some(valid_mid.to_string());
         inner.flush_pending_push_wake();
         assert_eq!(events.push_wake.load(Ordering::SeqCst), 0);
         assert!(!inner.pending_push_wake.load(Ordering::SeqCst));
+        assert_eq!(*lock(&inner.pending_push_message_id), None);
 
         let view = dir.join(MEDIA_ROOT_DIR).join("kernel").join("view.bin");
         std::fs::create_dir_all(view.parent().unwrap()).unwrap();
@@ -14626,12 +15060,13 @@ mod tests {
             .unwrap()
             .cleanup_due(SystemClock::new().now_ms()));
         inner.ui_ready.store(true, Ordering::SeqCst);
-        inner.on_push_wake();
+        inner.on_push_wake(None);
         assert_eq!(
             events.push_wake.load(Ordering::SeqCst),
             1,
             "inactive push wake still emits"
         );
+        assert_eq!(events.push_wake_mids(), vec![None]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -16264,6 +16699,476 @@ mod tests {
             AccountDeleteMarkerState::Missing
         );
         assert!(!invalidation_marker_path_for(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn authorize_native_foreground(inner: &Arc<CoreInner>) {
+        let generation = stage_pending_native_resume(inner, 1);
+        inner.apply_resume_tracked(0, generation, true);
+    }
+
+    #[test]
+    fn clear_notifications_requires_ready_rising_edge_and_clears_on_new_entry() {
+        let (dir, inner, clock, _events) = imported_core("clear-ready-edge");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+
+        inner.maybe_clear_delivered_notifications("init");
+        assert_eq!(calls(), 0, "ui_ready is still false");
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        inner.maybe_clear_delivered_notifications("init");
+        assert_eq!(calls(), 0, "no native foreground authority yet");
+        authorize_native_foreground(&inner);
+        assert_eq!(calls(), 0, "network gate is still closed");
+
+        let enabled = inner.network_enable().expect("network gate");
+        assert!(enabled.enabled);
+        assert_eq!(calls(), 1);
+        inner.maybe_clear_delivered_notifications("resume");
+        inner.maybe_clear_delivered_notifications("network_enable");
+        let enabled = inner.network_enable().expect("network gate again");
+        assert!(enabled.enabled);
+        assert_eq!(
+            calls(),
+            1,
+            "repeated evaluation within one ready edge must not clear again"
+        );
+
+        inner.on_native_app_lifecycle("background");
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        inner.maybe_clear_delivered_notifications("background");
+        assert_eq!(calls(), 1);
+        let elapsed = inner.on_foregrounded(clock.now_ms()).expect("elapsed");
+        let generation = stage_pending_native_resume(&inner, 1);
+        inner.apply_resume_tracked(elapsed, generation, true);
+        assert_eq!(
+            calls(),
+            2,
+            "background to foreground forms a new ready edge"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_skips_soft_lock_and_hard_lock_until_unlock() {
+        let (dir, inner, clock, _events) = imported_core("clear-locks");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(calls(), 1);
+
+        inner.set_soft_lock_gate_for_test(true);
+        inner.on_native_app_lifecycle("background");
+        clock.advance(SOFT_LOCK_AFTER_MS);
+        let elapsed = inner.on_foregrounded(clock.now_ms()).expect("elapsed");
+        let generation = stage_pending_native_resume(&inner, 1);
+        inner.apply_resume_tracked(elapsed, generation, true);
+        assert!(inner.soft_locked.load(Ordering::SeqCst));
+        assert_eq!(calls(), 1, "soft lock keeps the lock screen protected");
+        inner.unlock(PASSWORD).expect("unlock after soft lock");
+        assert!(!inner.soft_locked.load(Ordering::SeqCst));
+        assert_eq!(calls(), 2, "unlock after soft lock forms a new ready edge");
+
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        inner.maybe_clear_delivered_notifications("locked");
+        assert_eq!(calls(), 2);
+        inner.unlock(PASSWORD).expect("unlock after hard lock");
+        assert_eq!(calls(), 3, "unlock after hard lock forms a new ready edge");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_blocks_on_invalidation_and_delete_markers() {
+        let (dir, inner, _clock, _events) = imported_core("clear-gates");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(calls(), 1);
+
+        inner.reset_notifications_ready();
+        write_marker_file(&dir, None, 4409);
+        inner.maybe_clear_delivered_notifications("invalidation");
+        assert_eq!(calls(), 1);
+        std::fs::remove_file(invalidation_marker_path_for(&dir)).unwrap();
+        inner.maybe_clear_delivered_notifications("invalidation_cleared");
+        assert_eq!(calls(), 2);
+
+        inner.reset_notifications_ready();
+        std::fs::write(dir.join(ACCOUNT_DELETE_MARKER_FILE), b"x").unwrap();
+        inner.maybe_clear_delivered_notifications("delete_gate");
+        assert_eq!(calls(), 2);
+        std::fs::remove_file(dir.join(ACCOUNT_DELETE_MARKER_FILE)).unwrap();
+        inner.maybe_clear_delivered_notifications("delete_gate_cleared");
+        assert_eq!(calls(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_blocks_on_terms_gate_until_accepted() {
+        let (dir, inner, _clock, _events) = imported_core("clear-terms");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+        std::fs::write(
+            dir.join(TERMS_FILE),
+            br#"{"acceptedVersion":0,"acceptedAt":1}"#,
+        )
+        .unwrap();
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(calls(), 0, "outdated terms keep the gate closed");
+
+        let store = inner.terms_store().expect("terms store");
+        store
+            .accept(
+                TermsAcceptRequest {
+                    version: keel_contracts::terms::TERMS_VERSION,
+                    digest: None,
+                },
+                2,
+            )
+            .expect("accept current terms");
+        inner.maybe_clear_delivered_notifications("terms_accept");
+        assert_eq!(calls(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_failure_is_best_effort_and_retries_on_next_edge() {
+        let (dir, inner, clock, _events) = imported_core("clear-failure");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner
+            .platform
+            .set_clear_delivered_notifications_fail_for_test(true);
+        inner.network_enable().expect("network gate");
+        assert_eq!(calls(), 1);
+        inner.maybe_clear_delivered_notifications("retry_same_edge");
+        assert_eq!(calls(), 1, "failure must not retry within the same edge");
+
+        inner.on_native_app_lifecycle("background");
+        inner
+            .platform
+            .set_clear_delivered_notifications_fail_for_test(false);
+        let elapsed = inner.on_foregrounded(clock.now_ms()).expect("elapsed");
+        let generation = stage_pending_native_resume(&inner, 1);
+        inner.apply_resume_tracked(elapsed, generation, true);
+        assert_eq!(calls(), 2, "the next rising edge retries after failure");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_after_4409_session_login_gate_clears() {
+        let (dir, state, inner, http, _tokens, _ws, address) =
+            invalidation_login_fixture("clear-4409-login", None, 4409);
+        write_marker_file(&dir, Some(&account_tag(&address)), 4409);
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        let unlocked = tauri::async_runtime::block_on(state.unlock(PASSWORD.to_string()))
+            .expect("explicit unlock");
+        assert!(matches!(unlocked.state, VaultState::Unlocked));
+        assert!(inner.session_invalidation_active());
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 0);
+
+        nl2_push_login(&http, &address);
+        let status = tauri::async_runtime::block_on(state.session_login()).expect("recovery login");
+        assert!(status.logged_in);
+        assert!(!inner.session_invalidation_active());
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        let resets = inner.platform.clear_delivered_notifications_resets();
+        tauri::async_runtime::block_on(state.session_logout()).expect("logout");
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            inner.platform.clear_delivered_notifications_calls(),
+            1,
+            "real logout reset must not clear notifications"
+        );
+        assert!(inner.platform.clear_delivered_notifications_resets() > resets);
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_onboarding_and_locked_vault_never_clear() {
+        let dir = temp_dir("clear-onboarding");
+        let inner = Arc::new(test_core(dir.clone()));
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.maybe_clear_delivered_notifications("onboarding");
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 0);
+        assert_eq!(inner.platform.clear_delivered_notifications_attempts(), 0);
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, inner, _clock, _events) = imported_core("clear-locked-vault");
+        let inner = Arc::new(inner);
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.maybe_clear_delivered_notifications("locked_vault");
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 0);
+        assert_eq!(inner.platform.clear_delivered_notifications_attempts(), 0);
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_real_reset_hooks_do_not_call_platform() {
+        let (dir, inner, _clock, _events) = imported_core("clear-reset-erase");
+        let inner = Arc::new(inner);
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        let resets = inner.platform.clear_delivered_notifications_resets();
+        inner.erase_local_data().expect("erase");
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        assert!(inner.platform.clear_delivered_notifications_resets() > resets);
+        inner.maybe_clear_delivered_notifications("after_erase");
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, inner, _clock, _events) = imported_core("clear-reset-duress");
+        let inner = Arc::new(inner);
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        let resets = inner.platform.clear_delivered_notifications_resets();
+        inner.handle_duress_wipe_shell();
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        assert!(inner.platform.clear_delivered_notifications_resets() > resets);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, inner, _clock, _events) = imported_core("clear-reset-invalidation");
+        let inner = Arc::new(inner);
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        let resets = inner.platform.clear_delivered_notifications_resets();
+        inner.begin_terminal_invalidation(4409);
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        assert!(inner.platform.clear_delivered_notifications_resets() > resets);
+        inner.maybe_clear_delivered_notifications("after_invalidation");
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        let resets = inner.platform.clear_delivered_notifications_resets();
+        let _ = inner.force_invalidate_lock().expect("force lock");
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(inner.platform.clear_delivered_notifications_calls(), 1);
+        assert!(inner.platform.clear_delivered_notifications_resets() > resets);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_reset_between_evaluation_and_cas_skips_platform() {
+        let (dir, inner, _clock, _events) = imported_core("clear-reset-before-cas");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(calls(), 1);
+
+        inner.reset_notifications_ready();
+        let resets = inner.platform.clear_delivered_notifications_resets();
+        let attempts = inner.platform.clear_delivered_notifications_attempts();
+        inner
+            .notifications_reset_before_cas
+            .store(true, Ordering::SeqCst);
+        inner.maybe_clear_delivered_notifications("reset_before_cas");
+        assert_eq!(calls(), 1, "stale edge must not call platform");
+        assert_eq!(
+            inner.platform.clear_delivered_notifications_attempts(),
+            attempts,
+            "platform clear must be skipped entirely"
+        );
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        assert!(inner.platform.clear_delivered_notifications_resets() > resets);
+
+        inner.maybe_clear_delivered_notifications("new_edge_after_before_cas");
+        assert_eq!(calls(), 2, "next new edge still clears once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_reset_after_cas_before_platform_skips_platform() {
+        let (dir, inner, _clock, _events) = imported_core("clear-reset-after-cas");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(calls(), 1);
+
+        inner.reset_notifications_ready();
+        let resets = inner.platform.clear_delivered_notifications_resets();
+        let attempts = inner.platform.clear_delivered_notifications_attempts();
+        inner
+            .notifications_reset_after_cas
+            .store(true, Ordering::SeqCst);
+        inner.maybe_clear_delivered_notifications("reset_after_cas");
+        assert_eq!(calls(), 1, "stale CAS must not call platform");
+        assert_eq!(
+            inner.platform.clear_delivered_notifications_attempts(),
+            attempts,
+            "platform clear must be skipped entirely"
+        );
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        assert!(inner.platform.clear_delivered_notifications_resets() > resets);
+
+        inner.maybe_clear_delivered_notifications("new_edge_after_after_cas");
+        assert_eq!(calls(), 2, "next new edge still clears once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_stale_owner_does_not_clear_new_edge_ready() {
+        let (dir, inner, _clock, _events) = imported_core("clear-aba-owner");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(calls(), 1);
+
+        inner.reset_notifications_ready();
+        let old_generation = inner.notifications_generation.load(Ordering::SeqCst);
+        let old_owner = old_generation.wrapping_add(1);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let entered_tx = std::sync::Mutex::new(entered_tx);
+        let release_rx = std::sync::Mutex::new(release_rx);
+        inner.set_notifications_after_cas_hook_for_test(Some(Arc::new(move || {
+            let _ = entered_tx
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .send(());
+            let _ = release_rx
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .recv();
+        })));
+        let old_inner = Arc::clone(&inner);
+        let old_thread = std::thread::spawn(move || {
+            old_inner.maybe_clear_delivered_notifications("stale_old_edge");
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("old edge paused after CAS");
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            old_owner,
+            "old edge owns ready before reset"
+        );
+
+        inner.reset_notifications_ready();
+        let new_generation = inner.notifications_generation.load(Ordering::SeqCst);
+        let new_owner = new_generation.wrapping_add(1);
+        inner.maybe_clear_delivered_notifications("new_edge_after_reset");
+        assert_eq!(calls(), 2, "new edge clears once");
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            new_owner,
+            "new edge owns ready"
+        );
+
+        release_tx.send(()).expect("release old edge");
+        old_thread.join().expect("old edge thread");
+        assert_eq!(calls(), 2, "stale old edge must not call platform");
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            new_owner,
+            "stale owner cleanup must not overwrite new ready"
+        );
+        inner.maybe_clear_delivered_notifications("same_new_edge");
+        assert_eq!(calls(), 2, "same rising edge must not clear again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_notifications_shell_generation_mismatch_skips_cancel_all() {
+        let (dir, inner, _clock, _events) = imported_core("clear-shell-generation");
+        let inner = Arc::new(inner);
+        let calls = || inner.platform.clear_delivered_notifications_calls();
+        inner.ui_ready.store(true, Ordering::SeqCst);
+        authorize_native_foreground(&inner);
+        inner.network_enable().expect("network gate");
+        assert_eq!(calls(), 1);
+
+        inner.reset_notifications_ready();
+        let platform = Arc::clone(&inner.platform);
+        inner
+            .platform
+            .set_clear_delivered_notifications_generation_hook_for_test(Some(Arc::new(
+                move || {
+                    platform.bump_clear_delivered_notifications_generation_for_test();
+                },
+            )));
+        let attempts = inner.platform.clear_delivered_notifications_attempts();
+        inner.maybe_clear_delivered_notifications("shell_generation_changed");
+        assert_eq!(calls(), 1, "shell generation mismatch must skip cancelAll");
+        assert_eq!(
+            inner.platform.clear_delivered_notifications_attempts(),
+            attempts + 1,
+            "platform execute-check was entered once"
+        );
+        assert_eq!(
+            inner.notifications_ready_generation.load(Ordering::SeqCst),
+            0
+        );
+        inner
+            .platform
+            .set_clear_delivered_notifications_generation_hook_for_test(None);
+        inner.maybe_clear_delivered_notifications("new_edge_after_shell_reset");
+        assert_eq!(calls(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

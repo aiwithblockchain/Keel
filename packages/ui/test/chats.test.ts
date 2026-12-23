@@ -561,3 +561,32 @@ test("mergeOlderMessages drops expired ids from older pages and current rows", (
     ["kept"],
   );
 });
+
+function source(path: string): string {
+  return readFileSync(new URL(path, import.meta.url), "utf8");
+}
+
+test("ChatsScreen refreshTick refreshes once ready without owning push navigation", () => {
+  const chatsScreen = source("../src/ChatsScreen.tsx");
+  assert.match(chatsScreen, /refreshTick\?: number;/);
+  assert.match(chatsScreen, /onListReady\?: \(ready: boolean\) => void;/);
+  assert.match(
+    chatsScreen,
+    /const listReady = isPushWakeReadyPhase\(phase\);\s*useEffect\(\(\) => \{\s*onListReadyRef\.current\?\.\(listReady\);\s*\}, \[listReady\]\);/,
+  );
+  assert.match(chatsScreen, /const lastRefreshTick = useRef\(refreshTick\);/);
+  assert.match(chatsScreen, /const pendingRefreshTick = useRef\(false\);/);
+  assert.match(
+    chatsScreen,
+    /if \(refreshTick !== lastRefreshTick\.current\) \{\s*lastRefreshTick\.current = refreshTick;\s*pendingRefreshTick\.current = true;\s*\}\s*if \(!pendingRefreshTick\.current \|\| !isPushWakeReadyPhase\(phase\)\) \{\s*return;\s*\}\s*pendingRefreshTick\.current = false;\s*runWakeRefresh\(\);/,
+  );
+  // The existing push-wake refresh path stays intact; ChatsScreen never
+  // resolves message ids, calls messagePeerGet or opens a target itself.
+  assert.match(
+    chatsScreen,
+    /core\.subscribeUiEvent\("push-wake", \(\) => \{\s*if \(!isPushWakeReadyPhase\(phaseRef\.current\)\) \{\s*pendingWakeRef\.current = true;\s*return;\s*\}\s*runWakeRefresh\(\);\s*\}\)/,
+  );
+  assert.ok(!chatsScreen.includes("messagePeerGet"));
+  assert.ok(!chatsScreen.includes("pendingPushTarget"));
+  assert.ok(!chatsScreen.includes("message_peer_get"));
+});

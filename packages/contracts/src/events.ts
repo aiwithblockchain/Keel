@@ -22,7 +22,10 @@ export const UI_EVENTS = {
 
 export type UiEventName = (typeof UI_EVENTS)[keyof typeof UI_EVENTS];
 
-export type PushWakePayload = Record<string, never>;
+export interface PushWakePayload {
+  /** Opaque canonical 22-char message id hint for notification taps; absent = refresh only. */
+  messageId?: string;
+}
 export type SoftLockedPayload = Record<string, never>;
 
 export const BIO_INVALIDATED_CODES = ["BIOMETRIC_KEY_INVALIDATED"] as const;

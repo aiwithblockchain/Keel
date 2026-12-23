@@ -14,7 +14,9 @@ import worker from "../src/index";
 import { handleSendMessage } from "../src/messages";
 import {
   APNS_PAYLOAD,
+  FCM_ANDROID_NOTIFICATION,
   FCM_NOTIFICATION,
+  apnsPayload,
   deliverGenericPush,
 } from "../src/push-delivery";
 import {
@@ -68,6 +70,19 @@ const IOS_TOKEN =
 const IOS_TOKEN_2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const ANDROID_TOKEN = "fcm-token:APA91b_abcdefghijklmnopqrstuvwxyz0123456789";
 const ANDROID_TOKEN_2 = "fcm-token:APA91b_secondtoken0123456789abcdefghijklmnop";
+const EXAMPLE_MID = "AbCdEfGhIjKlMnOpQrStUv";
+const INVALID_MIDS: Array<string | null | undefined> = [
+  undefined,
+  null,
+  "",
+  "short",
+  "A".repeat(21),
+  "A".repeat(23),
+  `${"A".repeat(21)}+`,
+  `${"A".repeat(21)}/`,
+  `${"A".repeat(21)}=`,
+  `${"A".repeat(21)} `,
+];
 
 function baseEnv(overrides: Record<string, unknown>): Env {
   return { DB: env.DB, ...overrides } as unknown as Env;
@@ -305,6 +320,94 @@ describe("deliverGenericPush — APNs", () => {
     expect(calls[0]?.url).toBe(
       `https://api.push.apple.com/3/device/${IOS_TOKEN}`,
     );
+    expect(calls[0]?.init.body).toBe(APNS_PAYLOAD);
+  });
+
+  it("adds only top-level mid for a canonical message id with an exact payload snapshot", async () => {
+    expect(EXAMPLE_MID).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    await seedToken(RECIPIENT, "ios", IOS_TOKEN);
+    const { fn, calls } = mockFetch(() => new Response(null, { status: 200 }));
+
+    await deliverGenericPush(apnsEnv("mid"), RECIPIENT, {
+      fetchImpl: fn,
+      now: 1_800_000_000_000,
+      messageId: EXAMPLE_MID,
+    });
+    expect(calls).toHaveLength(1);
+    const body = String(calls[0]!.init.body);
+    expect(body).toBe(apnsPayload(EXAMPLE_MID));
+    expect(body).toBe(
+      `{"aps":{"alert":{"loc-key":"KEEL_GENERIC_MSG"},"content-available":1,"sound":"default"},"mid":"${EXAMPLE_MID}"}`,
+    );
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    expect(parsed).toEqual({
+      aps: {
+        alert: { "loc-key": "KEEL_GENERIC_MSG" },
+        "content-available": 1,
+        sound: "default",
+      },
+      mid: EXAMPLE_MID,
+    });
+    expect(Object.keys(parsed)).toEqual(["aps", "mid"]);
+    expect(Object.keys(parsed.aps as Record<string, unknown>)).toEqual([
+      "alert",
+      "content-available",
+      "sound",
+    ]);
+    for (const forbidden of [
+      "badge",
+      "mutable-content",
+      "thread-id",
+      "collapse-id",
+      "sender",
+      "messageId",
+      "conversation",
+      '"content"',
+      "count",
+      "peer",
+    ]) {
+      expect(body).not.toContain(forbidden);
+    }
+  });
+
+  it("omits mid for missing, null or invalid message ids and still delivers the generic payload", async () => {
+    expect(APNS_PAYLOAD).toBe(
+      '{"aps":{"alert":{"loc-key":"KEEL_GENERIC_MSG"},"content-available":1,"sound":"default"}}',
+    );
+    expect(apnsPayload()).toBe(APNS_PAYLOAD);
+    expect(apnsPayload(null)).toBe(APNS_PAYLOAD);
+    await seedToken(RECIPIENT, "ios", IOS_TOKEN);
+    const testEnv = apnsEnv("mid-invalid");
+    for (const [index, invalid] of INVALID_MIDS.entries()) {
+      const { fn, calls } = mockFetch(() => new Response(null, { status: 200 }));
+      await deliverGenericPush(testEnv, RECIPIENT, {
+        fetchImpl: fn,
+        now: 1_800_000_000_000 + index,
+        messageId: invalid,
+      });
+      expect(calls, String(invalid)).toHaveLength(1);
+      const body = String(calls[0]!.init.body);
+      expect(body, String(invalid)).toBe(APNS_PAYLOAD);
+      expect(body, String(invalid)).toBe(apnsPayload(invalid));
+      const parsed = JSON.parse(body) as Record<string, unknown>;
+      expect("mid" in parsed, String(invalid)).toBe(false);
+    }
+  });
+
+  it("never logs mid in APNs warning lines", async () => {
+    await seedToken(RECIPIENT, "ios", IOS_TOKEN);
+    const warns = captureWarn();
+    const { fn } = mockFetch(() => json(500, { reason: "InternalServerError" }));
+    await deliverGenericPush(apnsEnv("mid-log"), RECIPIENT, {
+      fetchImpl: fn,
+      now: 1_800_000_000_000,
+      messageId: EXAMPLE_MID,
+    });
+    const joined = warns.join("\n");
+    expect(joined).toContain("provider=apns");
+    expect(joined).toContain("status=500");
+    expect(joined).not.toContain(EXAMPLE_MID);
+    expect(joined).not.toContain("mid=");
   });
 
   it("deletes the token on 410 and invalid 400 reasons, keeps it on other 400", async () => {
@@ -393,10 +496,16 @@ describe("deliverGenericPush — APNs", () => {
       fetchImpl: mock.fn,
       now: 1_800_000_000_000,
       sleep,
+      messageId: EXAMPLE_MID,
     });
     expect(mock.calls).toHaveLength(2);
     expect(sleeps).toEqual([1_000]);
     expect(await tokenRows()).toHaveLength(1);
+    for (const call of mock.calls) {
+      const body = String(call.init.body);
+      expect(body).toBe(apnsPayload(EXAMPLE_MID));
+      expect(JSON.parse(body)).toMatchObject({ mid: EXAMPLE_MID });
+    }
 
     // 503 且 Retry-After 超出剩余预算：直接放弃重试，不删 token。
     await seedToken(RECIPIENT, "ios", IOS_TOKEN);
@@ -407,10 +516,12 @@ describe("deliverGenericPush — APNs", () => {
       fetchImpl: mock.fn,
       now: 1_800_000_000_000,
       sleep,
+      messageId: EXAMPLE_MID,
     });
     expect(mock.calls).toHaveLength(1);
     expect(sleeps).toEqual([1_000]);
     expect(await tokenRows()).toHaveLength(1);
+    expect(String(mock.calls[0]!.init.body)).toBe(apnsPayload(EXAMPLE_MID));
 
     // 429（无 Retry-After，默认 1 秒）-> 410：重试返回失效码仍删 token。
     await seedToken(RECIPIENT, "ios", IOS_TOKEN);
@@ -425,10 +536,13 @@ describe("deliverGenericPush — APNs", () => {
       fetchImpl: mock.fn,
       now: 1_800_000_000_000,
       sleep,
+      messageId: EXAMPLE_MID,
     });
     expect(mock.calls).toHaveLength(2);
     expect(sleeps).toEqual([1_000, 1_000]);
     expect(await tokenRows()).toEqual([]);
+    expect(String(mock.calls[0]!.init.body)).toBe(apnsPayload(EXAMPLE_MID));
+    expect(String(mock.calls[1]!.init.body)).toBe(apnsPayload(EXAMPLE_MID));
   });
 
   it("skips delivery with one redacted warning when APNs credentials are missing", async () => {
@@ -632,20 +746,46 @@ describe("deliverGenericPush — FCM", () => {
     expect(headerOf(sendCall, "authorization")).toBe("Bearer ya29.test-access-token");
     expect(headerOf(sendCall, "content-type")).toBe("application/json");
     const bodyText = String(sendCall.init.body);
-    expect(JSON.parse(bodyText)).toEqual({
+    const parsed = JSON.parse(bodyText) as {
+      message: {
+        token: string;
+        notification: Record<string, unknown>;
+        data: Record<string, unknown>;
+        android: Record<string, unknown>;
+      };
+    };
+    expect(parsed).toEqual({
       message: {
         token: ANDROID_TOKEN,
         notification: FCM_NOTIFICATION,
         data: { v: "1" },
-        android: { priority: "HIGH" },
+        android: { priority: "HIGH", notification: FCM_ANDROID_NOTIFICATION },
       },
     });
     expect(FCM_NOTIFICATION).toEqual({
-      title_loc_key: "KEEL_GENERIC_MSG_TITLE",
-      body_loc_key: "KEEL_GENERIC_MSG_BODY",
       title: "New message",
       body: "Open Keel to check your messages.",
     });
+    expect(FCM_ANDROID_NOTIFICATION).toEqual({
+      title_loc_key: "KEEL_GENERIC_MSG_TITLE",
+      body_loc_key: "KEEL_GENERIC_MSG_BODY",
+    });
+    // schema 层级：本地化键只允许在 message.android.notification 中，
+    // 顶层 message.notification 仅允许 title/body/image。
+    expect(Object.keys(parsed.message)).toEqual([
+      "token",
+      "notification",
+      "data",
+      "android",
+    ]);
+    expect(Object.keys(parsed.message.notification)).toEqual(["title", "body"]);
+    expect(parsed.message.notification).not.toHaveProperty("title_loc_key");
+    expect(parsed.message.notification).not.toHaveProperty("body_loc_key");
+    expect(Object.keys(parsed.message.android)).toEqual(["priority", "notification"]);
+    expect(
+      Object.keys(parsed.message.android.notification as Record<string, unknown>),
+    ).toEqual(["title_loc_key", "body_loc_key"]);
+    expect(parsed.message.data).toEqual({ v: "1" });
     for (const forbidden of ["badge", "sender", "messageId", "conversation"]) {
       expect(bodyText).not.toContain(forbidden);
     }
@@ -662,6 +802,129 @@ describe("deliverGenericPush — FCM", () => {
     });
     expect(mock.calls).toHaveLength(5);
     expect(mock.calls[3]!.url).toBe(OAUTH_URL);
+  });
+
+  it("adds data.mid only for a canonical message id and keeps the exact payload snapshot", async () => {
+    expect(EXAMPLE_MID).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    await seedToken(RECIPIENT, "android", ANDROID_TOKEN);
+    const mock = fcmMock("mid", [
+      () => json(200, { name: "projects/keel-test-mid/messages/1" }),
+    ]);
+    await deliverGenericPush(fcmEnv("mid"), RECIPIENT, {
+      fetchImpl: mock.fn,
+      now: 1_800_000_000_000,
+      messageId: EXAMPLE_MID,
+    });
+    const sendCall = mock.calls.find((call) => call.url.includes("/messages:send"));
+    expect(sendCall).toBeDefined();
+    const body = String(sendCall!.init.body);
+    const parsed = JSON.parse(body) as { message: Record<string, unknown> };
+    expect(parsed).toEqual({
+      message: {
+        token: ANDROID_TOKEN,
+        notification: FCM_NOTIFICATION,
+        data: { v: "1", mid: EXAMPLE_MID },
+        android: { priority: "HIGH", notification: FCM_ANDROID_NOTIFICATION },
+      },
+    });
+    expect(Object.keys(parsed.message)).toEqual([
+      "token",
+      "notification",
+      "data",
+      "android",
+    ]);
+    expect(Object.keys(parsed.message.data as Record<string, unknown>)).toEqual([
+      "v",
+      "mid",
+    ]);
+    const notification = parsed.message.notification as Record<string, unknown>;
+    expect(notification).toEqual({
+      title: "New message",
+      body: "Open Keel to check your messages.",
+    });
+    expect(Object.keys(notification)).toEqual(["title", "body"]);
+    expect(notification).not.toHaveProperty("title_loc_key");
+    expect(notification).not.toHaveProperty("body_loc_key");
+    expect(Object.keys(parsed.message.android as Record<string, unknown>)).toEqual([
+      "priority",
+      "notification",
+    ]);
+    expect(parsed.message.android).toEqual({
+      priority: "HIGH",
+      notification: {
+        title_loc_key: "KEEL_GENERIC_MSG_TITLE",
+        body_loc_key: "KEEL_GENERIC_MSG_BODY",
+      },
+    });
+    expect(
+      Object.keys(
+        (parsed.message.android as { notification: Record<string, unknown> })
+          .notification,
+      ),
+    ).toEqual(["title_loc_key", "body_loc_key"]);
+    for (const forbidden of [
+      "badge",
+      "mutable-content",
+      "thread-id",
+      "collapse-id",
+      "tag",
+      "collapse_key",
+      "channel_id",
+      "sender",
+      "messageId",
+      "conversation",
+      "content",
+      "count",
+      "peer",
+    ]) {
+      expect(body).not.toContain(forbidden);
+    }
+  });
+
+  it("omits data.mid for missing, null or invalid message ids and still delivers", async () => {
+    await seedToken(RECIPIENT, "android", ANDROID_TOKEN);
+    for (const [index, invalid] of INVALID_MIDS.entries()) {
+      const tag = `mid-invalid-${index}`;
+      const mock = fcmMock(tag, [
+        () => json(200, { name: `projects/keel-test-${tag}/messages/1` }),
+      ]);
+      await deliverGenericPush(fcmEnv(tag), RECIPIENT, {
+        fetchImpl: mock.fn,
+        now: 1_800_000_000_000 + index,
+        messageId: invalid,
+      });
+      const sendCall = mock.calls.find((call) =>
+        call.url.includes("/messages:send"),
+      );
+      expect(sendCall, String(invalid)).toBeDefined();
+      const body = String(sendCall!.init.body);
+      expect(JSON.parse(body), String(invalid)).toEqual({
+        message: {
+          token: ANDROID_TOKEN,
+          notification: FCM_NOTIFICATION,
+          data: { v: "1" },
+          android: { priority: "HIGH", notification: FCM_ANDROID_NOTIFICATION },
+        },
+      });
+      expect(body, String(invalid)).not.toContain('"mid"');
+      expect(body, String(invalid)).not.toContain('"messageId"');
+    }
+  });
+
+  it("never logs mid in FCM warning lines", async () => {
+    await seedToken(RECIPIENT, "android", ANDROID_TOKEN);
+    const warns = captureWarn();
+    const mock = fcmMock("mid-log", [() => json(500, {})]);
+    await deliverGenericPush(fcmEnv("mid-log"), RECIPIENT, {
+      fetchImpl: mock.fn,
+      now: 1_800_000_000_000,
+      messageId: EXAMPLE_MID,
+    });
+    const joined = warns.join("\n");
+    expect(joined).toContain("provider=fcm");
+    expect(joined).toContain("status=500");
+    expect(joined).not.toContain(EXAMPLE_MID);
+    expect(joined).not.toContain("mid=");
   });
 
   it("deletes the token on 404 and invalid-token 400, keeps it on other 400", async () => {
@@ -859,11 +1122,32 @@ describe("deliverGenericPush — FCM", () => {
       fetchImpl: mock.fn,
       now: 1_800_000_000_000,
       sleep,
+      messageId: EXAMPLE_MID,
     });
     expect(attempt).toBe(1);
     expect(mock.calls).toHaveLength(3); // oauth + 429 + retry 200
     expect(sleeps).toEqual([1_000]);
     expect(await tokenRows()).toHaveLength(1);
+    const retrySendCalls = mock.calls.filter((call) =>
+      call.url.includes("/messages:send"),
+    );
+    expect(retrySendCalls).toHaveLength(2);
+    for (const call of retrySendCalls) {
+      const parsed = JSON.parse(String(call.init.body)) as {
+        message: {
+          notification: Record<string, unknown>;
+          data: Record<string, unknown>;
+          android: Record<string, unknown>;
+        };
+      };
+      expect(parsed.message.data).toEqual({ v: "1", mid: EXAMPLE_MID });
+      expect(parsed.message.notification).toEqual(FCM_NOTIFICATION);
+      expect(Object.keys(parsed.message.notification)).toEqual(["title", "body"]);
+      expect(parsed.message.android).toEqual({
+        priority: "HIGH",
+        notification: FCM_ANDROID_NOTIFICATION,
+      });
+    }
 
     await seedToken(RECIPIENT, "android", ANDROID_TOKEN);
     mock = fcmMock("retry2", [
@@ -873,10 +1157,28 @@ describe("deliverGenericPush — FCM", () => {
       fetchImpl: mock.fn,
       now: 1_800_000_000_000,
       sleep,
+      messageId: EXAMPLE_MID,
     });
     expect(mock.calls).toHaveLength(2); // oauth + 1 send（Retry-After 超预算直接放弃）
     expect(sleeps).toEqual([1_000]);
     expect(await tokenRows()).toHaveLength(1);
+    const singleSendCall = mock.calls.find((call) =>
+      call.url.includes("/messages:send"),
+    );
+    expect(singleSendCall).toBeDefined();
+    const singleBody = JSON.parse(String(singleSendCall!.init.body)) as {
+      message: {
+        notification: Record<string, unknown>;
+        data: Record<string, unknown>;
+        android: Record<string, unknown>;
+      };
+    };
+    expect(singleBody.message.data).toEqual({ v: "1", mid: EXAMPLE_MID });
+    expect(singleBody.message.notification).toEqual(FCM_NOTIFICATION);
+    expect(singleBody.message.android).toEqual({
+      priority: "HIGH",
+      notification: FCM_ANDROID_NOTIFICATION,
+    });
   });
 
   it("skips delivery with one redacted warning when FCM credentials are missing", async () => {
@@ -988,10 +1290,12 @@ describe("POST /v1/messages push trigger", () => {
       ctx,
     );
     expect(first.status).toBe(202);
+    const firstBody = (await first.json()) as { id: string };
+    expect(firstBody.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
     expect(waits).toHaveLength(1);
     await Promise.all(waits);
     expect(mock.calls).toHaveLength(1);
-    expect(mock.calls[0]?.init.body).toBe(APNS_PAYLOAD);
+    expect(mock.calls[0]?.init.body).toBe(apnsPayload(firstBody.id));
 
     // 同 (from,id) 幂等重试：202 但不重推。
     const retry = await handleSendMessage(
@@ -1004,6 +1308,7 @@ describe("POST /v1/messages push trigger", () => {
     expect(waits).toHaveLength(1);
     await Promise.all(waits);
     expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0]?.init.body).toBe(apnsPayload(firstBody.id));
 
     // 新消息再次触发。
     const secondEnvelope = envelopeFor(sender, recipient.address);
@@ -1014,11 +1319,14 @@ describe("POST /v1/messages push trigger", () => {
       ctx,
     );
     expect(second.status).toBe(202);
+    const secondBody = (await second.json()) as { id: string };
+    expect(secondBody.id).not.toBe(firstBody.id);
     expect(waits).toHaveLength(2);
     await Promise.all(waits);
     expect(mock.calls).toHaveLength(2);
+    expect(mock.calls[1]?.init.body).toBe(apnsPayload(secondBody.id));
 
-    // 未接受关系的新请求消息：也触发同一条通用 payload。
+    // 未接受关系的新请求消息：也触发同一条通用 payload（携带各自 mid）。
     const stranger = await login(0xd3);
     const requestEnvelope = envelopeFor(stranger, recipient.address);
     const requestResponse = await handleSendMessage(
@@ -1028,10 +1336,89 @@ describe("POST /v1/messages push trigger", () => {
       ctx,
     );
     expect(requestResponse.status).toBe(202);
+    const requestBody = (await requestResponse.json()) as { id: string };
     expect(waits).toHaveLength(3);
     await Promise.all(waits);
     expect(mock.calls).toHaveLength(3);
-    expect(mock.calls[2]?.init.body).toBe(APNS_PAYLOAD);
+    expect(mock.calls[2]?.init.body).toBe(apnsPayload(requestBody.id));
+  });
+
+  it("pushes FCM for /v1/messages with the generic payload and android locale keys", async () => {
+    const sender = await login(0xd8);
+    const recipient = await login(0xd9);
+    const initialRequest = await sendMessage(sender, recipient.address);
+    expect(initialRequest.id).toBeTypeOf("string");
+    const accepted = await post(
+      `/v1/requests/${sender.address}/accept`,
+      {},
+      recipient.accessToken,
+    );
+    expect(accepted.status).toBe(200);
+
+    await seedToken(recipient.address, "android", ANDROID_TOKEN);
+    const sendMock = mockFetch((url) => {
+      if (url === "https://oauth2.googleapis.com/token") {
+        return json(200, { access_token: "ya29.test-access-token", expires_in: 3599 });
+      }
+      if (url.includes("/messages:send")) {
+        return json(200, { name: "projects/keel-test-trigger-fcm/messages/1" });
+      }
+      throw new Error(`unexpected FCM call ${url}`);
+    });
+    vi.stubGlobal("fetch", sendMock.fn);
+    const triggerEnv = {
+      ...fcmEnv("trigger-fcm"),
+      MAILBOX: env.MAILBOX,
+      MEDIA: env.MEDIA,
+    } as unknown as Env;
+    const senderAuth = {
+      address: sender.address,
+      tokenHash: "test-token-hash",
+      platform: "ios" as const,
+    };
+    const envelope = envelopeFor(sender, recipient.address);
+    const { ctx, waits } = fakeCtx();
+    const response = await handleSendMessage(
+      sendRequest(envelope),
+      triggerEnv,
+      senderAuth,
+      ctx,
+    );
+    expect(response.status).toBe(202);
+    const responseBody = (await response.json()) as { id: string };
+    expect(responseBody.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(waits).toHaveLength(1);
+    await Promise.all(waits);
+    const sendCalls = sendMock.calls.filter((call) =>
+      call.url.includes("/messages:send"),
+    );
+    expect(sendCalls).toHaveLength(1);
+    const parsed = JSON.parse(String(sendCalls[0]!.init.body)) as {
+      message: {
+        token: string;
+        notification: Record<string, unknown>;
+        data: Record<string, unknown>;
+        android: Record<string, unknown>;
+      };
+    };
+    expect(parsed).toEqual({
+      message: {
+        token: ANDROID_TOKEN,
+        notification: { title: "New message", body: "Open Keel to check your messages." },
+        data: { v: "1", mid: responseBody.id },
+        android: { priority: "HIGH", notification: FCM_ANDROID_NOTIFICATION },
+      },
+    });
+    expect(Object.keys(parsed.message.notification)).toEqual(["title", "body"]);
+    expect(parsed.message.notification).not.toHaveProperty("title_loc_key");
+    expect(parsed.message.notification).not.toHaveProperty("body_loc_key");
+    expect(parsed.message.android).toEqual({
+      priority: "HIGH",
+      notification: {
+        title_loc_key: "KEEL_GENERIC_MSG_TITLE",
+        body_loc_key: "KEEL_GENERIC_MSG_BODY",
+      },
+    });
   });
 
   it("keeps 202 when delivery fails and does not push for blocked sends", async () => {
@@ -1154,10 +1541,12 @@ describe("POST /v1/messages push trigger", () => {
     });
     const response = await worker.fetch(request, routeEnv, ctx);
     expect(response.status).toBe(202);
+    const responseBody = (await response.json()) as { id: string };
+    expect(responseBody.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
     expect(waits.length).toBeGreaterThanOrEqual(1);
     await Promise.all(waits);
     const apnsCalls = mock.calls.filter((call) => call.url.includes("/3/device/"));
     expect(apnsCalls).toHaveLength(1);
-    expect(apnsCalls[0]?.init.body).toBe(APNS_PAYLOAD);
+    expect(apnsCalls[0]?.init.body).toBe(apnsPayload(responseBody.id));
   });
 });

@@ -937,7 +937,8 @@ export class MembershipController {
   #sessionAddress = "";
   #loggedIn = false;
   #sessionGeneration = 0;
-  #flowBusy = false;
+  #flowOwner: number | null = null;
+  #flowOwnerSeq = 0;
   #awaitingMarker: AwaitingApprovalMarker | null = null;
   #lastSummaryPending = false;
   #poll: QuickPollState | null = null;
@@ -973,6 +974,22 @@ export class MembershipController {
 
   get products(): Partial<Record<MembershipPlanName, PurchaseProduct>> | null {
     return this.#products;
+  }
+
+  get #flowBusy(): boolean {
+    return this.#flowOwner !== null;
+  }
+
+  #beginFlow(): number {
+    const token = ++this.#flowOwnerSeq;
+    this.#flowOwner = token;
+    return token;
+  }
+
+  #releaseFlow(token: number): void {
+    if (this.#flowOwner === token) {
+      this.#flowOwner = null;
+    }
   }
 
   productsView(): MembershipProductPrices | null {
@@ -1289,7 +1306,7 @@ export class MembershipController {
         return null;
       }
     }
-    this.#flowBusy = true;
+    const flow = this.#beginFlow();
     const epoch = store.epoch;
     const generation = this.#sessionGeneration;
     const startedAt = now;
@@ -1458,6 +1475,8 @@ export class MembershipController {
           this.startQuickPolling();
         }
         const confirmingOperation = store.operation as MembershipOperation | null;
+        // Do not hold the manual-flow gate across the slow summary refresh.
+        this.#releaseFlow(flow);
         const summary = await this.loadPendingSummary("refresh");
         if (
           typeof this.#platform.purchases?.pendingMembership === "function" &&
@@ -1522,7 +1541,7 @@ export class MembershipController {
       void this.refreshNow().finally(() => this.#reconcile());
       return null;
     } finally {
-      this.#flowBusy = false;
+      this.#releaseFlow(flow);
     }
   }
 
@@ -1565,7 +1584,7 @@ export class MembershipController {
     if (top !== "FREE" || !snapshot) {
       return null;
     }
-    this.#flowBusy = true;
+    const flow = this.#beginFlow();
     const epoch = store.epoch;
     const generation = this.#sessionGeneration;
     const startedAt = now;
@@ -1652,6 +1671,8 @@ export class MembershipController {
           this.startQuickPolling();
         }
         const confirmingOperation = store.operation as MembershipOperation | null;
+        // Do not hold the manual-flow gate across the slow summary refresh.
+        this.#releaseFlow(flow);
         const summary = await this.loadPendingSummary("refresh");
         if (
           typeof this.#platform.purchases?.pendingMembership === "function" &&
@@ -1747,7 +1768,7 @@ export class MembershipController {
       void this.refreshNow();
       return null;
     } finally {
-      this.#flowBusy = false;
+      this.#releaseFlow(flow);
     }
   }
 

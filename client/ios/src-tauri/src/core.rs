@@ -31,13 +31,13 @@ use keel_contracts::messaging::{
     BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
     ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
-    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
-    MessageAckResponse, MessageListRequest, MessageListResponse, MessageRetryRequest,
-    MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
-    PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse, ProfileSetRequest,
-    ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse, RequestAcceptRequest,
-    RequestListResponse, RequestRejectRequest, RequestRejectResponse, SessionLoginRequest,
-    SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
+    DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest, MessageAckResponse,
+    MessageListRequest, MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse,
+    MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
+    NetworkEnableResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
+    ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse,
+    RequestAcceptRequest, RequestListResponse, RequestRejectRequest, RequestRejectResponse,
+    SessionLoginRequest, SessionLogoutResponse, SessionStatus, SyncPullRequest, SyncPullResponse,
 };
 use keel_contracts::report::{ReportSubmitRequest, ReportSubmitResponse};
 use keel_contracts::push::PushState;
@@ -178,6 +178,31 @@ enum AccountDeleteMarkerState {
     Missing,
     Suspicious,
     Valid(AccountDeleteMarker),
+}
+
+/// Pure inputs for the delivered-notification clear gate. Kept separate so the
+/// gate matrix is unit-testable without a live vault, filesystem or UIKit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DeliveredClearInputs {
+    app_active: bool,
+    ui_ready: bool,
+    invalidation_active: bool,
+    soft_locked: bool,
+    unlocked: bool,
+    network_enabled: bool,
+    delete_gate_blocking: bool,
+    terms_gate_visible: bool,
+}
+
+fn delivered_clear_gate_ready(inputs: DeliveredClearInputs) -> bool {
+    inputs.app_active
+        && inputs.ui_ready
+        && !inputs.invalidation_active
+        && !inputs.soft_locked
+        && inputs.unlocked
+        && inputs.network_enabled
+        && !inputs.delete_gate_blocking
+        && !inputs.terms_gate_visible
 }
 
 /// Result of the synchronous account-delete preflight: either the erase
@@ -1118,6 +1143,9 @@ struct CoreInner {
     /// Test-only trace of force_invalidate_lock invocations.
     #[cfg(test)]
     force_invalidate_calls: Mutex<Vec<u16>>,
+    /// Test-only per-state count of accepted foreground replay requests.
+    #[cfg(test)]
+    replay_requests: AtomicU64,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -1182,6 +1210,7 @@ async fn relock_for_delete_marker_async(inner: &Arc<CoreInner>) {
         inner.clear_all_previews();
         inner.soft_locked.store(false, Ordering::SeqCst);
         inner.app_locked_reported.store(true, Ordering::SeqCst);
+        crate::push_bridge::rearm_delivered_clear();
     })
     .await;
 }
@@ -1278,6 +1307,8 @@ impl CoreState {
             ws_status_replays: Mutex::new(Vec::new()),
             #[cfg(test)]
             force_invalidate_calls: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            replay_requests: AtomicU64::new(0),
         });
         messaging_events.attach_boundary(&inner);
         let guard_inner = Arc::downgrade(&inner);
@@ -1688,11 +1719,42 @@ impl CoreState {
         self.inner.set_app_active(active);
     }
 
+    /// Applies the cold-launch UIKit active snapshot after observer
+    /// registration. A stale active snapshot must still trigger the same
+    /// foreground replay path as a live `didBecomeActive` callback, because no
+    /// notification will follow when the event fired before registration.
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    pub(crate) fn handle_native_active_snapshot(&self, active: bool) {
+        self.inner.set_app_active(active);
+        if !active {
+            return;
+        }
+        if self.inner.session_invalidation_active() {
+            crate::purchases::cancel_replay("foreground_invalidated");
+        } else {
+            crate::purchases::request_replay(self.clone());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_replay_request_for_test(&self) {
+        self.inner.replay_requests.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replay_requests_for_test(&self) -> u64 {
+        self.inner.replay_requests.load(Ordering::SeqCst)
+    }
+
     /// Native `UIApplicationWillResignActiveNotification` handler. Fails
     /// closed to background before emitting `keel:app-background`, then runs
     /// the background lifecycle bridge / fail-closed lock.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub(crate) fn handle_native_will_resign_active(&self, app: tauri::AppHandle) {
+        // Flip the authoritative state to background before cancelling replay
+        // so a schedule_replay racing this transition can never observe
+        // "active" with the post-cancel generation.
+        self.inner.set_app_active(false);
         crate::log::log_line("keel-ios: iap stage=rust_background source=will_resign_active");
         crate::purchases::on_background();
         self.inner
@@ -1711,17 +1773,34 @@ impl CoreState {
     /// fail-closed background.
     #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
     pub(crate) fn handle_native_became_active(&self, app: tauri::AppHandle) {
-        let inner = Arc::clone(&self.inner);
-        inner.handle_native_became_active_with(move || {
+        self.handle_native_became_active_with_emitter(move || {
             let _ = app.emit(APP_ACTIVE_EVENT, ());
         });
-        // Returning to the foreground replays any staged membership
-        // submissions once the vault/network are usable.
-        if self.inner.session_invalidation_active() {
-            crate::purchases::cancel_replay();
-        } else {
-            crate::purchases::request_replay(self.clone());
+    }
+
+    fn handle_native_became_active_with_emitter<F>(&self, emit_active: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let invalidated_at_entry = self.inner.session_invalidation_active();
+        if invalidated_at_entry {
+            crate::purchases::cancel_replay("foreground_invalidated");
         }
+        let state = self.clone();
+        let inner = Arc::clone(&self.inner);
+        inner.handle_native_became_active_with(move || {
+            emit_active();
+            let invalidated_now = state.inner.session_invalidation_active();
+            if invalidated_now {
+                if !invalidated_at_entry {
+                    crate::purchases::cancel_replay("foreground_invalidated");
+                }
+            } else {
+                // The lock decision succeeded and the authoritative state is
+                // active now; trigger replay after set_app_active(true).
+                crate::purchases::request_replay(state.clone());
+            }
+        });
     }
 
     /// Opens the P0 network gate. The shared UI calls it once Home is on
@@ -1733,9 +1812,15 @@ impl CoreState {
         // The gate check takes the vault lock (keystore load on a cold call),
         // so keep it off the async runtime like the other blocking commands.
         let inner = self.inner.clone();
-        let response = tauri::async_runtime::spawn_blocking(move || inner.network_enable())
-            .await
-            .map_err(|_| error::internal())??;
+        let response = tauri::async_runtime::spawn_blocking(move || {
+            let response = inner.network_enable()?;
+            if response.enabled {
+                inner.maybe_clear_delivered_notifications();
+            }
+            Ok::<_, CommandError>(response)
+        })
+        .await
+        .map_err(|_| error::internal())??;
         if response.enabled {
             self.inner.resume_messaging();
             // Gate just opened: retry any pending unregister first, then the
@@ -1949,13 +2034,21 @@ impl CoreState {
     /// version with `INVALID_INPUT` and a failed write with `INTERNAL`.
     pub fn terms_accept(&self, request: TermsAcceptRequest) -> Result<TermsStatus, CommandError> {
         let now = SystemClock::new().now_ms();
-        self.terms_store()?.accept(request, now)
+        let status = self.terms_store()?.accept(request, now)?;
+        // Synchronous Tauri commands run inline on the iOS IPC/main thread;
+        // gate evaluation may read the terms store and delete marker, so keep
+        // it off the main thread.
+        let inner = Arc::clone(&self.inner);
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            inner.maybe_clear_delivered_notifications();
+        });
+        Ok(status)
     }
 
     pub async fn session_login(&self) -> Result<SessionStatus, CommandError> {
         // A login (or account switch) invalidates any replay loop bound to the
         // previous session generation.
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("login");
         // Any valid or suspicious account-delete marker blocks session_login
         // in the shell preflight: before kernel, network or WS; consume the
         // fresh-unlock proof, relock, and preserve both markers.
@@ -2252,6 +2345,16 @@ impl CoreState {
     ) -> Result<MessageListResponse, CommandError> {
         let service = self.inner.messaging()?;
         tauri::async_runtime::spawn_blocking(move || service.message_list(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn message_peer_get(
+        &self,
+        request: MessagePeerGetRequest,
+    ) -> Result<MessagePeerGetResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.message_peer_get(request))
             .await
             .map_err(|_| error::internal())?
     }
@@ -3452,7 +3555,7 @@ impl CoreInner {
         #[cfg(test)]
         lock(&self.force_invalidate_calls).push(self.effective_terminal_close_code());
         self.service_generation.fetch_add(1, Ordering::SeqCst);
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("force_invalidate_lock");
         self.stop_messaging_ws();
         crate::scanner::lock_vault();
         crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
@@ -3489,6 +3592,7 @@ impl CoreInner {
             self.invalidation.cleanup_pending.store(true, Ordering::SeqCst);
             self.schedule_invalidation_cleanup_retry(0);
         }
+        crate::push_bridge::rearm_delivered_clear();
     }
 
     /// Clears marker sidecar temps under the secure directory.
@@ -3672,6 +3776,7 @@ impl CoreInner {
                 if had_vault && self.vault_wiped() {
                     self.lock_generation.fetch_add(1, Ordering::SeqCst);
                     self.clear_all_previews();
+                    crate::push_bridge::rearm_delivered_clear();
                     if self.reset_push_after_wipe() {
                         self.reset_session_invalidation_after_wipe();
                     } else {
@@ -4036,7 +4141,7 @@ impl CoreInner {
 
     fn fail_closed_new_vault_invalidation(&self) -> CommandError {
         self.service_generation.fetch_add(1, Ordering::SeqCst);
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("new_vault_invalidation");
         self.stop_messaging_ws();
         if let Err(error) = self
             .session()
@@ -4178,6 +4283,7 @@ impl CoreInner {
         // Locked or wiped: the supervisor must stop before the service's
         // database and session state are rebuilt on the next unlock.
         self.stop_messaging_ws();
+        crate::push_bridge::rearm_delivered_clear();
         Ok(status)
     }
 
@@ -4243,6 +4349,7 @@ impl CoreInner {
         F: FnOnce(),
     {
         self.set_app_active(false);
+        crate::push_bridge::rearm_delivered_clear();
         emit_background();
         match self.sample_clock() {
             Some(clock) => {
@@ -4361,6 +4468,7 @@ impl CoreInner {
                 if !self.soft_locked.swap(true, Ordering::SeqCst) {
                     self.emit_soft_locked();
                 }
+                crate::push_bridge::rearm_delivered_clear();
             }
             LockAction::None => {}
         }
@@ -4423,6 +4531,7 @@ impl CoreInner {
                 // applied (a hard lock leaves the vault locked, so the worker
                 // stays idle).
                 self.spawn_push_foreground_reconcile();
+                self.maybe_clear_delivered_notifications();
             }
         }
     }
@@ -4476,6 +4585,80 @@ impl CoreInner {
                 ..
             })
         )
+    }
+
+    fn delivered_clear_terms_gate_visible(&self) -> bool {
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return true;
+        };
+        let path = dir.join(SECURE_DIR).join(TERMS_FILE);
+        let store = {
+            let mut guard = lock(&self.terms_store);
+            match guard.as_ref() {
+                Some(store) => Arc::clone(store),
+                None => {
+                    let Ok(opened) = TermsStore::open(path) else {
+                        return true;
+                    };
+                    let store = Arc::new(opened);
+                    *guard = Some(Arc::clone(&store));
+                    store
+                }
+            }
+        };
+        let vault_present = dir.join(SECURE_DIR).join(KEYSTORE_FILE).exists();
+        let status = store.status(vault_present, SystemClock::new().now_ms());
+        status
+            .accepted_version
+            .is_some_and(|accepted| accepted < status.current_version)
+    }
+
+    fn delivered_clear_gate_ready(&self) -> bool {
+        let app_active = self.app_active.load(Ordering::SeqCst);
+        let ui_ready = self.ui_ready.load(Ordering::SeqCst);
+        let invalidation_active = self.session_invalidation_active();
+        let soft_locked = self.soft_locked.load(Ordering::SeqCst);
+        let unlocked = self.is_unlocked();
+        if !app_active || !ui_ready || invalidation_active || soft_locked || !unlocked {
+            return false;
+        }
+        let network_enabled = self
+            .session()
+            .map(|session| session.network_enabled())
+            .unwrap_or(false);
+        if !network_enabled {
+            return false;
+        }
+        let delete_gate_blocking = !matches!(
+            self.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        let terms_gate_visible = self.delivered_clear_terms_gate_visible();
+        delivered_clear_gate_ready(DeliveredClearInputs {
+            app_active,
+            ui_ready,
+            invalidation_active,
+            soft_locked,
+            unlocked,
+            network_enabled,
+            delete_gate_blocking,
+            terms_gate_visible,
+        })
+    }
+
+    /// Evaluates the delivered-notification clear latch. Only call from
+    /// blocking paths: the gate may read the local terms store. A rearm that
+    /// lands during evaluation invalidates the generation snapshot so this
+    /// update cannot re-set the latch after it.
+    fn maybe_clear_delivered_notifications(&self) {
+        let generation = crate::push_bridge::delivered_clear_generation();
+        if !self.app_active.load(Ordering::SeqCst) {
+            crate::push_bridge::update_delivered_clear(false, false, false, generation);
+            return;
+        }
+        let unlocked = self.is_unlocked();
+        let gate_ready = unlocked && self.delivered_clear_gate_ready();
+        crate::push_bridge::update_delivered_clear(true, unlocked, gate_ready, generation);
     }
 
     fn emit_app_locked(&self, reason: VaultLockReason) {
@@ -4830,7 +5013,7 @@ impl CoreInner {
     /// `messaging` lock (erase path). Only raises the generation and signals
     /// the WS supervisor's watch channel.
     fn on_session_invalidated(&self) {
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("session_invalidated");
         self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         self.stop_messaging_ws();
     }
@@ -4840,7 +5023,7 @@ impl CoreInner {
     /// and mark a fresh pending login boundary. The pending-membership file is
     /// intentionally kept for the original account (never cleared on logout).
     fn finish_successful_logout(&self) -> bool {
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("logout");
         self.stop_messaging_ws();
         let old = lock(&self.messaging).take();
         if let Some(service) = old {
@@ -4864,6 +5047,7 @@ impl CoreInner {
             self.invalidation
                 .terminal_close_code
                 .store(0, Ordering::SeqCst);
+            crate::push_bridge::rearm_delivered_clear();
         } else {
             log_warn("logout: session invalidation marker removal failed; staying fail-closed");
             self.invalidation.pending.store(true, Ordering::SeqCst);
@@ -4977,6 +5161,7 @@ impl CoreInner {
         let push_lock = Arc::clone(&self.push_lock);
         let inner = Arc::clone(self);
         self.start_messaging_ws(service);
+        self.maybe_clear_delivered_notifications();
         tauri::async_runtime::spawn(async move {
             let _push_guard = push_lock.lock().await;
             inner.settle_late_push_enable();
@@ -5762,7 +5947,7 @@ impl CoreInner {
         crate::scanner::lock_vault();
         crate::scanner::stop_silently(crate::scanner::StopSource::Lock);
         // Stop any pending membership replay before deleting its store.
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("erase");
         // Stay blocked from the first step; only a fully complete erase may
         // lift the block (and a restart retries whatever failed).
         self.erase_failed.store(true, Ordering::SeqCst);
@@ -5771,6 +5956,7 @@ impl CoreInner {
         // discards anything that was already in flight.
         session.network_gate().disable();
         self.stop_messaging_ws();
+        crate::push_bridge::rearm_delivered_clear();
         if let Some(service) = lock(&self.messaging).as_ref() {
             service.erase_credentials();
             // Close the SQLite handle explicitly before the file disappears:
@@ -6180,7 +6366,7 @@ impl CoreInner {
         };
         lease.set_erase_latched();
         let _cleanup = lock(&self.cleanup_ops);
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("residual_cleanup");
         let mut complete = true;
         if cache_view_clear_locked(&lease, &db).is_err() {
             complete = false;
@@ -6513,6 +6699,7 @@ mod tests {
 
     #[test]
     fn a_failed_logout_keeps_the_messaging_supervisor_running() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let mut stops = 0;
         let failed = finish_session_logout(Err(error::internal()), || stops += 1);
         assert!(failed.is_err());
@@ -6892,6 +7079,7 @@ mod tests {
 
     #[test]
     fn changing_the_cycle_triggers_a_due_check() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("cycle-due");
         let inner = test_core(dir.clone());
         let kernel = write_file(
@@ -7019,6 +7207,8 @@ mod tests {
             webview_clear_calls: Mutex::new(Vec::new()),
             ws_status_replays: Mutex::new(Vec::new()),
             force_invalidate_calls: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            replay_requests: AtomicU64::new(0),
         };
         (inner, clock, events)
     }
@@ -7276,6 +7466,7 @@ mod tests {
 
     #[test]
     fn network_enable_opens_the_gate_until_the_next_lock() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         // P0: init and onboarding never open the gate; only the explicit
         // command does, and a lock closes it again.
         let dir = temp_dir("network-gate");
@@ -7314,6 +7505,7 @@ mod tests {
 
     #[test]
     fn resume_never_opens_the_network_gate() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         // A hard-lock resume closes the gate; it never opens it.
         let (dir, inner, _clock, _events) = imported_core("network-gate-resume");
         assert!(inner.network_enable().expect("enable").enabled);
@@ -7443,6 +7635,7 @@ mod tests {
 
     #[test]
     fn an_erase_resets_the_hard_lock_interval_for_the_next_vault() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, events) = imported_core("hard-lock-after-erase");
         inner
             .settings_update(SettingsUpdateRequest {
@@ -7563,6 +7756,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn debug_clock_hard_lock_e2e_covers_every_interval_boundary_and_recovery() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         for minutes in AUTO_LOCK_MINUTES_OPTIONS {
             let threshold = u64::from(minutes) * 60_000;
             let (dir, state, clock, events) =
@@ -7686,6 +7880,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn debug_clock_soft_lock_escalates_to_hard_lock_at_exact_boundary() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _clock, events) = test_shell_state_ports("debug-clock-soft-hard");
         state
             .import(VaultImportRequest {
@@ -8335,6 +8530,7 @@ mod tests {
 
     #[test]
     fn erasing_account_data_removes_every_listed_path_and_is_idempotent() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("account-erase");
         let secure = dir.join(SECURE_DIR);
         let db = secure.join(MESSAGES_DB_FILE);
@@ -8427,6 +8623,7 @@ mod tests {
 
     #[test]
     fn erasing_account_data_closes_a_live_database_handle() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("account-erase-live");
         let secure = dir.join(SECURE_DIR);
         let db = secure.join(MESSAGES_DB_FILE);
@@ -8476,6 +8673,7 @@ mod tests {
 
     #[test]
     fn startup_residual_cleanup_only_removes_data_without_a_keystore() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("residual-erase");
         let secure = dir.join(SECURE_DIR);
         std::fs::create_dir_all(&secure).unwrap();
@@ -8555,6 +8753,7 @@ mod tests {
 
     #[test]
     fn startup_residual_cleanup_retries_a_persisted_wipe_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("residual-marker-retry");
         let secure = dir.join(SECURE_DIR);
         let keystore = secure.join(KEYSTORE_FILE);
@@ -8633,6 +8832,7 @@ mod tests {
 
     #[test]
     fn account_delete_local_only_erases_and_returns_an_empty_response() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("delete-local");
         // A stale intent from an earlier failed online attempt must not
         // outlive the local-only choice.
@@ -8663,6 +8863,7 @@ mod tests {
 
     #[test]
     fn account_delete_offline_retains_intent_and_never_erases_locally() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("delete-offline");
         assert!(!inner.session().expect("session").network_enabled());
         let vault_address = inner.session().expect("session").chat_address().unwrap();
@@ -8858,6 +9059,7 @@ mod tests {
 
     #[test]
     fn startup_residual_cleanup_honours_account_delete_markers() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("delete-startup-marker");
         let secure = dir.join(SECURE_DIR);
         let keystore = secure.join(KEYSTORE_FILE);
@@ -8931,6 +9133,7 @@ mod tests {
 
     #[test]
     fn startup_residual_cleanup_latches_on_a_suspicious_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         for (name, variant) in [
             ("dir", SuspiciousMarker::Directory),
             ("link", SuspiciousMarker::Symlink),
@@ -8975,6 +9178,7 @@ mod tests {
 
     #[test]
     fn a_local_only_delete_rejects_a_suspicious_marker_fail_closed() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         for (name, variant) in [
             ("dir", SuspiciousMarker::Directory),
             ("link", SuspiciousMarker::Symlink),
@@ -9068,6 +9272,7 @@ mod tests {
 
     #[test]
     fn the_account_delete_path_bypasses_the_erase_failed_gate() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("delete-gate-exempt");
         inner.erase_failed.store(true, Ordering::SeqCst);
         assert_eq!(
@@ -9098,6 +9303,7 @@ mod tests {
 
     #[test]
     fn an_online_retry_rejects_a_suspicious_directory_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("delete-online-dir-marker");
         let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
         let marker = inner.account_delete_marker_path().expect("marker path");
@@ -9129,6 +9335,7 @@ mod tests {
 
     #[test]
     fn an_online_retry_with_a_non_empty_marker_directory_stays_blocked() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("delete-online-nonempty");
         let secure = dir.join(SECURE_DIR);
         let keystore = secure.join(KEYSTORE_FILE);
@@ -9168,6 +9375,7 @@ mod tests {
 
     #[test]
     fn startup_residual_cleanup_recovers_a_suspicious_marker_without_a_keystore() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         for (name, variant) in [
             ("dir", SuspiciousMarker::Directory),
             ("link", SuspiciousMarker::Symlink),
@@ -9208,6 +9416,7 @@ mod tests {
 
     #[test]
     fn startup_residual_cleanup_stays_latched_when_cleanup_is_incomplete() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("delete-recover-incomplete");
         let secure = dir.join(SECURE_DIR);
         std::fs::create_dir_all(&secure).unwrap();
@@ -9237,6 +9446,7 @@ mod tests {
 
     #[test]
     fn startup_residual_cleanup_stays_latched_when_the_marker_cannot_be_cleared() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("delete-recover-nonempty");
         let secure = dir.join(SECURE_DIR);
         std::fs::create_dir_all(&secure).unwrap();
@@ -9557,6 +9767,7 @@ mod tests {
 
     #[test]
     fn duress_wipe_clears_pending_membership_store() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("duress-pending-store");
         inner
             .enable_duress(VaultEnableDuressRequest {
@@ -9588,6 +9799,7 @@ mod tests {
 
     #[test]
     fn purchases_gate_fails_closed_when_network_gate_closed_or_vault_locked() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("purchases-gate");
         let inner = Arc::new(inner);
         let state = CoreState { inner };
@@ -9617,19 +9829,23 @@ mod tests {
 
     #[tokio::test]
     async fn network_enable_requests_pending_replay() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("network-enable-replay");
-        let before = crate::purchases::replay_event_requests_for_test();
+        state.sync_native_initial_state(true);
+        let before = state.replay_requests_for_test();
         let response = state.network_enable().await.expect("network enable");
         assert!(response.enabled);
         assert!(
-            crate::purchases::replay_event_requests_for_test() > before,
+            state.replay_requests_for_test() > before,
             "CoreState::network_enable must request an event replay"
         );
+        crate::purchases::cancel_replay("test_network_enable_cleanup");
         teardown_shell_state(&state, &dir);
     }
 
     #[tokio::test]
     async fn pending_summary_filters_by_logged_in_account_and_logout_keeps_file() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("pending-summary-account");
         let address = shell_address(&state);
         let tag = keel_session::messaging::membership::account_tag(&address);
@@ -9737,6 +9953,7 @@ mod tests {
 
     #[tokio::test]
     async fn permanent_failures_surface_last_error_via_pending_summary() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("last-error-summary");
         let address = shell_address(&state);
         let tag = keel_session::messaging::membership::account_tag(&address);
@@ -9869,7 +10086,9 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_during_pacer_wait_prevents_post_for_old_session() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("pacer-cancel");
+        state.sync_native_initial_state(true);
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
         let tokens = Arc::new(MemoryTokenStore::new());
@@ -9901,7 +10120,7 @@ mod tests {
             .await
         });
         tokio::time::sleep(Duration::from_millis(30)).await;
-        crate::purchases::cancel_replay();
+        crate::purchases::cancel_replay("test_pacer_cancel");
         let outcome = task.await.expect("join");
         assert!(matches!(
             outcome,
@@ -10270,6 +10489,50 @@ mod tests {
         teardown_shell_state(&state, &dir);
     }
 
+    #[tokio::test]
+    async fn message_peer_get_forwards_to_kernel_and_respects_shell_guards() {
+        let (dir, state) = imported_shell_state("message-peer-get-shell");
+        let service = state.inner.messaging().expect("service");
+        let message_id = "QkJCQkJCQkJCQkJCQkJCQg";
+        seed_message_row(service.db(), message_id, CONVERSATION_PEER_A, 1, None);
+        let response = state
+            .message_peer_get(MessagePeerGetRequest {
+                message_id: message_id.to_owned(),
+            })
+            .await
+            .expect("peer get");
+        assert_eq!(response.address.as_deref(), Some(CONVERSATION_PEER_A));
+        assert_eq!(
+            response.relation,
+            Some(keel_contracts::messaging::Relation::None)
+        );
+
+        write_invalidation_marker(&dir, None, 4409);
+        assert!(state.command_blocked("message_peer_get"));
+        assert_eq!(
+            state.guard_command("message_peer_get").unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn message_peer_get_rejects_a_locked_vault_from_the_shell() {
+        let (dir, state) = imported_shell_state("message-peer-get-locked");
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let error = state
+            .message_peer_get(MessagePeerGetRequest {
+                message_id: "QkJCQkJCQkJCQkJCQkJCQg".to_owned(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        teardown_shell_state(&state, &dir);
+    }
+
     struct MissingClock;
 
     impl Clock for MissingClock {
@@ -10361,6 +10624,246 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_foreground_requests_replay_after_active_state_flips() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, inner, clock, events) = imported_core("native-active-replay-trigger");
+        let hard = inner.hard_lock_ms.load(Ordering::SeqCst);
+        inner.on_backgrounded(0);
+        clock.advance(hard);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let before = state.replay_requests_for_test();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let events_for_emit = Arc::clone(&events);
+        state.handle_native_became_active_with_emitter(move || {
+            events_for_emit.record_active();
+            done_tx.send(()).unwrap();
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("native active callback ran");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while state.replay_requests_for_test() <= before
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(state.inner.app_state_name(), "active");
+        assert_eq!(events.order(), vec!["app-locked", "app-active"]);
+        assert!(
+            state.replay_requests_for_test() > before,
+            "foreground replay request must be accepted after set_app_active(true)"
+        );
+        crate::purchases::cancel_replay("test_foreground_replay_cleanup");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn native_active_snapshot_after_background_install_requests_replay() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, inner, _clock, _events) = imported_core("native-active-snapshot-replay");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let ((), lines) =
+            crate::log::capture_test_lines(|| crate::purchases::request_replay(state.clone()));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("stage=rust_replay_request skipped=background")),
+            "install before the active snapshot must be skipped: {lines:?}"
+        );
+        assert_eq!(state.replay_requests_for_test(), 0);
+        let ((), snapshot_lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_active_snapshot(true);
+        });
+        assert_eq!(state.inner.app_state_name(), "active");
+        assert_eq!(
+            state.replay_requests_for_test(),
+            1,
+            "active snapshot must accept the deferred foreground replay"
+        );
+        assert!(
+            snapshot_lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_request skipped=")),
+            "active snapshot replay must not be skipped: {snapshot_lines:?}"
+        );
+        crate::purchases::cancel_replay("test_snapshot_replay_cleanup");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn native_active_snapshot_invalidated_cancels_without_replay_request() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, inner, _clock, _events) = imported_core("native-active-snapshot-invalidated");
+        write_invalidation_marker(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let ((), lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_active_snapshot(true);
+        });
+        assert_eq!(state.inner.app_state_name(), "active");
+        assert_eq!(state.replay_requests_for_test(), 0);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("source=foreground_invalidated")),
+            "invalidated snapshot must cancel replay: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_request")),
+            "invalidated snapshot must not request replay: {lines:?}"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn native_active_snapshot_inactive_stays_background_without_replay() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, inner, _clock, _events) = imported_core("native-active-snapshot-inactive");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        state.sync_native_initial_state(true);
+        assert_eq!(state.inner.app_state_name(), "active");
+        let ((), lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_active_snapshot(false);
+        });
+        assert_eq!(state.inner.app_state_name(), "background");
+        assert_eq!(state.replay_requests_for_test(), 0);
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_request")),
+            "inactive snapshot must not request replay: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_cancel")),
+            "inactive snapshot must not cancel replay: {lines:?}"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_foreground_emitter_invalidated_at_entry_cancels_without_request() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, inner, _clock, _events) = imported_core("native-emitter-invalid-entry");
+        let mut inner = inner;
+        inner.clock = Arc::new(MissingClock);
+        write_invalidation_marker(&dir, None, 4409);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let emitted = Arc::new(AtomicBool::new(false));
+        let emitted_in_callback = Arc::clone(&emitted);
+        let ((), lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_became_active_with_emitter(move || {
+                emitted_in_callback.store(true, Ordering::SeqCst);
+            });
+        });
+        assert!(emitted.load(Ordering::SeqCst));
+        assert_eq!(state.inner.app_state_name(), "active");
+        assert_eq!(state.replay_requests_for_test(), 0);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("source=foreground_invalidated"))
+                .count(),
+            1,
+            "entry invalidation must cancel exactly once: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_request")),
+            "entry invalidation must not request replay: {lines:?}"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_foreground_emitter_invalidated_during_callback_cancels_without_request() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, inner, _clock, _events) = imported_core("native-emitter-invalid-callback");
+        let mut inner = inner;
+        inner.clock = Arc::new(MissingClock);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let emitted = Arc::new(AtomicBool::new(false));
+        let emitted_in_callback = Arc::clone(&emitted);
+        let dir_for_emit = dir.clone();
+        let ((), lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_became_active_with_emitter(move || {
+                write_invalidation_marker(&dir_for_emit, None, 4409);
+                emitted_in_callback.store(true, Ordering::SeqCst);
+            });
+        });
+        assert!(emitted.load(Ordering::SeqCst));
+        assert_eq!(state.inner.app_state_name(), "active");
+        assert_eq!(state.replay_requests_for_test(), 0);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("source=foreground_invalidated"))
+                .count(),
+            1,
+            "callback invalidation must cancel exactly once: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("stage=rust_replay_request")),
+            "callback invalidation must not request replay: {lines:?}"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_foreground_lock_failure_keeps_background_and_skips_replay() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, inner, _clock, _events) = imported_core("native-active-replay-fail");
+        let mut inner = inner;
+        inner.clock = Arc::new(MissingClock);
+        inner.set_lock_failure_for_test(true);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let emitted = Arc::new(AtomicBool::new(false));
+        let emitted_in_callback = Arc::clone(&emitted);
+        let ((), lines) = crate::log::capture_test_lines(|| {
+            state.handle_native_became_active_with_emitter(move || {
+                emitted_in_callback.store(true, Ordering::SeqCst);
+            });
+        });
+        assert!(!emitted.load(Ordering::SeqCst));
+        assert_eq!(state.inner.app_state_name(), "background");
+        assert!(
+            lines.iter().all(|line| !line.contains("stage=rust_replay_request")),
+            "failed foreground lock must not request replay: {lines:?}"
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains("stage=rust_replay_cancel")),
+            "failed foreground lock must not cancel replay: {lines:?}"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn cold_start_native_active_query_replays_active_without_background_interval() {
         let (dir, inner, _clock, events) = imported_core("native-cold-active");
         let inner = Arc::new(inner);
@@ -10423,6 +10926,7 @@ mod tests {
 
     #[test]
     fn hard_lock_failure_does_not_emit_app_active_or_flip_state() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, events) = imported_core("native-hard-lock-fail");
         let inner = Arc::new(inner);
         inner.set_lock_failure_for_test(true);
@@ -10798,6 +11302,7 @@ mod tests {
 
     #[test]
     fn cas_failure_on_concurrent_invalidation_keeps_the_new_generation() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, state) = imported_shell_state("nl2-cas-race");
         let sink = Arc::clone(&state.inner.messaging_events);
         *lock(&state.inner.after_ready_before_cas) = Some(Box::new(move || {
@@ -10837,6 +11342,7 @@ mod tests {
 
     #[test]
     fn resume_build_never_clears_a_newly_raised_generation() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, state) = imported_shell_state("nl2-resume-race");
         let first = state.inner.messaging().expect("first build");
         assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
@@ -10928,6 +11434,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_logout_success_tears_down_and_next_login_cleans_locally() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("nl2-logout-success");
         set_message_expiry(&state.inner, Some(0));
         let address = shell_address(&state);
@@ -10965,7 +11472,13 @@ mod tests {
             &[4, 5],
         );
 
+        crate::push_bridge::reset_rearm_count_for_test();
         state.session_logout().await.expect("logout");
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            1,
+            "successful logout rearms the delivered-notification clear latch"
+        );
         assert_ne!(
             state.inner.login_boundary_gen.load(Ordering::SeqCst),
             0,
@@ -11042,6 +11555,7 @@ mod tests {
 
     #[tokio::test]
     async fn login_failure_after_logout_keeps_next_login_cleanup_for_retry() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("nl2-login-fail-after-logout");
         set_message_expiry(&state.inner, Some(0));
         let address = shell_address(&state);
@@ -11141,6 +11655,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_logout_failure_keeps_ws_slot_db_and_generation() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("nl2-logout-failure");
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
@@ -11161,8 +11676,14 @@ mod tests {
         let shutdown = current_ws_shutdown(&state.inner);
 
         tokens.fail_next_clear();
+        crate::push_bridge::reset_rearm_count_for_test();
         let error = state.session_logout().await.expect_err("token clear fails");
         assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            0,
+            "failed logout must not rearm the delivered-notification clear latch"
+        );
         assert_eq!(
             state.inner.login_boundary_gen.load(Ordering::SeqCst),
             0,
@@ -11180,7 +11701,13 @@ mod tests {
             .is_some_and(|cached| Arc::ptr_eq(cached, &service)));
         assert!(service.db().is_open(), "the DB stays open on failure");
 
+        crate::push_bridge::reset_rearm_count_for_test();
         state.session_logout().await.expect("retry succeeds");
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            1,
+            "successful retry rearms the delivered-notification clear latch"
+        );
         assert_ne!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
         assert!(lock(&state.inner.ws).is_none());
         assert!(*shutdown.borrow());
@@ -11191,6 +11718,7 @@ mod tests {
 
     #[tokio::test]
     async fn forced_refresh_401_invalidates_writes_marker_and_force_locks() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("nl2-forced-invalidation");
         set_message_expiry(&state.inner, Some(0));
         let address = shell_address(&state);
@@ -11277,6 +11805,7 @@ mod tests {
 
     #[tokio::test]
     async fn transient_network_and_refresh_failures_do_not_raise_generation() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("nl2-transient-failures");
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
@@ -11407,6 +11936,7 @@ mod tests {
 
     #[test]
     fn erase_local_data_raises_generation_and_does_not_deadlock_with_sink() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, state) = imported_shell_state("nl2-erase-deadlock");
         let old = state.inner.messaging().expect("build");
         assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
@@ -11720,6 +12250,7 @@ mod tests {
 
     #[test]
     fn next_login_clear_still_runs_when_generation_cas_fails() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, state) = imported_shell_state("d39-next-login-cas-fail");
         set_message_expiry(&state.inner, Some(0));
         let sink = Arc::clone(&state.inner.messaging_events);
@@ -11805,6 +12336,7 @@ mod tests {
 
     #[tokio::test]
     async fn logout_clear_runs_only_after_successful_logout() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("d39-logout-ok");
         let http = Arc::new(MockHttp::new());
         let tokens = Arc::new(MemoryTokenStore::new());
@@ -11956,6 +12488,7 @@ mod tests {
 
     #[tokio::test]
     async fn push_set_enabled_gates_unlocked_and_open_network_gate() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let dir = temp_dir("push-core-gate");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
         let state = test_state(dir.clone());
@@ -12005,6 +12538,7 @@ mod tests {
 
     #[tokio::test]
     async fn foreground_permission_refresh_from_denied_to_granted_registers() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("push-permission-recovery");
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
@@ -12070,6 +12604,7 @@ mod tests {
     #[tokio::test]
     async fn foreground_permission_refresh_from_granted_to_denied_unregisters_after_stale_reconcile()
     {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("push-permission-revoke");
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
@@ -12134,6 +12669,7 @@ mod tests {
 
     #[tokio::test]
     async fn timed_out_disabled_enable_settles_late_permission_grant() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("push-late-grant");
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
@@ -12207,6 +12743,7 @@ mod tests {
 
     #[tokio::test]
     async fn timed_out_disabled_enable_late_denial_keeps_intent_disabled() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("push-late-denial");
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
@@ -12273,6 +12810,7 @@ mod tests {
 
     #[test]
     fn duress_wipe_without_messaging_removes_stale_push_state_file() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("push-core-duress-file");
         *lock(&inner.messaging) = None;
         let push_state_file = dir.join(SECURE_DIR).join("push-state.json");
@@ -12299,6 +12837,7 @@ mod tests {
 
     #[tokio::test]
     async fn erase_blocks_direct_platform_enable_after_vault_wipe() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("push-guard-core");
         state.inner.platform.set_host_push_state(
             PushPermission::Granted,
@@ -12320,6 +12859,7 @@ mod tests {
 
     #[test]
     fn erase_resets_push_intent_and_removes_kernel_push_state() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("push-core-erase");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
         let state = test_state(dir.clone());
@@ -12345,6 +12885,7 @@ mod tests {
 
     #[test]
     fn duress_wipe_resets_push_intent() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("push-core-duress");
         tauri::async_runtime::block_on(PushRegistrar::set_enabled(&*inner.platform, false))
             .expect("persist explicit disabled");
@@ -12363,6 +12904,7 @@ mod tests {
 
     #[test]
     fn residual_cleanup_resets_push_intent_and_removes_kernel_push_state() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("push-core-residual");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
         let inner = test_core(dir.clone());
@@ -12453,6 +12995,7 @@ mod tests {
 
     #[test]
     fn invalidation_sink_drops_old_generation_and_marks_fresh_terminal() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, state, _events) = invalidation_shell("inv-sink-gen");
         let current = state.inner.service_generation.load(Ordering::SeqCst);
         let old = state
@@ -12505,6 +13048,7 @@ mod tests {
 
     #[test]
     fn invalidation_sink_explicit_teardown_suppresses_marker_and_force_lock() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, state, _events) = invalidation_shell("inv-sink-explicit");
         let current = state.inner.service_generation.load(Ordering::SeqCst);
         let sink = state.inner.messaging_events.service_sink(current);
@@ -12565,6 +13109,7 @@ mod tests {
 
     #[tokio::test]
     async fn force_invalidate_lock_locks_without_app_locked_and_preserves_drafts() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, events, http, tokens, _ws, address) =
             invalidation_login_shell("inv-force-lock");
         push_login_responses(&http, &address);
@@ -12629,6 +13174,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalidated_unlock_records_proof_once_and_starts_nothing() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, events, _http, _tokens, _ws, _address) =
             invalidation_login_shell("inv-unlock-proof");
         write_invalidation_marker(&dir, None, 4409);
@@ -12679,6 +13225,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalidated_unlock_failure_clears_proof_and_lock_invalidates_it() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events) = invalidation_shell("inv-unlock-invalid");
         write_invalidation_marker(&dir, None, 4409);
         state
@@ -12734,6 +13281,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_cleanup_pending_blocks_and_relocks_until_reunlock() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events, http, _tokens, _ws, address) =
             invalidation_login_shell("inv-login-cleanup");
         set_message_expiry(&state.inner, Some(0));
@@ -12834,6 +13382,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_missing_proof_and_epoch_mismatch_relock() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         // No proof at all (vault unlocked without an explicit unlock attempt
         // under the gate).
         let (dir, state, _events, _http, _tokens, _ws, _address) =
@@ -12911,6 +13460,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_proof_cas_race_failure_relocks() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events, _http, _tokens, _ws, _address) =
             invalidation_login_shell("inv-login-cas-race");
         write_invalidation_marker(&dir, None, 4409);
@@ -12952,6 +13502,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_preflight_tag_mismatch_forbids_without_kernel() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events, _http, _tokens, _ws, _address) =
             invalidation_login_shell("inv-login-tag-mismatch");
         let other = "a".repeat(64);
@@ -12996,6 +13547,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_null_and_corrupt_markers_clear_only_at_success_tail() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         for (index, corrupt) in [false, true].into_iter().enumerate() {
             let (dir, state, _events, http, _tokens, _ws, address) =
                 invalidation_login_shell(&format!("inv-login-tail-{index}"));
@@ -13043,6 +13595,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_kernel_failure_relocks_keeps_marker_and_pending_webview_clear() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events, http, _tokens, _ws, address) =
             invalidation_login_shell("inv-login-kernel-err");
         set_message_expiry(&state.inner, Some(0));
@@ -13107,6 +13660,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_marker_delete_failure_fails_closed_with_internal() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         for (index, empty_directory) in [false, true].into_iter().enumerate() {
             let (dir, state, _events, http, _tokens, _ws, address) =
                 invalidation_login_shell(&format!("inv-login-delete-fail-{index}"));
@@ -13143,6 +13697,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_concurrent_terminal_epoch_change_forbids_and_relocks() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events, http, _tokens, _ws, address) =
             invalidation_login_shell("inv-login-tail-race");
         write_invalidation_marker(&dir, None, 4409);
@@ -13314,6 +13869,7 @@ mod tests {
 
     #[tokio::test]
     async fn initialized_marker_replays_stopped_and_blocks_onboarding_commands() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state) = imported_shell_state("inv-init-replay");
         write_invalidation_marker(&dir, None, 4409);
         state.inner.replay_terminal_ws_status();
@@ -13555,6 +14111,7 @@ mod tests {
 
     #[test]
     fn explicit_erase_clears_invalidation_marker_and_temps_but_failure_stays_fail_closed() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("inv-erase");
         let secure = dir.join(SECURE_DIR);
         write_invalidation_marker(&dir, None, 4409);
@@ -13606,6 +14163,7 @@ mod tests {
 
     #[test]
     fn new_vault_import_clears_marker_but_removal_failure_fails_closed() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("inv-import-clear");
         std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
         let inner = test_core(dir.clone());
@@ -13654,12 +14212,19 @@ mod tests {
 
     #[tokio::test]
     async fn logout_success_clears_marker_and_failure_stays_fail_closed() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events, http, _tokens, _ws, address) =
             invalidation_login_shell("inv-logout-clear");
         push_login_responses(&http, &address);
         state.session_login().await.expect("login");
         write_invalidation_marker(&dir, None, 4409);
+        crate::push_bridge::reset_rearm_count_for_test();
         state.session_logout().await.expect("logout clears marker");
+        assert_eq!(
+            crate::push_bridge::rearm_count_for_test(),
+            1,
+            "successful logout rearms the delivered-notification clear latch"
+        );
         assert!(!marker_path(&dir).exists());
         assert!(!state.inner.session_invalidation_active());
         assert!(!state.inner.invalidation.pending.load(Ordering::SeqCst));
@@ -13677,8 +14242,14 @@ mod tests {
                 std::fs::create_dir_all(path.join("child")).unwrap();
                 write_file(&path.join("child").join("keep"), b"k");
             }
+            crate::push_bridge::reset_rearm_count_for_test();
             let error = state.session_logout().await.expect_err("marker removal fails");
             assert_eq!(error.code, ErrorCode::Internal);
+            assert_eq!(
+                crate::push_bridge::rearm_count_for_test(),
+                0,
+                "marker-failed logout must not rearm the delivered-notification clear latch"
+            );
             assert!(state.inner.session_invalidation_active());
             assert!(state.inner.invalidation.pending.load(Ordering::SeqCst));
             assert!(path.is_dir(), "directory marker is never removed");
@@ -13690,6 +14261,7 @@ mod tests {
 
     #[test]
     fn duress_wipe_clears_invalidation_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("inv-duress");
         inner
             .enable_duress(VaultEnableDuressRequest {
@@ -13758,6 +14330,7 @@ mod tests {
 
     #[test]
     fn residual_cleanup_skips_destructive_sweep_on_active_uninitialized_without_evidence() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("inv-residual-uninit");
         let secure = dir.join(SECURE_DIR);
         std::fs::create_dir_all(&secure).unwrap();
@@ -13795,6 +14368,7 @@ mod tests {
 
     #[test]
     fn residual_erase_evidence_clears_invalidation_gate_and_marker_failure_latches() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("inv-residual-evidence");
         let secure = dir.join(SECURE_DIR);
         let keystore = secure.join(KEYSTORE_FILE);
@@ -13856,6 +14430,7 @@ mod tests {
 
     #[test]
     fn residual_confirmed_marker_removal_failure_keeps_latch_and_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("inv-residual-confirmed-remove-fail");
         inner
             .write_account_delete_marker(&test_delete_confirmed_marker(
@@ -13905,6 +14480,7 @@ mod tests {
 
     #[test]
     fn residual_push_intent_failure_latches_and_keeps_invalidation_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("inv-residual-push-fail");
         let secure = dir.join(SECURE_DIR);
         let keystore = secure.join(KEYSTORE_FILE);
@@ -13952,6 +14528,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_non_gate_concurrent_terminal_relocks_and_forbids() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events, http, _tokens, _ws, address) =
             invalidation_login_shell("inv-login-nongate-race");
         let inner_for_hook = Arc::clone(&state.inner);
@@ -13999,6 +14576,7 @@ mod tests {
 
     #[test]
     fn core_lock_transitions_drive_scanner_lock_flag() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let _serial = crate::scanner::test_serial();
         crate::scanner::unlock_vault();
         assert!(!crate::scanner::is_locked());
@@ -14164,6 +14742,7 @@ mod tests {
 
     #[tokio::test]
     async fn account_delete_status_done_writes_confirmed_erases_and_clears_both_markers() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, inner, _clock, _events) = imported_core("delete-status-done");
         let address = inner.session().expect("session").chat_address().unwrap();
         let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
@@ -14217,6 +14796,7 @@ mod tests {
 
     #[tokio::test]
     async fn account_delete_status_done_from_intent_uses_optional_task_id() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, inner, _clock, _events) = imported_core("delete-status-intent-done");
         let address = inner.session().expect("session").chat_address().unwrap();
         let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
@@ -14252,6 +14832,7 @@ mod tests {
 
     #[tokio::test]
     async fn account_delete_status_confirmed_failure_keeps_markers_and_retries_locally() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, inner, _clock, _events) = imported_core("delete-status-confirmed-retry");
         let address = inner.session().expect("session").chat_address().unwrap();
         let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
@@ -14385,6 +14966,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_login_preflight_blocks_delete_markers_and_preserves_transaction() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events) = invalidation_shell("delete-login-preflight");
         let address = shell_address(&state);
         set_message_expiry(&state.inner, Some(0));
@@ -14483,6 +15065,7 @@ mod tests {
 
     #[test]
     fn local_only_delete_matrix_clears_both_markers_or_rejects_existing_sessions() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("delete-local-matrix-confirmed");
         let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
         let address = inner.session().expect("session").chat_address().unwrap();
@@ -14629,6 +15212,7 @@ mod tests {
 
     #[test]
     fn account_delete_duress_never_touches_account_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("delete-duress-marker");
         let address = inner.session().expect("session").chat_address().unwrap();
         inner
@@ -14852,6 +15436,7 @@ mod tests {
 
     #[test]
     fn suspicious_marker_without_keystore_clears_only_account_marker_and_preserves_4409() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("delete-recover-preserve-4409");
         let secure = dir.join(SECURE_DIR);
         std::fs::create_dir_all(&secure).unwrap();
@@ -14880,6 +15465,7 @@ mod tests {
 
     #[test]
     fn suspicious_marker_recovery_failures_keep_both_markers_and_latch() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let dir = temp_dir("delete-recover-push-fail");
         let secure = dir.join(SECURE_DIR);
         std::fs::create_dir_all(&secure).unwrap();
@@ -14937,6 +15523,7 @@ mod tests {
 
     #[test]
     fn residual_kernel_push_bookkeeping_failure_latches_and_preserves_invalidation_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("inv-residual-kernel-push-fail");
         let secure = dir.join(SECURE_DIR);
         let keystore = secure.join(KEYSTORE_FILE);
@@ -14966,6 +15553,7 @@ mod tests {
 
     #[test]
     fn explicit_erase_push_cleanup_failure_keeps_4409_marker_latched() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         for (name, kernel_bookkeeping) in [("intent", false), ("kernel", true)] {
             let (dir, inner, _clock, _events) =
                 imported_core(&format!("inv-erase-push-{name}"));
@@ -15004,6 +15592,7 @@ mod tests {
 
     #[test]
     fn duress_wipe_push_reset_failure_preserves_invalidation_marker() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         for (name, kernel_bookkeeping) in [("intent", false), ("kernel", true)] {
             let (dir, inner, _clock, _events) =
                 imported_core(&format!("inv-duress-push-{name}"));
@@ -15128,6 +15717,7 @@ mod tests {
 
     #[tokio::test]
     async fn account_delete_keeps_acceptance_when_4409_locks_during_submit() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
         let (dir, state, _events) = invalidation_shell("delete-4409-race");
         let address = shell_address(&state);
         let http = Arc::new(MockHttp::new());
@@ -15249,6 +15839,7 @@ mod tests {
 
     #[test]
     fn accepted_and_legacy_markers_are_not_residual_erase_evidence() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         for (name, marker) in [
             (
                 "accepted",
@@ -15738,6 +16329,7 @@ mod tests {
 
     #[test]
     fn export_reason_coexists_ends_and_clears_on_erase_and_force_lock() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("export-reasons-matrix");
         let state = CoreState {
             inner: Arc::new(inner),
@@ -15791,6 +16383,7 @@ mod tests {
 
     #[test]
     fn confirmed_account_delete_cleanup_clears_export_preview() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("export-account-delete-clear");
         let state = CoreState {
             inner: Arc::new(inner),
@@ -15820,5 +16413,59 @@ mod tests {
         );
         assert!(!marker_path(&dir).exists());
         teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn delivered_clear_gate_requires_every_entry_condition() {
+        let ready = DeliveredClearInputs {
+            app_active: true,
+            ui_ready: true,
+            invalidation_active: false,
+            soft_locked: false,
+            unlocked: true,
+            network_enabled: true,
+            delete_gate_blocking: false,
+            terms_gate_visible: false,
+        };
+        assert!(delivered_clear_gate_ready(ready));
+        for blocked in [
+            DeliveredClearInputs {
+                app_active: false,
+                ..ready
+            },
+            DeliveredClearInputs {
+                ui_ready: false,
+                ..ready
+            },
+            DeliveredClearInputs {
+                invalidation_active: true,
+                ..ready
+            },
+            DeliveredClearInputs {
+                soft_locked: true,
+                ..ready
+            },
+            DeliveredClearInputs {
+                unlocked: false,
+                ..ready
+            },
+            DeliveredClearInputs {
+                network_enabled: false,
+                ..ready
+            },
+            DeliveredClearInputs {
+                delete_gate_blocking: true,
+                ..ready
+            },
+            DeliveredClearInputs {
+                terms_gate_visible: true,
+                ..ready
+            },
+        ] {
+            assert!(
+                !delivered_clear_gate_ready(blocked),
+                "must stay closed for {blocked:?}"
+            );
+        }
     }
 }

@@ -170,6 +170,23 @@ object KeelPlatform {
     @Volatile
     private var activityForeground = false
 
+    /**
+     * Serializes foreground transitions, core-driven lock resets and the
+     * delivered-notification clear. The generation closes the gap between
+     * checking foreground and calling cancelAll: a lifecycle/lock reset
+     * either advances it before the clear's execute-check or waits until the
+     * in-flight cancelAll returns.
+     */
+    private val notificationClearGate = Any()
+    private var notificationClearGeneration = 0L
+
+    private fun updateActivityForeground(foreground: Boolean) {
+        synchronized(notificationClearGate) {
+            activityForeground = foreground
+            notificationClearGeneration += 1
+        }
+    }
+
     /** Longest a recreate/restore may swallow back before the user is let out. */
     private const val BACK_GUARD_TIMEOUT_MS = 5_000L
     /**
@@ -412,7 +429,7 @@ object KeelPlatform {
                     if (activityRef?.get() !== resumed) {
                         return
                     }
-                    activityForeground = true
+                    updateActivityForeground(true)
                     // Authoritative AppState resume: native samples the clock
                     // and completes the lock decision before any active signal.
                     notifyNativeLifecycle("resume")
@@ -438,7 +455,7 @@ object KeelPlatform {
                     if (activityRef?.get() !== activity) {
                         return
                     }
-                    activityForeground = false
+                    updateActivityForeground(false)
                     // Background is announced immediately, before any other
                     // pause work; the native side records the timestamp.
                     notifyNativeLifecycle("background")
@@ -452,6 +469,7 @@ object KeelPlatform {
                     // Backstop for a missed pause: releaseOnMain emits
                     // suspended only once per active session, so a normal
                     // pause→stop pair stays single-shot.
+                    updateActivityForeground(false)
                     notifyNativeLifecycle("background")
                     KeelVoiceRoute.onAppBackgrounded()
                 }
@@ -603,7 +621,7 @@ object KeelPlatform {
         activity.runOnUiThread {
             if (activityRef?.get() === activity) {
                 activityRef = null
-                activityForeground = false
+                updateActivityForeground(false)
                 notifyNativeLifecycle("background")
                 webViewRef = null
                 documentStartScript = null
@@ -1101,6 +1119,48 @@ object KeelPlatform {
     }
 
     /**
+     * Clears every notification this app delivered, but only while the live
+     * Activity is resumed and the shell generation still matches the value
+     * captured before the core's ready edge. The foreground check, generation
+     * execute-check and cancelAll run under one serial gate; the manager
+     * lookup, foreground guard and cancelAll failure all fail closed to false.
+     * No notification content is read or logged, and no permission is requested.
+     */
+    @JvmStatic
+    fun clearDeliveredNotifications(context: Context, expectedGeneration: Long): Boolean {
+        return try {
+            val manager =
+                context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return false
+            synchronized(notificationClearGate) {
+                clearDeliveredNotificationsIfCurrent(
+                    activityForeground,
+                    notificationClearGeneration,
+                    expectedGeneration,
+                ) { manager.cancelAll() }
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Snapshot of the shell notification-clear generation for core execute-check. */
+    @JvmStatic
+    fun notificationClearGeneration(): Long {
+        synchronized(notificationClearGate) {
+            return notificationClearGeneration
+        }
+    }
+
+    /** Core-driven reset for lock/invalidation/erase/logout while foreground. */
+    @JvmStatic
+    fun resetNotificationClearGeneration() {
+        synchronized(notificationClearGate) {
+            notificationClearGeneration += 1
+        }
+    }
+
+    /**
      * Asks for POST_NOTIFICATIONS through the Activity's launcher and blocks
      * this (worker) thread until the system dialog settles. The "asked" marker
      * is written from the permission result callback, so it only records a
@@ -1390,24 +1450,23 @@ object KeelPlatform {
         return "1|${if (torch) 1 else 0}"
     }
 
-    /** Opens this app's notification settings (or app details). */
+    /** Opens this app's notification settings, falling back to app details. */
     @JvmStatic
     fun openAppSettings(context: Context, notifications: Boolean): Boolean {
         return try {
-            val intent =
-                if (notifications) {
-                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                } else {
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:" + context.packageName),
+            val packageName = context.packageName
+            tryAppSettingsSpecs(
+                appSettingsIntentSpecs(notifications, packageName),
+                start = { spec -> context.startActivity(buildAppSettingsIntent(spec)) },
+                onFailure = { spec, error ->
+                    Log.w(
+                        "Keel",
+                        "openAppSettings failed at ${spec.action}: ${error.javaClass.simpleName}",
                     )
-                }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
-        } catch (_: Throwable) {
+                },
+            )
+        } catch (error: Throwable) {
+            Log.w("Keel", "openAppSettings failed before start: ${error.javaClass.simpleName}")
             false
         }
     }
@@ -1690,6 +1749,71 @@ internal const val KEY_NOTIFICATION_REQUESTED = "notification_requested"
 internal const val KEY_CAMERA_REQUESTED = "camera_requested"
 internal const val KEY_MICROPHONE_REQUESTED = "microphone_requested"
 
+/** Pure description of one settings intent, testable without an Android Context. */
+internal data class AppSettingsIntentSpec(
+    val action: String,
+    val dataUri: String?,
+    val packageExtra: Pair<String, String>?,
+    val flags: Int,
+)
+
+/** Notifications tries notification settings first, then app details; all others use app details. */
+internal fun appSettingsIntentSpecs(
+    notifications: Boolean,
+    packageName: String,
+): List<AppSettingsIntentSpec> {
+    val appDetails =
+        AppSettingsIntentSpec(
+            action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            dataUri = "package:$packageName",
+            packageExtra = null,
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK,
+        )
+    if (!notifications) {
+        return listOf(appDetails)
+    }
+    return listOf(
+        AppSettingsIntentSpec(
+            action = Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+            dataUri = null,
+            packageExtra = Settings.EXTRA_APP_PACKAGE to packageName,
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK,
+        ),
+        appDetails,
+    )
+}
+
+/** Starts specs in order, stopping at the first success; all failures return false. */
+internal fun tryAppSettingsSpecs(
+    specs: List<AppSettingsIntentSpec>,
+    start: (AppSettingsIntentSpec) -> Unit,
+    onFailure: (AppSettingsIntentSpec, Throwable) -> Unit = { _, _ -> },
+): Boolean {
+    for (spec in specs) {
+        try {
+            start(spec)
+            return true
+        } catch (error: Throwable) {
+            onFailure(spec, error)
+        }
+    }
+    return false
+}
+
+private fun buildAppSettingsIntent(spec: AppSettingsIntentSpec): Intent {
+    val intent =
+        if (spec.dataUri != null) {
+            Intent(spec.action, Uri.parse(spec.dataUri))
+        } else {
+            Intent(spec.action)
+        }
+    spec.packageExtra?.let { (key, value) -> intent.putExtra(key, value) }
+    if (spec.flags != 0) {
+        intent.addFlags(spec.flags)
+    }
+    return intent
+}
+
 /**
  * What dispatchPermissionResult must record for one permission answer: the
  * SharedPreferences marker that remembers the dialog was shown, and whether
@@ -1768,6 +1892,27 @@ internal fun permissionResultEffects(
         notificationGrantedSeen =
             if (plan.updatesNotificationGrantedSeen) granted else null,
     )
+}
+
+/**
+ * Runs the native notification clear only when the caller is foreground and
+ * the shell generation still matches the captured value. Kept as a pure seam
+ * so the foreground, generation and failure gates are unit-testable without
+ * an Android NotificationManager.
+ */
+internal fun clearDeliveredNotificationsIfCurrent(
+    foreground: Boolean,
+    currentGeneration: Long,
+    expectedGeneration: Long,
+    cancelAll: () -> Unit,
+): Boolean {
+    if (!foreground || currentGeneration != expectedGeneration) return false
+    return try {
+        cancelAll()
+        true
+    } catch (_: Throwable) {
+        false
+    }
 }
 
 /**

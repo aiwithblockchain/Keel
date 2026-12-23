@@ -5,6 +5,7 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { runAccountDeletionJobs } from "../src/account-delete-worker";
 import {
   AppStoreInvalidTransactionError,
   AppStoreUnavailableError,
@@ -38,6 +39,8 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM app_account_tokens"),
     env.DB.prepare("DELETE FROM access_tokens"),
     env.DB.prepare("DELETE FROM challenges"),
+    env.DB.prepare("DELETE FROM deletion_jobs"),
+    env.DB.prepare("DELETE FROM accounts"),
   ]);
 });
 
@@ -749,6 +752,97 @@ describe("POST /v1/membership/appstore", () => {
         `SELECT COUNT(*) AS n FROM ${table}`,
       ).first<{ n: number }>();
       expect(count?.n, table).toBe(0);
+    }
+  });
+
+  it("returns 409 for restore after account deletion and same-mnemonic recreation", async () => {
+    const account = await login(0x6b);
+    const token = await ensureAppAccountToken(env, account.address);
+    const now = Date.now();
+    const transaction = tx({
+      transactionId: "route-del6b",
+      originalTransactionId: "route-odel6b",
+      purchaseDate: now - 1_000,
+      expiresDate: now + 86_400_000,
+      appAccountToken: token,
+    });
+    const purchased = await submitWithLookup(
+      { transactionId: "route-del6b" },
+      account.address,
+      transaction,
+      lookupFor(transaction),
+    );
+    expect(purchased.status).toBe(200);
+
+    await env.DB.prepare(
+      `INSERT INTO deletion_jobs
+         (task_id, address, nonce, status, accepted_at, created_at, updated_at)
+       VALUES (?, ?, NULL, 'pending', ?, ?, ?)`,
+    )
+      .bind(crypto.randomUUID(), account.address, now, now, now)
+      .run();
+    await runAccountDeletionJobs(env, now);
+    for (const table of [
+      "accounts",
+      "memberships",
+      "app_store_transactions",
+      "app_store_renewal_state",
+      "app_account_tokens",
+    ]) {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM ${table} WHERE address = ?`,
+      )
+        .bind(account.address)
+        .first<{ n: number }>();
+      expect(row?.n, table).toBe(0);
+    }
+
+    // 同助记词重建：旧账本/token 已删，新签发 token 与旧交易不匹配。
+    const again = await login(0x6b);
+    expect(again.address).toBe(account.address);
+    const newToken = await ensureAppAccountToken(env, again.address, now + 1);
+    expect(newToken).not.toBe(token);
+
+    // 恢复购买（originalTransactionId）：真实服务端查不到属于新 token 的交易 → 409。
+    const emptySnapshot = snapshotFor(transaction, {
+      activeTransaction: null,
+      latestTransaction: null,
+      renewal: null,
+    });
+    await expect(
+      submitWithLookup(
+        { originalTransactionId: "route-odel6b" },
+        again.address,
+        transaction,
+        lookupFor(transaction, emptySnapshot),
+      ),
+    ).rejects.toMatchObject({ code: "membership_conflict", status: 409 });
+
+    // 恢复购买（transactionId）：旧交易的 appAccountToken 与新 token 不符 → 409。
+    const viaTransactionLookup: AppStoreLookup = {
+      fetchTransaction: async () => transaction,
+      fetchSubscriptionStatus: async () => emptySnapshot,
+    };
+    await expect(
+      submitWithLookup(
+        { transactionId: "route-del6b" },
+        again.address,
+        transaction,
+        viaTransactionLookup,
+      ),
+    ).rejects.toMatchObject({ code: "membership_conflict", status: 409 });
+
+    for (const table of [
+      "memberships",
+      "app_store_transactions",
+      "app_store_renewal_state",
+    ]) {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM ${table} WHERE address = ?`,
+      )
+        .bind(account.address)
+        .first<{ n: number }>();
+      expect(row?.n, table).toBe(0);
     }
   });
 

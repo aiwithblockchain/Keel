@@ -680,7 +680,41 @@ export function ChatScreen({
   }, []);
 
   // Local chat deletion from the list clears this page's in-memory drafts
-  // even when the page is mounted behind an inactive tab overlay.
+  // even when the page is mounted behind an inactive tab overlay. The
+  // revision/empty snapshot lets the shared cleanup clear only the draft that
+  // existed when deletion began.
+  const draftClearKeyRef = useRef("");
+  const draftClearRevisionRef = useRef(0);
+  const draftClearNonEmptyRef = useRef(false);
+  useEffect(() => {
+    const flowImage =
+      mediaFlow.phase === "preview" ||
+      mediaFlow.phase === "sending" ||
+      mediaFlow.phase === "failed"
+        ? mediaFlow.image?.path ?? ""
+        : "";
+    const key = [
+      draft,
+      heldVoice?.path ?? "",
+      recording ? "recording" : "",
+      recordStarting ? "starting" : "",
+      pickingImages ? "picking" : "",
+      mediaFlow.phase,
+      flowImage,
+    ].join("\u0000");
+    if (key !== draftClearKeyRef.current) {
+      draftClearKeyRef.current = key;
+      draftClearRevisionRef.current += 1;
+    }
+    draftClearNonEmptyRef.current =
+      draft.trim().length > 0 ||
+      heldVoice !== null ||
+      recording !== null ||
+      recordStarting ||
+      pickingImages ||
+      mediaFlow.phase !== "idle";
+  }, [draft, heldVoice, mediaFlow, pickingImages, recordStarting, recording]);
+
   useEffect(() => {
     return registerAddressDraftClearer(address, () => {
       const session = sessionRef.current;
@@ -706,7 +740,10 @@ export function ChatScreen({
         void session?.cancelRecording();
       }
       void session?.cancel();
-    });
+    }, () => ({
+      revision: draftClearRevisionRef.current,
+      nonEmpty: draftClearNonEmptyRef.current,
+    }));
   }, [address]);
 
   // A held voice draft may still be playing when the chat unmounts.

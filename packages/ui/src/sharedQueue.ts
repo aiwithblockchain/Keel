@@ -2,6 +2,7 @@ import type { MediaAdapter } from "./media.ts";
 import {
   SendQueue,
   type OutboxItem,
+  type SendQueueClearSnapshot,
   type SendQueueOptions,
 } from "./sendQueue.ts";
 import { isSessionInvalidated } from "./sessionState.ts";
@@ -21,7 +22,37 @@ let shared: SendQueue | null = null;
 const draftSources = new Set<() => boolean>();
 
 /** Mounted page draft clearers keyed by normalized peer address. */
-const peerDraftClearers = new Map<string, Set<() => void>>();
+const peerDraftClearers = new Map<string, Set<AddressDraftClearerEntry>>();
+
+/** Queue idle-cleanup holds for local deletes that have not settled yet. */
+const deleteCleanupIdleHolds = new WeakMap<AddressDeleteCleanup, () => void>();
+
+/** One-shot completion latch shared by finish and discard. */
+const completedDeleteCleanups = new WeakSet<AddressDeleteCleanup>();
+
+export interface AddressDraftClearState {
+  revision: number;
+  nonEmpty: boolean;
+}
+
+interface AddressDraftClearerEntry {
+  clearer: () => void;
+  serialize?: () => AddressDraftClearState;
+}
+
+interface AddressDeleteCleanupDraft {
+  entry: AddressDraftClearerEntry;
+  begin: AddressDraftClearState | null;
+}
+
+export interface AddressDeleteCleanup {
+  address: string;
+  key: string;
+  outbox: SendQueueClearSnapshot | null;
+  drafts: AddressDeleteCleanupDraft[];
+  /** Queue reset generation captured at begin; null when no queue existed. */
+  generation: number | null;
+}
 
 /** A soft lock's account read; awaited before any unlock comparison. */
 let lockCapture: Promise<string | null> | null = null;
@@ -36,7 +67,11 @@ function fanOut<T>(
     return;
   }
   for (const listener of [...set]) {
-    listener(value);
+    try {
+      listener(value);
+    } catch {
+      // One broken subscriber must not starve the others or queue internals.
+    }
   }
 }
 
@@ -86,7 +121,11 @@ export function getOutboxQueue(deps: OutboxQueueDeps): SendQueue {
       },
       onAllIdle: () => {
         for (const listener of [...idleListeners]) {
-          listener(undefined);
+          try {
+            listener(undefined);
+          } catch {
+            // Isolate idle subscribers from each other and from the queue.
+          }
         }
       },
     },
@@ -207,29 +246,171 @@ export function clearOutboxForAddress(address: string): void {
   if (!clearers) {
     return;
   }
-  for (const clearer of [...clearers]) {
+  for (const entry of [...clearers]) {
     try {
-      clearer();
+      entry.clearer();
     } catch {
       // A page that already unmounted must not block the other clearers.
     }
   }
 }
 
+/**
+ * Begins a local-delete cleanup: immediately stops this peer's outbox so
+ * waiting/failed work cannot race the kernel delete, and snapshots both the
+ * outbox and each mounted clearer's draft state for failure rollback or a
+ * guarded success clear.
+ */
+export function beginDeleteCleanupForAddress(
+  address: string,
+): AddressDeleteCleanup {
+  const key = address.toLowerCase();
+  // Hold the queue's idle cleanup before takeFor can empty it, so the swept
+  // media sources stay on disk until the local delete succeeds or restores.
+  const generation = shared ? shared.cleanupGeneration() : null;
+  const releaseIdle = shared?.holdIdleCleanup() ?? null;
+  try {
+    const outbox = shared ? shared.takeFor(address) : null;
+    const drafts: AddressDeleteCleanupDraft[] = [];
+    const clearers = peerDraftClearers.get(key);
+    if (clearers) {
+      for (const entry of [...clearers]) {
+        let begin: AddressDraftClearState | null = null;
+        if (entry.serialize) {
+          try {
+            begin = entry.serialize();
+          } catch {
+            begin = { revision: Number.NaN, nonEmpty: false };
+          }
+        }
+        drafts.push({ entry, begin });
+      }
+    }
+    const cleanup: AddressDeleteCleanup = {
+      address,
+      key,
+      outbox,
+      drafts,
+      generation,
+    };
+    if (releaseIdle) {
+      deleteCleanupIdleHolds.set(cleanup, releaseIdle);
+    }
+    return cleanup;
+  } catch (failure) {
+    releaseIdle?.();
+    throw failure;
+  }
+}
+
+/**
+ * Finishes a local-delete cleanup. Success clears only still-registered
+ * clearers whose begin-time draft was non-empty and unchanged; failure
+ * restores the outbox snapshot and leaves drafts untouched. The idle gate
+ * releases only after the restore or draft clear completes; repeated finish
+ * calls are no-ops. If the queue was reset since begin, only the hold is
+ * released (no restore, clear or draft changes).
+ */
+export function finishDeleteCleanupForAddress(
+  cleanup: AddressDeleteCleanup,
+  succeeded: boolean,
+): void {
+  if (completedDeleteCleanups.has(cleanup)) {
+    return;
+  }
+  completedDeleteCleanups.add(cleanup);
+  const releaseIdle = deleteCleanupIdleHolds.get(cleanup);
+  deleteCleanupIdleHolds.delete(cleanup);
+  const queueChanged =
+    cleanup.generation === null
+      ? shared !== null
+      : shared !== null &&
+        shared.cleanupGeneration() !== cleanup.generation;
+  if (queueChanged) {
+    // The queue was reset (logout/lock/wipe/new vault): behave like discard so
+    // old work never restores into or clears a different session.
+    releaseIdle?.();
+    return;
+  }
+  if (!succeeded) {
+    try {
+      if (cleanup.outbox) {
+        shared?.restoreSnapshot(cleanup.outbox);
+      }
+    } finally {
+      releaseIdle?.();
+    }
+    return;
+  }
+  try {
+    shared?.clearFor(cleanup.address);
+    const clearers = peerDraftClearers.get(cleanup.key);
+    if (clearers) {
+      for (const snapshot of cleanup.drafts) {
+        const { entry, begin } = snapshot;
+        if (!clearers.has(entry)) {
+          continue;
+        }
+        if (begin !== null && entry.serialize) {
+          if (!Number.isFinite(begin.revision) || !begin.nonEmpty) {
+            continue;
+          }
+          let current: AddressDraftClearState;
+          try {
+            current = entry.serialize();
+          } catch {
+            continue;
+          }
+          if (current.revision !== begin.revision || !current.nonEmpty) {
+            continue;
+          }
+        }
+        try {
+          entry.clearer();
+        } catch {
+          // A page that already unmounted must not block the other clearers.
+        }
+      }
+    }
+  } finally {
+    releaseIdle?.();
+  }
+}
+
+/**
+ * Releases a pending local-delete hold after an epoch change (logout/session
+ * invalidation) without restoring the old snapshot or clearing drafts. The
+ * queue was already reset by the epoch change, so restoring would leak old
+ * work into the next session.
+ */
+export function discardDeleteCleanupForAddress(
+  cleanup: AddressDeleteCleanup,
+): void {
+  if (completedDeleteCleanups.has(cleanup)) {
+    return;
+  }
+  completedDeleteCleanups.add(cleanup);
+  const releaseIdle = deleteCleanupIdleHolds.get(cleanup);
+  deleteCleanupIdleHolds.delete(cleanup);
+  releaseIdle?.();
+}
+
 /** Chat pages register their in-memory draft reset while mounted. */
 export function registerAddressDraftClearer(
   address: string,
   clearer: () => void,
+  serialize?: () => AddressDraftClearState,
 ): () => void {
   const key = address.toLowerCase();
   let set = peerDraftClearers.get(key);
   if (!set) {
-    set = new Set();
+    set = new Set<AddressDraftClearerEntry>();
     peerDraftClearers.set(key, set);
   }
-  set.add(clearer);
+  const entry: AddressDraftClearerEntry = { clearer, serialize };
+  set.add(entry);
   return () => {
-    set.delete(clearer);
+    set.delete(entry);
     if (set.size === 0) {
       peerDraftClearers.delete(key);
     }

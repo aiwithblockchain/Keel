@@ -94,6 +94,32 @@ class KeelVoiceRouteAudibilityTest {
     }
 
     @Test
+    fun stoppedMonitorDropsBackgroundDeviceAndLateObserverSamples() {
+        val gate = AudibilityMonitorGate()
+        assertFalse(gate.isMonitoring)
+        assertNull(gate.sample(true))
+
+        gate.start()
+        assertTrue(gate.isMonitoring)
+        assertEquals(true, gate.sample(true))
+        assertNull(gate.sample(true))
+
+        gate.stop()
+        assertFalse(gate.isMonitoring)
+        // Background external-device change and a late queued observer event.
+        assertNull(gate.sample(false))
+        assertNull(gate.sample(true))
+
+        gate.start()
+        assertTrue(gate.isMonitoring)
+        // Foreground resume re-emits the current truth even after stop.
+        assertEquals(false, gate.sample(false))
+        assertNull(gate.sample(false))
+        assertEquals(true, gate.sample(true))
+        assertNull(gate.sample(true))
+    }
+
+    @Test
     fun suspendedFiresOncePerActiveSessionAndNeverOnExplicitRelease() {
         var sessionActive = true
         assertTrue(shouldEmitSuspended(wasActive = sessionActive, emitSuspended = true))

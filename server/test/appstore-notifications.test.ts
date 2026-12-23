@@ -5,6 +5,7 @@
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { runAccountDeletionJobs } from "../src/account-delete-worker";
 import type { Env } from "../src/config";
 import {
   cleanupAppStoreNotifications,
@@ -400,6 +401,90 @@ describe("POST /v1/webhooks/appstore", () => {
     expect(response.status).toBe(200);
     expect(await notificationStatus(notificationId)).toBe("processed");
     expect((await readMembership(env, ADDRESS)).active).toBe(true);
+  });
+
+  it("returns 200 orphaned after real account deletion without resurrecting membership", async () => {
+    const chain = await createTestChain();
+    await insertAccountAndToken();
+    const firstId = crypto.randomUUID();
+    const first = await postWebhook(
+      testEnv(),
+      notificationPayload({ notificationId: firstId }),
+      chain,
+    );
+    expect(first.status).toBe(200);
+    expect(await notificationStatus(firstId)).toBe("processed");
+    expect((await readMembership(env, ADDRESS)).active).toBe(true);
+
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO deletion_jobs
+         (task_id, address, nonce, status, accepted_at, created_at, updated_at)
+       VALUES (?, ?, NULL, 'pending', ?, ?, ?)`,
+    )
+      .bind(crypto.randomUUID(), ADDRESS, now, now, now)
+      .run();
+    await runAccountDeletionJobs(env, now);
+    for (const table of [
+      "accounts",
+      "memberships",
+      "app_store_transactions",
+      "app_store_renewal_state",
+      "app_account_tokens",
+    ]) {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS count FROM ${table} WHERE address = ?`,
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>();
+      expect(row?.count, table).toBe(0);
+    }
+
+    // 带交易载荷的事件：appAccountToken 映射已随账号删除 → resolveAddress=null。
+    const txId = crypto.randomUUID();
+    const afterTransaction = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        notificationId: txId,
+        type: "DID_RENEW",
+        tx: transaction({ transactionId: "tx-after-delete" }),
+      }),
+      chain,
+    );
+    expect(afterTransaction.status).toBe(200);
+    expect(await afterTransaction.json()).toEqual({ received: true });
+    expect(await notificationStatus(txId)).toBe("orphaned");
+
+    // 仅续订元数据事件：账本归属查询为空 → resolveAddress=null。
+    const metaId = crypto.randomUUID();
+    const afterMetadata = await postWebhook(
+      testEnv(),
+      notificationPayload({
+        notificationId: metaId,
+        type: "DID_CHANGE_RENEWAL_STATUS",
+        tx: null,
+        renewal: renewalInfo({ originalTransactionId: "orig-1" }),
+      }),
+      chain,
+    );
+    expect(afterMetadata.status).toBe(200);
+    expect(await notificationStatus(metaId)).toBe("orphaned");
+
+    expect((await readMembership(env, ADDRESS)).active).toBe(false);
+    for (const table of [
+      "accounts",
+      "memberships",
+      "app_store_transactions",
+      "app_store_renewal_state",
+      "app_account_tokens",
+    ]) {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS count FROM ${table} WHERE address = ?`,
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>();
+      expect(row?.count, table).toBe(0);
+    }
   });
 
   it("orphans with zero writes when deletion starts after address resolution (transaction path)", async () => {

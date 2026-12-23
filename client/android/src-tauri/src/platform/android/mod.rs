@@ -211,6 +211,21 @@ impl AndroidPlatform {
         bridge::clear_clipboard()
     }
 
+    pub fn clear_delivered_notifications(
+        &self,
+        expected_generation: u64,
+    ) -> Result<bool, PlatformError> {
+        bridge::clear_delivered_notifications(expected_generation)
+    }
+
+    pub fn notification_clear_generation(&self) -> Result<u64, PlatformError> {
+        bridge::notification_clear_generation()
+    }
+
+    pub fn reset_notification_clear_generation(&self) -> Result<(), PlatformError> {
+        bridge::reset_notification_clear_generation()
+    }
+
     pub fn read_clipboard_text(&self) -> Result<Option<String>, PlatformError> {
         bridge::read_clipboard_text()
     }

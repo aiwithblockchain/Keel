@@ -50,9 +50,15 @@ import {
   type VoiceRouteFailureKey,
 } from "./voiceRouting.ts";
 
+/**
+ * Safe default used only when capabilities are missing, malformed or fail to
+ * transport. It used to report `desktop-web`; `tablet` is the fixed safe
+ * snapshot now. Both are speaker-only by behavior, so only the reported
+ * formFactor snapshot value changes.
+ */
 export const FALLBACK_VOICE_ROUTE_CAPABILITIES: VoiceRouteCapabilities = {
   supported: false,
-  formFactor: "desktop-web",
+  formFactor: "tablet",
   hasEarpiece: false,
   hasProximity: false,
   external: "none",
@@ -139,23 +145,29 @@ function normalizeCapabilities(
   platform: PlatformAdapter,
   raw: VoiceRouteCapabilities | null | undefined,
 ): VoiceRouteCapabilities {
-  if (!raw || typeof raw !== "object") {
+  // Only a malformed/transport-failed payload falls back to the safe default;
+  // a well-formed supported=false payload keeps the shell's real hardware,
+  // external-device and audibility fields.
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    typeof raw.supported !== "boolean" ||
+    !VALID_FORM_FACTORS.includes(raw.formFactor) ||
+    typeof raw.hasEarpiece !== "boolean" ||
+    typeof raw.hasProximity !== "boolean" ||
+    !VALID_EXTERNAL.includes(raw.external) ||
+    typeof raw.audible !== "boolean"
+  ) {
     return { ...FALLBACK_VOICE_ROUTE_CAPABILITIES };
   }
-  const formFactor = VALID_FORM_FACTORS.includes(raw.formFactor)
-    ? raw.formFactor
-    : "desktop-web";
-  const external = VALID_EXTERNAL.includes(raw.external)
-    ? raw.external
-    : "none";
   return {
     // Fail closed: without setVoiceRoute we cannot control the route.
-    supported: raw.supported === true && typeof platform.setVoiceRoute === "function",
-    formFactor,
-    hasEarpiece: raw.hasEarpiece === true,
-    hasProximity: raw.hasProximity === true,
-    external,
-    audible: typeof raw.audible === "boolean" ? raw.audible : true,
+    supported: raw.supported && typeof platform.setVoiceRoute === "function",
+    formFactor: raw.formFactor,
+    hasEarpiece: raw.hasEarpiece,
+    hasProximity: raw.hasProximity,
+    external: raw.external,
+    audible: raw.audible,
   };
 }
 

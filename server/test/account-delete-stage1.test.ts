@@ -1319,6 +1319,48 @@ describe("worker R2 batching, ordering and residual retry", () => {
     expect((await jobRow(taskId))?.status).toBe("done");
     expect(await count("access_tokens WHERE address = ?", address)).toBe(0);
   });
+
+  it("sweeps and flags late refresh_tokens and accounts rows written after the final sweep", async () => {
+    const address = "kl1residualauth";
+    const now = Date.now();
+    const taskId = await insertJob(address, { acceptedAt: now, updatedAt: now });
+    let deleteAccountsCalls = 0;
+    const racing = withDbRunHook(
+      env,
+      (sql) => sql === "DELETE FROM accounts WHERE address = ?",
+      async (inner) => {
+        const result = await inner();
+        deleteAccountsCalls += 1;
+        if (deleteAccountsCalls === 2) {
+          await env.DB.prepare(
+            "INSERT INTO accounts (address, updated_at) VALUES (?, ?)",
+          )
+            .bind(address, now)
+            .run();
+          await env.DB.prepare(
+            `INSERT INTO refresh_tokens
+               (token_hash, family_id, address, issued_at, expires_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+            .bind("residual-refresh-hash", "residual-family", address, now, now + 60_000)
+            .run();
+        }
+        return result;
+      },
+    );
+    await runAccountDeletionJobs(racing, now);
+    const failed = await jobRow(taskId);
+    expect(failed?.status).toBe("pending");
+    expect(failed?.attempts).toBe(1);
+    expect(failed?.last_error).toContain("account delete residual");
+    expect(failed?.last_error).toContain("accounts");
+    expect(failed?.last_error).toContain("refresh_tokens");
+
+    await runAccountDeletionJobs(env, now + 5 * 60_000);
+    expect((await jobRow(taskId))?.status).toBe("done");
+    expect(await count("accounts WHERE address = ?", address)).toBe(0);
+    expect(await count("refresh_tokens WHERE address = ?", address)).toBe(0);
+  });
 });
 
 

@@ -117,7 +117,7 @@ mod imp {
         let active = UIApplication::sharedApplication(_mtm).applicationState()
             == UIApplicationState::Active;
         if let Some(state) = app.try_state::<CoreState>() {
-            state.sync_native_initial_state(active);
+            state.handle_native_active_snapshot(active);
             // Emit the current authoritative state too: if the delayed install
             // block runs after the WebView attached its listeners, its snapshot
             // must still reach them; if it runs before, `app_state_get` replay

@@ -247,6 +247,65 @@ pub fn clear_clipboard() -> Result<(), PlatformError> {
     })
 }
 
+/// Clears all delivered notifications posted by this app. Kotlin rechecks
+/// foreground and the expected shell generation under one serial gate before
+/// cancelAll and returns false on any failure; a JNI error clears the pending
+/// exception and fails closed. No notification content is read.
+pub fn clear_delivered_notifications(expected_generation: u64) -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let result: Result<bool, PlatformError> = (|| {
+            let class = platform_class(env, &context)?;
+            env.call_static_method(
+                &class,
+                "clearDeliveredNotifications",
+                "(Landroid/content/Context;J)Z",
+                &[
+                    JValue::Object(&context),
+                    JValue::Long(expected_generation as i64),
+                ],
+            )
+            .and_then(|value| value.z())
+            .map_err(|_| jni_failure())
+        })();
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result
+    })
+}
+
+/// Reads the shell notification-clear generation captured before eligibility.
+pub fn notification_clear_generation() -> Result<u64, PlatformError> {
+    with_env(|env, context| {
+        let result: Result<u64, PlatformError> = (|| {
+            let class = platform_class(env, &context)?;
+            env.call_static_method(&class, "notificationClearGeneration", "()J", &[])
+                .and_then(|value| value.j())
+                .map(|value| value as u64)
+                .map_err(|_| jni_failure())
+        })();
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result
+    })
+}
+
+/// Advances the shell generation on every core reset (background/lock/
+/// invalidation/erase/duress/logout), serialized with cancelAll in Kotlin.
+pub fn reset_notification_clear_generation() -> Result<(), PlatformError> {
+    with_env(|env, context| {
+        let result: Result<(), PlatformError> = (|| {
+            let class = platform_class(env, &context)?;
+            call_static_void(env, &class, "resetNotificationClearGeneration", "()V", &[])
+        })();
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result
+    })
+}
+
 pub fn read_clipboard_text() -> Result<Option<String>, PlatformError> {
     with_env(|env, context| {
         let class = platform_class(env, &context)?;
@@ -498,6 +557,39 @@ fn push_consume_pending(method: &str) -> bool {
         Ok(result.unwrap_or(false))
     })
     .unwrap_or(false)
+}
+
+/// Consumes Kotlin's cold-start pending wake. `None` means no wake; an empty
+/// or malformed id becomes a wake without a hint.
+fn push_consume_pending_wake() -> Option<String> {
+    with_env(|env, context| {
+        let result: Result<Option<String>, PlatformError> = (|| {
+            let class = push_class(env, &context)?;
+            let value = env
+                .call_static_method(
+                    &class,
+                    "consumePendingWake",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(&context)],
+                )
+                .map_err(|_| jni_failure())?;
+            let object = value.l().map_err(|_| jni_failure())?;
+            if object.is_null() {
+                return Ok(None);
+            }
+            let text: String = env
+                .get_string(&JString::from(object))
+                .map_err(|_| jni_failure())?
+                .into();
+            Ok(Some(text))
+        })();
+        if result.is_err() {
+            let _ = env.exception_clear();
+        }
+        result
+    })
+    .ok()
+    .flatten()
 }
 
 pub(crate) fn camera_permission() -> Result<String, PlatformError> {
@@ -906,6 +998,7 @@ pub(crate) fn request_initial_lifecycle_replay() -> Result<(), PlatformError> {
 struct PushBridge {
     state: Option<crate::core::CoreState>,
     pending_wake: bool,
+    pending_wake_message_id: Option<String>,
     pending_token_refresh: bool,
 }
 
@@ -920,6 +1013,7 @@ fn push_bridge() -> MutexGuard<'static, PushBridge> {
             Mutex::new(PushBridge {
                 state: None,
                 pending_wake: false,
+                pending_wake_message_id: None,
                 pending_token_refresh: false,
             })
         })
@@ -930,18 +1024,22 @@ fn push_bridge() -> MutexGuard<'static, PushBridge> {
     }
 }
 
-fn enqueue_push_wake() {
+fn enqueue_push_wake(message_id: Option<String>) {
+    let message_id = crate::core::normalize_push_message_id(message_id);
     let state = {
         let mut bridge = push_bridge();
         if bridge.state.is_some() {
             bridge.state.clone()
         } else {
             bridge.pending_wake = true;
+            if message_id.is_some() {
+                bridge.pending_wake_message_id = message_id.clone();
+            }
             None
         }
     };
     if let Some(state) = state {
-        state.on_native_push_wake();
+        state.on_native_push_wake(message_id);
     }
 }
 
@@ -964,23 +1062,24 @@ fn enqueue_push_token_refresh() {
 /// in-process buffer and Kotlin's private fallback flags (when a background
 /// service called JNI before the library was loaded).
 pub(crate) fn attach_push(state: crate::core::CoreState) {
-    let (pending_wake, pending_token_refresh) = {
+    let (pending_wake, pending_wake_message_id, pending_token_refresh) = {
         let mut bridge = push_bridge();
         if bridge.state.is_none() {
             bridge.state = Some(state.clone());
         }
         let pending_wake = std::mem::take(&mut bridge.pending_wake);
+        let pending_wake_message_id = std::mem::take(&mut bridge.pending_wake_message_id);
         let pending_token_refresh = std::mem::take(&mut bridge.pending_token_refresh);
-        (pending_wake, pending_token_refresh)
+        (pending_wake, pending_wake_message_id, pending_token_refresh)
     };
     if pending_wake {
-        state.on_native_push_wake();
+        state.on_native_push_wake(pending_wake_message_id);
     }
     if pending_token_refresh {
         state.on_native_push_token_refreshed();
     }
-    if push_consume_pending("consumePendingWake") {
-        state.on_native_push_wake();
+    if let Some(raw) = push_consume_pending_wake() {
+        state.on_native_push_wake(crate::core::normalize_push_mid(&raw));
     }
     if push_consume_pending("consumePendingTokenRefresh") {
         state.on_native_push_token_refreshed();
@@ -997,14 +1096,23 @@ pub extern "system" fn Java_com_huaxia_keel_KeelPush_nativePushTokenRefreshed(
     enqueue_push_token_refresh();
 }
 
-// Called by Kotlin from MainActivity on a notification click. Emits the empty
-// `push-wake` payload once the core/UI is ready (buffered for cold start).
+// Called by Kotlin from MainActivity on a notification click. The optional
+// `mid` is a canonical 22-char message id or empty; it emits `push-wake` with
+// an optional messageId once the core/UI is ready (buffered for cold start).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_huaxia_keel_KeelPush_nativePushWake(
-    _env: jni::JNIEnv<'_>,
+    mut env: jni::JNIEnv<'_>,
     _this: JObject<'_>,
+    mid: JString<'_>,
 ) {
-    enqueue_push_wake();
+    let raw = match env.get_string(&mid) {
+        Ok(text) => String::from(text),
+        Err(_) => {
+            let _ = env.exception_clear();
+            String::new()
+        }
+    };
+    enqueue_push_wake(crate::core::normalize_push_mid(&raw));
 }
 
 // Called by Kotlin on the main thread from the live Activity's

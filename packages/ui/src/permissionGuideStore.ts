@@ -73,8 +73,9 @@ function cloneMarker(marker: PermissionGuideMarker): PermissionGuideMarker {
 /**
  * Per-address onboarding permission setup marker. Local storage failures
  * degrade silently to an in-process marker (except an explicit clear, which
- * also suppresses stale storage for this process). Corruption or malformed
- * fields read as no marker; the next write overwrites the key.
+ * also suppresses stale storage for this process). Healthy storage that is
+ * missing or corrupt reads as no marker (fail-closed); the next write
+ * overwrites the key.
  */
 export function createPermissionGuideStore(
   storage: PermissionGuideStorage | null | (() => PermissionGuideStorage | null) =
@@ -128,9 +129,10 @@ export function createPermissionGuideStore(
       memory = parsed;
       return cloneMarker(parsed);
     }
-    // A missing or corrupt record is no marker unless this process already
-    // holds a marker from a write that could not reach storage.
-    return memory === null ? null : cloneMarker(memory);
+    // Healthy storage is authoritative: a missing or corrupt record never
+    // falls back to an in-process marker.
+    memory = null;
+    return null;
   }
 
   return {

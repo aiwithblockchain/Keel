@@ -29,6 +29,7 @@ export const REQUIRED_CORE_MEMBERS = [
   "membershipStatus",
   "membershipAppAccountToken",
   "membershipSubmitAppstore",
+  "messagePeerGet",
 ] as const;
 
 export type RequiredCoreMember = (typeof REQUIRED_CORE_MEMBERS)[number];

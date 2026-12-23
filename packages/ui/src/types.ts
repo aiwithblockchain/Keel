@@ -29,6 +29,8 @@ import type {
   MessageAckResponse,
   MessageListRequest,
   MessageListResponse,
+  MessagePeerGetRequest,
+  MessagePeerGetResponse,
   MessageRetryRequest,
   MessageRetryResponse,
   MessageSendRequest,
@@ -281,6 +283,13 @@ export interface VaultCoreClient extends CoreClient {
 
   /** CH-02 message reads and writes; the core owns ids and client-id dedupe. */
   messageList(request: MessageListRequest): Promise<MessageListResponse>;
+  /**
+   * Read-only push deeplink lookup: message id -> peer/relationship. Optional
+   * until a shell exposes the command; the UI falls back to Chats when absent.
+   */
+  messagePeerGet?(
+    request: MessagePeerGetRequest,
+  ): Promise<MessagePeerGetResponse>;
   messageSend(request: MessageSendRequest): Promise<MessageSendResponse>;
   messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;

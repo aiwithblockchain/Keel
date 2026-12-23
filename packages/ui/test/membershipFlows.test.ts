@@ -3119,6 +3119,101 @@ test("auto-origin lastError remnants never pre-show while manual-origin conflict
   t.mock.timers.reset();
 });
 
+test("slow pending summary releases flow ownership without clobbering a newer flow", async () => {
+  for (const mode of ["purchase", "restore"] as const) {
+    let slow = false;
+    let slowCalls = 0;
+    let slowRequested!: () => void;
+    const slowRequestedPromise = new Promise<void>((resolve) => {
+      slowRequested = resolve;
+    });
+    let resolveSlowSummary!: (summary: PendingMembershipSummary) => void;
+    const slowSummary = new Promise<PendingMembershipSummary>((resolve) => {
+      resolveSlowSummary = resolve;
+    });
+    let submits = 0;
+    let resolveSecondSubmit!: (status: MembershipStatus) => void;
+    const harness = makeHarness({
+      status: async () => freeStatus(),
+      adapter: {
+        restore: async () => ({
+          transactionIds: [],
+          originalTransactionIds: ["orig-slow"],
+        }),
+      },
+      pending: () => {
+        if (!slow) {
+          return Promise.resolve({ pending: false, count: 0 });
+        }
+        slowCalls += 1;
+        if (slowCalls === 1) {
+          slowRequested();
+          return slowSummary;
+        }
+        return Promise.resolve({ pending: false, count: 0 });
+      },
+      submit: () => {
+        submits += 1;
+        if (submits === 1) {
+          slow = true;
+          return Promise.reject({ code: "VAULT_LOCKED" });
+        }
+        return new Promise<MembershipStatus>((resolve) => {
+          resolveSecondSubmit = resolve;
+        });
+      },
+    });
+    await harness.controller.refreshNow();
+    await flush();
+    const first =
+      mode === "purchase"
+        ? harness.controller.purchase("annual")
+        : harness.controller.restore();
+    await slowRequestedPromise;
+    await flush();
+    assert.equal(harness.store.operation?.phase, "CONFIRMING", mode);
+    assert.equal(
+      harness.controller.shouldSkipAutoDrainTransaction("tx-1"),
+      false,
+      `${mode}: slow summary does not hold the flow gate`,
+    );
+
+    harness.controller.syncSession({ loggedIn: true, address: "kl1accountb" });
+    await flush();
+    await harness.controller.refreshNow();
+    await flush();
+    const second =
+      mode === "purchase"
+        ? harness.controller.purchase("annual")
+        : harness.controller.restore();
+    for (let i = 0; i < 20 && submits < 2; i += 1) {
+      await flush();
+    }
+    assert.equal(submits, 2, `${mode}: second flow reached StoreKit`);
+    assert.equal(
+      harness.controller.shouldSkipAutoDrainTransaction("tx-2"),
+      true,
+      `${mode}: second flow owns the gate`,
+    );
+    resolveSlowSummary({ pending: false, count: 0 });
+    await first;
+    assert.equal(
+      harness.controller.shouldSkipAutoDrainTransaction("tx-2"),
+      true,
+      `${mode}: stale finally must not clear the newer flow`,
+    );
+    resolveSecondSubmit(activeStatus());
+    await second;
+    await flush();
+    assert.equal(
+      harness.controller.shouldSkipAutoDrainTransaction("tx-2"),
+      false,
+      `${mode}: newer flow releases its own ownership`,
+    );
+    harness.controller.stop();
+  }
+});
+
 test("manual purchase and restore block auto-drain claiming transactions until the flow ends", async () => {
   let resolveSubmit: ((status: MembershipStatus) => void) | undefined;
   let submits = 0;

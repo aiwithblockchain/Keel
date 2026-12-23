@@ -57,6 +57,38 @@ test("absence check flags a member the client actually implements", () => {
   assert.throws(() => assertAbsent(implemented, ["networkProbe"]), /networkProbe/);
 });
 
+test("messagePeerGet forwards the request to message_peer_get", async () => {
+  const globals = globalThis as unknown as { window?: unknown };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          calls.push({ cmd, args });
+          return { address: "peer", relation: "accepted" };
+        },
+      },
+    },
+  });
+  try {
+    const client = createAndroidCoreClient();
+    const request = { messageId: "QkJCQkJCQkJCQkJCQkJCQg" };
+    assert.deepEqual(await client.messagePeerGet(request), {
+      address: "peer",
+      relation: "accepted",
+    });
+    assert.deepEqual(calls, [{ cmd: "message_peer_get", args: { request } }]);
+  } finally {
+    if (previousDescriptor) {
+      Object.defineProperty(globalThis, "window", previousDescriptor);
+    } else {
+      delete globals.window;
+    }
+  }
+});
+
 test("the Android shell asserts every optional member it implements", () => {
   // The list is the shell's actual support, not the contract's optionals.
   assert.deepEqual([...REQUIRED_CORE_MEMBERS], [
@@ -79,6 +111,7 @@ test("the Android shell asserts every optional member it implements", () => {
     "membershipStatus",
     "membershipAppAccountToken",
     "membershipSubmitAppstore",
+    "messagePeerGet",
   ]);
 
   const complete = Object.fromEntries(

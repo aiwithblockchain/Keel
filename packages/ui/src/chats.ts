@@ -597,6 +597,17 @@ export type ConversationListPhase =
   | "empty";
 
 /**
+ * Failed row actions restore the folded group's expanded state only when the
+ * row belonged to that group when the expansion was captured.
+ */
+export function shouldRestoreFoldExpansion(
+  wasExpanded: boolean,
+  conversation: Pick<ConversationSummary, "relation" | "pinned" | "folded">,
+): boolean {
+  return wasExpanded && conversationGroup(conversation) === "folded";
+}
+
+/**
  * Keeps the list phase aligned with the row count after optimistic deletion
  * and failure rollback. Loader-owned phases stay untouched.
  */

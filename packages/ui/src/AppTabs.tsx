@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
-import type { PlatformAdapter, Relation, VaultStatus } from "@keel/contracts";
+import type {
+  MessagePeerGetResponse,
+  PlatformAdapter,
+  Relation,
+  VaultStatus,
+} from "@keel/contracts";
 
 import {
   TAB_IDS,
@@ -38,6 +43,24 @@ import { SettingsScreen } from "./SettingsScreen.tsx";
 import { useSessionView } from "./sessionState.ts";
 import type { Strings } from "./i18n.ts";
 import type { PushPromptController } from "./pushPrompt.ts";
+import {
+  disposePushLookup,
+  expirePushTargetFallback,
+  initialPushLookupState,
+  isPushMessageReceivedForTarget,
+  pushLookupTimeoutDelayMs,
+  pushTargetExpiryDelayMs,
+  requestPushRetryNow,
+  resolvePushLookup,
+  retryPushLookup,
+  startPushLookup,
+  syncPushLookupTarget,
+  timeoutPushLookup,
+  type PendingPushTarget,
+  type PushLookupAction,
+  type PushLookupState,
+  type PushLookupTransition,
+} from "./pushTarget.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { lockVault } from "./vaultLock.ts";
 
@@ -120,6 +143,9 @@ export function AppTabs({
   addressFocusRequest,
   vaultInteractive = false,
   pushPrompt = null,
+  pendingPushTarget = null,
+  onPendingPushTargetHandled,
+  onAuthFailed,
   modalOpen = false,
   onMainSurfaceChange,
   onEdgeSwipeRouteChange,
@@ -147,6 +173,10 @@ export function AppTabs({
   vaultInteractive?: boolean;
   /** Shared D31 push controls; null keeps the legacy notifications page. */
   pushPrompt?: PushPromptController | null;
+  /** Latest notification-target message hint held by KeelApp. */
+  pendingPushTarget?: PendingPushTarget | null;
+  onPendingPushTargetHandled?: (nonce: number) => void;
+  onAuthFailed?: () => void;
   /** A root-level modal owns the screen; tab panels are inert. */
   modalOpen?: boolean;
   /** Chats tab root is visible with no blocking page; strong prompt gate. */
@@ -288,6 +318,7 @@ export function AppTabs({
     }
   }, [activeChatSourceKey, tabs.active]);
   const [chatsSurfaceReady, setChatsSurfaceReady] = useState(false);
+  const [chatsListReady, setChatsListReady] = useState(false);
   const chatsRootActive =
     tabs.active === "chats" &&
     atTabRoot(tabs) &&
@@ -302,6 +333,319 @@ export function AppTabs({
   useEffect(
     () => () => {
       onMainSurfaceChangeRef.current?.(false);
+    },
+    [],
+  );
+
+  const [pushFallbackRefreshTick, setPushFallbackRefreshTick] = useState(0);
+  const pushLookupStateRef = useRef<PushLookupState>(initialPushLookupState());
+  const pushLookupTimerRef = useRef<{
+    nonce: number;
+    epoch: number;
+    kind: "timeout" | "retry";
+    dueAt: number | null;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+  const pendingPushTargetRef = useRef(pendingPushTarget);
+  pendingPushTargetRef.current = pendingPushTarget;
+  const onPendingPushTargetHandledRef = useRef(onPendingPushTargetHandled);
+  onPendingPushTargetHandledRef.current = onPendingPushTargetHandled;
+  const vaultInteractiveRef = useRef(vaultInteractive);
+  vaultInteractiveRef.current = vaultInteractive;
+
+  function getMessagePeerGet() {
+    return core.messagePeerGet;
+  }
+
+  function clearPushLookupTimer(): void {
+    const entry = pushLookupTimerRef.current;
+    if (entry === null) {
+      return;
+    }
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer);
+    }
+    pushLookupTimerRef.current = null;
+  }
+
+  function applyPushLookupState(next: PushLookupState): void {
+    const current = pushLookupStateRef.current;
+    if (next === current) {
+      return;
+    }
+    pushLookupStateRef.current = next;
+    const entry = pushLookupTimerRef.current;
+    if (entry === null) {
+      return;
+    }
+    if (entry.kind === "timeout") {
+      if (
+        next.lookup === null ||
+        next.lookup.nonce !== entry.nonce ||
+        next.lookup.epoch !== entry.epoch
+      ) {
+        clearPushLookupTimer();
+      }
+      return;
+    }
+    if (
+      next.retry === null ||
+      next.retry.nonce !== entry.nonce ||
+      next.retry.epoch !== entry.epoch ||
+      next.retry.dueAt !== entry.dueAt
+    ) {
+      clearPushLookupTimer();
+    }
+  }
+
+  function performPushFallback(nonce: number): void {
+    setAccountEntry(null);
+    setMembershipEntry(null);
+    setTabs((current) => resetStack(activateTab(current, "chats"), "chats"));
+    setPushFallbackRefreshTick((tick) => tick + 1);
+    onPendingPushTargetHandledRef.current?.(nonce);
+  }
+
+  function applyPushLookupTransition(transition: PushLookupTransition): void {
+    applyPushLookupState(transition.state);
+    const action = transition.action;
+    if (action.kind === "open") {
+      setAccountEntry(null);
+      setMembershipEntry(null);
+      openChat(action.address, {
+        relation: action.relation,
+        messageId: action.messageId,
+        resetChatsStack: true,
+      });
+      onPendingPushTargetHandledRef.current?.(action.nonce);
+    } else if (action.kind === "fallback") {
+      performPushFallback(action.nonce);
+    } else if (action.kind === "lookup") {
+      issuePushLookup(action);
+    } else if (action.kind === "retry") {
+      schedulePushLookupRetry(action);
+    }
+  }
+
+  function schedulePushLookupRetry(
+    action: Extract<PushLookupAction, { kind: "retry" }>,
+  ): void {
+    const entry: {
+      nonce: number;
+      epoch: number;
+      kind: "retry";
+      dueAt: number;
+      timer: ReturnType<typeof setTimeout> | null;
+    } = {
+      nonce: action.nonce,
+      epoch: action.epoch,
+      kind: "retry",
+      dueAt: action.dueAt,
+      timer: null,
+    };
+    entry.timer = setTimeout(() => {
+      if (pushLookupTimerRef.current !== entry) {
+        return;
+      }
+      pushLookupTimerRef.current = null;
+      const retried = retryPushLookup(pushLookupStateRef.current, {
+        nonce: entry.nonce,
+        epoch: entry.epoch,
+        activeTargetNonce: pendingPushTargetRef.current?.nonce ?? null,
+        vaultInteractive: vaultInteractiveRef.current,
+        lookupAvailable: typeof getMessagePeerGet() === "function",
+        now: Date.now(),
+      });
+      applyPushLookupTransition(retried);
+    }, action.delayMs);
+    pushLookupTimerRef.current = entry;
+  }
+
+  function issuePushLookup(
+    action: Extract<PushLookupAction, { kind: "lookup" }>,
+  ): void {
+    const lookup = getMessagePeerGet();
+    if (typeof lookup !== "function") {
+      const failed = resolvePushLookup(pushLookupStateRef.current, {
+        nonce: action.nonce,
+        epoch: action.epoch,
+        failed: true,
+        activeTargetNonce: pendingPushTargetRef.current?.nonce ?? null,
+        vaultInteractive: vaultInteractiveRef.current,
+        now: Date.now(),
+      });
+      applyPushLookupTransition(failed);
+      return;
+    }
+    const entry: {
+      nonce: number;
+      epoch: number;
+      kind: "timeout";
+      dueAt: null;
+      timer: ReturnType<typeof setTimeout> | null;
+    } = {
+      nonce: action.nonce,
+      epoch: action.epoch,
+      kind: "timeout",
+      dueAt: null,
+      timer: null,
+    };
+    entry.timer = setTimeout(() => {
+      if (pushLookupTimerRef.current !== entry) {
+        return;
+      }
+      pushLookupTimerRef.current = null;
+      const timedOut = timeoutPushLookup(pushLookupStateRef.current, {
+        nonce: entry.nonce,
+        epoch: entry.epoch,
+        activeTargetNonce: pendingPushTargetRef.current?.nonce ?? null,
+        vaultInteractive: vaultInteractiveRef.current,
+      });
+      applyPushLookupTransition(timedOut);
+    }, pushLookupTimeoutDelayMs(pushLookupStateRef.current, Date.now()));
+    pushLookupTimerRef.current = entry;
+    let promise: Promise<MessagePeerGetResponse>;
+    try {
+      promise = lookup.call(core, { messageId: action.messageId });
+    } catch {
+      if (pushLookupTimerRef.current === entry) {
+        clearPushLookupTimer();
+      }
+      const failed = resolvePushLookup(pushLookupStateRef.current, {
+        nonce: entry.nonce,
+        epoch: entry.epoch,
+        failed: true,
+        activeTargetNonce: pendingPushTargetRef.current?.nonce ?? null,
+        vaultInteractive: vaultInteractiveRef.current,
+        now: Date.now(),
+      });
+      applyPushLookupTransition(failed);
+      return;
+    }
+    void Promise.resolve(promise).then(
+      (response) => {
+        if (pushLookupTimerRef.current !== entry) {
+          return;
+        }
+        clearPushLookupTimer();
+        const resolved = resolvePushLookup(pushLookupStateRef.current, {
+          nonce: entry.nonce,
+          epoch: entry.epoch,
+          response,
+          failed: false,
+          activeTargetNonce: pendingPushTargetRef.current?.nonce ?? null,
+          vaultInteractive: vaultInteractiveRef.current,
+          now: Date.now(),
+        });
+        applyPushLookupTransition(resolved);
+      },
+      () => {
+        if (pushLookupTimerRef.current !== entry) {
+          return;
+        }
+        clearPushLookupTimer();
+        const failed = resolvePushLookup(pushLookupStateRef.current, {
+          nonce: entry.nonce,
+          epoch: entry.epoch,
+          failed: true,
+          activeTargetNonce: pendingPushTargetRef.current?.nonce ?? null,
+          vaultInteractive: vaultInteractiveRef.current,
+          now: Date.now(),
+        });
+        applyPushLookupTransition(failed);
+      },
+    );
+  }
+
+  function beginPushLookup(target: PendingPushTarget): void {
+    const transition = startPushLookup(pushLookupStateRef.current, {
+      target,
+      ready: true,
+      vaultInteractive: vaultInteractiveRef.current,
+      lookupAvailable: typeof getMessagePeerGet() === "function",
+      now: Date.now(),
+    });
+    applyPushLookupTransition(transition);
+  }
+
+  // Target changes/clears invalidate in-flight lookup results by epoch/nonce.
+  useEffect(() => {
+    const nonce = pendingPushTarget?.nonce ?? null;
+    applyPushLookupState(
+      syncPushLookupTarget(pushLookupStateRef.current, nonce),
+    );
+  }, [pendingPushTarget?.nonce]);
+
+  // Expire an unconsumed target through the fallback path so Chats refreshes
+  // even when the query never ran or the list was not ready.
+  useEffect(() => {
+    const target = pendingPushTarget;
+    if (!target) {
+      return undefined;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      const current = pendingPushTargetRef.current;
+      if (!current || current.nonce !== target.nonce) {
+        return;
+      }
+      const now = Date.now();
+      const transition = expirePushTargetFallback(pushLookupStateRef.current, {
+        target: current,
+        now,
+      });
+      if (transition.action.kind === "fallback") {
+        applyPushLookupTransition(transition);
+        return;
+      }
+      timer = setTimeout(
+        arm,
+        Math.max(1, pushTargetExpiryDelayMs(current, now)),
+      );
+    };
+    arm();
+    return () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }, [pendingPushTarget]);
+
+  // Consume once the Chats list is ready, even while another tab or chat is
+  // active; the resulting open/fallback routes through Chats itself.
+  useEffect(() => {
+    if (!pendingPushTarget || !chatsListReady) {
+      return;
+    }
+    beginPushLookup(pendingPushTarget);
+  }, [chatsListReady, core, pendingPushTarget]);
+
+  // A matching persisted-message event retries the local lookup immediately
+  // without resetting the wait window; mismatches and terminal targets ignore.
+  useEffect(() => {
+    return core.subscribeUiEvent("message-received", (payload) => {
+      const target = pendingPushTargetRef.current;
+      if (
+        target === null ||
+        !isPushMessageReceivedForTarget(target, payload)
+      ) {
+        return;
+      }
+      const transition = requestPushRetryNow(pushLookupStateRef.current, {
+        nonce: target.nonce,
+        activeTargetNonce: target.nonce,
+        vaultInteractive: vaultInteractiveRef.current,
+        lookupAvailable: typeof getMessagePeerGet() === "function",
+        now: Date.now(),
+      });
+      applyPushLookupTransition(transition);
+    });
+  }, [core]);
+
+  useEffect(
+    () => () => {
+      pushLookupStateRef.current = disposePushLookup(pushLookupStateRef.current);
+      clearPushLookupTimer();
     },
     [],
   );
@@ -613,10 +957,13 @@ export function AppTabs({
               onShareAddress={() => openShareAddress()}
               onCountsChange={setChatsUnread}
               readTick={readTick}
+              refreshTick={pushFallbackRefreshTick}
               toast={listToast}
               blockedAddress={blockedPeer}
               surfaceActive={chatsRootActive}
               onSurfaceReady={setChatsSurfaceReady}
+              onListReady={setChatsListReady}
+              onAuthFailed={onAuthFailed}
             />
           ) : null}
           {tab === "settings" ? (

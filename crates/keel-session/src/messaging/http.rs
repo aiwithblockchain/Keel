@@ -113,10 +113,9 @@ async fn request_json_with(
         Ok(response) => response,
         Err(error) => {
             if track_membership {
-                keel_core::log::write(format_args!(
-                    "keel-ios: iap stage=http_status status=0 code={}",
-                    transport_error_class(&error)
-                ));
+                let line =
+                    iap_status_log_line(client_platform(), 0, Some(transport_error_class(&error)));
+                keel_core::log::write(format_args!("{line}"));
             }
             return Err(error);
         }
@@ -124,11 +123,9 @@ async fn request_json_with(
     if !(200..=299).contains(&response.status) {
         let (code, body_retry_after) = error_details(&response.body);
         if track_membership {
-            keel_core::log::write(format_args!(
-                "keel-ios: iap stage=http_status status={} code={}",
-                response.status,
-                logged_error_code(response.status, code.as_deref())
-            ));
+            let code_label = logged_error_code(response.status, code.as_deref());
+            let line = iap_status_log_line(client_platform(), response.status, Some(code_label));
+            keel_core::log::write(format_args!("{line}"));
         }
         return Err(TransportError::Server {
             status: response.status,
@@ -137,10 +134,8 @@ async fn request_json_with(
         });
     }
     if track_membership {
-        keel_core::log::write(format_args!(
-            "keel-ios: iap stage=http_status status={}",
-            response.status
-        ));
+        let line = iap_status_log_line(client_platform(), response.status, None);
+        keel_core::log::write(format_args!("{line}"));
     }
     Ok(response.body)
 }
@@ -150,6 +145,15 @@ async fn request_json_with(
 fn is_membership_appstore_url(url: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or("");
     path.ends_with("/v1/membership/appstore")
+}
+
+fn iap_status_log_line(platform: &str, status: u16, code: Option<&str>) -> String {
+    match code {
+        Some(code) => {
+            format!("keel-{platform}: iap stage=http_status status={status} code={code}")
+        }
+        None => format!("keel-{platform}: iap stage=http_status status={status}"),
+    }
 }
 
 /// Whitelisted error-code label mirroring the contract mapping; unknown codes
@@ -559,5 +563,36 @@ mod tests {
         assert_eq!(logged_error_code(429, None), "RATE_LIMITED");
         assert_eq!(transport_error_class(&TransportError::Offline), "offline");
         assert_eq!(transport_error_class(&TransportError::Protocol), "protocol");
+    }
+
+    #[test]
+    fn iap_http_status_line_keeps_ios_format_and_follows_platform() {
+        assert_eq!(
+            iap_status_log_line("ios", 0, Some("offline")),
+            "keel-ios: iap stage=http_status status=0 code=offline"
+        );
+        assert_eq!(
+            iap_status_log_line("ios", 400, Some("INVALID_INPUT")),
+            "keel-ios: iap stage=http_status status=400 code=INVALID_INPUT"
+        );
+        assert_eq!(
+            iap_status_log_line("ios", 200, None),
+            "keel-ios: iap stage=http_status status=200"
+        );
+        assert_eq!(
+            iap_status_log_line("android", 503, Some("APPSTORE_UNAVAILABLE")),
+            "keel-android: iap stage=http_status status=503 code=APPSTORE_UNAVAILABLE"
+        );
+        assert_eq!(
+            iap_status_log_line("desktop", 200, None),
+            "keel-desktop: iap stage=http_status status=200"
+        );
+        assert_eq!(
+            iap_status_log_line(client_platform(), 200, None),
+            format!(
+                "keel-{}: iap stage=http_status status=200",
+                client_platform()
+            )
+        );
     }
 }

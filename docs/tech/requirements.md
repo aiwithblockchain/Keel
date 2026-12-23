@@ -269,7 +269,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
 12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 10），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
+> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 11），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -386,7 +386,7 @@ R2：加密媒体
 - 到期未 ack → D1 TTL 清理（Cron + 读时惰性）；客户端下次上线不再收到；发件人本地标记“未送达（已过期）”。
 - 媒体与消息同一 7 天上限；消息受理后媒体 TTL 锚定消息服务端接收时间；关联由 `POST /v1/messages` 的不透明 `mediaIds` 建立（只暴露附件数量与分组，不暴露类型），未列出的孤儿媒体对象按上传时间 + 7 天清理。消息 ack 与媒体 media_ack 分离。不含内容的 tombstone 元数据最长 14 天（见 2.4.2）。
 - 离线密文保留期固定 7 天（2026-12-07 确认不变）；不提供服务端密文备份或恢复。“恢复”仅指用助记词重新登录后拉取服务器上未过期、未 ack 的密文，不是服务端备份恢复。接收方 ack 后服务端立即清空该消息的密文/内容（媒体对象直接删除）；重装、换机或重新导入助记词后，超过 7 天的消息与媒体不可恢复。
-- 重试：客户端重连时按 D1 未 ack 行补发（S0b 帧协议）；推送只作唤醒；客户端拉取后 ack。
+- 重试：客户端重连时按 D1 未 ack 行补发（S0b 帧协议）；推送只作唤醒/本地查找提示（可选随机消息 ID `mid`，不含内容，见 2.7）；客户端拉取后 ack。
 - **收件箱配额**：每收件箱待处理 ≤ 10,000 条或 256 MiB（按 D1 配额校准）；每发件人对单收件人待处理 ≤ 100 条；满则 429 `mailbox_full`。
 - **限流（初始值，可调）**：
 
@@ -464,7 +464,7 @@ R2：加密媒体
 - 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`（向量不变）；响应含 `taskId`、`acceptedAt`、`nonce` 与 `alreadyAccepted`；幂等只命中 `status IN ('pending','running')` 的同址 active 任务，`done`/`failed` 不命中、重建账号后再删新建任务。
 - 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
-- 状态：契约已更新（`CONTRACT_VERSION` 10，命令 60→61，新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase`/`AccountDeleteStatusResponse`）；服务端与客户端按阶段实现与验收。
+- 状态：契约已更新（2026-12-21 v10：`CONTRACT_VERSION` 10，命令 60→65〔旧记 61 为未同步快照〕，新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase`/`AccountDeleteStatusResponse`；2026-12-23 v11：`CONTRACT_VERSION` 11，命令 65→66，新增只读 `message_peer_get`，事件仍 14、错误码仍 23）；服务端与客户端按阶段实现与验收。
 
 #### 2.4.9 个人资料与账号（昵称 / 头像；2026-12-16 定稿）
 
@@ -728,16 +728,19 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 - **直接方案（POC 已验证，端到端待凭据）**：生产 Worker `fetch()` 直连 APNs 可行（出站 h2；假 JWT 返回 403 `InvalidProviderToken`，APNs 正常接收并解析 HTTP/2 请求）；本地 `wrangler dev` 的 workerd 出站为 HTTP/1.1，会报 `invalid HTTP version parsed`，不能用于判断线上。JWT 用 WebCrypto `ES256` 现场签发；`.p8` 私钥通过 `wrangler secret put` 保存，不进代码/日志；JWT 复用 ≤1 小时。403/410 区分凭据错误与 device token 失效，429/503 退避重试。唯一未验证项：真实 `.p8` + 沙箱 device token 的端到端投递；凭据待用户提供。
 - **凭据待办**：APNs Auth Key `.p8`、Key ID、Team ID、Bundle ID、沙箱 device token 均未提供；生产探针已执行并删除，但真实凭据的端到端投递未验证。凭据到位前 POC 只做协议与连通性验证。
-- payload 完全通用：无内容、无发件人、无类型、无条数、无会话 id；只有协议版本与通用唤醒/通用通知文案。
-- APNs：通用 `loc-key` 文案 + `content-available`；首期没有 Notification Service Extension 就不要 `mutable-content`。
-- FCM：`notification` + `data` 高优先级；不把内容放进 data。
+- payload 完全通用：内容、发件人、类型、条数、会话 ID、peer 一律禁止；仅协议版本、通用唤醒/通用通知文案与可选随机消息 ID `mid`（22 字符 base64url，来自现有消息 `header.id`，校验不合法/缺失则省略）。
+- APNs：通用 `loc-key` 文案 + `content-available` + 可选顶层 `mid`；首期没有 Notification Service Extension 就不要 `mutable-content`；不设 `thread-id`。
+- FCM：`notification` + `data` 高优先级，`data` 仅 `v` 与可选 `mid`；不把内容放进 data；不设 `tag`/`collapse_key`/`channel_id`；不改 data-only 消息。
 - Android 支持范围：仅支持具备 Google Play services（GMS）与 Google Play 商店的 Android 设备（Android 11+，minSdk 30）；不接 HMS / ADM / UnifiedPush，无 GMS 设备不在支持范围。Android 推送只走 FCM，Android 应用内购买只走 Google Play Billing，支付与推送统一依赖 GMS。（2026-12-16 最终口径）
 - 不设 badge（条数泄露）；不设按会话的 `apns-collapse-id`（会话标识泄露）；如要合并用固定通用值。
+- **点击直达（2026-12-23 v11 方案 A）**：壳→UI 复用既有事件 `push-wake { messageId?: string }`（无 `messageId` 或旧通知为 `{}`，不新增事件）。UI 在内存持有单槽 pending target（`{ messageId, nonce, queuedAt }`，latest-wins，TTL 10 分钟，不显示/不落盘/不日志）；可跨当前锁屏保留一次但锁屏/未解锁期间不消费，解锁且通过门禁、Chats 列表就绪后启动总 8s 查询窗口（自首次查询起算，不重置/不延长）并调用只读本地 IPC `message_peer_get`（需解锁/已登录、复用 `messaging()`/guard、只读本地 DB、不联网不解密、只返回有效本地行的 `address`+当前 `relation`，不返回内容/时间/类型；无行/账号不匹配返回 `{}`，非法 id `INVALID_INPUT`）：窗口内结算的 `accepted` 立即直达目标会话并定位，`blocked` 立即打开会话显示现有 blocked 提示；仅严格空 plain-object `{}`（非数组、无自有键，null 原型空对象计入；其余畸形对象/异常 fail-closed 立即回退；本地未命中）在窗口内按 `[250,500,1000,1500,2000,2000]`ms 退避重试（此后保持 2000ms、受窗口剩余裁剪），单次查询超时 `min(5s, 窗口剩余)`；订阅既有 `message-received` 仅在内存比对 `payload.messageId` 等于 pending `messageId` 时立即重试（不延长窗口、不占退避槽，不匹配/缺字段/非法忽略）；`requested`/`rejected`/`none`/未知 relation/非法地址/缺字段（非精确 `{}`）/reject/throw/timeout 立即回退；到达时 `now >= deadline`（窗口到期）的任何结果——包括 `accepted`/`blocked` 与 miss——均回退 Chats 根列表并刷新（每 target 仅一次）。TTL 10 分钟仍自入队计；无新 IPC/事件/版本（`message_peer_get` 为既有 v11 命令、`message-received` 为既有事件）。入队后再次锁屏/登出/AUTH_FAILED/会话失效（第三界面）/擦除/仅本地删/duress/账户删除开始或完成/删除门控/TermsGate/Onboarding/换账号/服务端地址变化立即清空；删除门控/TermsGate 打开时新点击丢弃 `messageId` 只保留普通刷新。前台收到推送由壳抑制系统横幅，仅发无 `messageId` 的 `push-wake`（前台点击不适用）。Android 冷启动 native 未加载时仅私有 prefs `keel.push.runtime` 暂存 `wake_pending`/`wake_pending_mid`（22 字符合法 mid）/`wake_pending_at`，10 分钟 TTL、一次消费即删、历史重放清 `mid` 不写 pending、无内容/peer/地址/token、不日志；不参与普通刷新路径。
+- **已送达通知清除（2026-12-23）**：不新增 IPC/事件/错误码、不改 payload/服务端、不设 badge/角标；仅当 App 前台且可交互、vault 已解锁且门禁通过（`ui_ready`、非软锁、网络门开启、非 invalidation、无删除门控、TermsGate 未过期；Android 需原生前台授权，iOS 主队列需 `UIApplicationStateActive`；terms 读取失败 fail-closed）的 ready false→true 上升沿清一次全部本 App 已送达通知（Android `NotificationManager.cancelAll()` / iOS `UNUserNotificationCenter.removeAllDeliveredNotifications()`）；ready 持续期间新到通知不被清；冷启动未解锁、锁屏、引导期、门关、TermsGate/删除门控、软锁不清；后台/锁定/软锁/invalidation/擦除/duress/成功登出后 rearm，下次 ready 上升沿再清（Android 成功登出 reset；iOS 成功登出在 `finish_successful_logout` 调 `scanner::lock_vault()`（扫描器锁）并在 marker 清理成功时 rearm，完整 UI 登出随后经 `vault_lock(manual)`→`lock_with_reason` 锁定 vault 并再次 rearm，ready 回落；登出清理失败保持 fail-closed）；删除门控重锁为 iOS 显式 rearm、Android 由 eligible 阻断并在后续评估/擦除时 reset；清通知与点击直达并存且不改 clicked pending target；完整口径见 [push-v1-draft.md](../contract/push-v1-draft.md) §1.3/§7#13。
 - 用户关闭推送 → 客户端注销令牌；服务端只向 `push_enabled=1` 的设备推送。
 - 平台层提供 `PushStatus { enabled, permission, token_available }`；core 映射为契约 `PushState`。用户拒绝通知权限时，`push_set_enabled(true)` 返回 `NOTIFICATION_DENIED`，推送保持 disabled。
 - token 刷新：FCM `onNewToken` 由 shell 直接调用 Rust core API（如 `on_push_token_refreshed`），core 再读 `PushRegistrar::current_token`；token 不经过 JS，也不新增 IPC 命令。
 - 请求消息的推送用同一条通用文案，不暴露“陌生人请求”。
 - 第二阶段可做“服务端不可读的预览”：每设备通知公钥，信封内附带加密预览块，NSE 解密展示；首期不做。
+- 契约与验收：v11 新增只读 `message_peer_get`、`push-wake` 可选 `messageId`，`CONTRACT_VERSION` 10→11、命令 65→66（事件仍 14、错误码 23 不变）；完整字段/生命周期/日志脱敏见 [push-v1-draft.md](../contract/push-v1-draft.md) 与 [messaging-v1-draft.md](../contract/messaging-v1-draft.md)。
 
 ### 2.8 测试向量与验收
 
@@ -799,10 +802,10 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 10`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9；2026-12-21 v10 新增账号删除状态查询命令 `account_delete_status`、`AccountDeleteResponse.nonce` 与 `AccountDeletePhase`/`AccountDeleteStatusResponse` 故升 10）；61 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条；2026-12-21 新增 `account_delete_status` 一条）、14 个 UI 事件（2026-12-17 新增 `messages-expired`）、23 个错误码、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)。
+- 契约版本 `CONTRACT_VERSION = 11`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9；2026-12-21 v10 新增账号删除状态查询命令 `account_delete_status`、`AccountDeleteResponse.nonce` 与 `AccountDeletePhase`/`AccountDeleteStatusResponse` 故升 10；2026-12-23 v11 方案 A 新增只读 `message_peer_get` 并扩展 `push-wake` 可选 `messageId` 故升 11，事件数仍 14）；66 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条；2026-12-21 新增 `account_delete_status` 一条〔v10 实际 65，旧记 61 为未同步快照〕；2026-12-23 新增 `message_peer_get` 一条）、14 个 UI 事件（2026-12-17 新增 `messages-expired`；2026-12-23 `push-wake` payload 可选 `messageId`，事件数不变）、23 个错误码、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报与删除的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)；推送点击直达与 `message_peer_get` 见 [push-v1-draft.md](../contract/push-v1-draft.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
-- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 10），媒体加入不再另升。core 与服务端未实现。
-- UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`、`messages-expired`。事件 payload 不得包含密钥、助记词、token 或完整地址。
+- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 11），媒体加入不再另升。core 与服务端未实现。
+- UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`、`messages-expired`。事件 payload 不得包含密钥、助记词、token 或完整地址；`push-wake` 的 `messageId` 可选（无字段为 `{}`），仅作本地 `message_peer_get` 查找提示，不展示、不写日志。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 14 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。
 - `appDataDir` 只能由 shell 通过 Tauri path API 注入 Rust core；JS 不得传入路径。

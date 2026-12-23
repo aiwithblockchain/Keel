@@ -30,6 +30,8 @@ import type {
   MessageAckResponse,
   MessageListRequest,
   MessageListResponse,
+  MessagePeerGetRequest,
+  MessagePeerGetResponse,
   MessageReceivedPayload,
   MessageRetryRequest,
   MessageRetryResponse,
@@ -176,6 +178,9 @@ export interface AndroidCoreClient extends VaultCoreClient {
   messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
   messageList(request: MessageListRequest): Promise<MessageListResponse>;
+  messagePeerGet(
+    request: MessagePeerGetRequest,
+  ): Promise<MessagePeerGetResponse>;
   conversationList(): Promise<ConversationListResponse>;
   conversationMarkRead(
     address: string,
@@ -511,6 +516,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     messageList(request) {
       return invoke<MessageListResponse>("message_list", { request });
+    },
+
+    messagePeerGet(request) {
+      return invoke<MessagePeerGetResponse>("message_peer_get", { request });
     },
 
     conversationList() {
