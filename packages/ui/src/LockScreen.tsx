@@ -117,21 +117,28 @@ export function LockScreen({
       })
       .catch((failure: CommandError) => {
         setPassword("");
-        if (failure?.code === "AUTH_FAILED") {
-          setError(copy.wrongPassword);
-          // A duress unlock wipes the vault and reports AUTH_FAILED; if that
-          // happened, go back to onboarding rather than staying on the lock.
-          void core
-            .vaultStatus()
-            .then((status) => {
-              if (status.state === "uninitialized") {
-                onResetToOnboarding();
-              }
-            })
-            .catch(() => undefined);
-        } else {
+        if (failure?.code !== "AUTH_FAILED") {
           setError(copy.failed);
+          return;
         }
+        // A duress unlock wipes the vault and reports the same AUTH_FAILED as
+        // a wrong password. Read the vault state before showing anything so
+        // the wiped vault goes straight to onboarding without flashing the
+        // wrong-password error; a real wrong password still explains itself.
+        // busy stays set until the read settles so a retry cannot overlap.
+        return core
+          .vaultStatus()
+          .then((status) => {
+            if (status.state === "uninitialized") {
+              onResetToOnboarding();
+            } else {
+              setError(copy.wrongPassword);
+            }
+          })
+          .catch(() => {
+            // Fail closed: an unreadable status never proves a wipe.
+            setError(copy.wrongPassword);
+          });
       })
       .finally(() => {
         setBusy(false);

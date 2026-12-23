@@ -1304,20 +1304,14 @@ function flagsWordSecure(raw) {
   return Number.isFinite(value) && (value & 0x2000) !== 0;
 }
 
-export function secureWindowInfo() {
-  let dump = "";
-  try {
-    dump = sh("dumpsys window windows");
-  } catch (error) {
-    return { error: String(error), secure: null, dump: "" };
-  }
-  const lines = dump.split("\n");
+export function parseSecureWindowDump(dump, pkg = PKG) {
+  const lines = String(dump || "").split("\n");
   let inApp = false;
   let windowLine = "";
   let secure = false;
   for (const line of lines) {
     if (/^\s*Window #\d+ Window\{/.test(line)) {
-      inApp = line.includes(PKG);
+      inApp = line.includes(pkg);
       if (inApp) windowLine = line;
     }
     if (!inApp) continue;
@@ -1329,8 +1323,22 @@ export function secureWindowInfo() {
     }
     // Keep the literal flag name as a fallback when a dump spells it out.
     if (line.includes("FLAG_SECURE")) secure = true;
+    // API 36 dumpsys can print the symbolic `SECURE` token instead of a
+    // numeric flags word. Match it as a standalone token so `FLAG_SECURE`
+    // and words like `INSECURE` are not misread.
+    if (/\bSECURE\b/.test(line)) secure = true;
   }
-  return { secure, windowLine, dump };
+  return { secure, windowLine };
+}
+
+export function secureWindowInfo() {
+  let dump = "";
+  try {
+    dump = sh("dumpsys window windows");
+  } catch (error) {
+    return { error: String(error), secure: null, dump: "" };
+  }
+  return { ...parseSecureWindowDump(dump), dump };
 }
 
 export function imeInfo() {

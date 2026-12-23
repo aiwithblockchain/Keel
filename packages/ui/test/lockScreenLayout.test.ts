@@ -64,3 +64,75 @@ test("zh-Hans lock copy matches the locked page design", () => {
   assert.match(i18n, /defaultLede: "输入密码以继续"/);
   assert.match(i18n, /passwordPlaceholder: "请输入密码"/);
 });
+
+// The shared UI tests run under node:test without a DOM, so these are
+// source-level assertions over the unlock() flow (same style as the layout
+// checks above). They pin the order that previously flashed
+// "Incorrect password." during a duress wipe.
+function unlockBody(): string {
+  const start = lockScreen.indexOf("function unlock() {");
+  const end = lockScreen.indexOf("function unlockBiometric() {");
+  assert.ok(start >= 0 && end > start, "unlock() source not found");
+  return lockScreen.slice(start, end);
+}
+
+function unlockCatch(): string {
+  const body = unlockBody();
+  const start = body.indexOf(".catch((failure: CommandError) => {");
+  const end = body.indexOf(".finally(() => {");
+  assert.ok(start >= 0 && end > start, "unlock() catch/finally not found");
+  return body.slice(start, end);
+}
+
+test("duress wipe on unlock returns to onboarding without flashing the wrong-password error", () => {
+  const authFailed = unlockCatch();
+  const statusAt = authFailed.indexOf(".vaultStatus()");
+  const wrongAt = authFailed.indexOf("setError(copy.wrongPassword)");
+  assert.ok(statusAt >= 0, "AUTH_FAILED must read the vault status");
+  assert.ok(
+    wrongAt > statusAt,
+    "wrongPassword must not be set before the vault status settles",
+  );
+  assert.match(
+    authFailed,
+    /return core\s*\.vaultStatus\(\)\s*\.then\(\(status\) => \{\s*if \(status\.state === "uninitialized"\) \{\s*onResetToOnboarding\(\);\s*\} else \{\s*setError\(copy\.wrongPassword\);/,
+  );
+});
+
+test("a real wrong password still shows wrongPassword without resetting to onboarding", () => {
+  const authFailed = unlockCatch();
+  assert.match(
+    authFailed,
+    /\} else \{\s*setError\(copy\.wrongPassword\);\s*\}/,
+  );
+  // onResetToOnboarding is reachable only from the uninitialized branch.
+  assert.equal((authFailed.match(/onResetToOnboarding\(\)/g) ?? []).length, 1);
+  const resetAt = authFailed.indexOf("onResetToOnboarding()");
+  const uninitializedAt = authFailed.indexOf('status.state === "uninitialized"');
+  assert.ok(uninitializedAt >= 0 && uninitializedAt < resetAt);
+});
+
+test("an unreadable vault status fails closed to the wrong-password error", () => {
+  const authFailed = unlockCatch();
+  const statusChain = authFailed.slice(authFailed.indexOf(".vaultStatus()"));
+  const statusCatchAt = statusChain.indexOf(".catch(() => {");
+  assert.ok(statusCatchAt >= 0, "vaultStatus rejection must be handled");
+  const statusCatch = statusChain.slice(statusCatchAt);
+  assert.match(statusCatch, /setError\(copy\.wrongPassword\);/);
+  assert.doesNotMatch(statusCatch, /onResetToOnboarding/);
+});
+
+test("unlock keeps busy through the status read and skips it for other failures", () => {
+  const body = unlockBody();
+  assert.equal((body.match(/\.vaultStatus\(\)/g) ?? []).length, 1);
+  assert.match(
+    body,
+    /if \(failure\?\.code !== "AUTH_FAILED"\) \{\s*setError\(copy\.failed\);\s*return;\s*\}/,
+  );
+  const authFailedAt = body.indexOf('failure?.code !== "AUTH_FAILED"');
+  assert.ok(authFailedAt >= 0 && authFailedAt < body.indexOf(".vaultStatus()"));
+  const authFailed = unlockCatch();
+  assert.match(authFailed, /return core\s*\.vaultStatus\(\)/);
+  assert.doesNotMatch(authFailed, /setBusy\(false\)/);
+  assert.match(body, /\.finally\(\(\) => \{\s*setBusy\(false\);\s*\}\);/);
+});

@@ -132,6 +132,10 @@ const TERMS_FILE: &str = "terms.json";
 const ACCOUNT_DELETE_MARKER_FILE: &str = "account-delete.json";
 /// Per-account terminal-session invalidation marker (4401/4403/4409).
 const SESSION_INVALIDATED_MARKER_FILE: &str = "session-invalidated.v1.json";
+/// Persistent "WebView storage still owes a clear" marker. Written before the
+/// keystore is destroyed so a crash or a failed WebView clear stays visible
+/// across restarts until the WebView-ready pass verifies the clear.
+const WEBVIEW_CLEAR_PENDING_FILE: &str = "webview-clear-pending.v1";
 const SESSION_INVALIDATION_CLOSE_CODES: [u16; 3] = [4401, 4403, 4409];
 /// Exit cleanup waits at most this long for the storage fence; a busy fence
 /// (erase, build) skips the pass and the next launch's sweep covers it.
@@ -572,6 +576,70 @@ fn remove_session_invalidation_marker_at(path: &Path) -> bool {
         Err(_) => false,
     };
     removed && fsync_parent_dir(path)
+}
+
+/// Read-only fail-closed probe for the persistent WebView-clear marker: any
+/// existing entry (including a corrupt/unreadable one) counts as pending.
+fn webview_clear_pending_at(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn write_webview_clear_pending_at(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".webview-clear-{}-{seq}.tmp",
+        std::process::id()
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(&tmp) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let ok = file.write_all(b"1").is_ok()
+        && file.sync_all().is_ok()
+        && {
+            drop(file);
+            set_private_file(&tmp);
+            std::fs::rename(&tmp, path).is_ok()
+        };
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    fsync_parent_dir(path)
+}
+
+fn remove_webview_clear_pending_at(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(metadata) if metadata.is_dir() => false,
+        Ok(_) => {
+            let removed = match std::fs::remove_file(path) {
+                Ok(()) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            };
+            removed && fsync_parent_dir(path)
+        }
+    }
 }
 
 /// Process-wide shell invalidation bookkeeping shared by the event sink and
@@ -1500,6 +1568,11 @@ struct CoreInner {
     /// ms). Read once per resume decision so a settings change cannot split
     /// one evaluation between two thresholds.
     hard_lock_ms: AtomicU64,
+    /// Shell-side latch held while only the persistent WebView-clear marker
+    /// remains. Startup residual cleanup completes the other deletions and
+    /// keeps `erase_failed` set until the WebView-ready pass clears and
+    /// verifies WebView storage, removes the marker and releases the latch.
+    webview_clear_only_hold: AtomicBool,
     /// An account erase that left residue behind must not be followed by a new
     /// vault or any messaging work in the same process; only a complete erase
     /// (or an accepted-marker startup pass) lifts it.
@@ -1510,11 +1583,15 @@ struct CoreInner {
     /// Tauri app handle, so this records that the shared erase reached it.
     #[cfg(test)]
     webview_clear_calls: AtomicU32,
+    /// Test-only failure injection for the WebView storage clear.
+    #[cfg(test)]
+    fail_webview_clear: AtomicBool,
     /// Active take for the shell recorder: the epoch captured at start and the
     /// staging file the recorder writes into. Cleared by stop and cancel.
     record_epoch: Mutex<Option<(u64, PathBuf)>>,
-    /// Set once the Tauri app is attached; used for the best-effort WebView
-    /// browsing-data clear during an account erase.
+    /// Set once the Tauri app is attached; used for the fail-closed WebView
+    /// browsing-data clear during an account erase and its WebView-ready
+    /// retry.
     app: OnceLock<tauri::AppHandle>,
     /// Test-only override for [`soft_lock_gate`](Self::soft_lock_gate); the
     /// production gate is a constant until B1 wires biometric enrollment.
@@ -1694,6 +1771,7 @@ impl CoreState {
     /// the WebView's AppState listeners finish attaching. Payload is always
     /// null.
     pub(crate) fn replay_app_state(&self) {
+        self.inner.finish_pending_webview_clear();
         self.inner.refresh_app_state(true);
         if self.inner.session_invalidation_active() {
             self.inner.retry_invalidation_cleanup_once();
@@ -3499,6 +3577,121 @@ fn settle_late_push_enable_on(platform: &AndroidPlatform) {
     }
 }
 
+const WEBVIEW_CLEAR_SCRIPT: &str = r#"(() => {
+  window.__keelWebviewErase = 0;
+  (async () => {
+    let failed = false;
+    try {
+      localStorage.clear();
+      sessionStorage.clear();
+      if (localStorage.length !== 0 || sessionStorage.length !== 0) failed = true;
+    } catch (_) { failed = true; }
+    try {
+      if (window.indexedDB) {
+        if (typeof indexedDB.databases !== "function") {
+          failed = true;
+        } else {
+          const dbs = await indexedDB.databases();
+          for (const info of dbs) {
+            if (!info || !info.name) continue;
+            await new Promise((resolve) => {
+              let done = false;
+              const finish = (ok) => {
+                if (!ok) failed = true;
+                if (!done) { done = true; resolve(); }
+              };
+              try {
+                const req = indexedDB.deleteDatabase(info.name);
+                req.onsuccess = () => finish(true);
+                req.onerror = () => finish(false);
+                req.onblocked = () => finish(false);
+              } catch (_) { finish(false); }
+            });
+          }
+          const left = await indexedDB.databases();
+          if (left.length !== 0) failed = true;
+        }
+      }
+    } catch (_) { failed = true; }
+    try {
+      if (window.caches) {
+        if (typeof caches.keys !== "function") {
+          failed = true;
+        } else {
+          const keys = await caches.keys();
+          for (const key of keys) {
+            if (!(await caches.delete(key))) failed = true;
+          }
+          const left = await caches.keys();
+          if (left.length !== 0) failed = true;
+        }
+      }
+    } catch (_) { failed = true; }
+    window.__keelWebviewErase = failed ? 2 : 1;
+  })();
+  return true;
+})()"#;
+
+fn webview_eval_with_timeout<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    js: &str,
+    timeout: Duration,
+) -> Result<Option<String>, ()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if window
+        .eval_with_callback(js, move |result| {
+            let _ = tx.send(result);
+        })
+        .is_err()
+    {
+        return Err(());
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(result) => Ok(Some(result)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(()),
+    }
+}
+
+fn clear_webview_storage<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
+    let started = match webview_eval_with_timeout(
+        window,
+        WEBVIEW_CLEAR_SCRIPT,
+        Duration::from_secs(2),
+    ) {
+        Ok(Some(value)) => value,
+        Ok(None) | Err(()) => return false,
+    };
+    if started.trim() != "true" {
+        return false;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        match webview_eval_with_timeout(
+            window,
+            "window.__keelWebviewErase",
+            remaining.min(Duration::from_secs(1)),
+        ) {
+            Ok(Some(value)) => match value.trim() {
+                "1" => return true,
+                "2" => return false,
+                "0" => {}
+                _ => return false,
+            },
+            // A single poll callback timeout does not fail the clear: the
+            // async script may still be deleting IndexedDB entries, so keep
+            // polling until the bounded total deadline.
+            Ok(None) => {}
+            Err(()) => return false,
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 impl CoreInner {
     /// Assembles the core from its injected ports. Production callers build
     /// this through [`CoreState::new`]; tests supply a steppable clock and a
@@ -3559,10 +3752,13 @@ impl CoreInner {
             soft_locked: AtomicBool::new(false),
             app_lifecycle: Mutex::new(AppLifecycleState::default()),
             hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_MS),
+            webview_clear_only_hold: AtomicBool::new(false),
             erase_failed: AtomicBool::new(false),
             erase_ops: Mutex::new(()),
             #[cfg(test)]
             webview_clear_calls: AtomicU32::new(0),
+            #[cfg(test)]
+            fail_webview_clear: AtomicBool::new(false),
             record_epoch: Mutex::new(None),
             app: OnceLock::new(),
             #[cfg(test)]
@@ -3674,6 +3870,7 @@ impl CoreInner {
         // Argument errors must win over a missing data directory: callers
         // relied on INVALID_INPUT before the session owned init.
         validate_init(locale, app_version)?;
+        let _ = self.finish_pending_webview_clear();
         // Arms the hard-lock threshold from the persisted settings. A missing
         // or unreadable settings file falls back to the 60-minute default and
         // must not fail init: the contract still locks, just at the default.
@@ -5409,18 +5606,45 @@ impl CoreInner {
     /// Account-deletion erase, shell side. The caller must have verified the
     /// password and, when requested, submitted the signed server request.
     ///
-    /// The kernel destroys the keystore and the biometric blob; this function
-    /// then drops every cached service and removes the remaining whitelisted
-    /// data. A keystore failure latches the session closed; other failures are
-    /// logged and retried by the startup residual cleanup. The WebView clear
-    /// is best effort and never blocks the erase.
+    /// A persistent WebView-clear marker is written before the keystore is
+    /// destroyed, so every erase path (duress, local-only and server-confirmed)
+    /// leaves restartable evidence. The WebView clear is fail-closed: until it
+    /// succeeds and is verified, `erase_failed` and the marker stay set and a
+    /// restart's WebView-ready pass finishes it.
     fn has_erase_continuation_evidence(&self, keystore: &Path) -> bool {
         self.erase_failed.load(Ordering::SeqCst)
+            || self.webview_clear_pending()
             || with_suffix(keystore, ".wipe-pending").exists()
             || matches!(
                 self.read_account_delete_marker(),
                 AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. })
             )
+    }
+
+    fn webview_clear_pending_path(&self) -> Option<PathBuf> {
+        self.data_dir
+            .as_ref()
+            .ok()
+            .map(|dir| dir.join(WEBVIEW_CLEAR_PENDING_FILE))
+    }
+
+    fn webview_clear_pending(&self) -> bool {
+        self.webview_clear_pending_path()
+            .is_some_and(|path| webview_clear_pending_at(&path))
+    }
+
+    fn write_webview_clear_pending(&self) -> bool {
+        match self.webview_clear_pending_path() {
+            Some(path) => write_webview_clear_pending_at(&path),
+            None => false,
+        }
+    }
+
+    fn remove_webview_clear_pending(&self) -> bool {
+        match self.webview_clear_pending_path() {
+            Some(path) => remove_webview_clear_pending_at(&path),
+            None => false,
+        }
     }
 
     fn erase_local_data(&self, reason: EraseReason) -> Result<(), CommandError> {
@@ -5431,6 +5655,16 @@ impl CoreInner {
         // Stay blocked from the first step; only a fully complete erase may
         // lift the block (and a restart retries whatever failed).
         self.erase_failed.store(true, Ordering::SeqCst);
+        self.webview_clear_only_hold.store(false, Ordering::SeqCst);
+        // Durable WebView-clear evidence must exist before the keystore is
+        // destroyed (or a `.wipe-pending` marker is consumed), otherwise a
+        // crash or a failed WebView clear would be invisible after restart.
+        let pending_written = self.write_webview_clear_pending();
+        if !pending_written {
+            log_warn(&format!(
+                "{label}: WebView-clear pending marker could not be persisted"
+            ));
+        }
         let session = self.session_arc()?;
         // Close the gate first: no new request may start, and the kernel
         // discards anything that was already in flight.
@@ -5466,10 +5700,19 @@ impl CoreInner {
         self.soft_locked.store(false, Ordering::SeqCst);
         *lock(&self.background_at_ms) = None;
         // The erase drops every guarded secret with the vault: the preview
-        // flag, its entropy and every secure-screen reason go together.
+        // flag, its entropy and every preview reason go together. The vault
+        // is now uninitialized, so raise the onboarding reason before
+        // dropping previews: FLAG_SECURE must stay on without a blink while
+        // the UI returns to the create/import screen.
+        let onboarding_secure_ok = self.set_onboarding_secure(true);
+        if !onboarding_secure_ok {
+            log_warn(&format!(
+                "{label}: FLAG_SECURE could not be raised for onboarding"
+            ));
+        }
         self.clear_all_previews();
 
-        let mut complete = kernel.is_ok();
+        let mut complete = kernel.is_ok() && pending_written && onboarding_secure_ok;
         let Ok(dir) = self.data_dir.as_ref() else {
             self.erase_failed.store(true, Ordering::SeqCst);
             return Err(error::internal());
@@ -5573,6 +5816,25 @@ impl CoreInner {
                 "{label}: stale account-delete temp files removed"
             ));
         }
+        let (removed_webview_temps, webview_temps_ok) = remove_temp_files(dir, ".webview-clear-");
+        if !webview_temps_ok {
+            log_warn(&format!(
+                "{label}: a stale webview-clear temp file could not be removed"
+            ));
+            complete = false;
+        } else if removed_webview_temps > 0 {
+            log_warn(&format!(
+                "{label}: stale webview-clear temp files removed"
+            ));
+        }
+        let other_complete = complete;
+        // Clear WebView app storage before deciding whether the erase
+        // completed: a failure must keep the pending marker, shell latch and
+        // storage latch set so the WebView-ready pass can retry after restart.
+        let webview_cleared = self.clear_webview_data();
+        if !webview_cleared {
+            complete = false;
+        }
         // Explicit erase is a marker clear hook, but only after every other
         // deletion succeeded: a failed erase keeps the 4409 marker and latch.
         if complete {
@@ -5600,11 +5862,23 @@ impl CoreInner {
                     ));
                 }
             }
+            if complete && !self.remove_webview_clear_pending() {
+                log_warn(&format!(
+                    "{label}: WebView-clear pending marker could not be removed"
+                ));
+                complete = false;
+            }
         } else {
             log_warn(&format!(
                 "{label}: incomplete; session invalidation marker preserved"
             ));
         }
+        let webview_only_hold = other_complete
+            && !webview_cleared
+            && !complete
+            && self.webview_clear_pending();
+        self.webview_clear_only_hold
+            .store(webview_only_hold, Ordering::SeqCst);
         if complete {
             // Clear the latch before releasing the write side: the process may
             // build storage again only after a fully complete erase.
@@ -5615,12 +5889,13 @@ impl CoreInner {
         ) {
             // Confirmed server deletion stays retryable in-process via
             // account_delete_status; the shell erase_failed latch and both
-            // markers remain set until a complete phase two succeeds.
+            // markers remain set until a complete phase two succeeds. A
+            // WebView-only hold likewise keeps erase_failed and the pending
+            // marker until the WebView-ready pass clears and verifies it.
             lease.clear_erase_latched();
         }
         drop(_cleanup);
         drop(lease);
-        self.clear_webview_data();
         // A failure anywhere above keeps this process fail-closed (and the
         // latch set): a new vault must not be minted on top of the residue.
         // A restart's startup sweep retries the deletions.
@@ -5638,21 +5913,45 @@ impl CoreInner {
         }
     }
 
-    /// Best-effort WebView storage clear; a missing app handle (host tests) or
-    /// a platform failure is logged, never fatal.
-    fn clear_webview_data(&self) {
+    /// Clears the WebView browsing data and app storage (localStorage,
+    /// sessionStorage, IndexedDB and CacheStorage). Returns false on any
+    /// dispatch or verification failure so the erase stays fail-closed.
+    ///
+    /// wry's Android `clear_all_browsing_data` only removes legacy
+    /// `webview.db`/`webviewCache.db` and clears cache/history/form data; it
+    /// does not clear `CookieManager`. Keel's WebView does not write cookies
+    /// (no `document.cookie`/`setCookie`/`CookieManager` in shell or UI), and
+    /// device acceptance still checks that no WebView cookie persists across
+    /// an erase.
+    fn clear_webview_data(&self) -> bool {
         #[cfg(test)]
-        self.webview_clear_calls.fetch_add(1, Ordering::SeqCst);
+        {
+            self.webview_clear_calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_webview_clear.load(Ordering::SeqCst) {
+                return false;
+            }
+            if self.app.get().is_none() {
+                return true;
+            }
+        }
         let Some(app) = self.app.get() else {
-            return;
+            log_warn("account erase: no app handle for WebView clear");
+            return false;
         };
         let Some(window) = app.get_webview_window("main") else {
-            log_warn("account erase: no webview window for browsing-data clear");
-            return;
+            log_warn("account erase: no webview window for WebView clear");
+            return false;
         };
+        let mut ok = true;
         if window.clear_all_browsing_data().is_err() {
             log_warn("account erase: WebView browsing data could not be cleared");
+            ok = false;
         }
+        if !clear_webview_storage(&window) {
+            log_warn("account erase: WebView localStorage/IndexedDB/cache could not be cleared");
+            ok = false;
+        }
+        ok
     }
 
     /// Startup pass for an interrupted erase: when the keystore file is
@@ -5701,10 +6000,26 @@ impl CoreInner {
         // removes the marker, which is otherwise a permanent deadlock (the
         // delete command cannot verify a password for a missing vault).
         let mut clear_marker_after_cleanup = false;
+        let mut preserve_4409_marker = false;
+        let keystore_meta_before = std::fs::symlink_metadata(&keystore);
+        let keystore_missing_before = matches!(
+            &keystore_meta_before,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        let keystore_destroyed_before = keystore_missing_before
+            || matches!(
+                &keystore_meta_before,
+                Ok(metadata)
+                    if !metadata.file_type().is_symlink()
+                        && !metadata.is_dir()
+                        && metadata.len() == 0
+            );
+        let pending_webview_clear = self.webview_clear_pending();
         match self.read_account_delete_marker() {
-            AccountDeleteMarkerState::Suspicious => match std::fs::symlink_metadata(&keystore) {
+            AccountDeleteMarkerState::Suspicious => match keystore_meta_before {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     clear_marker_after_cleanup = true;
+                    preserve_4409_marker = true;
                 }
                 _ => {
                     self.erase_failed.store(true, Ordering::SeqCst);
@@ -5731,25 +6046,111 @@ impl CoreInner {
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. })
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent)
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted { .. }) => {
-                // Only Confirmed may trigger an erase; keep the marker and
-                // every local file untouched until the server reports done.
-                log_warn(
-                    "account delete marker is not confirmed; residual cleanup skipped",
-                );
-                return;
+                // Only Confirmed may start an erase; an Intent/Accepted marker
+                // stays untouched while the keystore is intact. When a
+                // persisted WebView-clear todo proves the erase already
+                // destroyed the keystore, finish that erase instead of
+                // deadlocking on the non-confirmed marker.
+                if pending_webview_clear && keystore_destroyed_before {
+                    clear_marker_after_cleanup = true;
+                } else {
+                    let keystore_live_regular = matches!(
+                        &keystore_meta_before,
+                        Ok(metadata)
+                            if !metadata.file_type().is_symlink()
+                                && !metadata.is_dir()
+                                && metadata.len() > 0
+                    );
+                    if pending_webview_clear && keystore_live_regular {
+                        // A stale WebView-clear marker beside a live vault
+                        // must not block the account.
+                        log_warn(
+                            "residual cleanup: removing stale WebView-clear marker beside a live keystore",
+                        );
+                        let _ = remove_temp_files(dir, ".webview-clear-");
+                        if !self.remove_webview_clear_pending() {
+                            self.erase_failed.store(true, Ordering::SeqCst);
+                            log_warn(
+                                "residual cleanup: stale WebView-clear marker could not be removed; staying fail-closed",
+                            );
+                        } else {
+                            self.webview_clear_only_hold.store(false, Ordering::SeqCst);
+                        }
+                    }
+                    log_warn(
+                        "account delete marker is not confirmed; residual cleanup skipped",
+                    );
+                    return;
+                }
             }
             AccountDeleteMarkerState::Missing => {}
         }
-        let preserve_session_invalidation_marker = clear_marker_after_cleanup;
         // Failures before the whitelist sweep starts must survive the
         // suspicious-marker success branch below: a cleanup that could not
         // clear push state is not complete and may not lift the latch or
         // remove the marker.
         let mut latched = false;
+        let wipe_pending = with_suffix(&keystore, ".wipe-pending").exists();
+        let keystore_metadata = std::fs::symlink_metadata(&keystore);
+        match &keystore_metadata {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                log_warn("residual cleanup skipped: keystore could not be inspected");
+                return;
+            }
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                log_warn("residual cleanup skipped: keystore path is a symlink");
+                return;
+            }
+            Ok(metadata) if metadata.is_dir() => {
+                log_warn("residual cleanup skipped: keystore path is not a file");
+                return;
+            }
+            Ok(metadata) if metadata.len() == 0 => {}
+            Ok(_) => {
+                // A live keystore without a wipe marker is a real account:
+                // never write a WebView-clear todo for a normal startup.
+                if !wipe_pending && !clear_marker_after_cleanup {
+                    if pending_webview_clear {
+                        // A stale marker left beside a live vault is safe to
+                        // remove and must not latch normal business startup.
+                        log_warn(
+                            "residual cleanup: removing stale WebView-clear marker beside a live keystore",
+                        );
+                        let _ = remove_temp_files(dir, ".webview-clear-");
+                        if !self.remove_webview_clear_pending() {
+                            self.erase_failed.store(true, Ordering::SeqCst);
+                            log_warn(
+                                "residual cleanup: stale WebView-clear marker could not be removed; staying fail-closed",
+                            );
+                        } else {
+                            self.webview_clear_only_hold.store(false, Ordering::SeqCst);
+                        }
+                    } else {
+                        log_warn("residual cleanup skipped: keystore is not empty");
+                    }
+                    return;
+                }
+            }
+        }
+        if pending_webview_clear {
+            // A pending WebView clear is resumable erase evidence: stay
+            // fail-closed until cleanup or the WebView-ready pass verifies it.
+            self.erase_failed.store(true, Ordering::SeqCst);
+        }
+        // Persist the WebView-clear todo only after confirming this is an
+        // erase continuation, and before any keystore wipe or file deletion
+        // in this sweep so a crash or failed WebView clear stays visible
+        // across restarts.
+        if !self.write_webview_clear_pending() {
+            log_warn("residual cleanup: WebView-clear pending marker could not be persisted");
+            self.erase_failed.store(true, Ordering::SeqCst);
+            latched = true;
+        }
         // A persisted wipe marker proves an erase started and did not finish.
         // Retrying it here is the only force-delete entry outside the account
         // flow; regular vault operations keep refusing to load that keystore.
-        if with_suffix(&keystore, ".wipe-pending").exists() {
+        if wipe_pending {
             // A wipe attempt starts the next vault from disabled even if the
             // retry fails closed.
             if self.reset_push_intent_for_cleanup().is_err() {
@@ -5872,11 +6273,26 @@ impl CoreInner {
         if !marker_temps_ok {
             complete = false;
         }
+        let (removed_webview_temps, webview_temps_ok) =
+            remove_temp_files(dir, ".webview-clear-");
+        removed += removed_webview_temps;
+        if !webview_temps_ok {
+            complete = false;
+        }
+        let other_complete = complete;
+        // Startup residual cleanup must also clear and verify WebView storage;
+        // on a real device setup runs before the page loads, so a failure (or
+        // a clear that cannot be verified yet) stays pending for the
+        // WebView-ready pass.
+        let webview_cleared = self.clear_webview_data();
+        if !webview_cleared {
+            complete = false;
+        }
         // Residual erase is an explicit erase continuation, except the
         // suspicious-marker no-keystore recovery path must leave the 4409
-        // marker untouched, and an incomplete/latched cleanup must preserve it
-        // fail-closed.
-        if preserve_session_invalidation_marker {
+        // marker untouched, and an incomplete/latched cleanup or a failed
+        // WebView clear must preserve it fail-closed.
+        if preserve_4409_marker {
             log_warn(
                 "residual cleanup: suspicious account-delete recovery leaves 4409 marker untouched",
             );
@@ -5902,9 +6318,39 @@ impl CoreInner {
                 "residual cleanup incomplete; session invalidation marker preserved",
             );
         }
+        let mut account_marker_cleared = !clear_marker_after_cleanup;
+        if clear_marker_after_cleanup && complete && !latched && webview_cleared {
+            // Remove the account-delete marker before the pending WebView
+            // marker: if removal fails, the pending marker stays for a later
+            // restart instead of leaving an Intent/Accepted deadlock.
+            if self.remove_account_delete_marker() {
+                account_marker_cleared = true;
+            } else {
+                log_warn("residual cleanup: account delete marker could not be removed");
+                complete = false;
+            }
+        }
+        if complete
+            && !latched
+            && webview_cleared
+            && account_marker_cleared
+            && !self.remove_webview_clear_pending()
+        {
+            log_warn("residual cleanup: WebView-clear pending marker could not be removed");
+            complete = false;
+        }
+        let webview_only_hold = other_complete
+            && !webview_cleared
+            && !latched
+            && self.webview_clear_pending();
         if complete && !latched {
             // Clear the latch before releasing the write side; a failure keeps
             // it set, so nothing may build storage on the residue.
+            lease.clear_erase_latched();
+        } else if webview_only_hold {
+            // Other residue is gone; release the kernel fence so the
+            // WebView-ready pass can acquire a maintenance lease. The shell
+            // erase_failed latch and pending marker remain set until then.
             lease.clear_erase_latched();
         }
         drop(_cleanup);
@@ -5918,33 +6364,146 @@ impl CoreInner {
             // No keystore protects this marker: a complete residual cleanup
             // plus a clearable marker means the account is gone. Anything
             // short of that stays fail-closed.
-            if complete && !latched && self.remove_account_delete_marker() {
+            if complete && !latched && webview_cleared && account_marker_cleared {
+                self.webview_clear_only_hold.store(false, Ordering::SeqCst);
                 self.erase_failed.store(false, Ordering::SeqCst);
                 self.clear_invalidation_memory();
                 self.invalidation.bump_epoch();
                 self.clear_current_account_tag();
                 self.service_generation.fetch_add(1, Ordering::SeqCst);
                 self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
-                log_warn("suspicious account delete marker cleared after residual cleanup");
-            } else {
+                log_warn("account delete marker cleared after residual cleanup");
+            } else if webview_only_hold {
+                self.webview_clear_only_hold.store(true, Ordering::SeqCst);
                 self.erase_failed.store(true, Ordering::SeqCst);
                 log_warn(
-                    "suspicious marker remediation incomplete; account creation stays blocked",
+                    "account delete marker cleanup awaits WebView-ready clear; account creation stays blocked",
+                );
+            } else {
+                self.webview_clear_only_hold.store(false, Ordering::SeqCst);
+                self.erase_failed.store(true, Ordering::SeqCst);
+                log_warn(
+                    "account delete marker remediation incomplete; account creation stays blocked",
                 );
             }
             return;
         }
-        if !complete || latched {
+        if webview_only_hold {
+            // Other residue is gone, but the WebView clear is still owed:
+            // keep the shell latch and pending marker until the WebView-ready
+            // pass clears and verifies WebView storage.
+            self.webview_clear_only_hold.store(true, Ordering::SeqCst);
+            self.erase_failed.store(true, Ordering::SeqCst);
+            log_warn(
+                "residual cleanup complete except WebView clear; awaiting WebView-ready pass",
+            );
+        } else if !complete || latched {
             // Residue is still reachable: no new vault may be created on it.
+            self.webview_clear_only_hold.store(false, Ordering::SeqCst);
             self.erase_failed.store(true, Ordering::SeqCst);
             log_warn("residual cleanup incomplete; account creation stays blocked");
         } else {
+            self.webview_clear_only_hold.store(false, Ordering::SeqCst);
+            self.erase_failed.store(false, Ordering::SeqCst);
             self.clear_invalidation_memory();
             self.invalidation.bump_epoch();
             self.clear_current_account_tag();
             self.service_generation.fetch_add(1, Ordering::SeqCst);
             self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    /// WebView-ready pass for a pending WebView clear left by an erase that
+    /// could not run or verify the WebView clear (including cold-start
+    /// confirmed deletion, whose residual sweep runs before the WebView
+    /// exists). Runs from the page-load Finished replay and the first frontend
+    /// init; clears and verifies WebView storage first, then removes the
+    /// pending (and any Confirmed/suspicious/Intent/Accepted) markers and only
+    /// then lifts the shell latch. Any failure keeps the latch and marker
+    /// fail-closed.
+    fn finish_pending_webview_clear(&self) -> bool {
+        let _guard = lock(&self.erase_ops);
+        if !self.webview_clear_pending() {
+            return true;
+        }
+        if !self.webview_clear_only_hold.load(Ordering::SeqCst) {
+            log_warn(
+                "pending WebView clear: residual cleanup has not settled; staying fail-closed",
+            );
+            return false;
+        }
+        if self.gate.erase_latched() {
+            log_warn(
+                "pending WebView clear: storage fence latched; staying fail-closed",
+            );
+            return false;
+        }
+        if !self.clear_webview_data() {
+            log_warn(
+                "pending WebView clear: WebView storage could not be cleared; staying fail-closed",
+            );
+            return false;
+        }
+        let lease = match self.gate.maintenance_lease() {
+            Ok(lease) => lease,
+            Err(_) => {
+                log_warn(
+                    "pending WebView clear: storage fence unavailable; staying fail-closed",
+                );
+                return false;
+            }
+        };
+        let _cleanup = crate::cache::lock_cleanup();
+        let Ok(dir) = self.data_dir.as_ref() else {
+            return false;
+        };
+        if !self.webview_clear_pending() {
+            return false;
+        }
+        let account_marker = self.read_account_delete_marker();
+        let suspicious_recovery =
+            matches!(account_marker, AccountDeleteMarkerState::Suspicious);
+        let mut ok = true;
+        if !suspicious_recovery {
+            if let Some(marker_path) = self.session_invalidation_marker_path() {
+                if !remove_session_invalidation_marker_at(&marker_path) {
+                    ok = false;
+                }
+            } else {
+                ok = false;
+            }
+            let (_, inv_temps_ok) = remove_temp_files(dir, ".session-invalidated-");
+            if !inv_temps_ok {
+                ok = false;
+            }
+        }
+        let (_, webview_temps_ok) = remove_temp_files(dir, ".webview-clear-");
+        if !webview_temps_ok {
+            ok = false;
+        }
+        if !matches!(account_marker, AccountDeleteMarkerState::Missing)
+            && !self.remove_account_delete_marker()
+        {
+            ok = false;
+        }
+        if ok && !self.remove_webview_clear_pending() {
+            ok = false;
+        }
+        if !ok {
+            log_warn("pending WebView clear: marker recheck failed; staying fail-closed");
+            return false;
+        }
+        self.webview_clear_only_hold.store(false, Ordering::SeqCst);
+        self.erase_failed.store(false, Ordering::SeqCst);
+        self.clear_invalidation_memory();
+        self.invalidation.bump_epoch();
+        self.clear_current_account_tag();
+        self.service_generation.fetch_add(1, Ordering::SeqCst);
+        self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
+        drop(_cleanup);
+        drop(lease);
+        self.refresh_app_state(false);
+        true
     }
 
     /// Compile-time `KEEL_MESSAGING_BASE_URL`; debug builds default to the
@@ -7216,10 +7775,10 @@ impl CoreInner {
         self.sync_secure_locked();
     }
 
-    fn set_onboarding_secure(&self, onboarding: bool) {
+    fn set_onboarding_secure(&self, onboarding: bool) -> bool {
         let _ops = lock(&self.secure_ops);
         self.onboarding_secure.store(onboarding, Ordering::SeqCst);
-        self.sync_secure_locked();
+        self.sync_secure_locked()
     }
 
     fn apply_platform_secure(&self, secure: bool) -> Result<(), PlatformError> {
@@ -12450,6 +13009,570 @@ mod tests {
     }
 
     #[test]
+    fn clear_all_previews_preserves_locked_and_onboarding_secure_reasons() {
+        let dir = temp_dir("clear-previews-secure-reasons");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.set_locked_secure(true);
+        inner.set_onboarding_secure(true);
+        inner
+            .preview_reasons
+            .store(PREVIEW_MNEMONIC | PREVIEW_EXPORT, Ordering::SeqCst);
+        assert!(inner.secure.load(Ordering::SeqCst));
+        inner.clear_all_previews();
+        assert_eq!(inner.preview_reasons.load(Ordering::SeqCst), 0);
+        assert!(inner.locked_secure.load(Ordering::SeqCst));
+        assert!(inner.onboarding_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert!(!lock(&inner.secure_calls).contains(&false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_clear_script_clears_local_storage_indexed_db_and_cache() {
+        for needle in [
+            "localStorage.clear()",
+            "sessionStorage.clear()",
+            "indexedDB.databases()",
+            "indexedDB.deleteDatabase(",
+            "caches.keys()",
+            "caches.delete(",
+            "__keelWebviewErase",
+            "failed ? 2 : 1",
+        ] {
+            assert!(
+                WEBVIEW_CLEAR_SCRIPT.contains(needle),
+                "webview clear script missing {needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn erase_webview_clear_failure_latches_and_keeps_onboarding_secure() {
+        let (dir, inner, _clock, _events) = imported_core("erase-webview-fail");
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+        let error = inner
+            .erase_local_data(EraseReason::AccountDelete)
+            .expect_err("WebView clear failure must fail closed");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(
+            inner.gate.erase_latched(),
+            "a WebView clear failure keeps the storage erase latch set"
+        );
+        assert_eq!(inner.webview_clear_calls.load(Ordering::SeqCst), 1);
+        assert!(inner.onboarding_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert!(
+            inner.webview_clear_pending(),
+            "a failed WebView clear must persist restartable evidence"
+        );
+        assert!(
+            inner.webview_clear_only_hold.load(Ordering::SeqCst),
+            "the WebView-only hold arms the WebView-ready retry"
+        );
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        // A same-process retry is refused by the retained storage latch
+        // (`maintenance_lease` fails closed); a restart's residual cleanup
+        // keeps the pending marker and shell latch until the WebView-ready
+        // pass clears and verifies WebView storage.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_only_webview_failure_survives_restart_until_webview_ready() {
+        let (dir, inner, _clock, _events) = imported_core("local-webview-restart");
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+        let error = inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: false,
+            })
+            .expect_err("WebView clear failure must fail the local-only delete");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.webview_clear_pending());
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        drop(inner);
+
+        // Restart: residual cleanup completes the file sweep but must keep
+        // the latch and pending marker until the WebView-ready pass succeeds.
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.fail_webview_clear.store(true, Ordering::SeqCst);
+        restarted.cleanup_residual_account_data();
+        assert!(restarted.webview_clear_pending());
+        assert!(restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(restarted.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert_eq!(
+            restarted
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal,
+            "vault creation stays rejected before WebView clear succeeds"
+        );
+        assert_eq!(
+            restarted
+                .commit(VaultCommitRequest {
+                    confirm: Vec::new(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+
+        // A failing WebView-ready attempt stays fail-closed.
+        restarted.fail_webview_clear.store(true, Ordering::SeqCst);
+        assert!(!restarted.finish_pending_webview_clear());
+        assert!(restarted.webview_clear_pending());
+        assert!(restarted.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            restarted
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+
+        restarted.fail_webview_clear.store(false, Ordering::SeqCst);
+        assert!(restarted.finish_pending_webview_clear());
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.webview_clear_only_hold.load(Ordering::SeqCst));
+        restarted
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("vault creation is released after WebView clear succeeds");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_webview_failure_survives_restart_until_webview_ready() {
+        let dir = temp_dir("duress-webview-restart");
+        let mnemonic = Mnemonic::parse(PHRASE).unwrap();
+        let mut vault = Vault::create(&mnemonic, PASSWORD).unwrap();
+        assert!(vault.enable_duress(PASSWORD, DURESS_PASSWORD).unwrap().is_none());
+        write_file(&dir.join(KEYSTORE_FILE), &vault.to_bytes().unwrap());
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+        assert_eq!(
+            inner.unlock(DURESS_PASSWORD).unwrap_err().code,
+            ErrorCode::AuthFailed
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.webview_clear_pending());
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.fail_webview_clear.store(true, Ordering::SeqCst);
+        restarted.cleanup_residual_account_data();
+        assert!(restarted.webview_clear_pending());
+        assert!(restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(restarted.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert_eq!(
+            restarted
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+
+        restarted.fail_webview_clear.store(true, Ordering::SeqCst);
+        assert!(!restarted.finish_pending_webview_clear());
+        assert!(restarted.webview_clear_pending());
+        assert!(restarted.erase_failed.load(Ordering::SeqCst));
+
+        restarted.fail_webview_clear.store(false, Ordering::SeqCst);
+        assert!(restarted.finish_pending_webview_clear());
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        restarted
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("vault creation is released after duress WebView clear");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confirmed_webview_failure_keeps_markers_and_restart_finishes_it() {
+        let (dir, inner, _clock, _events) = imported_core("confirmed-webview-restart");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Confirmed {
+                address,
+                nonce,
+                task_id: Some("task-webview".into()),
+                accepted_at: 10,
+                updated_at: 20,
+                completed_at: Some(30),
+            })
+            .expect("confirmed");
+        write_marker_file(&dir, None, 4409);
+        clear_messaging_slot(&inner);
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+        let mock = Arc::new(MockHttp::new());
+        *lock(&inner.test_http) = Some(Arc::clone(&mock) as Arc<dyn HttpTransport>);
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        assert_eq!(
+            tauri::async_runtime::block_on(state.account_delete_status())
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+        assert!(state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(state.inner.webview_clear_pending());
+        assert!(matches!(
+            state.inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. })
+        ));
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(mock.requests().is_empty());
+        drop(state);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.fail_webview_clear.store(true, Ordering::SeqCst);
+        restarted.cleanup_residual_account_data();
+        assert!(restarted.webview_clear_pending());
+        assert!(restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(matches!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. })
+        ));
+        assert_eq!(
+            restarted
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+
+        restarted.fail_webview_clear.store(false, Ordering::SeqCst);
+        assert!(restarted.finish_pending_webview_clear());
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        restarted
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("vault creation is released after confirmed WebView clear");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onboarding_secure_platform_failure_keeps_erase_incomplete() {
+        let (dir, inner, _clock, _events) = imported_core("erase-secure-fail");
+        inner.fail_secure_set.store(true, Ordering::SeqCst);
+        let error = inner
+            .erase_local_data(EraseReason::AccountDelete)
+            .expect_err("FLAG_SECURE failure must keep the erase incomplete");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.webview_clear_pending());
+        assert!(inner.onboarding_secure.load(Ordering::SeqCst));
+        assert!(!inner.secure.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_vault_startup_twice_never_writes_webview_marker_or_latches() {
+        let (dir, inner, _clock, _events) = imported_core("live-vault-startup-twice");
+        inner.cleanup_residual_account_data();
+        assert!(!inner.webview_clear_pending());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+        assert!(inner.ensure_erase_settled().is_ok());
+        assert!(inner.settings_store().is_ok());
+        assert!(inner.messaging().is_ok());
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+        assert!(
+            !restarted.webview_clear_pending(),
+            "normal live-vault startup must not leave a WebView-clear marker"
+        );
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        assert!(restarted.ensure_erase_settled().is_ok());
+        assert!(restarted.settings_store().is_ok());
+        assert_ne!(
+            restarted.messaging().err().map(|error| error.code),
+            Some(ErrorCode::Internal),
+            "messaging must not be refused by the erase gate"
+        );
+        assert_ne!(
+            restarted
+                .commit(VaultCommitRequest {
+                    confirm: Vec::new(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal,
+            "commit must not be refused by the erase gate"
+        );
+        assert_ne!(
+            restarted
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal,
+            "import must not be refused by the erase gate"
+        );
+
+        // A stale marker left beside a live vault is removed safely.
+        assert!(restarted.write_webview_clear_pending());
+        restarted.cleanup_residual_account_data();
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        assert!(restarted.ensure_erase_settled().is_ok());
+
+        // The same stale cleanup must not disturb a pending Intent marker.
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        restarted
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address: "addr-test".into(),
+                nonce,
+            })
+            .expect("intent");
+        assert!(restarted.write_webview_clear_pending());
+        restarted.cleanup_residual_account_data();
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(matches!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn intent_webview_failure_survives_restart_and_recovers() {
+        let (dir, inner, _clock, _events) = imported_core("intent-webview-restart");
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address,
+                nonce,
+            })
+            .expect("intent");
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+        let error = inner
+            .account_delete_begin(AccountDeleteRequest {
+                password: PASSWORD.to_string(),
+                delete_server: false,
+            })
+            .expect_err("WebView clear failure must fail the local-only delete");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        assert!(inner.webview_clear_pending());
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(matches!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { .. })
+        ));
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.fail_webview_clear.store(true, Ordering::SeqCst);
+        restarted.cleanup_residual_account_data();
+        assert!(restarted.webview_clear_pending());
+        assert!(restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(restarted.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert!(
+            matches!(
+                restarted.read_account_delete_marker(),
+                AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { .. })
+            ),
+            "Intent marker stays until WebView clear succeeds"
+        );
+        assert_eq!(
+            restarted
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal
+        );
+
+        assert!(!restarted.finish_pending_webview_clear());
+        assert!(restarted.webview_clear_pending());
+        assert!(restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(matches!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { .. })
+        ));
+
+        restarted.fail_webview_clear.store(false, Ordering::SeqCst);
+        assert!(restarted.finish_pending_webview_clear());
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        restarted
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("recovery flow is available after the WebView clear");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duress_intent_or_accepted_webview_failure_survives_restart_and_recovers() {
+        for variant in ["intent", "accepted"] {
+            let dir = temp_dir(&format!("duress-{variant}-webview-restart"));
+            let mnemonic = Mnemonic::parse(PHRASE).unwrap();
+            let mut vault = Vault::create(&mnemonic, PASSWORD).unwrap();
+            assert!(vault.enable_duress(PASSWORD, DURESS_PASSWORD).unwrap().is_none());
+            write_file(&dir.join(KEYSTORE_FILE), &vault.to_bytes().unwrap());
+            let (inner, _clock, _events) = test_core_ports(dir.clone());
+            let nonce = keel_session::generate_account_delete_nonce().expect("nonce");
+            let marker = if variant == "intent" {
+                AccountDeleteMarker::Intent {
+                    address: "addr-test".into(),
+                    nonce,
+                }
+            } else {
+                AccountDeleteMarker::Accepted {
+                    address: "addr-test".into(),
+                    nonce,
+                    task_id: "task-webview".into(),
+                    accepted_at: 7,
+                }
+            };
+            inner.write_account_delete_marker(&marker).expect("marker");
+            inner.fail_webview_clear.store(true, Ordering::SeqCst);
+            let error = inner.unlock(DURESS_PASSWORD).expect_err("duress wipe");
+            assert_eq!(error.code, ErrorCode::AuthFailed);
+            assert!(!dir.join(KEYSTORE_FILE).exists());
+            assert!(inner.webview_clear_pending());
+            assert!(inner.erase_failed.load(Ordering::SeqCst));
+            assert_eq!(
+                inner.read_account_delete_marker(),
+                AccountDeleteMarkerState::Valid(marker.clone()),
+                "{variant}: duress erase keeps the marker until clear succeeds"
+            );
+            drop(inner);
+
+            let (restarted, _clock, _events) = test_core_ports(dir.clone());
+            restarted.fail_webview_clear.store(true, Ordering::SeqCst);
+            restarted.cleanup_residual_account_data();
+            assert!(restarted.webview_clear_pending());
+            assert!(restarted.erase_failed.load(Ordering::SeqCst));
+            assert!(restarted.webview_clear_only_hold.load(Ordering::SeqCst));
+            assert_eq!(
+                restarted.read_account_delete_marker(),
+                AccountDeleteMarkerState::Valid(marker.clone()),
+                "{variant}: marker stays while WebView clear fails"
+            );
+            assert_eq!(
+                restarted
+                    .import(VaultImportRequest {
+                        words: phrase_words(),
+                        password: PASSWORD.to_string(),
+                    })
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Internal
+            );
+
+            assert!(!restarted.finish_pending_webview_clear());
+            assert!(restarted.webview_clear_pending());
+            assert!(restarted.erase_failed.load(Ordering::SeqCst));
+
+            restarted.fail_webview_clear.store(false, Ordering::SeqCst);
+            assert!(restarted.finish_pending_webview_clear());
+            assert!(!restarted.webview_clear_pending());
+            assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+            assert_eq!(
+                restarted.read_account_delete_marker(),
+                AccountDeleteMarkerState::Missing,
+                "{variant}: marker is cleared after the WebView clear succeeds"
+            );
+            restarted
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .expect("recovery flow is available after the WebView clear");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn duress_webview_clear_failure_latches_without_overriding_auth_failed() {
+        let dir = temp_dir("duress-webview-fail");
+        let mnemonic = Mnemonic::parse(PHRASE).unwrap();
+        let mut vault = Vault::create(&mnemonic, PASSWORD).unwrap();
+        assert!(vault.enable_duress(PASSWORD, DURESS_PASSWORD).unwrap().is_none());
+        write_file(&dir.join(KEYSTORE_FILE), &vault.to_bytes().unwrap());
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+
+        let error = inner.unlock(DURESS_PASSWORD).expect_err("duress wipe");
+        assert_eq!(error.code, ErrorCode::AuthFailed);
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(inner.webview_clear_calls.load(Ordering::SeqCst), 1);
+        assert!(inner.onboarding_secure.load(Ordering::SeqCst));
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert!(inner.webview_clear_pending());
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Uninitialized
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn erasing_account_data_removes_every_listed_path_and_is_idempotent() {
         let (dir, inner, _clock, _events) = imported_core("account-erase");
         let db = dir.join(MESSAGES_DB_FILE);
@@ -12506,6 +13629,7 @@ mod tests {
         assert!(lock(&inner.settings).is_none());
         assert!(lock(&inner.messaging).is_none());
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_pending());
 
         // A second call is a no-op (the keystore is already absent).
         inner.erase_local_data(EraseReason::AccountDelete).expect("idempotent erase");
@@ -12677,6 +13801,13 @@ mod tests {
             inner.vault_status().expect("status").state,
             VaultState::Uninitialized
         );
+        assert!(
+            inner.onboarding_secure.load(Ordering::SeqCst),
+            "local-only delete returns to onboarding under FLAG_SECURE"
+        );
+        assert!(inner.secure.load(Ordering::SeqCst));
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_pending());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -15637,6 +16768,7 @@ mod tests {
             "the shared erase reaches the WebView browsing-data clear"
         );
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_pending());
         assert!(inner.onboarding_secure.load(Ordering::SeqCst));
         assert!(inner.secure.load(Ordering::SeqCst));
         assert_eq!(
@@ -15803,11 +16935,55 @@ mod tests {
         }
         assert!(!dir.join(MEDIA_OBJECTS_DIR).exists());
         assert!(tokens.load().expect("token load").is_none());
+        assert!(inner.webview_clear_calls.load(Ordering::SeqCst) >= 1);
+        assert!(!inner.webview_clear_pending());
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
         assert_eq!(
             inner.vault_status().expect("status").state,
             VaultState::Uninitialized
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn residual_cleanup_requires_webview_clear_before_releasing_latch() {
+        let dir = temp_dir("residual-webview-fail");
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        let settings = write_file(&dir.join(SETTINGS_FILE), b"{}");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+        assert!(!db.exists(), "other residual files are still removed");
+        assert!(!settings.exists());
+        assert!(inner.webview_clear_pending());
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert_eq!(
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal,
+            "vault creation stays blocked until the WebView clear succeeds"
+        );
+        assert!(!inner.finish_pending_webview_clear());
+        assert!(inner.webview_clear_pending());
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+
+        inner.fail_webview_clear.store(false, Ordering::SeqCst);
+        assert!(inner.finish_pending_webview_clear());
+        assert!(!inner.webview_clear_pending());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("vault creation is released after WebView clear");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -15898,6 +17074,8 @@ mod tests {
         }
         assert!(!dir.join(MEDIA_OBJECTS_DIR).exists());
         assert!(tokens.load().expect("token load").is_none());
+        assert!(inner.webview_clear_calls.load(Ordering::SeqCst) >= 1);
+        assert!(!inner.webview_clear_pending());
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
         assert!(!inner.gate.erase_latched());
         assert_eq!(
@@ -16299,6 +17477,11 @@ mod tests {
             state.inner.vault_status().expect("status").state,
             VaultState::Uninitialized
         );
+        assert!(
+            state.inner.onboarding_secure.load(Ordering::SeqCst),
+            "server-confirmed delete returns to onboarding under FLAG_SECURE"
+        );
+        assert!(state.inner.secure.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -16386,6 +17569,10 @@ mod tests {
             invalidation_marker_path_for(&dir).exists(),
             "failed erase keeps both markers"
         );
+        assert!(
+            state.inner.webview_clear_pending(),
+            "failed erase keeps the WebView-clear pending marker"
+        );
         assert!(mock.requests().is_empty(), "no server poll for Confirmed");
 
         std::fs::remove_dir_all(&db).unwrap();
@@ -16397,6 +17584,7 @@ mod tests {
         assert_eq!(response.updated_at, Some(20));
         assert_eq!(response.completed_at, Some(30));
         assert!(!state.inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!state.inner.webview_clear_pending());
         assert_eq!(
             state.inner.read_account_delete_marker(),
             AccountDeleteMarkerState::Missing
