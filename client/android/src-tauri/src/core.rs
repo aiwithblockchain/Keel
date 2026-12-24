@@ -136,6 +136,9 @@ const SESSION_INVALIDATED_MARKER_FILE: &str = "session-invalidated.v1.json";
 /// keystore is destroyed so a crash or a failed WebView clear stays visible
 /// across restarts until the WebView-ready pass verifies the clear.
 const WEBVIEW_CLEAR_PENDING_FILE: &str = "webview-clear-pending.v1";
+/// Durable physical WebView-directory scrub state owned by MainActivity before
+/// WebView creation. Independent of the JS readback-clear marker above.
+const WEBVIEW_DISK_SCRUB_FILE: &str = "webview-disk-scrub.v1";
 const SESSION_INVALIDATION_CLOSE_CODES: [u16; 3] = [4401, 4403, 4409];
 /// Exit cleanup waits at most this long for the storage fence; a busy fence
 /// (erase, build) skips the pass and the next launch's sweep covers it.
@@ -639,6 +642,127 @@ fn remove_webview_clear_pending_at(path: &Path) -> bool {
             };
             removed && fsync_parent_dir(path)
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebviewDiskScrubState {
+    Missing,
+    Armed,
+    Required,
+    Failed,
+    Success,
+    Invalid,
+}
+
+impl WebviewDiskScrubState {
+    fn wire(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Missing => None,
+            Self::Armed => Some(b"armed"),
+            Self::Required => Some(b"required"),
+            Self::Failed => Some(b"required failed"),
+            Self::Success => Some(b"required success"),
+            Self::Invalid => None,
+        }
+    }
+
+    fn is_valid_present(self) -> bool {
+        matches!(
+            self,
+            Self::Armed | Self::Required | Self::Failed | Self::Success
+        )
+    }
+}
+
+fn webview_disk_scrub_state_at(path: &Path) -> WebviewDiskScrubState {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return WebviewDiskScrubState::Missing;
+        }
+        Err(_) => return WebviewDiskScrubState::Invalid,
+    };
+    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+        return WebviewDiskScrubState::Invalid;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return WebviewDiskScrubState::Invalid;
+    };
+    match String::from_utf8_lossy(&bytes).trim() {
+        "armed" => WebviewDiskScrubState::Armed,
+        "required" => WebviewDiskScrubState::Required,
+        "required failed" => WebviewDiskScrubState::Failed,
+        "required success" => WebviewDiskScrubState::Success,
+        _ => WebviewDiskScrubState::Invalid,
+    }
+}
+
+fn write_webview_disk_scrub_state_at(path: &Path, state: WebviewDiskScrubState) -> bool {
+    let Some(bytes) = state.wire() else {
+        return false;
+    };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".webview-disk-scrub-{}-{seq}.tmp",
+        std::process::id()
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(&tmp) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let ok = file.write_all(bytes).is_ok()
+        && file.sync_all().is_ok()
+        && {
+            drop(file);
+            set_private_file(&tmp);
+            std::fs::rename(&tmp, path).is_ok()
+        };
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    fsync_parent_dir(path)
+}
+
+fn remove_webview_disk_scrub_at(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(metadata) if metadata.is_dir() => false,
+        Ok(_) => match std::fs::remove_file(path) {
+            Ok(()) => fsync_parent_dir(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        },
+    }
+}
+
+/// Kotlin uses the same strict predicate before removing app_webview. Only a
+/// missing path or a regular zero-length file proves the keystore is gone.
+fn webview_keystore_destroyed_at(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(metadata) => {
+            metadata.file_type().is_file()
+                && !metadata.file_type().is_symlink()
+                && metadata.len() == 0
+        }
+        Err(_) => false,
     }
 }
 
@@ -1586,6 +1710,17 @@ struct CoreInner {
     /// Test-only failure injection for the WebView storage clear.
     #[cfg(test)]
     fail_webview_clear: AtomicBool,
+    /// Host tests have no real Tauri WebView window. Test fixtures that model
+    /// an available WebView opt in explicitly instead of treating a missing
+    /// app/window as a successful clear by default.
+    #[cfg(test)]
+    test_webview_clear_without_app: AtomicBool,
+    #[cfg(test)]
+    fail_write_webview_disk_scrub: AtomicBool,
+    #[cfg(test)]
+    fail_remove_webview_disk_scrub: AtomicBool,
+    #[cfg(test)]
+    fail_remove_account_delete_marker: AtomicBool,
     /// Active take for the shell recorder: the epoch captured at start and the
     /// staging file the recorder writes into. Cleared by stop and cancel.
     record_epoch: Mutex<Option<(u64, PathBuf)>>,
@@ -3759,6 +3894,14 @@ impl CoreInner {
             webview_clear_calls: AtomicU32::new(0),
             #[cfg(test)]
             fail_webview_clear: AtomicBool::new(false),
+            #[cfg(test)]
+            test_webview_clear_without_app: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_write_webview_disk_scrub: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_remove_webview_disk_scrub: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_remove_account_delete_marker: AtomicBool::new(false),
             record_epoch: Mutex::new(None),
             app: OnceLock::new(),
             #[cfg(test)]
@@ -5282,6 +5425,13 @@ impl CoreInner {
     /// removed only when empty, so a non-empty or failing path stays latched.
     /// Absent counts as success.
     fn remove_account_delete_marker(&self) -> bool {
+        #[cfg(test)]
+        if self
+            .fail_remove_account_delete_marker
+            .load(Ordering::SeqCst)
+        {
+            return false;
+        }
         let Ok(path) = self.account_delete_marker_path() else {
             return false;
         };
@@ -5356,13 +5506,6 @@ impl CoreInner {
                         }
                     }
                     self.erase_local_data(EraseReason::AccountDelete)?;
-                    if !self.remove_account_delete_marker() {
-                        log_warn(
-                            "account delete: marker removal failed; new vaults stay blocked",
-                        );
-                        self.erase_failed.store(true, Ordering::SeqCst);
-                        return Err(error::internal());
-                    }
                     return Ok(AccountDeleteOutcome::Local(AccountDeleteResponse::default()));
                 }
             }
@@ -5452,15 +5595,7 @@ impl CoreInner {
     }
 
     fn erase_confirmed_local(&self) -> Result<(), CommandError> {
-        self.erase_local_data(EraseReason::AccountDelete)?;
-        if !self.remove_account_delete_marker() {
-            log_warn(
-                "account delete: confirmed marker removal failed; new vaults stay blocked",
-            );
-            self.erase_failed.store(true, Ordering::SeqCst);
-            return Err(error::internal());
-        }
-        Ok(())
+        self.erase_local_data(EraseReason::AccountDelete)
     }
 
     fn complete_confirmed_account_delete(
@@ -5614,6 +5749,7 @@ impl CoreInner {
     fn has_erase_continuation_evidence(&self, keystore: &Path) -> bool {
         self.erase_failed.load(Ordering::SeqCst)
             || self.webview_clear_pending()
+            || self.webview_disk_scrub_state().is_valid_present()
             || with_suffix(keystore, ".wipe-pending").exists()
             || matches!(
                 self.read_account_delete_marker(),
@@ -5647,9 +5783,129 @@ impl CoreInner {
         }
     }
 
+    fn webview_disk_scrub_path(&self) -> Option<PathBuf> {
+        self.data_dir
+            .as_ref()
+            .ok()
+            .map(|dir| dir.join(WEBVIEW_DISK_SCRUB_FILE))
+    }
+
+    fn webview_disk_scrub_state(&self) -> WebviewDiskScrubState {
+        self.webview_disk_scrub_path()
+            .map_or(WebviewDiskScrubState::Invalid, |path| {
+                webview_disk_scrub_state_at(&path)
+            })
+    }
+
+    fn write_webview_disk_scrub_state(&self, state: WebviewDiskScrubState) -> bool {
+        #[cfg(test)]
+        if self.fail_write_webview_disk_scrub.load(Ordering::SeqCst) {
+            return false;
+        }
+        match self.webview_disk_scrub_path() {
+            Some(path) => write_webview_disk_scrub_state_at(&path, state),
+            None => false,
+        }
+    }
+
+    fn remove_webview_disk_scrub(&self) -> bool {
+        #[cfg(test)]
+        if self.fail_remove_webview_disk_scrub.load(Ordering::SeqCst) {
+            return false;
+        }
+        match self.webview_disk_scrub_path() {
+            Some(path) => remove_webview_disk_scrub_at(&path),
+            None => false,
+        }
+    }
+
+    /// Persist the physical-scrub obligation before a keystore wipe. A live
+    /// keystore keeps an existing Armed/Required/Failed obligation unchanged;
+    /// only Missing/Success writes Armed. Armed still requires the strict
+    /// destroyed check before Kotlin may delete WebView data.
+    fn arm_webview_disk_scrub_before_keystore_wipe(&self) -> bool {
+        let state = self.webview_disk_scrub_state();
+        if state == WebviewDiskScrubState::Invalid {
+            return false;
+        }
+        let Ok(keystore) = self.keystore_path() else {
+            return false;
+        };
+        if webview_keystore_destroyed_at(&keystore) {
+            return self.advance_webview_disk_scrub_for_destroyed_keystore();
+        }
+        match state {
+            // Never downgrade or rewrite an already durable obligation.
+            WebviewDiskScrubState::Armed
+            | WebviewDiskScrubState::Required
+            | WebviewDiskScrubState::Failed => true,
+            WebviewDiskScrubState::Missing | WebviewDiskScrubState::Success => {
+                self.write_webview_disk_scrub_state(WebviewDiskScrubState::Armed)
+            }
+            WebviewDiskScrubState::Invalid => false,
+        }
+    }
+
+    /// Promote missing/armed only under an explicit erase obligation. An
+    /// invalid/corrupt marker is never evidence and is never rewritten.
+    fn advance_webview_disk_scrub_for_destroyed_keystore(&self) -> bool {
+        let Ok(keystore) = self.keystore_path() else {
+            return false;
+        };
+        if !webview_keystore_destroyed_at(&keystore) {
+            return false;
+        }
+        match self.webview_disk_scrub_state() {
+            WebviewDiskScrubState::Success
+            | WebviewDiskScrubState::Required
+            | WebviewDiskScrubState::Failed => true,
+            WebviewDiskScrubState::Armed | WebviewDiskScrubState::Missing => {
+                self.write_webview_disk_scrub_state(WebviewDiskScrubState::Required)
+            }
+            WebviewDiskScrubState::Invalid => false,
+        }
+    }
+
+    /// Remove stale WebView markers beside a live vault. A pending required /
+    /// failed disk obligation (a vault may have been created after an erase)
+    /// and an invalid marker are preserved; only stale JS pending and
+    /// armed/success disk markers are removed.
+    fn cleanup_stale_live_webview_markers(
+        &self,
+        dir: &Path,
+        pending_webview_clear: bool,
+        disk_state: WebviewDiskScrubState,
+    ) -> bool {
+        let _ = remove_temp_files(dir, ".webview-clear-");
+        let _ = remove_temp_files(dir, ".webview-disk-scrub-");
+        if matches!(
+            disk_state,
+            WebviewDiskScrubState::Armed | WebviewDiskScrubState::Success
+        ) && !self.remove_webview_disk_scrub()
+        {
+            return false;
+        }
+        !pending_webview_clear || self.remove_webview_clear_pending()
+    }
+
+    fn webview_disk_scrub_succeeded(&self) -> bool {
+        self.webview_disk_scrub_state() == WebviewDiskScrubState::Success
+    }
+
     fn erase_local_data(&self, reason: EraseReason) -> Result<(), CommandError> {
         let label = reason.label();
         let _guard = lock(&self.erase_ops);
+        // Physical-scrub evidence must be durable before any credential, JS or
+        // file may be destroyed. A failed arm aborts without changing them.
+        if !self.arm_webview_disk_scrub_before_keystore_wipe() {
+            log_warn(&format!(
+                "{label}: WebView disk-scrub obligation could not be persisted"
+            ));
+            self.erase_failed.store(true, Ordering::SeqCst);
+            self.webview_clear_only_hold.store(false, Ordering::SeqCst);
+            self.refresh_app_state(false);
+            return Err(error::internal());
+        }
         self.reset_notifications_ready();
         self.invalidation.bump_epoch();
         // Stay blocked from the first step; only a fully complete erase may
@@ -5676,10 +5932,33 @@ impl CoreInner {
             // an open connection could recreate -wal/-shm during removal.
             service.db().close();
         }
-        let kernel = session.erase_vault_credentials();
+        let kernel = {
+            #[cfg(test)]
+            if self.fail_erase_vault_credentials.load(Ordering::SeqCst) {
+                Err(error::internal())
+            } else {
+                session.erase_vault_credentials()
+            }
+            #[cfg(not(test))]
+            session.erase_vault_credentials()
+        };
         if kernel.is_err() {
             log_warn(&format!("{label}: keystore wipe failed; unlock stays closed"));
         }
+        // Only a confirmed destroyed keystore owes the Required transition; a
+        // live keystore returns false from advance without a write failure.
+        let disk_scrub_persisted = match self.keystore_path() {
+            Ok(keystore) if webview_keystore_destroyed_at(&keystore) => {
+                let persisted = self.advance_webview_disk_scrub_for_destroyed_keystore();
+                if !persisted {
+                    log_warn(&format!(
+                        "{label}: WebView disk-scrub obligation could not be persisted"
+                    ));
+                }
+                persisted
+            }
+            _ => true,
+        };
         *lock(&self.messaging) = None;
         // The erased account must never reuse a cached generation: the next
         // build is a NewLogin boundary that also retires any stale slot.
@@ -5712,7 +5991,8 @@ impl CoreInner {
         }
         self.clear_all_previews();
 
-        let mut complete = kernel.is_ok() && pending_written && onboarding_secure_ok;
+        let mut complete =
+            kernel.is_ok() && pending_written && onboarding_secure_ok && disk_scrub_persisted;
         let Ok(dir) = self.data_dir.as_ref() else {
             self.erase_failed.store(true, Ordering::SeqCst);
             return Err(error::internal());
@@ -5827,6 +6107,12 @@ impl CoreInner {
                 "{label}: stale webview-clear temp files removed"
             ));
         }
+        // Logical erase completes after the JS clear is verified. The
+        // physical disk marker stays untouched until Kotlin verifies the
+        // next cold-start scrub; it never blocks same-process onboarding.
+        // Accepted limitation: a new vault created before that cold start may
+        // lose non-sensitive WebView UI prefs to the retained Required scrub;
+        // its keystore, core DB and message data are never touched.
         let other_complete = complete;
         // Clear WebView app storage before deciding whether the erase
         // completed: a failure must keep the pending marker, shell latch and
@@ -5836,7 +6122,17 @@ impl CoreInner {
             complete = false;
         }
         // Explicit erase is a marker clear hook, but only after every other
-        // deletion succeeded: a failed erase keeps the 4409 marker and latch.
+        // deletion succeeded. Remove the stronger account marker first so a
+        // failure preserves both it and the 4409 marker/latch.
+        if complete
+            && reason == EraseReason::AccountDelete
+            && !self.remove_account_delete_marker()
+        {
+            log_warn(&format!(
+                "{label}: account delete marker could not be removed"
+            ));
+            complete = false;
+        }
         if complete {
             if let Some(marker_path) = self.session_invalidation_marker_path() {
                 if !remove_session_invalidation_marker_at(&marker_path) {
@@ -5862,6 +6158,15 @@ impl CoreInner {
                     ));
                 }
             }
+            if complete
+                && self.webview_disk_scrub_succeeded()
+                && !self.remove_webview_disk_scrub()
+            {
+                log_warn(&format!(
+                    "{label}: WebView disk-scrub marker could not be removed"
+                ));
+                complete = false;
+            }
             if complete && !self.remove_webview_clear_pending() {
                 log_warn(&format!(
                     "{label}: WebView-clear pending marker could not be removed"
@@ -5883,15 +6188,19 @@ impl CoreInner {
             // Clear the latch before releasing the write side: the process may
             // build storage again only after a fully complete erase.
             lease.clear_erase_latched();
-        } else if matches!(
-            self.read_account_delete_marker(),
-            AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. })
-        ) {
+        } else if disk_scrub_persisted
+            && matches!(
+                self.read_account_delete_marker(),
+                AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. })
+            )
+        {
             // Confirmed server deletion stays retryable in-process via
             // account_delete_status; the shell erase_failed latch and both
             // markers remain set until a complete phase two succeeds. A
             // WebView-only hold likewise keeps erase_failed and the pending
-            // marker until the WebView-ready pass clears and verifies it.
+            // marker until the WebView-ready pass clears and verifies it. If
+            // the disk-scrub obligation failed to persist after the keystore
+            // was destroyed, keep the storage latch until cold start.
             lease.clear_erase_latched();
         }
         drop(_cleanup);
@@ -5931,7 +6240,9 @@ impl CoreInner {
                 return false;
             }
             if self.app.get().is_none() {
-                return true;
+                return self
+                    .test_webview_clear_without_app
+                    .load(Ordering::SeqCst);
             }
         }
         let Some(app) = self.app.get() else {
@@ -5980,8 +6291,8 @@ impl CoreInner {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound
         );
         if self.session_invalidation_active()
-            && self.vault_is_uninitialized()
             && !self.has_erase_continuation_evidence(&keystore)
+            && self.vault_is_uninitialized()
             && !suspicious_without_keystore
         {
             log_warn(
@@ -6001,6 +6312,7 @@ impl CoreInner {
         // delete command cannot verify a password for a missing vault).
         let mut clear_marker_after_cleanup = false;
         let mut preserve_4409_marker = false;
+        let mut suspicious_live_wipe = false;
         let keystore_meta_before = std::fs::symlink_metadata(&keystore);
         let keystore_missing_before = matches!(
             &keystore_meta_before,
@@ -6015,11 +6327,38 @@ impl CoreInner {
                         && metadata.len() == 0
             );
         let pending_webview_clear = self.webview_clear_pending();
+        let wipe_pending_before = with_suffix(&keystore, ".wipe-pending").exists();
+        let disk_scrub_state_before = self.webview_disk_scrub_state();
+        let disk_marker_present = disk_scrub_state_before.is_valid_present();
+        let keystore_live_regular_before = matches!(
+            &keystore_meta_before,
+            Ok(metadata)
+                if !metadata.file_type().is_symlink()
+                    && !metadata.is_dir()
+                    && metadata.len() > 0
+        );
+        if disk_scrub_state_before == WebviewDiskScrubState::Invalid {
+            // A corrupt/unreadable/non-regular disk marker is never evidence,
+            // never rewritten, promoted or removed. Keep everything untouched
+            // and fail closed until it is repaired.
+            self.erase_failed.store(true, Ordering::SeqCst);
+            log_warn(
+                "residual cleanup: invalid WebView disk-scrub marker; staying fail-closed",
+            );
+            return;
+        }
         match self.read_account_delete_marker() {
             AccountDeleteMarkerState::Suspicious => match keystore_meta_before {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     clear_marker_after_cleanup = true;
                     preserve_4409_marker = true;
+                }
+                _ if wipe_pending_before => {
+                    // A persisted wipe marker is real evidence of an interrupted
+                    // erase. Retry the wipe but keep the suspicious account
+                    // marker and 4409 gate fail-closed.
+                    preserve_4409_marker = true;
+                    suspicious_live_wipe = true;
                 }
                 _ => {
                     self.erase_failed.store(true, Ordering::SeqCst);
@@ -6034,44 +6373,39 @@ impl CoreInner {
                     );
                     return;
                 }
-                if !self.remove_account_delete_marker() {
-                    log_warn(
-                        "confirmed account delete: marker removal failed; new vaults stay blocked",
-                    );
-                    self.erase_failed.store(true, Ordering::SeqCst);
-                    return;
-                }
             }
             AccountDeleteMarkerState::Valid(AccountDeleteMarker::Intent { .. })
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. })
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent)
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted { .. }) => {
-                // Only Confirmed may start an erase; an Intent/Accepted marker
-                // stays untouched while the keystore is intact. When a
-                // persisted WebView-clear todo proves the erase already
-                // destroyed the keystore, finish that erase instead of
-                // deadlocking on the non-confirmed marker.
-                if pending_webview_clear && keystore_destroyed_before {
+                // Only Confirmed may start an erase. A real pending WebView
+                // clear, `.wipe-pending`, or a recognized disk marker beside a
+                // strictly destroyed keystore proves an erase already ran and
+                // must finish instead of deadlocking on a non-confirmed marker.
+                if keystore_destroyed_before
+                    && (pending_webview_clear || wipe_pending_before || disk_marker_present)
+                {
+                    clear_marker_after_cleanup = true;
+                } else if keystore_live_regular_before && wipe_pending_before {
+                    // A live vault with `.wipe-pending` is a real interrupted
+                    // wipe, not stale WebView evidence. Keep its markers and
+                    // continue to the wipe retry below.
                     clear_marker_after_cleanup = true;
                 } else {
-                    let keystore_live_regular = matches!(
-                        &keystore_meta_before,
-                        Ok(metadata)
-                            if !metadata.file_type().is_symlink()
-                                && !metadata.is_dir()
-                                && metadata.len() > 0
-                    );
-                    if pending_webview_clear && keystore_live_regular {
-                        // A stale WebView-clear marker beside a live vault
-                        // must not block the account.
+                    if keystore_live_regular_before
+                        && (pending_webview_clear || disk_marker_present)
+                    {
                         log_warn(
-                            "residual cleanup: removing stale WebView-clear marker beside a live keystore",
+                            "residual cleanup: removing stale WebView markers beside a live keystore",
                         );
-                        let _ = remove_temp_files(dir, ".webview-clear-");
-                        if !self.remove_webview_clear_pending() {
+                        if !self.cleanup_stale_live_webview_markers(
+                            dir,
+                            pending_webview_clear,
+                            disk_scrub_state_before,
+                        ) {
                             self.erase_failed.store(true, Ordering::SeqCst);
                             log_warn(
-                                "residual cleanup: stale WebView-clear marker could not be removed; staying fail-closed",
+                                "residual cleanup: stale WebView marker could not be removed; staying fail-closed",
                             );
                         } else {
                             self.webview_clear_only_hold.store(false, Ordering::SeqCst);
@@ -6089,7 +6423,7 @@ impl CoreInner {
         // suspicious-marker success branch below: a cleanup that could not
         // clear push state is not complete and may not lift the latch or
         // remove the marker.
-        let mut latched = false;
+        let mut latched = suspicious_live_wipe;
         let wipe_pending = with_suffix(&keystore, ".wipe-pending").exists();
         let keystore_metadata = std::fs::symlink_metadata(&keystore);
         match &keystore_metadata {
@@ -6111,17 +6445,20 @@ impl CoreInner {
                 // A live keystore without a wipe marker is a real account:
                 // never write a WebView-clear todo for a normal startup.
                 if !wipe_pending && !clear_marker_after_cleanup {
-                    if pending_webview_clear {
-                        // A stale marker left beside a live vault is safe to
-                        // remove and must not latch normal business startup.
+                    if pending_webview_clear || disk_marker_present {
+                        // A stale WebView marker left beside a live vault is
+                        // safe to remove and must not latch normal startup.
                         log_warn(
-                            "residual cleanup: removing stale WebView-clear marker beside a live keystore",
+                            "residual cleanup: removing stale WebView markers beside a live keystore",
                         );
-                        let _ = remove_temp_files(dir, ".webview-clear-");
-                        if !self.remove_webview_clear_pending() {
+                        if !self.cleanup_stale_live_webview_markers(
+                            dir,
+                            pending_webview_clear,
+                            disk_scrub_state_before,
+                        ) {
                             self.erase_failed.store(true, Ordering::SeqCst);
                             log_warn(
-                                "residual cleanup: stale WebView-clear marker could not be removed; staying fail-closed",
+                                "residual cleanup: stale WebView marker could not be removed; staying fail-closed",
                             );
                         } else {
                             self.webview_clear_only_hold.store(false, Ordering::SeqCst);
@@ -6133,16 +6470,43 @@ impl CoreInner {
                 }
             }
         }
+        // Confirmed startup deletion may have completed inside
+        // erase_local_data and removed both WebView markers. Refresh the JS
+        // snapshot after that branch, then freeze the disk obligation before
+        // this sweep writes a fresh JS pending marker. A first run with no
+        // real erase evidence and a missing keystore must stay N/A.
+        let pending_webview_clear = self.webview_clear_pending();
+        let disk_state_now = self.webview_disk_scrub_state();
+        let disk_scrub_required = pending_webview_clear
+            || wipe_pending
+            || clear_marker_after_cleanup
+            || disk_state_now.is_valid_present();
+        if disk_scrub_required && disk_state_now == WebviewDiskScrubState::Invalid {
+            // Never rewrite or promote an invalid/corrupt marker. Keep the
+            // real evidence and fence fail-closed until it is repaired.
+            self.erase_failed.store(true, Ordering::SeqCst);
+            log_warn(
+                "residual cleanup: invalid WebView disk-scrub marker with erase evidence; staying fail-closed",
+            );
+            return;
+        }
         if pending_webview_clear {
             // A pending WebView clear is resumable erase evidence: stay
             // fail-closed until cleanup or the WebView-ready pass verifies it.
             self.erase_failed.store(true, Ordering::SeqCst);
         }
+        if wipe_pending && !self.arm_webview_disk_scrub_before_keystore_wipe() {
+            log_warn(
+                "residual cleanup: WebView disk-scrub obligation could not be persisted",
+            );
+            self.erase_failed.store(true, Ordering::SeqCst);
+            return;
+        }
         // Persist the WebView-clear todo only after confirming this is an
         // erase continuation, and before any keystore wipe or file deletion
         // in this sweep so a crash or failed WebView clear stays visible
-        // across restarts.
-        if !self.write_webview_clear_pending() {
+        // across restarts. A no-evidence missing-keystore sweep writes none.
+        if disk_scrub_required && !self.write_webview_clear_pending() {
             log_warn("residual cleanup: WebView-clear pending marker could not be persisted");
             self.erase_failed.store(true, Ordering::SeqCst);
             latched = true;
@@ -6197,6 +6561,17 @@ impl CoreInner {
             }
         };
         if keystore_gone {
+            // Persist the physical-scrub obligation before any marker or
+            // WebView clear can run; a failed write stays fail-closed.
+            if disk_scrub_required
+                && !self.advance_webview_disk_scrub_for_destroyed_keystore()
+            {
+                log_warn(
+                    "residual cleanup: WebView disk-scrub obligation could not be persisted; staying fail-closed",
+                );
+                self.erase_failed.store(true, Ordering::SeqCst);
+                return;
+            }
             // The keystore is absent (first run or interrupted erase):
             // no vault may inherit an earlier push intent, pending
             // unregister marker or registered hint.
@@ -6280,18 +6655,39 @@ impl CoreInner {
             complete = false;
         }
         let other_complete = complete;
-        // Startup residual cleanup must also clear and verify WebView storage;
-        // on a real device setup runs before the page loads, so a failure (or
-        // a clear that cannot be verified yet) stays pending for the
-        // WebView-ready pass.
-        let webview_cleared = self.clear_webview_data();
+        // Fresh missing/zero keystore with no real continuation evidence owes
+        // no WebView clear. A setup-stage clear failure (no ready document or
+        // window) must not latch a brand-new install. Accepted limitation: a
+        // same-process new vault after erase may still have its non-sensitive
+        // WebView UI prefs scrubbed on the next cold start while Required is
+        // retained; keystore, DB and message data stay intact.
+        let fresh_without_evidence = !disk_scrub_required && keystore_gone;
+        let webview_cleared = if fresh_without_evidence {
+            true
+        } else {
+            self.clear_webview_data()
+        };
         if !webview_cleared {
             complete = false;
         }
         // Residual erase is an explicit erase continuation, except the
         // suspicious-marker no-keystore recovery path must leave the 4409
         // marker untouched, and an incomplete/latched cleanup or a failed
-        // WebView clear must preserve it fail-closed.
+        // WebView clear must preserve it fail-closed. Residual preserves 4409
+        // only for this recovery cold start: the retained disk marker is still
+        // valid continuation evidence, so a later cold start with the account
+        // marker now Missing may clear 4409 as a normal erase continuation.
+        // Remove the stronger account marker before 4409 so an account-marker
+        // failure preserves both.
+        let mut account_marker_cleared = !clear_marker_after_cleanup;
+        if clear_marker_after_cleanup && complete && !latched && webview_cleared {
+            if self.remove_account_delete_marker() {
+                account_marker_cleared = true;
+            } else {
+                log_warn("residual cleanup: account delete marker could not be removed");
+                complete = false;
+            }
+        }
         if preserve_4409_marker {
             log_warn(
                 "residual cleanup: suspicious account-delete recovery leaves 4409 marker untouched",
@@ -6318,17 +6714,19 @@ impl CoreInner {
                 "residual cleanup incomplete; session invalidation marker preserved",
             );
         }
-        let mut account_marker_cleared = !clear_marker_after_cleanup;
-        if clear_marker_after_cleanup && complete && !latched && webview_cleared {
-            // Remove the account-delete marker before the pending WebView
-            // marker: if removal fails, the pending marker stays for a later
-            // restart instead of leaving an Intent/Accepted deadlock.
-            if self.remove_account_delete_marker() {
-                account_marker_cleared = true;
-            } else {
-                log_warn("residual cleanup: account delete marker could not be removed");
-                complete = false;
-            }
+        // Disk marker is removed only after account cleanup succeeded and
+        // only once Kotlin verified physical success; it is deleted before
+        // the JS pending marker so a disk deletion failure preserves JS
+        // evidence as well. A pending required/failed marker is retained.
+        if complete
+            && !latched
+            && webview_cleared
+            && account_marker_cleared
+            && self.webview_disk_scrub_state() == WebviewDiskScrubState::Success
+            && !self.remove_webview_disk_scrub()
+        {
+            log_warn("residual cleanup: WebView disk-scrub marker could not be removed");
+            complete = false;
         }
         if complete
             && !latched
@@ -6460,11 +6858,33 @@ impl CoreInner {
         if !self.webview_clear_pending() {
             return false;
         }
+        let disk_state = self.webview_disk_scrub_state();
+        if disk_state == WebviewDiskScrubState::Invalid {
+            self.erase_failed.store(true, Ordering::SeqCst);
+            log_warn(
+                "pending WebView clear: invalid disk-scrub marker; staying fail-closed",
+            );
+            return false;
+        }
+        if webview_keystore_destroyed_at(&dir.join(KEYSTORE_FILE))
+            && !self.advance_webview_disk_scrub_for_destroyed_keystore()
+        {
+            log_warn(
+                "pending WebView clear: disk-scrub obligation could not be persisted; staying fail-closed",
+            );
+            self.erase_failed.store(true, Ordering::SeqCst);
+            return false;
+        }
         let account_marker = self.read_account_delete_marker();
         let suspicious_recovery =
             matches!(account_marker, AccountDeleteMarkerState::Suspicious);
         let mut ok = true;
-        if !suspicious_recovery {
+        if !matches!(account_marker, AccountDeleteMarkerState::Missing)
+            && !self.remove_account_delete_marker()
+        {
+            ok = false;
+        }
+        if !suspicious_recovery && ok {
             if let Some(marker_path) = self.session_invalidation_marker_path() {
                 if !remove_session_invalidation_marker_at(&marker_path) {
                     ok = false;
@@ -6481,8 +6901,9 @@ impl CoreInner {
         if !webview_temps_ok {
             ok = false;
         }
-        if !matches!(account_marker, AccountDeleteMarkerState::Missing)
-            && !self.remove_account_delete_marker()
+        if ok
+            && disk_state == WebviewDiskScrubState::Success
+            && !self.remove_webview_disk_scrub()
         {
             ok = false;
         }
@@ -9554,6 +9975,9 @@ mod tests {
             Arc::new(InvalidationShared::default()),
         );
         inner.data_dir = Ok(data_dir);
+        inner
+            .test_webview_clear_without_app
+            .store(true, Ordering::SeqCst);
         (inner, clock, events)
     }
 
@@ -16769,12 +17193,25 @@ mod tests {
         );
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
         assert!(!inner.webview_clear_pending());
+        assert!(!inner.gate.erase_latched());
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required,
+            "the physical scrub obligation stays for the next cold start"
+        );
         assert!(inner.onboarding_secure.load(Ordering::SeqCst));
         assert!(inner.secure.load(Ordering::SeqCst));
         assert_eq!(
             inner.vault_status().expect("status").state,
             VaultState::Uninitialized
         );
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("same-process onboarding continues while disk scrub is pending");
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -16950,6 +17387,7 @@ mod tests {
         let dir = temp_dir("residual-webview-fail");
         let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
         let settings = write_file(&dir.join(SETTINGS_FILE), b"{}");
+        seed_legacy_webview_pending(&dir);
         let (inner, _clock, _events) = test_core_ports(dir.clone());
         inner.fail_webview_clear.store(true, Ordering::SeqCst);
 
@@ -16978,12 +17416,1180 @@ mod tests {
         assert!(inner.finish_pending_webview_clear());
         assert!(!inner.webview_clear_pending());
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required,
+            "logical WebView clear releases creation while physical scrub waits for cold start"
+        );
         inner
             .import(VaultImportRequest {
                 words: phrase_words(),
                 password: PASSWORD.to_string(),
             })
             .expect("vault creation is released after WebView clear");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn seed_legacy_webview_pending(dir: &Path) {
+        assert!(write_webview_clear_pending_at(
+            &dir.join(WEBVIEW_CLEAR_PENDING_FILE)
+        ));
+    }
+
+    fn seed_disk_scrub_state(dir: &Path, state: WebviewDiskScrubState) {
+        assert!(write_webview_disk_scrub_state_at(
+            &dir.join(WEBVIEW_DISK_SCRUB_FILE),
+            state,
+        ));
+    }
+
+    fn disk_scrub_state_in(dir: &Path) -> WebviewDiskScrubState {
+        webview_disk_scrub_state_at(&dir.join(WEBVIEW_DISK_SCRUB_FILE))
+    }
+
+    #[test]
+    fn webview_disk_scrub_fresh_missing_keystore_without_evidence_is_na() {
+        let dir = temp_dir("disk-scrub-fresh-missing");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+        inner
+            .test_webview_clear_without_app
+            .store(false, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!inner.webview_clear_pending());
+        assert_eq!(
+            inner.webview_clear_calls.load(Ordering::SeqCst),
+            0,
+            "fresh missing without evidence must not invoke WebView clear"
+        );
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+        assert!(inner.ensure_erase_settled().is_ok());
+        assert!(inner.settings_store().is_ok());
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("same Core can import on the first fresh start");
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!inner.webview_clear_pending());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("disk-scrub-fresh-zero");
+        let keystore = write_file(&dir.join(KEYSTORE_FILE), &[]);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.fail_webview_clear.store(true, Ordering::SeqCst);
+        inner
+            .test_webview_clear_without_app
+            .store(false, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+
+        assert!(!keystore.exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!inner.webview_clear_pending());
+        assert_eq!(inner.webview_clear_calls.load(Ordering::SeqCst), 0);
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+        assert!(inner.ensure_erase_settled().is_ok());
+        assert!(inner.settings_store().is_ok());
+        let preview = inner.begin_preview().expect("preview");
+        let confirm = [0u8, 1, 2]
+            .into_iter()
+            .map(|index| keel_contracts::vault::MnemonicConfirmation {
+                index,
+                word: preview.words[usize::from(index)].clone(),
+            })
+            .collect();
+        let address = inner
+            .commit(VaultCommitRequest {
+                confirm,
+                password: PASSWORD.to_string(),
+            })
+            .expect("same Core can commit on the first fresh start");
+        assert!(!address.address.is_empty());
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Unlocked
+        );
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!inner.webview_clear_pending());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("disk-scrub-fresh-restart");
+        let (first, _clock, _events) = test_core_ports(dir.clone());
+        first.fail_webview_clear.store(true, Ordering::SeqCst);
+        first
+            .test_webview_clear_without_app
+            .store(false, Ordering::SeqCst);
+        first.cleanup_residual_account_data();
+        assert!(!first.erase_failed.load(Ordering::SeqCst));
+        drop(first);
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.fail_webview_clear.store(true, Ordering::SeqCst);
+        restarted
+            .test_webview_clear_without_app
+            .store(false, Ordering::SeqCst);
+        restarted.cleanup_residual_account_data();
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!restarted.webview_clear_pending());
+        assert_eq!(restarted.webview_clear_calls.load(Ordering::SeqCst), 0);
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_legacy_accepted_pending_migrates_and_finishes() {
+        let dir = temp_dir("disk-scrub-legacy-accepted");
+        let marker = AccountDeleteMarker::Accepted {
+            address: "addr-test".into(),
+            nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+            task_id: "task-disk".into(),
+            accepted_at: 7,
+        };
+        write_marker_file(&dir, None, 4409);
+        seed_legacy_webview_pending(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("accepted marker");
+
+        inner.cleanup_residual_account_data();
+
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required,
+            "legacy pending with a destroyed keystore creates the disk obligation"
+        );
+        assert!(!inner.webview_clear_pending());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing,
+            "logical cleanup removes the account marker before exposing JS/disk state"
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        drop(inner);
+
+        // Next cold start: Kotlin has physically scrubbed and written Success.
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Success);
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        assert_eq!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_live_and_corrupt_evidence_do_not_migrate() {
+        let dir = temp_dir("disk-scrub-live-stale");
+        let keystore = write_file(&dir.join(KEYSTORE_FILE), b"not-empty");
+        write_marker_file(&dir, None, 4409);
+        seed_legacy_webview_pending(&dir);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Armed);
+        let marker = AccountDeleteMarker::Intent {
+            address: "addr-test".into(),
+            nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+        };
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("intent marker");
+
+        inner.cleanup_residual_account_data();
+
+        assert!(keystore.exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!inner.webview_clear_pending());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker)
+        );
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+
+        let suspicious_dir = temp_dir("disk-scrub-suspicious");
+        let suspicious_keystore = write_file(&suspicious_dir.join(KEYSTORE_FILE), b"live");
+        let account_path = suspicious_dir.join(ACCOUNT_DELETE_MARKER_FILE);
+        std::fs::create_dir(&account_path).unwrap();
+        write_marker_file(&suspicious_dir, None, 4409);
+        seed_legacy_webview_pending(&suspicious_dir);
+        seed_disk_scrub_state(&suspicious_dir, WebviewDiskScrubState::Armed);
+        let (suspicious, _clock, _events) = test_core_ports(suspicious_dir.clone());
+
+        suspicious.cleanup_residual_account_data();
+
+        assert!(suspicious_keystore.exists());
+        assert!(account_path.is_dir());
+        assert!(invalidation_marker_path_for(&suspicious_dir).exists());
+        assert!(suspicious.webview_clear_pending());
+        assert_eq!(
+            disk_scrub_state_in(&suspicious_dir),
+            WebviewDiskScrubState::Armed,
+            "corrupt evidence must not be promoted or deleted by migration"
+        );
+        assert!(suspicious.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&suspicious_dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_wipe_and_suspicious_create_required() {
+        for variant in ["wipe", "suspicious"] {
+            let dir = temp_dir(&format!("disk-scrub-{variant}-migration"));
+            if variant == "wipe" {
+                let keystore = dir.join(KEYSTORE_FILE);
+                write_file(&with_suffix(&keystore, ".wipe-pending"), b"wipe");
+            } else {
+                std::fs::create_dir(dir.join(ACCOUNT_DELETE_MARKER_FILE)).unwrap();
+            }
+            let (inner, _clock, _events) = test_core_ports(dir.clone());
+
+            inner.cleanup_residual_account_data();
+
+            assert_eq!(
+                disk_scrub_state_in(&dir),
+                WebviewDiskScrubState::Required,
+                "{variant}: real erase evidence migrates after strict keystore destruction"
+            );
+            assert!(!inner.erase_failed.load(Ordering::SeqCst));
+            assert!(!inner.gate.erase_latched());
+            if variant == "suspicious" {
+                assert!(!dir.join(ACCOUNT_DELETE_MARKER_FILE).exists());
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn webview_disk_scrub_finish_logical_success_and_order() {
+        let dir = temp_dir("disk-scrub-finish-required");
+        seed_legacy_webview_pending(&dir);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Required);
+        write_marker_file(&dir, None, 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.webview_clear_only_hold.store(true, Ordering::SeqCst);
+        inner.erase_failed.store(true, Ordering::SeqCst);
+
+        assert!(inner.finish_pending_webview_clear());
+        assert!(!inner.webview_clear_pending());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_only_hold.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("disk-scrub-finish-disk-order");
+        seed_legacy_webview_pending(&dir);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Success);
+        write_marker_file(&dir, None, 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.webview_clear_only_hold.store(true, Ordering::SeqCst);
+        inner
+            .fail_remove_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+        assert!(!inner.finish_pending_webview_clear());
+        assert!(inner.webview_clear_pending(), "JS marker survives disk removal failure");
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Success);
+
+        inner
+            .fail_remove_webview_disk_scrub
+            .store(false, Ordering::SeqCst);
+        assert!(inner.finish_pending_webview_clear());
+        assert!(!inner.webview_clear_pending());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_only_hold.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("disk-scrub-finish-invalid");
+        seed_legacy_webview_pending(&dir);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Required);
+        write_file(&dir.join(WEBVIEW_DISK_SCRUB_FILE), b"corrupt");
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.webview_clear_only_hold.store(true, Ordering::SeqCst);
+        inner.erase_failed.store(true, Ordering::SeqCst);
+        assert!(!inner.finish_pending_webview_clear());
+        assert!(inner.webview_clear_pending());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Invalid);
+        assert_eq!(
+            std::fs::read(dir.join(WEBVIEW_DISK_SCRUB_FILE)).unwrap(),
+            b"corrupt"
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_explicit_erase_keeps_required() {
+        let (dir, inner, _clock, _events) = imported_core("disk-scrub-explicit-erase");
+
+        inner
+            .erase_local_data(EraseReason::AccountDelete)
+            .expect("same-process erase succeeds with logical WebView clear");
+
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert!(!inner.webview_clear_pending());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_same_process_local_and_confirmed_keep_required() {
+        for variant in ["local", "confirmed"] {
+            let (dir, inner, _clock, _events) =
+                imported_core(&format!("disk-scrub-same-process-{variant}"));
+            if variant == "confirmed" {
+                let address = inner
+                    .session()
+                    .expect("session")
+                    .chat_address()
+                    .expect("address");
+                inner
+                    .write_account_delete_marker(&AccountDeleteMarker::Confirmed {
+                        address,
+                        nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+                        task_id: Some("task-disk".into()),
+                        accepted_at: 10,
+                        updated_at: 20,
+                        completed_at: Some(30),
+                    })
+                    .expect("confirmed marker");
+            }
+            let outcome = inner
+                .account_delete_begin(AccountDeleteRequest {
+                    password: PASSWORD.to_string(),
+                    delete_server: variant == "confirmed",
+                })
+                .expect("same-process erase");
+            assert!(matches!(outcome, AccountDeleteOutcome::Local(_)), "{variant}");
+            assert!(!dir.join(KEYSTORE_FILE).exists(), "{variant}");
+            assert_eq!(
+                disk_scrub_state_in(&dir),
+                WebviewDiskScrubState::Required,
+                "{variant}: required marker stays for the next cold start"
+            );
+            assert!(!inner.webview_clear_pending(), "{variant}");
+            assert!(!inner.erase_failed.load(Ordering::SeqCst), "{variant}");
+            assert!(!inner.gate.erase_latched(), "{variant}");
+            assert_eq!(
+                inner.vault_status().expect("status").state,
+                VaultState::Uninitialized,
+                "{variant}: back to onboarding"
+            );
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .expect("same-process next step is allowed");
+            assert_eq!(
+                disk_scrub_state_in(&dir),
+                WebviewDiskScrubState::Required,
+                "{variant}: new vault creation does not delete the disk obligation"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn webview_disk_scrub_live_required_is_preserved_and_success_is_cleaned() {
+        let dir = temp_dir("disk-scrub-live-required");
+        let keystore = write_file(&dir.join(KEYSTORE_FILE), b"new-vault");
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Required);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.cleanup_residual_account_data();
+        assert!(keystore.exists());
+        assert!(db.exists(), "live-vault cleanup must not remove the core DB");
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+        assert_eq!(inner.webview_clear_calls.load(Ordering::SeqCst), 0);
+        drop(inner);
+
+        let dir = temp_dir("disk-scrub-live-success");
+        let keystore = write_file(&dir.join(KEYSTORE_FILE), b"new-vault");
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Success);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner.cleanup_residual_account_data();
+        assert!(keystore.exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_required_survives_failed_second_erase_before_keystore_wipe() {
+        let (dir, inner, _clock, _events) = imported_core("disk-scrub-second-erase-fail");
+        inner
+            .erase_local_data(EraseReason::AccountDelete)
+            .expect("first erase");
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("same-process new vault");
+        let keystore = dir.join(KEYSTORE_FILE);
+        assert!(keystore.exists());
+        inner
+            .fail_erase_vault_credentials
+            .store(true, Ordering::SeqCst);
+
+        let error = inner
+            .erase_local_data(EraseReason::AccountDelete)
+            .expect_err("second erase fails before keystore wipe");
+
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(keystore.exists(), "pre-destroy failure keeps the live keystore");
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required,
+            "second erase must not downgrade the first erase obligation"
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.gate.erase_latched());
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+
+        assert!(keystore.exists());
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required,
+            "restart keeps Required for the live new vault"
+        );
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_wipe_pending_with_intent_migrates_without_js_pending() {
+        for marker in [
+            AccountDeleteMarker::Intent {
+                address: "addr-test".into(),
+                nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+            },
+            AccountDeleteMarker::Accepted {
+                address: "addr-test".into(),
+                nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+                task_id: "task-wipe".into(),
+                accepted_at: 8,
+            },
+            AccountDeleteMarker::LegacyIntent,
+            AccountDeleteMarker::LegacyAccepted {
+                task_id: "legacy-task-wipe".into(),
+                accepted_at: 9,
+            },
+        ] {
+            let dir = temp_dir("disk-scrub-wipe-intent-destroyed");
+            let keystore = dir.join(KEYSTORE_FILE);
+            write_file(&with_suffix(&keystore, ".wipe-pending"), b"wipe");
+            let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+            write_marker_file(&dir, None, 4409);
+            let (inner, _clock, _events) = test_core_ports(dir.clone());
+            inner
+                .write_account_delete_marker(&marker)
+                .expect("account marker");
+
+            inner.cleanup_residual_account_data();
+
+            assert!(!keystore.exists());
+            assert!(!with_suffix(&keystore, ".wipe-pending").exists());
+            assert!(!db.exists());
+            assert!(!inner.webview_clear_pending());
+            assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+            assert_eq!(
+                inner.read_account_delete_marker(),
+                AccountDeleteMarkerState::Missing
+            );
+            assert!(!inner.erase_failed.load(Ordering::SeqCst));
+            assert!(!inner.gate.erase_latched());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn webview_disk_scrub_live_wipe_pending_preserves_markers_until_retry() {
+        let (dir, inner, _clock, _events) = imported_core("disk-scrub-live-wipe");
+        let keystore = dir.join(KEYSTORE_FILE);
+        let wipe_pending = write_file(&with_suffix(&keystore, ".wipe-pending"), b"wipe");
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        seed_legacy_webview_pending(&dir);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Required);
+        write_marker_file(&dir, None, 4409);
+        let intent = AccountDeleteMarker::Intent {
+            address: "addr-test".into(),
+            nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+        };
+        inner
+            .write_account_delete_marker(&intent)
+            .expect("intent marker");
+        inner.fail_erase_vault_credentials.store(true, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+
+        assert!(keystore.exists(), "failed wipe keeps the live keystore");
+        assert!(wipe_pending.exists());
+        assert!(db.exists(), "failed wipe returns before the cleanup sweep");
+        assert!(inner.webview_clear_pending(), "real JS marker is not stale-cleaned");
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required,
+            "failed wipe retry must not downgrade Required to Armed"
+        );
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(intent)
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+
+        inner.fail_erase_vault_credentials.store(false, Ordering::SeqCst);
+        inner.cleanup_residual_account_data();
+
+        assert!(!keystore.exists());
+        assert!(!wipe_pending.exists());
+        assert!(!db.exists());
+        assert!(!inner.webview_clear_pending());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_strict_destroyed_success_continuation() {
+        for variant in ["missing", "zero"] {
+            let dir = temp_dir(&format!("disk-scrub-destroyed-success-{variant}"));
+            let keystore = if variant == "zero" {
+                write_file(&dir.join(KEYSTORE_FILE), &[])
+            } else {
+                dir.join(KEYSTORE_FILE)
+            };
+            let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+            seed_disk_scrub_state(&dir, WebviewDiskScrubState::Success);
+            let (inner, _clock, _events) = test_core_ports(dir.clone());
+
+            inner.cleanup_residual_account_data();
+
+            assert!(!keystore.exists(), "{variant}");
+            assert!(!db.exists(), "{variant}");
+            assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+            assert!(!inner.webview_clear_pending());
+            assert!(!inner.erase_failed.load(Ordering::SeqCst));
+            assert!(!inner.gate.erase_latched());
+            assert!(inner.webview_clear_calls.load(Ordering::SeqCst) >= 1);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn webview_disk_scrub_account_marker_failure_preserves_evidence_and_recovers() {
+        let (dir, inner, _clock, _events) = imported_core("disk-scrub-account-fail");
+        let marker = AccountDeleteMarker::Intent {
+            address: "addr-test".into(),
+            nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+        };
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("intent marker");
+        write_marker_file(&dir, None, 4409);
+        inner
+            .fail_remove_account_delete_marker
+            .store(true, Ordering::SeqCst);
+
+        let error = inner
+            .erase_local_data(EraseReason::AccountDelete)
+            .expect_err("account marker removal failure fails closed");
+
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(!dir.join(KEYSTORE_FILE).exists());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker)
+        );
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "account marker failure preserves the 4409 marker too"
+        );
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert!(inner.webview_clear_pending());
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.gate.erase_latched());
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+        assert_eq!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(
+            !invalidation_marker_path_for(&dir).exists(),
+            "restart clears both account and 4409 markers after recovery"
+        );
+        assert!(!restarted.webview_clear_pending());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_cleanup_and_finish_preserve_4409_on_account_failure() {
+        let dir = temp_dir("disk-scrub-cleanup-account-order");
+        write_marker_file(&dir, None, 4409);
+        seed_legacy_webview_pending(&dir);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Required);
+        let marker = AccountDeleteMarker::Intent {
+            address: "addr-test".into(),
+            nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+        };
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("intent marker");
+        inner
+            .fail_remove_account_delete_marker
+            .store(true, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker)
+        );
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert!(inner.webview_clear_pending());
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.gate.erase_latched());
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+        assert_eq!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("disk-scrub-finish-account-order");
+        seed_legacy_webview_pending(&dir);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Required);
+        let invalidation_dir = invalidation_marker_path_for(&dir);
+        std::fs::create_dir(&invalidation_dir).unwrap();
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address: "addr-test".into(),
+                nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+            })
+            .expect("intent marker");
+        inner.webview_clear_only_hold.store(true, Ordering::SeqCst);
+        inner.erase_failed.store(true, Ordering::SeqCst);
+
+        assert!(!inner.finish_pending_webview_clear());
+
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing,
+            "finish removes the account marker first"
+        );
+        assert!(invalidation_dir.is_dir(), "4409 removal failure preserves it");
+        assert!(inner.webview_clear_pending());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Required);
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_disk_marker_removed_before_js_pending() {
+        let dir = temp_dir("disk-scrub-delete-order");
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        seed_legacy_webview_pending(&dir);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Success);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .fail_remove_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+
+        assert!(!db.exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Success);
+        assert!(
+            inner.webview_clear_pending(),
+            "JS pending survives a failed disk-marker removal"
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.gate.erase_latched());
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_invalid_markers_never_promote_or_delete() {
+        for variant in ["empty", "corrupt", "symlink", "directory"] {
+            let dir = temp_dir(&format!("disk-scrub-invalid-{variant}"));
+            let marker = dir.join(WEBVIEW_DISK_SCRUB_FILE);
+            let target = dir.join("marker-target");
+            match variant {
+                "empty" => {
+                    write_file(&marker, b"");
+                }
+                "corrupt" => {
+                    write_file(&marker, b"not-a-state");
+                }
+                "symlink" => {
+                    write_file(&target, b"required");
+                    std::os::unix::fs::symlink(&target, &marker).unwrap();
+                }
+                "directory" => {
+                    std::fs::create_dir(&marker).unwrap();
+                    write_file(&marker.join("child"), b"keep");
+                }
+                _ => unreachable!(),
+            }
+            let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+            seed_legacy_webview_pending(&dir);
+            let (inner, _clock, _events) = test_core_ports(dir.clone());
+
+            inner.cleanup_residual_account_data();
+
+            assert!(db.exists(), "{variant}: nothing is deleted");
+            assert!(inner.webview_clear_pending(), "{variant}");
+            assert_eq!(
+                webview_disk_scrub_state_at(&marker),
+                WebviewDiskScrubState::Invalid,
+                "{variant}"
+            );
+            assert!(inner.erase_failed.load(Ordering::SeqCst), "{variant}");
+            assert!(
+                !inner.advance_webview_disk_scrub_for_destroyed_keystore(),
+                "{variant}: invalid marker is never promoted"
+            );
+            assert_eq!(
+                webview_disk_scrub_state_at(&marker),
+                WebviewDiskScrubState::Invalid,
+                "{variant}: marker shape/content preserved"
+            );
+            match variant {
+                "symlink" => {
+                    assert!(std::fs::symlink_metadata(&marker)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink());
+                    assert_eq!(std::fs::read(&target).unwrap(), b"required");
+                }
+                "directory" => {
+                    assert!(marker.is_dir());
+                    assert_eq!(std::fs::read(marker.join("child")).unwrap(), b"keep");
+                }
+                "empty" => assert_eq!(std::fs::read(&marker).unwrap(), b""),
+                _ => assert_eq!(std::fs::read(&marker).unwrap(), b"not-a-state"),
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn webview_disk_scrub_arm_failure_does_not_destroy_credentials_or_data() {
+        let (dir, inner, _clock, _events) = imported_core("disk-scrub-arm-fail-erase");
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        let settings = write_file(&dir.join(SETTINGS_FILE), b"{}");
+        inner
+            .fail_write_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+
+        let error = inner
+            .erase_local_data(EraseReason::AccountDelete)
+            .expect_err("failed disk arm aborts the erase");
+
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(dir.join(KEYSTORE_FILE).exists());
+        assert!(db.exists());
+        assert!(settings.exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!inner.webview_clear_pending());
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(inner.webview_clear_calls.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, inner, _clock, _events) = imported_core("disk-scrub-arm-fail-cleanup");
+        let keystore = dir.join(KEYSTORE_FILE);
+        let wipe_pending = write_file(&with_suffix(&keystore, ".wipe-pending"), b"wipe");
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        seed_legacy_webview_pending(&dir);
+        inner
+            .fail_write_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+
+        assert!(keystore.exists());
+        assert!(wipe_pending.exists());
+        assert!(db.exists());
+        assert!(inner.webview_clear_pending());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(inner.webview_clear_calls.load(Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, inner, _clock, _events) = imported_core("disk-scrub-arm-preserve");
+        inner
+            .fail_write_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+        for state in [
+            WebviewDiskScrubState::Armed,
+            WebviewDiskScrubState::Required,
+            WebviewDiskScrubState::Failed,
+        ] {
+            seed_disk_scrub_state(&dir, state);
+            assert!(
+                inner.arm_webview_disk_scrub_before_keystore_wipe(),
+                "{state:?}: existing live obligation is preserved without rewriting"
+            );
+            assert_eq!(disk_scrub_state_in(&dir), state);
+        }
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Success);
+        assert!(
+            !inner.arm_webview_disk_scrub_before_keystore_wipe(),
+            "Success on a live keystore still needs to write Armed"
+        );
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Success
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_erase_advance_failure_preserves_armed_and_recovers() {
+        let (dir, inner, _clock, _events) = imported_core("disk-scrub-erase-advance-fail");
+        let marker = AccountDeleteMarker::Intent {
+            address: "addr-test".into(),
+            nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+        };
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("intent marker");
+        write_marker_file(&dir, None, 4409);
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Armed);
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        inner
+            .fail_write_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+
+        let error = inner
+            .erase_local_data(EraseReason::AccountDelete)
+            .expect_err("failed Required write after keystore destruction fails closed");
+
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(
+            !dir.join(KEYSTORE_FILE).exists(),
+            "the wipe destroyed the keystore before advance failed"
+        );
+        assert!(
+            !db.exists(),
+            "the erase reached the deletion sweep after arm and wipe"
+        );
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Armed,
+            "failed Required write leaves the durable Armed obligation intact"
+        );
+        assert!(
+            inner.webview_clear_pending(),
+            "JS pending survives the disk-scrub write failure"
+        );
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker),
+            "account delete evidence survives"
+        );
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "4409 marker survives"
+        );
+        assert!(inner.webview_clear_calls.load(Ordering::SeqCst) >= 1);
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(
+            inner.gate.erase_latched(),
+            "storage latch stays set until cold-start recovery"
+        );
+        assert_eq!(
+            inner
+                .import(VaultImportRequest {
+                    words: phrase_words(),
+                    password: PASSWORD.to_string(),
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::Internal,
+            "same-process vault creation stays blocked"
+        );
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required,
+            "cold-start recovery promotes Armed to Required"
+        );
+        assert_eq!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(!restarted.webview_clear_pending());
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        drop(restarted);
+
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Success);
+        let (after_scrub, _clock, _events) = test_core_ports(dir.clone());
+        after_scrub.cleanup_residual_account_data();
+
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!after_scrub.webview_clear_pending());
+        assert!(!after_scrub.erase_failed.load(Ordering::SeqCst));
+        assert!(!after_scrub.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_advance_failure_preserves_legacy_and_suspicious_evidence() {
+        let dir = temp_dir("disk-scrub-advance-fail-legacy");
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        let marker = AccountDeleteMarker::Accepted {
+            address: "addr-test".into(),
+            nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+            task_id: "task-advance-fail".into(),
+            accepted_at: 10,
+        };
+        write_marker_file(&dir, None, 4409);
+        seed_legacy_webview_pending(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("accepted marker");
+        inner
+            .fail_write_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(
+            inner.webview_clear_pending(),
+            "legacy JS pending survives a failed Required write"
+        );
+        assert!(dir.join(WEBVIEW_CLEAR_PENDING_FILE).is_file());
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker),
+            "account delete evidence survives"
+        );
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "4409 marker survives"
+        );
+        assert!(db.exists(), "residual sweep must not start");
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            inner.webview_clear_calls.load(Ordering::SeqCst),
+            0,
+            "failed Required write must not reach WebView clear"
+        );
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required
+        );
+        assert!(!restarted.webview_clear_pending());
+        assert_eq!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(!db.exists());
+        assert!(restarted.webview_clear_calls.load(Ordering::SeqCst) >= 1);
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        drop(restarted);
+
+        seed_disk_scrub_state(&dir, WebviewDiskScrubState::Success);
+        let (after_scrub, _clock, _events) = test_core_ports(dir.clone());
+        after_scrub.cleanup_residual_account_data();
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(!after_scrub.webview_clear_pending());
+        assert!(!after_scrub.erase_failed.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("disk-scrub-advance-fail-suspicious");
+        let db = write_file(&dir.join(MESSAGES_DB_FILE), &[1]);
+        let settings = write_file(&dir.join(SETTINGS_FILE), b"{}");
+        let account_path = dir.join(ACCOUNT_DELETE_MARKER_FILE);
+        std::fs::create_dir(&account_path).unwrap();
+        write_marker_file(&dir, None, 4409);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .fail_write_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+
+        inner.cleanup_residual_account_data();
+
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(account_path.is_dir());
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "4409 marker survives"
+        );
+        assert!(db.exists(), "residual sweep must not start");
+        assert!(settings.exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(
+            inner.webview_clear_pending(),
+            "JS pending written before the failed Required write survives"
+        );
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            inner.webview_clear_calls.load(Ordering::SeqCst),
+            0,
+            "failed Required write must not reach WebView clear"
+        );
+        assert!(!inner.webview_clear_only_hold.load(Ordering::SeqCst));
+        drop(inner);
+
+        let (restarted, _clock, _events) = test_core_ports(dir.clone());
+        restarted.cleanup_residual_account_data();
+
+        assert_eq!(
+            restarted.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(
+            invalidation_marker_path_for(&dir).exists(),
+            "suspicious no-keystore recovery still preserves 4409"
+        );
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required
+        );
+        assert!(!restarted.webview_clear_pending());
+        assert!(!db.exists());
+        assert!(!settings.exists());
+        assert!(restarted.webview_clear_calls.load(Ordering::SeqCst) >= 1);
+        assert!(!restarted.erase_failed.load(Ordering::SeqCst));
+        assert!(!restarted.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webview_disk_scrub_finish_advance_failure_stays_fail_closed() {
+        let dir = temp_dir("disk-scrub-finish-advance-fail");
+        let marker = AccountDeleteMarker::Intent {
+            address: "addr-test".into(),
+            nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+        };
+        write_marker_file(&dir, None, 4409);
+        seed_legacy_webview_pending(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        inner
+            .write_account_delete_marker(&marker)
+            .expect("intent marker");
+        inner.webview_clear_only_hold.store(true, Ordering::SeqCst);
+        inner
+            .fail_write_webview_disk_scrub
+            .store(true, Ordering::SeqCst);
+
+        assert!(!inner.finish_pending_webview_clear());
+
+        assert!(
+            inner.webview_clear_calls.load(Ordering::SeqCst) >= 1,
+            "WebView clear may run before the obligation check"
+        );
+        assert!(inner.webview_clear_pending(), "JS pending survives");
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Valid(marker),
+            "account delete evidence survives"
+        );
+        assert!(invalidation_marker_path_for(&dir).exists());
+        assert_eq!(disk_scrub_state_in(&dir), WebviewDiskScrubState::Missing);
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert!(inner.webview_clear_only_hold.load(Ordering::SeqCst));
+        assert!(!inner.gate.erase_latched());
+
+        inner
+            .fail_write_webview_disk_scrub
+            .store(false, Ordering::SeqCst);
+        assert!(inner.finish_pending_webview_clear());
+
+        assert!(!inner.webview_clear_pending());
+        assert_eq!(
+            disk_scrub_state_in(&dir),
+            WebviewDiskScrubState::Required
+        );
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!invalidation_marker_path_for(&dir).exists());
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert!(!inner.webview_clear_only_hold.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -17074,7 +18680,11 @@ mod tests {
         }
         assert!(!dir.join(MEDIA_OBJECTS_DIR).exists());
         assert!(tokens.load().expect("token load").is_none());
-        assert!(inner.webview_clear_calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            inner.webview_clear_calls.load(Ordering::SeqCst),
+            0,
+            "fresh keystore without continuation evidence must not call WebView clear"
+        );
         assert!(!inner.webview_clear_pending());
         assert!(!inner.erase_failed.load(Ordering::SeqCst));
         assert!(!inner.gate.erase_latched());

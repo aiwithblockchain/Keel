@@ -7,6 +7,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebView
@@ -14,6 +15,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : TauriActivity() {
   /**
@@ -50,6 +53,15 @@ class MainActivity : TauriActivity() {
   private val mainHandler = Handler(Looper.getMainLooper())
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // Must finish before super.onCreate enters Wry and creates the WebView.
+    // The process guard prevents a recreated Activity from deleting a
+    // directory that this process's WebView may already be using.
+    if (WEBVIEW_DISK_SCRUB_ONCE.compareAndSet(false, true)) {
+      val outcome = KeelWebViewDiskScrub.run(File(applicationInfo.dataDir))
+      if (outcome == KeelWebViewDiskScrubOutcome.FAILED) {
+        Log.e("Keel", "WebView disk scrub did not verify; retry stays pending")
+      }
+    }
     // Replay a remembered FLAG_SECURE before super.onCreate creates the
     // WebView, so a recreated export page cannot paint plaintext unprotected.
     KeelPlatform.restoreSecure(this)
@@ -294,6 +306,8 @@ class MainActivity : TauriActivity() {
   }
 
   companion object {
+    private val WEBVIEW_DISK_SCRUB_ONCE = AtomicBoolean(false)
+
     /** JS must answer within this window; otherwise back falls through so a
      * missing or hung handler can never make BACK a no-op. */
     private const val BACK_JS_TIMEOUT_MS = 300L
