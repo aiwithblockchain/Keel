@@ -209,6 +209,7 @@ export function SettingsScreen({
   pushPrompt = null,
   active = true,
   onEdgeSwipeSubpageChange,
+  onAccountDeletingChange,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -248,11 +249,15 @@ export function SettingsScreen({
    * shell uses it for edge-swipe scope and mobile tab bar visibility.
    */
   onEdgeSwipeSubpageChange?: (subpage: boolean) => void;
+  /** Mirrors the account-deletion page being open for cross-tab request gating. */
+  onAccountDeletingChange?: (deleting: boolean) => void;
 }) {
   const versionLabel = formatVersionLabel(appVersion, appBuild);
   const [page, setPage] = useState<SettingsPage>("root");
   const onEdgeSwipeSubpageChangeRef = useRef(onEdgeSwipeSubpageChange);
   onEdgeSwipeSubpageChangeRef.current = onEdgeSwipeSubpageChange;
+  const onAccountDeletingChangeRef = useRef(onAccountDeletingChange);
+  onAccountDeletingChangeRef.current = onAccountDeletingChange;
   useEffect(() => {
     onEdgeSwipeSubpageChangeRef.current?.(page !== "root");
   }, [page]);
@@ -517,6 +522,16 @@ export function SettingsScreen({
   const [restartOpen, setRestartOpen] = useState(false);
   // The account page swaps its bar title into the delete page's one.
   const [accountDeleting, setAccountDeleting] = useState(false);
+  const previousAccountDeletingRef = useRef(accountDeleting);
+  useEffect(() => {
+    // A remounted Settings instance starts false but must not clear the
+    // AppTabs-owned flow: only an actual true→false transition may do that.
+    if (previousAccountDeletingRef.current === accountDeleting) {
+      return;
+    }
+    previousAccountDeletingRef.current = accountDeleting;
+    onAccountDeletingChangeRef.current?.(accountDeleting);
+  }, [accountDeleting]);
   const restartRef = useRef(false);
   useEffect(() => {
     restartRef.current = restartOpen;

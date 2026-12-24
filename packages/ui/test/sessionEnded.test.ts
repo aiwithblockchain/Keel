@@ -649,9 +649,22 @@ test("ChatsScreen no longer keeps a parallel ended notice or auto-login path", (
   assert.doesNotMatch(chats, /type Phase = [^\n]*"ended"/);
   assert.doesNotMatch(chats, /ended\.current|lastCloseCode|setPhase\("ended"\)/);
   assert.doesNotMatch(chats, /t\.chats\.sessionEnded/);
-  assert.match(chats, /isSessionInvalidated: \(\) => isSessionInvalidated\(\),/);
-  // A plain logout still re-runs the existing silent re-login on next unlock.
-  assert.match(chats, /if \(isSessionInvalidated\(\)\) \{\s*return;\s*\}\s*setPhase\("session"\);\s*void bootstrap\(\);/);
+  assert.match(
+    chats,
+    /isSessionInvalidated: \(\) =>\s*isSessionInvalidated\(\)/,
+    "the 4409 terminal gate remains connected to auto-login",
+  );
+  assert.match(
+    chats,
+    /isSessionInvalidated: \(\) =>\s*isSessionInvalidated\(\) \|\|\s*!isRequestGenerationCurrent\(requestEpoch\)/,
+    "deletion-flow generation changes also suppress auto-login",
+  );
+  // Signed-out events in the deletion flow do not bootstrap; a plain logout
+  // outside it still reaches the existing silent re-login.
+  assert.match(
+    chats,
+    /if \(isSessionInvalidated\(\)\) \{\s*return;\s*\}\s*setPhase\("session"\);\s*if \(inDeleteFlow\) \{\s*return;\s*\}\s*void bootstrap\(\);/,
+  );
   // Explicit logout stays on the existing sessionLogout -> lockVault path.
   const account = source("AccountPage.tsx");
   assert.match(account, /core\.sessionLogout\(\)[\s\S]{0,500}lockVault\(core\)/);

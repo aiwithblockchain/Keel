@@ -134,6 +134,7 @@ export function AppTabs({
   onStatus,
   syncTick,
   onAccountDeleted,
+  onVaultTerminalState,
   onLocked,
   appVersion,
   appBuild,
@@ -157,6 +158,7 @@ export function AppTabs({
   onStatus: (status: VaultStatus) => void;
   syncTick?: number;
   onAccountDeleted: () => void;
+  onVaultTerminalState?: (state: "uninitialized" | "locked") => void;
   onLocked: () => void;
   /** Host-supplied version shown in Settings › About. */
   appVersion?: string;
@@ -243,6 +245,8 @@ export function AppTabs({
   const [lockBusy, setLockBusy] = useState(false);
   const [lockFailed, setLockFailed] = useState(false);
   const [settingsSubpage, setSettingsSubpage] = useState(false);
+  const [accountDeleteFlowActive, setAccountDeleteFlowActive] =
+    useState(false);
   const [chatEdgeSwipeBlock, setChatEdgeSwipeBlock] = useState<{
     sourceKey: string;
     blocked: boolean;
@@ -827,13 +831,17 @@ export function AppTabs({
     if (tab !== "settings" || accountEntry !== null) {
       setAccountEntry(null);
     }
-    if (tab === "chats" && accountEntry !== null) {
+    if (tab === "chats" && accountEntry !== null && !accountDeleteFlowActive) {
       // Abandoning a shared-address account page leaves Settings at its root.
       setSettingsKey((key) => key + 1);
     }
     setTabs((current) => {
       const next = selectTab(current, tab);
-      if (current.active === tab && tab === "settings") {
+      if (
+        current.active === tab &&
+        tab === "settings" &&
+        !accountDeleteFlowActive
+      ) {
         // Re-tapping the active tab returns it to its root.
         setSettingsKey((key) => key + 1);
       }
@@ -983,6 +991,8 @@ export function AppTabs({
               }
               blockedAddress={blockedPeer}
               surfaceActive={chatsRootActive}
+              accountDeleteFlowActive={accountDeleteFlowActive}
+              onVaultTerminalState={onVaultTerminalState}
               onSurfaceReady={setChatsSurfaceReady}
               onListReady={setChatsListReady}
               onAuthFailed={onAuthFailed}
@@ -1007,6 +1017,7 @@ export function AppTabs({
               pushPrompt={pushPrompt}
               active={tabs.active === tab}
               onEdgeSwipeSubpageChange={setSettingsSubpage}
+              onAccountDeletingChange={setAccountDeleteFlowActive}
             />
           ) : null}
         </div>

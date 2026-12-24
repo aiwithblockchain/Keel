@@ -2633,6 +2633,16 @@ export function KeelApp({
           onStatus={applyVaultStatus}
           syncTick={syncTick}
           onAccountDeleted={resetAfterErase}
+          onVaultTerminalState={(state) => {
+            if (state === "uninitialized") {
+              resetAfterErase();
+              return;
+            }
+            // Adopt the authoritative terminal state immediately, then let
+            // the existing reconcile read biometrics and confirm the reason.
+            dispatch({ type: "status", state: "locked" });
+            void reconcile();
+          }}
           onLocked={() => {
             clearPendingPushTarget();
             dispatch({ type: "lock-self", reason: "manual", failed: false });

@@ -417,7 +417,13 @@ test("the root gate owns terminal session end; ChatsScreen never re-dials", () =
   );
   assert.match(
     chats,
-    /isSessionInvalidated: \(\) => isSessionInvalidated\(\),/,
+    /isSessionInvalidated: \(\) =>\s*isSessionInvalidated\(\)/,
+    "the 4409 terminal gate remains connected to auto-login",
+  );
+  assert.match(
+    chats,
+    /isSessionInvalidated: \(\) =>\s*isSessionInvalidated\(\) \|\|\s*!isRequestGenerationCurrent\(requestEpoch\)/,
+    "deletion-flow generation changes also suppress auto-login",
   );
   // KeelApp subscribes ws-status before core_init, and only terminal close
   // codes set the global invalidation.

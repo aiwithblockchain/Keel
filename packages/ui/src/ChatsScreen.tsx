@@ -94,6 +94,9 @@ import {
 } from "./demo/demoStore.ts";
 
 type Phase = "session" | "loading" | "ready" | "empty" | "error";
+type VaultTerminalState = "uninitialized" | "locked";
+
+const VAULT_STATUS_RECOVERY_TIMEOUT_MS = 5000;
 
 const addressKey = (address: string): string => address.toLowerCase();
 
@@ -125,9 +128,11 @@ export function ChatsScreen({
   lockBusy,
   onLockNow,
   surfaceActive,
+  accountDeleteFlowActive = false,
   onSurfaceReady,
   onListReady,
   onAuthFailed,
+  onVaultTerminalState,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -154,12 +159,16 @@ export function ChatsScreen({
   onLockNow?: () => void;
   /** The Chats root is the visible, unlocked tab surface. */
   surfaceActive?: boolean;
+  /** The account-deletion page is open; erase-time logins must not race it. */
+  accountDeleteFlowActive?: boolean;
   /** Reports when the list is ready for quiet-surface gates (strong prompt). */
   onSurfaceReady?: (ready: boolean) => void;
   /** Reports list readiness regardless of which tab is active (push deeplink). */
   onListReady?: (ready: boolean) => void;
   /** Drops push targets when the kernel rejects the session as AUTH_FAILED. */
   onAuthFailed?: () => void;
+  /** Lets the shell reconcile/reset a terminal vault state immediately. */
+  onVaultTerminalState?: (state: VaultTerminalState) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("session");
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -206,6 +215,35 @@ export function ChatsScreen({
   const [clock, setClock] = useState(() => Date.now());
   const [checking, setChecking] = useState(false);
   const bootstrapPending = useRef(false);
+  const deleteFlowActiveRef = useRef(accountDeleteFlowActive);
+  const deleteFlowEpochRef = useRef(0);
+  const deleteRecoveryPendingRef = useRef(false);
+  const lastRecoveryCheckEpochRef = useRef<number | null>(null);
+  const recoveryCheckInFlightRef = useRef(false);
+  const [recoveryCheckBusy, setRecoveryCheckBusy] = useState(false);
+  const recoveryAttemptRef = useRef(0);
+  const recoveryRetryableRef = useRef(false);
+  const terminalNotificationRef = useRef<{
+    epoch: number;
+    states: Set<VaultTerminalState>;
+  } | null>(null);
+  const documentHiddenRef = useRef(
+    typeof document === "undefined" ? true : document.hidden,
+  );
+  const browserOfflineRef = useRef(
+    typeof navigator !== "undefined" && navigator.onLine === false,
+  );
+  const previousDeleteFlowActiveRef = useRef(false);
+  deleteFlowActiveRef.current = accountDeleteFlowActive;
+  // Either edge invalidates requests captured under the previous flow state.
+  if (previousDeleteFlowActiveRef.current !== accountDeleteFlowActive) {
+    previousDeleteFlowActiveRef.current = accountDeleteFlowActive;
+    deleteFlowEpochRef.current += 1;
+    recoveryRetryableRef.current = false;
+    if (accountDeleteFlowActive) {
+      deleteRecoveryPendingRef.current = true;
+    }
+  }
   const relationsLastCompletedAt = useRef(0);
   // A push-wake replayed before the first list is ready is replayed once
   // after phase becomes ready; logout/unmount clears it.
@@ -213,6 +251,8 @@ export function ChatsScreen({
 
   const onAuthFailedRef = useRef(onAuthFailed);
   onAuthFailedRef.current = onAuthFailed;
+  const onVaultTerminalStateRef = useRef(onVaultTerminalState);
+  onVaultTerminalStateRef.current = onVaultTerminalState;
   const mounted = useRef(true);
   const hasLoadedRef = useRef(false);
   const loadedPhaseRef = useRef<"ready" | "empty">("empty");
@@ -398,6 +438,14 @@ export function ChatsScreen({
     [mounted],
   );
 
+  const isRequestGenerationCurrent = useCallback(
+    (epoch: number) =>
+      !deleteFlowActiveRef.current &&
+      !deleteRecoveryPendingRef.current &&
+      epoch === deleteFlowEpochRef.current,
+    [],
+  );
+
   // A chat that just blocked this peer returns at once; drop the row here so
   // the list never shows a ghost while the refresh is in flight. The refresh
   // that rides along with it keeps the server's block list authoritative.
@@ -487,6 +535,13 @@ export function ChatsScreen({
     if (!signedIn.current) {
       return;
     }
+    const requestEpoch = deleteFlowEpochRef.current;
+    if (
+      deleteFlowActiveRef.current ||
+      deleteRecoveryPendingRef.current
+    ) {
+      return;
+    }
     const cooldown = cooldownUntilRef.current;
     if (cooldown !== null && rateLimitRemaining(cooldown, Date.now()) > 0) {
       if (mounted.current && !document.hidden) {
@@ -510,13 +565,22 @@ export function ChatsScreen({
     }
     try {
       const gateOpen = await openGate();
+      if (!isRequestGenerationCurrent(requestEpoch)) {
+        return;
+      }
       // The local list paints first: the relay sync (including the token
       // refresh it may wait on) must not delay unlock → home. A finished
       // merge re-reads the list once, and the throttle keeps that read from
       // starting another sync.
       if (gateOpen) {
         void syncRelations().then((ran) => {
-          if (ran && mounted.current && signedIn.current && !document.hidden) {
+          if (
+            ran &&
+            mounted.current &&
+            signedIn.current &&
+            !document.hidden &&
+            isRequestGenerationCurrent(requestEpoch)
+          ) {
             void refreshListRef.current();
           }
         });
@@ -526,7 +590,12 @@ export function ChatsScreen({
       // behind the post-unlock token refresh on a slow link. They run after
       // the paint and update the banner and the guard when they land.
       const list = await core.conversationList();
-      if (!mounted.current || document.hidden || !signedIn.current) {
+      if (
+        !mounted.current ||
+        document.hidden ||
+        !signedIn.current ||
+        !isRequestGenerationCurrent(requestEpoch)
+      ) {
         return;
       }
       // Demo rows are appended, never sent to the kernel (demo package only).
@@ -563,7 +632,8 @@ export function ChatsScreen({
         mounted.current &&
         !document.hidden &&
         signedIn.current &&
-        metaEpochRef.current === metaEpoch;
+        metaEpochRef.current === metaEpoch &&
+        isRequestGenerationCurrent(requestEpoch);
       // A request-count failure keeps the previous banner instead of
       // clearing it.
       void core
@@ -597,7 +667,12 @@ export function ChatsScreen({
           .catch(() => null);
       }
     } catch (failure) {
-      if (!mounted.current || document.hidden || !signedIn.current) {
+      if (
+        !mounted.current ||
+        document.hidden ||
+        !signedIn.current ||
+        !isRequestGenerationCurrent(requestEpoch)
+      ) {
         return;
       }
       const code = (failure as CommandError | null)?.code;
@@ -650,7 +725,7 @@ export function ChatsScreen({
       setErrorCode(code ?? "INTERNAL");
       setPhase("error");
     }
-  }, [core, openGate, syncRelations, mounted, t]);
+  }, [core, openGate, syncRelations, mounted, t, isRequestGenerationCurrent]);
 
   // Returns a promise that settles after every queued rerun has finished, so
   // callers (the push-wake checking strip in particular) can wait for the data
@@ -697,6 +772,14 @@ export function ChatsScreen({
   }, [refreshList]);
 
   const bootstrap = useCallback(async () => {
+    const requestEpoch = deleteFlowEpochRef.current;
+    if (
+      deleteFlowActiveRef.current ||
+      deleteRecoveryPendingRef.current
+    ) {
+      deleteRecoveryPendingRef.current = true;
+      return;
+    }
     try {
       // A session ended on another device must never be re-dialled by the
       // Chats tab; the root gate owns recovery from the third screen.
@@ -734,6 +817,9 @@ export function ChatsScreen({
       // session_login requires the network gate; open it before asking for a
       // session so a cold unlock cannot race KeelApp's own network_enable.
       const gateOpen = await openGate();
+      if (!isRequestGenerationCurrent(requestEpoch)) {
+        return;
+      }
       if (!canApply()) {
         bootstrapPending.current = true;
         return;
@@ -748,8 +834,13 @@ export function ChatsScreen({
       const outcome = await autoLoginIfNeeded({
         status: () => core.sessionStatus(),
         login: loginOnce,
-        isSessionInvalidated: () => isSessionInvalidated(),
+        isSessionInvalidated: () =>
+          isSessionInvalidated() ||
+          !isRequestGenerationCurrent(requestEpoch),
       });
+      if (!isRequestGenerationCurrent(requestEpoch)) {
+        return;
+      }
       if (outcome.outcome === "ended" || isSessionInvalidated()) {
         signedIn.current = false;
         pendingWakeRef.current = false;
@@ -794,6 +885,9 @@ export function ChatsScreen({
       setErrorCode(outcome.code ?? "AUTH_FAILED");
       setPhase("error");
     } catch (failure) {
+      if (!isRequestGenerationCurrent(requestEpoch)) {
+        return;
+      }
       if (!canApply()) {
         bootstrapPending.current = true;
         return;
@@ -820,7 +914,132 @@ export function ChatsScreen({
       setErrorCode(code);
       setPhase("error");
     }
-  }, [core, refreshList, canApply, openGate, loginOnce]);
+  }, [
+    core,
+    refreshList,
+    canApply,
+    openGate,
+    loginOnce,
+    isRequestGenerationCurrent,
+  ]);
+
+  const verifyVaultRecovery = useCallback(
+    async (force = false) => {
+      if (
+        deleteFlowActiveRef.current ||
+        !deleteRecoveryPendingRef.current ||
+        recoveryCheckInFlightRef.current
+      ) {
+        return;
+      }
+      const recoveryEpoch = deleteFlowEpochRef.current;
+      if (!force && lastRecoveryCheckEpochRef.current === recoveryEpoch) {
+        return;
+      }
+      lastRecoveryCheckEpochRef.current = recoveryEpoch;
+      recoveryCheckInFlightRef.current = true;
+      setRecoveryCheckBusy(true);
+      recoveryRetryableRef.current = false;
+      const attempt = (recoveryAttemptRef.current += 1);
+      const currentAttempt = () =>
+        mounted.current &&
+        !isSessionInvalidated() &&
+        !deleteFlowActiveRef.current &&
+        recoveryEpoch === deleteFlowEpochRef.current &&
+        attempt === recoveryAttemptRef.current;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeout = new Promise<never>((_, reject) => {
+          timer = scheduleConversationTimer(
+            () => reject(new Error("vaultStatus recovery timeout")),
+            VAULT_STATUS_RECOVERY_TIMEOUT_MS,
+          );
+        });
+        const state = (await Promise.race([
+          core.vaultStatus(),
+          timeout,
+        ])).state;
+        if (!currentAttempt()) {
+          return;
+        }
+        if (state === "uninitialized" || state === "locked") {
+          // Keep the hold without showing an error; the shell owns navigation.
+          setErrorCode("");
+          setRefreshErrorCode("");
+          setPhase("session");
+          let notification = terminalNotificationRef.current;
+          if (notification === null || notification.epoch !== recoveryEpoch) {
+            notification = { epoch: recoveryEpoch, states: new Set() };
+            terminalNotificationRef.current = notification;
+          }
+          if (!notification.states.has(state)) {
+            notification.states.add(state);
+            onVaultTerminalStateRef.current?.(state);
+          }
+          return;
+        }
+        if (state !== "unlocked") {
+          recoveryRetryableRef.current = true;
+          setRefreshErrorCode("");
+          setErrorCode("INTERNAL");
+          setPhase("error");
+          return;
+        }
+        deleteRecoveryPendingRef.current = false;
+        setErrorCode("");
+        setRefreshErrorCode("");
+        void bootstrap();
+      } catch {
+        if (!currentAttempt()) {
+          return;
+        }
+        recoveryRetryableRef.current = true;
+        setRefreshErrorCode("");
+        setErrorCode("INTERNAL");
+        setPhase("error");
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+        recoveryCheckInFlightRef.current = false;
+        setRecoveryCheckBusy(false);
+      }
+    },
+    [bootstrap, core],
+  );
+
+  const retryVaultRecovery = useCallback((): boolean => {
+    if (!deleteRecoveryPendingRef.current) {
+      return false;
+    }
+    if (deleteFlowActiveRef.current || recoveryCheckInFlightRef.current) {
+      return true;
+    }
+    lastRecoveryCheckEpochRef.current = null;
+    setErrorCode("");
+    setRefreshErrorCode("");
+    setPhase("session");
+    void verifyVaultRecovery(true);
+    return true;
+  }, [verifyVaultRecovery]);
+
+  useEffect(() => {
+    if (accountDeleteFlowActive) {
+      deleteRecoveryPendingRef.current = true;
+      return;
+    }
+    if (!deleteRecoveryPendingRef.current) {
+      return;
+    }
+    if (recoveryCheckBusy) {
+      return;
+    }
+    const recoveryEpoch = deleteFlowEpochRef.current;
+    if (lastRecoveryCheckEpochRef.current === recoveryEpoch) {
+      return;
+    }
+    void verifyVaultRecovery();
+  }, [accountDeleteFlowActive, recoveryCheckBusy, verifyVaultRecovery]);
 
   const retryConnection = useCallback(
     async (fallback: () => void) => {
@@ -905,32 +1124,67 @@ export function ChatsScreen({
     [bootstrap, mounted, refreshList],
   );
 
+  useEffect(() => {
+    const onOffline = () => {
+      browserOfflineRef.current = true;
+    };
+    const onOnline = () => {
+      const wasOffline = browserOfflineRef.current;
+      browserOfflineRef.current = false;
+      if (
+        !wasOffline ||
+        !mounted.current ||
+        document.hidden ||
+        !deleteRecoveryPendingRef.current ||
+        !recoveryRetryableRef.current
+      ) {
+        return;
+      }
+      retryVaultRecovery();
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [mounted, retryVaultRecovery]);
+
   // A login that finished while the page was hidden skipped state updates;
   // becoming visible re-runs the same bootstrap (status first, so a completed
   // login does not send another request).
   useEffect(() => {
     const onVisibility = () => {
-      if (!document.hidden && mounted.current) {
-        if (bootstrapPending.current) {
-          // A bootstrap that finished while hidden skipped its state updates.
-          // Run it again: status first, so a completed login is adopted
-          // without a second request.
-          bootstrapPending.current = false;
-          void bootstrap();
-          return;
+      const wasHidden = documentHiddenRef.current;
+      documentHiddenRef.current = document.hidden;
+      if (document.hidden || !mounted.current) {
+        return;
+      }
+      if (deleteRecoveryPendingRef.current) {
+        if (wasHidden && recoveryRetryableRef.current) {
+          retryVaultRecovery();
         }
-        if (signedIn.current) {
-          // A refresh that finished while hidden deliberately dropped its
-          // state update; re-read once on return.
-          void refreshList();
-        }
+        return;
+      }
+      if (bootstrapPending.current) {
+        // A bootstrap that finished while hidden skipped its state updates.
+        // Run it again: status first, so a completed login is adopted
+        // without a second request.
+        bootstrapPending.current = false;
+        void bootstrap();
+        return;
+      }
+      if (signedIn.current) {
+        // A refresh that finished while hidden deliberately dropped its
+        // state update; re-read once on return.
+        void refreshList();
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [bootstrap, mounted, refreshList]);
+  }, [bootstrap, mounted, refreshList, retryVaultRecovery]);
 
   // Everything that can change the list refreshes it; the in-flight dedupe
   // collapses a burst of events into at most one extra read.
@@ -1007,6 +1261,12 @@ export function ChatsScreen({
       }),
       core.subscribeUiEvent("session-updated", (payload) => {
         if (!payload.loggedIn) {
+          const inDeleteFlow = deleteFlowActiveRef.current;
+          if (inDeleteFlow) {
+            deleteFlowEpochRef.current += 1;
+            deleteRecoveryPendingRef.current = true;
+            recoveryRetryableRef.current = false;
+          }
           signedIn.current = false;
           hasLoadedRef.current = false;
           loadedPhaseRef.current = "empty";
@@ -1021,6 +1281,9 @@ export function ChatsScreen({
             return;
           }
           setPhase("session");
+          if (inDeleteFlow) {
+            return;
+          }
           void bootstrap();
           return;
         }
@@ -1874,7 +2137,12 @@ export function ChatsScreen({
                 className="secondary"
                 type="button"
                 disabled={errorCode === "RATE_LIMITED" && rateLimitWaiting}
-                onClick={() => void bootstrap()}
+                onClick={() => {
+                  if (retryVaultRecovery()) {
+                    return;
+                  }
+                  void bootstrap();
+                }}
               >
                 {rateLimitWaiting
                   ? t.chats.rateLimitRetry(rateLimitLeft)
@@ -1887,6 +2155,11 @@ export function ChatsScreen({
                 disabled={retrying}
                 aria-busy={retrying || undefined}
                 onClick={() => {
+                  // A vault-status failure keeps the deletion recovery hold;
+                  // retry that authoritative check before ordinary bootstrap.
+                  if (retryVaultRecovery()) {
+                    return;
+                  }
                   // A network failure retries through the shared state machine,
                   // so the probe runs first and can show the neutral dialog; any
                   // other code keeps its own retry.
@@ -1938,6 +2211,9 @@ export function ChatsScreen({
                       refreshErrorCode === "RATE_LIMITED" &&
                       rateLimitWaiting
                     ) {
+                      return;
+                    }
+                    if (retryVaultRecovery()) {
                       return;
                     }
                     if (refreshErrorCode === "NETWORK") {
