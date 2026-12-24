@@ -335,7 +335,8 @@ test("the send button bypasses the Enter decision", () => {
 // click, same mechanism as LockScreen 9b8eeac/1703832). Cancel pointerdown,
 // send from a valid pointerup inside the press rect captured at pointerdown,
 // and keep click as the keyboard/assistive fallback with trailing-click guard.
-test("ChatScreen send activates on pointerup and keeps the composer focused", () => {
+// These are source assertions; real IME keyboard retention needs a device run.
+test("ChatScreen send keeps the first-tap pointer gesture unchanged", () => {
   for (const pattern of [
     /onPointerDown=\{onSendPointerDown\}/,
     /onPointerUp=\{onSendPointerUp\}/,
@@ -422,11 +423,11 @@ test("a composing send commits marked text before sending once", () => {
   for (const [screen, commitBranch] of [
     [
       chatScreen,
-      /if \(action === "commit"\) \{\s*const element = draftRef\.current;\s*if \(!element\) \{\s*return;\s*\}\s*armPendingSend\(element\.value\);\s*element\.blur\(\);\s*return;\s*\}\s*send\(\);/,
+      /if \(action === "commit"\) \{\s*const element = draftRef\.current;\s*if \(!element\) \{\s*return;\s*\}\s*armPendingSend\(element\.value\);\s*restoreComposerFocusRef\.current = true;\s*element\.blur\(\);\s*return;\s*\}\s*send\(\);/,
     ],
     [
       newChatScreen,
-      /if \(action === "commit"\) \{\s*const element = messageRef\.current;\s*if \(!element\) \{\s*return;\s*\}\s*armPendingSend\(element\.value\);\s*element\.blur\(\);\s*return;\s*\}\s*void start\(\);/,
+      /if \(action === "commit"\) \{\s*const element = messageRef\.current;\s*if \(!element\) \{\s*return;\s*\}\s*armPendingSend\(element\.value\);\s*restoreComposerFocusRef\.current = true;\s*element\.blur\(\);\s*return;\s*\}\s*void start\(\);/,
     ],
   ] as const) {
     assert.match(
@@ -450,11 +451,11 @@ test("a composing send commits marked text before sending once", () => {
     // a commit when blur never emits compositionend.
     assert.match(
       screen,
-      /function clearPendingSend\(\) \{\s*pendingSend\.current = false;\s*pendingCompositionValue\.current = "";\s*if \(pendingSendTimer\.current !== null\) \{\s*window\.clearTimeout\(pendingSendTimer\.current\);\s*pendingSendTimer\.current = null;\s*\}\s*\}/,
+      /function clearPendingSend\(\) \{\s*pendingSend\.current = false;\s*pendingCompositionValue\.current = "";\s*restoreComposerFocusRef\.current = false;\s*if \(pendingSendTimer\.current !== null\) \{\s*window\.clearTimeout\(pendingSendTimer\.current\);\s*pendingSendTimer\.current = null;\s*\}\s*\}/,
     );
     assert.match(
       screen,
-      /function armPendingSend\(initialValue: string\) \{\s*clearPendingSend\(\);\s*pendingSend\.current = true;\s*pendingCompositionValue\.current = initialValue;\s*pendingSendTimer\.current = window\.setTimeout\(\(\) => \{\s*pendingSendTimer\.current = null;\s*const initial = pendingCompositionValue\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}/,
+      /function armPendingSend\(initialValue: string\) \{\s*clearPendingSend\(\);\s*pendingSend\.current = true;\s*pendingCompositionValue\.current = initialValue;\s*pendingSendTimer\.current = window\.setTimeout\(\(\) => \{\s*pendingSendTimer\.current = null;\s*const initial = pendingCompositionValue\.current;\s*const restoreFocus = restoreComposerFocusRef\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*if \(restoreFocus\) \{\s*restoreComposerFocusRef\.current = true;\s*\}/,
     );
     assert.match(activate, /armPendingSend\(element\.value\);/);
     assert.match(
@@ -470,7 +471,7 @@ test("a composing send commits marked text before sending once", () => {
     // value, and only then sends.
     assert.match(
       screen,
-      /onCompositionEnd=\{\(event\) => \{\s*composingRef\.current = false;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*const committed = event\.currentTarget\.value;/,
+      /onCompositionEnd=\{\(event\) => \{\s*composingRef\.current = false;\s*const restoreFocus = restoreComposerFocusRef\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*if \(restoreFocus\) \{\s*restoreComposerFocusRef\.current = true;\s*\}\s*const committed = event\.currentTarget\.value;/,
     );
     // Both completion paths consume the same pending bit: compositionend and
     // the timeout fallback are mutually exclusive, so at most one send happens.
@@ -501,27 +502,251 @@ test("a composing send commits marked text before sending once", () => {
   );
   assert.match(
     chatScreen,
-    /const committed = event\.currentTarget\.value;\s*setDraft\(committed\);\s*committedSendText\.current = committed;\s*send\(\);/,
+    /const committed = event\.currentTarget\.value;\s*setDraft\(committed\);\s*committedSendText\.current = committed;\s*send\(\);\s*restoreComposerFocusIfRequested\(\);/,
   );
   // The timeout fallback is fail-closed: it sends the current DOM value only
   // when blur changed it from the marked composition value; unchanged DOM text
   // (raw pinyin) or empty text clears pending without sending.
   assert.match(
     chatScreen,
-    /function armPendingSend\(initialValue: string\)[\s\S]*?const current = draftRef\.current\?\.value \?\? "";\s*if \(!current\.trim\(\) \|\| current === initial\) \{\s*return;\s*\}\s*setDraft\(current\);\s*committedSendText\.current = current;\s*send\(\);\s*\}, PENDING_SEND_COMMIT_TIMEOUT_MS\);/,
+    /function armPendingSend\(initialValue: string\)[\s\S]*?const current = draftRef\.current\?\.value \?\? "";\s*if \(!current\.trim\(\) \|\| current === initial\) \{\s*restoreComposerFocusIfRequested\(\);\s*return;\s*\}\s*setDraft\(current\);\s*committedSendText\.current = current;\s*send\(\);\s*restoreComposerFocusIfRequested\(\);\s*\}, PENDING_SEND_COMMIT_TIMEOUT_MS\);/,
   );
   // NewChatScreen does the same with its input ref and start().
   assert.match(
     newChatScreen,
-    /const committed = event\.currentTarget\.value;\s*setText\(committed\);\s*setError\(""\);\s*committedTextRef\.current = committed;\s*void start\(\);/,
+    /const committed = event\.currentTarget\.value;\s*setText\(committed\);\s*setError\(""\);\s*committedTextRef\.current = committed;\s*void start\(\);\s*restoreComposerFocusIfRequested\(\);/,
   );
   assert.match(
     newChatScreen,
-    /function armPendingSend\(initialValue: string\)[\s\S]*?const current = messageRef\.current\?\.value \?\? "";\s*if \(!current\.trim\(\) \|\| current === initial\) \{\s*return;\s*\}\s*setText\(current\);\s*setError\(""\);\s*committedTextRef\.current = current;\s*void start\(\);\s*\}, PENDING_SEND_COMMIT_TIMEOUT_MS\);/,
+    /function armPendingSend\(initialValue: string\)[\s\S]*?const current = messageRef\.current\?\.value \?\? "";\s*if \(!current\.trim\(\) \|\| current === initial\) \{\s*restoreComposerFocusIfRequested\(\);\s*return;\s*\}\s*setText\(current\);\s*setError\(""\);\s*committedTextRef\.current = current;\s*void start\(\);\s*restoreComposerFocusIfRequested\(\);\s*\}, PENDING_SEND_COMMIT_TIMEOUT_MS\);/,
   );
   assert.match(
     newChatScreen,
     /async function start\(\) \{\s*const committed = committedTextRef\.current;\s*committedTextRef\.current = null;\s*const body = committed \?\? text;/,
+  );
+});
+
+test("composing send restores composer focus only after the commit blur", () => {
+  // The commit branch still blurs to flush marked text, then arms a guarded
+  // restore. Non-composing sends never arm it and never blur/focus.
+  assert.equal(
+    (chatScreen.match(/restoreComposerFocusRef\.current = true;/g) ?? [])
+      .length,
+    3,
+    "ChatScreen arms the restore only in commit, timeout and compositionend",
+  );
+  assert.equal(
+    (newChatScreen.match(/restoreComposerFocusRef\.current = true;/g) ?? [])
+      .length,
+    3,
+    "NewChatScreen arms the restore only in commit, timeout and compositionend",
+  );
+
+  const sendAt = chatScreen.indexOf("function send()");
+  const activateAt = chatScreen.indexOf("function activateSend()");
+  assert.ok(sendAt > 0 && activateAt > sendAt);
+  const chatSend = chatScreen.slice(sendAt, activateAt);
+  assert.doesNotMatch(chatSend, /\.blur\(|\.focus\(|restoreComposerFocus/);
+  const chatActivate = chatScreen.slice(
+    activateAt,
+    chatScreen.indexOf("function onSendPointerDown"),
+  );
+  assert.match(
+    chatActivate,
+    /armPendingSend\(element\.value\);\s*restoreComposerFocusRef\.current = true;\s*element\.blur\(\);\s*return;\s*\}\s*send\(\);/,
+  );
+
+  const newActivateAt = newChatScreen.indexOf("function activateSend()");
+  assert.ok(newActivateAt > 0);
+  const newActivate = newChatScreen.slice(
+    newActivateAt,
+    newChatScreen.indexOf("function onSendPointerDown"),
+  );
+  assert.match(
+    newActivate,
+    /armPendingSend\(element\.value\);\s*restoreComposerFocusRef\.current = true;\s*element\.blur\(\);\s*return;\s*\}\s*void start\(\);/,
+  );
+
+  // ChatScreen: restore only while mounted, interactive, visible and unlocked.
+  const chatRestoreAt = chatScreen.indexOf(
+    "function restoreComposerFocusIfRequested()",
+  );
+  const chatArmAt = chatScreen.indexOf(
+    "function armPendingSend",
+    chatRestoreAt,
+  );
+  assert.ok(chatRestoreAt > 0 && chatArmAt > chatRestoreAt);
+  const chatRestore = chatScreen.slice(chatRestoreAt, chatArmAt);
+  assert.match(
+    chatRestore,
+    /if \(!restoreComposerFocusRef\.current\) \{\s*return;\s*\}\s*restoreComposerFocusRef\.current = false;/,
+  );
+  assert.match(chatRestore, /!mounted\.current/);
+  assert.match(chatRestore, /lockedRef\.current/);
+  assert.match(chatRestore, /!vaultInteractiveRef\.current/);
+  assert.match(chatRestore, /!surfaceActiveRef\.current/);
+  assert.match(chatRestore, /!appActive\.current/);
+  assert.match(chatRestore, /const element = draftRef\.current;/);
+  assert.match(
+    chatRestore,
+    /!element \|\| !element\.isConnected \|\| element\.disabled/,
+  );
+  assert.match(
+    chatRestore,
+    /const active = document\.activeElement;\s*if \(active && active !== document\.body && active !== element\) \{\s*return;\s*\}/,
+  );
+  assert.match(chatRestore, /element\.focus\(\{ preventScroll: true \}\);/);
+
+  // NewChatScreen: only while mounted on step 2 with a usable input.
+  const newRestoreAt = newChatScreen.indexOf(
+    "function restoreComposerFocusIfRequested()",
+  );
+  const newArmAt = newChatScreen.indexOf(
+    "function armPendingSend",
+    newRestoreAt,
+  );
+  assert.ok(newRestoreAt > 0 && newArmAt > newRestoreAt);
+  const newRestore = newChatScreen.slice(newRestoreAt, newArmAt);
+  assert.match(
+    newRestore,
+    /if \(!restoreComposerFocusRef\.current\) \{\s*return;\s*\}\s*if \(!mounted\.current \|\| stepRef\.current !== 2\)/,
+  );
+  assert.match(newRestore, /!mounted\.current \|\| stepRef\.current !== 2/);
+  assert.match(
+    newRestore,
+    /if \(document\.visibilityState === "hidden"\) \{\s*restoreComposerFocusRef\.current = false;\s*return;\s*\}/,
+  );
+  assert.match(newRestore, /const element = messageRef\.current;/);
+  assert.match(
+    newRestore,
+    /if \(!element \|\| !element\.isConnected \|\| element\.disabled\) \{\s*restoreComposerFocusRef\.current = false;\s*return;\s*\}\s*restoreComposerFocusRef\.current = false;/,
+  );
+  assert.match(
+    newRestore,
+    /const active = document\.activeElement;\s*if \(active && active !== document\.body && active !== element\) \{\s*return;\s*\}/,
+  );
+  assert.match(newRestore, /element\.focus\(\{ preventScroll: true \}\);/);
+
+  // A user tap, scroll, focus move or tab/page switch cancels the restore.
+  for (const [screen, sendButton] of [
+    [chatScreen, ".send"],
+    [newChatScreen, ".new-chat-send"],
+  ] as const) {
+    const cancelAt = screen.indexOf("const cancelFocusRestore");
+    assert.ok(cancelAt > 0);
+    const cancel = screen.slice(
+      cancelAt,
+      screen.indexOf("document.addEventListener(\"pointerdown\"", cancelAt),
+    );
+    assert.match(cancel, /event\.type === "pointerdown"/);
+    assert.ok(cancel.includes(`event.target.closest("${sendButton}")`));
+    assert.match(
+      cancel,
+      new RegExp(
+        `if \\(\\s*event\\.type === "pointerdown" &&[\\s\\S]*?event\\.target\\.closest\\("${sendButton.replace(".", "\\.")}"\\)[\\s\\S]*?\\) \\{\\s*return;\\s*\\}`,
+      ),
+    );
+    assert.match(cancel, /restoreComposerFocusRef\.current = false;/);
+    for (const type of ["pointerdown", "touchmove", "wheel", "focusin"]) {
+      assert.ok(
+        screen.includes(`document.addEventListener("${type}", cancelFocusRestore`),
+        `${type} listener`,
+      );
+      assert.ok(
+        screen.includes(
+          `document.removeEventListener("${type}", cancelFocusRestore`,
+        ),
+        `${type} cleanup`,
+      );
+    }
+    assert.match(
+      screen,
+      /mounted\.current = false;\s*clearPendingSend\(\);/,
+    );
+  }
+
+  // onBlur only resets composingRef: it never refocuses immediately, because
+  // compositionend can arrive after blur.
+  for (const screen of [chatScreen, newChatScreen]) {
+    const blurStart = screen.indexOf(
+      "onBlur={() => {",
+      screen.indexOf("onCompositionEnd="),
+    );
+    const blurEnd = screen.indexOf("}}", blurStart);
+    assert.ok(blurStart > 0 && blurEnd > blurStart);
+    const blur = screen.slice(blurStart, blurEnd);
+    assert.match(blur, /composingRef\.current = false;/);
+    assert.doesNotMatch(blur, /\.focus\(|restoreComposerFocus/);
+  }
+});
+
+test("NewChatScreen restores focus only when the first request stays on the page", () => {
+  // The step-2 message input stays mounted and enabled while the request is in
+  // flight; there is no busy-driven re-enable effect to wait for.
+  const messageInputAt = newChatScreen.indexOf("ref={messageRef}");
+  const messageInputEnd = newChatScreen.indexOf("/>", messageInputAt);
+  assert.ok(messageInputAt > 0 && messageInputEnd > messageInputAt);
+  const messageInput = newChatScreen.slice(messageInputAt, messageInputEnd);
+  assert.doesNotMatch(messageInput, /disabled|readOnly/);
+  assert.doesNotMatch(
+    newChatScreen,
+    /if \(busy === null\) \{\s*restoreComposerFocusIfRequested\(\);\s*\}\s*\}, \[busy\]\);/,
+  );
+  // Leaving step 1 or unmounting discards a stale restore request.
+  assert.match(
+    newChatScreen,
+    /if \(step === 2\) \{\s*messageRef\.current\?\.focus\(\);\s*\} else \{\s*restoreComposerFocusRef\.current = false;\s*\}/,
+  );
+
+  const startAt = newChatScreen.indexOf("async function start()");
+  const startEnd = newChatScreen.indexOf("const canSendRequest", startAt);
+  assert.ok(startAt > 0 && startEnd > startAt);
+  const start = newChatScreen.slice(startAt, startEnd);
+
+  // Early validation, mint failure and request failure stay on the page and
+  // restore the guarded focus request.
+  assert.match(
+    start,
+    /bodyOverLimit\s*\) \{\s*restoreComposerFocusIfRequested\(\);\s*return;\s*\}/,
+  );
+  assert.match(
+    start,
+    /if \(!generated\) \{[\s\S]*?setBusy\(null\);\s*\}\s*restoreComposerFocusIfRequested\(\);\s*return;\s*\}/,
+  );
+  assert.match(
+    start,
+    /if \(mounted\.current\) \{\s*setError\(t\.newChat\.failed\);\s*setBusy\(null\);\s*\}\s*restoreComposerFocusIfRequested\(\);/,
+  );
+
+  // A successful send (direct or persisted row) navigates away and clears the
+  // restore request instead of pulling focus back.
+  assert.match(
+    start,
+    /ticket\.current = null;\s*restoreComposerFocusRef\.current = false;\s*if \(mounted\.current\) \{\s*onOpenConversation\(to, "requested"\);\s*\}/,
+  );
+  assert.match(
+    start,
+    /if \(persisted\) \{\s*ticket\.current = null;\s*restoreComposerFocusRef\.current = false;\s*if \(mounted\.current\) \{\s*onOpenConversation\(to, "requested"\);\s*\}\s*return;\s*\}/,
+  );
+
+  // Timeout fail-closed and compositionend both re-arm only after consuming
+  // the pending commit. Both call start() and then restore in the same callback;
+  // start() keeps its own success clears and failure catch fallback.
+  assert.equal(
+    (
+      newChatScreen.match(
+        /void start\(\);\s*restoreComposerFocusIfRequested\(\);/g,
+      ) ?? []
+    ).length,
+    2,
+  );
+  assert.match(
+    newChatScreen,
+    /const restoreFocus = restoreComposerFocusRef\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*if \(restoreFocus\) \{\s*restoreComposerFocusRef\.current = true;\s*\}[\s\S]*?const current = messageRef\.current\?\.value \?\? "";\s*if \(!current\.trim\(\) \|\| current === initial\) \{\s*restoreComposerFocusIfRequested\(\);\s*return;\s*\}\s*setText\(current\);\s*setError\(""\);\s*committedTextRef\.current = current;\s*void start\(\);\s*restoreComposerFocusIfRequested\(\);/,
+  );
+  assert.match(
+    newChatScreen,
+    /onCompositionEnd=\{\(event\) => \{\s*composingRef\.current = false;\s*const restoreFocus = restoreComposerFocusRef\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*if \(restoreFocus\) \{\s*restoreComposerFocusRef\.current = true;\s*\}\s*const committed = event\.currentTarget\.value;/,
   );
 });
 

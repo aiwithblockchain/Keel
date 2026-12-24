@@ -80,14 +80,41 @@ export function NewChatScreen({
   const pendingSendTimer = useRef<number | null>(null);
   const pendingCompositionValue = useRef("");
   const committedTextRef = useRef<string | null>(null);
+  const restoreComposerFocusRef = useRef(false);
 
   const platform = usePlatform();
   const mounted = useRef(true);
+  const stepRef = useRef(step);
+  stepRef.current = step;
   useEffect(() => {
     mounted.current = true;
+    const cancelFocusRestore = (event: Event) => {
+      if (
+        event.type === "pointerdown" &&
+        event.target instanceof Element &&
+        event.target.closest(".new-chat-send")
+      ) {
+        return;
+      }
+      restoreComposerFocusRef.current = false;
+    };
+    document.addEventListener("pointerdown", cancelFocusRestore, true);
+    document.addEventListener("touchmove", cancelFocusRestore, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener("wheel", cancelFocusRestore, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener("focusin", cancelFocusRestore, true);
     return () => {
       mounted.current = false;
       clearPendingSend();
+      document.removeEventListener("pointerdown", cancelFocusRestore, true);
+      document.removeEventListener("touchmove", cancelFocusRestore, true);
+      document.removeEventListener("wheel", cancelFocusRestore, true);
+      document.removeEventListener("focusin", cancelFocusRestore, true);
     };
   }, []);
 
@@ -138,6 +165,8 @@ export function NewChatScreen({
     }
     if (step === 2) {
       messageRef.current?.focus();
+    } else {
+      restoreComposerFocusRef.current = false;
     }
   }, [step]);
 
@@ -278,6 +307,7 @@ export function NewChatScreen({
       body.trim().length === 0 ||
       bodyOverLimit
     ) {
+      restoreComposerFocusIfRequested();
       return;
     }
     const to = resolvedAddress;
@@ -295,6 +325,7 @@ export function NewChatScreen({
           setError(t.newChat.failed);
           setBusy(null);
         }
+        restoreComposerFocusIfRequested();
         return;
       }
       clientId = generated;
@@ -315,6 +346,7 @@ export function NewChatScreen({
         throw { code: "SEND_FAILED" };
       }
       ticket.current = null;
+      restoreComposerFocusRef.current = false;
       if (mounted.current) {
         onOpenConversation(to, "requested");
       }
@@ -331,6 +363,7 @@ export function NewChatScreen({
         .catch(() => false);
       if (persisted) {
         ticket.current = null;
+        restoreComposerFocusRef.current = false;
         if (mounted.current) {
           onOpenConversation(to, "requested");
         }
@@ -340,6 +373,7 @@ export function NewChatScreen({
         setError(t.newChat.failed);
         setBusy(null);
       }
+      restoreComposerFocusIfRequested();
     }
   }
 
@@ -348,10 +382,36 @@ export function NewChatScreen({
   function clearPendingSend() {
     pendingSend.current = false;
     pendingCompositionValue.current = "";
+    restoreComposerFocusRef.current = false;
     if (pendingSendTimer.current !== null) {
       window.clearTimeout(pendingSendTimer.current);
       pendingSendTimer.current = null;
     }
+  }
+
+  function restoreComposerFocusIfRequested() {
+    if (!restoreComposerFocusRef.current) {
+      return;
+    }
+    if (!mounted.current || stepRef.current !== 2) {
+      restoreComposerFocusRef.current = false;
+      return;
+    }
+    if (document.visibilityState === "hidden") {
+      restoreComposerFocusRef.current = false;
+      return;
+    }
+    const element = messageRef.current;
+    if (!element || !element.isConnected || element.disabled) {
+      restoreComposerFocusRef.current = false;
+      return;
+    }
+    restoreComposerFocusRef.current = false;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== element) {
+      return;
+    }
+    element.focus({ preventScroll: true });
   }
 
   function armPendingSend(initialValue: string) {
@@ -361,20 +421,26 @@ export function NewChatScreen({
     pendingSendTimer.current = window.setTimeout(() => {
       pendingSendTimer.current = null;
       const initial = pendingCompositionValue.current;
+      const restoreFocus = restoreComposerFocusRef.current;
       if (!takePendingSend()) {
         return;
+      }
+      if (restoreFocus) {
+        restoreComposerFocusRef.current = true;
       }
       // Fail closed: only send when blur replaced the marked value with
       // committed text (compositionend was merely lost). An unchanged DOM
       // value means composition is still uncommitted: never send raw pinyin.
       const current = messageRef.current?.value ?? "";
       if (!current.trim() || current === initial) {
+        restoreComposerFocusIfRequested();
         return;
       }
       setText(current);
       setError("");
       committedTextRef.current = current;
       void start();
+      restoreComposerFocusIfRequested();
     }, PENDING_SEND_COMMIT_TIMEOUT_MS);
   }
 
@@ -395,6 +461,7 @@ export function NewChatScreen({
         return;
       }
       armPendingSend(element.value);
+      restoreComposerFocusRef.current = true;
       element.blur();
       return;
     }
@@ -693,14 +760,19 @@ export function NewChatScreen({
                   }}
                   onCompositionEnd={(event) => {
                     composingRef.current = false;
+                    const restoreFocus = restoreComposerFocusRef.current;
                     if (!takePendingSend()) {
                       return;
+                    }
+                    if (restoreFocus) {
+                      restoreComposerFocusRef.current = true;
                     }
                     const committed = event.currentTarget.value;
                     setText(committed);
                     setError("");
                     committedTextRef.current = committed;
                     void start();
+                    restoreComposerFocusIfRequested();
                   }}
                   onBlur={() => {
                     // A compositionend lost to focus changes must not strand the flag.

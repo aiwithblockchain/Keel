@@ -1,0 +1,2446 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-motion="normal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 拉黑 / 解除拉黑 Hi-Fi</title>
+<style>
+  /* Tokens aligned with packages/ui/src/styles.css: Navy #0b1220, Signal #5eead4, Ice #e9f4f2. */
+  :root, [data-theme="dark"] {
+    --bg: #0b1220;
+    --page-bg: #070c16;
+    --device-shell: #1b2535;
+    --surface: #e9f4f20e;
+    --surface-2: #e9f4f218;
+    --surface-3: #e9f4f230;
+    --text: #e9f4f2;
+    --text-body: #e9f4f2db;
+    --text-muted: #e9f4f294;
+    --text-faint: #e9f4f280;
+    --line: #e9f4f221;
+    --line-strong: color-mix(in srgb, #e9f4f2 25%, transparent);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --warn-ink: #e8b86d;
+    --danger: #f87171;
+    --danger-ink: #ff8a8a;
+    --danger-bg: color-mix(in srgb, #f87171 12%, transparent);
+    --danger-bg-armed: color-mix(in srgb, #f87171 18%, transparent);
+    --danger-border: color-mix(in srgb, #f87171 35%, transparent);
+    --danger-border-strong: color-mix(in srgb, #f87171 50%, transparent);
+    --scrim: rgba(11, 18, 32, 0.72);
+    --scrim-dialog: rgba(11, 18, 32, 0.76);
+    --dialog-bg: #101a2c;
+    --sheet-bg: #0b1220;
+    --input-bg: #e9f4f20e;
+    --toast-bg: #1b2535;
+    --toast-fg: #e9f4f2;
+    --focus-ring: #5eead4;
+    --shadow: rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+  [data-theme="light"] {
+    --bg: #f4f8f7;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --surface-3: #dde9e6;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.25);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --on-accent: #0b1220;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --warn-ink: #8a5a0b;
+    --danger: #b42318;
+    --danger-ink: #b42318;
+    --danger-bg: #b4231814;
+    --danger-bg-armed: color-mix(in srgb, #b42318 14%, transparent);
+    --danger-border: #b4231852;
+    --danger-border-strong: #b4231880;
+    --scrim: rgba(11, 18, 32, 0.42);
+    --scrim-dialog: rgba(11, 18, 32, 0.45);
+    --dialog-bg: #ffffff;
+    --sheet-bg: #ffffff;
+    --input-bg: #ffffff;
+    --toast-bg: #0b1220;
+    --toast-fg: #e9f4f2;
+    --focus-ring: #0b6e66;
+    --shadow: rgba(11, 18, 32, 0.12);
+    color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+
+  /* Icons */
+  .ic {
+    width: 20px; height: 20px; flex: 0 0 auto;
+    fill: none; stroke: currentColor; stroke-width: 1.7;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .ic-sm { width: 14px; height: 14px; }
+  .btn-ic { width: 16px; height: 16px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Toolbar */
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 22px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; letter-spacing: 0.01em; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); letter-spacing: 0.06em; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-muted); font: inherit;
+    font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px;
+    cursor: pointer; min-height: 44px; min-width: 44px;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+  main { max-width: 1320px; margin: 0 auto; padding: 0 22px 64px; }
+  .hero { padding: 34px 0 8px; max-width: 980px; }
+  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 8px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.16; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 82ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .jump-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .jump-nav a {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+    padding: 0 12px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--text-body); text-decoration: none;
+    font-size: 12px; font-weight: 600;
+  }
+  .jump-nav a:hover { border-color: var(--line-strong); color: var(--text); }
+  .jump-nav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .rule-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 10px; margin-top: 16px; }
+  .rule-chip { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 10px 12px; }
+  .rule-chip strong { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 2px; }
+  .rule-chip span { font-size: 11.5px; color: var(--text-muted); line-height: 1.5; display: block; }
+
+  section { margin-top: 38px; scroll-margin-top: 88px; }
+  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 14px; }
+  .sec-code {
+    display: inline-flex; width: 28px; height: 28px; border-radius: 9px;
+    background: var(--accent-dim); border: 1px solid var(--accent-border);
+    color: var(--accent-ink); font-weight: 700; font-size: 13px;
+    align-items: center; justify-content: center;
+  }
+  .section-head h2 { margin: 0; font-size: 19px; letter-spacing: -0.01em; }
+  .section-head p { margin: 0; color: var(--text-muted); font-size: 12.5px; flex-basis: 100%; line-height: 1.65; max-width: 96ch; }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card h3 { margin: 0 0 8px; font-size: 14px; }
+  .card p { margin: 0; color: var(--text-body); font-size: 12.5px; line-height: 1.65; }
+  .card code, .spec-card code, .hero code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); }
+
+  /* Phones */
+  .phone-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(408px, 100%), 1fr)); gap: 22px 18px; align-items: start; }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; }
+  .phone {
+    width: 408px; max-width: 100%; padding: 8px;
+    border-radius: 42px; background: var(--device-shell);
+    border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow);
+  }
+  .screen {
+    position: relative; width: 100%; height: 844px;
+    border-radius: 34px; overflow: hidden; background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; border: 1px solid var(--line);
+  }
+  .statusbar {
+    flex: none; height: 44px; padding: 0 22px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; font-weight: 650; color: var(--text);
+  }
+  .status-icons { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
+  .status-icons svg { width: 17px; height: 17px; }
+  .appbar {
+    flex: none; min-height: 54px; display: flex; align-items: center; gap: 8px;
+    padding: 0 10px 8px; border-bottom: 1px solid var(--line);
+  }
+  .appbar h1, .appbar h3 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.25; }
+  .appbar .icon-btn { border-color: transparent; background: transparent; }
+  .appbar .appbar-title { flex: 1; min-width: 0; }
+  .chat-title { min-width: 0; flex: 1; }
+  .chat-title h4 { margin: 0; font-size: 14.5px; line-height: 1.25; font-weight: 650; }
+  .chat-title p { margin: 1px 0 0; font-size: 11px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .avatar {
+    width: 36px; height: 36px; border-radius: 50%; flex: none;
+    background: var(--accent-dim); border: 1px solid var(--accent-border);
+    display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--accent-ink);
+  }
+  .avatar.lg { width: 40px; height: 40px; font-size: 14px; }
+
+  .screen-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .screen-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .chat-scroll {
+    flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .day-chip { align-self: center; font-size: 10.5px; color: var(--text-faint); padding: 2px 8px; }
+  .bubble-row { display: flex; }
+  .bubble-row.me { justify-content: flex-end; }
+  .bubble-row.them { justify-content: flex-start; }
+  .bubble {
+    max-width: 80%; padding: 9px 12px 8px; border-radius: 16px;
+    background: var(--surface-2); border: 1px solid var(--line);
+    font-size: 14px; line-height: 1.45; color: var(--text);
+    overflow-wrap: anywhere; display: flex; flex-direction: column;
+  }
+  .bubble.them { border-bottom-left-radius: 6px; }
+  .bubble.me { background: var(--accent-dim); border-color: var(--accent-border); border-bottom-right-radius: 6px; }
+  .bubble-foot {
+    display: flex; align-items: center; justify-content: flex-end; gap: 4px;
+    margin-top: 4px; font-size: 10.5px; line-height: 1.2; color: var(--text-muted);
+  }
+  .bubble-foot.failed { color: var(--danger-ink); font-weight: 650; }
+  .bubble-foot .ic-sm { width: 13px; height: 13px; }
+  .retry-wrap { display: flex; justify-content: flex-end; }
+  .retry-wrap[hidden] { display: none !important; }
+  .retry-btn {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+    margin-top: 4px; padding: 0 12px; border-radius: 10px;
+    border: 1px solid var(--danger-border); background: var(--danger-bg);
+    color: var(--danger-ink); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer;
+  }
+  .retry-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .bubble textarea { border: 0; }
+
+  /* Media / voice bubbles */
+  .media-thumb {
+    width: 174px; height: 112px; border-radius: 10px; margin-bottom: 2px;
+    display: grid; place-items: center; color: var(--text);
+    background:
+      radial-gradient(circle at 30% 28%, rgba(94, 234, 212, 0.34), transparent 55%),
+      linear-gradient(135deg, rgba(94, 234, 212, 0.2), rgba(11, 18, 32, 0.42));
+    border: 1px solid var(--accent-border);
+  }
+  .media-thumb .media-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: rgba(11, 18, 32, 0.5); color: #e9f4f2; }
+  [data-theme="light"] .media-thumb .media-label { background: rgba(11, 18, 32, 0.55); color: #f4f8f7; }
+  .voice-bubble { min-width: 206px; }
+  .voice-row { display: flex; align-items: center; gap: 10px; }
+  .voice-play { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--accent-border); background: var(--bg); display: grid; place-items: center; color: var(--accent-ink); flex: none; }
+  .voice-wave { display: flex; align-items: center; gap: 3px; height: 26px; flex: 1; }
+  .voice-wave i { display: block; width: 2px; border-radius: 2px; background: var(--text-muted); opacity: 0.75; }
+  .voice-time { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; flex: none; }
+
+  /* Inline alert and notices */
+  .inline-alert {
+    flex: none; margin: 0 12px 8px; padding: 10px 12px;
+    display: flex; gap: 8px; align-items: flex-start;
+    border-radius: 12px; border: 1px solid var(--danger-border-strong);
+    background: var(--danger-bg); color: var(--danger-ink);
+    font-size: 13px; line-height: 1.45; font-weight: 600; overflow-wrap: anywhere;
+  }
+  .inline-alert .ic { width: 18px; height: 18px; margin-top: 1px; }
+  .inline-alert .alert-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .inline-alert.pulse { animation: alert-pulse 0.48s ease-out; }
+  [data-motion="reduced"] .inline-alert.pulse { animation: none; }
+  @keyframes alert-pulse {
+    0% { box-shadow: 0 0 0 0 var(--danger-border-strong); }
+    100% { box-shadow: 0 0 0 8px transparent; }
+  }
+  .notice {
+    flex: none; margin: 8px 12px 0; padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+    border-radius: 12px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--text-body);
+    font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere;
+  }
+  .notice.pending { border-color: var(--accent-border); background: var(--accent-dim); color: var(--accent-ink); font-weight: 600; }
+  .notice.blocked { border-color: var(--line-strong); background: var(--surface-2); color: var(--text-body); }
+  .notice-text { margin: 0; overflow-wrap: anywhere; }
+  .notice .btn { align-self: flex-start; }
+  .notice + .chat-scroll { padding-top: 10px; }
+
+  /* Composer */
+  .composer-dock {
+    flex: none; padding: 8px 12px 16px; border-top: 1px solid var(--line);
+    background: var(--bg); display: flex; flex-direction: column; gap: 8px;
+  }
+  .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+  .icon-btn {
+    width: 44px; height: 44px; min-width: 44px; flex: none;
+    border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
+    color: var(--text-muted); display: grid; place-items: center; cursor: pointer;
+  }
+  .icon-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .icon-btn:focus-visible, .send-btn:focus-visible, .btn:focus-visible, .retry-btn:focus-visible {
+    outline: 2px solid var(--focus-ring); outline-offset: 2px;
+  }
+  .composer-pill {
+    flex: 1; min-width: 0; min-height: 44px; border-radius: 22px;
+    border: 1px solid var(--line-strong); background: var(--input-bg);
+    display: flex; align-items: center; padding: 0 14px;
+  }
+  .composer-pill.disabled { opacity: 0.72; }
+  .composer-input {
+    width: 100%; border: 0; outline: 0; background: transparent; color: var(--text);
+    font: inherit; font-size: 15px; line-height: 1.35; resize: none;
+    padding: 11px 0; max-height: 92px;
+  }
+  .composer-input::placeholder, .field-input::placeholder { color: var(--text-faint); }
+  .composer-input:disabled { color: var(--text-muted); -webkit-text-fill-color: var(--text-muted); }
+  .send-btn {
+    width: 44px; height: 44px; min-width: 44px; flex: none; border-radius: 50%;
+    border: 0; background: var(--accent); color: var(--on-accent);
+    display: grid; place-items: center; cursor: pointer;
+  }
+  .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 44px; min-width: 44px; padding: 0 16px;
+    border-radius: 11px; border: 1px solid transparent;
+    font: inherit; font-size: 13px; line-height: 1.2; font-weight: 650;
+    cursor: pointer; text-align: center; overflow-wrap: anywhere;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+  .btn.secondary { background: transparent; border-color: var(--line-strong); color: var(--text); font-weight: 600; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--text-muted); font-weight: 600; }
+  .btn.block { width: 100%; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* Toast */
+  .ob-toast {
+    position: absolute; left: 50%; bottom: 94px; transform: translateX(-50%);
+    max-width: 310px; width: max-content; padding: 10px 14px; border-radius: 12px;
+    background: var(--toast-bg); color: var(--toast-fg);
+    border: 1px solid var(--line-strong); box-shadow: 0 12px 30px var(--shadow);
+    font-size: 12.5px; line-height: 1.45; text-align: center; z-index: 60;
+    pointer-events: none; animation: toast-in 0.2s ease-out;
+  }
+  [data-motion="reduced"] .ob-toast { animation: none; }
+  @keyframes toast-in {
+    from { opacity: 0; transform: translate(-50%, 8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+  }
+
+  /* Lists / settings / requests */
+  .page-body {
+    flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    padding: 14px 14px 20px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .list-card {
+    display: flex; flex-direction: column; gap: 10px; padding: 14px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--surface);
+  }
+  .row-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .row-main { flex: 1; min-width: 0; }
+  .row-name { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; word-break: break-all; }
+  .note-card {
+    padding: 12px 14px; border-radius: 14px; border: 1px dashed var(--line-strong);
+    background: var(--surface); color: var(--text-muted);
+    font-size: 12px; line-height: 1.6; overflow-wrap: anywhere;
+  }
+  .empty-state { padding: 44px 16px; text-align: center; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+  .empty-state strong { font-size: 15px; }
+  .empty-state p { margin: 0; font-size: 12.5px; color: var(--text-muted); }
+  .req-quote {
+    margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--surface-2);
+    font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap;
+  }
+  .req-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .req-actions .btn { padding: 0 8px; }
+
+  /* Overlays inside the screen */
+  .dialog-wrap {
+    position: absolute; inset: 0; z-index: 40; display: flex;
+    align-items: center; justify-content: center; padding: 20px;
+    background: var(--scrim-dialog);
+  }
+  .dialog {
+    width: 100%; border: 1px solid var(--line-strong); border-radius: 18px;
+    background: var(--dialog-bg); color: var(--text); padding: 18px;
+    display: flex; flex-direction: column; gap: 12px;
+    box-shadow: 0 18px 50px var(--shadow);
+  }
+  .dialog h2 { margin: 0; font-size: 17px; line-height: 1.3; }
+  .dialog p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-body); overflow-wrap: anywhere; }
+  .dialog-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+  .sheet-wrap {
+    position: absolute; inset: 0; z-index: 40; display: flex; align-items: flex-end;
+    background: var(--scrim);
+  }
+  .sheet {
+    width: 100%; background: var(--sheet-bg); color: var(--text);
+    border-top: 1px solid var(--line-strong); border-radius: 22px 22px 0 0;
+    padding: 16px 16px 22px; display: flex; flex-direction: column; gap: 12px;
+    box-shadow: 0 -12px 36px var(--shadow);
+  }
+  .sheet h2 { margin: 0; font-size: 17px; line-height: 1.3; }
+  .sheet ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.45; color: var(--text-body); }
+  .sheet li { overflow-wrap: anywhere; }
+  .sheet-actions { display: flex; flex-direction: column; gap: 8px; }
+  .sheet-compact { padding: 18px 16px 22px; }
+
+  /* New chat */
+  .new-chat { gap: 16px; }
+  .stepper { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 8px; }
+  .step { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+  .step .num {
+    width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line-strong);
+    display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; line-height: 1; flex: none;
+  }
+  .step.active { color: var(--text); font-weight: 650; }
+  .step.active .num { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .step.done { color: var(--text); }
+  .step.done .num { background: var(--accent-dim); border-color: var(--accent-ink); color: var(--accent-ink); }
+  .stepper .line { flex: 1; min-width: 12px; height: 1px; background: var(--line-strong); }
+  .lede { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-body); }
+  .field { display: flex; flex-direction: column; gap: 7px; }
+  .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .req-tag { font-size: 11px; font-weight: 400; color: var(--text-muted); }
+  .field-input {
+    width: 100%; min-height: 46px; padding: 0 12px; border-radius: 12px;
+    border: 1px solid var(--line-strong); background: var(--input-bg);
+    color: var(--text); font: inherit; font-size: 15px; outline: 0;
+  }
+  .field-input[readonly] { color: var(--text-body); }
+  .field-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+  .field-input[aria-invalid="true"] { border-color: var(--danger-border-strong); }
+  .hint { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-muted); overflow-wrap: anywhere; }
+  .hint.bad { color: var(--danger-ink); font-weight: 600; display: flex; gap: 6px; align-items: flex-start; }
+  .hint.bad .ic-sm { width: 15px; height: 15px; margin-top: 1px; }
+  .hint.bad.pulse { animation: alert-pulse 0.48s ease-out; }
+  .recipient {
+    display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--surface);
+  }
+  .recipient .row-main { min-width: 0; }
+  .recipient .k { display: block; font-size: 11px; color: var(--text-muted); }
+  .recipient .addr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; color: var(--text); }
+  .recipient .btn { flex: none; padding: 0 12px; }
+  .cta-group { display: flex; flex-direction: column; gap: 6px; }
+  .divider { height: 1px; background: var(--line); }
+  .share-block { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+  .share-block p { margin: 0; font-size: 12.5px; color: var(--text-body); }
+  .share-block .btn { padding: 0 14px; }
+
+  /* Chats list + tabbar */
+  .tabbar {
+    flex: none; display: flex; gap: 8px; padding: 6px 12px 14px;
+    border-top: 1px solid var(--line); background: var(--bg);
+  }
+  .tabbar .tab {
+    flex: 1; min-height: 48px; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 2px; border: 0; border-radius: 12px;
+    background: transparent; color: var(--text-muted); font: inherit; font-size: 11px;
+  }
+  .tabbar .tab[aria-current="page"] { color: var(--accent-ink); background: var(--accent-dim); font-weight: 650; }
+  .chat-row {
+    display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--surface);
+  }
+  .chat-row .row-sub { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-row .row-time { font-size: 10.5px; color: var(--text-faint); flex: none; align-self: flex-start; margin-top: 2px; }
+  .chats-head { display: flex; align-items: baseline; justify-content: space-between; padding: 6px 4px 0; }
+  .chats-head h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+
+  /* Legal document */
+  .doc-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 22px; display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; line-height: 1.72; color: var(--text-body); }
+  .doc-title { margin: 0; font-size: 18px; color: var(--text); }
+  .doc-meta { font-size: 11.5px; color: var(--text-muted); margin: 0; }
+  .doc-body p { margin: 0; overflow-wrap: anywhere; }
+  .copy-mark {
+    background: var(--accent-dim); color: inherit; border-radius: 4px; padding: 0 2px;
+    box-decoration-break: clone; -webkit-box-decoration-break: clone;
+  }
+  .doc-legend {
+    display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px;
+    border-radius: 12px; border: 1px solid var(--accent-border); background: var(--accent-dim);
+    font-size: 12px; line-height: 1.55; color: var(--accent-ink);
+  }
+
+  /* Theme comparison panels */
+  .theme-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 16px; }
+  .theme-panel {
+    border-radius: 18px; border: 1px solid var(--line); background: var(--bg); color: var(--text);
+    padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .theme-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 650; color: var(--text-muted); }
+  .theme-stage { display: flex; flex-direction: column; gap: 10px; border-radius: 16px; border: 1px solid var(--line); background: var(--bg); padding: 12px; }
+  .theme-stage .inline-alert, .theme-stage .notice { margin: 0; }
+  .theme-stage .bubble-row { width: 100%; }
+  .theme-stage-label { font-size: 11px; color: var(--text-faint); font-weight: 600; letter-spacing: 0.04em; }
+  .theme-divider { height: 1px; background: var(--line); }
+  .contrast-note { font-size: 12px; color: var(--text-muted); line-height: 1.6; margin: 0; }
+
+  /* Spec cards and captions */
+  .spec-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr)); gap: 12px; margin-top: 16px; }
+  .spec-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .spec-card h3 { margin: 0; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .spec-card p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--text-body); overflow-wrap: anywhere; }
+  .spec-card ul { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.65; color: var(--text-body); }
+  .spec-card li { overflow-wrap: anywhere; }
+  .mark-ok { color: var(--accent-ink); font-weight: 700; }
+  .mark-no { color: var(--danger-ink); font-weight: 700; }
+  .phone-caption { font-size: 12px; line-height: 1.55; color: var(--text-muted); max-width: 408px; margin: 0; text-align: center; overflow-wrap: anywhere; }
+  .phone-caption strong { color: var(--text-body); font-weight: 650; }
+  .demo-panel {
+    width: 408px; max-width: 100%; border: 1px dashed var(--line-strong); border-radius: 14px;
+    background: var(--surface); padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  }
+  .demo-chip { flex-basis: 100%; font-size: 11.5px; line-height: 1.5; color: var(--text-muted); }
+  .demo-panel .btn { min-height: 44px; padding: 0 12px; font-size: 12px; }
+  .state-tag {
+    display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--text-muted);
+    font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em;
+  }
+  .state-tag.live { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-dim); }
+
+  /* H copy tables */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+  table.copy-table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 1.58; min-width: 1020px; }
+  table.copy-table th, table.copy-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+  table.copy-table th { font-size: 11.5px; color: var(--text-muted); font-weight: 650; background: var(--surface-2); }
+  table.copy-table tr:last-child td { border-bottom: 0; }
+  table.copy-table code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); }
+  .legacy-copy { color: var(--text-faint); font-style: italic; }
+  .legacy-tag {
+    display: inline-block; margin-top: 5px; padding: 1px 6px; border-radius: 999px;
+    border: 1px solid var(--danger-border-strong); background: var(--danger-bg);
+    color: var(--danger-ink); font-size: 10px; font-weight: 700; font-style: normal; letter-spacing: 0.02em;
+  }
+  .legacy-note { margin: 8px 2px 0; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+  .status-chip { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); font-size: 10.5px; font-weight: 650; white-space: nowrap; }
+  .status-chip.new { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-dim); }
+  .status-chip.changed { color: var(--warn-ink); border-color: currentColor; }
+  .status-chip.deleted { color: var(--danger-ink); border-color: var(--danger-border-strong); background: var(--danger-bg); }
+  .status-chip.keep { color: var(--text-muted); }
+  .legend-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+  .subhead { margin: 20px 0 10px; font-size: 14px; }
+
+  .foot-note { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+  .foot-note p { margin: 0 0 6px; max-width: 96ch; }
+  .foot-note code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+
+  @media (max-width: 460px) {
+    main { padding: 0 12px 48px; }
+    .toolbar { padding: 10px 12px; }
+    .phone { padding: 6px; border-radius: 34px; }
+    .screen { border-radius: 28px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .inline-alert.pulse, .ob-toast, .hint.bad.pulse { animation: none; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-back" viewBox="0 0 20 20"><path d="M12.4 4 6.6 10l5.8 6"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 20 20"><circle cx="10" cy="5" r="1.1" fill="currentColor" stroke="none"/><circle cx="10" cy="10" r="1.1" fill="currentColor" stroke="none"/><circle cx="10" cy="15" r="1.1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.4"/><path d="M10 6.2v4.8"/><circle cx="10" cy="13.9" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.2"/><path d="M10 6v4.2l2.8 1.7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 20 20"><path d="M4.8 10.6 8.2 14 15.2 6.6"/></symbol>
+  <symbol id="i-check2" viewBox="0 0 20 20"><path d="M3.2 10.6 6.4 13.8 12 7.4"/><path d="M8.2 10.6 11.4 13.8 17 7.4"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 20 20"><path d="M15.2 10a5.2 5.2 0 1 1-1.6-3.8"/><path d="M15.4 4.6v3.6h-3.6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 20 20"><path d="M10 15.2V5"/><path d="M6 9l4-4 4 4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 4.8v10.4M4.8 10h10.4"/></symbol>
+  <symbol id="i-image" viewBox="0 0 20 20"><rect x="3.4" y="4.6" width="13.2" height="10.8" rx="2.2"/><circle cx="7.4" cy="8.4" r="1.1"/><path d="M4.4 13.6l3.8-3.2 2.6 2.2 2-1.7 3 2.7"/></symbol>
+  <symbol id="i-play" viewBox="0 0 20 20"><path d="M7.4 5.2v9.6l7.4-4.8z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 20 20"><path d="M4 5.5h12v8.2H9.2L5.4 16v-2.3H4z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 3.4v1.8M10 14.8v1.8M3.4 10h1.8M14.8 10h1.8M5.3 5.3l1.3 1.3M13.4 13.4l1.3 1.3M14.7 5.3l-1.3 1.3M6.6 13.4l-1.3 1.3"/></symbol>
+  <symbol id="i-signal" viewBox="0 0 20 20"><path d="M4 13v3M8 10.5V16M12 8v8M16 5v11"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 20 20"><path d="M3.6 8.2a9.2 9.2 0 0 1 12.8 0"/><path d="M6.2 10.9a5.6 5.6 0 0 1 7.6 0"/><circle cx="10" cy="14.2" r="1.1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-battery" viewBox="0 0 20 20"><rect x="2.8" y="6" width="12.6" height="8" rx="2"/><path d="M17 8.4v3.2"/><rect x="4.6" y="7.6" width="8.6" height="4.8" rx="1" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<header class="toolbar">
+  <div class="toolbar-title">Keel · 拉黑 / 解除拉黑 Hi-Fi<span class="zh">高保真稿</span><span class="en">High-fidelity design</span></div>
+  <div class="toolbar-spacer"></div>
+  <div class="seg" role="group" aria-label="Theme" data-a11y-zh="主题" data-a11y-en="Theme">
+    <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+    <button id="themeLight" type="button" aria-pressed="false">Light</button>
+  </div>
+  <div class="seg" role="group" aria-label="Language" data-a11y-zh="语言" data-a11y-en="Language">
+    <button id="langZh" type="button" aria-pressed="true">中文</button>
+    <button id="langEn" type="button" aria-pressed="false">EN</button>
+  </div>
+  <div class="seg" role="group" aria-label="Motion" data-a11y-zh="动效" data-a11y-en="Motion">
+    <button id="motionNormal" type="button" aria-pressed="true">Normal</button>
+    <button id="motionReduced" type="button" aria-pressed="false">Reduced</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero" aria-labelledby="pageTitle">
+    <div class="hero-kicker">BLOCK / UNBLOCK · PRODUCT REDESIGN</div>
+    <h1 id="pageTitle"><span class="zh">拉黑 / 解除拉黑</span><span class="en">Block / Unblock</span></h1>
+    <p>
+      <span class="zh">产品口径：拉黑期间双方发送一律拒绝；被拉黑方明确看到「你已经被拉黑，消息无法送达。」；新建会话在步骤 2 点「发送请求」时才检查并就地提示；解除拉黑立即恢复（已接受的会话直接恢复，未接受的按首次请求重新发起）；拒绝即拉黑。本稿覆盖 A–H 八组页面/状态，390 × 844 设备框、中英双语、深浅色与可交互演示。</span>
+      <span class="en">Product rule set: while a block is active, sending is refused in both directions; the blocked person sees “You’ve been blocked. This message couldn’t be delivered.” New chat checks only when “Send request” is tapped in step 2 and shows an inline error; unblocking takes effect immediately (accepted conversations resume, unaccepted people start a fresh request); rejecting blocks immediately. This prototype covers A–H in a 390 × 844 device frame, zh/en, dark/light, with live demos.</span>
+    </p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>A–H</strong> 8 <span class="zh">组页面 / 状态</span><span class="en">screen groups</span></span>
+      <span class="meta-chip"><strong>390 × 844</strong> <span class="zh">设备视口</span><span class="en">device viewport</span></span>
+      <span class="meta-chip"><strong>zh / en</strong> <span class="zh">双语</span><span class="en">bilingual</span></span>
+      <span class="meta-chip"><strong>Dark / Light</strong> <span class="zh">明暗对照</span><span class="en">theme comparison</span></span>
+    </div>
+    <nav class="jump-nav" aria-label="页面导航" data-a11y-zh="页面导航" data-a11y-en="Screen navigation">
+      <a href="#contrast">◐ <span class="zh">明暗对照</span><span class="en">Theme contrast</span></a>
+      <a href="#secA">A · <span class="zh">被拉黑方发送失败</span><span class="en">Blocked sender fails</span></a>
+      <a href="#secB">B · <span class="zh">拉黑方提示与解锁</span><span class="en">Blocker notice &amp; unblock</span></a>
+      <a href="#secC">C · <span class="zh">新建会话步骤 2</span><span class="en">New chat step 2</span></a>
+      <a href="#secD">D · <span class="zh">已拉黑账号解除</span><span class="en">Blocked accounts</span></a>
+      <a href="#secE">E · <span class="zh">拒绝并拉黑</span><span class="en">Reject &amp; block</span></a>
+      <a href="#secF">F · <span class="zh">拉黑确认 / Toast</span><span class="en">Block confirm / toast</span></a>
+      <a href="#secG">G · <span class="zh">社区条款</span><span class="en">Guidelines</span></a>
+      <a href="#secH">H · <span class="zh">文案总表</span><span class="en">Copy table</span></a>
+    </nav>
+    <div class="rule-strip">
+      <div class="rule-chip"><strong><span class="zh">双向拒发</span><span class="en">Both directions refused</span></strong><span><span class="zh">拉黑期间任一方发送文字、图片、语音或重试都被服务端拒绝，只返回「无法送达」。</span><span class="en">While blocked, text, photo, voice and retries from either side are refused by the server as “not delivered”.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">被拉黑方明确可见</span><span class="en">Clear for the blocked side</span></strong><span><span class="zh">失败气泡 + 重试保留，会话流底部完整句式提示；不锁 composer、不出现解除入口。</span><span class="en">Failed bubble + Retry stay, with the full sentence above the composer; composer stays usable and no Unblock entry appears.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">解除后立即恢复</span><span class="en">Immediate recovery</span></strong><span><span class="zh">已接受会话历史保留、直接恢复通信；未接受陌生人按首次请求重新发起。</span><span class="en">Accepted history stays and resumes; unaccepted people start a fresh request.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">步骤 2 才检查</span><span class="en">Checked in step 2 only</span></strong><span><span class="zh">新建会话步骤 1 只校验地址；步骤 2 点「发送请求」命中拉黑才就地报错并保留输入。</span><span class="en">New chat step 1 validates the address only; step 2 reports the block inline on “Send request” and keeps the input.</span></span></div>
+    </div>
+  </section>
+
+  <!-- Theme contrast -->
+  <section id="contrast" aria-labelledby="contrastTitle">
+    <div class="section-head">
+      <span class="sec-code">◐</span>
+      <h2 id="contrastTitle"><span class="zh">浅色 / 深色关键状态对照</span><span class="en">Light / dark contrast for key states</span></h2>
+      <p><span class="zh">同一失败提示、解除提示与主次按钮在两种主题下的并用效果；危险色只用于状态，不整屏报警。工具栏可切换整页主题与语言，手机内文案同步切换。</span><span class="en">The same failure alert, unblock notice and primary/secondary buttons in both themes; danger color is reserved for state, never a full-screen alarm. The toolbar switches the whole page theme/language and phone copy follows.</span></p>
+    </div>
+    <div class="theme-compare">
+      <div class="theme-panel" data-theme="dark" aria-label="Dark theme preview">
+        <div class="theme-panel-head"><span>Dark · <span class="zh">深色</span><span class="en">Navy</span></span><span class="state-tag">Navy #0b1220 · Signal #5eead4</span></div>
+        <div class="theme-stage">
+          <span class="theme-stage-label"><span class="zh">被拉黑方 · 发送失败</span><span class="en">Blocked sender · failed</span></span>
+          <div class="bubble-row me">
+            <div class="bubble me">
+              <span class="zh">周六下午两点，老地方见。</span><span class="en">Saturday at 2, see you there.</span>
+              <div class="bubble-foot failed"><svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="zh">未送达</span><span class="en">Not delivered</span></div>
+              <div class="retry-wrap"><button class="retry-btn" type="button"><svg class="btn-ic" aria-hidden="true"><use href="#i-retry"/></svg><span class="zh">重试</span><span class="en">Retry</span></button></div>
+            </div>
+          </div>
+          <div class="inline-alert" role="alert">
+            <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+            <div class="alert-body"><span class="zh">你已经被拉黑，消息无法送达。</span><span class="en">You’ve been blocked. This message couldn’t be delivered.</span></div>
+          </div>
+        </div>
+        <div class="theme-divider"></div>
+        <div class="theme-stage">
+          <span class="theme-stage-label"><span class="zh">拉黑方 · 解锁入口</span><span class="en">Blocker · unblock entry</span></span>
+          <div class="notice blocked">
+            <p class="notice-text"><span class="zh">你已拉黑对方。解除拉黑后可立即恢复发送。</span><span class="en">You blocked this person. Unblock to send messages again immediately.</span></p>
+            <button class="btn secondary" type="button"><span class="zh">解除拉黑</span><span class="en">Unblock</span></button>
+          </div>
+          <div class="composer-row">
+            <div class="composer-pill disabled"><textarea class="composer-input" rows="1" disabled aria-label="Blocked" placeholder="Blocked"></textarea></div>
+            <button class="send-btn" type="button" disabled aria-label="Send"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+          </div>
+        </div>
+      </div>
+      <div class="theme-panel" data-theme="light" aria-label="Light theme preview">
+        <div class="theme-panel-head"><span>Light · <span class="zh">浅色</span><span class="en">Ice</span></span><span class="state-tag">Ice #e9f4f2 · Ink #0b6e66</span></div>
+        <div class="theme-stage">
+          <span class="theme-stage-label"><span class="zh">被拉黑方 · 发送失败</span><span class="en">Blocked sender · failed</span></span>
+          <div class="bubble-row me">
+            <div class="bubble me">
+              <span class="zh">周六下午两点，老地方见。</span><span class="en">Saturday at 2, see you there.</span>
+              <div class="bubble-foot failed"><svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="zh">未送达</span><span class="en">Not delivered</span></div>
+              <div class="retry-wrap"><button class="retry-btn" type="button"><svg class="btn-ic" aria-hidden="true"><use href="#i-retry"/></svg><span class="zh">重试</span><span class="en">Retry</span></button></div>
+            </div>
+          </div>
+          <div class="inline-alert" role="alert">
+            <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+            <div class="alert-body"><span class="zh">你已经被拉黑，消息无法送达。</span><span class="en">You’ve been blocked. This message couldn’t be delivered.</span></div>
+          </div>
+        </div>
+        <div class="theme-divider"></div>
+        <div class="theme-stage">
+          <span class="theme-stage-label"><span class="zh">拉黑方 · 解锁入口</span><span class="en">Blocker · unblock entry</span></span>
+          <div class="notice blocked">
+            <p class="notice-text"><span class="zh">你已拉黑对方。解除拉黑后可立即恢复发送。</span><span class="en">You blocked this person. Unblock to send messages again immediately.</span></p>
+            <button class="btn secondary" type="button"><span class="zh">解除拉黑</span><span class="en">Unblock</span></button>
+          </div>
+          <div class="composer-row">
+            <div class="composer-pill disabled"><textarea class="composer-input" rows="1" disabled aria-label="已拉黑 · 无法发送" placeholder="已拉黑 · 无法发送"></textarea></div>
+            <button class="send-btn" type="button" disabled aria-label="发送"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="contrast-note" style="margin-top:10px"><span class="zh">对比度：深色失败墨色 <code>#ff8a8a / #0b1220</code>、浅色失败墨色 <code>#b42318 / #ffffff</code>、主按钮 <code>#0b1220 / #5eead4</code> 均 ≥ 4.5:1（正文与按钮文字实际测得 ≥ 6:1）；完整数值见说明文档。</span><span class="en">Contrast: dark failure ink <code>#ff8a8a / #0b1220</code>, light failure ink <code>#b42318 / #ffffff</code>, and primary button <code>#0b1220 / #5eead4</code> all pass 4.5:1 (body and button text measured ≥ 6:1); see the spec for exact ratios.</span></p>
+  </section>
+
+  <!-- A -->
+  <section id="secA" aria-labelledby="aTitle">
+    <div class="section-head">
+      <span class="sec-code">A</span>
+      <h2 id="aTitle"><span class="zh">CH-02 聊天 · 被拉黑方发送失败</span><span class="en">CH-02 Chat · blocked sender fails</span></h2>
+      <p><span class="zh">对方拉黑了我：会话与历史仍可见，composer 可用（不预判、不锁定）。发送文字 / 图片 / 语音或点旧失败消息的「重试」，服务端拒绝后气泡失败态保留「未送达 + 重试」，并在会话流底部显示完整句 <code>chat.blockedSend</code>。被拉黑方不出现「解除拉黑」或「你已拉黑对方」。</span><span class="en">The other person blocked me: the chat and history remain visible and the composer stays usable (no pre-emption or lock). Sending text / photo / voice or retrying an old failed message fails server-side; the bubble keeps “Not delivered + Retry” and the full <code>chat.blockedSend</code> sentence shows above the composer. No Unblock or “You blocked this person” appears for the blocked side.</span></p>
+    </div>
+    <div class="phone-grid">
+      <!-- A1 interactive -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="A1 被拉黑方文字发送失败与重试演示">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="avatar" aria-hidden="true">林</div>
+              <div class="chat-title">
+                <h4><span class="zh">林夏</span><span class="en">Lin Xia</span></h4>
+                <p>KL1QYP…7F3A</p>
+              </div>
+              <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+            </div>
+            <div class="chat-scroll" id="aScroll" role="log" data-a11y-zh="消息" data-a11y-en="Messages">
+              <div class="day-chip"><span class="zh">今天</span><span class="en">Today</span></div>
+              <div class="bubble-row them">
+                <div class="bubble them"><span class="zh">周末一起去看展吗？</span><span class="en">Want to see the exhibition this weekend?</span></div>
+              </div>
+              <div class="bubble-row me">
+                <div class="bubble me">
+                  <span class="zh">好呀，周六下午？</span><span class="en">Sure, Saturday afternoon?</span>
+                  <div class="bubble-foot"><svg class="ic-sm" aria-hidden="true"><use href="#i-check2"/></svg><span class="zh">已送达</span><span class="en">Delivered</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="inline-alert" id="aAlert" role="alert" aria-live="assertive" hidden>
+              <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+              <div class="alert-body">
+                <span class="zh">你已经被拉黑，消息无法送达。</span>
+                <span class="en">You’ve been blocked. This message couldn’t be delivered.</span>
+              </div>
+            </div>
+            <div class="composer-dock">
+              <div class="composer-row">
+                <button class="icon-btn attach" type="button" data-t-aria="attachAria"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <div class="composer-pill"><textarea id="aInput" class="composer-input" rows="1" data-t-ph="inputPh" data-t-aria="inputAria"></textarea></div>
+                <button class="send-btn" id="aSend" type="button" data-t-aria="sendAria"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="demo-panel" role="group" aria-label="A1 demo controls">
+          <span class="demo-chip" id="aChip" role="status" aria-live="polite"></span>
+          <button class="btn secondary" id="aToggle" type="button"></button>
+          <button class="btn ghost" id="aReset" type="button"></button>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>A1 交互：</strong>点发送 → 乐观气泡「发送中…」→ 失败「未送达」+ composer 上方完整句；每次新发送 / 重试先清旧 transient，再按最新出站结果派生。点「重试」仍失败并再次提示；点演示面板「对方解除拉黑」后再点同一气泡「重试」→ 变「已送达」，错误句消失；即使还有旧失败气泡，最新出站已成功时也不继续挂旧 alert。会话无需刷新。</span><span class="en"><strong>A1 interactive:</strong> tap Send → optimistic “Sending…” → failed “Not delivered” + full sentence above the composer; every new send/retry clears the old transient first, then the alert derives from the latest outbound attempt. Retry while blocked fails again; after “Peer unblocks you”, Retry on that bubble → “Delivered” and the alert disappears. Even if older failed bubbles remain, a successful latest outbound attempt does not leave the old alert hanging. No refresh needed.</span></p>
+      </div>
+
+      <!-- A2 media/voice -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="A2 被拉黑方图片与语音发送失败">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="avatar" aria-hidden="true">林</div>
+              <div class="chat-title">
+                <h4><span class="zh">林夏</span><span class="en">Lin Xia</span></h4>
+                <p>KL1QYP…7F3A</p>
+              </div>
+              <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+            </div>
+            <div class="chat-scroll" role="log" data-a11y-zh="消息" data-a11y-en="Messages">
+              <div class="bubble-row them">
+                <div class="bubble them"><span class="zh">展馆人挺多的，早点来。</span><span class="en">The gallery is busy — come early.</span></div>
+              </div>
+              <div class="bubble-row me">
+                <div class="bubble me media-bubble">
+                  <div class="media-thumb" aria-hidden="true"><span class="media-label"><svg class="ic-sm" aria-hidden="true"><use href="#i-image"/></svg><span class="zh">图片</span><span class="en">Photo</span></span></div>
+                  <div class="bubble-foot failed"><svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="zh">未送达</span><span class="en">Not delivered</span></div>
+                  <div class="retry-wrap"><button class="retry-btn" type="button" data-t-aria="retryAria"><svg class="btn-ic" aria-hidden="true"><use href="#i-retry"/></svg><span class="zh">重试</span><span class="en">Retry</span></button></div>
+                </div>
+              </div>
+              <div class="bubble-row me">
+                <div class="bubble me voice-bubble">
+                  <div class="voice-row">
+                    <span class="voice-play" aria-hidden="true"><svg class="ic-sm"><use href="#i-play"/></svg></span>
+                    <span class="voice-wave" aria-hidden="true"><i style="height:8px"></i><i style="height:14px"></i><i style="height:20px"></i><i style="height:11px"></i><i style="height:17px"></i><i style="height:8px"></i><i style="height:15px"></i><i style="height:21px"></i><i style="height:10px"></i><i style="height:6px"></i></span>
+                    <span class="voice-time">0:12</span>
+                  </div>
+                  <div class="bubble-foot failed"><svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="zh">未送达</span><span class="en">Not delivered</span></div>
+                  <div class="retry-wrap"><button class="retry-btn" type="button" data-t-aria="retryAria"><svg class="btn-ic" aria-hidden="true"><use href="#i-retry"/></svg><span class="zh">重试</span><span class="en">Retry</span></button></div>
+                </div>
+              </div>
+            </div>
+            <div class="inline-alert" role="alert" aria-live="assertive">
+              <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+              <div class="alert-body">
+                <span class="zh">你已经被拉黑，消息无法送达。</span>
+                <span class="en">You’ve been blocked. This message couldn’t be delivered.</span>
+              </div>
+            </div>
+            <div class="composer-dock">
+              <div class="composer-row">
+                <button class="icon-btn attach" type="button" data-t-aria="attachAria"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <div class="composer-pill"><textarea class="composer-input" rows="1" data-t-ph="inputPh" data-t-aria="inputAria"></textarea></div>
+                <button class="send-btn" type="button" data-t-aria="sendAria"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>A2 媒体/语音失败：</strong>图片与语音气泡同样保留「未送达 + 重试」，并在同一位置显示完整句；不再只说「图片/语音发送失败」。composer 仍可用，无解除拉黑入口。</span><span class="en"><strong>A2 media/voice failure:</strong> Photo and voice bubbles keep “Not delivered + Retry” and show the same full sentence in the same slot; no “photo/voice failed” wording. The composer stays usable and no Unblock entry appears.</span></p>
+      </div>
+
+      <!-- A3 persisted -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="A3 重载后持久化失败行">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="avatar" aria-hidden="true">林</div>
+              <div class="chat-title">
+                <h4><span class="zh">林夏</span><span class="en">Lin Xia</span></h4>
+                <p>KL1QYP…7F3A</p>
+              </div>
+              <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+            </div>
+            <div class="chat-scroll" role="log" data-a11y-zh="消息" data-a11y-en="Messages">
+              <div class="bubble-row them">
+                <div class="bubble them"><span class="zh">你到了吗？</span><span class="en">Are you there yet?</span></div>
+              </div>
+              <div class="bubble-row me">
+                <div class="bubble me">
+                  <span class="zh">上次没发出去的消息。</span><span class="en">This message didn’t go through.</span>
+                  <div class="bubble-foot failed"><svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="zh">未送达</span><span class="en">Not delivered</span></div>
+                  <div class="retry-wrap"><button class="retry-btn" type="button" data-t-aria="retryAria"><svg class="btn-ic" aria-hidden="true"><use href="#i-retry"/></svg><span class="zh">重试</span><span class="en">Retry</span></button></div>
+                </div>
+              </div>
+            </div>
+            <div class="inline-alert" role="alert" aria-live="assertive">
+              <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+              <div class="alert-body">
+                <span class="zh">你已经被拉黑，消息无法送达。</span>
+                <span class="en">You’ve been blocked. This message couldn’t be delivered.</span>
+              </div>
+            </div>
+            <div class="composer-dock">
+              <div class="composer-row">
+                <button class="icon-btn attach" type="button" data-t-aria="attachAria"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <div class="composer-pill"><textarea class="composer-input" rows="1" data-t-ph="inputPh" data-t-aria="inputAria"></textarea></div>
+                <button class="send-btn" type="button" data-t-aria="sendAria"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>A3 重载后的旧失败行：</strong>气泡仍只显示短「未送达」+「重试」，不把长句塞进气泡；加载 / 切换会话时从最新出站的 <code>failureKind='blocked'</code> 持久化行派生 composer 上方同一条完整 alert（无需先点重试），不退回通用「发送失败，请重试。」；对方解除后点重试立即成功并清除 alert。</span><span class="en"><strong>A3 persisted failed row after reload:</strong> the bubble keeps only short “Not delivered” + Retry; the long sentence stays out of the bubble. On load / chat switch, the latest outbound stored <code>failureKind='blocked'</code> row derives the same full alert above the composer without requiring a retry, instead of falling back to generic “Couldn’t send. Try again.”; after the peer unblocks, Retry succeeds immediately and clears the alert.</span></p>
+      </div>
+    </div>
+    <div class="spec-row">
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">位置与形态</span><span class="en">Placement &amp; form</span></h3>
+        <p><span class="zh">失败气泡沿用现状（失败图标 + 「未送达」+ 44px 重试按钮）；完整句放在 composer 上方的 inline alert（<code>role="alert"</code>、<code>aria-live="assertive"</code>），长句可换行不截断，可重复触发，不弹系统框、不只靠 Toast。</span><span class="en">Failed bubbles keep the existing treatment (alert icon + “Not delivered” + 44px Retry); the full sentence sits in an inline alert above the composer (<code>role="alert"</code>, <code>aria-live="assertive"</code>), wraps without truncation, repeats on every retry, and never relies on a system alert or a fleeting toast.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">文案与边界</span><span class="en">Copy &amp; boundaries</span></h3>
+        <p><span class="zh">被拉黑方仅看到 <code>chat.blockedSend</code>：<strong>你已经被拉黑，消息无法送达。</strong> / You’ve been blocked. This message couldn’t be delivered. 不显示「解除拉黑」「你已拉黑对方」，也不猜测对方意图。</span><span class="en">The blocked side sees only <code>chat.blockedSend</code>: <strong>你已经被拉黑，消息无法送达。</strong> / You’ve been blocked. This message couldn’t be delivered. No Unblock, no “You blocked this person”, no speculation about the peer.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">无障碍</span><span class="en">Accessibility</span></h3>
+        <p><span class="zh">错误句 <code>role="alert"</code> + <code>aria-live="assertive"</code>；重试按钮 44×44 且 aria-label 「重试发送 / Retry sending」；失败状态同时有图标、文字与颜色，不只靠颜色。</span><span class="en">Error text uses <code>role="alert"</code> + <code>aria-live="assertive"</code>; Retry is 44×44 with aria-label “重试发送 / Retry sending”; failure is conveyed by icon, text and color, never color alone.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">alert 派生与清除（实现契约）</span><span class="en">Alert derivation &amp; clearing</span></h3>
+        <p><span class="zh">实现抽出 <code>blockedSendNotice({messages, outboxItems, transientError, ownBlocked})</code>：刚返回 <code>BLOCKED</code> 的 transient 优先；加载 / 切换 / 重载时比较 persisted outbound 与 outbox，以最新一条出站尝试为准，<code>failureKind='blocked'</code> 或 <code>errorCode='BLOCKED'</code> 自动派生 alert。清除：重试或新发送成功、失败行 / outbox 被删除或丢弃、会话删除、本机解除并清除该 peer 的 block；用户开始新的发送 / 重试时先清旧 transient，再按新结果派生。仅编辑草稿不强制清除持久化派生；旧失败行可保留短「未送达」，但最新出站成功后不得继续挂旧 alert。</span><span class="en">Extract <code>blockedSendNotice({messages, outboxItems, transientError, ownBlocked})</code>: a fresh <code>BLOCKED</code> transient wins; on load / switch / reload, compare persisted outbound with outbox and derive from the latest outbound attempt when it is <code>failureKind='blocked'</code> or <code>errorCode='BLOCKED'</code>. Clear on retry/new-send success, deletion/discard of the failed row/outbox item, conversation deletion, or local unblock/clearing of that peer’s block; starting a new send/retry clears the old transient first, then derives from the new result. Draft editing alone does not clear a persisted derivation; an old failed row may keep short “Not delivered”, but a successful latest outbound attempt must not leave the old alert hanging.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">重试结果与媒体关联（实现契约）</span><span class="en">RetryResult &amp; media linkage</span></h3>
+        <p><span class="zh"><code>retry()</code> / <code>retryPersisted()</code> 返回 <code>RetryResult = { ok, errorCode, waiting }</code>：成功为 <code>ok:true</code>；<code>VAULT_LOCKED</code> 为 <code>waiting:true</code> + soft-lock，不显示失败；<code>BLOCKED</code> 必须原样把 errorCode 传到 ChatScreen，不得降级为 <code>SEND_FAILED</code>，再按 ownBlocked 选句。图片 / 语音上传完成后，适配器经 <code>onUploaded({uploadId, mediaId})</code> 或携带同字段的 typed error 交回 mediaId；队列在 <code>message_send</code> 前保存，失败后用于关联内核持久化行，只保留一个失败气泡与一条 alert，避免双气泡 / 重复上传。解除后优先复用 <code>rowId</code> / <code>mediaId</code> 走 <code>message_retry</code>；尚无 rowId 时用同一 <code>uploadId</code> 命中内核缓存取同一 mediaId。</span><span class="en"><code>retry()</code> / <code>retryPersisted()</code> return <code>RetryResult = { ok, errorCode, waiting }</code>: success is <code>ok:true</code>; <code>VAULT_LOCKED</code> is <code>waiting:true</code> + soft-lock with no failure UI; <code>BLOCKED</code> must reach ChatScreen unchanged and never degrade to <code>SEND_FAILED</code>, then ownBlocked selects the sentence. After photo/voice upload completes, the adapter returns mediaId via <code>onUploaded({uploadId, mediaId})</code> or a typed error carrying both fields; the queue stores them before <code>message_send</code>, so a later BLOCKED can correlate the persisted row, leaving one failed bubble and one alert without duplicate bubbles/uploads. After unblocking, reuse <code>rowId</code> / <code>mediaId</code> through <code>message_retry</code>; if no rowId exists, reuse the same <code>uploadId</code> against the kernel cache to obtain the same mediaId.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- B -->
+  <section id="secB" aria-labelledby="bTitle">
+    <div class="section-head">
+      <span class="sec-code">B</span>
+      <h2 id="bTitle"><span class="zh">CH-02 聊天 · 拉黑方阻塞提示与解锁入口</span><span class="en">CH-02 Chat · blocker notice and unblock entry</span></h2>
+      <p><span class="zh">场景一：本机拉黑后会话从列表隐藏；仍停留在会话页或他端进入时 composer 锁定并显示新提示与「解除拉黑」，点击后立即回到正常 accepted 会话（历史仍在、composer 解锁）。场景二：拉黑方过期页面尝试发送命中 blocked，显示 <code>chat.blockedSendOwn</code> 并保留重试与解除入口。场景三：旧 <code>rejected</code> 中性未送达会话不锁 composer，顶部提示改为可重试语义。</span><span class="en">Scene 1: after blocking locally the chat is hidden from the list; if still open or entered from another device, the composer locks, shows the new notice and Unblock, and unblocking returns to a normal accepted chat (history kept, composer unlocked). Scene 2: a blocker’s stale page that sends hits blocked and shows <code>chat.blockedSendOwn</code> with Retry and an unblock entry. Scene 3: an old <code>rejected</code> neutral undelivered chat keeps the composer usable and switches the top notice to retry wording.</span></p>
+    </div>
+    <div class="phone-grid">
+      <!-- B1 interactive -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="B1 拉黑方阻塞提示与解除演示">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="avatar" aria-hidden="true">周</div>
+              <div class="chat-title">
+                <h4><span class="zh">周屿</span><span class="en">Zhou Yu</span></h4>
+                <p>KL1QYP…A91C</p>
+              </div>
+              <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+            </div>
+            <div class="notice blocked" id="bNotice">
+              <p class="notice-text" role="status"><span class="zh">你已拉黑对方。解除拉黑后可立即恢复发送。</span><span class="en">You blocked this person. Unblock to send messages again immediately.</span></p>
+              <button class="btn secondary" id="bUnblock" type="button"><span class="zh">解除拉黑</span><span class="en">Unblock</span></button>
+            </div>
+            <div class="chat-scroll" id="bScroll" role="log" data-a11y-zh="消息" data-a11y-en="Messages">
+              <div class="bubble-row them">
+                <div class="bubble them"><span class="zh">明天几点出发？</span><span class="en">What time do we leave tomorrow?</span></div>
+              </div>
+              <div class="bubble-row me">
+                <div class="bubble me">
+                  <span class="zh">九点，地铁口见。</span><span class="en">Nine, at the subway entrance.</span>
+                  <div class="bubble-foot"><svg class="ic-sm" aria-hidden="true"><use href="#i-check2"/></svg><span class="zh">已送达</span><span class="en">Delivered</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="ob-toast" id="bToast" role="status" aria-live="polite" hidden>
+              <span class="zh">已解除拉黑，立即生效。</span><span class="en">Unblocked. Effective immediately.</span>
+            </div>
+            <div class="composer-dock">
+              <div class="composer-row">
+                <button class="icon-btn attach" id="bAttach" type="button" data-t-aria="attachAria"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <div class="composer-pill" id="bPill"><textarea id="bInput" class="composer-input" rows="1" data-t-aria="inputAria"></textarea></div>
+                <button class="send-btn" id="bSend" type="button" data-t-aria="sendAria"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="demo-panel" role="group" aria-label="B1 demo controls">
+          <span class="demo-chip" id="bChip" role="status" aria-live="polite"></span>
+          <button class="btn ghost" id="bReset" type="button"></button>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>B1 交互：</strong>默认 composer 锁定、占位「已拉黑 · 无法发送」；点提示区「解除拉黑」→ Toast「已解除拉黑，立即生效。」、提示消失、composer 解锁，可直接输入并发送（历史保留，无等待提示）。</span><span class="en"><strong>B1 interactive:</strong> the composer starts locked with placeholder “Blocked · Sending unavailable”; tap Unblock → toast “Unblocked. Effective immediately.”, the notice disappears, the composer unlocks, and typing/sending works right away with history kept.</span></p>
+      </div>
+
+      <!-- B2 stale blocker -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="B2 拉黑方过期页面发送失败">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="avatar" aria-hidden="true">周</div>
+              <div class="chat-title">
+                <h4><span class="zh">周屿</span><span class="en">Zhou Yu</span></h4>
+                <p>KL1QYP…A91C</p>
+              </div>
+              <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+            </div>
+            <div class="chat-scroll" role="log" data-a11y-zh="消息" data-a11y-en="Messages">
+              <div class="bubble-row them">
+                <div class="bubble them"><span class="zh">文件我发你了。</span><span class="en">I sent you the file.</span></div>
+              </div>
+              <div class="bubble-row me">
+                <div class="bubble me">
+                  <span class="zh">帮我带杯咖啡。</span><span class="en">Could you grab me a coffee?</span>
+                  <div class="bubble-foot failed"><svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="zh">未送达</span><span class="en">Not delivered</span></div>
+                  <div class="retry-wrap"><button class="retry-btn" type="button" data-t-aria="retryAria"><svg class="btn-ic" aria-hidden="true"><use href="#i-retry"/></svg><span class="zh">重试</span><span class="en">Retry</span></button></div>
+                </div>
+              </div>
+            </div>
+            <div class="inline-alert" role="alert" aria-live="assertive">
+              <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+              <div class="alert-body">
+                <span class="zh">消息无法送达。你已拉黑对方，解除拉黑后可重新发送。</span>
+                <span class="en">Not delivered. You blocked this person. Unblock them to send again.</span>
+                <button class="btn secondary" type="button" data-t-aria="unblockAria"><span class="zh">解除拉黑</span><span class="en">Unblock</span></button>
+              </div>
+            </div>
+            <div class="composer-dock">
+              <div class="composer-row">
+                <button class="icon-btn attach" type="button" data-t-aria="attachAria"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <div class="composer-pill"><textarea class="composer-input" rows="1" data-t-ph="inputPh" data-t-aria="inputAria"></textarea></div>
+                <button class="send-btn" type="button" data-t-aria="sendAria"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>B2 拉黑方过期页面 / 他端发送：</strong>按离线可读的 <code>block_list({localOnly:true})</code> / <code>local_blocks</code> 本地事实显示 <code>chat.blockedSendOwn</code>：消息无法送达。你已拉黑对方，解除拉黑后可重新发送。保留失败气泡（短「未送达」）、重试、composer 上方完整 alert 与解除入口；无本地事实或读取失败时回退 §A 通用被拉黑句，读取失败不清空已有状态、不阻止发送，也不得只依赖联网 block 列表。</span><span class="en"><strong>B2 blocker’s stale page / other device:</strong> uses offline-readable <code>block_list({localOnly:true})</code> / <code>local_blocks</code> to show <code>chat.blockedSendOwn</code>: Not delivered. You blocked this person. Unblock them to send again. Keeps a short “Not delivered” bubble, Retry, the full alert above the composer and Unblock. With no local fact or a read failure it falls back to the §A generic sentence; a read failure does not clear existing state or block sending, and an online-only block list is insufficient.</span></p>
+      </div>
+
+      <!-- B3 rejected -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="B3 旧 rejected 会话可重试">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="avatar" aria-hidden="true">陈</div>
+              <div class="chat-title">
+                <h4><span class="zh">陈默</span><span class="en">Chen Mo</span></h4>
+                <p>KL1QYP…5D2E</p>
+              </div>
+              <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+            </div>
+            <div class="notice" role="status">
+              <p class="notice-text"><span class="zh">消息未送达，可重新发送。</span><span class="en">Not delivered. You can send it again.</span></p>
+            </div>
+            <div class="chat-scroll" role="log" data-a11y-zh="消息" data-a11y-en="Messages">
+              <div class="bubble-row me">
+                <div class="bubble me">
+                  <span class="zh">在吗？</span><span class="en">You there?</span>
+                  <div class="bubble-foot failed"><svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="zh">未送达</span><span class="en">Not delivered</span></div>
+                  <div class="retry-wrap"><button class="retry-btn" type="button" data-t-aria="retryAria"><svg class="btn-ic" aria-hidden="true"><use href="#i-retry"/></svg><span class="zh">重试</span><span class="en">Retry</span></button></div>
+                </div>
+              </div>
+            </div>
+            <div class="composer-dock">
+              <div class="composer-row">
+                <button class="icon-btn attach" type="button" data-t-aria="attachAria"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                <div class="composer-pill"><textarea class="composer-input" rows="1" data-t-value="b3Draft" data-t-aria="inputAria"></textarea></div>
+                <button class="send-btn" type="button" data-t-aria="sendAria"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>B3 旧 rejected 中性未送达会话：</strong>顶部提示改为「消息未送达，可重新发送。」（<code>chat.notDeliveredNotice</code>），composer 可用、不锁定；点发送仍被拉黑时按 §A 显示「你已经被拉黑，消息无法送达。」；解除后发送成功进入待接受（pending）。</span><span class="en"><strong>B3 old rejected neutral undelivered chat:</strong> the top notice becomes “Not delivered. You can send it again.” (<code>chat.notDeliveredNotice</code>); the composer stays usable and unlocked; sending while still blocked shows the §A sentence; after unblocking, sending succeeds into a pending request.</span></p>
+      </div>
+    </div>
+    <div class="spec-row">
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">B1 解锁即恢复</span><span class="en">B1 unblock is immediate</span></h3>
+        <p><span class="zh">解除入口位于提示区（沿用现会话菜单/提示区位置）；点击后错误提示消失、composer 解锁、历史保留、可立即发送；Toast 为共用文案 <code>blocked.unblocked</code>「已解除拉黑，立即生效。」，不出现按时间递减的提示。</span><span class="en">Unblock sits in the notice area (existing menu/notice location); after tapping, the notice clears, the composer unlocks, history stays and sending works at once; the shared toast <code>blocked.unblocked</code> reads “Unblocked. Effective immediately.” with no duration wording.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">方向来自离线本地事实</span><span class="en">Direction from offline local facts</span></h3>
+        <p><span class="zh"><code>ownBlocked</code> 由 ChatScreen / NewChat 通过离线可读的 <code>block_list({localOnly:true})</code>（或已据此更新的本地缓存）与 <code>local_blocks</code> / effective relation 判定；联网 block 列表只用于校准，不能作为唯一来源。离线、锁后重开或他端刚拉黑未同步时，无本地事实或读取失败 → <code>ownBlocked=false</code>，回退 <code>chat.blockedSend</code> / <code>newChat.blocked</code>；读取失败保留已有状态、不当作「未拉黑」清空，也不阻止发送，服务端仍权威返回 <code>BLOCKED</code>。服务端不返回方向。</span><span class="en">ChatScreen / NewChat derive <code>ownBlocked</code> from offline-readable <code>block_list({localOnly:true})</code> (or a cache updated from it) plus <code>local_blocks</code> / effective relation; the online block list only calibrates and is never the sole source. Offline, after lock/restart, or before another device’s block syncs, no local fact or a read failure means <code>ownBlocked=false</code> and the fallback <code>chat.blockedSend</code> / <code>newChat.blocked</code>. A read failure keeps existing state rather than clearing it to “unblocked”, does not prevent sending, and the server still authoritatively returns <code>BLOCKED</code>. The server never supplies direction.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">B3 不误导，rejected 解锁</span><span class="en">B3 no misleading copy; rejected unlocks</span></h3>
+        <p><span class="zh">旧 <code>rejected</code> 只表示上次请求未送达，不是永久 blocked；不显示「对方已拉黑你」或倒计时。composer 锁定条件仅为 effective <code>blocked</code>（本人拉黑）与未过期 <code>requested</code>，<code>rejected</code> 必须从锁定条件移除；<code>chat.notDeliveredNotice</code> 固定为「消息未送达，可重新发送。」。实现同时核对内核 <code>mark_request_if_new</code>：<code>None|Rejected</code> 可在首条成功后置 requested，避免 UI 解锁而内核仍拦截。</span><span class="en">Old <code>rejected</code> only means the last request was undelivered, never a permanent block; no “they blocked you” guess or countdown. The composer locks only for effective <code>blocked</code> (self-block) and unexpired <code>requested</code>; <code>rejected</code> must be removed from the lock condition, and <code>chat.notDeliveredNotice</code> stays “Not delivered. You can send it again.” Implementation also checks kernel <code>mark_request_if_new</code>: <code>None|Rejected</code> may become requested after a successful first message, so the UI cannot unlock while the kernel still rejects.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- C -->
+  <section id="secC" aria-labelledby="cTitle">
+    <div class="section-head">
+      <span class="sec-code">C</span>
+      <h2 id="cTitle"><span class="zh">CH-03 新建聊天 · 步骤 1 原样与步骤 2 被拉黑错误态</span><span class="en">CH-03 New chat · step 1 unchanged and step 2 blocked state</span></h2>
+      <p><span class="zh">步骤 1 只做地址校验（<code>directory_lookup</code>），不存在 / 无效 / 网络错误沿用现文案，不出现任何拉黑提示。步骤 2 点「发送请求」前不提示；命中拉黑后留在步骤 2，保留地址与文本，按钮恢复可用，并在原 <code>newChat.failed</code> 位置就地显示专属错误。</span><span class="en">Step 1 validates the address only (<code>directory_lookup</code>); not-found / invalid / network errors keep existing copy and no block hint appears. Step 2 shows nothing before “Send request”; on blocked it stays in step 2, keeps the address and text, re-enables the button, and shows the dedicated error inline where <code>newChat.failed</code> used to be.</span></p>
+    </div>
+    <div class="phone-grid">
+      <!-- C1 step 1 -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="C1 新建聊天步骤 1 原样">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="appbar-title"><h1><span class="zh">新建聊天</span><span class="en">New chat</span></h1></div>
+            </div>
+            <div class="page-body new-chat">
+              <ol class="stepper" aria-label="New chat steps" data-a11y-zh="新建聊天步骤" data-a11y-en="New chat steps">
+                <li class="step active" aria-current="step"><span class="num">1</span><span><span class="zh">找到地址</span><span class="en">Find address</span></span></li>
+                <li class="line" aria-hidden="true"></li>
+                <li class="step"><span class="num">2</span><span><span class="zh">发送消息</span><span class="en">Send message</span></span></li>
+              </ol>
+              <p class="lede"><span class="zh">粘贴、输入或扫描 Keel 地址。</span><span class="en">Paste, type or scan a Keel address.</span></p>
+              <div class="field">
+                <div class="field-label-row">
+                  <label for="c1Address"><span class="zh">Keel 地址</span><span class="en">Keel address</span></label>
+                  <span class="req-tag"><span class="zh">必填</span><span class="en">Required</span></span>
+                </div>
+                <input id="c1Address" class="field-input" type="text" value="KL1QYP…7F3A" readonly>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                  <button class="btn secondary" type="button"><span class="zh">粘贴</span><span class="en">Paste</span></button>
+                  <button class="btn secondary" type="button"><span class="zh">扫描二维码</span><span class="en">Scan QR</span></button>
+                </div>
+                <p class="hint"><span class="zh">应用不会猜测或自动更正地址。</span><span class="en">The app never guesses or auto-corrects an address.</span></p>
+              </div>
+              <div class="cta-group">
+                <button class="btn primary block" type="button"><span class="zh">继续</span><span class="en">Continue</span></button>
+              </div>
+              <div class="share-block">
+                <div class="divider" aria-hidden="true"></div>
+                <p><span class="zh">没有对方的地址？</span><span class="en">Don’t have their address?</span></p>
+                <button class="btn ghost" type="button"><span class="zh">分享你的地址</span><span class="en">Share your address</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>C1 步骤 1 保持原样：</strong>输入地址 →「继续」只做地址校验与 <code>directory_lookup</code>；不存在 / 无效 / 网络错误沿用 <code>notFound</code> / <code>invalidAddress</code> / <code>networkError</code> / <code>checkFailed</code>；本步骤不出现任何拉黑提示。</span><span class="en"><strong>C1 step 1 unchanged:</strong> entering an address and tapping Continue only validates it via <code>directory_lookup</code>; missing / invalid / network failures keep <code>notFound</code> / <code>invalidAddress</code> / <code>networkError</code> / <code>checkFailed</code>; no block hint appears in this step.</span></p>
+      </div>
+
+      <!-- C2 interactive -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="C2 新建聊天步骤 2 被拉黑错误态演示">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="screen-view" id="cFormView">
+              <div class="appbar">
+                <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+                <div class="appbar-title"><h1><span class="zh">新建聊天</span><span class="en">New chat</span></h1></div>
+              </div>
+              <div class="page-body new-chat">
+                <ol class="stepper" aria-label="New chat steps" data-a11y-zh="新建聊天步骤" data-a11y-en="New chat steps">
+                  <li class="step done"><span class="num"><svg class="ic-sm" aria-hidden="true"><use href="#i-check"/></svg></span><span><span class="zh">找到地址</span><span class="en">Find address</span></span></li>
+                  <li class="line" aria-hidden="true"></li>
+                  <li class="step active" aria-current="step"><span class="num">2</span><span><span class="zh">发送消息</span><span class="en">Send message</span></span></li>
+                </ol>
+                <div class="recipient">
+                  <div class="avatar" aria-hidden="true">林</div>
+                  <div class="row-main">
+                    <span class="k"><span class="zh">发送给</span><span class="en">To</span></span>
+                    <span class="addr">KL1QYP…7F3A</span>
+                  </div>
+                  <button class="btn secondary" type="button" data-t-aria="changeAria"><span class="zh">修改</span><span class="en">Change</span></button>
+                </div>
+                <div class="field">
+                  <div class="field-label-row">
+                    <label for="cInput"><span class="zh">第一条消息</span><span class="en">First message</span></label>
+                    <span class="req-tag"><span class="zh">必填</span><span class="en">Required</span></span>
+                  </div>
+                  <input id="cInput" class="field-input" type="text" autocomplete="off" aria-describedby="cError" data-t-ph="cMessagePh">
+                  <p class="hint"><span class="zh">第一条消息将作为消息请求发送（仅文字）。对方接受后，你才能继续发送或添加图片和语音。</span><span class="en">Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.</span></p>
+                </div>
+                <div class="cta-group">
+                  <p class="hint bad" id="cError" role="alert" aria-live="assertive" hidden>
+                    <svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg>
+                    <span><span class="zh">你已经被拉黑，无法发送建立会话的请求。</span><span class="en">You’ve been blocked. You can’t send a request to start a conversation.</span></span>
+                  </p>
+                  <button class="btn primary block" id="cSend" type="button"><span id="cSendLabel"></span></button>
+                </div>
+              </div>
+            </div>
+            <div class="screen-view" id="cSuccessView" hidden>
+              <div class="appbar">
+                <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+                <div class="avatar" aria-hidden="true">林</div>
+                <div class="chat-title">
+                  <h4><span class="zh">林夏</span><span class="en">Lin Xia</span></h4>
+                  <p>KL1QYP…7F3A</p>
+                </div>
+                <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+              </div>
+              <div class="notice pending" role="status">
+                <p class="notice-text"><span class="zh">请求已发送，等待对方接受。对方接受后，你才能继续发送或添加图片和语音。</span><span class="en">Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.</span></p>
+              </div>
+              <div class="chat-scroll">
+                <div class="bubble-row me">
+                  <div class="bubble me">
+                    <span id="cSuccessText"></span>
+                    <div class="bubble-foot"><svg class="ic-sm" aria-hidden="true"><use href="#i-check"/></svg><span class="zh">已发送</span><span class="en">Sent</span></div>
+                  </div>
+                </div>
+              </div>
+              <div class="composer-dock">
+                <div class="composer-row">
+                  <button class="icon-btn attach" type="button" disabled data-t-aria="attachAria"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  <div class="composer-pill disabled"><textarea class="composer-input" rows="1" disabled data-t-ph="pendingPh" data-t-aria="pendingPh"></textarea></div>
+                  <button class="send-btn" type="button" disabled data-t-aria="sendAria"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="demo-panel" role="group" aria-label="C2 demo controls">
+          <span class="demo-chip" id="cChip" role="status" aria-live="polite"></span>
+          <button class="btn secondary" id="cToggle" type="button"></button>
+          <button class="btn ghost" id="cReset" type="button"></button>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>C2 交互：</strong>默认步骤 2 表单已填；点「发送请求」→「正在发送…」→ 原错误位置显示「你已经被拉黑，无法发送建立会话的请求。」，地址/文本保留、按钮恢复可用；再点仍显示同句；点「对方解除拉黑（演示）」后再点 → 成功进入待接受会话（pending notice，composer 禁用「等待对方接受…」）。不跳转、不出现通用失败文案。</span><span class="en"><strong>C2 interactive:</strong> step 2 starts filled; tap Send request → “Sending…” → the dedicated error shows in the old error slot while address/text stay and the button re-enables; tapping again repeats the same sentence; toggle “Peer unblocks you” then tap again → the pending chat opens with the pending notice and a disabled “Waiting for acceptance…” composer. No navigation and no generic failure copy.</span></p>
+      </div>
+
+      <!-- C3 blockedOwn -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="C3 本地已知自己拉黑该地址">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="appbar-title"><h1><span class="zh">新建聊天</span><span class="en">New chat</span></h1></div>
+            </div>
+            <div class="page-body new-chat">
+              <ol class="stepper" aria-label="New chat steps" data-a11y-zh="新建聊天步骤" data-a11y-en="New chat steps">
+                <li class="step done"><span class="num"><svg class="ic-sm" aria-hidden="true"><use href="#i-check"/></svg></span><span><span class="zh">找到地址</span><span class="en">Find address</span></span></li>
+                <li class="line" aria-hidden="true"></li>
+                <li class="step active" aria-current="step"><span class="num">2</span><span><span class="zh">发送消息</span><span class="en">Send message</span></span></li>
+              </ol>
+              <div class="recipient">
+                <div class="avatar" aria-hidden="true">周</div>
+                <div class="row-main">
+                  <span class="k"><span class="zh">发送给</span><span class="en">To</span></span>
+                  <span class="addr">KL1QYP…A91C</span>
+                </div>
+                <button class="btn secondary" type="button" data-t-aria="changeAria"><span class="zh">修改</span><span class="en">Change</span></button>
+              </div>
+              <div class="field">
+                <div class="field-label-row">
+                  <label for="c3Input"><span class="zh">第一条消息</span><span class="en">First message</span></label>
+                  <span class="req-tag"><span class="zh">必填</span><span class="en">Required</span></span>
+                </div>
+                <input id="c3Input" class="field-input" type="text" value="可以加个好友吗？" data-t-value="c3Draft" aria-invalid="true" aria-describedby="c3Error" readonly>
+                <p class="hint"><span class="zh">第一条消息将作为消息请求发送（仅文字）。对方接受后，你才能继续发送或添加图片和语音。</span><span class="en">Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.</span></p>
+              </div>
+              <div class="cta-group">
+                <p class="hint bad" id="c3Error" role="alert">
+                  <svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg>
+                  <span><span class="zh">消息无法送达：你已拉黑对方，无法发送建立会话的请求。解除拉黑后可重新发送。</span><span class="en">Not delivered. You blocked this person, so you can’t send a request. Unblock them to send again.</span></span>
+                </p>
+                <button class="btn primary block" type="button"><span class="zh">发送请求</span><span class="en">Send request</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>C3 本地已知自己拉黑该地址：</strong>从设置/其他会话拉黑过该地址，又通过新建聊天尝试发送；按离线 <code>block_list({localOnly:true})</code> / <code>local_blocks</code> 显示 <code>newChat.blockedOwn</code>：消息无法送达：你已拉黑对方，无法发送建立会话的请求。解除拉黑后可重新发送。无本地事实或读取失败时回退 C2 通用句且不阻止发送；长句换行不截断，按钮仍可重试，解除后重新发送成功。</span><span class="en"><strong>C3 locally known own block:</strong> the address was blocked earlier in Settings or another chat, then tried again from New chat; offline <code>block_list({localOnly:true})</code> / <code>local_blocks</code> selects <code>newChat.blockedOwn</code>: Not delivered. You blocked this person, so you can’t send a request. Unblock them to send again. Without a local fact or after a read failure it falls back to the C2 generic sentence without blocking the attempt. The long error wraps, the button can retry, and sending succeeds after unblocking.</span></p>
+      </div>
+    </div>
+    <div class="spec-row">
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">错误位置</span><span class="en">Error placement</span></h3>
+        <p><span class="zh">沿用原 <code>newChat.failed</code> 的行内错误位置（输入区下方、发送按钮上方），<code>role="alert"</code> + <code>aria-live="assertive"</code>；输入框以 <code>aria-invalid</code> 与 <code>aria-describedby</code> 关联错误文本（C2 / C3 均需）；新发送动作开始先清旧 transient，再按结果显示。不弹系统框、不跳转、不打开会话。</span><span class="en">Reuses the inline slot of <code>newChat.failed</code> (below the input, above Send) with <code>role="alert"</code> + <code>aria-live="assertive"</code>; the field uses <code>aria-invalid</code> and <code>aria-describedby</code> to reference the error (both C2 / C3). A new send clears the old transient before applying the new result. No system alert, navigation or chat opening.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">其他错误不套用</span><span class="en">Other errors untouched</span></h3>
+        <p><span class="zh">未注册、非法输入、网络、会员、限流、首条过长保持现有反馈与文案（例如 <code>notFound</code>、<code>invalidAddress</code>、<code>networkError</code>、<code>failed</code> 仅用于非拉黑失败），只有 <code>BLOCKED</code> 走专属错误态。</span><span class="en">Unregistered, invalid, network, membership, rate-limit and over-long first messages keep existing feedback and copy (e.g. <code>notFound</code>, <code>invalidAddress</code>, <code>networkError</code>; <code>failed</code> remains for non-block failures only); only <code>BLOCKED</code> takes the dedicated state.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">重试复用同一 clientId</span><span class="en">Retry reuses one clientId</span></h3>
+        <p><span class="zh">同一地址与文本重试复用同一 <code>clientId</code>；仍被拉黑时再报同一错误；解除后重按发送立即成功并进入 requested 会话，不产生多条本地行。</span><span class="en">Same address + text retries reuse one <code>clientId</code>; while still blocked the same error returns; after unblocking, Send succeeds immediately into a requested chat with no duplicate local rows.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">BLOCKED 优先，方向离线判定</span><span class="en">BLOCKED first; direction offline</span></h3>
+        <p><span class="zh"><code>catch (failure)</code> 先判 <code>code === 'BLOCKED'</code>：设置 <code>newChat.blocked*</code> 专属错误、清 busy、停在本页，不得再走 <code>messageList</code> persisted 探测打开会话；只有非 blocked 的 <code>failed</code> / <code>expired</code> 业务响应保留旧探测。<code>ownBlocked</code> 同样取自 <code>block_list({localOnly:true})</code> / <code>local_blocks</code>，不依赖联网列表；无本地事实或读取失败用 <code>newChat.blocked</code>，读取失败不清空已有状态，也不阻止发送。步骤 1 <code>describeLookup</code> 不加 BLOCKED 分支。</span><span class="en"><code>catch (failure)</code> checks <code>code === 'BLOCKED'</code> first: set the dedicated <code>newChat.blocked*</code> error, clear busy and stay on the page; never run the <code>messageList</code> persisted probe and open a chat for BLOCKED. Only non-blocked <code>failed</code> / <code>expired</code> business responses keep that probe. <code>ownBlocked</code> also comes from <code>block_list({localOnly:true})</code> / <code>local_blocks</code>, not an online list; no local fact or a read failure uses <code>newChat.blocked</code>, keeps existing state and does not block the send. Step 1 <code>describeLookup</code> gains no BLOCKED branch.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- D -->
+  <section id="secD" aria-labelledby="dTitle">
+    <div class="section-head">
+      <span class="sec-code">D</span>
+      <h2 id="dTitle"><span class="zh">SET 已拉黑账号 · 解除文案与 Toast</span><span class="en">SET Blocked accounts · unblock copy and toast</span></h2>
+      <p><span class="zh">页面底部说明 <code>blocked.note</code> 替换为即时生效口径；点击「解除拉黑」后成功 Toast 为共用 <code>blocked.unblocked</code>「已解除拉黑，立即生效。」。删除动态时长的解除 Toast（含其类型与调用）及一切按时间显示等待期的 Toast 形态；空列表、加载中、加载失败、解除失败（<code>actionFailed</code>）保持不变。</span><span class="en">The page-bottom note <code>blocked.note</code> switches to immediate-effect wording; a successful Unblock shows the shared <code>blocked.unblocked</code> toast “Unblocked. Effective immediately.” Remove the dynamic-duration unblock toast (type and callers) and every duration-based wait toast; empty, loading, load-failed and unblock-failed (<code>actionFailed</code>) states stay unchanged.</span></p>
+    </div>
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone" aria-label="D1 已拉黑账号列表解除演示">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="appbar-title"><h1><span class="zh">已拉黑账号</span><span class="en">Blocked accounts</span></h1></div>
+            </div>
+            <div class="page-body">
+              <div class="list-card blocked-row" data-address="KL1QYP…A91C" data-name-zh="周屿" data-name-en="Zhou Yu">
+                <div class="row-top">
+                  <div class="avatar lg" aria-hidden="true">周</div>
+                  <div class="row-main">
+                    <div class="row-name"><span class="zh">周屿</span><span class="en">Zhou Yu</span></div>
+                    <div class="mono">KL1QYP…A91C</div>
+                  </div>
+                  <button class="btn secondary" type="button"><span class="zh">解除拉黑</span><span class="en">Unblock</span></button>
+                </div>
+              </div>
+              <div class="list-card blocked-row" data-address="KL1QYP…7F3A" data-name-zh="林夏" data-name-en="Lin Xia">
+                <div class="row-top">
+                  <div class="avatar lg" aria-hidden="true">林</div>
+                  <div class="row-main">
+                    <div class="row-name"><span class="zh">林夏</span><span class="en">Lin Xia</span></div>
+                    <div class="mono">KL1QYP…7F3A</div>
+                  </div>
+                  <button class="btn secondary" type="button"><span class="zh">解除拉黑</span><span class="en">Unblock</span></button>
+                </div>
+              </div>
+              <div class="empty-state" id="dEmpty" hidden>
+                <strong><span class="zh">暂无已拉黑账号</span><span class="en">No blocked accounts</span></strong>
+                <p><span class="zh">拉黑的地址会出现在这里。</span><span class="en">Blocked addresses appear here.</span></p>
+              </div>
+              <div class="note-card">
+                <span class="zh">解除拉黑后立即生效：已接受的会话直接恢复通信；未接受的陌生人可以立即重新发送请求。</span>
+                <span class="en">Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a request again right away.</span>
+              </div>
+            </div>
+            <div class="ob-toast" id="dToast" role="status" aria-live="polite" hidden>
+              <span class="zh">已解除拉黑，立即生效。</span><span class="en">Unblocked. Effective immediately.</span>
+            </div>
+          </div>
+        </div>
+        <div class="demo-panel" role="group" aria-label="D1 demo controls">
+          <span class="demo-chip" id="dChip" role="status" aria-live="polite"></span>
+          <button class="btn ghost" id="dReset" type="button"></button>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>D1 交互：</strong>点击行内「解除拉黑」→ 按钮短暂显示「正在解除…」并禁用 → 行移除、Toast「已解除拉黑，立即生效。」；全部解除后显示原空列表文案，且底部 <code>blocked.note</code> 说明仍保留（ready 列表与 empty 空态均显示；loading / error 不显示）。行内操作保持「解除拉黑 / 正在解除…」，aria-label 为「解除拉黑，周屿 KL1QYP…A91C」/「正在解除，周屿 KL1QYP…A91C」。</span><span class="en"><strong>D1 interactive:</strong> tap Unblock → the button briefly shows “Unblocking…” and disables → the row is removed and the toast “Unblocked. Effective immediately.” appears; removing all rows shows the existing empty copy and keeps the bottom <code>blocked.note</code> (shown in ready and empty states; hidden while loading / on error). The row action keeps “Unblock / Unblocking…” with aria-label “Unblock Zhou Yu, KL1QYP…A91C” / “Unblocking Zhou Yu, KL1QYP…A91C”.</span></p>
+      </div>
+      <div class="phone-wrap">
+        <div class="phone" aria-label="D2 页底说明与共用解除 Toast">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="appbar-title"><h1><span class="zh">已拉黑账号</span><span class="en">Blocked accounts</span></h1></div>
+            </div>
+            <div class="page-body">
+              <div class="list-card blocked-row">
+                <div class="row-top">
+                  <div class="avatar lg" aria-hidden="true">周</div>
+                  <div class="row-main">
+                    <div class="row-name"><span class="zh">周屿</span><span class="en">Zhou Yu</span></div>
+                    <div class="mono">KL1QYP…A91C</div>
+                  </div>
+                  <button class="btn secondary" type="button" disabled data-t-aria="d2UnblockingAria"><span class="zh">正在解除…</span><span class="en">Unblocking…</span></button>
+                </div>
+              </div>
+              <div class="note-card">
+                <span class="zh">解除拉黑后立即生效：已接受的会话直接恢复通信；未接受的陌生人可以立即重新发送请求。</span>
+                <span class="en">Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a request again right away.</span>
+              </div>
+            </div>
+            <div class="ob-toast" role="status" aria-live="polite">
+              <span class="zh">已解除拉黑，立即生效。</span><span class="en">Unblocked. Effective immediately.</span>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>D2 解除中 + 共用 Toast：</strong>聊天内解除与设置页解除共用同一句 Toast「已解除拉黑，立即生效。」；页底说明与行内禁用态按钮（aria-label「正在解除，周屿 KL1QYP…A91C」）同屏示意。旧的分时长提示形态整体删除（见 §H 旧值对照）。</span><span class="en"><strong>D2 unblocking + shared toast:</strong> chat unblock and Settings unblock share the same toast “Unblocked. Effective immediately.”; the page-bottom note and the disabled row button (aria-label “Unblocking Zhou Yu, KL1QYP…A91C”) are shown together. The old duration-based toast variant is removed entirely (see §H legacy column).</span></p>
+      </div>
+    </div>
+    <div class="spec-row">
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">说明文案</span><span class="en">Note copy</span></h3>
+        <p><span class="zh"><code>blocked.note</code>：解除拉黑后立即生效：已接受的会话直接恢复通信；未接受的陌生人可以立即重新发送请求。<br>EN: Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a request again right away.<br>位置（定稿）：移除现 <code>BlockedAccounts.tsx</code> 每卡 <code>tiny</code>，改为已拉黑账号列表底部单次展示；ready（有列表）与 empty（空态）都显示，loading / error 不显示。</span><span class="en"><code>blocked.note</code>: Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a request again right away.<br>ZH: 解除拉黑后立即生效：已接受的会话直接恢复通信；未接受的陌生人可以立即重新发送请求。<br>Placement (final): remove the per-card <code>tiny</code> in <code>BlockedAccounts.tsx</code> and render once at the bottom of the blocked list; visible in ready (list) and empty states, hidden while loading / on error.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">解除失败 / 加载 / 空态（保持不变）</span><span class="en">Unblock failed / loading / empty (unchanged)</span></h3>
+        <p><span class="zh">解除失败仍显示「解除失败，请重试。」（<code>blocked.actionFailed</code>），不出现时长提示；加载中 / 加载失败 / 空列表沿用现有文案（空态仍显示底部说明）。D2 手机内不再放规范注释卡，本卡即说明。</span><span class="en">A failed unblock still shows “Couldn’t unblock. Try again.” (<code>blocked.actionFailed</code>) with no duration wording; loading / load-failed / empty keep existing copy (empty keeps the bottom note). The D2 phone no longer embeds a spec card; this card is the reference.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">删除项</span><span class="en">Removed</span></h3>
+        <p><span class="zh">删除动态时长的解除 Toast key（类型定义与调用一并删除）以及所有按时间显示等待期的 Toast 形态；<code>unblocked</code> 改为固定句「已解除拉黑，立即生效。」。</span><span class="en">Delete the dynamic-duration unblock toast key (type and callers) and every duration-based wait toast; <code>unblocked</code> becomes the fixed sentence “Unblocked. Effective immediately.”</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">无障碍</span><span class="en">Accessibility</span></h3>
+        <p><span class="zh">行内解除按钮 44×44，aria-label 为「解除拉黑，周屿 KL1QYP…A91C」/「正在解除，周屿 KL1QYP…A91C」（en: “Unblock Zhou Yu, KL1QYP…A91C” / “Unblocking Zhou Yu, KL1QYP…A91C”）；D2 禁用态按钮使用同一规则；Toast 使用 <code>role="status"</code> 与 <code>aria-live="polite"</code>；列表卡片名称与短地址均可换行。</span><span class="en">Row Unblock is 44×44 with aria-label “解除拉黑，周屿 KL1QYP…A91C” / “正在解除，周屿 KL1QYP…A91C” (en: “Unblock Zhou Yu, KL1QYP…A91C” / “Unblocking Zhou Yu, KL1QYP…A91C”); the disabled D2 button follows the same rule; toasts use <code>role="status"</code> and <code>aria-live="polite"</code>; card names and short addresses wrap.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- E -->
+  <section id="secE" aria-labelledby="eTitle">
+    <div class="section-head">
+      <span class="sec-code">E</span>
+      <h2 id="eTitle"><span class="zh">Requests 消息请求 · 拒绝并拉黑确认</span><span class="en">Requests · Reject and block confirmation</span></h2>
+      <p><span class="zh">确认弹窗标题保持「拒绝并拉黑？ / Reject and block?」，正文替换为 <code>requests.rejectBody</code> 新句；按钮、取消与成功 Toast「已拒绝并拉黑 / Rejected and blocked」不变。请求卡片上的「拉黑」入口（不先拒绝，位于过滤/折叠卡）沿用 §F 的同一拉黑确认 <code>blocked.blockConfirmTitle</code>，确认后不出现等待提示。</span><span class="en">The dialog keeps “拒绝并拉黑？ / Reject and block?” while the body switches to the new <code>requests.rejectBody</code>; buttons, Cancel and the “已拒绝并拉黑 / Rejected and blocked” toast stay. The card’s “Block” entry (without rejecting, on filtered/folded cards) reuses the same §F block confirm <code>blocked.blockConfirmTitle</code>, with no waiting copy after confirming.</span></p>
+    </div>
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone" aria-label="E1 消息请求拒绝并拉黑与拉黑确认演示">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="appbar-title"><h1><span class="zh">消息请求</span><span class="en">Message requests</span></h1></div>
+            </div>
+            <div class="page-body requests-page">
+              <div class="list-card" id="eCard">
+                <div class="row-top">
+                  <div class="avatar lg" aria-hidden="true">陆</div>
+                  <div class="row-main">
+                    <div class="row-name"><span class="zh">陆川</span><span class="en">Lu Chuan</span></div>
+                    <div class="mono">KL1QYP…5D2E</div>
+                  </div>
+                  <span class="state-tag"><span class="zh">新请求</span><span class="en">New request</span></span>
+                </div>
+                <p class="req-quote"><span class="zh">你好，看到你的资料，想认识一下。</span><span class="en">Hi, I saw your profile and wanted to say hello.</span></p>
+                <div class="req-actions">
+                  <button class="btn primary" type="button"><span class="zh">接受</span><span class="en">Accept</span></button>
+                  <button class="btn secondary" type="button"><span class="zh">举报</span><span class="en">Report</span></button>
+                  <button class="btn secondary" id="eCardReject" type="button"><span class="zh">拒绝</span><span class="en">Reject</span></button>
+                </div>
+              </div>
+              <div class="empty-state" id="eEmpty" hidden>
+                <strong><span class="zh">没有消息请求</span><span class="en">No message requests</span></strong>
+                <p><span class="zh">新的请求会出现在这里。</span><span class="en">New requests will appear here.</span></p>
+              </div>
+            </div>
+            <div class="ob-toast" id="eToast" role="status" aria-live="polite" hidden></div>
+
+            <div class="dialog-wrap" id="eRejectDialog" role="dialog" aria-modal="true" aria-labelledby="eRejectTitle">
+              <div class="dialog">
+                <h2 id="eRejectTitle"><span class="zh">拒绝并拉黑？</span><span class="en">Reject and block?</span></h2>
+                <p><span class="zh">对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。</span><span class="en">They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away.</span></p>
+                <div class="dialog-actions">
+                  <button class="btn primary block" id="eRejectConfirm" type="button"><span id="eRejectConfirmLabel"></span></button>
+                  <button class="btn ghost block" id="eRejectCancel" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-wrap" id="eBlockDialog" role="dialog" aria-modal="true" aria-labelledby="eBlockTitle" hidden>
+              <div class="sheet sheet-compact">
+                <h2 id="eBlockTitle"><span class="zh">拉黑此人？</span><span class="en">Block this person?</span></h2>
+                <ul>
+                  <li><span class="zh">会话将从你的列表中隐藏。</span><span class="en">The chat is hidden from your list.</span></li>
+                  <li><span class="zh">不再接收对方的消息通知。</span><span class="en">You won’t get notifications from them.</span></li>
+                  <li><span class="zh">拉黑期间，双方的消息都无法送达。</span><span class="en">While blocked, neither of you can send messages to the other.</span></li>
+                  <li><span class="zh">之后可在设置中解除拉黑；解除立即生效。</span><span class="en">You can unblock later in Settings. Unblocking takes effect immediately.</span></li>
+                </ul>
+                <div class="sheet-actions">
+                  <button class="btn primary block" id="eBlockConfirm" type="button"><span id="eBlockConfirmLabel"></span></button>
+                  <button class="btn secondary block" id="eBlockCancel" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="demo-panel" role="group" aria-label="E1 demo controls">
+          <span class="demo-chip" id="eChip" role="status" aria-live="polite"></span>
+          <button class="btn secondary" id="eOpenReject" type="button"></button>
+          <button class="btn secondary" id="eOpenBlock" type="button"></button>
+          <button class="btn ghost" id="eReset" type="button"></button>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>E1 交互：</strong>默认打开「拒绝并拉黑？」确认并把初始焦点放在「取消」（危险操作不默认聚焦确认）；点「取消」或按 Esc 关闭并回焦触发按钮（演示面板按钮 / 卡片「拒绝」）；Tab 在弹窗按钮间循环（Tab trap）；点卡片「拒绝」重开；确认后确认按钮禁用且焦点留在「取消」→ 弹窗关闭、请求移除、Toast「已拒绝并拉黑」；演示面板「拉黑确认」按钮打开卡片折叠态的「拉黑」确认（<code>blocked.blockConfirmTitle</code>），同样初始焦点「取消」、Esc 回焦，确认后 Toast「已拉黑。双方的消息都无法送达。」。原型简化：系统返回手势无法在静态原型完整模拟，实现必须复用 <code>useDialogFocus</code>。</span><span class="en"><strong>E1 interactive:</strong> opens on the “Reject and block?” confirm with initial focus on Cancel (the destructive action is never default-focused); Cancel or Esc closes and returns focus to the trigger (demo-panel button or card Reject); Tab cycles inside the dialog buttons (focus trap); confirming disables the confirm button while focus stays on Cancel, then closes the dialog, removes the request and shows the “Rejected and blocked” toast. The “Block confirm” demo button opens the folded-card Block confirm (<code>blocked.blockConfirmTitle</code>) with the same initial focus, Esc refocus and “Blocked. Neither of you can message the other.” toast. Prototype simplification: the system back gesture is not fully simulated; implementation must reuse <code>useDialogFocus</code>.</span></p>
+      </div>
+    </div>
+    <div class="spec-row">
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">拒绝文案</span><span class="en">Reject copy</span></h3>
+        <p><span class="zh"><code>requests.rejectBody</code>：对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。<br>EN: They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away.</span><span class="en"><code>requests.rejectBody</code>: They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away.<br>ZH: 对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">保持与复用</span><span class="en">Kept &amp; reused</span></h3>
+        <p><span class="zh">标题「拒绝并拉黑？」、按钮「拒绝并拉黑 / 取消」、成功 Toast「已拒绝并拉黑」不变。卡片「拉黑」入口（不先拒绝）复用同一拉黑确认与 <code>blocked.blockedToast</code>，不新增等待说明。</span><span class="en">Title “Reject and block?”, buttons “Reject and block / Cancel” and toast “Rejected and blocked” stay. The card’s Block entry (without rejecting) reuses the same block confirm and <code>blocked.blockedToast</code> with no waiting copy.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">弹窗焦点契约与无障碍</span><span class="en">Dialog focus contract &amp; accessibility</span></h3>
+        <p><span class="zh"><code>role="dialog"</code> + <code>aria-modal="true"</code> + <code>aria-labelledby</code>；复用 <code>useDialogFocus</code>：初始焦点在 <code>Cancel</code>（危险操作不默认聚焦确认）、Escape / 系统返回关闭并回焦触发按钮、Tab trap、提交中确认按钮禁用且焦点留在 <code>Cancel</code>、失败在弹窗内 <code>role="alert"</code> 就地显示（不关闭）；长正文可换行；按钮高 ≥44。</span><span class="en"><code>role="dialog"</code> + <code>aria-modal="true"</code> + <code>aria-labelledby</code>; reuse <code>useDialogFocus</code>: initial focus on <code>Cancel</code> (destructive action never default-focused), Escape / system back closes and refocuses the trigger, Tab trap, while submitting the confirm button disables and focus stays on <code>Cancel</code>, and failures show inline inside the dialog via <code>role="alert"</code> without closing; long body wraps; buttons ≥44.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- F -->
+  <section id="secF" aria-labelledby="fTitle">
+    <div class="section-head">
+      <span class="sec-code">F</span>
+      <h2 id="fTitle"><span class="zh">拉黑确认弹窗与 Toast（聊天 / 请求 / 举报页共用）</span><span class="en">Block confirm and toast (shared by chat / requests / report)</span></h2>
+      <p><span class="zh">标题「拉黑此人？ / Block this person?」不变；四条说明保持原意并补上即时恢复口径（<code>blockConfirmSend</code> 改为双向、<code>blockConfirmUndo</code> 补「解除立即生效」）。成功 Toast 更新为双向口径「已拉黑。双方的消息都无法送达。」。举报页附带「同时拉黑」沿用同一确认与 Toast。</span><span class="en">Title “拉黑此人？ / Block this person?” stays; the four points keep their meaning and add immediate recovery (<code>blockConfirmSend</code> becomes bidirectional; <code>blockConfirmUndo</code> adds immediate effect). The success toast becomes “已拉黑。双方的消息都无法送达。 / Blocked. Neither of you can message the other.” Report’s “block as well” reuses the same confirm and toast.</span></p>
+    </div>
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone" aria-label="F1 聊天拉黑确认弹窗">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="avatar" aria-hidden="true">周</div>
+              <div class="chat-title">
+                <h4><span class="zh">周屿</span><span class="en">Zhou Yu</span></h4>
+                <p>KL1QYP…A91C</p>
+              </div>
+              <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
+            </div>
+            <div class="chat-scroll" aria-hidden="true">
+              <div class="bubble-row them"><div class="bubble them"><span class="zh">明天几点出发？</span><span class="en">What time do we leave tomorrow?</span></div></div>
+              <div class="bubble-row me"><div class="bubble me"><span class="zh">九点，地铁口见。</span><span class="en">Nine, at the subway entrance.</span></div></div>
+            </div>
+            <div class="composer-dock" aria-hidden="true">
+              <div class="composer-row">
+                <button class="icon-btn" type="button" disabled><svg class="ic"><use href="#i-plus"/></svg></button>
+                <div class="composer-pill"><textarea class="composer-input" rows="1" disabled></textarea></div>
+                <button class="send-btn" type="button" disabled><svg class="ic"><use href="#i-send"/></svg></button>
+              </div>
+            </div>
+            <div class="sheet-wrap" role="dialog" aria-modal="true" aria-labelledby="fSheetTitle">
+              <div class="sheet">
+                <h2 id="fSheetTitle"><span class="zh">拉黑此人？</span><span class="en">Block this person?</span></h2>
+                <ul>
+                  <li><span class="zh">会话将从你的列表中隐藏。</span><span class="en">The chat is hidden from your list.</span></li>
+                  <li><span class="zh">不再接收对方的消息通知。</span><span class="en">You won’t get notifications from them.</span></li>
+                  <li><span class="zh">拉黑期间，双方的消息都无法送达。</span><span class="en">While blocked, neither of you can send messages to the other.</span></li>
+                  <li><span class="zh">之后可在设置中解除拉黑；解除立即生效。</span><span class="en">You can unblock later in Settings. Unblocking takes effect immediately.</span></li>
+                </ul>
+                <div class="sheet-actions">
+                  <button class="btn primary block" type="button"><span class="zh">拉黑</span><span class="en">Block</span></button>
+                  <button class="btn secondary block" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>F1 聊天拉黑确认：</strong>底部弹层标题与四条说明；<code>blockConfirmHide</code> / <code>blockConfirmPush</code> 不变，<code>blockConfirmSend</code> 改为双向，<code>blockConfirmUndo</code> 补即时生效；视觉顺序保持 primary「拉黑」在前、secondary「取消」在后，默认焦点在「取消」（危险操作不默认聚焦确认）；复用 <code>useDialogFocus</code>：Escape / 系统返回关闭并回焦触发按钮，Tab trap，提交中确认按钮禁用且焦点留在「取消」，失败在弹窗内 <code>role="alert"</code> 就地显示（不关闭）。原型为静态视觉演示，不模拟焦点 / Esc；实现必须复用 <code>useDialogFocus</code>。</span><span class="en"><strong>F1 chat block confirm:</strong> bottom sheet title and four points; <code>blockConfirmHide</code> / <code>blockConfirmPush</code> stay, <code>blockConfirmSend</code> is bidirectional, and <code>blockConfirmUndo</code> adds immediate effect; visual order keeps primary “Block” before secondary “Cancel”, with initial focus on Cancel (the destructive action is never default-focused). Reuse <code>useDialogFocus</code>: Escape / system back closes and refocuses the trigger, Tab trap, the confirm button disables while focus stays on Cancel, and failures show inline inside the dialog via <code>role="alert"</code> without closing. This static visual demo does not simulate focus/Esc; implementation must reuse <code>useDialogFocus</code>.</span></p>
+      </div>
+      <div class="phone-wrap">
+        <div class="phone" aria-label="F2 拉黑成功后会话列表 Toast">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="chats-head" style="padding:8px 16px 2px">
+              <h1><span class="zh">聊天</span><span class="en">Chats</span></h1>
+              <span class="state-tag live"><span class="zh">已隐藏 1 个会话</span><span class="en">1 chat hidden</span></span>
+            </div>
+            <div class="page-body">
+              <div class="chat-row">
+                <div class="avatar" aria-hidden="true">林</div>
+                <div class="row-main">
+                  <div class="row-name"><span class="zh">林夏</span><span class="en">Lin Xia</span></div>
+                  <div class="row-sub"><span class="zh">周末一起去看展吗？</span><span class="en">Want to see the exhibition this weekend?</span></div>
+                </div>
+                <span class="row-time">9:38</span>
+              </div>
+              <div class="chat-row">
+                <div class="avatar" aria-hidden="true">陈</div>
+                <div class="row-main">
+                  <div class="row-name"><span class="zh">陈默</span><span class="en">Chen Mo</span></div>
+                  <div class="row-sub"><span class="zh">文件我发你了。</span><span class="en">I sent you the file.</span></div>
+                </div>
+                <span class="row-time">9:12</span>
+              </div>
+              <p class="hint" style="padding:2px 4px"><span class="zh">周屿 的会话已从列表隐藏，历史保留；解除拉黑后立即恢复显示。列表 Toast 与设置页解除、聊天内解除共用即时生效口径。</span><span class="en">Zhou Yu’s chat is hidden from the list with history kept; it reappears immediately after unblocking. List toasts share the immediate-effect wording with Settings and in-chat unblock.</span></p>
+            </div>
+            <div class="ob-toast" role="status" aria-live="polite">
+              <span class="zh">已拉黑。双方的消息都无法送达。</span><span class="en">Blocked. Neither of you can message the other.</span>
+            </div>
+            <div class="tabbar" role="tablist" aria-label="Navigation" data-a11y-zh="导航" data-a11y-en="Navigation">
+              <button class="tab" type="button" role="tab" aria-current="page" aria-selected="true"><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></button>
+              <button class="tab" type="button" role="tab" aria-selected="false"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></button>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>F2 拉黑成功 Toast：</strong>确认后会话从列表隐藏、历史保留，列表底部显示 <code>blocked.blockedToast</code>「已拉黑。双方的消息都无法送达。」；举报页同时拉黑与请求卡片拉黑共用同一确认/Toast（见 §E）。</span><span class="en"><strong>F2 block success toast:</strong> after confirming, the chat is hidden from the list with history kept, and <code>blocked.blockedToast</code> shows above the tab bar: “已拉黑。双方的消息都无法送达。 / Blocked. Neither of you can message the other.” Report’s block-as-well and the request-card Block entry share this confirm and toast (see §E).</span></p>
+      </div>
+    </div>
+    <div class="spec-row">
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">四条确认说明</span><span class="en">Four confirm points</span></h3>
+        <ul>
+          <li><span class="zh">会话将从你的列表中隐藏。 / The chat is hidden from your list.（不变）</span><span class="en">The chat is hidden from your list. (unchanged)</span></li>
+          <li><span class="zh">不再接收对方的消息通知。 / You won’t get notifications from them.（不变）</span><span class="en">You won’t get notifications from them. (unchanged)</span></li>
+          <li><span class="zh">拉黑期间，双方的消息都无法送达。 / While blocked, neither of you can send messages to the other.（双向增强）</span><span class="en">While blocked, neither of you can send messages to the other. (bidirectional)</span></li>
+          <li><span class="zh">之后可在设置中解除拉黑；解除立即生效。 / You can unblock later in Settings. Unblocking takes effect immediately.（补即时生效）</span><span class="en">You can unblock later in Settings. Unblocking takes effect immediately. (immediate effect added)</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">Toast 口径（定稿）</span><span class="en">Toast wording (final)</span></h3>
+        <p><span class="zh"><code>blocked.blockedToast</code>：已拉黑。双方的消息都无法送达。 / Blocked. Neither of you can message the other.（必改定稿，与新双向口径一致；旧单向句已删除，见 §H 旧值对照）。</span><span class="en"><code>blocked.blockedToast</code>: 已拉黑。双方的消息都无法送达。 / Blocked. Neither of you can message the other. (final mandatory update, consistent with the bidirectional rule; the old one-way sentence is deleted, see §H legacy column).</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">复用范围</span><span class="en">Shared surfaces</span></h3>
+        <p><span class="zh">聊天长按/菜单「拉黑」、请求卡片折叠态「拉黑」、举报页「同时拉黑」共用同一弹层与 Toast；不出现等待时长或倒计时说明。视觉顺序 primary「拉黑」在前、secondary「取消」在后；默认焦点在「取消」，复用 <code>useDialogFocus</code>（初始焦点、Escape/Tab trap、关闭回焦、提交中焦点留 Cancel、失败弹窗内 <code>role="alert"</code>）。</span><span class="en">Chat long-press/menu Block, folded request-card Block and Report’s block-as-well share one sheet and one toast; no duration or countdown copy appears. Visual order is primary “Block” then secondary “Cancel”; initial focus is Cancel, reusing <code>useDialogFocus</code> (initial focus, Escape/Tab trap, refocus on close, focus stays on Cancel while submitting, inline <code>role="alert"</code> on failure).</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- G -->
+  <section id="secG" aria-labelledby="gTitle">
+    <div class="section-head">
+      <span class="sec-code">G</span>
+      <h2 id="gTitle"><span class="zh">法律与社区条款 · 移除时长等待段落</span><span class="en">Legal &amp; community guidelines · remove duration-wait paragraph</span></h2>
+      <p><span class="zh">四处旧段落（英文两处、中文两处：Onboarding 与 Settings 各一英一中的社区准则块）统一改为下方高亮句；保持既有 Legal 文档块结构，不改变其他条款。法律措辞最终由 david / Vera 评审确认。检查页面其他位置无残留时长表述。</span><span class="en">The four old paragraphs (two English, two Chinese — one of each in Onboarding and Settings) change to the highlighted sentence below; the existing Legal document block structure and all other clauses stay. Final legal wording is confirmed by david / Vera review. No residual duration wording remains elsewhere.</span></p>
+    </div>
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone" aria-label="G1 社区准则与举报文档页">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" data-t-aria="backAria"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg></button>
+              <div class="appbar-title"><h1><span class="zh">社区准则与举报</span><span class="en">Community guidelines &amp; reporting</span></h1></div>
+            </div>
+            <div class="doc-body">
+              <h2 class="doc-title"><span class="zh">社区准则与举报</span><span class="en">Community guidelines &amp; reporting</span></h2>
+              <p class="doc-meta"><span class="zh">Keel 社区准则 · 法律文档块</span><span class="en">Keel Community Guidelines · legal document block</span></p>
+              <div class="doc-legend">
+                <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
+                <span><span class="zh">高亮部分为替换后的新句（从「拉黑后…」起）；其余条款保持原文。</span><span class="en">Highlighted text is the replacement sentence (starting “Blocking hides…”); the rest of the clause is unchanged.</span></span>
+              </div>
+              <p>
+                <span class="zh">禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。<mark class="copy-mark">拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信，未被接受的对方可以立即重新发送请求。</mark></span>
+                <span class="en">No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. <mark class="copy-mark">Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away.</mark></span>
+              </p>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>G1 文档页：</strong>沿用 Settings → 法律文档块的标题、正文与段落排版；仅替换高亮句。英文两处（Onboarding 约 1177 行、Settings 约 1801 行）与中文两处（Onboarding 约 2236 行、Settings 约 2834 行）共四处统一使用同一新句。</span><span class="en"><strong>G1 document page:</strong> reuses the Settings legal document title, body and paragraph layout; only the highlighted sentence changes. Two English locations (Onboarding ≈1177, Settings ≈1801) and two Chinese locations (Onboarding ≈2236, Settings ≈2834) all use the same new sentence — four in total.</span></p>
+      </div>
+    </div>
+    <div class="spec-row">
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">新段落 · zh-Hans</span><span class="en">New paragraph · zh-Hans</span></h3>
+        <p>拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信，未被接受的对方可以立即重新发送请求。</p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">新段落 · en</span><span class="en">New paragraph · en</span></h3>
+        <p>Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away.</p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">四处位置</span><span class="en">Four locations</span></h3>
+        <p><span class="zh"><code>i18n.ts</code> 英文约 1177 行（<code>onboarding.docs.community.blocks[0]</code>，Onboarding 社区准则）与约 1801 行（<code>settings.docs.communityReporting.blocks[0]</code>，Settings 社区准则与举报）；中文约 2236 行（Onboarding 同 key）与约 2834 行（Settings 同 key）。四处统一替换，无其他条款改动，页面其他位置不残留时长表述。</span><span class="en"><code>i18n.ts</code> English around line 1177 (<code>onboarding.docs.community.blocks[0]</code>, Onboarding community) and around line 1801 (<code>settings.docs.communityReporting.blocks[0]</code>, Settings community &amp; reporting); Chinese around line 2236 (Onboarding same key) and around line 2834 (Settings same key). All four are replaced identically with no other clause changes and no residual duration wording elsewhere.</span></p>
+      </div>
+    </div>
+    <p class="legacy-note"><span class="zh">基线待同步：<code>docs/design/ui.md</code> 与 <code>docs/design/prototype.md</code> 仍保留旧时长等待与旧拉黑文案，随实现 / 文档批同步（由技术稿 §8 登记，本批不改）。</span><span class="en">Baseline sync pending: <code>docs/design/ui.md</code> and <code>docs/design/prototype.md</code> still keep old duration-wait and old block copy; they are synced with the implementation / documentation batch (tracked in tech spec §8; not edited in this batch).</span></p>
+  </section>
+
+  <!-- H -->
+  <section id="secH" aria-labelledby="hTitle">
+    <div class="section-head">
+      <span class="sec-code">H</span>
+      <h2 id="hTitle"><span class="zh">文案总表（i18n key 映射）</span><span class="en">Copy table (i18n key mapping)</span></h2>
+      <p><span class="zh">新增 / 修改 / 删除 key 与中英文定稿；实现时由 union 落 <code>packages/ui/src/i18n.ts</code>。旧值列仅用于对照已删除或替换的旧文案，灰色引用不代表现文案；新值列才是实现依据。</span><span class="en">New / changed / deleted keys with final zh and en copy; union lands these in <code>packages/ui/src/i18n.ts</code>. The old column is only for comparing deleted or replaced copy (gray quote = not current); the new columns are the implementation source.</span></p>
+    </div>
+    <div class="legend-row">
+      <span class="status-chip new"><span class="zh">新增</span><span class="en">New</span></span>
+      <span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span>
+      <span class="status-chip deleted"><span class="zh">删除</span><span class="en">Deleted</span></span>
+      <span class="status-chip keep"><span class="zh">保持不变</span><span class="en">Unchanged</span></span>
+    </div>
+    <div class="table-wrap">
+      <table class="copy-table legacy-table" data-legacy-table="true">
+        <thead>
+          <tr>
+            <th style="width:198px">key</th>
+            <th style="width:260px"><span class="zh">旧值（已删除 / 已替换，仅对照）</span><span class="en">Old value (removed / replaced, reference only)</span></th>
+            <th><span class="zh">新 · zh-Hans</span><span class="en">New · zh-Hans</span></th>
+            <th><span class="zh">新 · en</span><span class="en">New · en</span></th>
+            <th style="width:84px"><span class="zh">状态</span><span class="en">Status</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>chat.blockedSend</code></td>
+            <td><span class="legacy-copy">—</span></td>
+            <td>你已经被拉黑，消息无法送达。</td>
+            <td>You’ve been blocked. This message couldn’t be delivered.</td>
+            <td><span class="status-chip new"><span class="zh">新增</span><span class="en">New</span></span></td>
+          </tr>
+          <tr>
+            <td><code>chat.blockedSendOwn</code><br><span class="state-tag"><span class="zh">必需</span><span class="en">Required</span></span></td>
+            <td><span class="legacy-copy">—</span></td>
+            <td>消息无法送达。你已拉黑对方，解除拉黑后可重新发送。</td>
+            <td>Not delivered. You blocked this person. Unblock them to send again.</td>
+            <td><span class="status-chip new"><span class="zh">新增</span><span class="en">New</span></span></td>
+          </tr>
+          <tr>
+            <td><code>chat.blockedNotice</code></td>
+            <td><span class="legacy-copy">此会话无法发送消息。<br>You can’t send messages in this conversation.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>你已拉黑对方。解除拉黑后可立即恢复发送。</td>
+            <td>You blocked this person. Unblock to send messages again immediately.</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><code>chat.blockedPlaceholder</code></td>
+            <td><span class="legacy-copy">无法发送 / Sending unavailable</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>已拉黑 · 无法发送</td>
+            <td>Blocked · Sending unavailable</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><code>chat.notDeliveredNotice</code></td>
+            <td><span class="legacy-copy">消息未送达 / Not delivered</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>消息未送达，可重新发送。</td>
+            <td>Not delivered. You can send it again.</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><code>newChat.blocked</code></td>
+            <td><span class="legacy-copy">—</span></td>
+            <td>你已经被拉黑，无法发送建立会话的请求。</td>
+            <td>You’ve been blocked. You can’t send a request to start a conversation.</td>
+            <td><span class="status-chip new"><span class="zh">新增</span><span class="en">New</span></span></td>
+          </tr>
+          <tr>
+            <td><code>newChat.blockedOwn</code><br><span class="state-tag"><span class="zh">必需</span><span class="en">Required</span></span></td>
+            <td><span class="legacy-copy">—</span></td>
+            <td>消息无法送达：你已拉黑对方，无法发送建立会话的请求。解除拉黑后可重新发送。</td>
+            <td>Not delivered. You blocked this person, so you can’t send a request. Unblock them to send again.</td>
+            <td><span class="status-chip new"><span class="zh">新增</span><span class="en">New</span></span></td>
+          </tr>
+          <tr>
+            <td><code>blocked.note</code></td>
+            <td><span class="legacy-copy">解除后需等待 24 小时，对方才能重新发送请求。<br>After unblocking, a new request is possible after 24 hours.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>解除拉黑后立即生效：已接受的会话直接恢复通信；未接受的陌生人可以立即重新发送请求。</td>
+            <td>Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a request again right away.</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><code>blocked.unblocked</code></td>
+            <td><span class="legacy-copy">已解除拉黑。对方可在 24 小时后重新发送请求。<br>Unblocked. They can send a new request after 24 hours.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>已解除拉黑，立即生效。</td>
+            <td>Unblocked. Effective immediately.</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><code>blocked.unblockedHours</code></td>
+            <td><span class="legacy-copy">已解除拉黑。对方可在 ${hours} 小时后重新发送请求。<br>Unblocked. They can send a new request after ${hours} ${hours === 1 ? "hour" : "hours"}.</span><br><span class="legacy-tag">已删除 / Removed</span></td>
+            <td><strong>删除</strong>（类型定义与调用一并删除）</td>
+            <td><strong>Removed</strong> (type and callers deleted)</td>
+            <td><span class="status-chip deleted"><span class="zh">删除</span><span class="en">Deleted</span></span></td>
+          </tr>
+          <tr>
+            <td><code>blocked.blockConfirmSend</code></td>
+            <td><span class="legacy-copy">对方无法再给你发消息。<br>They can’t send you messages.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>拉黑期间，双方的消息都无法送达。</td>
+            <td>While blocked, neither of you can send messages to the other.</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><code>blocked.blockConfirmUndo</code></td>
+            <td><span class="legacy-copy">之后可以在设置中解除拉黑。<br>You can unblock later in Settings.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>之后可在设置中解除拉黑；解除立即生效。</td>
+            <td>You can unblock later in Settings. Unblocking takes effect immediately.</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><code>blocked.blockedToast</code><br><span class="state-tag"><span class="zh">必改</span><span class="en">Required</span></span></td>
+            <td><span class="legacy-copy">已拉黑。对方无法再联系你。<br>Blocked. They can’t message you.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>已拉黑。双方的消息都无法送达。</td>
+            <td>Blocked. Neither of you can message the other.</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><code>requests.rejectBody</code></td>
+            <td><span class="legacy-copy">对方将无法再给你发消息。你可以在设置中解除拉黑；24 小时后对方可以再次发送请求。<br>They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td>对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。</td>
+            <td>They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away.</td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><span class="zh">法律 / 社区条款 · Onboarding en</span><span class="en">Legal / community · Onboarding en</span><br><code>onboarding.docs.community.blocks[0]</code><br><span class="state-tag">i18n.ts · 1177</span></td>
+            <td><span class="legacy-copy">Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td><span class="zh">见 §G 中文新段落</span><span class="en">See §G zh-Hans paragraph</span></td>
+            <td><span class="en">See §G English paragraph</span><span class="zh">见 §G 英文新段落</span></td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><span class="zh">法律 / 社区条款 · Settings en</span><span class="en">Legal / community · Settings en</span><br><code>settings.docs.communityReporting.blocks[0]</code><br><span class="state-tag">i18n.ts · 1801</span></td>
+            <td><span class="legacy-copy">Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td><span class="zh">见 §G 中文新段落</span><span class="en">See §G zh-Hans paragraph</span></td>
+            <td><span class="en">See §G English paragraph</span><span class="zh">见 §G 英文新段落</span></td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><span class="zh">法律 / 社区条款 · Onboarding zh</span><span class="en">Legal / community · Onboarding zh</span><br><code>onboarding.docs.community.blocks[0]</code><br><span class="state-tag">i18n.ts · 2236</span></td>
+            <td><span class="legacy-copy">拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td><span class="zh">见 §G 中文新段落</span><span class="en">See §G zh-Hans paragraph</span></td>
+            <td><span class="en">See §G English paragraph</span><span class="zh">见 §G 英文新段落</span></td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+          <tr>
+            <td><span class="zh">法律 / 社区条款 · Settings zh</span><span class="en">Legal / community · Settings zh</span><br><code>settings.docs.communityReporting.blocks[0]</code><br><span class="state-tag">i18n.ts · 2834</span></td>
+            <td><span class="legacy-copy">拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
+            <td><span class="zh">见 §G 中文新段落</span><span class="en">See §G zh-Hans paragraph</span></td>
+            <td><span class="en">See §G English paragraph</span><span class="zh">见 §G 英文新段落</span></td>
+            <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="legacy-note"><span class="zh">上表「旧值」列全部为已删除/替换的旧文案（含旧时长等待句），仅作对照与回滚索引，不应出现在任何实现代码或现文案中。</span><span class="en">Every “Old value” cell above is deleted/replaced copy (including old duration-wait sentences), kept for comparison and rollback reference only; none of it may appear in implementation or current copy.</span></p>
+
+    <h3 class="subhead"><span class="zh">保持不变与保留的 key</span><span class="en">Keys kept unchanged or reserved</span></h3>
+    <div class="table-wrap">
+      <table class="copy-table" style="min-width:860px">
+        <thead>
+          <tr>
+            <th style="width:250px">key</th>
+            <th><span class="zh">zh-Hans</span><span class="en">zh-Hans</span></th>
+            <th><span class="zh">en</span><span class="en">en</span></th>
+            <th style="width:120px"><span class="zh">说明</span><span class="en">Note</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>blocked.blockConfirmTitle</code></td><td>拉黑此人？</td><td>Block this person?</td><td><span class="status-chip keep"><span class="zh">不变</span><span class="en">Kept</span></span> §F</td></tr>
+          <tr><td><code>blocked.blockConfirmHide</code></td><td>会话将从你的列表中隐藏。</td><td>The chat is hidden from your list.</td><td><span class="status-chip keep"><span class="zh">不变</span><span class="en">Kept</span></span> §F</td></tr>
+          <tr><td><code>blocked.blockConfirmPush</code></td><td>不再接收对方的消息通知。</td><td>You won’t get notifications from them.</td><td><span class="status-chip keep"><span class="zh">不变</span><span class="en">Kept</span></span> §F</td></tr>
+          <tr><td><code>blocked.unblock</code> / <code>unblocking</code></td><td>解除拉黑 / 正在解除…</td><td>Unblock / Unblocking…</td><td><span class="status-chip keep"><span class="zh">不变</span><span class="en">Kept</span></span> §D</td></tr>
+          <tr><td><code>blocked.actionFailed</code></td><td>解除失败，请重试。</td><td>Couldn’t unblock. Try again.</td><td><span class="status-chip keep"><span class="zh">不变</span><span class="en">Kept</span></span> §D</td></tr>
+          <tr><td><code>requests.rejectTitle</code> / <code>rejectConfirm</code> / <code>cancel</code></td><td>拒绝并拉黑？ / 拒绝并拉黑 / 取消</td><td>Reject and block? / Reject and block / Cancel</td><td><span class="status-chip keep"><span class="zh">不变</span><span class="en">Kept</span></span> §E</td></tr>
+          <tr><td><code>requests.rejectedToast</code></td><td>已拒绝并拉黑</td><td>Rejected and blocked</td><td><span class="status-chip keep"><span class="zh">不变</span><span class="en">Kept</span></span> §E</td></tr>
+          <tr><td><code>chat.sendFailed</code> / <code>newChat.failed</code></td><td>发送失败，请重试。 / 发送失败，请重试。</td><td>Couldn’t send. Try again. / Couldn’t send. Try again.</td><td><span class="status-chip keep"><span class="zh">保留非拉黑失败</span><span class="en">Non-block failures</span></span></td></tr>
+          <tr><td><code>mediaSendFailed</code> / <code>voiceSendFailed</code></td><td>图片发送失败，请重试。 / 语音发送失败，请重试。</td><td>Couldn’t send the photo. Try again. / Couldn’t send the voice message. Try again.</td><td><span class="status-chip keep"><span class="zh">保留非拉黑失败</span><span class="en">Non-block failures</span></span></td></tr>
+          <tr><td><code>blocked.loading</code> / <code>emptyTitle</code> / <code>emptyBody</code> / <code>error*</code></td><td colspan="2"><span class="zh">沿用现有文案（加载中、空列表、加载失败与错误编号），不在本批改动。</span><span class="en">Existing copy kept (loading, empty list, load failure and error ref); untouched in this batch.</span></td><td><span class="status-chip keep"><span class="zh">不变</span><span class="en">Kept</span></span> §D</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="legacy-note"><span class="zh">说明：<code>chat.sendFailed</code>、<code>newChat.failed</code>、<code>mediaSendFailed</code>、<code>voiceSendFailed</code> 保留给非拉黑失败，不改其含义；新增 key 的确切命名可由 union 实现时确定，但中英文文案按上表定稿。</span><span class="en">Note: <code>chat.sendFailed</code>, <code>newChat.failed</code>, <code>mediaSendFailed</code> and <code>voiceSendFailed</code> stay for non-block failures without meaning changes. union may settle exact new key names during implementation, but zh/en copy above is final.</span></p>
+  </section>
+
+  <section aria-labelledby="a11yTitle">
+    <div class="section-head">
+      <span class="sec-code" aria-hidden="true">♿</span>
+      <h2 id="a11yTitle"><span class="zh">无障碍与交互约束核对</span><span class="en">Accessibility and interaction checks</span></h2>
+    </div>
+    <div class="spec-row">
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">语义与播报</span><span class="en">Semantics &amp; live regions</span></h3>
+        <ul>
+          <li><span class="zh">发送失败 inline alert：<code>role="alert"</code>，重试成功后移除/隐藏。</span><span class="en">Failed-send inline alert uses <code>role="alert"</code> and disappears after a successful retry.</span></li>
+          <li><span class="zh">阻塞提示与待接受提示：<code>role="status"</code>。</span><span class="en">Blocked and pending notices use <code>role="status"</code>.</span></li>
+          <li><span class="zh">Toast：<code>role="status"</code> + <code>aria-live="polite"</code>。</span><span class="en">Toasts use <code>role="status"</code> + <code>aria-live="polite"</code>.</span></li>
+          <li><span class="zh">弹窗：<code>role="dialog"</code>、<code>aria-modal="true"</code>、<code>aria-labelledby</code>；确认后焦点回到触发点（实现沿用 <code>useDialogFocus</code>）。</span><span class="en">Dialogs use <code>role="dialog"</code>, <code>aria-modal="true"</code>, <code>aria-labelledby</code>; focus returns to the trigger after close (implementation reuses <code>useDialogFocus</code>).</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">触控与可读性</span><span class="en">Touch &amp; legibility</span></h3>
+        <ul>
+          <li><span class="zh">全部手机内按钮/输入 ≥ 44×44（Android 可沿用平台 48dp）。</span><span class="en">Every in-phone button/input is ≥ 44×44 (Android may keep 48dp).</span></li>
+          <li><span class="zh">长句在气泡、inline alert、错误行、弹窗与列表内 <code>overflow-wrap:anywhere</code> 换行不截断。</span><span class="en">Long sentences wrap without truncation in bubbles, inline alerts, error rows, dialogs and lists via <code>overflow-wrap:anywhere</code>.</span></li>
+          <li><span class="zh">失败态同时使用图标 + 文本 + 颜色；焦点可见 2px 描边。</span><span class="en">Failure uses icon + text + color; focus rings are 2px and visible.</span></li>
+          <li><span class="zh">Reduced motion 关闭提示脉冲动画与 Toast 进入动画。</span><span class="en">Reduced motion disables the alert pulse and toast entrance animations.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-no"></span><span class="zh">禁止项</span><span class="en">Forbidden</span></h3>
+        <ul>
+          <li><span class="zh">被拉黑方出现「解除拉黑」「你已拉黑对方」。</span><span class="en">Unblock or “You blocked this person” on the blocked side.</span></li>
+          <li><span class="zh">拉黑方出现「对方拒绝」或方向泄露。</span><span class="en">“They rejected you” or direction leakage on the blocker side.</span></li>
+          <li><span class="zh">任何地方出现倒计时或随时间变化的等待提示。</span><span class="en">Countdowns or time-based wait hints anywhere.</span></li>
+          <li><span class="zh">composer 被永久锁定（被拉黑方 / 旧 rejected 会话）。</span><span class="en">Permanently locked composer on the blocked side or old rejected chats.</span></li>
+          <li><span class="zh">把未注册、网络、限流错误写成拉黑。</span><span class="en">Rendering unregistered, network or rate-limit errors as blocked.</span></li>
+          <li><span class="zh">整屏报警色或仅靠颜色传达状态。</span><span class="en">Full-screen alarm color or color-only state.</span></li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">测试级别边界（技术稿 §7.4）</span><span class="en">Test-level boundary</span></h3>
+        <p><span class="zh">本页浏览器自检只验证静态 HTML 原型的布局、演示脚本与文案，不代表 React 实现或真实设备已验收。实现阶段的 node 纯函数 / 源码扫描只覆盖文案选择、<code>blockedSendNotice</code> 派生与清除、<code>outboxBubbleModel</code> 短状态、<code>RetryResult</code> 与 NewChat 结果分支；源码正则通过不等于交互验证。真实 390 宽应用视口、Android / iOS IME、安全区、Android 48dp 触控、TalkBack / aria 播报、刷新 / 切换会话与真实 WebView 焦点仍须在实现后做浏览器与设备验收；桌面固定 390 手机框不覆盖键盘、安全区或原生 WebView 行为。</span><span class="en">Browser self-checks on this page cover only the static HTML prototype’s layout, demo scripts and copy, not the React implementation or real devices. Implementation-stage node pure-function tests / source scans cover copy selection, <code>blockedSendNotice</code> derivation and clearing, <code>outboxBubbleModel</code> short status, <code>RetryResult</code> and NewChat result branches; passing source regexes is not interaction verification. The real 390-wide app viewport, Android / iOS IME, safe areas, Android 48dp touch, TalkBack / aria announcements, reload / chat switching and real WebView focus still require post-implementation browser and device acceptance; a fixed 390 desktop phone frame does not cover keyboard, safe-area or native WebView behavior.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <div class="foot-note">
+    <p class="zh">Keel · 拉黑 / 解除拉黑高保真原型。本稿为设计交付，不修改产品代码；实现阶段以 §H 新值列为准，说明文档见同批 <code>block-unblock-hifi</code> 说明文件。</p>
+    <p class="en">Keel · Block / Unblock high-fidelity prototype. This is a design deliverable; product code is unchanged. Section H’s new-value columns are the implementation source; the companion spec sits beside this file.</p>
+  </div>
+</main>
+
+<script>
+  (function () {
+    var html = document.documentElement;
+    var T = {
+      zh: {
+        backAria: "返回", menuAria: "会话菜单", attachAria: "添加照片", sendAria: "发送",
+        inputAria: "消息", inputPh: "消息", retry: "重试", retryAria: "重试发送",
+        sending: "发送中…", failed: "未送达", delivered: "已送达", sent: "已发送",
+        unblockAria: "解除拉黑", changeAria: "修改地址",
+        cMessagePh: "打个招呼…", pendingPh: "等待对方接受…",
+        b3Draft: "刚才没发出去，再试一次。", c3Draft: "可以加个好友吗？",
+        aDraft: "周六下午两点，老地方见。",
+        aToggleToUnblock: "对方解除拉黑（演示）", aToggleToBlock: "重新拉黑（演示）",
+        aStateBlocked: "演示状态：对方已拉黑你。发送或重试都会失败。",
+        aStateUnblocked: "演示状态：对方已解除拉黑。点气泡上的「重试」立即恢复。",
+        reset: "重置演示",
+        bPlaceholderLocked: "已拉黑 · 无法发送",
+        bChipLocked: "演示状态：你已拉黑对方，composer 锁定。点提示区「解除拉黑」查看即时恢复。",
+        bChipUnlocked: "演示状态：已解除拉黑，composer 已解锁，可立即发送。",
+        cDraft: "你好，想和你聊聊周末的安排。",
+        cToggleToUnblock: "对方解除拉黑（演示）", cToggleToBlock: "重新拉黑（演示）",
+        cStateBlocked: "演示状态：对方已拉黑你。点「发送请求」查看就地错误。",
+        cStateUnblocked: "演示状态：对方已解除拉黑。再点「发送请求」进入待接受会话。",
+        cSendRequest: "发送请求", cSending: "正在发送…",
+        dUnblock: "解除拉黑", dUnblocking: "正在解除…",
+        dUnblockAria: "解除拉黑", dUnblockingAria: "正在解除", d2UnblockingAria: "正在解除，周屿 KL1QYP…A91C",
+        dChip: "演示状态：点击行内「解除拉黑」查看忙碌态、行移除与 Toast。",
+        dReset: "重置演示",
+        eRejectConfirm: "拒绝并拉黑", eRejectBusy: "正在拒绝并拉黑…",
+        eBlockConfirm: "拉黑", eBlockBusy: "正在拉黑…",
+        eReset: "重置演示",
+        eOpenReject: "打开「拒绝并拉黑？」确认",
+        eOpenBlock: "打开卡片「拉黑」确认（§F）",
+        eRejectedToast: "已拒绝并拉黑",
+        eBlockedToast: "已拉黑。双方的消息都无法送达。",
+        eChip: "演示状态：取消可回到请求卡片；确认后移除请求并显示对应 Toast。"
+      },
+      en: {
+        backAria: "Back", menuAria: "Conversation menu", attachAria: "Attach photo", sendAria: "Send",
+        inputAria: "Message", inputPh: "Message", retry: "Retry", retryAria: "Retry sending",
+        sending: "Sending…", failed: "Not delivered", delivered: "Delivered", sent: "Sent",
+        unblockAria: "Unblock", changeAria: "Change address",
+        cMessagePh: "Say hello…", pendingPh: "Waiting for acceptance…",
+        b3Draft: "Didn’t go through — trying again.", c3Draft: "Could we connect?",
+        aDraft: "Saturday at 2, see you there.",
+        aToggleToUnblock: "Peer unblocks you (demo)", aToggleToBlock: "Re-block (demo)",
+        aStateBlocked: "Demo state: the peer is blocking you. Sending or retrying fails.",
+        aStateUnblocked: "Demo state: the peer unblocked you. Tap Retry on the bubble to recover.",
+        reset: "Reset demo",
+        bPlaceholderLocked: "Blocked · Sending unavailable",
+        bChipLocked: "Demo state: you blocked this person; composer is locked. Tap Unblock in the notice to see immediate recovery.",
+        bChipUnlocked: "Demo state: unblocked. The composer is unlocked and sending works immediately.",
+        cDraft: "Hi, I’d like to ask about your weekend plans.",
+        cToggleToUnblock: "Peer unblocks you (demo)", cToggleToBlock: "Re-block (demo)",
+        cStateBlocked: "Demo state: the peer is blocking you. Tap Send request to see the inline error.",
+        cStateUnblocked: "Demo state: the peer unblocked you. Tap Send request again to enter the pending chat.",
+        cSendRequest: "Send request", cSending: "Sending…",
+        dUnblock: "Unblock", dUnblocking: "Unblocking…",
+        dUnblockAria: "Unblock", dUnblockingAria: "Unblocking", d2UnblockingAria: "Unblocking Zhou Yu, KL1QYP…A91C",
+        dChip: "Demo state: tap Unblock in a row to see the busy state, row removal and toast.",
+        dReset: "Reset demo",
+        eRejectConfirm: "Reject and block", eRejectBusy: "Rejecting and blocking…",
+        eBlockConfirm: "Block", eBlockBusy: "Blocking…",
+        eReset: "Reset demo",
+        eOpenReject: "Open “Reject and block?” confirm",
+        eOpenBlock: "Open card Block confirm (§F)",
+        eRejectedToast: "Rejected and blocked",
+        eBlockedToast: "Blocked. Neither of you can message the other.",
+        eChip: "Demo state: Cancel returns to the request card; confirming removes the request and shows the matching toast."
+      }
+    };
+    function lang() { return html.getAttribute("data-lang") === "en" ? "en" : "zh"; }
+    function t(key) { return (T[lang()] && T[lang()][key]) || T.zh[key] || key; }
+    function $(id) { return document.getElementById(id); }
+    function setText(el, key) { if (!el) return; el.setAttribute("data-t", key); el.textContent = t(key); }
+    function setAria(el, key) { if (!el) return; el.setAttribute("data-t-aria", key); el.setAttribute("aria-label", t(key)); }
+    var renderers = [];
+    function onRender(fn) { renderers.push(fn); fn(); }
+    function renderAll() { for (var i = 0; i < renderers.length; i++) renderers[i](); }
+    function syncA11y() {
+      var l = lang();
+      var nodes = document.querySelectorAll("[data-a11y-zh]");
+      for (var i = 0; i < nodes.length; i++) {
+        var label = nodes[i].getAttribute(l === "en" ? "data-a11y-en" : "data-a11y-zh");
+        if (label) nodes[i].setAttribute("aria-label", label);
+      }
+    }
+    function syncI18n() {
+      var l = lang();
+      document.querySelectorAll("[data-t]").forEach(function (el) {
+        var k = el.getAttribute("data-t");
+        if (T[l][k] !== undefined) el.textContent = T[l][k];
+      });
+      document.querySelectorAll("[data-t-aria]").forEach(function (el) {
+        var k = el.getAttribute("data-t-aria");
+        if (T[l][k] !== undefined) el.setAttribute("aria-label", T[l][k]);
+      });
+      document.querySelectorAll("[data-t-ph]").forEach(function (el) {
+        var k = el.getAttribute("data-t-ph");
+        if (T[l][k] !== undefined) el.setAttribute("placeholder", T[l][k]);
+      });
+      document.querySelectorAll("[data-t-value]").forEach(function (el) {
+        var k = el.getAttribute("data-t-value");
+        if (T[l][k] !== undefined) el.value = T[l][k];
+      });
+    }
+    function setPressed(ids, activeId) {
+      for (var i = 0; i < ids.length; i++) {
+        var el = $(ids[i]);
+        if (el) el.setAttribute("aria-pressed", ids[i] === activeId ? "true" : "false");
+      }
+    }
+    function setTheme(theme) {
+      html.setAttribute("data-theme", theme === "light" ? "light" : "dark");
+      setPressed(["themeDark", "themeLight"], theme === "light" ? "themeLight" : "themeDark");
+    }
+    function setLang(next) {
+      var l = next === "en" ? "en" : "zh";
+      html.setAttribute("data-lang", l);
+      html.setAttribute("lang", l === "en" ? "en" : "zh-Hans");
+      setPressed(["langZh", "langEn"], l === "en" ? "langEn" : "langZh");
+      syncA11y();
+      syncI18n();
+      renderAll();
+    }
+    function setMotion(motion) {
+      html.setAttribute("data-motion", motion === "reduced" ? "reduced" : "normal");
+      setPressed(["motionNormal", "motionReduced"], motion === "reduced" ? "motionReduced" : "motionNormal");
+    }
+
+    function icon(id, cls) {
+      return '<svg class="' + cls + '" aria-hidden="true"><use href="#' + id + '"/></svg>';
+    }
+    function scrollBottom(el) { el.scrollTop = el.scrollHeight; }
+
+    /* Shared outgoing bubble painter */
+    function paintOutgoing(item) {
+      var foot = item.foot;
+      var retryWrap = item.retryWrap;
+      foot.className = "bubble-foot";
+      foot.innerHTML = "";
+      retryWrap.innerHTML = "";
+      retryWrap.hidden = true;
+      if (item.status === "sending") {
+        foot.innerHTML = icon("i-clock", "ic-sm") + "<span></span>";
+        foot.lastChild.textContent = t("sending");
+      } else if (item.status === "delivered") {
+        foot.innerHTML = icon("i-check2", "ic-sm") + "<span></span>";
+        foot.lastChild.textContent = t("delivered");
+      } else if (item.status === "sent") {
+        foot.innerHTML = icon("i-check", "ic-sm") + "<span></span>";
+        foot.lastChild.textContent = t("sent");
+      } else if (item.status === "failed") {
+        foot.className = "bubble-foot failed";
+        foot.innerHTML = icon("i-alert", "ic-sm") + "<span></span>";
+        foot.lastChild.textContent = t("failed");
+        retryWrap.hidden = false;
+        retryWrap.innerHTML = '<button class="retry-btn" type="button">' + icon("i-retry", "btn-ic") + "<span></span></button>";
+        var btn = retryWrap.firstChild;
+        btn.lastChild.textContent = t("retry");
+        btn.setAttribute("aria-label", t("retryAria"));
+        btn.addEventListener("click", function () {
+          if (typeof item.onRetry === "function") item.onRetry(item);
+        });
+      }
+    }
+    function addOutgoing(container, text, status, onRetry) {
+      var row = document.createElement("div");
+      row.className = "bubble-row me dyn";
+      var bubble = document.createElement("div");
+      bubble.className = "bubble me";
+      var label = document.createElement("span");
+      label.className = "bubble-text";
+      label.textContent = text;
+      var foot = document.createElement("div");
+      foot.className = "bubble-foot";
+      var retryWrap = document.createElement("div");
+      retryWrap.className = "retry-wrap";
+      bubble.appendChild(label);
+      bubble.appendChild(foot);
+      bubble.appendChild(retryWrap);
+      row.appendChild(bubble);
+      container.appendChild(row);
+      var item = { row: row, bubble: bubble, foot: foot, retryWrap: retryWrap, text: text, status: status, onRetry: onRetry };
+      paintOutgoing(item);
+      return item;
+    }
+
+    /* A1 */
+    (function () {
+      var scroll = $("aScroll"), alertEl = $("aAlert"), input = $("aInput"), send = $("aSend"), toggle = $("aToggle"), reset = $("aReset"), chip = $("aChip");
+      if (!scroll) return;
+      var blocked = true, items = [], timers = [];
+      function schedule(fn, ms) { var id = setTimeout(fn, ms); timers.push(id); return id; }
+      function clear() { timers.forEach(clearTimeout); timers = []; scroll.querySelectorAll(".dyn").forEach(function (n) { n.remove(); }); items = []; }
+      function pulse() {
+        alertEl.hidden = false;
+        alertEl.classList.remove("pulse");
+        void alertEl.offsetWidth;
+        alertEl.classList.add("pulse");
+      }
+      function latestItem() { return items.length ? items[items.length - 1] : null; }
+      function clearTransient() { alertEl.hidden = true; }
+      function deriveAlert(animate) {
+        var latest = latestItem();
+        if (latest && latest.status === "failed") {
+          if (animate) pulse();
+          else alertEl.hidden = false;
+        } else {
+          alertEl.hidden = true;
+        }
+      }
+      function settle(item) {
+        if (item.status !== "sending") return;
+        if (blocked) {
+          item.status = "failed";
+          paintOutgoing(item);
+          deriveAlert(item === latestItem());
+        } else {
+          item.status = "delivered";
+          paintOutgoing(item);
+          deriveAlert(false);
+        }
+      }
+      function retry(item) {
+        if (item.status !== "failed") return;
+        item.status = "sending";
+        paintOutgoing(item);
+        clearTransient();
+        schedule(function () { settle(item); }, 650);
+      }
+      function sendDraft() {
+        var text = input.value.trim();
+        if (!text) return;
+        input.value = "";
+        input.dataset.pristine = "0";
+        clearTransient();
+        var item = addOutgoing(scroll, text, "sending", retry);
+        items.push(item);
+        scrollBottom(scroll);
+        schedule(function () { settle(item); }, 700);
+      }
+      send.addEventListener("click", sendDraft);
+      input.addEventListener("input", function () { input.dataset.pristine = "0"; });
+      input.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          sendDraft();
+        }
+      });
+      toggle.addEventListener("click", function () {
+        blocked = !blocked;
+        render();
+      });
+      reset.addEventListener("click", function () {
+        clear();
+        blocked = true;
+        alertEl.hidden = true;
+        input.dataset.pristine = "1";
+        input.value = t("aDraft");
+        render();
+        scroll.scrollTop = 0;
+      });
+      function render() {
+        setText(chip, blocked ? "aStateBlocked" : "aStateUnblocked");
+        setText(toggle, blocked ? "aToggleToUnblock" : "aToggleToBlock");
+        setText(reset, "reset");
+        if (input.dataset.pristine !== "0") input.value = t("aDraft");
+        input.setAttribute("placeholder", t("inputPh"));
+        input.setAttribute("aria-label", t("inputAria"));
+        items.forEach(paintOutgoing);
+      }
+      input.dataset.pristine = "1";
+      onRender(render);
+    })();
+
+    /* B1 */
+    (function () {
+      var notice = $("bNotice"), unblock = $("bUnblock"), scroll = $("bScroll"), toast = $("bToast"), input = $("bInput"), send = $("bSend"), attach = $("bAttach"), pill = $("bPill"), chip = $("bChip"), reset = $("bReset");
+      if (!scroll) return;
+      var locked = true, items = [], timers = [];
+      function schedule(fn, ms) { var id = setTimeout(fn, ms); timers.push(id); return id; }
+      function clear() { timers.forEach(clearTimeout); timers = []; scroll.querySelectorAll(".dyn").forEach(function (n) { n.remove(); }); items = []; toast.hidden = true; }
+      function sendDraft() {
+        if (locked) return;
+        var text = input.value.trim();
+        if (!text) return;
+        input.value = "";
+        var item = addOutgoing(scroll, text, "sending");
+        items.push(item);
+        scrollBottom(scroll);
+        schedule(function () {
+          if (item.status !== "sending") return;
+          item.status = "delivered";
+          paintOutgoing(item);
+        }, 600);
+      }
+      unblock.addEventListener("click", function () {
+        if (!locked) return;
+        locked = false;
+        render();
+        toast.hidden = false;
+        schedule(function () { toast.hidden = true; }, 2600);
+      });
+      send.addEventListener("click", sendDraft);
+      input.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          sendDraft();
+        }
+      });
+      reset.addEventListener("click", function () {
+        clear();
+        locked = true;
+        input.value = "";
+        render();
+        scroll.scrollTop = 0;
+      });
+      function render() {
+        notice.hidden = !locked;
+        input.disabled = locked;
+        send.disabled = locked;
+        attach.disabled = locked;
+        pill.classList.toggle("disabled", locked);
+        input.setAttribute("placeholder", locked ? t("bPlaceholderLocked") : t("inputAria"));
+        input.setAttribute("aria-label", t("inputAria"));
+        setText(chip, locked ? "bChipLocked" : "bChipUnlocked");
+        setText(reset, "reset");
+        items.forEach(paintOutgoing);
+      }
+      onRender(render);
+    })();
+
+    /* C2 */
+    (function () {
+      var formView = $("cFormView"), successView = $("cSuccessView"), input = $("cInput"), send = $("cSend"), sendLabel = $("cSendLabel"), error = $("cError"), successText = $("cSuccessText"), toggle = $("cToggle"), reset = $("cReset"), chip = $("cChip");
+      if (!formView) return;
+      var blocked = true, view = "form", busy = false, hasError = false, sentText = "", timers = [];
+      function schedule(fn, ms) { var id = setTimeout(fn, ms); timers.push(id); return id; }
+      function clear() { timers.forEach(clearTimeout); timers = []; }
+      function attempt() {
+        if (busy || view !== "form") return;
+        var text = input.value.trim();
+        if (!text) return;
+        busy = true;
+        hasError = false;
+        render();
+        schedule(function () {
+          busy = false;
+          if (blocked) {
+            hasError = true;
+            render();
+            error.classList.remove("pulse");
+            void error.offsetWidth;
+            error.classList.add("pulse");
+          } else {
+            hasError = false;
+            sentText = text;
+            view = "success";
+            render();
+          }
+        }, 650);
+      }
+      send.addEventListener("click", attempt);
+      input.addEventListener("input", function () {
+        hasError = false;
+        input.dataset.pristine = "0";
+        render();
+      });
+      input.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" && !ev.isComposing) {
+          ev.preventDefault();
+          attempt();
+        }
+      });
+      toggle.addEventListener("click", function () {
+        blocked = !blocked;
+        render();
+      });
+      reset.addEventListener("click", function () {
+        clear();
+        blocked = true;
+        view = "form";
+        busy = false;
+        hasError = false;
+        sentText = "";
+        input.dataset.pristine = "1";
+        input.value = t("cDraft");
+        error.classList.remove("pulse");
+        render();
+      });
+      function render() {
+        formView.hidden = view !== "form";
+        successView.hidden = view !== "success";
+        error.hidden = !(hasError && view === "form");
+        input.setAttribute("aria-invalid", hasError ? "true" : "false");
+        if (input.dataset.pristine !== "0") input.value = t("cDraft");
+        input.setAttribute("placeholder", t("cMessagePh"));
+        setText(sendLabel, busy ? "cSending" : "cSendRequest");
+        send.disabled = busy;
+        successText.textContent = sentText || t("cDraft");
+        setText(chip, blocked ? "cStateBlocked" : "cStateUnblocked");
+        setText(toggle, blocked ? "cToggleToUnblock" : "cToggleToBlock");
+        setText(reset, "reset");
+      }
+      input.dataset.pristine = "1";
+      onRender(render);
+    })();
+
+    /* D1 */
+    (function () {
+      var rows = Array.prototype.slice.call(document.querySelectorAll(".blocked-row[data-address]"));
+      var empty = $("dEmpty"), toast = $("dToast"), chip = $("dChip"), reset = $("dReset");
+      if (!rows.length) return;
+      var busyRow = null, timers = [];
+      function schedule(fn, ms) { var id = setTimeout(fn, ms); timers.push(id); return id; }
+      function clear() { timers.forEach(clearTimeout); timers = []; }
+      function rowButton(row) { return row.querySelector("button"); }
+      function unblock(row) {
+        if (busyRow || row.hidden) return;
+        busyRow = row;
+        render();
+        schedule(function () {
+          row.hidden = true;
+          busyRow = null;
+          render();
+          toast.hidden = false;
+          schedule(function () { toast.hidden = true; }, 2600);
+        }, 550);
+      }
+      rows.forEach(function (row) {
+        var btn = rowButton(row);
+        btn.addEventListener("click", function () { unblock(row); });
+      });
+      reset.addEventListener("click", function () {
+        clear();
+        busyRow = null;
+        toast.hidden = true;
+        rows.forEach(function (r) { r.hidden = false; });
+        render();
+      });
+      function render() {
+        rows.forEach(function (row) {
+          var btn = rowButton(row);
+          var busy = busyRow === row;
+          var disabled = busyRow !== null;
+          btn.disabled = disabled;
+          var rowName = row.getAttribute(lang() === "en" ? "data-name-en" : "data-name-zh");
+          var rowAddr = row.getAttribute("data-address");
+          var verb = t(busy ? "dUnblockingAria" : "dUnblockAria");
+          btn.setAttribute("aria-label", lang() === "en" ? verb + " " + rowName + ", " + rowAddr : verb + "，" + rowName + " " + rowAddr);
+          var spans = btn.querySelectorAll("span.zh, span.en");
+          for (var i = 0; i < spans.length; i++) {
+            spans[i].textContent = spans[i].classList.contains("zh") ? T.zh[busy ? "dUnblocking" : "dUnblock"] : T.en[busy ? "dUnblocking" : "dUnblock"];
+          }
+        });
+        var anyVisible = rows.some(function (r) { return !r.hidden; });
+        empty.hidden = anyVisible;
+        setText(chip, "dChip");
+        setText(reset, "dReset");
+      }
+      onRender(render);
+    })();
+
+    /* E1 */
+    (function () {
+      var card = $("eCard"), empty = $("eEmpty"), toast = $("eToast");
+      var rejectDialog = $("eRejectDialog"), blockDialog = $("eBlockDialog");
+      var rejectConfirm = $("eRejectConfirm"), rejectConfirmLabel = $("eRejectConfirmLabel"), rejectCancel = $("eRejectCancel"), cardReject = $("eCardReject");
+      var blockConfirm = $("eBlockConfirm"), blockConfirmLabel = $("eBlockConfirmLabel"), blockCancel = $("eBlockCancel");
+      var openReject = $("eOpenReject"), openBlock = $("eOpenBlock"), reset = $("eReset"), chip = $("eChip");
+      if (!card) return;
+      var dialog = "reject", removed = false, busy = null, timers = [], lastTrigger = openReject;
+      function schedule(fn, ms) { var id = setTimeout(fn, ms); timers.push(id); return id; }
+      function clear() { timers.forEach(clearTimeout); timers = []; }
+      function focusEl(el) {
+        if (!el) return;
+        try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+      }
+      function focusCancel() {
+        focusEl(dialog === "reject" ? rejectCancel : dialog === "block" ? blockCancel : null);
+      }
+      function refocusTrigger() {
+        if (lastTrigger && document.contains(lastTrigger) && !lastTrigger.hidden && lastTrigger.offsetParent !== null) focusEl(lastTrigger);
+      }
+      function openDialog(kind, trigger) {
+        if (removed || busy) return;
+        dialog = kind;
+        if (trigger) lastTrigger = trigger;
+        render();
+        focusCancel();
+      }
+      function closeDialog() {
+        if (busy) return;
+        dialog = null;
+        render();
+        refocusTrigger();
+      }
+      function focusableButtons(wrap) {
+        return Array.prototype.slice.call(wrap.querySelectorAll("button")).filter(function (b) { return !b.disabled && b.offsetParent !== null; });
+      }
+      function trapKey(ev, wrap) {
+        if (ev.key === "Escape" || ev.key === "Esc") {
+          ev.preventDefault();
+          closeDialog();
+          return;
+        }
+        if (ev.key !== "Tab") return;
+        var btns = focusableButtons(wrap);
+        if (!btns.length) return;
+        var first = btns[0], last = btns[btns.length - 1];
+        var active = document.activeElement;
+        if (ev.shiftKey) {
+          if (active === first || !wrap.contains(active)) { ev.preventDefault(); last.focus(); }
+        } else if (active === last || !wrap.contains(active)) {
+          ev.preventDefault(); first.focus();
+        }
+      }
+      function showToast(key) {
+        toast.setAttribute("data-t", key);
+        toast.textContent = t(key);
+        toast.hidden = false;
+        schedule(function () { toast.hidden = true; }, 2700);
+      }
+      function confirmReject() {
+        if (busy || removed) return;
+        busy = "reject";
+        render();
+        focusCancel();
+        schedule(function () {
+          busy = null;
+          dialog = null;
+          removed = true;
+          render();
+          showToast("eRejectedToast");
+        }, 600);
+      }
+      function confirmBlock() {
+        if (busy || removed) return;
+        busy = "block";
+        render();
+        focusCancel();
+        schedule(function () {
+          busy = null;
+          dialog = null;
+          removed = true;
+          render();
+          showToast("eBlockedToast");
+        }, 600);
+      }
+      cardReject.addEventListener("click", function () { openDialog("reject", cardReject); });
+      rejectCancel.addEventListener("click", closeDialog);
+      blockCancel.addEventListener("click", closeDialog);
+      rejectConfirm.addEventListener("click", confirmReject);
+      blockConfirm.addEventListener("click", confirmBlock);
+      openReject.addEventListener("click", function () { openDialog("reject", openReject); });
+      openBlock.addEventListener("click", function () { openDialog("block", openBlock); });
+      rejectDialog.addEventListener("keydown", function (ev) { trapKey(ev, rejectDialog); });
+      blockDialog.addEventListener("keydown", function (ev) { trapKey(ev, blockDialog); });
+      reset.addEventListener("click", function () {
+        clear();
+        busy = null;
+        removed = false;
+        dialog = "reject";
+        lastTrigger = openReject;
+        toast.hidden = true;
+        render();
+        focusCancel();
+      });
+      function render() {
+        card.hidden = removed;
+        empty.hidden = !removed;
+        rejectDialog.hidden = dialog !== "reject";
+        blockDialog.hidden = dialog !== "block";
+        rejectConfirm.disabled = busy !== null;
+        rejectCancel.disabled = false;
+        blockConfirm.disabled = busy !== null;
+        blockCancel.disabled = false;
+        setText(rejectConfirmLabel, busy === "reject" ? "eRejectBusy" : "eRejectConfirm");
+        setText(blockConfirmLabel, busy === "block" ? "eBlockBusy" : "eBlockConfirm");
+        setText(openReject, "eOpenReject");
+        setText(openBlock, "eOpenBlock");
+        setText(reset, "eReset");
+        setText(chip, "eChip");
+        if (!toast.hidden) {
+          var k = toast.getAttribute("data-t");
+          if (k) toast.textContent = t(k);
+        }
+      }
+      onRender(render);
+      focusCancel();
+    })();
+
+    /* Toolbar */
+    $("themeDark").addEventListener("click", function () { setTheme("dark"); });
+    $("themeLight").addEventListener("click", function () { setTheme("light"); });
+    $("langZh").addEventListener("click", function () { setLang("zh"); });
+    $("langEn").addEventListener("click", function () { setLang("en"); });
+    $("motionNormal").addEventListener("click", function () { setMotion("normal"); });
+    $("motionReduced").addEventListener("click", function () { setMotion("reduced"); });
+
+    var params = new URLSearchParams(window.location.search);
+    if (params.get("theme") === "light") setTheme("light");
+    if (params.get("motion") === "reduced") setMotion("reduced");
+    syncA11y();
+    syncI18n();
+    renderAll();
+    if (params.get("lang") === "en") setLang("en"); else setLang("zh");
+  })();
+</script>
+</body>
+</html>

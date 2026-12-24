@@ -374,6 +374,7 @@ export function ChatScreen({
   const pendingSendTimer = useRef<number | null>(null);
   const pendingCompositionValue = useRef("");
   const committedSendText = useRef<string | null>(null);
+  const restoreComposerFocusRef = useRef(false);
   const acked = useRef(new Set<string>());
   // The list and its tab badge keep their own mount-only reads; one
   // notification per mount is enough to make them refetch after this thread
@@ -401,6 +402,7 @@ export function ChatScreen({
   // Latest lock gate from the shell; false means no core read may land.
   const vaultInteractiveRef = useRef(vaultInteractive);
   vaultInteractiveRef.current = vaultInteractive;
+  const lockedRef = useRef(false);
   const previousVaultInteractive = useRef(vaultInteractive);
   const lockEpochRef = useRef(0);
   // Message/media ids tombstoned by `messages-expired` this session: late
@@ -2104,9 +2106,33 @@ export function ChatScreen({
 
   useEffect(() => {
     mounted.current = true;
+    const cancelFocusRestore = (event: Event) => {
+      if (
+        event.type === "pointerdown" &&
+        event.target instanceof Element &&
+        event.target.closest(".send")
+      ) {
+        return;
+      }
+      restoreComposerFocusRef.current = false;
+    };
+    document.addEventListener("pointerdown", cancelFocusRestore, true);
+    document.addEventListener("touchmove", cancelFocusRestore, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener("wheel", cancelFocusRestore, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener("focusin", cancelFocusRestore, true);
     return () => {
       mounted.current = false;
       clearPendingSend();
+      document.removeEventListener("pointerdown", cancelFocusRestore, true);
+      document.removeEventListener("touchmove", cancelFocusRestore, true);
+      document.removeEventListener("wheel", cancelFocusRestore, true);
+      document.removeEventListener("focusin", cancelFocusRestore, true);
     };
   }, []);
 
@@ -3073,6 +3099,7 @@ export function ChatScreen({
   const effectiveRelation = peerBlocked === true ? "blocked" : relation;
   const notice = chatNoticeState(effectiveRelation, requestExpired);
   const locked = composerLocked(effectiveRelation, requestExpired);
+  lockedRef.current = locked;
   const draftState = composerTextState(textByteLength(draft));
   const overLimit = draftState === "over";
   // The composer styles members-only media with a dashed outline + brass dot;
@@ -3088,10 +3115,36 @@ export function ChatScreen({
   function clearPendingSend() {
     pendingSend.current = false;
     pendingCompositionValue.current = "";
+    restoreComposerFocusRef.current = false;
     if (pendingSendTimer.current !== null) {
       window.clearTimeout(pendingSendTimer.current);
       pendingSendTimer.current = null;
     }
+  }
+
+  function restoreComposerFocusIfRequested() {
+    if (!restoreComposerFocusRef.current) {
+      return;
+    }
+    restoreComposerFocusRef.current = false;
+    if (
+      !mounted.current ||
+      lockedRef.current ||
+      !vaultInteractiveRef.current ||
+      !surfaceActiveRef.current ||
+      !appActive.current
+    ) {
+      return;
+    }
+    const element = draftRef.current;
+    if (!element || !element.isConnected || element.disabled) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== element) {
+      return;
+    }
+    element.focus({ preventScroll: true });
   }
 
   function armPendingSend(initialValue: string) {
@@ -3101,19 +3154,25 @@ export function ChatScreen({
     pendingSendTimer.current = window.setTimeout(() => {
       pendingSendTimer.current = null;
       const initial = pendingCompositionValue.current;
+      const restoreFocus = restoreComposerFocusRef.current;
       if (!takePendingSend()) {
         return;
+      }
+      if (restoreFocus) {
+        restoreComposerFocusRef.current = true;
       }
       // Fail closed: only send when blur replaced the marked value with
       // committed text (compositionend was merely lost). An unchanged DOM
       // value means composition is still uncommitted: never send raw pinyin.
       const current = draftRef.current?.value ?? "";
       if (!current.trim() || current === initial) {
+        restoreComposerFocusIfRequested();
         return;
       }
       setDraft(current);
       committedSendText.current = current;
       send();
+      restoreComposerFocusIfRequested();
     }, PENDING_SEND_COMMIT_TIMEOUT_MS);
   }
 
@@ -3173,6 +3232,7 @@ export function ChatScreen({
         return;
       }
       armPendingSend(element.value);
+      restoreComposerFocusRef.current = true;
       element.blur();
       return;
     }
@@ -4175,13 +4235,18 @@ export function ChatScreen({
                 }}
                 onCompositionEnd={(event) => {
                   composingRef.current = false;
+                  const restoreFocus = restoreComposerFocusRef.current;
                   if (!takePendingSend()) {
                     return;
+                  }
+                  if (restoreFocus) {
+                    restoreComposerFocusRef.current = true;
                   }
                   const committed = event.currentTarget.value;
                   setDraft(committed);
                   committedSendText.current = committed;
                   send();
+                  restoreComposerFocusIfRequested();
                 }}
                 onBlur={() => {
                   // A compositionend lost to focus changes must not strand the flag.
