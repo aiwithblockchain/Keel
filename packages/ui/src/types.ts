@@ -6,6 +6,7 @@ import type {
   AddressValidateResponse,
   AppAccountTokenResponse,
   AppStoreVerifyRequest,
+  BlockListRequest,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -222,8 +223,8 @@ export interface VaultCoreClient extends CoreClient {
     request: AddressValidateRequest,
   ): Promise<AddressValidateResponse>;
 
-  /** ST-05 blocked accounts; `blockAdd` has no UI entry yet. */
-  blockList(): Promise<BlockListResponse>;
+  /** ST-05 blocked accounts; `localOnly` reads the offline local cache. */
+  blockList(request?: BlockListRequest): Promise<BlockListResponse>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockAdd?(request: BlockRequest): Promise<BlockedAddress>;
 

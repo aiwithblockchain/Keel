@@ -217,9 +217,38 @@ const defaultAppStateEvents: AppStateEvents = {
  * permission and the permission center read the same native source (the shell
  * commands); deep links are still not wired.
  */
+export interface IosAppBadgeAuthority {
+  generation: number;
+  armed: boolean;
+}
+
+export interface IosPlatformAdapter extends PlatformAdapter {
+  getAppBadgeGeneration(): number | null;
+  setAppBadgeForGeneration(count: number, generation: number): void;
+  subscribeAppBadgeAuthority(
+    listener: (state: IosAppBadgeAuthority) => void,
+  ): () => void;
+}
+
+function parseAppBadgeAuthority(raw: unknown): IosAppBadgeAuthority | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const record = raw as { generation?: unknown; armed?: unknown };
+  if (
+    typeof record.generation !== "number" ||
+    !Number.isSafeInteger(record.generation) ||
+    record.generation <= 0 ||
+    typeof record.armed !== "boolean"
+  ) {
+    return null;
+  }
+  return { generation: record.generation, armed: record.armed };
+}
+
 export function createIosPlatform(
   appStateEvents: AppStateEvents = defaultAppStateEvents,
-): PlatformAdapter {
+): IosPlatformAdapter {
   const appStateListeners = new Set<(state: AppState) => void>();
   // Fail closed until the native lifecycle watch reports an authoritative
   // signal: initial state is background, and `document.visibilityState` is
@@ -240,6 +269,50 @@ export function createIosPlatform(
   // not exist yet when the first post fires (late-attached scene or reload);
   // resend it on foreground activation and on every later call.
   let lastSystemBarsStyle: SystemBarStyle | null = null;
+
+  const nativeGlobals = globalThis as typeof globalThis & {
+    __keelAppBadgeAuthority?: unknown;
+    __keelAppBadgeAuthorityChange?: (state: unknown) => void;
+  };
+  const appBadgeAuthorityListeners = new Set<
+    (state: IosAppBadgeAuthority) => void
+  >();
+  let appBadgeAuthority =
+    parseAppBadgeAuthority(nativeGlobals.__keelAppBadgeAuthority);
+  const notifyAppBadgeAuthority = (raw: unknown) => {
+    const parsed = parseAppBadgeAuthority(raw);
+    if (parsed === null) {
+      // Defensive fail-closed: a malformed native payload must not leave a
+      // previously armed generation usable through setAppBadge/getAppBadgeGeneration.
+      appBadgeAuthority = null;
+      return;
+    }
+    appBadgeAuthority = parsed;
+    for (const listener of [...appBadgeAuthorityListeners]) {
+      listener(parsed);
+    }
+  };
+  nativeGlobals.__keelAppBadgeAuthorityChange = notifyAppBadgeAuthority;
+
+  const postAppBadgeCount = (count: number, generation: number) => {
+    try {
+      const handler = (
+        globalThis as {
+          webkit?: {
+            messageHandlers?: Record<
+              string,
+              { postMessage?: (body: unknown) => void }
+            >;
+          };
+        }
+      ).webkit?.messageHandlers?.keelAppBadge;
+      if (handler && typeof handler.postMessage === "function") {
+        handler.postMessage({ count, generation });
+      }
+    } catch {
+      // Best effort: home-screen badge sync is fire-and-forget.
+    }
+  };
 
   const postSystemBarsStyle = (style: SystemBarStyle) => {
     try {
@@ -263,8 +336,12 @@ export function createIosPlatform(
 
   const notifyAppState = (state: AppState) => {
     appState = state;
-    if (state === "active" && lastSystemBarsStyle !== null) {
-      postSystemBarsStyle(lastSystemBarsStyle);
+    if (state === "active") {
+      if (lastSystemBarsStyle !== null) {
+        postSystemBarsStyle(lastSystemBarsStyle);
+      }
+      // Never resend a cached badge count on foreground: calibration is
+      // authoritative-only and driven by AppTabs' generation capture.
     }
     for (const listener of [...appStateListeners]) {
       listener(state);
@@ -464,6 +541,41 @@ export function createIosPlatform(
       // no-op, and failures must never break the theme flow.
       lastSystemBarsStyle = { dark: style.dark === true };
       postSystemBarsStyle(lastSystemBarsStyle);
+    },
+    getAppBadgeGeneration() {
+      return appBadgeAuthority !== null && appBadgeAuthority.armed
+        ? appBadgeAuthority.generation
+        : null;
+    },
+    setAppBadgeForGeneration(count: number, generation: number) {
+      // Native is the sole generation authority; a stale generation is still
+      // posted so native can reject it after a reset/arm cycle.
+      if (!Number.isSafeInteger(count) || count < 0) {
+        return;
+      }
+      if (!Number.isSafeInteger(generation) || generation <= 0) {
+        return;
+      }
+      postAppBadgeCount(count, generation);
+    },
+    subscribeAppBadgeAuthority(listener) {
+      appBadgeAuthorityListeners.add(listener);
+      return () => {
+        appBadgeAuthorityListeners.delete(listener);
+      };
+    },
+    setAppBadge(count: number) {
+      // Same fire-and-forget handler pattern as system bars. The raw
+      // nonnegative integer is validated here and in native, never capped.
+      // Without an armed native generation this fails closed and waits for
+      // the authority event to trigger a fresh calibration.
+      if (!Number.isSafeInteger(count) || count < 0) {
+        return;
+      }
+      if (appBadgeAuthority === null || !appBadgeAuthority.armed) {
+        return;
+      }
+      postAppBadgeCount(count, appBadgeAuthority.generation);
     },
     async setEdgeSwipeBackEnabled(enabled: boolean) {
       // D36: the shared UI decides when the system left-edge back gesture is

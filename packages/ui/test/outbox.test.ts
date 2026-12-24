@@ -296,6 +296,40 @@ test("failures use per-kind copy and offer Retry", () => {
   assert.equal(expired.retryable, true);
 });
 
+test("BLOCKED failures use the short not-delivered copy for every kind", () => {
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const copy = STRINGS[locale].chat;
+    for (const kind of kinds) {
+      const model = outboxBubbleModel(
+        outboxItem({
+          to: "kl1a",
+          kind,
+          state: "failed",
+          errorCode: "BLOCKED",
+        }),
+        copy,
+      );
+      assert.deepEqual(model, {
+        label: copy.failed,
+        status: "failed",
+        retryable: true,
+      });
+      assert.doesNotMatch(
+        model.label,
+        /blocked|block|拉黑|拒绝/i,
+      );
+    }
+  }
+  // The generic fallback used by attachment errors stays a short copy, never
+  // the server message or a long blocked sentence.
+  const en = STRINGS.en.chat;
+  assert.equal(mediaFailureCopy("BLOCKED", en.attachFailed, en), en.attachFailed);
+  assert.equal(
+    mediaFailureCopy("NETWORK", en.mediaSendFailed, en),
+    en.mediaSendFailed,
+  );
+});
+
 test("image failures map size and format codes to dedicated copy", () => {
   const en = STRINGS.en.chat;
   const zh = STRINGS["zh-Hans"].chat;
@@ -367,7 +401,15 @@ test("ChatScreen wires dedicated media copy at attach and draft errors", () => {
   );
   assert.match(
     chatScreen,
-    /mediaFlow\.phase === "failed" \? \(\s*<p className="lock-error" role="alert">\s*\{mediaFailureCopy\(mediaFlow\.code, t\.chat\.attachFailed, t\.chat\)\}/,
+    /const mediaFlowFailure =\s*mediaFlow\.phase === "failed" && mediaFlow\.code !== "BLOCKED"\s*\? mediaFailureCopy\(mediaFlow\.code, t\.chat\.attachFailed, t\.chat\)\s*: "";/,
+  );
+  assert.match(
+    chatScreen,
+    /const activeSendAlert = genericAlert \|\| blockedAlertText \|\| "";/,
+  );
+  assert.match(
+    chatScreen,
+    /\{activeSendAlert \? \(\s*<p\s+className="lock-error chat-send-error"\s+role="alert"\s+aria-live="assertive"\s*>\s*\{activeSendAlert\}\s*<\/p>\s*\) : null\}/,
   );
 });
 

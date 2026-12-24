@@ -1,26 +1,32 @@
 /**
- * 消息请求与拉黑（冻结稿 §1/§3.1，requirements §2.4.4）。
+ * 消息请求与拉黑（v13 重设计，2026-12-24）。
  *
- * 权威状态全部在 D1：
- * - `requests`：`(from_address, to_address)` 单向请求；接受后 `state='accepted'`。
- *   首条陌生消息进入请求队列，`message_id` 指向 `messages` 行；拒绝/过期删除。
- * - `blocks`：`(blocker, blocked)` 本地黑名单；拒绝即拉黑；解除后 24h 冷却只约束
- *   被拉黑方（blocked）向解除方发起请求，解除方主动发消息不受限。
+ * 权威状态全部在 D1，基础关系与拉黑叠加层互不覆盖：
+ * - `requests`：`(from_address, to_address)` 单向请求；`requested` / `accepted`。
+ *   block/reject 仅删除 pending（`requested`）请求与消息；`accepted` 永不因 block/unblock 删除。
+ * - `blocks`：`(blocker, blocked)` 有序对；`unblocked_at IS NULL` 为 active，任一方向 active
+ *   即整对 blocked。`cooldown_until` 为废弃惰性列，新写入恒为 NULL，不再参与任何逻辑。
  *
- * 幂等与错误面按冻结稿 §3.1：重复 accept/block/unblock 返回原时间戳；
- * 对已接受会话 reject → 409；不存在/已拉黑/无待处理 → 404（不区分原因）；
- * block 不做地址存在性校验（200）；block/accept/reject 自己 → 400。
+ * 幂等与错误面：重复 block 返回原 blockedAt 且 0 副作用；解除后重 block 取新值；
+ * 重复 unblock 返回原 unblockedAt，未拉黑返回 `{}`；accepted 存在时 reject 恒 409
+ * （即使本方已有 active block）；无 accepted 且本方 active → 200 原 blockedAt；
+ * 无 accepted/inbound pending/active → 404；block 不做地址存在性校验（200）。
  */
 import { parseAddress } from "./address";
 import type { AccessContext } from "./auth";
 import {
   RELATIONS_RATE_LIMIT,
   RATE_LIMIT_WINDOW_MS,
-  UNBLOCK_COOLDOWN_MS,
   requestTtlSeconds,
 } from "./config";
 import type { Env } from "./config";
-import { conflict, invalidRequest, notFound, unauthorized } from "./errors";
+import {
+  blocked,
+  conflict,
+  invalidRequest,
+  notFound,
+  unauthorized,
+} from "./errors";
 import { jsonResponse } from "./http";
 import { clientIp, enforceRateLimit } from "./ratelimit";
 import { pushReceiptChange, pushRelationChange, pushRequestChange } from "./push";
@@ -133,7 +139,6 @@ export interface BlockRow {
   blocked: string;
   blocked_at: number;
   unblocked_at: number | null;
-  cooldown_until: number | null;
 }
 
 export interface RequestRow {
@@ -157,20 +162,47 @@ function parsePeer(raw: string, self: string): string {
   return parsed.address;
 }
 
+/** 任一方向存在 active block 即整对 blocked（不返回方向）。 */
+export async function isPairBlocked(
+  env: Env,
+  a: string,
+  b: string,
+): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT 1 AS found FROM blocks
+      WHERE ((blocker = ? AND blocked = ?) OR (blocker = ? AND blocked = ?))
+        AND unblocked_at IS NULL
+      LIMIT 1`,
+  )
+    .bind(a, b, b, a)
+    .first<{ found: number }>();
+  return row !== null;
+}
+
+export async function assertPairNotBlocked(
+  env: Env,
+  a: string,
+  b: string,
+): Promise<void> {
+  if (await isPairBlocked(env, a, b)) {
+    throw blocked();
+  }
+}
+
 async function activeBlock(
   env: Env,
   a: string,
   b: string,
-): Promise<BlockRow | null> {
+): Promise<{ blocked_at: number } | null> {
   const row = await env.DB.prepare(
-    `SELECT blocker, blocked, blocked_at, unblocked_at, cooldown_until
+    `SELECT blocked_at
        FROM blocks
       WHERE ((blocker = ? AND blocked = ?) OR (blocker = ? AND blocked = ?))
         AND unblocked_at IS NULL
       LIMIT 1`,
   )
     .bind(a, b, b, a)
-    .first<BlockRow>();
+    .first<{ blocked_at: number }>();
   return row ?? null;
 }
 
@@ -264,15 +296,14 @@ async function expireRequest(
 }
 
 export interface SendGate {
-  blocked: boolean;
-  cooldown: boolean;
   accepted: boolean;
   pendingOutbound: boolean;
   pendingInbound: boolean;
 }
 
 /**
- * 发送前的关系门禁：拉黑、解除冷却、已接受、未处理请求。
+ * 发送前的关系门禁：已接受、未处理请求（无冷却）。
+ * active block 由调用方在收件人存在性后、收件人入站限流前用 `assertPairNotBlocked` 检查。
  * 过期请求在此读时清理（消息一并删除）。
  */
 export async function evaluateSendGate(
@@ -281,30 +312,6 @@ export async function evaluateSendGate(
   recipient: string,
   now: number,
 ): Promise<SendGate> {
-  const blocks = await env.DB.prepare(
-    `SELECT blocker, blocked, blocked_at, unblocked_at, cooldown_until
-       FROM blocks
-      WHERE (blocker = ? AND blocked = ?) OR (blocker = ? AND blocked = ?)`,
-  )
-    .bind(sender, recipient, recipient, sender)
-    .all<BlockRow>();
-
-  let blocked = false;
-  let cooldown = false;
-  for (const row of blocks.results) {
-    if (row.unblocked_at === null) {
-      blocked = true;
-    } else if (
-      row.cooldown_until !== null &&
-      row.cooldown_until > now &&
-      // 冷却非对称：只限制被拉黑方（sender）向解除方（recipient）发起请求。
-      row.blocker === recipient &&
-      row.blocked === sender
-    ) {
-      cooldown = true;
-    }
-  }
-
   const requests = await env.DB.prepare(
     `SELECT from_address, to_address, message_id, state, created_at, expires_at, accepted_at
        FROM requests
@@ -329,7 +336,7 @@ export async function evaluateSendGate(
     }
   }
 
-  return { blocked, cooldown, accepted, pendingOutbound, pendingInbound };
+  return { accepted, pendingOutbound, pendingInbound };
 }
 
 /** 插入请求行：消息必须已在同一批写入；并发抢同一对时只保留一条。 */
@@ -442,13 +449,13 @@ function deletePendingRequestMessagesStatement(
 interface RelationshipsDeleteOptions {
   /** 可选 peer 守卫：reject/block 传入本对另一方地址（PEER_BLOCK_GUARD）。 */
   peerAddress?: string;
-  /** 不删除 accepted 行（reject 防并发 accept 误删；block/unblock 仍需整对重置）。 */
+  /** 不删除 accepted 行（reject 防并发 accept 误删；block 保留 accepted 只清非 accepted）。 */
   protectAccepted?: boolean;
   /** reject 并发 CAS：只有本对不存在 accepted 关系时才删除。 */
   requireNoAccepted?: boolean;
 }
 
-/** 删除两个方向上所有关系行（关系重置）；reject 可收敛为仅删非 accepted 行。 */
+/** 删除两个方向上非 accepted 关系行（block/reject）；unblock 不调用本函数。 */
 function deleteRelationshipsStatement(
   env: Env,
   a: string,
@@ -514,12 +521,14 @@ function rejectReceiptStatement(
 }
 
 /**
- * reject 同批清除待处理请求的 expired 回执：双端守卫且无 accepted 关系才写入。
+ * reject 同批清除待处理请求的中性 `undelivered` 回执（历史函数名保留）：
+ * 双端守卫且无 accepted 关系才写入；`RETURNING sender, id` 只返回本次实际插入行，
+ * 供调用方逐行向对应 sender 推送（含双向 pending，不覆盖 delivered/终态）。
  *
  * 写入前置约束：`PEER_BLOCK_GUARD` 只检查删除任务、不要求 peer 账号行存在
  * （block 语义允许任意地址），故此处显式要求消息双方 `m.sender`/`m.recipient`
  * 的 accounts 行都存在，且双方均无 pending/running 删除任务；任一不满足时
- * 该 INSERT 0 行，不写 expired 回执。
+ * 该 INSERT 0 行，不写回执。
  */
 function rejectExpiredPendingPairReceiptsStatement(
   env: Env,
@@ -529,7 +538,7 @@ function rejectExpiredPendingPairReceiptsStatement(
 ): D1PreparedStatement {
   return env.DB.prepare(
     `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
-     SELECT m.sender, m.id, 'expired', ?, ?
+     SELECT m.sender, m.id, 'undelivered', ?, ?
        FROM messages m
        JOIN requests r
          ON r.state = 'requested'
@@ -547,7 +556,8 @@ function rejectExpiredPendingPairReceiptsStatement(
                WHERE d.status IN ('pending', 'running')
                  AND d.address IN (m.sender, m.recipient)
             )
-     ON CONFLICT(sender, id) DO NOTHING`,
+     ON CONFLICT(sender, id) DO NOTHING
+     RETURNING sender, id`,
   ).bind(
     now,
     now + RECEIPT_RETAIN_MS,
@@ -563,6 +573,25 @@ function rejectExpiredPendingPairReceiptsStatement(
     peer,
     actor,
   );
+}
+
+interface ReceiptRow {
+  sender: string;
+  id: string;
+}
+
+/** 仅对实际插入的 undelivered 回执行逐条推送（幂等去重；不暴露拉黑原因）。 */
+async function pushUndeliveredReceipts(
+  env: Env,
+  rows: ReadonlyArray<ReceiptRow>,
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const key = `${row.sender}\u0000${row.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    await pushReceiptChange(env, row.sender, row.id, "undelivered");
+  }
 }
 
 export async function handleListRequests(
@@ -614,7 +643,7 @@ interface RelationRow {
   rejected_at: number | null;
 }
 
-/** 同一 peer 最多一行结果：accepted > rejected > requestedIn > requestedOut。 */
+/** 同一 peer 最多一行结果：accepted > requestedIn > requestedOut > rejected。 */
 function toRelation(
   peer: string,
   rows: RelationRow[],
@@ -627,6 +656,18 @@ function toRelation(
       updatedAt: accepted.accepted_at ?? accepted.created_at,
     };
   }
+  const inbound = rows.find(
+    (row) => row.direction === "in" && row.state === "requested",
+  );
+  if (inbound !== undefined) {
+    return { peer, state: "requestedIn", updatedAt: inbound.created_at };
+  }
+  const outbound = rows.find(
+    (row) => row.direction === "out" && row.state === "requested",
+  );
+  if (outbound !== undefined) {
+    return { peer, state: "requestedOut", updatedAt: outbound.created_at };
+  }
   const rejected = rows.find((row) => row.state === "rejected");
   if (rejected !== undefined) {
     return {
@@ -635,24 +676,15 @@ function toRelation(
       updatedAt: rejected.rejected_at ?? rejected.created_at,
     };
   }
-  const inbound = rows.find((row) => row.direction === "in");
-  if (inbound !== undefined) {
-    return { peer, state: "requestedIn", updatedAt: inbound.created_at };
-  }
-  return {
-    peer,
-    state: "requestedOut",
-    updatedAt: rows[0]?.created_at ?? 0,
-  };
+  return { peer, state: "rejected", updatedAt: 0 };
 }
 
 /**
  * `GET /v1/relations`（契约 §10）：关系列表，keyset 分页按 peer 升序。
  *
- * 只读 `requests` 单向行并按 peer 合并：accepted 行只存在于原请求方向，
- * `requested` 行按 in/out 区分待处理方向；过期 pending 不出现（不在此惰性删除）。
- * `rejected` 仅兼容历史行——当前 reject 走「拉黑 + 删行」，不会落库。
- * block 已删双向关系行，此处的 blocks 过滤只是兜底，保证拉黑方不可见。
+ * 只读 `requests` 基础关系行并按 peer 合并：accepted 行在 active block 期间仍返回；
+ * `requested` 行按 in/out 区分待处理方向（block/reject 已删除 pending）；过期 pending 不出现
+ * （不在此惰性删除）。`rejected` 仅兼容历史行。服务端不再按 active block 过滤。
  */
 export async function handleListRelations(
   request: Request,
@@ -710,12 +742,6 @@ export async function handleListRelations(
             ) AS rp
       WHERE rp.peer > ?
         AND (rp.state <> 'requested' OR rp.expires_at > ?)
-        AND NOT EXISTS (
-              SELECT 1 FROM blocks b
-               WHERE ((b.blocker = rp.peer AND b.blocked = ?)
-                   OR (b.blocker = ? AND b.blocked = rp.peer))
-                 AND b.unblocked_at IS NULL
-            )
       ORDER BY rp.peer ASC
       LIMIT ?`,
   )
@@ -724,8 +750,6 @@ export async function handleListRelations(
       auth.address,
       cursor,
       now,
-      auth.address,
-      auth.address,
       (limit + 1) * 2,
     )
     .all<RelationRow>();
@@ -788,6 +812,12 @@ export async function handleAcceptRequest(
               AND NOT EXISTS (
                     SELECT 1 FROM deletion_jobs
                      WHERE address = ? AND status IN ('pending', 'running')
+                  )
+              AND NOT EXISTS (
+                    SELECT 1 FROM blocks b
+                     WHERE ((b.blocker = ? AND b.blocked = ?)
+                         OR (b.blocker = ? AND b.blocked = ?))
+                       AND b.unblocked_at IS NULL
                   )`,
         ).bind(
           now,
@@ -797,6 +827,10 @@ export async function handleAcceptRequest(
           auth.address,
           peer,
           peer,
+          auth.address,
+          peer,
+          peer,
+          auth.address,
         ),
         receiptStatement(
           env,
@@ -805,6 +839,7 @@ export async function handleAcceptRequest(
           "delivered",
           now,
           auth.address,
+          { from: peer, to: auth.address, acceptedAt: now },
         ),
       ]);
       if ((results[0]?.meta.changes ?? 0) === 1) {
@@ -853,18 +888,20 @@ export async function handleRejectRequest(
   const peer = parsePeer(rawPeer, auth.address);
   const now = Date.now();
 
-  // 已拉黑再 reject：200，返回同一 blockedAt。
-  const mine = await env.DB.prepare(
-    `SELECT blocked_at, unblocked_at FROM blocks WHERE blocker = ? AND blocked = ?`,
-  )
-    .bind(auth.address, peer)
-    .first<{ blocked_at: number; unblocked_at: number | null }>();
-  if (mine !== null && mine.unblocked_at === null) {
-    return jsonResponse({ blockedAt: mine.blocked_at });
-  }
-
+  // v13：accepted 检查先于本方 active block 幂等返回（即使已有 active block 也 409）。
   if (await acceptedRelationshipExists(env, auth.address, peer)) {
     throw conflict("Relationship already accepted");
+  }
+
+  // 无 accepted 且本方已有 active block：200 返回原 blockedAt（0 副作用）。
+  const mine = await env.DB.prepare(
+    `SELECT blocked_at FROM blocks
+      WHERE blocker = ? AND blocked = ? AND unblocked_at IS NULL`,
+  )
+    .bind(auth.address, peer)
+    .first<{ blocked_at: number }>();
+  if (mine !== null) {
+    return jsonResponse({ blockedAt: mine.blocked_at });
   }
 
   const inbound = await env.DB.prepare(
@@ -881,7 +918,7 @@ export async function handleRejectRequest(
     throw notFound();
   }
 
-  // 拒绝 = 拉黑 + 删除本对全部待处理请求消息；回执先于删行写入（契约 §10）。
+  // 拒绝 = 拉黑 + 删除本对全部待处理请求消息；回执先于删行写入（中性 undelivered）。
   // 整批带 actor+peer 守卫与「本对无 accepted 关系」同批条件：并发 accept 在
   // 预检后提交时，本批 0 mutation，随后抛 409 而不是删掉刚 accepted 的关系。
   const results = await env.DB.batch([
@@ -894,12 +931,16 @@ export async function handleRejectRequest(
           AND ${PEER_BLOCK_GUARD}
           AND ${NO_ACCEPTED_RELATIONSHIP}
        ON CONFLICT(blocker, blocked) DO UPDATE SET
-         blocked_at = excluded.blocked_at,
+         blocked_at = CASE
+                        WHEN blocks.unblocked_at IS NULL THEN blocks.blocked_at
+                        ELSE excluded.blocked_at
+                      END,
          unblocked_at = NULL,
          cooldown_until = NULL
        WHERE ${ACTOR_WRITE_GUARD}
          AND ${PEER_BLOCK_GUARD}
-         AND ${NO_ACCEPTED_RELATIONSHIP}`,
+         AND ${NO_ACCEPTED_RELATIONSHIP}
+       RETURNING blocked_at`,
     ).bind(
       auth.address,
       peer,
@@ -936,17 +977,22 @@ export async function handleRejectRequest(
     await assertAddressWriteAllowed(env, auth.address);
     await assertPeerBlockAllowed(env, peer);
   }
-  const receiptInserted = (results[0]?.meta.changes ?? 0) === 1;
-
-  // 契约 §9：request 只发 pending 列表所有者（操作方本人），relation 只发操作方；
-  // 被拒方只收到 undelivered 回执（通用「未送达」，不暴露被拒绝）。
-  await pushRequestChange(env, auth.address, "rejected");
-  await pushRelationChange(env, auth.address, "blocked");
-  if (receiptInserted) {
-    await pushReceiptChange(env, peer, inbound.message_id, "undelivered");
+  const blockedAt =
+    (results[2]?.results?.[0] as { blocked_at?: number } | undefined)?.blocked_at ??
+    now;
+  const pairRows = (results[1]?.results ?? []) as ReceiptRow[];
+  const receiptRows: ReceiptRow[] = [...pairRows];
+  if ((results[0]?.meta.changes ?? 0) === 1) {
+    receiptRows.push({ sender: peer, id: inbound.message_id });
   }
 
-  return jsonResponse({ blockedAt: now });
+  // 契约 §9：request 只发 pending 列表所有者（操作方本人），relation 只发操作方；
+  // 被拒方只收到中性 undelivered 回执（双向 pending 按实际插入行逐条推送，不暴露原因）。
+  await pushRequestChange(env, auth.address, "rejected");
+  await pushRelationChange(env, auth.address, "blocked");
+  await pushUndeliveredReceipts(env, receiptRows);
+
+  return jsonResponse({ blockedAt });
 }
 
 export async function handleBlock(
@@ -958,30 +1004,38 @@ export async function handleBlock(
   const now = Date.now();
 
   const existing = await env.DB.prepare(
-    "SELECT blocked_at FROM blocks WHERE blocker = ? AND blocked = ?",
+    "SELECT blocked_at, unblocked_at FROM blocks WHERE blocker = ? AND blocked = ?",
   )
     .bind(auth.address, peer)
-    .first<{ blocked_at: number }>();
-
-  const blockedAt = existing?.blocked_at ?? now;
+    .first<{ blocked_at: number; unblocked_at: number | null }>();
+  if (existing !== null && existing.unblocked_at === null) {
+    // 重复 active block 幂等：不跑清理 batch、不重复推送，保留删除守卫语义。
+    await assertAddressWriteAllowed(env, auth.address);
+    await assertPeerBlockAllowed(env, peer);
+    return jsonResponse({ blockedAt: existing.blocked_at });
+  }
 
   const results = await env.DB.batch([
     expiredPendingPairReceiptsStatement(env, auth.address, peer, now, auth.address),
+    // 仅新增或 unblocked_at 非空（inactive→active）时写入/返回行；
+    // 已 active 并发重复 block 时 0 行、不重复推 relation，且 block 落在 unblock 之后时取新值。
     env.DB.prepare(
-      `INSERT INTO blocks (blocker, blocked, blocked_at)
-       SELECT ?, ?, ?
+      `INSERT INTO blocks (blocker, blocked, blocked_at, unblocked_at, cooldown_until)
+       SELECT ?, ?, ?, NULL, NULL
         WHERE ${ACTOR_WRITE_GUARD}
           AND ${PEER_BLOCK_GUARD}
        ON CONFLICT(blocker, blocked) DO UPDATE SET
          blocked_at = excluded.blocked_at,
          unblocked_at = NULL,
          cooldown_until = NULL
-       WHERE ${ACTOR_WRITE_GUARD}
-         AND ${PEER_BLOCK_GUARD}`,
+       WHERE blocks.unblocked_at IS NOT NULL
+         AND ${ACTOR_WRITE_GUARD}
+         AND ${PEER_BLOCK_GUARD}
+       RETURNING blocked_at`,
     ).bind(
       auth.address,
       peer,
-      blockedAt,
+      now,
       auth.address,
       auth.address,
       peer,
@@ -992,16 +1046,36 @@ export async function handleBlock(
     deletePendingRequestMessagesStatement(env, auth.address, peer, auth.address, {
       peerAddress: peer,
     }),
+    // block 保留 accepted 基础关系；pending 与历史遗留 rejected 行一并清理（仅保留 accepted），
+    // 避免 active block 期间 /v1/relations 仍暴露 legacy rejected。
     deleteRelationshipsStatement(env, auth.address, peer, auth.address, {
       peerAddress: peer,
+      protectAccepted: true,
     }),
+    env.DB.prepare(
+      `SELECT blocked_at FROM blocks
+        WHERE blocker = ? AND blocked = ? AND unblocked_at IS NULL`,
+    ).bind(auth.address, peer),
   ]);
-  if ((results[1]?.meta.changes ?? 0) === 0) {
+  const transitionRow = results[1]?.results?.[0] as
+    | { blocked_at?: number }
+    | undefined;
+  const becameActive = transitionRow !== undefined;
+  if (!becameActive) {
     await assertAddressWriteAllowed(env, auth.address);
     await assertPeerBlockAllowed(env, peer);
   }
-
-  await pushRelationChange(env, auth.address, "blocked");
+  const currentRow = results[4]?.results?.[0] as
+    | { blocked_at?: number }
+    | undefined;
+  const blockedAt = becameActive
+    ? (transitionRow?.blocked_at ?? now)
+    : (currentRow?.blocked_at ?? now);
+  const receiptRows = (results[0]?.results ?? []) as ReceiptRow[];
+  await pushUndeliveredReceipts(env, receiptRows);
+  if (becameActive) {
+    await pushRelationChange(env, auth.address, "blocked");
+  }
 
   return jsonResponse({ blockedAt });
 }
@@ -1015,68 +1089,44 @@ export async function handleUnblock(
   const now = Date.now();
 
   const existing = await env.DB.prepare(
-    "SELECT blocked_at, unblocked_at, cooldown_until FROM blocks WHERE blocker = ? AND blocked = ?",
+    "SELECT blocked_at, unblocked_at FROM blocks WHERE blocker = ? AND blocked = ?",
   )
     .bind(auth.address, peer)
-    .first<{
-      blocked_at: number;
-      unblocked_at: number | null;
-      cooldown_until: number | null;
-    }>();
+    .first<{ blocked_at: number; unblocked_at: number | null }>();
 
-  let unblockedAt: number | null = null;
-  let cooldownUntil: number | null = null;
-
-  if (existing !== null) {
-    if (existing.unblocked_at === null) {
-      unblockedAt = now;
-      // 冷却非对称：只约束被拉黑方在 24h 内不能向解除方发起请求；
-      // 解除方主动发消息不受冷却限制。
-      cooldownUntil = now + UNBLOCK_COOLDOWN_MS;
-      const results = await env.DB.batch([
-        env.DB.prepare(
-          `UPDATE blocks SET unblocked_at = ?, cooldown_until = ?
-            WHERE blocker = ? AND blocked = ? AND ${ACTOR_WRITE_GUARD}`,
-        ).bind(
-          unblockedAt,
-          cooldownUntil,
-          auth.address,
-          peer,
-          auth.address,
-          auth.address,
-        ),
-        deleteRelationshipsStatement(env, auth.address, peer, auth.address),
-      ]);
-      if ((results[0]?.meta.changes ?? 0) === 0) {
-        await assertAddressWriteAllowed(env, auth.address);
-      }
-      await pushRelationChange(env, auth.address, "unblocked");
-      return jsonResponse({ unblockedAt, cooldownUntil });
-    }
-
-    unblockedAt = existing.unblocked_at;
-    cooldownUntil =
-      existing.cooldown_until !== null && existing.cooldown_until > now
-        ? existing.cooldown_until
-        : null;
-  }
-
-  // 解除拉黑即关系重置；重复 unblock 幂等返回原时间戳。
-  const cleared = await deleteRelationshipsStatement(
-    env,
-    auth.address,
-    peer,
-    auth.address,
-  ).run();
-  if ((cleared.meta.changes ?? 0) === 0) {
+  if (existing === null) {
     await assertAddressWriteAllowed(env, auth.address);
+    return jsonResponse({});
+  }
+  if (existing.unblocked_at !== null) {
+    await assertAddressWriteAllowed(env, auth.address);
+    return jsonResponse({ unblockedAt: existing.unblocked_at });
   }
 
-  if (existing !== null) {
-    await pushRelationChange(env, auth.address, "unblocked");
+  // 解除只关闭 block 方向；不删除任何 requests（accepted 保留，pending 已由 block 清理），
+  // 不写冷却（cooldown_until 恒 NULL）。
+  const [result] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE blocks SET unblocked_at = ?, cooldown_until = NULL
+        WHERE blocker = ? AND blocked = ? AND unblocked_at IS NULL
+          AND ${ACTOR_WRITE_GUARD}`,
+    ).bind(now, auth.address, peer, auth.address, auth.address),
+  ]);
+  if ((result?.meta.changes ?? 0) === 0) {
+    await assertAddressWriteAllowed(env, auth.address);
+    const latest = await env.DB.prepare(
+      "SELECT unblocked_at FROM blocks WHERE blocker = ? AND blocked = ?",
+    )
+      .bind(auth.address, peer)
+      .first<{ unblocked_at: number | null }>();
+    if (latest?.unblocked_at !== null && latest?.unblocked_at !== undefined) {
+      return jsonResponse({ unblockedAt: latest.unblocked_at });
+    }
+    return jsonResponse({});
   }
 
-  return jsonResponse({ unblockedAt, cooldownUntil });
+  await pushRelationChange(env, auth.address, "unblocked");
+  return jsonResponse({ unblockedAt: now });
 }
 
 export async function handleListBlocks(
@@ -1084,25 +1134,18 @@ export async function handleListBlocks(
   auth: AccessContext,
 ): Promise<Response> {
   const rows = await env.DB.prepare(
-    `SELECT blocked, blocked_at, cooldown_until
+    `SELECT blocked, blocked_at
        FROM blocks
       WHERE blocker = ? AND unblocked_at IS NULL
       ORDER BY blocked_at DESC`,
   )
     .bind(auth.address)
-    .all<{
-      blocked: string;
-      blocked_at: number;
-      cooldown_until: number | null;
-    }>();
+    .all<{ blocked: string; blocked_at: number }>();
 
   return jsonResponse({
     blocks: rows.results.map((row) => ({
       address: row.blocked,
       blockedAt: row.blocked_at,
-      ...(row.cooldown_until !== null
-        ? { cooldownUntil: row.cooldown_until }
-        : {}),
     })),
   });
 }

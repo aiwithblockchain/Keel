@@ -169,6 +169,7 @@ fn logged_error_code(status: u16, code: Option<&str>) -> &'static str {
         Some("rate_limited") | Some("mailbox_full") => "RATE_LIMITED",
         Some("unauthorized") => "AUTH_FAILED",
         Some("forbidden") => "FORBIDDEN",
+        Some("blocked") => "BLOCKED",
         Some("membership_required") => "MEMBERSHIP_REQUIRED",
         Some("not_found") => "NOT_FOUND",
         Some("conflict") => "CONFLICT",
@@ -559,6 +560,9 @@ mod tests {
             "APPSTORE_UNAVAILABLE"
         );
         assert_eq!(logged_error_code(400, Some("secret raw text")), "INTERNAL");
+        assert_eq!(logged_error_code(403, Some("blocked")), "BLOCKED");
+        assert_eq!(logged_error_code(403, Some("forbidden")), "FORBIDDEN");
+        assert_eq!(logged_error_code(403, None), "FORBIDDEN");
         assert_eq!(logged_error_code(400, None), "INVALID_INPUT");
         assert_eq!(logged_error_code(429, None), "RATE_LIMITED");
         assert_eq!(transport_error_class(&TransportError::Offline), "offline");

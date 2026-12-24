@@ -36,18 +36,17 @@ export function receiptStatement(
   status: DeliveryStatus,
   now: number,
   guardAddress: string,
+  acceptance?: { from: string; to: string; acceptedAt: number },
 ): D1PreparedStatement {
-  return env.DB.prepare(
-    `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
-     SELECT ?, ?, ?, ?, ?
-      WHERE ${ACTOR_WRITE_GUARD}
-        AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
-        AND NOT EXISTS (
-              SELECT 1 FROM deletion_jobs
-               WHERE address = ? AND status IN ('pending', 'running')
-            )
-     ON CONFLICT(sender, id) DO NOTHING`,
-  ).bind(
+  const acceptedGuard =
+    acceptance === undefined
+      ? ""
+      : `AND EXISTS (
+           SELECT 1 FROM requests r
+            WHERE r.from_address = ? AND r.to_address = ?
+              AND r.state = 'accepted' AND r.accepted_at = ?
+         )`;
+  const bindings: unknown[] = [
     sender,
     id,
     status,
@@ -57,7 +56,22 @@ export function receiptStatement(
     guardAddress,
     sender,
     sender,
-  );
+  ];
+  if (acceptance !== undefined) {
+    bindings.push(acceptance.from, acceptance.to, acceptance.acceptedAt);
+  }
+  return env.DB.prepare(
+    `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
+     SELECT ?, ?, ?, ?, ?
+      WHERE ${ACTOR_WRITE_GUARD}
+        AND EXISTS (SELECT 1 FROM accounts WHERE address = ?)
+        AND NOT EXISTS (
+              SELECT 1 FROM deletion_jobs
+               WHERE address = ? AND status IN ('pending', 'running')
+            )
+        ${acceptedGuard}
+     ON CONFLICT(sender, id) DO NOTHING`,
+  ).bind(...bindings);
 }
 
 export interface ReceiptEntry {
@@ -185,9 +199,10 @@ export function expiredRequestsReceiptsStatement(
 }
 
 /**
- * 某一对关系重置（block/reject 删除待处理请求消息）时，先把将被删除的消息
- * 写成 expired；调用方须在此之前写入更具体的终态（如 reject 的 undelivered），
- * DO NOTHING 保证不被覆盖。
+ * 某一对关系重置（block 删除双向待处理请求消息）时，为将被删除的待处理消息写
+ * 幂等中性 `undelivered` 回执（历史函数名保留；不再写 expired）。
+ * `RETURNING sender, id` 只返回本次真正插入的行，调用方据此向对应 sender 推送；
+ * 已 delivered/终态不覆盖，重复清理不重复返回/推送。
  */
 export function expiredPendingPairReceiptsStatement(
   env: Env,
@@ -198,7 +213,7 @@ export function expiredPendingPairReceiptsStatement(
 ): D1PreparedStatement {
   return env.DB.prepare(
     `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
-     SELECT m.sender, m.id, 'expired', ?, ?
+     SELECT m.sender, m.id, 'undelivered', ?, ?
        FROM messages m
        JOIN requests r
          ON r.state = 'requested'
@@ -214,7 +229,8 @@ export function expiredPendingPairReceiptsStatement(
                WHERE d.status IN ('pending', 'running')
                  AND d.address IN (m.sender, m.recipient)
             )
-     ON CONFLICT(sender, id) DO NOTHING`,
+     ON CONFLICT(sender, id) DO NOTHING
+     RETURNING sender, id`,
   ).bind(
     now,
     now + RECEIPT_RETAIN_MS,

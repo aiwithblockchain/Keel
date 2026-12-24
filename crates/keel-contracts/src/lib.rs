@@ -27,7 +27,7 @@ pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 12;
+pub const CONTRACT_VERSION: u32 = 13;
 
 #[cfg(test)]
 mod tests {
@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 12);
+        assert_eq!(super::CONTRACT_VERSION, 13);
     }
 
     #[test]
@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn error_codes_use_stable_unique_strings() {
-        assert_eq!(ALL_ERROR_CODES.len(), 23);
+        assert_eq!(ALL_ERROR_CODES.len(), 24);
 
         let mut strings: Vec<_> = ALL_ERROR_CODES.iter().map(|code| code.as_str()).collect();
         strings.sort_unstable();
@@ -91,6 +91,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ErrorCode::BiometricLockout).unwrap(),
             json!("BIOMETRIC_LOCKOUT")
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::Blocked).unwrap(),
+            json!("BLOCKED")
         );
     }
 

@@ -1338,6 +1338,8 @@ pub struct MessagingService {
     session: Arc<Mutex<SessionState>>,
     /// Serializes token refresh across HTTP requests and the WS supervisor.
     refresh_guard: tokio::sync::Mutex<()>,
+    /// Single-flight guard for full block-marker resolution across NSE/UI calls.
+    block_sync_guard: tokio::sync::Mutex<()>,
     /// Core-owned directory for decrypted media temp files; wiped on lock and
     /// on service construction.
     media_temp_dir: PathBuf,
@@ -1470,6 +1472,7 @@ impl MessagingService {
             base_url,
             session,
             refresh_guard: tokio::sync::Mutex::new(()),
+            block_sync_guard: tokio::sync::Mutex::new(()),
             media_temp_dir,
             media_files,
             media_tasks: Mutex::new(HashMap::new()),

@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { deriveAddress } from "../src/address";
 import { loginSigningBytes } from "../src/auth";
 import { encodeBytes, encodeMap, encodeText, encodeUint } from "../src/cbor";
-import { RELATIONS_RATE_LIMIT, UNBLOCK_COOLDOWN_MS } from "../src/config";
+import { RELATIONS_RATE_LIMIT } from "../src/config";
 import type { Env } from "../src/config";
 import { requestInsertStatement } from "../src/relationships";
 
@@ -389,7 +389,11 @@ describe("message requests", () => {
       .first<{ unblocked_at: number | null }>();
     expect(block?.unblocked_at).toBeNull();
 
-    expect((await send(a, b.address)).status).toBe(403);
+    const blockedResponse = await send(a, b.address);
+    expect(blockedResponse.status).toBe(403);
+    expect(
+      (await body<{ error: { code: string } }>(blockedResponse)).error.code,
+    ).toBe("blocked");
 
     const again = await post(
       `/v1/requests/${a.address}/reject`,
@@ -437,8 +441,16 @@ describe("block list", () => {
       }>())?.count,
     ).toBe(0);
 
-    expect((await send(a, b.address)).status).toBe(403);
-    expect((await send(b, a.address)).status).toBe(403);
+    const blockedFrom = await send(a, b.address);
+    expect(blockedFrom.status).toBe(403);
+    expect(
+      (await body<{ error: { code: string } }>(blockedFrom)).error.code,
+    ).toBe("blocked");
+    const blockedTo = await send(b, a.address);
+    expect(blockedTo.status).toBe(403);
+    expect(
+      (await body<{ error: { code: string } }>(blockedTo)).error.code,
+    ).toBe("blocked");
 
     const list = await body<{
       blocks: Array<{ address: string; blockedAt: number }>;
@@ -470,7 +482,7 @@ describe("block list", () => {
     );
   });
 
-  it("enforces a 24h cooldown after unblock and resets the relationship", async () => {
+  it("keeps accepted history after block/unblock and has no cooldown", async () => {
     const a = await login(0x55);
     const b = await login(0x66);
     expect((await send(a, b.address)).status).toBe(202);
@@ -478,58 +490,43 @@ describe("block list", () => {
       (await post(`/v1/requests/${a.address}/accept`, {}, b.accessToken)).status,
     ).toBe(200);
 
-    await post(`/v1/block/${a.address}`, {}, b.accessToken);
+    expect(
+      (await post(`/v1/block/${a.address}`, {}, b.accessToken)).status,
+    ).toBe(200);
     const unblocked = await del(`/v1/block/${a.address}`, b.accessToken);
     expect(unblocked.status).toBe(200);
-    const first = await body<{
-      unblockedAt: number;
-      cooldownUntil: number;
-    }>(unblocked);
+    const first = await body<{ unblockedAt: number }>(unblocked);
     expect(first.unblockedAt).toBeTypeOf("number");
-    expect(first.cooldownUntil).toBe(first.unblockedAt + UNBLOCK_COOLDOWN_MS);
+    expect(Object.keys(first)).toEqual(["unblockedAt"]);
 
+    // 重复 unblock 返回原 unblockedAt。
     const again = await del(`/v1/block/${a.address}`, b.accessToken);
     expect(again.status).toBe(200);
-    expect(await body<{ unblockedAt: number; cooldownUntil: number }>(again)).toEqual(
-      first,
-    );
+    expect(await body<{ unblockedAt: number }>(again)).toEqual(first);
 
-    // 冷却期内再发 → 403。
-    expect((await send(a, b.address)).status).toBe(403);
-
-    // 冷却结束后关系已重置：需要重新走首条请求。
-    await env.DB.prepare("UPDATE blocks SET cooldown_until = ?")
-      .bind(Date.now() - 1)
-      .run();
+    // accepted 关系保留：解除后无需重新接受，双方立即可以发送。
     expect((await send(a, b.address)).status).toBe(202);
-    const listed = await body<{ requests: Array<{ peer: string }> }>(
-      await get("/v1/requests", b.accessToken),
-    );
-    expect(listed.requests.map((row) => row.peer)).toEqual([a.address]);
-
-    // 解除冷却后再次 unblock：cooldownUntil 为 null，unblockedAt 保持原值。
-    const settled = await del(`/v1/block/${a.address}`, b.accessToken);
-    const final = await body<{
-      unblockedAt: number;
-      cooldownUntil: number | null;
-    }>(settled);
-    expect(final.unblockedAt).toBe(first.unblockedAt);
-    expect(final.cooldownUntil).toBeNull();
+    expect((await send(b, a.address)).status).toBe(202);
+    const relations = await env.DB.prepare(
+      "SELECT state FROM requests",
+    ).all<{ state: string }>();
+    expect(relations.results).toEqual([{ state: "accepted" }]);
   });
 
-  it("applies the post-unblock cooldown only to the blocked party", async () => {
+  it("lets both parties send immediately after unblock without resetting the relation", async () => {
     const a = await login(0x71);
     const b = await login(0x72);
     expect((await send(a, b.address)).status).toBe(202);
+    expect((await post(`/v1/requests/${a.address}/accept`, {}, b.accessToken)).status).toBe(
+      200,
+    );
     expect((await post(`/v1/block/${a.address}`, {}, b.accessToken)).status).toBe(
       200,
     );
     const unblocked = await del(`/v1/block/${a.address}`, b.accessToken);
     expect(unblocked.status).toBe(200);
 
-    // 被拉黑方（a）在冷却期内向解除方发起请求 → 403。
-    expect((await send(a, b.address)).status).toBe(403);
-    // 解除方（b）主动发消息不受冷却限制（关系已重置，按新请求处理）。
+    expect((await send(a, b.address)).status).toBe(202);
     expect((await send(b, a.address)).status).toBe(202);
   });
 
@@ -538,11 +535,7 @@ describe("block list", () => {
     const b = await login(0x66);
     const response = await del(`/v1/block/${a.address}`, b.accessToken);
     expect(response.status).toBe(200);
-    expect(
-      await body<{ unblockedAt: number | null; cooldownUntil: number | null }>(
-        response,
-      ),
-    ).toEqual({ unblockedAt: null, cooldownUntil: null });
+    expect(await body<Record<string, unknown>>(response)).toEqual({});
   });
 });
 
@@ -915,7 +908,7 @@ describe("relations list", () => {
     );
   });
 
-  it("hides relations after a block", async () => {
+  it("keeps accepted relations visible after a block", async () => {
     const a = await login(0x55);
     const b = await login(0x66);
 
@@ -931,10 +924,10 @@ describe("relations list", () => {
     expect(
       (await body<RelationList>(await get("/v1/relations", b.accessToken)))
         .relations,
-    ).toEqual([]);
+    ).toMatchObject([{ peer: a.address, state: "accepted" }]);
     expect(
       (await body<RelationList>(await get("/v1/relations", a.accessToken)))
         .relations,
-    ).toEqual([]);
+    ).toMatchObject([{ peer: b.address, state: "accepted" }]);
   });
 });

@@ -8,6 +8,7 @@ import type {
   AddressValidateResponse,
   AppAccountTokenResponse,
   AppStoreVerifyRequest,
+  BlockListRequest,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -174,7 +175,7 @@ export interface IosCoreClient extends VaultCoreClient {
   ): Promise<RequestRejectResponse>;
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
-  blockList(): Promise<BlockListResponse>;
+  blockList(request?: BlockListRequest): Promise<BlockListResponse>;
   /** Local profile and peer profile (settings → profile, contact page). */
   profileGet(): Promise<ProfileGetResponse>;
   profileSet(request: ProfileSetRequest): Promise<ProfileSetResponse>;
@@ -629,8 +630,10 @@ export function createIosCoreClient(): IosCoreClient {
       return invoke<BlockRemoveResponse>("block_remove", { request });
     },
 
-    blockList() {
-      return invoke<BlockListResponse>("block_list");
+    blockList(request) {
+      return invoke<BlockListResponse>("block_list", {
+        request: request ?? {},
+      });
     },
 
     profileGet() {

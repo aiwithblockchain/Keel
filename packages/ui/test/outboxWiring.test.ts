@@ -4,9 +4,13 @@ import test from "node:test";
 
 import type { MessageSendResponse } from "@keel/contracts";
 
+import {
+  blockedFailedAttemptKeys,
+  blockedSendNotice,
+} from "../src/blockedSend.ts";
 import { MediaSession } from "../src/media.ts";
 import type { MediaAdapter } from "../src/media.ts";
-import type { OutboxItem } from "../src/sendQueue.ts";
+import { SendQueue, type OutboxItem } from "../src/sendQueue.ts";
 import {
   beginOutboxSoftLock,
   createOutboxStubAdapter,
@@ -134,35 +138,151 @@ test("send keeps the draft when the queue cannot take the text", () => {
   assert.match(send, /setSendError\(t\.chat\.sendFailed\)/);
 });
 
-test("stored row retry reports generic failure and clears busy in finally", () => {
+test("stored row retry maps BLOCKED and clears busy in finally", () => {
   const start = chatScreen.indexOf("async function retry(id: string)");
   const end = chatScreen.indexOf("async function retryOutbox(", start);
   assert.ok(start > 0 && end > start);
   const retry = chatScreen.slice(start, end);
   assert.match(retry, /retryingRef\.current\.has\(id\)/);
   assert.match(retry, /await core\.messageRetry\(\{ id \}\)/);
-  assert.match(retry, /failed = true;/);
-  assert.match(retry, /setSendError\(failed \? t\.chat\.sendFailed : ""\)/);
+  assert.match(retry, /blockedFailure = code === "BLOCKED"/);
+  assert.match(retry, /const mapped = retryResultText\(result, ownBlocked, t\.chat\);/);
+  assert.match(retry, /setBlockedTransient\(blockedFailure\);/);
+  assert.match(retry, /setSendError\(blockedFailure \? "" : mapped \?\? ""\);/);
+  assert.match(chatScreen, /retryResultText\(/);
   assert.match(retry, /finally \{/);
   assert.match(retry, /retryingRef\.current\.delete\(id\)/);
   assert.match(retry, /next\.delete\(id\)/);
   assert.doesNotMatch(retry, /catch \{\s*\}/);
-  assert.doesNotMatch(retry, /BLOCKED|COOLDOWN|冷却|拉黑/);
+  assert.doesNotMatch(retry, /cooldownUntil|unblockedHours|COOLDOWN|冷却/);
 });
 
-test("outbox retry tracks busy, reports failure and clears it on success", () => {
+test("outbox retry consumes RetryResult and maps its error codes", () => {
   const start = chatScreen.indexOf("async function retryOutbox(");
   const end = chatScreen.indexOf("function statusLabel(", start);
   assert.ok(start > 0 && end > start);
   const retryOutbox = chatScreen.slice(start, end);
+  assert.match(
+    chatScreen,
+    /import \{\s*blockedFailedAttemptKeys,\s*blockedSendNotice,\s*blockedSendNoticeText,\s*clearBlockedSuppression,\s*retryResultText,\s*\} from "\.\/blockedSend\.ts";/,
+  );
   assert.match(retryOutbox, /outboxRetryingRef\.current\.has\(itemId\)/);
-  assert.match(retryOutbox, /ok = await outboxQueue\.retry\(itemId\)/);
-  assert.match(retryOutbox, /setSendError\(ok \? "" : t\.chat\.sendFailed\)/);
+  assert.match(retryOutbox, /clearBlockedAlertSuppression\(\);/);
+  assert.match(retryOutbox, /let result: RetryResult = \{/);
+  assert.match(retryOutbox, /result = await outboxQueue\.retry\(itemId\)/);
+  assert.match(
+    retryOutbox,
+    /const mapped = retryResultText\(result, ownBlocked, t\.chat\);\s*if \(result\.errorCode === "BLOCKED"\) \{\s*setSendError\(""\);\s*setBlockedTransient\(true\);\s*\} else \{\s*setBlockedTransient\(false\);\s*setSendError\(mapped \?\? ""\);/,
+  );
   assert.match(retryOutbox, /finally \{/);
   assert.match(retryOutbox, /outboxRetryingRef\.current\.delete\(itemId\)/);
   assert.match(retryOutbox, /next\.delete\(itemId\)/);
   assert.match(chatScreen, /retrying=\{outboxRetrying\.has\(item\.id\)\}/);
   assert.match(chatScreen, /onRetry=\{\(itemId\) => void retryOutbox\(itemId\)\}/);
+});
+
+test("ChatScreen clears blocked suppression on new send/retry actions and address switches", () => {
+  assert.match(
+    chatScreen,
+    /const suppressedBlockedKeysRef = useRef<ReadonlySet<string>>\(new Set\(\)\);/,
+  );
+  assert.match(
+    chatScreen,
+    /function clearBlockedAlertSuppression\(\): void \{\s*suppressedBlockedKeysRef\.current = clearBlockedSuppression\(\);\s*setBlockedTransient\(false\);\s*\}/,
+  );
+  // Conversation switch (and mount) clears the snapshot alongside the outbox
+  // subscription; draft edits do not.
+  assert.match(
+    chatScreen,
+    /setOutboxItems\(outboxQueue\.itemsFor\(address\)\);\s*clearBlockedAlertSuppression\(\);\s*setSendError\(""\);/,
+  );
+  const draftEdit = chatScreen.slice(
+    chatScreen.indexOf("onChange={(event) => setDraft(event.target.value)}"),
+    chatScreen.indexOf("onChange={(event) => setDraft(event.target.value)}") + 120,
+  );
+  assert.ok(draftEdit.length > 0);
+  assert.doesNotMatch(draftEdit, /clearBlockedAlertSuppression|clearBlockedSuppression/);
+
+  const spans: Array<[string, string, string]> = [
+    ["function send()", "function activateSend()", "text send"],
+    ["async function retry(id: string)", "async function retryOutbox(", "row retry"],
+    ["async function finishVoice(", "function cancelRecordingByButton(", "voice send"],
+    ["async function sendHeldVoice()", "async function sendImageDraft(", "held voice send"],
+    ["async function sendImageDraft()", "async function chooseSource(", "single image send"],
+  ];
+  for (const [startMarker, endMarker, label] of spans) {
+    const start = chatScreen.indexOf(startMarker);
+    const end = chatScreen.indexOf(endMarker, start);
+    assert.ok(start > 0 && end > start, `${label} span found`);
+    const body = chatScreen.slice(start, end);
+    assert.match(body, /clearBlockedAlertSuppression\(\);/, `${label} clears suppression`);
+  }
+  assert.match(
+    chatScreen,
+    /clearBlockedAlertSuppression\(\);\s*setSendError\(""\);\s*plan\.images\.forEach/,
+    "multi-image send clears suppression before enqueue",
+  );
+});
+
+test("same-id outbox retry after suppression is a new attempt and derives the alert", async () => {
+  const { adapter } = gateAdapter();
+  let tick = 0;
+  const queue = new SendQueue(adapter, {}, {
+    now: () => 1_000 + ++tick,
+    newId: () => "client-1",
+    sendText: async () => {
+      throw { code: "BLOCKED" };
+    },
+  });
+  try {
+    const item = queue.enqueueText({ to: "kl1peer", text: "hi" });
+    await flush();
+    const first = queue.itemsFor("kl1peer");
+    assert.equal(first.length, 1);
+    assert.equal(first[0].id, item.id);
+    assert.equal(first[0].clientId, "client-1");
+    assert.equal(first[0].state, "failed");
+    assert.equal(first[0].errorCode, "BLOCKED");
+    const firstCreatedAt = first[0].createdAt;
+    const suppressed = blockedFailedAttemptKeys({
+      messages: [],
+      outboxItems: first.map((entry) => ({ ...entry })),
+    });
+    assert.equal(
+      blockedSendNotice({
+        messages: [],
+        outboxItems: first.map((entry) => ({ ...entry })),
+        ownBlocked: false,
+        suppressedBlockedKeys: suppressed,
+      }),
+      null,
+    );
+
+    // Retry the exact same item id/clientId; it re-queues with a new
+    // createdAt/seq/attempts and fails BLOCKED again.
+    const result = await queue.retry(item.id);
+    await flush();
+    assert.deepEqual(result, { ok: true, errorCode: null, waiting: false });
+    const after = queue.itemsFor("kl1peer");
+    assert.equal(after.length, 1);
+    assert.equal(after[0].id, item.id);
+    assert.equal(after[0].clientId, "client-1");
+    assert.equal(after[0].state, "failed");
+    assert.equal(after[0].errorCode, "BLOCKED");
+    assert.ok(after[0].createdAt > firstCreatedAt);
+    assert.ok(after[0].attempts > 1);
+    assert.deepEqual(
+      blockedSendNotice({
+        messages: [],
+        outboxItems: after,
+        ownBlocked: false,
+        suppressedBlockedKeys: suppressed,
+      }),
+      { kind: "blockedSend", source: "outbox" },
+    );
+  } finally {
+    await queue.abortAll("logout");
+  }
 });
 
 test("the session wrapper gates only cleanupTemp and leaves the queue bare", () => {

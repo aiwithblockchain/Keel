@@ -10,6 +10,11 @@ extern "C" {
 // retries until the main WebView and the shared UI's attach hook exist.
 void keel_native_chrome_install_bridge(void);
 
+// Pushes the native badge authority generation and armed state into the page
+// (`window.__keelAppBadgeAuthority` + `window.__keelAppBadgeAuthorityChange`).
+// Safe to call from any thread; dispatches to the main thread.
+void keel_native_app_badge_sync_state(void);
+
 #ifdef __cplusplus
 }
 #endif

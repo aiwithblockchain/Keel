@@ -56,7 +56,7 @@
 ## 四、合规依据
 
 - **Google Play**：`UGC is content that users contribute to an app, and which is visible to or accessible by at least a subset of the app's users.` → 昵称属于 UGC。
-- **Apple 1.2**：UGC 应用须具备过滤、举报、拉黑、公开联系方式四项。现有能力已覆盖：消息请求本地过滤、消息举报、拉黑（24h 冷却）、设置页公开邮箱与支持 URL。
+- **Apple 1.2**：UGC 应用须具备过滤、举报、拉黑、公开联系方式四项。现有能力已覆盖：消息请求本地过滤、消息举报、拉黑（即时生效、无冷却）、设置页公开邮箱与支持 URL。
 - 因此昵称虽为 UGC，但无需人工审核，也无需单独举报入口。
 
 ## 五、验收标准

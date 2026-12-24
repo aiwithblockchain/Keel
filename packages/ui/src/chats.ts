@@ -283,20 +283,60 @@ export function outgoingRequestExpired(
   return false;
 }
 
-/** The composer locks until acceptance, or permanently once rejected/blocked. */
+/**
+ * Only an effective block or a still-pending request locks the composer.
+ * `rejected` only means the previous request was not delivered and may be
+ * retried immediately.
+ */
 export function composerLocked(
   relation: Relation,
   requestExpired: boolean,
 ): boolean {
-  if (relation === "blocked" || relation === "rejected") {
+  if (relation === "blocked") {
     return true;
   }
   return relation === "requested" && !requestExpired;
 }
 
+/**
+ * C4 minimal classification (contract has no ConversationSummary.failureKind):
+ * a non-accepted/non-requested conversation whose newest message failed is an
+ * undelivered request conversation. Accepted rows never show delivery state,
+ * and ordinary requested rows keep their pending/expired behavior.
+ */
+export function isUndeliveredRequestConversation(
+  conversation: Pick<ConversationSummary, "relation" | "lastMessageStatus">,
+): boolean {
+  return (
+    conversation.relation !== "accepted" &&
+    conversation.relation !== "requested" &&
+    conversation.lastMessageStatus === "failed"
+  );
+}
+
+export interface ConversationRequestLabels {
+  pending: string;
+  expired: string;
+  failed: string;
+}
+
+/** Row-level request badge copy; accepted rows always return "". */
+export function conversationRequestState(
+  conversation: Pick<ConversationSummary, "relation" | "lastMessageStatus">,
+  labels: ConversationRequestLabels,
+): string {
+  if (conversation.relation === "accepted") {
+    return "";
+  }
+  if (conversation.relation === "requested") {
+    return isRequestExpired(conversation) ? labels.expired : labels.pending;
+  }
+  return isUndeliveredRequestConversation(conversation) ? labels.failed : "";
+}
+
 export type ChatNotice = "none" | "pending" | "expired" | "rejected" | "blocked";
 
-/** Top-of-chat banner state; rejected gets its own neutral copy. */
+/** Top-of-chat banner state; rejected gets its neutral not-delivered copy. */
 export function chatNoticeState(
   relation: Relation,
   requestExpired: boolean,

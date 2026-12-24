@@ -4,6 +4,7 @@ import test from "node:test";
 import type { MessageSendResponse } from "@keel/contracts";
 
 import type { MediaAdapter } from "../src/media.ts";
+import type { RetryResult } from "../src/sendQueue.ts";
 import {
   beginDeleteCleanupForAddress,
   finishDeleteCleanupForAddress,
@@ -141,12 +142,17 @@ test("throwing listeners do not break delete cleanup, restore, retry or clearFor
     assert.equal(restored[0].errorCode, "NETWORK");
 
     const sendsBeforeRetry = pendingSends.length;
-    let retrying: Promise<boolean> | undefined;
+    let retrying: Promise<RetryResult> | undefined;
     assert.doesNotThrow(() => {
       retrying = queue.retry(restored[0].id);
     });
     queue.resume("network");
-    await retrying;
+    const retryResult = await retrying;
+    assert.deepEqual(retryResult, {
+      ok: true,
+      errorCode: null,
+      waiting: false,
+    });
     await flush();
     assert.equal(
       pendingSends.length,

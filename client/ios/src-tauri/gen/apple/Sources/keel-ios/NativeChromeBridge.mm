@@ -14,14 +14,19 @@
 // keeps following the shared theme.
 
 #import "NativeChromeBridge.h"
+#import "AppBadgeDisplayReset.h"
 
+#import <CoreFoundation/CoreFoundation.h>
 #import <UIKit/UIKit.h>
+#import <UserNotifications/UserNotifications.h>
 #import <WebKit/WebKit.h>
+#import <math.h>
 #import <objc/runtime.h>
 #import <stdbool.h>
 #import <stdint.h>
 
 static NSString *const kKeelChromeHandlerName = @"keelNativeChrome";
+static NSString *const kKeelAppBadgeHandlerName = @"keelAppBadge";
 static char kKeelActionIDKey;
 
 static const int kKeelChromeFastRetryAttempts = 200;
@@ -236,6 +241,68 @@ static UIColor *KeelColorFromHex(NSString *hex) {
                            alpha:1.0];
 }
 
+static BOOL KeelParseBadgeRequest(id body, NSInteger *outCount,
+                                  uint64_t *outGeneration) {
+    if (![body isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    NSDictionary *dictionary = (NSDictionary *)body;
+    id countValue = [dictionary objectForKey:@"count"];
+    id generationValue = [dictionary objectForKey:@"generation"];
+    if (![countValue isKindOfClass:[NSNumber class]] ||
+        ![generationValue isKindOfClass:[NSNumber class]]) {
+        return NO;
+    }
+    if (CFGetTypeID((__bridge CFTypeRef)countValue) == CFBooleanGetTypeID() ||
+        CFGetTypeID((__bridge CFTypeRef)generationValue) == CFBooleanGetTypeID()) {
+        return NO;
+    }
+    const double raw = [(NSNumber *)countValue doubleValue];
+    // JS Number.MAX_SAFE_INTEGER; 2^53 and above round in double.
+    if (!isfinite(raw) || raw < 0.0 || floor(raw) != raw ||
+        raw > 9007199254740991.0) {
+        return NO;
+    }
+    const double generationRaw = [(NSNumber *)generationValue doubleValue];
+    if (!isfinite(generationRaw) || generationRaw < 1.0 ||
+        floor(generationRaw) != generationRaw ||
+        generationRaw > 9007199254740991.0) {
+        return NO;
+    }
+    *outCount = (NSInteger)raw;
+    *outGeneration = (uint64_t)generationRaw;
+    return YES;
+}
+
+// Main-thread only. Never acquires the badge ledger lock; the ledger apply
+// block calls this directly so calibration and the icon write stay in one
+// serialized step.
+static BOOL KeelAppBadgeForegroundAllowsCalibration(void) {
+    // Calibration may only write the ledger/icon while the app is active.
+    // A background late refresh must not flip the ledger back to active.
+    return [NSThread isMainThread] &&
+           [UIApplication sharedApplication].applicationState == UIApplicationStateActive;
+}
+
+static void KeelApplyAppBadgeOnMainNow(NSInteger count) {
+    if (![NSThread isMainThread] || count < 0) {
+        return;
+    }
+    if (@available(iOS 16.0, *)) {
+        UNUserNotificationCenter *center =
+            [UNUserNotificationCenter currentNotificationCenter];
+        [center setBadgeCount:count
+            withCompletionHandler:^(NSError *error) {
+              (void)error;
+            }];
+        return;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [UIApplication sharedApplication].applicationIconBadgeNumber = count;
+#pragma clang diagnostic pop
+}
+
 static void KeelSendEvent(NSDictionary *event) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -259,6 +326,51 @@ static void KeelSendEvent(NSDictionary *event) {
         stringWithFormat:@"window.__keelNativeChromeAction && window.__keelNativeChromeAction(%@);",
                          json];
     [webView evaluateJavaScript:js completionHandler:nil];
+}
+
+static void KeelSyncAppBadgeAuthorityOnMain(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            KeelSyncAppBadgeAuthorityOnMain();
+        });
+        return;
+    }
+    WKWebView *webView = KeelChromeWebView();
+    if (webView == nil) {
+        return;
+    }
+    const uint64_t generation = keel_app_badge_current_generation();
+    const uint64_t armed = keel_app_badge_armed_generation();
+    const BOOL isArmed = armed != 0 && armed == generation;
+    NSDictionary *state = @{
+        @"generation": @(generation),
+        @"armed": @(isArmed),
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
+    if (data == nil) {
+        return;
+    }
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (json == nil) {
+        return;
+    }
+    NSString *js = [NSString
+        stringWithFormat:
+            @"window.__keelAppBadgeAuthority = %@;"
+             "if (typeof window.__keelAppBadgeAuthorityChange === 'function') {"
+             " window.__keelAppBadgeAuthorityChange(window.__keelAppBadgeAuthority); }",
+            json];
+    [webView evaluateJavaScript:js completionHandler:nil];
+}
+
+void keel_native_app_badge_sync_state(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            KeelSyncAppBadgeAuthorityOnMain();
+        });
+        return;
+    }
+    KeelSyncAppBadgeAuthorityOnMain();
 }
 
 @interface KeelChromeOverlayView : UIView
@@ -413,6 +525,17 @@ static void KeelSendEvent(NSDictionary *event) {
                selector:@selector(chromeLayoutNeeded:)
                    name:UIWindowDidBecomeKeyNotification
                  object:nil];
+    [center addObserver:self
+               selector:@selector(appDidEnterBackground:)
+                   name:UIApplicationDidEnterBackgroundNotification
+                 object:nil];
+}
+
+- (void)appDidEnterBackground:(NSNotification *)note {
+    (void)note;
+    // Background/hidden lifecycle must fail closed even when it did not pass
+    // through a Rust lock decision: preserve the baseline and mark inactive.
+    (void)keel_app_badge_mark_inactive();
 }
 
 - (void)chromeLayoutNeeded:(NSNotification *)note {
@@ -520,6 +643,33 @@ static void KeelSendEvent(NSDictionary *event) {
 - (void)userContentController:(WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message {
     (void)userContentController;
+    if ([message.name isEqualToString:kKeelAppBadgeHandlerName]) {
+        NSInteger count = 0;
+        uint64_t generation = 0;
+        if (!KeelParseBadgeRequest(message.body, &count, &generation)) {
+            return;
+        }
+        if (![NSThread isMainThread]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+              if (!KeelAppBadgeForegroundAllowsCalibration()) {
+                return;
+              }
+              (void)keel_app_badge_calibrate_and_apply(
+                  (int64_t)count, generation, ^(uint64_t badge) {
+                    KeelApplyAppBadgeOnMainNow((NSInteger)badge);
+                  });
+            });
+            return;
+        }
+        if (!KeelAppBadgeForegroundAllowsCalibration()) {
+            return;
+        }
+        (void)keel_app_badge_calibrate_and_apply(
+            (int64_t)count, generation, ^(uint64_t badge) {
+              KeelApplyAppBadgeOnMainNow((NSInteger)badge);
+            });
+        return;
+    }
     if (![message.name isEqualToString:kKeelChromeHandlerName]) {
         return;
     }
@@ -830,6 +980,8 @@ static BOOL KeelEnsureHandlerInstalledOnMain(void) {
         }
         [controller addScriptMessageHandler:gKeelChromeController
                                        name:kKeelChromeHandlerName];
+        [controller addScriptMessageHandler:gKeelChromeController
+                                       name:kKeelAppBadgeHandlerName];
         objc_setAssociatedObject(controller, kInstalledKey, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (objc_getAssociatedObject(controller, kInstalledKey) == nil) {
@@ -850,6 +1002,7 @@ static void KeelInstallAttemptOnMain(void) {
         KeelScheduleChromeRetryOnMain();
         return;
     }
+    KeelSyncAppBadgeAuthorityOnMain();
     [webView
         evaluateJavaScript:
             @"(typeof window.__keelNativeChromeAttach === 'function') ? window.__keelNativeChromeAttach() : false"

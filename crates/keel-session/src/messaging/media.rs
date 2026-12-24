@@ -655,6 +655,11 @@ impl MessagingService {
         if peer == own {
             return Err(invalid());
         }
+        // A locally known own block rejects before any cached completed upload
+        // can be replayed as a success.
+        if self.has_local_block(&peer)? {
+            return Err(CommandError::new(ErrorCode::Blocked));
+        }
 
         // A local retry with the same uploadId reuses the stored ciphertext and
         // key; a completed upload returns its original acceptance.

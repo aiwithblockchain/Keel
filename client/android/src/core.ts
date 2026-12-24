@@ -8,6 +8,7 @@ import type {
   AddressValidateResponse,
   AppAccountTokenResponse,
   AppStoreVerifyRequest,
+  BlockListRequest,
   BlockListResponse,
   BlockRemoveResponse,
   BlockRequest,
@@ -210,7 +211,7 @@ export interface AndroidCoreClient extends VaultCoreClient {
   ): Promise<RequestRejectResponse>;
   blockAdd(request: BlockRequest): Promise<BlockedAddress>;
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
-  blockList(): Promise<BlockListResponse>;
+  blockList(request?: BlockListRequest): Promise<BlockListResponse>;
   /** Local profile and peer profile; the kernel owns validation. */
   profileGet(): Promise<ProfileGetResponse>;
   profileSet(request: ProfileSetRequest): Promise<ProfileSetResponse>;
@@ -588,8 +589,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
       return invoke<BlockRemoveResponse>("block_remove", { request });
     },
 
-    blockList() {
-      return invoke<BlockListResponse>("block_list");
+    blockList(request) {
+      return invoke<BlockListResponse>("block_list", {
+        request: request ?? {},
+      });
     },
 
     profileGet() {

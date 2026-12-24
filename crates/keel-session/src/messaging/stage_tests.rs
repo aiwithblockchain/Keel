@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use keel_contracts::error::ErrorCode;
 use keel_contracts::messaging::{
-    AvatarSource, BlockListResponse, BlockRequest, ConversationListResponse, DeliveryStatus,
-    MessageAckRequest, MessageDirection, MessageKind, MessageListRequest, MessagePeerGetRequest,
+    AvatarSource, BlockListRequest, BlockListResponse, BlockRequest, ConversationListResponse, DeliveryStatus,
+    MessageAckRequest, MessageDirection, MessageFailureKind, MessageKind, MessageListRequest, MessagePeerGetRequest,
     MessageRetryRequest, MessageSendRequest, MessageStatus, PeerProfileGetRequest,
     ProfileSetRequest, Relation, RelationsSyncRequest, RequestAcceptRequest, RequestListResponse,
     RequestRejectRequest, SyncPullRequest,
@@ -114,7 +114,7 @@ impl MessagingEventSink for Collector {
 
 struct Harness {
     vault: Arc<VaultSession>,
-    service: MessagingService,
+    service: Arc<MessagingService>,
     mock: Arc<MockHttp>,
     events: Arc<Collector>,
     /// One fence per data directory; simulated restarts reuse it.
@@ -198,7 +198,7 @@ fn harness_with_clock(name: &str, network: bool, clock: Arc<dyn super::clock::Cl
     .expect("service");
     Harness {
         vault,
-        service,
+        service: Arc::new(service),
         mock,
         events,
         gate,
@@ -218,6 +218,38 @@ fn peer_with(entropy: [u8; 16]) -> (KeyPair, String) {
 
 fn own_address(harness: &Harness) -> String {
     harness.vault.chat_address().expect("own address")
+}
+
+fn set_local_block_direct(harness: &Harness, peer: &str, blocked_at: u64, marker: bool) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO local_blocks (peer, blocked_at, updated_at) VALUES (?1, ?2, 1) \
+                 ON CONFLICT(peer) DO UPDATE SET blocked_at = excluded.blocked_at, updated_at = 1",
+                rusqlite::params![peer, blocked_at as i64],
+            )?;
+            if marker {
+                connection.execute(
+                    "INSERT OR IGNORE INTO block_cleanup_pending (peer, marker_id) VALUES (?1, 'test-marker')",
+                    [peer],
+                )?;
+            }
+            Ok(())
+        })
+        .expect("seed local block");
+}
+
+fn clear_local_block_direct(harness: &Harness, peer: &str) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute("DELETE FROM local_blocks WHERE peer = ?1", [peer])?;
+            Ok(())
+        })
+        .expect("clear local block");
 }
 
 fn login_challenge_response() -> Vec<u8> {
@@ -295,6 +327,64 @@ fn unanswered_timeout() -> TransportError {
     TransportError::Unanswered {
         kind: UnansweredKind::Timeout,
     }
+}
+
+fn blocked_server_error() -> TransportError {
+    TransportError::server(403, Some("blocked"), None)
+}
+
+fn peer_table_count(harness: &Harness, table: &str, peer: &str) -> i64 {
+    let sql = format!("SELECT COUNT(*) FROM {table} WHERE peer = ?1");
+    let peer = peer.to_owned();
+    harness
+        .service
+        .db()
+        .with_connection(move |connection| {
+            Ok(connection.query_row(&sql, [peer.as_str()], |row| row.get(0))?)
+        })
+        .expect("count")
+}
+
+fn row_failure_kind(harness: &Harness, id: &str) -> Option<String> {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT failure_kind FROM messages WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("failure kind")
+}
+
+fn seed_pending_local_rows(harness: &Harness, peer: &str, id: &str) {
+    insert_test_message_row(harness, id, peer, rows::DIRECTION_OUT, 1, None, false);
+    let peer = peer.to_owned();
+    let id = id.to_owned();
+    harness
+        .service
+        .db()
+        .with_connection(move |connection| {
+            connection.execute(
+                "UPDATE messages SET status = 'failed', failure_kind = 'network' \
+                 WHERE id = ?1 AND peer = ?2",
+                rusqlite::params![id, peer],
+            )?;
+            connection.execute(
+                "INSERT INTO client_id_map (peer, client_id, message_id) VALUES (?1, ?2, ?3)",
+                rusqlite::params![peer, format!("client-{id}"), id],
+            )?;
+            connection.execute(
+                "INSERT OR REPLACE INTO conversation_prefs \
+                 (peer, pinned, folded, marked_unread, hidden_at, deleted_through_server_seq) \
+                 VALUES (?1, 1, 0, 0, NULL, 0)",
+                [peer.as_str()],
+            )?;
+            Ok(())
+        })
+        .expect("seed pending rows");
 }
 
 /// Answers a receipt query by echoing every requested id with `status`, so the
@@ -766,7 +856,7 @@ async fn delivered_reconcile_on_first_message_sets_relation_accepted() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Accepted,
         "a delivered receipt proves the request was accepted"
@@ -790,7 +880,7 @@ async fn undelivered_receipt_settles_relation_rejected() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Rejected
     );
@@ -867,7 +957,7 @@ async fn retry_reconcile_path_returns_delivered() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Requested
     );
@@ -885,7 +975,7 @@ async fn retry_reconcile_path_returns_delivered() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Accepted
     );
@@ -960,7 +1050,7 @@ async fn delivered_receipt_promotes_failed_row_and_emits_once() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Accepted
     );
@@ -2067,7 +2157,7 @@ async fn conversation_local_delete_clears_local_data_and_hides_until_new_inbound
     assert_eq!(counts, (0, 2, 0, 0));
 
     assert_eq!(
-        harness.service.relation_of(&peer_address).expect("relation"),
+        harness.service.effective_relation_of(&peer_address).expect("relation"),
         Relation::Accepted
     );
     let profile = harness
@@ -2802,7 +2892,7 @@ async fn an_unaccepted_inbound_request_stays_out_of_the_conversation_list() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Requested
     );
@@ -2992,10 +3082,14 @@ async fn message_peer_get_returns_peer_and_current_relation_for_live_rows() {
         ("rejected", Relation::Rejected),
         ("blocked", Relation::Blocked),
     ] {
-        harness
-            .service
-            .set_relation(&peer_address, relation_name, None, None)
-            .expect("set relation");
+        if relation_name == "blocked" {
+            set_local_block_direct(&harness, &peer_address, 1, false);
+        } else {
+            harness
+                .service
+                .set_relation(&peer_address, relation_name, None, None)
+                .expect("set relation");
+        }
         let response = harness
             .service
             .message_peer_get(MessagePeerGetRequest {
@@ -3187,7 +3281,7 @@ async fn requests_and_blocks_update_the_relation_state() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Requested
     );
@@ -3221,7 +3315,7 @@ async fn requests_and_blocks_update_the_relation_state() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Blocked
     );
@@ -3229,6 +3323,14 @@ async fn requests_and_blocks_update_the_relation_state() {
     harness
         .mock
         .push(200, json!({"blockedAt": 111u64}).to_string().into_bytes());
+    let pre_snapshot = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness.mock.push(200, pre_snapshot.clone());
+    harness
+        .mock
+        .push(200, json!({"relations": []}).to_string().into_bytes());
+    harness.mock.push(200, pre_snapshot.clone());
     let blocked = harness
         .service
         .block_add(BlockRequest {
@@ -3238,18 +3340,32 @@ async fn requests_and_blocks_update_the_relation_state() {
         .expect("block");
     assert_eq!(blocked.blocked_at, 111);
 
-    harness.mock.push(
-        200,
-        json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
-            .to_string()
-            .into_bytes(),
-    );
-    let blocks: BlockListResponse = harness.service.block_list().await.expect("block list");
+    let local: BlockListResponse = harness
+        .service
+        .block_list(BlockListRequest {
+            local_only: Some(true),
+        })
+        .await
+        .expect("local block list");
+    assert_eq!(local.blocks.len(), 1);
+    assert_eq!(local.blocks[0].blocked_at, 111);
+
+    harness.mock.push(200, pre_snapshot.clone());
+    harness
+        .mock
+        .push(200, json!({"relations": []}).to_string().into_bytes());
+    harness.mock.push(200, pre_snapshot);
+    let blocks: BlockListResponse = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .expect("block list");
     assert_eq!(blocks.blocks.len(), 1);
+    assert_eq!(blocks.blocks[0].blocked_at, 111);
 
     harness.mock.push(
         200,
-        json!({"unblockedAt": 222u64, "cooldownUntil": 333u64})
+        json!({"unblockedAt": 222u64})
             .to_string()
             .into_bytes(),
     );
@@ -3261,11 +3377,10 @@ async fn requests_and_blocks_update_the_relation_state() {
         .await
         .expect("unblock");
     assert_eq!(removed.unblocked_at, Some(222));
-    assert_eq!(removed.cooldown_until, Some(333));
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::None
     );
@@ -3344,10 +3459,45 @@ async fn blocked_and_rejected_relations_hide_inbound_messages() {
         .expect("apply");
 
     for relation in ["blocked", "rejected"] {
-        harness
-            .service
-            .set_relation(&peer_address, relation, None, None)
-            .expect("relation");
+        clear_local_block_direct(&harness, &peer_address);
+        let expected = if relation == "blocked" {
+            set_local_block_direct(&harness, &peer_address, 1, false);
+            assert_eq!(
+                harness
+                    .service
+                    .base_relation_of(&peer_address)
+                    .expect("base"),
+                Relation::Requested
+            );
+            Relation::Blocked
+        } else {
+            harness
+                .service
+                .set_relation(&peer_address, relation, None, None)
+                .expect("relation");
+            assert!(
+                !harness
+                    .service
+                    .has_local_block(&peer_address)
+                    .expect("local block"),
+                "the rejected branch must not rely on a leftover local block"
+            );
+            assert_eq!(
+                harness
+                    .service
+                    .base_relation_of(&peer_address)
+                    .expect("base"),
+                Relation::Rejected
+            );
+            Relation::Rejected
+        };
+        assert_eq!(
+            harness
+                .service
+                .effective_relation_of(&peer_address)
+                .expect("relation"),
+            expected
+        );
         let listed = harness
             .service
             .message_list(MessageListRequest {
@@ -3362,6 +3512,7 @@ async fn blocked_and_rejected_relations_hide_inbound_messages() {
         );
     }
 
+    clear_local_block_direct(&harness, &peer_address);
     harness
         .service
         .set_relation(&peer_address, "accepted", None, None)
@@ -3431,7 +3582,7 @@ async fn receipt_poll_persists_expiry_and_keeps_the_request_row() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Requested
     );
@@ -3793,7 +3944,7 @@ async fn an_undelivered_receipt_settles_a_row_already_marked_failed() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Requested
     );
@@ -3834,7 +3985,7 @@ async fn an_undelivered_receipt_settles_a_row_already_marked_failed() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Rejected
     );
@@ -3920,7 +4071,7 @@ async fn blocking_hides_the_conversation_and_unblocking_restores_it() {
 
     harness.mock.push(
         200,
-        json!({"unblockedAt": 222u64, "cooldownUntil": 333u64})
+        json!({"unblockedAt": 222u64})
             .to_string()
             .into_bytes(),
     );
@@ -3938,22 +4089,16 @@ async fn blocking_hides_the_conversation_and_unblocking_restores_it() {
         .conversations;
     assert_eq!(conversations.len(), 1);
     assert_eq!(conversations[0].address, peer_address);
-    // Unblock resets the relationship, so inbound is no longer readable; the
-    // user-initiated thread survives through its outbound message.
-    assert_eq!(conversations[0].unread, 0);
-    assert_eq!(conversations[0].last_preview.as_deref(), Some("mine"));
-    assert_eq!(
-        conversations[0].last_message_status,
-        Some(MessageStatus::Sent)
-    );
+    // The accepted base relation survived the block, so unblocking restores
+    // inbound readability and the unread badge immediately.
+    assert_eq!(conversations[0].unread, 1);
+    assert_eq!(conversations[0].last_preview.as_deref(), Some("theirs"));
 }
 
 #[tokio::test]
-async fn unblocking_keeps_a_pure_inbound_conversation_hidden() {
-    // Decision pin: unblock resets the relationship (the server deletes it
-    // too), so a peer-initiated thread stays out of the list until the peer
-    // re-requests after its cooldown. Restoring it locally would fabricate a
-    // writable conversation the server no longer accepts.
+async fn unblocking_restores_a_pure_inbound_accepted_conversation() {
+    // Accepted history survives blocking, so unblocking restores a pure-inbound
+    // conversation without re-requesting.
     let harness = harness("blocked-inbound", true);
     login(&harness).await;
     let own = own_address(&harness);
@@ -4005,7 +4150,7 @@ async fn unblocking_keeps_a_pure_inbound_conversation_hidden() {
 
     harness.mock.push(
         200,
-        json!({"unblockedAt": 222u64, "cooldownUntil": 333u64})
+        json!({"unblockedAt": 222u64})
             .to_string()
             .into_bytes(),
     );
@@ -4019,19 +4164,22 @@ async fn unblocking_keeps_a_pure_inbound_conversation_hidden() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
-        Relation::None
+        Relation::Accepted
     );
     let conversations = harness
         .service
         .conversation_list()
         .expect("list")
         .conversations;
-    assert!(
-        conversations.is_empty(),
-        "unblocking resets the relationship; the peer must re-request"
+    assert_eq!(
+        conversations.len(),
+        1,
+        "unblocking restores the accepted pure-inbound conversation"
     );
+    assert_eq!(conversations[0].unread, 1);
+    assert_eq!(conversations[0].last_preview.as_deref(), Some("theirs"));
 
     // The inbound message itself is never erased locally.
     let (_, peer_key_canonical) = super::rows::peer_key(&peer_address).expect("peer key");
@@ -4079,7 +4227,7 @@ async fn a_peer_side_block_has_no_local_signal_and_keeps_the_conversation() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         Relation::Accepted
     );
@@ -4108,7 +4256,7 @@ async fn delivered_promotes_a_pending_request_to_accepted() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Requested
     );
@@ -4127,7 +4275,7 @@ async fn delivered_promotes_a_pending_request_to_accepted() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Accepted
     );
@@ -4153,7 +4301,7 @@ async fn delivered_promotes_a_pending_request_to_accepted() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Accepted
     );
@@ -4173,7 +4321,7 @@ async fn undelivered_settles_a_pending_request_as_rejected_and_a_retry_restores_
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Requested
     );
@@ -4200,7 +4348,7 @@ async fn undelivered_settles_a_pending_request_as_rejected_and_a_retry_restores_
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Rejected
     );
@@ -4250,7 +4398,7 @@ async fn a_retry_after_undelivered_restores_the_pending_request() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Rejected
     );
@@ -4274,7 +4422,7 @@ async fn a_retry_after_undelivered_restores_the_pending_request() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         keel_contracts::messaging::Relation::Requested
     );
@@ -6389,16 +6537,13 @@ async fn relations_sync_merges_without_downgrading() {
     let (_, new_requested_peer) = peer_with([0x36; 16]);
     harness
         .service
-        .set_relation(&blocked_peer, "blocked", Some(1), None)
-        .expect("block");
-    harness
-        .service
         .set_relation(&accepted_peer, "accepted", None, None)
         .expect("accept");
     harness
         .service
         .set_relation(&requested_peer, "requested", None, None)
         .expect("request");
+    set_local_block_direct(&harness, &blocked_peer, 1, true);
 
     harness.mock.push(
         200,
@@ -6421,11 +6566,27 @@ async fn relations_sync_merges_without_downgrading() {
         .relations_sync(RelationsSyncRequest { cursor: None })
         .await
         .expect("sync");
-    assert_eq!(response.updated, 3, "only the three absent peers change");
+    assert_eq!(response.updated, 4, "base accepted merges under a local block");
     assert!(response.next.is_none());
 
-    let relation = |peer: &str| harness.service.relation_of(peer).expect("relation");
-    assert_eq!(relation(&blocked_peer), Relation::Blocked, "blocked wins");
+    let relation = |peer: &str| harness.service.effective_relation_of(peer).expect("relation");
+    assert_eq!(
+        relation(&blocked_peer),
+        Relation::Blocked,
+        "local_blocks overlays the base relation"
+    );
+    assert_eq!(
+        harness
+            .service
+            .base_relation_of(&blocked_peer)
+            .expect("base relation"),
+        Relation::Accepted,
+        "the accepted base relation is preserved under the local block"
+    );
+    assert!(
+        harness.service.has_marker(&blocked_peer).expect("marker"),
+        "ordinary relations_sync merges base relations without resolving markers"
+    );
     assert_eq!(
         relation(&accepted_peer),
         Relation::Accepted,
@@ -6497,10 +6658,7 @@ async fn relations_sync_failures_leave_local_state_untouched() {
     login(&harness).await;
     let (_, peer_a) = peer_with([0x51; 16]);
     let (_, blocked_peer) = peer_with([0x52; 16]);
-    harness
-        .service
-        .set_relation(&blocked_peer, "blocked", Some(1), None)
-        .expect("block");
+    set_local_block_direct(&harness, &blocked_peer, 1, false);
 
     harness.mock.push_error(TransportError::Offline);
     let error = harness
@@ -6510,7 +6668,7 @@ async fn relations_sync_failures_leave_local_state_untouched() {
         .expect_err("offline");
     assert_eq!(error.code, ErrorCode::Network);
     assert_eq!(
-        harness.service.relation_of(&peer_a).expect("relation"),
+        harness.service.effective_relation_of(&peer_a).expect("relation"),
         Relation::None
     );
 
@@ -6533,14 +6691,14 @@ async fn relations_sync_failures_leave_local_state_untouched() {
         .expect_err("invalid peer");
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert_eq!(
-        harness.service.relation_of(&peer_a).expect("relation"),
+        harness.service.effective_relation_of(&peer_a).expect("relation"),
         Relation::None,
         "the valid row in the failed page is not applied"
     );
     assert_eq!(
         harness
             .service
-            .relation_of(&blocked_peer)
+            .effective_relation_of(&blocked_peer)
             .expect("relation"),
         Relation::Blocked
     );
@@ -8320,7 +8478,7 @@ async fn tombstone_replay_skips_profile_update_and_receipts_are_noop() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         Relation::Requested
     );
@@ -8352,7 +8510,7 @@ async fn tombstone_replay_skips_profile_update_and_receipts_are_noop() {
     assert_eq!(
         harness
             .service
-            .relation_of(&peer_address)
+            .effective_relation_of(&peer_address)
             .expect("relation"),
         Relation::Requested,
         "late receipts never settle a tombstoned request"
@@ -10038,10 +10196,7 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
         .service
         .set_relation(&peer2, "accepted", None, None)
         .expect("accept peer2");
-    harness
-        .service
-        .set_relation(&peer3, "blocked", Some(50), None)
-        .expect("block peer3");
+    set_local_block_direct(&harness, &peer3, 50, true);
     db.with_connection(|connection| {
         connection.execute(
             "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) VALUES (?1, 'Nova', 7, 123)",
@@ -10122,7 +10277,8 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
     );
     assert!(!ciphertext_path.exists(), "Phase B removes registered ciphertext");
 
-    // Metadata tables and relations survive untouched.
+    // Metadata tables and base relations survive; local block state and
+    // cleanup markers are preserved across logout/login as well.
     let relations: Vec<(String, String, Option<i64>, Option<i64>)> = new_db
         .with_connection(|connection| {
             let mut statement = connection.prepare(
@@ -10140,9 +10296,29 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
         .expect("relations");
     assert!(relations.iter().any(|(peer, relation, _, _)| peer == &peer1 && relation == "accepted"));
     assert!(relations.iter().any(|(peer, relation, _, _)| peer == &peer2 && relation == "accepted"));
-    assert!(relations.iter().any(|(peer, relation, blocked, _)| peer == &peer3
-        && relation == "blocked"
-        && *blocked == Some(50)));
+    let local_blocks: Vec<(String, i64)> = new_db
+        .with_connection(|connection| {
+            let mut statement =
+                connection.prepare("SELECT peer, blocked_at FROM local_blocks ORDER BY peer")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .expect("local blocks");
+    assert_eq!(local_blocks, vec![(peer3.clone(), 50)]);
+    let peer3_marker: i64 = new_db
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM block_cleanup_pending WHERE peer = ?1 AND length(marker_id) > 0",
+                [&peer3],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("marker query");
+    assert_eq!(peer3_marker, 1);
     let (nickname, avatar, note, cursor): (Option<String>, Option<i64>, Option<String>, i64) = new_db
         .with_connection(|connection| {
             let nickname = connection.query_row(
@@ -12478,4 +12654,2009 @@ fn next_login_phase_b_post_verify_epoch_failure_emits_once_and_removes_temp() {
         ciphertext.is_file(),
         "post-verify epoch failure keeps ciphertext like B1"
     );
+}
+
+// ---- block/unblock v4 kernel contract (K3-K13, K15) --------------------
+
+#[tokio::test]
+async fn blocked_send_and_retry_reuse_the_failed_row() {
+    let harness = harness("blocked-send-retry", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    assert_eq!(row_count(&harness), 1, "one failed row for the blocked send");
+    let id = message_id_for(&harness, &peer_address);
+    assert_eq!(row_status(&harness, &id), "failed");
+    assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("blocked"));
+    assert!(!harness.service.has_local_block(&peer_address).expect("block"));
+    assert_eq!(
+        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        Relation::None
+    );
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::None
+    );
+    assert!(harness.service.pending_receipt_ids().expect("pending").is_empty());
+
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(listed.messages[0].status, MessageStatus::Failed);
+    assert_eq!(
+        listed.messages[0].failure_kind,
+        Some(MessageFailureKind::Blocked)
+    );
+    assert_eq!(
+        serde_json::to_value(&listed.messages[0]).expect("json")["failureKind"],
+        json!("blocked")
+    );
+
+    // NewChat scheme A: the failed outbound row stays in the conversation list
+    // as a retryable undelivered request, not as accepted/pending.
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("conversations")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].address, peer_address);
+    assert_eq!(conversations[0].relation, Relation::None);
+    assert_eq!(
+        conversations[0].last_message_status,
+        Some(MessageStatus::Failed)
+    );
+
+    // Same clientId while still blocked retries the same row, never duplicates.
+    let requests_before = harness.mock.requests().len();
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    assert_eq!(row_count(&harness), 1);
+    assert_eq!(
+        harness.mock.requests().len(),
+        requests_before + 1,
+        "blocked sends are never receipt-polled"
+    );
+    assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("blocked"));
+
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_retry(MessageRetryRequest { id: id.clone() })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    assert_eq!(row_status(&harness, &id), "failed");
+    assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("blocked"));
+    assert_eq!(row_count(&harness), 1);
+
+    // After unblocking, the same clientId succeeds in place.
+    harness.mock.push_fn(accepted(9));
+    let sent = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .expect("send after unblock");
+    assert_eq!(sent.id, id);
+    assert_eq!(sent.status, MessageStatus::Sent);
+    assert_eq!(row_status(&harness, &id), "sent");
+    assert_eq!(row_failure_kind(&harness, &id), None);
+    assert_eq!(row_count(&harness), 1);
+    assert_eq!(
+        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        Relation::Requested
+    );
+
+    // Delivered rows stay a retry no-op.
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": id, "status": "delivered"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&id))
+        .await
+        .expect("receipt");
+    let requests_before = harness.mock.requests().len();
+    let retried = harness
+        .service
+        .message_retry(MessageRetryRequest { id: id.clone() })
+        .await
+        .expect("noop");
+    assert_eq!(retried.status, MessageStatus::Delivered);
+    assert_eq!(harness.mock.requests().len(), requests_before);
+}
+
+#[tokio::test]
+async fn failure_kind_maps_all_states_and_omits_for_non_failed_rows() {
+    let harness = harness("failure-kind-dto", true);
+    login(&harness).await;
+
+    let (_, network_peer) = peer_with([0x61; 16]);
+    let network_id = network_failed_send(&harness, &network_peer, "client-net").await;
+    let (_, terminal_peer) = peer_with([0x62; 16]);
+    let terminal_id = terminal_failed_send(&harness, &terminal_peer, "client-term").await;
+    let (_, blocked_peer) = peer_with([0x63; 16]);
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_send(send_request(&blocked_peer, "client-blocked", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    let blocked_id = message_id_for(&harness, &blocked_peer);
+
+    let (_, null_peer) = peer_with([0x64; 16]);
+    let null_id = http::base64url_encode(&[0x64; 16]);
+    let (_, stale_peer) = peer_with([0x65; 16]);
+    let stale_id = http::base64url_encode(&[0x65; 16]);
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO messages \
+                 (id, client_id, direction, peer, kind, status, failure_kind, sent_at, created_at, local_seq) \
+                 VALUES (?1, ?2, 2, ?3, 1, 'failed', NULL, 100, 100, 1)",
+                rusqlite::params![null_id, null_id, null_peer],
+            )?;
+            connection.execute(
+                "INSERT INTO messages \
+                 (id, client_id, direction, peer, kind, status, failure_kind, sent_at, created_at, local_seq) \
+                 VALUES (?1, ?2, 2, ?3, 1, 'delivered', 'network', 100, 100, 1)",
+                rusqlite::params![stale_id, stale_id, stale_peer],
+            )?;
+            Ok(())
+        })
+        .expect("seed rows");
+
+    let pending = harness.service.pending_receipt_ids().expect("pending");
+    assert!(pending.contains(&network_id));
+    assert!(!pending.contains(&terminal_id));
+    assert!(!pending.contains(&blocked_id));
+
+    let list = |address: &str| {
+        harness
+            .service
+            .message_list(MessageListRequest {
+                address: address.to_owned(),
+                before_seq: None,
+                limit: 10,
+            })
+            .expect("list")
+    };
+
+    let listed = list(&network_peer);
+    assert_eq!(
+        listed.messages[0].failure_kind,
+        Some(MessageFailureKind::Network)
+    );
+    assert_eq!(
+        serde_json::to_value(&listed.messages[0]).expect("json")["failureKind"],
+        json!("network")
+    );
+    let listed = list(&terminal_peer);
+    assert_eq!(
+        listed.messages[0].failure_kind,
+        Some(MessageFailureKind::Terminal)
+    );
+    assert_eq!(
+        serde_json::to_value(&listed.messages[0]).expect("json")["failureKind"],
+        json!("terminal")
+    );
+    let listed = list(&blocked_peer);
+    assert_eq!(
+        listed.messages[0].failure_kind,
+        Some(MessageFailureKind::Blocked)
+    );
+
+    let listed = list(&null_peer);
+    assert_eq!(listed.messages[0].status, MessageStatus::Failed);
+    assert_eq!(listed.messages[0].failure_kind, None);
+    assert!(
+        serde_json::to_value(&listed.messages[0])
+            .expect("json")
+            .get("failureKind")
+            .is_none()
+    );
+
+    let listed = list(&stale_peer);
+    assert_eq!(listed.messages[0].status, MessageStatus::Delivered);
+    assert_eq!(listed.messages[0].failure_kind, None);
+    assert!(
+        serde_json::to_value(&listed.messages[0])
+            .expect("json")
+            .get("failureKind")
+            .is_none(),
+        "non-failed rows never expose failureKind"
+    );
+}
+
+#[tokio::test]
+async fn peer_side_block_keeps_accepted_base_relation_and_conversation() {
+    let harness = harness("peer-side-block-accepted", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-blocked", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    assert!(!harness.service.has_local_block(&peer_address).expect("block"));
+    assert_eq!(
+        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        Relation::Accepted,
+        "a remote block never writes local_blocks or relation=blocked"
+    );
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::Accepted
+    );
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(listed.messages.len(), 1);
+    assert_eq!(
+        listed.messages[0].failure_kind,
+        Some(MessageFailureKind::Blocked)
+    );
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("conversations")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].address, peer_address);
+    assert_eq!(conversations[0].relation, Relation::Accepted);
+}
+
+#[tokio::test]
+async fn media_gates_use_base_relation_and_local_block_precedes_cache() {
+    let harness = harness("media-block-gates", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    harness.mock.push_fn(upload_accepted);
+    let uploaded = harness
+        .service
+        .media_upload(media_upload_request(&peer_address))
+        .await
+        .expect("upload");
+    assert_eq!(uploaded.media_id, "media-1");
+
+    // Cached upload replay with no local block and an unsynced remote block:
+    // upload may return the cached success, but message_send must hit BLOCKED.
+    let requests_before = harness.mock.requests().len();
+    let cached = harness
+        .service
+        .media_upload(media_upload_request(&peer_address))
+        .await
+        .expect("cached upload");
+    assert_eq!(cached.media_id, "media-1");
+    assert_eq!(harness.mock.requests().len(), requests_before);
+
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address.clone(),
+            client_id: "client-media".into(),
+            kind: MessageKind::Media,
+            text: Some("caption".into()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-1".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-1".into(),
+                preview_media_id: None,
+                filename: None,
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    let id = message_id_for(&harness, &peer_address);
+    assert_eq!(row_status(&harness, &id), "failed");
+    assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("blocked"));
+
+    // Local own block is checked before the cache replay and never hits the
+    // network.
+    set_local_block_direct(&harness, &peer_address, 111, false);
+    let requests_before = harness.mock.requests().len();
+    let error = harness
+        .service
+        .media_upload(media_upload_request(&peer_address))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    assert_eq!(harness.mock.requests().len(), requests_before);
+}
+
+#[tokio::test]
+async fn message_send_first_request_cap_reads_base_relation() {
+    let harness = harness("first-request-base", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    set_local_block_direct(&harness, &peer_address, 111, false);
+
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-large", &"a".repeat(5 * 1024)))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        ErrorCode::Blocked,
+        "base accepted skips the first-request 4 KiB local cap"
+    );
+    let id = message_id_for(&harness, &peer_address);
+    assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("blocked"));
+}
+
+#[tokio::test]
+async fn block_add_on_accepted_skips_sync_and_keeps_history() {
+    let harness = harness("block-add-accepted", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let out_id = http::base64url_encode(&[0x71; 16]);
+    let in_id = http::base64url_encode(&[0x72; 16]);
+    insert_test_message_row(
+        &harness,
+        &out_id,
+        &peer_address,
+        rows::DIRECTION_OUT,
+        1,
+        None,
+        false,
+    );
+    insert_test_message_row(
+        &harness,
+        &in_id,
+        &peer_address,
+        rows::DIRECTION_IN,
+        2,
+        None,
+        false,
+    );
+
+    let requests_before = harness.mock.requests().len();
+    harness
+        .mock
+        .push(200, json!({"blockedAt": 111u64}).to_string().into_bytes());
+    let blocked = harness
+        .service
+        .block_add(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
+        .expect("block");
+    assert_eq!(blocked.blocked_at, 111);
+    assert_eq!(
+        harness.mock.requests().len(),
+        requests_before + 1,
+        "accepted base needs no cleanup marker or full sync"
+    );
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(!harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::Accepted
+    );
+    assert_eq!(
+        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        Relation::Blocked
+    );
+    assert_eq!(harness.service.blocked_count().expect("count"), 1);
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 2);
+
+    let messages = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list");
+    assert_eq!(messages.messages.len(), 1);
+    assert_eq!(messages.messages[0].id, out_id);
+    assert_eq!(messages.messages[0].direction, MessageDirection::Out);
+    assert!(
+        harness
+            .service
+            .conversation_list()
+            .expect("conversations")
+            .conversations
+            .is_empty()
+    );
+
+    let requests_before = harness.mock.requests().len();
+    let local = harness
+        .service
+        .block_list(BlockListRequest {
+            local_only: Some(true),
+        })
+        .await
+        .expect("local list");
+    assert_eq!(local.blocks.len(), 1);
+    assert_eq!(local.blocks[0].blocked_at, 111);
+    assert_eq!(
+        harness.mock.requests().len(),
+        requests_before,
+        "localOnly never touches the network"
+    );
+    assert!(harness.events.events().iter().any(|event| matches!(
+        event,
+        MessagingEvent::RelationUpdated(payload) if payload.blocked_count == 1
+    )));
+}
+
+#[tokio::test]
+async fn block_add_requested_keeps_content_when_full_sync_finds_accepted() {
+    let harness = harness("block-add-requested-sync", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    let id = http::base64url_encode(&[0x73; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+
+    let snapshot = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness
+        .mock
+        .push(200, json!({"blockedAt": 111u64}).to_string().into_bytes());
+    harness.mock.push(200, snapshot.clone());
+    harness.mock.push(
+        200,
+        json!({"relations": [{"peer": peer_address, "state": "accepted", "updatedAt": 1}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness.mock.push(200, snapshot);
+
+    let blocked = harness
+        .service
+        .block_add(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
+        .expect("block");
+    assert_eq!(blocked.blocked_at, 111);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        !harness.service.has_marker(&peer_address).expect("marker"),
+        "an accepted full-sync proof clears the cleanup marker"
+    );
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::Accepted
+    );
+    assert_eq!(
+        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        Relation::Blocked
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &peer_address),
+        1
+    );
+}
+
+#[tokio::test]
+async fn block_add_failed_resolution_keeps_marker_and_protected_content() {
+    let harness = harness("block-add-sync-fails", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    let id = http::base64url_encode(&[0x74; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+
+    let snapshot = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness
+        .mock
+        .push(200, json!({"blockedAt": 111u64}).to_string().into_bytes());
+    harness.mock.push(200, snapshot);
+    harness.mock.push_error(TransportError::Offline);
+
+    let blocked = harness
+        .service
+        .block_add(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
+        .expect("block_add itself succeeds");
+    assert_eq!(blocked.blocked_at, 111);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness.service.has_marker(&peer_address).expect("marker"),
+        "a failed full sync keeps the protection lock"
+    );
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::Requested
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &peer_address),
+        1
+    );
+}
+
+#[tokio::test]
+async fn request_reject_purges_only_after_success_and_keeps_state_on_409() {
+    let harness = harness("request-reject-purge", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    let id = http::base64url_encode(&[0x75; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+
+    harness
+        .mock
+        .push_error(TransportError::server(409, Some("conflict"), None));
+    let error = harness
+        .service
+        .request_reject(RequestRejectRequest {
+            peer: peer_address.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(!harness.service.has_local_block(&peer_address).expect("block"));
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &peer_address),
+        1
+    );
+
+    harness
+        .mock
+        .push(200, json!({"blockedAt": 55u64}).to_string().into_bytes());
+    let rejected = harness
+        .service
+        .request_reject(RequestRejectRequest {
+            peer: peer_address.clone(),
+        })
+        .await
+        .expect("reject");
+    assert_eq!(rejected.blocked_at, 55);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(!harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::None
+    );
+    assert_eq!(
+        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        Relation::Blocked
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 0);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 0);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &peer_address),
+        0
+    );
+    assert_eq!(peer_table_count(&harness, "relations", &peer_address), 0);
+    assert_eq!(harness.service.blocked_count().expect("count"), 1);
+    assert!(harness.events.events().iter().any(|event| matches!(
+        event,
+        MessagingEvent::RelationUpdated(payload) if payload.blocked_count == 1
+    )));
+}
+
+#[tokio::test]
+async fn request_accept_with_local_block_returns_conflict_and_keeps_marker() {
+    let harness = harness("request-accept-blocked", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let id = http::base64url_encode(&[0x76; 16]);
+    insert_test_message_row(
+        &harness,
+        &id,
+        &peer_address,
+        rows::DIRECTION_OUT,
+        1,
+        None,
+        false,
+    );
+
+    harness
+        .mock
+        .push(200, json!({"acceptedAt": 20u64}).to_string().into_bytes());
+    let error = harness
+        .service
+        .request_accept(RequestAcceptRequest {
+            peer: peer_address.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::Requested
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+}
+
+#[tokio::test]
+async fn block_remove_with_marker_fails_closed_then_purges_after_full_sync() {
+    let harness = harness("block-remove-marker", true);
+    login(&harness).await;
+    let (_, blocked_peer) = peer_with([0x77; 16]);
+    let (_, other_peer) = peer_with([0x78; 16]);
+    harness
+        .service
+        .set_relation(&other_peer, "accepted", None, None)
+        .expect("accept other");
+    set_local_block_direct(&harness, &blocked_peer, 111, true);
+    let id = http::base64url_encode(&[0x79; 16]);
+    seed_pending_local_rows(&harness, &blocked_peer, &id);
+    let snapshot = json!({"blocks": [{"address": blocked_peer, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+
+    // Sync failure: no DELETE, protection lock and marker stay.
+    let requests_before = harness.mock.requests().len();
+    harness.mock.push(200, snapshot.clone());
+    harness.mock.push_error(TransportError::Offline);
+    let error = harness
+        .service
+        .block_remove(BlockRequest {
+            address: blocked_peer.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    let failed_requests = harness.mock.requests();
+    assert_eq!(failed_requests.len(), requests_before + 2);
+    assert!(
+        failed_requests
+            .iter()
+            .all(|request| request.method != super::transport::HttpMethod::Delete),
+        "a failed sync must never call DELETE"
+    );
+    assert!(harness.service.has_local_block(&blocked_peer).expect("block"));
+    assert!(harness.service.has_marker(&blocked_peer).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &blocked_peer), 1);
+    assert_eq!(harness.service.blocked_count().expect("count"), 1);
+    let local = harness
+        .service
+        .block_list(BlockListRequest {
+            local_only: Some(true),
+        })
+        .await
+        .expect("local list");
+    assert_eq!(local.blocks.len(), 1);
+    assert_eq!(local.blocks[0].address, blocked_peer);
+
+    // Complete multi-page sync with stable active block proves none -> purge
+    // pending, then DELETE clears the block.
+    harness.mock.push(200, snapshot.clone());
+    harness.mock.push(
+        200,
+        json!({
+            "relations": [{"peer": other_peer, "state": "accepted", "updatedAt": 1}],
+            "next": "cursorAAA",
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    harness
+        .mock
+        .push(200, json!({"relations": []}).to_string().into_bytes());
+    harness.mock.push(200, snapshot);
+    harness
+        .mock
+        .push(200, json!({"unblockedAt": 222u64}).to_string().into_bytes());
+    let removed = harness
+        .service
+        .block_remove(BlockRequest {
+            address: blocked_peer.clone(),
+        })
+        .await
+        .expect("remove");
+    assert_eq!(removed.unblocked_at, Some(222));
+    assert!(!harness.service.has_local_block(&blocked_peer).expect("block"));
+    assert!(!harness.service.has_marker(&blocked_peer).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &blocked_peer), 0);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &blocked_peer), 0);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &blocked_peer),
+        0
+    );
+    assert_eq!(peer_table_count(&harness, "relations", &blocked_peer), 0);
+    assert_eq!(
+        harness.service.effective_relation_of(&other_peer).expect("other"),
+        Relation::Accepted
+    );
+    assert_eq!(harness.service.blocked_count().expect("count"), 0);
+    let requests = harness.mock.requests();
+    let tail = &requests[requests.len() - 5..];
+    assert!(tail[1].url.ends_with("/v1/relations"));
+    assert!(tail[2].url.contains("/v1/relations?cursor=cursorAAA"));
+    assert!(tail[3].url.ends_with("/v1/block"));
+    assert_eq!(tail[4].method, super::transport::HttpMethod::Delete);
+    assert!(tail[4].url.ends_with(&format!("/v1/block/{blocked_peer}")));
+}
+
+#[tokio::test]
+async fn block_list_active_accepted_and_requested_clears_markers_but_keeps_locks() {
+    let harness = harness("block-list-active-accepted", true);
+    login(&harness).await;
+    let (_, accepted_peer) = peer_with([0x81; 16]);
+    let (_, requested_peer) = peer_with([0x82; 16]);
+    harness
+        .service
+        .set_relation(&accepted_peer, "accepted", None, None)
+        .expect("accept");
+    harness
+        .service
+        .set_relation(&requested_peer, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &accepted_peer, 111, true);
+    set_local_block_direct(&harness, &requested_peer, 111, true);
+    let accepted_id = http::base64url_encode(&[0x83; 16]);
+    let requested_id = http::base64url_encode(&[0x84; 16]);
+    insert_test_message_row(
+        &harness,
+        &accepted_id,
+        &accepted_peer,
+        rows::DIRECTION_OUT,
+        1,
+        None,
+        false,
+    );
+    insert_test_message_row(
+        &harness,
+        &requested_id,
+        &requested_peer,
+        rows::DIRECTION_OUT,
+        1,
+        None,
+        false,
+    );
+
+    let snapshot = json!({"blocks": [
+        {"address": accepted_peer, "blockedAt": 111u64},
+        {"address": requested_peer, "blockedAt": 111u64},
+    ]})
+    .to_string()
+    .into_bytes();
+    harness.mock.push(200, snapshot.clone());
+    harness.mock.push(
+        200,
+        json!({"relations": [
+            {"peer": accepted_peer, "state": "accepted", "updatedAt": 1},
+            {"peer": requested_peer, "state": "requestedOut", "updatedAt": 2},
+        ]})
+        .to_string()
+        .into_bytes(),
+    );
+    harness.mock.push(200, snapshot);
+
+    let listed = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .expect("block list");
+    assert_eq!(listed.blocks.len(), 2);
+    assert!(listed
+        .blocks
+        .iter()
+        .all(|block| block.blocked_at == 111));
+    for peer in [&accepted_peer, &requested_peer] {
+        assert!(harness.service.has_local_block(peer).expect("block"));
+        assert!(
+            !harness.service.has_marker(peer).expect("marker"),
+            "accepted/requested proofs clear markers"
+        );
+    }
+    assert_eq!(
+        harness
+            .service
+            .base_relation_of(&accepted_peer)
+            .expect("base"),
+        Relation::Accepted
+    );
+    assert_eq!(
+        harness
+            .service
+            .base_relation_of(&requested_peer)
+            .expect("base"),
+        Relation::Requested
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &accepted_peer), 1);
+    assert_eq!(peer_table_count(&harness, "messages", &requested_peer), 1);
+    assert_eq!(harness.service.blocked_count().expect("count"), 2);
+
+    // Normal unblock with no marker clears only local_blocks and restores the
+    // accepted history immediately, while the pending request stays hidden.
+    harness
+        .mock
+        .push(200, json!({"unblockedAt": 333u64}).to_string().into_bytes());
+    harness
+        .service
+        .block_remove(BlockRequest {
+            address: accepted_peer.clone(),
+        })
+        .await
+        .expect("remove accepted block");
+    assert!(!harness
+        .service
+        .has_local_block(&accepted_peer)
+        .expect("block"));
+    assert!(harness.service.has_local_block(&requested_peer).expect("block"));
+    assert_eq!(
+        harness.service.effective_relation_of(&accepted_peer).expect("relation"),
+        Relation::Accepted
+    );
+    let conversations = harness
+        .service
+        .conversation_list()
+        .expect("conversations")
+        .conversations;
+    assert_eq!(conversations.len(), 1);
+    assert_eq!(conversations[0].address, accepted_peer);
+}
+
+#[tokio::test]
+async fn block_list_inactive_none_or_rejected_clears_locks_without_purge() {
+    let harness = harness("block-list-inactive", true);
+    login(&harness).await;
+    let (_, none_peer) = peer_with([0x85; 16]);
+    let (_, rejected_peer) = peer_with([0x86; 16]);
+    let (_, local_rejected_peer) = peer_with([0x8A; 16]);
+    harness
+        .service
+        .set_relation(&none_peer, "requested", None, None)
+        .expect("request");
+    harness
+        .service
+        .set_relation(&rejected_peer, "requested", None, None)
+        .expect("request");
+    harness
+        .service
+        .set_relation(&local_rejected_peer, "rejected", None, None)
+        .expect("rejected");
+    set_local_block_direct(&harness, &none_peer, 111, true);
+    set_local_block_direct(&harness, &rejected_peer, 111, true);
+    set_local_block_direct(&harness, &local_rejected_peer, 111, true);
+    let none_id = http::base64url_encode(&[0x87; 16]);
+    let rejected_id = http::base64url_encode(&[0x88; 16]);
+    let local_rejected_id = http::base64url_encode(&[0x8B; 16]);
+    seed_pending_local_rows(&harness, &none_peer, &none_id);
+    seed_pending_local_rows(&harness, &rejected_peer, &rejected_id);
+    seed_pending_local_rows(&harness, &local_rejected_peer, &local_rejected_id);
+
+    let empty = json!({"blocks": []}).to_string().into_bytes();
+    harness.mock.push(200, empty.clone());
+    harness.mock.push(
+        200,
+        json!({"relations": [{"peer": rejected_peer, "state": "rejected", "updatedAt": 2}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness.mock.push(200, empty);
+
+    let listed = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .expect("block list");
+    assert!(listed.blocks.is_empty());
+    for peer in [&none_peer, &rejected_peer, &local_rejected_peer] {
+        assert!(!harness.service.has_local_block(peer).expect("block"));
+        assert!(!harness.service.has_marker(peer).expect("marker"));
+    }
+    assert_eq!(
+        harness.service.base_relation_of(&none_peer).expect("base"),
+        Relation::None
+    );
+    assert_eq!(
+        harness.service.base_relation_of(&rejected_peer).expect("base"),
+        Relation::Rejected
+    );
+    assert_eq!(
+        harness
+            .service
+            .base_relation_of(&local_rejected_peer)
+            .expect("base"),
+        Relation::None,
+        "remote none clears a stale local rejected relation"
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &none_peer), 1);
+    assert_eq!(peer_table_count(&harness, "messages", &rejected_peer), 1);
+    assert_eq!(
+        peer_table_count(&harness, "messages", &local_rejected_peer),
+        1
+    );
+    assert_eq!(peer_table_count(&harness, "client_id_map", &none_peer), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &rejected_peer),
+        1
+    );
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &local_rejected_peer),
+        1
+    );
+}
+
+#[tokio::test]
+async fn block_list_full_sync_errors_keep_marker_lock_and_content() {
+    let harness = harness("block-list-sync-errors", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let id = http::base64url_encode(&[0x89; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+    let active = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    let changed = json!({"blocks": [{"address": peer_address, "blockedAt": 222u64}]})
+        .to_string()
+        .into_bytes();
+    let empty = json!({"relations": []}).to_string().into_bytes();
+
+    // Snapshot changed between pre and post.
+    harness.mock.push(200, active.clone());
+    harness.mock.push(200, empty.clone());
+    harness.mock.push(200, changed);
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+
+    // Cursor cycle.
+    harness.mock.push(200, active.clone());
+    harness.mock.push(
+        200,
+        json!({"relations": [], "next": "loopCursor"}).to_string().into_bytes(),
+    );
+    harness.mock.push(
+        200,
+        json!({"relations": [], "next": "loopCursor"}).to_string().into_bytes(),
+    );
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+
+    // 429 propagates with its retry window.
+    harness.mock.push(200, active.clone());
+    harness.mock.push_error(TransportError::server(
+        429,
+        Some("rate_limited"),
+        Some(1500),
+    ));
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    assert_eq!(error.retry_after_ms, Some(1500));
+
+    // Post-snapshot fetch failure.
+    harness.mock.push(200, active);
+    harness.mock.push(200, empty);
+    harness.mock.push_error(TransportError::Offline);
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &peer_address),
+        1
+    );
+    assert_eq!(harness.service.blocked_count().expect("count"), 1);
+}
+
+#[tokio::test]
+async fn block_list_does_not_clear_a_marker_created_during_sync() {
+    let harness = harness("block-list-new-marker", true);
+    login(&harness).await;
+    let (_, frozen_peer) = peer_with([0x8A; 16]);
+    let (_, new_peer) = peer_with([0x8B; 16]);
+    harness
+        .service
+        .set_relation(&frozen_peer, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &frozen_peer, 111, true);
+    let frozen_id = http::base64url_encode(&[0x8C; 16]);
+    let new_id = http::base64url_encode(&[0x8D; 16]);
+    seed_pending_local_rows(&harness, &frozen_peer, &frozen_id);
+    insert_test_message_row(
+        &harness,
+        &new_id,
+        &new_peer,
+        rows::DIRECTION_OUT,
+        1,
+        None,
+        false,
+    );
+
+    let pre = json!({"blocks": [{"address": frozen_peer, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    let post = json!({"blocks": [
+        {"address": frozen_peer, "blockedAt": 111u64},
+        {"address": new_peer, "blockedAt": 222u64},
+    ]})
+    .to_string()
+    .into_bytes();
+    let db = Arc::clone(harness.service.db());
+    let new_peer_for_mock = new_peer.clone();
+    harness.mock.push(200, pre);
+    harness.mock.push_fn(move |_request| {
+        db.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO local_blocks (peer, blocked_at, updated_at) VALUES (?1, 222, 2)",
+                [new_peer_for_mock.as_str()],
+            )?;
+            connection.execute(
+                "INSERT INTO block_cleanup_pending (peer, marker_id) VALUES (?1, 'new-marker-during-sync')",
+                [new_peer_for_mock.as_str()],
+            )?;
+            Ok(())
+        })
+        .expect("create marker during sync");
+        HttpResponse {
+            status: 200,
+            body: json!({"relations": []}).to_string().into_bytes(),
+            retry_after_ms: None,
+        }
+    });
+    harness.mock.push(200, post);
+
+    let listed = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .expect("block list");
+    assert!(
+        harness.service.has_local_block(&frozen_peer).expect("block"),
+        "the frozen active block stays"
+    );
+    assert!(!harness.service.has_marker(&frozen_peer).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &frozen_peer), 0);
+    assert!(
+        harness.service.has_local_block(&new_peer).expect("block"),
+        "a marker created mid-sync is not resolved this round"
+    );
+    assert!(
+        harness.service.has_marker(&new_peer).expect("marker"),
+        "mid-sync markers survive to the next round"
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &new_peer), 1);
+    assert!(listed
+        .blocks
+        .iter()
+        .any(|block| block.address == frozen_peer || block.address == new_peer));
+}
+
+#[tokio::test]
+async fn session_logout_preserves_local_blocks_markers_and_relations() {
+    let harness = harness("logout-preserves-blocks", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let id = http::base64url_encode(&[0x8E; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+
+    harness.service.session_logout().expect("logout");
+    assert!(!harness.service.session_status().expect("status").logged_in);
+    assert_eq!(peer_table_count(&harness, "local_blocks", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "block_cleanup_pending", &peer_address),
+        1
+    );
+    assert_eq!(peer_table_count(&harness, "relations", &peer_address), 1);
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &peer_address),
+        1
+    );
+}
+
+#[tokio::test]
+async fn block_list_active_rejected_purges_pending_and_keeps_lock() {
+    let harness = harness("block-list-active-rejected", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let id = http::base64url_encode(&[0x8F; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+    let snapshot = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness.mock.push(200, snapshot.clone());
+    harness.mock.push(
+        200,
+        json!({"relations": [{"peer": peer_address, "state": "rejected", "updatedAt": 1}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness.mock.push(200, snapshot);
+
+    let listed = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .expect("block list");
+    assert_eq!(listed.blocks.len(), 1);
+    assert_eq!(listed.blocks[0].address, peer_address);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(!harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 0);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 0);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &peer_address),
+        0
+    );
+    assert_eq!(peer_table_count(&harness, "relations", &peer_address), 0);
+}
+
+#[tokio::test]
+async fn undelivered_receipt_does_not_settle_past_local_block_or_missing_row() {
+    let harness = harness("undelivered-guards", true);
+    login(&harness).await;
+
+    let (_, blocked_peer) = peer_with([0x91; 16]);
+    let blocked_id = network_failed_send(&harness, &blocked_peer, "client-net").await;
+    harness
+        .service
+        .set_relation(&blocked_peer, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &blocked_peer, 111, false);
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": blocked_id, "status": "undelivered"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&blocked_id))
+        .await
+        .expect("receipts");
+    assert_eq!(
+        harness
+            .service
+            .base_relation_of(&blocked_peer)
+            .expect("base"),
+        Relation::Requested,
+        "a local block keeps a late undelivered receipt from settling the request"
+    );
+    assert_eq!(row_failure_kind(&harness, &blocked_id).as_deref(), Some("terminal"));
+
+    let (_, purged_peer) = peer_with([0x92; 16]);
+    let purged_id = network_failed_send(&harness, &purged_peer, "client-purged").await;
+    harness
+        .service
+        .set_relation(&purged_peer, "requested", None, None)
+        .expect("request");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute("DELETE FROM messages WHERE id = ?1", [&purged_id])?;
+            Ok(())
+        })
+        .expect("delete row");
+    harness.mock.push(
+        200,
+        json!({"statuses": [{"id": purged_id, "status": "undelivered"}]})
+            .to_string()
+            .into_bytes(),
+    );
+    harness
+        .service
+        .refresh_receipts(std::slice::from_ref(&purged_id))
+        .await
+        .expect("receipts");
+    assert_eq!(peer_table_count(&harness, "messages", &purged_peer), 0);
+    assert_eq!(peer_table_count(&harness, "relations", &purged_peer), 1);
+    assert_eq!(
+        harness
+            .service
+            .base_relation_of(&purged_peer)
+            .expect("base"),
+        Relation::Requested,
+        "a cleaned row does not revive or rewrite the relation"
+    );
+}
+
+#[tokio::test]
+async fn block_list_partial_page_failure_merges_base_only_and_keeps_marker() {
+    let harness = harness("block-list-partial-failure", true);
+    login(&harness).await;
+    let (_, blocked_peer) = peer_with([0x93; 16]);
+    let (_, merged_peer) = peer_with([0x94; 16]);
+    harness
+        .service
+        .set_relation(&blocked_peer, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &blocked_peer, 111, true);
+    let id = http::base64url_encode(&[0x95; 16]);
+    seed_pending_local_rows(&harness, &blocked_peer, &id);
+    let snapshot = json!({"blocks": [{"address": blocked_peer, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness.mock.push(200, snapshot);
+    harness.mock.push(
+        200,
+        json!({
+            "relations": [{"peer": merged_peer, "state": "accepted", "updatedAt": 1}],
+            "next": "pageTwo",
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    harness.mock.push_error(TransportError::Offline);
+
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert_eq!(
+        harness
+            .service
+            .base_relation_of(&merged_peer)
+            .expect("base"),
+        Relation::Accepted,
+        "the already-merged page keeps its base relation update"
+    );
+    assert!(harness.service.has_local_block(&blocked_peer).expect("block"));
+    assert!(harness.service.has_marker(&blocked_peer).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &blocked_peer), 1);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &blocked_peer), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &blocked_peer),
+        1
+    );
+}
+
+// ---- Stage K review fixes (Rhea B1, bob P3-1/P3-2/P3-3, N1-N5) ---------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_reject_serializes_with_block_list_calibration() {
+    #[derive(Default)]
+    struct Gate {
+        pre_entered: bool,
+        release_pre: bool,
+        reject_entered: bool,
+    }
+
+    let harness = harness("block-list-reject-race", true);
+    login(&harness).await;
+    let (_, peer_address) = peer_with([0x96; 16]);
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    let id = http::base64url_encode(&[0x97; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+    set_local_block_direct(&harness, &peer_address, 111, true);
+
+    let state = Arc::new((
+        std::sync::Mutex::new(Gate::default()),
+        std::sync::Condvar::new(),
+    ));
+    let pre_state = Arc::clone(&state);
+    harness.mock.push_fn(move |_request| {
+        let (lock, cvar) = &*pre_state;
+        let mut gate = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        gate.pre_entered = true;
+        cvar.notify_all();
+        while !gate.release_pre {
+            gate = cvar.wait(gate).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        HttpResponse {
+            status: 200,
+            body: json!({"blocks": []}).to_string().into_bytes(),
+            retry_after_ms: None,
+        }
+    });
+    harness
+        .mock
+        .push(200, json!({"relations": []}).to_string().into_bytes());
+    harness
+        .mock
+        .push(200, json!({"blocks": []}).to_string().into_bytes());
+    let reject_state = Arc::clone(&state);
+    harness.mock.push_fn(move |_request| {
+        let (lock, cvar) = &*reject_state;
+        let mut gate = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        gate.reject_entered = true;
+        cvar.notify_all();
+        HttpResponse {
+            status: 200,
+            body: json!({"blockedAt": 55u64}).to_string().into_bytes(),
+            retry_after_ms: None,
+        }
+    });
+
+    let list_service = Arc::clone(&harness.service);
+    let list_task = tokio::spawn(async move {
+        list_service
+            .block_list(BlockListRequest { local_only: None })
+            .await
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    {
+        let (lock, cvar) = &*state;
+        let mut gate = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !gate.pre_entered {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "block_list pre snapshot never started");
+            let (next, _) = cvar
+                .wait_timeout(gate, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            gate = next;
+        }
+    }
+
+    let reject_service = Arc::clone(&harness.service);
+    let reject_peer = peer_address.clone();
+    let reject_task = tokio::spawn(async move {
+        reject_service
+            .request_reject(RequestRejectRequest { peer: reject_peer })
+            .await
+    });
+
+    let entered_during = {
+        let (lock, cvar) = &*state;
+        let gate = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (gate, _) = cvar
+            .wait_timeout_while(gate, std::time::Duration::from_millis(150), |gate| {
+                !gate.reject_entered
+            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        gate.reject_entered
+    };
+
+    {
+        let (lock, cvar) = &*state;
+        let mut gate = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        gate.release_pre = true;
+        cvar.notify_all();
+    }
+
+    let listed = list_task.await.expect("join block_list").expect("block list");
+    let rejected = reject_task
+        .await
+        .expect("join request_reject")
+        .expect("request reject");
+    assert_eq!(rejected.blocked_at, 55);
+    assert!(
+        !entered_during,
+        "request_reject must not hit the network while block_list holds block_sync_guard"
+    );
+    assert!(listed.blocks.is_empty());
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(!harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 0);
+    assert_eq!(harness.service.blocked_count().expect("count"), 1);
+    let local = harness
+        .service
+        .block_list(BlockListRequest {
+            local_only: Some(true),
+        })
+        .await
+        .expect("local list");
+    assert_eq!(local.blocks.len(), 1);
+    assert_eq!(local.blocks[0].address, peer_address);
+}
+
+#[tokio::test]
+async fn block_list_delivered_history_fails_closed_without_purge() {
+    let harness = harness("block-list-delivered-guard", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let delivered_id = http::base64url_encode(&[0xA1; 16]);
+    insert_test_message_row(
+        &harness,
+        &delivered_id,
+        &peer_address,
+        rows::DIRECTION_OUT,
+        1,
+        None,
+        false,
+    );
+    let snapshot = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness.mock.push(200, snapshot.clone());
+    harness
+        .mock
+        .push(200, json!({"relations": []}).to_string().into_bytes());
+    harness.mock.push(200, snapshot);
+
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness.service.has_marker(&peer_address).expect("marker"),
+        "delivered history keeps the protection lock and marker"
+    );
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::Accepted
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(harness.service.blocked_count().expect("count"), 1);
+}
+
+#[tokio::test]
+async fn request_reject_delivered_history_fails_closed_with_protection() {
+    let harness = harness("reject-delivered-guard", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    let delivered_id = http::base64url_encode(&[0xA2; 16]);
+    insert_test_message_row(
+        &harness,
+        &delivered_id,
+        &peer_address,
+        rows::DIRECTION_OUT,
+        1,
+        None,
+        false,
+    );
+    harness
+        .mock
+        .push(200, json!({"blockedAt": 55u64}).to_string().into_bytes());
+
+    let error = harness
+        .service
+        .request_reject(RequestRejectRequest {
+            peer: peer_address.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness.service.has_marker(&peer_address).expect("marker"),
+        "server-confirmed reject records the block but refuses to purge history"
+    );
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::Requested
+    );
+    assert_eq!(harness.service.blocked_count().expect("count"), 1);
+}
+
+#[tokio::test]
+async fn request_reject_purges_delivered_inbound_pending_request() {
+    let harness = harness("reject-inbound-pending", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    let inbound_id = http::base64url_encode(&[0xA3; 16]);
+    insert_test_message_row(
+        &harness,
+        &inbound_id,
+        &peer_address,
+        rows::DIRECTION_IN,
+        1,
+        None,
+        false,
+    );
+    harness
+        .mock
+        .push(200, json!({"blockedAt": 66u64}).to_string().into_bytes());
+
+    let rejected = harness
+        .service
+        .request_reject(RequestRejectRequest {
+            peer: peer_address.clone(),
+        })
+        .await
+        .expect("reject");
+    assert_eq!(rejected.blocked_at, 66);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(!harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 0);
+    assert_eq!(peer_table_count(&harness, "relations", &peer_address), 0);
+}
+
+#[tokio::test]
+async fn block_remove_inactive_delete_failure_keeps_local_block_until_retry() {
+    let harness = harness("block-remove-inactive-delete-fail", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let id = http::base64url_encode(&[0xA4; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+    let empty_blocks = json!({"blocks": []}).to_string().into_bytes();
+
+    harness.mock.push(200, empty_blocks.clone());
+    harness
+        .mock
+        .push(200, json!({"relations": []}).to_string().into_bytes());
+    harness.mock.push(200, empty_blocks);
+    harness.mock.push_error(TransportError::Offline);
+    let error = harness
+        .service
+        .block_remove(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert!(
+        harness.service.has_local_block(&peer_address).expect("block"),
+        "DELETE failure keeps the protection lock"
+    );
+    assert!(!harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &peer_address),
+        1
+    );
+    assert_eq!(harness.service.blocked_count().expect("count"), 1);
+
+    let requests_before = harness.mock.requests().len();
+    harness
+        .mock
+        .push(200, json!({"unblockedAt": 222u64}).to_string().into_bytes());
+    let removed = harness
+        .service
+        .block_remove(BlockRequest {
+            address: peer_address.clone(),
+        })
+        .await
+        .expect("retry remove");
+    assert_eq!(removed.unblocked_at, Some(222));
+    assert_eq!(
+        harness.mock.requests().len(),
+        requests_before + 1,
+        "retry with no marker calls DELETE directly"
+    );
+    assert!(!harness.service.has_local_block(&peer_address).expect("block"));
+    assert_eq!(harness.service.blocked_count().expect("count"), 0);
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+}
+
+#[tokio::test]
+async fn block_remove_resolves_other_inactive_markers_without_keeping_their_locks() {
+    let harness = harness("block-remove-multi-marker", true);
+    login(&harness).await;
+    let (_, target_peer) = peer_with([0xA6; 16]);
+    let (_, other_peer) = peer_with([0xA7; 16]);
+    for peer_address in [&target_peer, &other_peer] {
+        harness
+            .service
+            .set_relation(peer_address, "requested", None, None)
+            .expect("request");
+        set_local_block_direct(&harness, peer_address, 111, true);
+    }
+    let id = http::base64url_encode(&[0xA8; 16]);
+    seed_pending_local_rows(&harness, &other_peer, &id);
+    let empty_blocks = json!({"blocks": []}).to_string().into_bytes();
+    harness.mock.push(200, empty_blocks.clone());
+    harness
+        .mock
+        .push(200, json!({"relations": []}).to_string().into_bytes());
+    harness.mock.push(200, empty_blocks);
+    harness
+        .mock
+        .push(200, json!({"unblockedAt": 222u64}).to_string().into_bytes());
+
+    let removed = harness
+        .service
+        .block_remove(BlockRequest {
+            address: target_peer.clone(),
+        })
+        .await
+        .expect("remove target");
+    assert_eq!(removed.unblocked_at, Some(222));
+    for peer_address in [&target_peer, &other_peer] {
+        assert!(!harness.service.has_local_block(peer_address).expect("block"));
+        assert!(!harness.service.has_marker(peer_address).expect("marker"));
+        assert_eq!(
+            harness
+                .service
+                .base_relation_of(peer_address)
+                .expect("base"),
+            Relation::None
+        );
+    }
+    assert_eq!(harness.service.blocked_count().expect("count"), 0);
+    assert_eq!(peer_table_count(&harness, "messages", &other_peer), 1);
+    assert_eq!(peer_table_count(&harness, "conversation_prefs", &other_peer), 1);
+}
+
+#[tokio::test]
+async fn block_list_budget_exhaustion_aborts_and_keeps_marker() {
+    let harness = harness("block-list-budget", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let id = http::base64url_encode(&[0xA5; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+    let snapshot = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness.mock.push(200, snapshot);
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    for _ in 0..512 {
+        let counter_for_mock = Arc::clone(&counter);
+        harness.mock.push_fn(move |_request| {
+            let page = counter_for_mock.fetch_add(1, Ordering::SeqCst) + 1;
+            HttpResponse {
+                status: 200,
+                body: json!({"relations": [], "next": format!("cursor{page}")})
+                    .to_string()
+                    .into_bytes(),
+                retry_after_ms: None,
+            }
+        });
+    }
+
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert_eq!(counter.load(Ordering::SeqCst), 512);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+}
+
+#[tokio::test]
+async fn block_list_full_sync_epoch_bump_aborts_and_keeps_marker() {
+    let harness = harness("block-list-epoch", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let id = http::base64url_encode(&[0xA6; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+    let snapshot = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness.mock.push(200, snapshot);
+    let gate = Arc::clone(&harness.gate);
+    harness.mock.push_fn(move |_request| {
+        let lease = gate.maintenance_lease().expect("maintenance lease");
+        lease.bump_epoch();
+        drop(lease);
+        HttpResponse {
+            status: 200,
+            body: json!({"relations": [], "next": "cursorAfterBump"})
+                .to_string()
+                .into_bytes(),
+            retry_after_ms: None,
+        }
+    });
+
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(harness.service.has_marker(&peer_address).expect("marker"));
+    assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
+    assert_eq!(
+        harness.service.base_relation_of(&peer_address).expect("base"),
+        Relation::Requested
+    );
+}
+
+fn raw_count(path: &Path, sql: &str, peer: &str) -> i64 {
+    let connection = rusqlite::Connection::open(path).expect("raw sqlite open");
+    connection
+        .query_row(sql, [peer], |row| row.get(0))
+        .expect("raw count")
+}
+
+#[tokio::test]
+async fn block_list_full_sync_vault_lock_aborts_and_keeps_marker() {
+    let harness = harness("block-list-lock", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "requested", None, None)
+        .expect("request");
+    set_local_block_direct(&harness, &peer_address, 111, true);
+    let id = http::base64url_encode(&[0xA7; 16]);
+    seed_pending_local_rows(&harness, &peer_address, &id);
+    let snapshot = json!({"blocks": [{"address": peer_address, "blockedAt": 111u64}]})
+        .to_string()
+        .into_bytes();
+    harness.mock.push(200, snapshot);
+    let vault = Arc::clone(&harness.vault);
+    harness.mock.push_fn(move |_request| {
+        vault.lock().expect("lock vault");
+        HttpResponse {
+            status: 200,
+            body: json!({"relations": []}).to_string().into_bytes(),
+            retry_after_ms: None,
+        }
+    });
+
+    let error = harness
+        .service
+        .block_list(BlockListRequest { local_only: None })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        ErrorCode::Network,
+        "the lock raced the response, so the network gate rejects it"
+    );
+    let db_path = harness._dir.path().join("messages.db");
+    assert_eq!(
+        raw_count(
+            &db_path,
+            "SELECT COUNT(*) FROM local_blocks WHERE peer = ?1",
+            &peer_address
+        ),
+        1
+    );
+    assert_eq!(
+        raw_count(
+            &db_path,
+            "SELECT COUNT(*) FROM block_cleanup_pending WHERE peer = ?1",
+            &peer_address
+        ),
+        1
+    );
+    assert_eq!(
+        raw_count(
+            &db_path,
+            "SELECT COUNT(*) FROM messages WHERE peer = ?1",
+            &peer_address
+        ),
+        1
+    );
+    assert_eq!(
+        raw_count(
+            &db_path,
+            "SELECT COUNT(*) FROM relations WHERE peer = ?1 AND relation = 'requested'",
+            &peer_address
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn resend_moves_failed_row_to_sending_and_crash_reconciles_to_pollable_failure() {
+    let harness = harness("resend-sending", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_send(send_request(&peer_address, "client-1", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    let id = message_id_for(&harness, &peer_address);
+    assert_eq!(row_status(&harness, &id), "failed");
+    assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("blocked"));
+
+    let db = Arc::clone(harness.service.db());
+    let observed = Arc::new(std::sync::Mutex::new(None));
+    let observed_for_mock = Arc::clone(&observed);
+    let id_for_mock = id.clone();
+    harness.mock.push_fn(move |_request| {
+        let state: (String, Option<String>) = db
+            .with_connection(|connection| {
+                let status: String = connection.query_row(
+                    "SELECT status FROM messages WHERE id = ?1",
+                    [id_for_mock.as_str()],
+                    |row| row.get(0),
+                )?;
+                let kind: Option<String> = connection.query_row(
+                    "SELECT failure_kind FROM messages WHERE id = ?1",
+                    [id_for_mock.as_str()],
+                    |row| row.get(0),
+                )?;
+                Ok((status, kind))
+            })
+            .expect("observe resend state");
+        *observed_for_mock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(state);
+        HttpResponse {
+            status: 503,
+            body: json!({"error": {"code": "unavailable"}})
+                .to_string()
+                .into_bytes(),
+            retry_after_ms: None,
+        }
+    });
+    let error = harness
+        .service
+        .message_retry(MessageRetryRequest { id: id.clone() })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Network);
+    assert_eq!(
+        *observed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        Some(("sending".to_string(), None)),
+        "the failed row is moved to sending with NULL failure_kind before the network await"
+    );
+    assert_eq!(row_status(&harness, &id), "failed");
+    assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("network"));
+    assert!(harness
+        .service
+        .pending_receipt_ids()
+        .expect("pending")
+        .contains(&id));
+
+    let (_, crash_peer) = peer_with([0xA8; 16]);
+    harness.mock.push_error(blocked_server_error());
+    let error = harness
+        .service
+        .message_send(send_request(&crash_peer, "client-crash", "hello"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Blocked);
+    let crash_id = message_id_for(&harness, &crash_peer);
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET status = 'sending', failure_kind = NULL WHERE id = ?1",
+                [crash_id.as_str()],
+            )?;
+            Ok(())
+        })
+        .expect("simulate crash after pre-delivery commit");
+    assert!(harness
+        .service
+        .pending_receipt_ids()
+        .expect("pending")
+        .contains(&crash_id));
+    harness.service.db().close();
+    let reopened = super::db::MessageDb::open(harness._dir.path().join("messages.db"))
+        .expect("reopen after crash");
+    reopened
+        .with_connection(|connection| {
+            let (status, kind): (String, Option<String>) = connection.query_row(
+                "SELECT status, failure_kind FROM messages WHERE id = ?1",
+                [crash_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(status, "failed");
+            assert_eq!(kind.as_deref(), Some("network"));
+            Ok(())
+        })
+        .expect("reconciled crash row");
 }

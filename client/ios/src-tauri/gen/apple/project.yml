@@ -18,11 +18,20 @@ configFiles:
   debug: ../../ios-config/Debug.xcconfig
   staging: ../../ios-config/Staging.xcconfig
   release: ../../ios-config/Release.xcconfig
+settings:
+  base:
+    KEEL_APP_GROUP_ID: group.com.huaxia.keel
 settingGroups:
   app:
     base:
       PRODUCT_NAME: Keel
       PRODUCT_BUNDLE_IDENTIFIER: com.huaxia.keel
+      DEVELOPMENT_TEAM: 2XYK8RBB6M
+      CODE_SIGN_STYLE: Automatic
+  notificationService:
+    base:
+      PRODUCT_NAME: NotificationService
+      PRODUCT_BUNDLE_IDENTIFIER: com.huaxia.keel.NotificationService
       DEVELOPMENT_TEAM: 2XYK8RBB6M
       CODE_SIGN_STYLE: Automatic
 targetTemplates:
@@ -42,6 +51,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      - path: Shared
       - path: Assets.xcassets
       # Exclude built static libs: regenerating with xcodegen after a build
       # otherwise turns the per-configuration libapp.a copies into colliding
@@ -71,6 +81,7 @@ targets:
           - UIInterfaceOrientationPortrait
         CFBundleShortVersionString: 0.3.62
         CFBundleVersion: "1"
+        KeelAppGroupIdentifier: "$(KEEL_APP_GROUP_ID)"
         # Mirrors src-tauri/Info.ios.plist so regenerating the project keeps the
         # placeholder that messaging.rs expands at build time.
         KeelMessagingBaseURL: "$(KEEL_MESSAGING_BASE_URL)"
@@ -83,6 +94,8 @@ targets:
       properties:
         com.apple.developer.default-data-protection: NSFileProtectionComplete
         aps-environment: "$(KEEL_APS_ENVIRONMENT)"
+        com.apple.security.application-groups:
+          - "$(KEEL_APP_GROUP_ID)"
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
@@ -101,8 +114,11 @@ targets:
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Shared"
       groups: [app]
     dependencies:
+      - target: NotificationService
+        embed: true
       - framework: libapp.a
         embed: false
       # The Rust media module references AVFoundation/AVFAudio symbols
@@ -131,3 +147,35 @@ targets:
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotificationService
+      - path: Shared
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: Keel Notification Service
+        CFBundleShortVersionString: 0.3.62
+        CFBundleVersion: "1"
+        KeelAppGroupIdentifier: "$(KEEL_APP_GROUP_ID)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: NotificationService
+    entitlements:
+      path: NotificationService/NotificationService.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - "$(KEEL_APP_GROUP_ID)"
+    settings:
+      base:
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ARCHS: [arm64]
+        VALID_ARCHS: arm64
+        ENABLE_BITCODE: false
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Shared"
+      groups: [notificationService]
+    dependencies:
+      - sdk: UserNotifications.framework

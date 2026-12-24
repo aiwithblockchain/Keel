@@ -12,6 +12,7 @@ import {
   applyConversationPreferences,
   chatsPhaseForCount,
   conversationGroup,
+  conversationRequestState,
   conversationRowState,
   conversationRowSubtitle,
   conversationUnread,
@@ -23,6 +24,7 @@ import {
   isChatsSurfaceReady,
   isPushWakeReadyPhase,
   isRequestExpired,
+  isUndeliveredRequestConversation,
   markConversationUnread,
   nextPendingPushWake,
   peerDisplayTitle,
@@ -73,6 +75,7 @@ import {
   PinIcon,
 } from "./ConversationActionIcons.tsx";
 import { NewChatIcon } from "./NewChatIcon.tsx";
+import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import {
   ConversationSwipeRow,
 } from "./ConversationSwipeRow.tsx";
@@ -649,7 +652,7 @@ export function ChatsScreen({
       // Defense in depth: the kernel already excludes blocked peers, so
       // this filter is idempotent when it does.
       if (typeof core.blockList === "function") {
-        void core.blockList()
+        void core.blockList({ localOnly: true })
           .then((blocks) => {
             if (!metaCurrent()) {
               return;
@@ -1873,15 +1876,20 @@ export function ChatsScreen({
     const folded = conversationGroup(conversation) === "folded";
     // Encrypted chat: the list never renders message content, only a fixed
     // label on unread rows; delivery status stays in the chat.
-    const subtitle = conversationRowSubtitle(conversation, {
-      newMessage: t.chats.newMessage,
-      markedUnread: t.chats.markedUnread,
+    const failedRequest = isUndeliveredRequestConversation(conversation);
+    // C4 failed request rows show only the short failed status, never the
+    // unread/marked subtitle or a pending/expired request badge.
+    const subtitle = failedRequest
+      ? ""
+      : conversationRowSubtitle(conversation, {
+          newMessage: t.chats.newMessage,
+          markedUnread: t.chats.markedUnread,
+        });
+    const requestState = conversationRequestState(conversation, {
+      pending: t.chats.pending,
+      expired: t.chats.requestExpired,
+      failed: t.chat.failed,
     });
-    const requestState = expired
-      ? t.chats.requestExpired
-      : pending
-        ? t.chats.pending
-        : "";
     const addressLine = peerTitleShowsAddress(
       conversation.peerNote,
       conversation.peerNickname,
@@ -1962,6 +1970,12 @@ export function ChatsScreen({
           </span>
           {subtitle ? (
             <span className="convo-preview">{subtitle}</span>
+          ) : null}
+          {failedRequest ? (
+            <span className="convo-preview convo-preview-failed">
+              <MessageStatusIcon status="failed" />
+              <span>{t.chat.failed}</span>
+            </span>
           ) : null}
         </span>
         <span className="convo-meta">

@@ -9,6 +9,9 @@ export type MessageDirection = "in" | "out";
 
 export type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 
+/** Failure classification for locally persisted failed rows; IPC only. */
+export type MessageFailureKind = "network" | "terminal" | "blocked";
+
 /**
  * Message kind. `"text"` and `"media"` are this client's known kinds; a newer
  * client's inner kind arrives as `{ kind: "unknown", innerKind: N }` so an
@@ -207,6 +210,11 @@ export interface Message {
    * persisted row to its optimistic bubble. IPC only; absent inbound.
    */
   clientId?: string;
+  /**
+   * Failure classification for locally persisted failed rows. IPC only; absent
+   * on non-failed and legacy rows.
+   */
+  failureKind?: MessageFailureKind;
 }
 
 export interface MessageListResponse {
@@ -330,11 +338,15 @@ export interface BlockRequest {
 export interface BlockedAddress {
   address: string;
   blockedAt: number;
-  cooldownUntil?: number;
 }
 
 export interface BlockListResponse {
   blocks: BlockedAddress[];
+}
+
+/** Optional arguments to `block_list`; `localOnly` reads the local cache offline. */
+export interface BlockListRequest {
+  localOnly?: boolean;
 }
 
 /** One page of `GET /v1/relations`; `cursor` is the previous response's `next`, passed back verbatim. */
@@ -348,10 +360,9 @@ export interface RelationsSyncResponse {
   next?: string;
 }
 
-/** Both timestamps are absent when the address was not blocked. */
+/** The timestamp is absent when the address was not blocked. */
 export interface BlockRemoveResponse {
   unblockedAt?: number;
-  cooldownUntil?: number;
 }
 
 export interface DirectoryLookupRequest {

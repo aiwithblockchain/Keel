@@ -42,7 +42,7 @@ test("Unblock wears the brand outline instead of the plain secondary frame", () 
   assert.match(button, /color: var\(--accent-ink\);/);
   assert.match(button, /background: var\(--accent-dim\);/);
   assert.match(button, /border-radius: 10px;/);
-  assert.match(button, /min-height: 36px;/);
+  assert.match(button, /min-height: 44px;/);
 });
 
 test("the blocked row shows the preset avatar and a name fallback", () => {
@@ -85,7 +85,7 @@ test("the blocked row shows only a short address, never the full address", () =>
   assert.doesNotMatch(blocked, /\bdisplayAddress\b/);
   assert.match(
     blocked,
-    /import \{ peerTitle, shortAddress \} from "\.\/chats\.ts";/,
+    /import \{ peerDisplayName, peerTitle, shortAddress \} from "\.\/chats\.ts";/,
   );
   const line = blocked.match(
     /<div className="req-addr mono">([\s\S]*?)<\/div>/,
@@ -95,6 +95,40 @@ test("the blocked row shows only a short address, never the full address", () =>
   assert.doesNotMatch(line[1], /displayAddress|slice|copy/i);
   assert.match(
     blocked,
-    /\$\{t\.blocked\.unblock\} \$\{shortAddress\(row\.address\)\}/,
+    /const ariaName = nickname\s*\? `\$\{nickname\} \$\{shortAddress\(row\.address\)\}`\s*: shortAddress\(row\.address\);/,
   );
+  assert.match(
+    blocked,
+    /\$\{t\.blocked\.unblock\} \$\{ariaName\}/,
+  );
+  assert.match(blocked, /aria-label=\{/);
+  assert.match(blocked, /aria-busy=\{busy === row\.address \? true : undefined\}/);
+});
+
+test("the blocked accounts page centers the note in the footer area", () => {
+  assert.match(blocked, /className="hint blocked-note">\{t\.blocked\.note\}/);
+  assert.equal(
+    (blocked.match(/t\.blocked\.note/g) ?? []).length,
+    1,
+    "blocked.note appears once at the list footer, never per card",
+  );
+  assert.doesNotMatch(blocked, /className="tiny">\{t\.blocked\.note\}/);
+  assert.match(
+    blocked,
+    /phase === "ready" \|\| phase === "empty" \? \(\s*<p className="hint blocked-note">\{t\.blocked\.note\}<\/p>\s*\) : null/,
+  );
+  // Protected rows stay visible and remain retryable while only busy disables.
+  assert.match(blocked, /disabled=\{busy !== null\}/);
+  assert.match(blocked, /onClick=\{\(\) => void unblock\(row\.address\)\}/);
+  assert.match(cssRule(".blocked-note"), /overflow-wrap: anywhere;/);
+});
+
+test("styles clear the old cooldown comments and style the C4/alert rows", () => {
+  assert.doesNotMatch(styles, /24\s*h|24 小时|冷却/);
+  const alert = cssRule(".chat-send-error");
+  assert.match(alert, /border: 1px solid var\(--danger-border\);/);
+  assert.match(alert, /overflow-wrap: anywhere;/);
+  const failed = cssRule(".convo-preview-failed");
+  assert.match(failed, /display: flex;/);
+  assert.match(failed, /color: var\(--msg-status-failed-ink\);/);
 });

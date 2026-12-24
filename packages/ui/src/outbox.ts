@@ -10,6 +10,7 @@ export interface OutboxCopy {
   mediaEncrypting: string;
   mediaUploading: string;
   mediaUploadedWaiting: string;
+  failed: string;
   sendFailed: string;
   mediaSendFailed: string;
   mediaTooLarge: string;
@@ -87,6 +88,9 @@ export function outboxBubbleModel(
         retryable: false,
       };
     case "failed":
+      if (item.errorCode === "BLOCKED") {
+        return { label: copy.failed, status: "failed", retryable: true };
+      }
       return {
         label:
           item.kind === "text"

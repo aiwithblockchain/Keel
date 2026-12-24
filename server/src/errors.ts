@@ -7,7 +7,8 @@
  *
  * - code 为冻结的小写蛇形码；`message` 不面向用户、可省略；`retryAfterMs` 仅限流时出现。
  * - 429 必须同时带 `Retry-After` 头（秒）。
- * - 拒绝 / 被拉黑 / 对方不存在对发送方一律 403 `forbidden`，不得区分。
+ * - 403 默认为 `forbidden`（对方不存在、未知/不允许的关系拒绝等不区分）；仅显式 active block
+ *   返回 403 `blocked`（不携带方向/地址/时间戳）。
  * - 冻结稿 §2 码表之外的临时码（如桩阶段 501 `not_implemented`）已清零。
  * - `requestId` 为 UUID v4，同一值回显在响应头 `X-Request-Id`（冻结稿 §2）。
  */
@@ -17,6 +18,7 @@ export const FROZEN_ERROR_CODES = [
   "invalid_request",
   "unauthorized",
   "forbidden",
+  "blocked",
   "membership_required",
   "not_found",
   "method_not_allowed",
@@ -56,7 +58,7 @@ export type ServerErrorCode =
 /**
  * WS `error` 帧允许服务端发送的 6 个 IPC 错误码（契约 §9）。
  *
- * 线上 `code` 类型允许全部 21 个；服务端只发这 6 个。
+ * 线上 `code` 类型允许全部 24 个；服务端只发这 6 个。
  */
 export const WS_SERVER_ERROR_CODES = [
   "AUTH_FAILED",
@@ -226,12 +228,18 @@ export function unauthorized(): ApiError {
 }
 
 /**
- * 403：通用拒绝。
- *
- * 冻结稿 §1/§2：被拉黑、地址不存在、请求受限等场景统一用此，避免泄露关系与存在性。
+ * 403：通用拒绝（地址不存在、未知/不允许的关系拒绝等），不泄露存在性。
+ * active block 专用 `blocked()`；不要用本函数伪装拉黑。
  */
 export function forbidden(): ApiError {
   return new ApiError({ status: 403, code: "forbidden", message: "Forbidden" });
+}
+
+/**
+ * 403：任一方向存在 active block（v13 专属稳定码；不携带方向/地址/时间戳）。
+ */
+export function blocked(): ApiError {
+  return new ApiError({ status: 403, code: "blocked", message: "Blocked" });
 }
 
 /** 403：会员能力缺失（媒体等）。 */

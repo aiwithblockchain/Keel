@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import type {
   MessagePeerGetResponse,
@@ -67,6 +67,54 @@ import { lockVault } from "./vaultLock.ts";
 /** Second press within this window leaves the app (§1.1 root back rule). */
 export const EXIT_PRESS_WINDOW_MS = 2000;
 export const DESKTOP_TABS_QUERY = "(min-width: 900px)";
+
+/**
+ * Home-screen badge value: the raw unread total once the local Chats list is
+ * authoritative and the vault is interactive; 0 otherwise. Visibility is not
+ * an input, so hidden keeps the last authoritative value.
+ */
+export function appBadgeValue(
+  listReady: boolean,
+  vaultInteractive: boolean,
+  unread: number,
+): number {
+  if (!listReady || !vaultInteractive) {
+    return 0;
+  }
+  return Number.isSafeInteger(unread) && unread > 0 ? unread : 0;
+}
+
+/** Foreground-only calibration gate: background late refreshes never write. */
+export function shouldCalibrateAppBadge(
+  listReady: boolean,
+  vaultInteractive: boolean,
+  generation: number | null | undefined,
+  appActive: boolean,
+): boolean {
+  return Boolean(
+    appActive &&
+      listReady &&
+      vaultInteractive &&
+      generation !== null &&
+      generation !== undefined,
+  );
+}
+
+function platformIsForeground(platform: PlatformAdapter): boolean {
+  try {
+    return platform.getAppState() === "active";
+  } catch {
+    return false;
+  }
+}
+
+interface AppBadgeAuthorityPlatform {
+  getAppBadgeGeneration?: () => number | null;
+  setAppBadgeForGeneration?: (count: number, generation: number) => void;
+  subscribeAppBadgeAuthority?: (
+    listener: (state: { generation: number; armed: boolean }) => void,
+  ) => () => void;
+}
 
 // Host-injected demo-build flag. A module-local declaration keeps packages/ui
 // typecheckable on its own; hosts that declare it globally still compile.
@@ -190,6 +238,18 @@ export function AppTabs({
   const desktop = useDesktopTabs();
   const [tabs, setTabs] = useState<TabsState>(() => initialTabsState());
   const [chatsUnread, setChatsUnread] = useState(0);
+  // Independent calibration nonce: every authoritative count report (even
+  // the same value), foreground event, authority change, sync/read refresh,
+  // vault readiness transition, and list-ready transition advances it.
+  const [badgeCalibrationEpoch, setBadgeCalibrationEpoch] = useState(0);
+  // Fail closed until the platform reports an authoritative foreground state.
+  const [appActive, setAppActive] = useState(() => platformIsForeground(platform));
+  // Stable identity: ChatsScreen's counts effect depends on this callback;
+  // a fresh function each render would loop the setState below.
+  const handleChatsUnreadChange = useCallback((unread: number) => {
+    setChatsUnread(unread);
+    setBadgeCalibrationEpoch((epoch) => epoch + 1);
+  }, []);
   // Bumped when an open chat cleared its unread count, so the (hidden) Chats
   // list and the tab badge reread the authoritative counts.
   const [readTick, setReadTick] = useState(0);
@@ -346,6 +406,70 @@ export function AppTabs({
   }, [activeChatSourceKey, tabs.active]);
   const [chatsSurfaceReady, setChatsSurfaceReady] = useState(false);
   const [chatsListReady, setChatsListReady] = useState(false);
+  const appBadge = appBadgeValue(chatsListReady, vaultInteractive, chatsUnread);
+  useEffect(() => {
+    const subscribeAuthority = (platform as AppBadgeAuthorityPlatform)
+      .subscribeAppBadgeAuthority;
+    if (typeof subscribeAuthority !== "function") {
+      return;
+    }
+    // A new generation or an arm transition arrives through this native
+    // event; recalibrate the same value once armed.
+    return subscribeAuthority(() => {
+      setBadgeCalibrationEpoch((epoch) => epoch + 1);
+    });
+  }, [platform]);
+  useEffect(() => {
+    setAppActive(platformIsForeground(platform));
+    if (typeof platform.subscribeAppState !== "function") {
+      return;
+    }
+    return platform.subscribeAppState((state) => {
+      const active = state === "active";
+      setAppActive(active);
+      if (active) {
+        // Returning to foreground drives a same-value recalibration.
+        setBadgeCalibrationEpoch((epoch) => epoch + 1);
+      }
+    });
+  }, [platform]);
+  useEffect(() => {
+    // A late refresh/effect while backgrounded must never write the ledger
+    // active back to true; native calibration enforces the same gate.
+    if (!appActive || !platformIsForeground(platform)) {
+      return;
+    }
+    const badgePlatform = platform as AppBadgeAuthorityPlatform;
+    if (typeof badgePlatform.setAppBadgeForGeneration === "function") {
+      const generation = badgePlatform.getAppBadgeGeneration?.();
+      if (
+        !shouldCalibrateAppBadge(
+          chatsListReady,
+          vaultInteractive,
+          generation,
+          appActive,
+        ) ||
+        generation === null ||
+        generation === undefined
+      ) {
+        // Never write 0 for lock/background/cold-start; wait for the
+        // authoritative ready state, generation, and arm event.
+        return;
+      }
+      badgePlatform.setAppBadgeForGeneration(appBadge, generation);
+      return;
+    }
+    platform.setAppBadge?.(appBadge);
+  }, [
+    appActive,
+    appBadge,
+    badgeCalibrationEpoch,
+    chatsListReady,
+    platform,
+    readTick,
+    syncTick,
+    vaultInteractive,
+  ]);
   const chatsRootActive =
     tabs.active === "chats" &&
     atTabRoot(tabs) &&
@@ -983,7 +1107,7 @@ export function AppTabs({
               onOpenRequests={() => push("chats", { kind: "requests" })}
               onNewChat={() => openNewChat()}
               onShareAddress={() => openShareAddress()}
-              onCountsChange={setChatsUnread}
+              onCountsChange={handleChatsUnreadChange}
               readTick={readTick}
               refreshTick={pushFallbackRefreshTick}
               toast={

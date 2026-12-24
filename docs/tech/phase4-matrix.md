@@ -8,6 +8,8 @@
 > **2026-12-17 对账更新依据**：`debug_advance_clock` 已落地于 `client/ios/src-tauri/src/commands.rs:556`（注册 `client/ios/src-tauri/src/lib.rs:171`；`docs/tech/messaging-mvp-plan.md` S4 行已完成 2026-12-11）；硬锁档位调整为 15/60/240 分钟可配、默认 60（提交 `7becc5f`）；Android 验收脚本目录实有 00–18。
 >
 > **2026-12-23 对账更新**：duress 现与账号删除共用双壳全量本地擦除（Android `EraseReason::Duress`、iOS `"duress-erase"`）：内核走 `.wipe-pending` marker（重试一次）/ `wipe_keeping_placeholder` 零长度 placeholder / `wipe_failed` 失败关闭；壳 `erase_failed` latch 不覆盖原 unlock 错误码，启动残留清理凭续擦证据（含 4409 gate 下）续擦，完整成功才解除 latch；单测覆盖全量擦除与失败关闭。下表 12-09 的 duress E2E 证据仍为界面口径，iOS 无 status/keystore 直断的证据边界不变；历史记录不改写。
+>
+> **2026-12-24 拉黑/解除拉黑 v4（契约 v13）核对**：本文范围仅创建、导入、解锁、锁定、软锁/硬锁、错误码（仅锁/生物识别、duress、登录类错误码证据）、duress、语言；无契约版本、错误码总数或关系/拉黑矩阵行需同步，本批不改矩阵内容（拉黑/解除验收项见 [最终验收计划](../acceptance/final-acceptance-plan.md) 文末 BLK-01..BLK-11，待实现后执行）。
 
 ## 矩阵
 

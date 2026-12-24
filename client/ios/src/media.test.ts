@@ -3,12 +3,14 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import type { MediaUploadRequest, MessageSendRequest } from "@keel/contracts";
 import type { MediaSendOptions } from "@keel/ui";
 
 import {
   buildMediaUploadRequest,
   buildMessageAttachment,
   parsePickedImageTuple,
+  sendMediaMessage,
 } from "./media.ts";
 
 function baseOptions(filename?: string): MediaSendOptions {
@@ -170,5 +172,172 @@ test("sendMediaMessage wires the attachment through the helper", () => {
   );
   assert.match(source, /buildMessageAttachment\(options, main\.mediaId\)/);
   assert.match(source, /uploadMedia\(buildMediaUploadRequest\(/);
+  assert.match(
+    source,
+    /options\.onUploaded\?\.\(\{ uploadId, mediaId: main\.mediaId \}\);/,
+  );
+  assert.ok(
+    source.indexOf("options.onUploaded?.({ uploadId, mediaId: main.mediaId })") <
+      source.indexOf('invoke<MessageSendResponse>("message_send"'),
+    "onUploaded must run before message_send",
+  );
   assert.doesNotMatch(source, /extraMeta:\s*\{[^}]*filename/s);
+});
+
+type Invocation = { command: string; args?: Record<string, unknown> };
+type InvokeHandler = (
+  command: string,
+  args?: Record<string, unknown>,
+) => Promise<unknown> | unknown;
+
+function installInvokeMock(handler: InvokeHandler): {
+  calls: Invocation[];
+  restore: () => void;
+} {
+  const calls: Invocation[] = [];
+  const globals = globalThis as unknown as { window?: unknown };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args?: Record<string, unknown>) => {
+          calls.push({ command, args });
+          return handler(command, args);
+        },
+        transformCallback: () => 1,
+        unregisterCallback: () => undefined,
+        convertFileSrc: (path: string) => path,
+      },
+    },
+  });
+  return {
+    calls,
+    restore() {
+      if (previousDescriptor) {
+        Object.defineProperty(globalThis, "window", previousDescriptor);
+      } else {
+        delete globals.window;
+      }
+    },
+  };
+}
+
+function uploadResponse(request: MediaUploadRequest, mediaId: string) {
+  return {
+    taskId: request.taskId,
+    uploadId: request.uploadId,
+    mediaId,
+    attachmentId: request.attachmentId,
+    variant: request.variant,
+    acceptedAt: 1,
+    expiresAt: 2,
+    ciphertextSize: 3,
+    ciphertextSha256: "synthetic-hash",
+  };
+}
+
+test("sendMediaMessage calls onUploaded before message_send and propagates BLOCKED", async () => {
+  const blocked = { code: "BLOCKED" };
+  const events: string[] = [];
+  const uploaded: Array<{ uploadId: string; mediaId: string }> = [];
+  const mock = installInvokeMock(async (command, args) => {
+    if (command === "media_upload") {
+      return uploadResponse(
+        args?.request as MediaUploadRequest,
+        "media-1",
+      );
+    }
+    if (command === "message_send") {
+      events.push("message_send");
+      throw blocked;
+    }
+    return null;
+  });
+  try {
+    const options = baseOptions();
+    options.onTask = (taskId) => events.push(`task:${taskId}`);
+    options.onUploaded = (info) => {
+      events.push("uploaded");
+      uploaded.push(info);
+    };
+
+    await assert.rejects(sendMediaMessage(options), (error: unknown) => {
+      assert.deepEqual(error, blocked);
+      return true;
+    });
+
+    assert.equal(events[0]?.startsWith("task:"), true);
+    assert.deepEqual(events.slice(1), ["uploaded", "message_send"]);
+    assert.deepEqual(uploaded, [{ uploadId: "upload-1", mediaId: "media-1" }]);
+    assert.deepEqual(
+      mock.calls.map((call) => call.command),
+      ["media_upload", "message_send"],
+    );
+    const sendRequest = mock.calls[1]?.args?.request as Extract<
+      MessageSendRequest,
+      { kind: "media" }
+    >;
+    assert.equal(sendRequest.attachments[0]?.mediaId, "media-1");
+    assert.equal(sendRequest.attachments[0]?.attachmentId, "att-1");
+  } finally {
+    mock.restore();
+  }
+});
+
+test("sendMediaMessage keeps uploadId on retry and returns the uploaded mediaId", async () => {
+  const mock = installInvokeMock(async (command, args) => {
+    if (command === "media_upload") {
+      return uploadResponse(args?.request as MediaUploadRequest, "media-2");
+    }
+    if (command === "message_send") {
+      return { id: "msg-1", status: "sent", sentAt: 123 };
+    }
+    return null;
+  });
+  try {
+    const options = baseOptions();
+    const uploaded: Array<{ uploadId: string; mediaId: string }> = [];
+    options.onUploaded = (info) => uploaded.push(info);
+    const sent = await sendMediaMessage(options);
+    assert.deepEqual(sent, {
+      uploadId: "upload-1",
+      mediaId: "media-2",
+      response: { id: "msg-1", status: "sent", sentAt: 123 },
+    });
+    assert.deepEqual(uploaded, [{ uploadId: "upload-1", mediaId: "media-2" }]);
+    const uploadRequest = mock.calls[0]?.args?.request as MediaUploadRequest;
+    assert.equal(uploadRequest.uploadId, "upload-1");
+    assert.equal(mock.calls.filter((call) => call.command === "media_upload").length, 1);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("sendMediaMessage does not call onUploaded when upload fails", async () => {
+  const uploadError = { code: "NETWORK" };
+  const mock = installInvokeMock(async (command) => {
+    if (command === "media_upload") {
+      throw uploadError;
+    }
+    return null;
+  });
+  try {
+    const options = baseOptions();
+    let uploaded = 0;
+    options.onUploaded = () => {
+      uploaded += 1;
+    };
+    await assert.rejects(sendMediaMessage(options), (error: unknown) => {
+      assert.deepEqual(error, uploadError);
+      return true;
+    });
+    assert.equal(uploaded, 0);
+    assert.deepEqual(
+      mock.calls.map((call) => call.command),
+      ["media_upload"],
+    );
+  } finally {
+    mock.restore();
+  }
 });

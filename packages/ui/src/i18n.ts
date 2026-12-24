@@ -346,6 +346,8 @@ export interface Strings {
     newMessages: string;
     pendingPlaceholder: string;
     blockedNotice: string;
+    blockedSend: string;
+    blockedSendOwn: string;
     expiredRequestNotice: string;
     notDeliveredNotice: string;
     blockedPlaceholder: string;
@@ -480,6 +482,8 @@ export interface Strings {
     notFound: string;
     networkError: string;
     failed: string;
+    blocked: string;
+    blockedOwn: string;
     hint: string;
     scan: string;
     stepNavLabel: string;
@@ -539,7 +543,6 @@ export interface Strings {
     unblocking: string;
     note: string;
     unblocked: string;
-    unblockedHours: (hours: number) => string;
     actionFailed: string;
     errorTitle: string;
     errorNetwork: string;
@@ -1174,7 +1177,7 @@ const en: Strings = {
       community: {
         title: "Community Guidelines",
         blocks: [
-          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours." },
+          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away." },
         ],
       },
     },
@@ -1327,10 +1330,13 @@ const en: Strings = {
       "Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.",
     newMessages: "New messages",
     pendingPlaceholder: "Waiting for acceptance…",
-    blockedNotice: "You can’t send messages in this conversation.",
+    blockedNotice: "You blocked this person. Unblock to send messages again immediately.",
+    blockedSend: "You’ve been blocked. This message couldn’t be delivered.",
+    blockedSendOwn:
+      "Not delivered. You blocked this person. Unblock them to send again.",
     expiredRequestNotice: "Request expired. You can send again.",
-    notDeliveredNotice: "Not delivered",
-    blockedPlaceholder: "Sending unavailable",
+    notDeliveredNotice: "Not delivered. You can send it again.",
+    blockedPlaceholder: "Blocked · Sending unavailable",
     textNearLimit: (limitKib) =>
       `Approaching the ${limitKib} KiB text limit.`,
     textTooLong: (limitKib) =>
@@ -1436,7 +1442,7 @@ const en: Strings = {
     filteredNotice: "Possible spam or harassment. Content hidden by the local filter.",
     newRequest: "New message request",
     rejectTitle: "Reject and block?",
-    rejectBody: "They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours.",
+    rejectBody: "They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away.",
     rejectConfirm: "Reject and block",
     rejectedToast: "Rejected and blocked",
     cancel: "Cancel",
@@ -1467,6 +1473,9 @@ const en: Strings = {
     notFound: "No Keel account at this address.",
     networkError: "Network error. Try again.",
     failed: "Couldn’t send. Try again.",
+    blocked: "You’ve been blocked. You can’t send a request to start a conversation.",
+    blockedOwn:
+      "Not delivered. You blocked this person, so you can’t send a request. Unblock them to send again.",
     hint: "The app never guesses or auto-corrects an address.",
     scan: "Scan QR",
     stepNavLabel: "New chat steps",
@@ -1520,15 +1529,13 @@ const en: Strings = {
     blockConfirmTitle: "Block this person?",
     blockConfirmHide: "The chat is hidden from your list.",
     blockConfirmPush: "You won’t get notifications from them.",
-    blockConfirmSend: "They can’t send you messages.",
-    blockConfirmUndo: "You can unblock later in Settings.",
-    blockedToast: "Blocked. They can’t message you.",
+    blockConfirmSend: "While blocked, neither of you can send messages to the other.",
+    blockConfirmUndo: "You can unblock later in Settings. Unblocking takes effect immediately.",
+    blockedToast: "Blocked. Neither of you can message the other.",
     unblock: "Unblock",
     unblocking: "Unblocking…",
-    note: "After unblocking, a new request is possible after 24 hours.",
-    unblocked: "Unblocked. They can send a new request after 24 hours.",
-    unblockedHours: (hours) =>
-      `Unblocked. They can send a new request after ${hours} ${hours === 1 ? "hour" : "hours"}.`,
+    note: "Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a request again right away.",
+    unblocked: "Unblocked. Effective immediately.",
     actionFailed: "Couldn’t unblock. Try again.",
     errorTitle: "Couldn’t load blocked accounts",
     errorNetwork: "Network error. Nothing was changed.",
@@ -1798,7 +1805,7 @@ const en: Strings = {
       communityReporting: {
         title: "Community guidelines & reporting",
         blocks: [
-          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours." },
+          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away." },
         ],
       },
     },
@@ -2233,7 +2240,7 @@ const zhHans: Strings = {
       community: {
         title: "社区准则",
         blocks: [
-          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。" },
+          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。" },
         ],
       },
     },
@@ -2377,10 +2384,12 @@ const zhHans: Strings = {
     pendingNotice: "请求已发送，等待对方接受。对方接受后，你才能继续发送或添加图片和语音。",
     newMessages: "新消息",
     pendingPlaceholder: "等待对方接受…",
-    blockedNotice: "此会话无法发送消息。",
+    blockedNotice: "你已拉黑对方。解除拉黑后可立即恢复发送。",
+    blockedSend: "你已经被拉黑，消息无法送达。",
+    blockedSendOwn: "消息无法送达。你已拉黑对方，解除拉黑后可重新发送。",
     expiredRequestNotice: "请求已过期，可重新发送",
-    notDeliveredNotice: "消息未送达",
-    blockedPlaceholder: "无法发送",
+    notDeliveredNotice: "消息未送达，可重新发送。",
+    blockedPlaceholder: "已拉黑 · 无法发送",
     textNearLimit: (limitKib) => `已接近 ${limitKib} KiB 文字上限。`,
     textTooLong: (limitKib) => `文字超出 ${limitKib} KiB 上限，请缩短后再发送。`,
     sendFailed: "发送失败，请重试。",
@@ -2480,7 +2489,7 @@ const zhHans: Strings = {
     filteredNotice: "可能是垃圾信息或骚扰。内容已被本地过滤隐藏。",
     newRequest: "新消息请求",
     rejectTitle: "拒绝并拉黑？",
-    rejectBody: "对方将无法再给你发消息。你可以在设置中解除拉黑；24 小时后对方可以再次发送请求。",
+    rejectBody: "对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。",
     rejectConfirm: "拒绝并拉黑",
     rejectedToast: "已拒绝并拉黑",
     cancel: "取消",
@@ -2511,6 +2520,9 @@ const zhHans: Strings = {
     notFound: "此地址没有 Keel 账号。",
     networkError: "网络错误，请重试。",
     failed: "发送失败，请重试。",
+    blocked: "你已经被拉黑，无法发送建立会话的请求。",
+    blockedOwn:
+      "消息无法送达：你已拉黑对方，无法发送建立会话的请求。解除拉黑后可重新发送。",
     hint: "应用不会猜测或自动更正地址。",
     scan: "扫描二维码",
     stepNavLabel: "新建聊天步骤",
@@ -2562,14 +2574,13 @@ const zhHans: Strings = {
     blockConfirmTitle: "拉黑此人？",
     blockConfirmHide: "会话将从你的列表中隐藏。",
     blockConfirmPush: "不再接收对方的消息通知。",
-    blockConfirmSend: "对方无法再给你发消息。",
-    blockConfirmUndo: "之后可以在设置中解除拉黑。",
-    blockedToast: "已拉黑。对方无法再联系你。",
+    blockConfirmSend: "拉黑期间，双方的消息都无法送达。",
+    blockConfirmUndo: "之后可在设置中解除拉黑；解除立即生效。",
+    blockedToast: "已拉黑。双方的消息都无法送达。",
     unblock: "解除拉黑",
     unblocking: "正在解除…",
-    note: "解除后需等待 24 小时，对方才能重新发送请求。",
-    unblocked: "已解除拉黑。对方可在 24 小时后重新发送请求。",
-    unblockedHours: (hours) => `已解除拉黑。对方可在 ${hours} 小时后重新发送请求。`,
+    note: "解除拉黑后立即生效：已接受的会话直接恢复通信；未接受的陌生人可以立即重新发送请求。",
+    unblocked: "已解除拉黑，立即生效。",
     actionFailed: "解除失败，请重试。",
     errorTitle: "已拉黑账号加载失败",
     errorNetwork: "网络错误，未做任何更改。",
@@ -2831,7 +2842,7 @@ const zhHans: Strings = {
       communityReporting: {
         title: "社区准则与举报",
         blocks: [
-          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。" },
+          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。" },
         ],
       },
     },

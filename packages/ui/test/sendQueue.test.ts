@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import type {
   MediaUploadProgressPayload,
   Message,
+  MessageRetryResponse,
   MessageSendResponse,
   MessageStatus,
 } from "@keel/contracts";
@@ -21,7 +22,10 @@ import {
 interface PendingSend {
   options: MediaSendOptions;
   settle(status: MessageStatus, id: string, mediaId?: string): void;
-  reject(code: string): void;
+  reject(
+    code: string,
+    uploaded?: { uploadId?: string; mediaId?: string },
+  ): void;
 }
 
 interface PendingText {
@@ -42,6 +46,7 @@ function harness(
     draftActive?: () => boolean;
     retryStored?: boolean;
     retryStoredError?: string;
+    deferRetry?: boolean;
     newId?: () => string | null;
     suppressTempCleanup?: () => boolean;
   } = {},
@@ -49,6 +54,7 @@ function harness(
   let tick = 0;
   let ids = 0;
   let retryStatus: MessageStatus = "sent";
+  let pendingRetry: ((value: MessageRetryResponse) => void) | null = null;
   const calls = { convert: 0, send: 0, cleanup: 0, cancelTask: 0 };
   const sends: PendingSend[] = [];
   const textSends: PendingText[] = [];
@@ -105,8 +111,11 @@ function harness(
               response: { id, status, sentAt: 1 },
             });
           },
-          reject(code: string) {
-            reject({ code });
+          reject(
+            code: string,
+            uploaded?: { uploadId?: string; mediaId?: string },
+          ) {
+            reject({ code, ...uploaded });
           },
         });
       });
@@ -174,6 +183,11 @@ function harness(
               if (config.retryStoredError) {
                 throw { code: config.retryStoredError };
               }
+              if (config.deferRetry) {
+                return await new Promise<MessageRetryResponse>((resolve) => {
+                  pendingRetry = resolve;
+                });
+              }
               return { id: rowId, status: retryStatus };
             },
       loadMessages: async (to: string) => rowsByAddress.get(to) ?? [],
@@ -193,6 +207,11 @@ function harness(
     idleRuns: () => idleRuns,
     setRetryStatus(status: MessageStatus) {
       retryStatus = status;
+    },
+    resolveRetry(status: MessageStatus = "failed") {
+      assert.ok(pendingRetry, "a deferred retry is waiting");
+      pendingRetry({ id: "row-deferred", status });
+      pendingRetry = null;
     },
     sendFor(clientId: string): PendingSend {
       const found = sends.find((send) => send.options.clientId === clientId);
@@ -453,9 +472,13 @@ test("a persisted retry rejection reports failure and keeps Retry available", as
   assert.equal(text.rowId, "row-1");
   assert.equal(text.state, "failed");
 
-  const ok = await h.queue.retry(text.id);
+  const result = await h.queue.retry(text.id);
 
-  assert.equal(ok, false);
+  assert.deepEqual(result, {
+    ok: false,
+    errorCode: "FORBIDDEN",
+    waiting: false,
+  });
   assert.deepEqual(h.retriedRows, ["row-1"]);
   assert.equal(text.state, "failed");
   assert.equal(text.errorCode, "FORBIDDEN");
@@ -469,9 +492,9 @@ test("a persisted retry success reports true", async () => {
   await flush();
   assert.equal(text.rowId, "row-1");
 
-  const ok = await h.queue.retry(text.id);
+  const result = await h.queue.retry(text.id);
 
-  assert.equal(ok, true);
+  assert.deepEqual(result, { ok: true, errorCode: null, waiting: false });
   assert.deepEqual(h.retriedRows, ["row-1"]);
   assert.equal(text.state, "sent");
   assert.equal(text.messageId, "row-1");
@@ -484,9 +507,13 @@ test("a failed persisted retry without retryStored reports failure", async () =>
   await flush();
   assert.equal(text.rowId, "row-1");
 
-  const ok = await h.queue.retry(text.id);
+  const result = await h.queue.retry(text.id);
 
-  assert.equal(ok, false);
+  assert.deepEqual(result, {
+    ok: false,
+    errorCode: "INTERNAL",
+    waiting: false,
+  });
   assert.equal(text.state, "failed");
   assert.equal(text.errorCode, "INTERNAL");
 });
@@ -1103,7 +1130,12 @@ test("Retry on a paused network probes first and stays failed when offline", asy
   await flush();
   assert.equal(h.textSends.length, 1);
 
-  await h.queue.retry(text.id);
+  const offlineResult = await h.queue.retry(text.id);
+  assert.deepEqual(offlineResult, {
+    ok: false,
+    errorCode: "NETWORK",
+    waiting: false,
+  });
   assert.equal(probes, 1);
   assert.equal(text.state, "failed", "a failed probe leaves Retry in place");
   assert.equal(text.errorCode, "NETWORK");
@@ -1112,7 +1144,8 @@ test("Retry on a paused network probes first and stays failed when offline", asy
   assert.equal(held.state, "waiting");
 
   online = true;
-  await h.queue.retry(text.id);
+  const onlineResult = await h.queue.retry(text.id);
+  assert.deepEqual(onlineResult, { ok: true, errorCode: null, waiting: false });
   assert.equal(probes, 2);
   assert.deepEqual(h.queue.pausedReasonsSnapshot(), []);
   assert.equal(h.textSends.length, 3, "the held item and the retried one both go");
@@ -1133,6 +1166,188 @@ test("a queue without a probe requeues on Retry and waits for the resume", async
   await flush();
   assert.equal(h.textSends.length, 2);
   assert.equal(h.textSends[1].input.clientId, text.clientId);
+});
+
+test("RetryResult no-op and missing-clientId branches keep structured results", async () => {
+  const h = harness();
+  assert.deepEqual(await h.queue.retry("missing"), {
+    ok: true,
+    errorCode: null,
+    waiting: false,
+  });
+  const noIds = harness({ newId: () => null });
+  const item = noIds.queue.enqueueText({ to: "x", text: "hi" });
+  assert.equal(item.clientId, "");
+  const result = await noIds.queue.retry(item.id);
+  assert.deepEqual(result, {
+    ok: false,
+    errorCode: "INTERNAL",
+    waiting: false,
+  });
+  assert.equal(item.state, "failed");
+  assert.equal(item.errorCode, "INTERNAL");
+});
+
+test("BLOCKED retry preserves the failed item and does not pause the queue", async () => {
+  const h = harness({ retryStoredError: "BLOCKED" });
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].settle("failed", "row-1");
+  await flush();
+  assert.equal(text.rowId, "row-1");
+
+  const result = await h.queue.retry(text.id);
+
+  assert.deepEqual(result, {
+    ok: false,
+    errorCode: "BLOCKED",
+    waiting: false,
+  });
+  assert.equal(text.state, "failed");
+  assert.equal(text.errorCode, "BLOCKED");
+  assert.equal(text.rowId, "row-1");
+  assert.deepEqual(h.queue.pausedReasonsSnapshot(), []);
+  const other = h.queue.enqueueText({ to: "y", text: "still works" });
+  await flush();
+  assert.equal(h.textSends.length, 2, "other sends still proceed");
+  assert.equal(other.state, "sending");
+});
+
+test("VAULT_LOCKED retry waits under soft lock without showing failure", async () => {
+  const h = harness({ retryStoredError: "VAULT_LOCKED" });
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].settle("failed", "row-1");
+  await flush();
+
+  const result = await h.queue.retry(text.id);
+
+  assert.deepEqual(result, { ok: true, errorCode: null, waiting: true });
+  assert.equal(text.state, "waiting");
+  assert.equal(text.errorCode, null);
+  assert.deepEqual(h.queue.pausedReasonsSnapshot(), ["soft-lock"]);
+});
+
+test("MEMBERSHIP_REQUIRED retry removes the item and notifies the paywall once", async () => {
+  const h = harness({ retryStoredError: "MEMBERSHIP_REQUIRED" });
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].settle("failed", "row-1");
+  await flush();
+
+  const result = await h.queue.retry(text.id);
+
+  assert.deepEqual(result, { ok: true, errorCode: null, waiting: false });
+  assert.equal(h.queue.itemsFor("x").length, 0);
+  assert.equal(h.membership.length, 1);
+  assert.equal(h.membership[0].id, text.id);
+  assert.equal(h.textSends.length, 1, "no resend after membership refusal");
+});
+
+test("a retry resolved after the item is removed is a no-op", async () => {
+  const h = harness({ deferRetry: true });
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].settle("failed", "row-1");
+  await flush();
+
+  const pending = h.queue.retry(text.id);
+  await flush();
+  h.queue.clearFor("x");
+  h.resolveRetry("failed");
+  const result = await pending;
+
+  assert.deepEqual(result, { ok: true, errorCode: null, waiting: false });
+  assert.equal(h.queue.itemsFor("x").length, 0);
+});
+
+test("media upload ids survive a BLOCKED send and are reused on retry", async () => {
+  const h = harness();
+  const image = h.queue.enqueueImage(img("x"));
+  await flush();
+  const pending = h.sendFor(image.clientId);
+  assert.equal(typeof pending.options.onUploaded, "function");
+  pending.options.onUploaded?.({
+    uploadId: "upload-77",
+    mediaId: "media-77",
+  });
+  assert.equal(image.uploadId, "upload-77");
+  assert.equal(image.mediaId, "media-77");
+  pending.reject("BLOCKED");
+  await flush();
+
+  assert.equal(image.state, "failed");
+  assert.equal(image.errorCode, "BLOCKED");
+  assert.equal(image.uploadId, "upload-77");
+  assert.equal(image.mediaId, "media-77");
+  assert.deepEqual(h.queue.pausedReasonsSnapshot(), []);
+
+  const result = await h.queue.retry(image.id);
+  assert.deepEqual(result, { ok: true, errorCode: null, waiting: false });
+  await flush();
+  assert.equal(h.calls.send, 2);
+  assert.equal(h.sends[1].options.ids.uploadId, "upload-77");
+  assert.equal(h.sends[1].options.ids.messageId, image.clientId);
+});
+
+test("a typed BLOCKED media error still carries upload ids onto the item", async () => {
+  const h = harness();
+  const image = h.queue.enqueueImage(img("x"));
+  await flush();
+  h.sendFor(image.clientId).reject("BLOCKED", {
+    uploadId: "upload-err",
+    mediaId: "media-err",
+  });
+  await flush();
+  assert.equal(image.state, "failed");
+  assert.equal(image.errorCode, "BLOCKED");
+  assert.equal(image.uploadId, "upload-err");
+  assert.equal(image.mediaId, "media-err");
+});
+
+test("a blocked media failure yields to one persisted failed row by mediaId", async () => {
+  const h = harness();
+  const image = h.queue.enqueueImage(img("x"));
+  await flush();
+  const pending = h.sendFor(image.clientId);
+  pending.options.onUploaded?.({ uploadId: "upload-1", mediaId: "media-1" });
+  pending.reject("BLOCKED");
+  await flush();
+  h.queue.syncMessages("x", [
+    {
+      id: "row-media",
+      address: "x",
+      direction: "out",
+      status: "failed",
+      sentAt: image.createdAt,
+      kind: "media",
+      failureKind: "blocked",
+      attachments: [
+        {
+          attachmentId: "attachment-1",
+          kind: "image",
+          mime: "image/jpeg",
+          plaintextSize: 1,
+          mediaId: "media-1",
+        },
+      ],
+    },
+  ]);
+  assert.equal(h.queue.itemsFor("x").length, 0);
+});
+
+test("a blocked media item with a rowId replays message_retry without reupload", async () => {
+  const h = harness();
+  const image = h.queue.enqueueImage(img("x"));
+  await flush();
+  const pending = h.sendFor(image.clientId);
+  pending.options.onUploaded?.({ uploadId: "upload-1", mediaId: "media-1" });
+  pending.settle("failed", "row-media");
+  await flush();
+  assert.equal(image.rowId, "row-media");
+
+  const result = await h.queue.retry(image.id);
+  await flush();
+
+  assert.deepEqual(result, { ok: true, errorCode: null, waiting: false });
+  assert.deepEqual(h.retriedRows, ["row-media"]);
+  assert.equal(h.calls.send, 1, "no second upload");
 });
 
 test("pause subscribers see every transition and can unsubscribe", () => {

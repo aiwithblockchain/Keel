@@ -878,7 +878,7 @@
       </div>
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">alert 派生与清除（实现契约）</span><span class="en">Alert derivation &amp; clearing</span></h3>
-        <p><span class="zh">实现抽出 <code>blockedSendNotice({messages, outboxItems, transientError, ownBlocked})</code>：刚返回 <code>BLOCKED</code> 的 transient 优先；加载 / 切换 / 重载时比较 persisted outbound 与 outbox，以最新一条出站尝试为准，<code>failureKind='blocked'</code> 或 <code>errorCode='BLOCKED'</code> 自动派生 alert。清除：重试或新发送成功、失败行 / outbox 被删除或丢弃、会话删除、本机解除并清除该 peer 的 block；用户开始新的发送 / 重试时先清旧 transient，再按新结果派生。仅编辑草稿不强制清除持久化派生；旧失败行可保留短「未送达」，但最新出站成功后不得继续挂旧 alert。</span><span class="en">Extract <code>blockedSendNotice({messages, outboxItems, transientError, ownBlocked})</code>: a fresh <code>BLOCKED</code> transient wins; on load / switch / reload, compare persisted outbound with outbox and derive from the latest outbound attempt when it is <code>failureKind='blocked'</code> or <code>errorCode='BLOCKED'</code>. Clear on retry/new-send success, deletion/discard of the failed row/outbox item, conversation deletion, or local unblock/clearing of that peer’s block; starting a new send/retry clears the old transient first, then derives from the new result. Draft editing alone does not clear a persisted derivation; an old failed row may keep short “Not delivered”, but a successful latest outbound attempt must not leave the old alert hanging.</span></p>
+        <p><span class="zh">实现抽出 <code>blockedSendNotice({messages, outboxItems, transientError, ownBlocked})</code>：刚返回 <code>BLOCKED</code> 的 transient 优先；加载 / 切换 / 重载时比较 persisted outbound 与 outbox，以最新一条出站尝试为准，<code>failureKind='blocked'</code> 或 <code>errorCode='BLOCKED'</code> 自动派生 alert。清除：重试或新发送成功、失败行 / outbox 被删除或丢弃、会话被删除、本机解除并清除该 peer 的 block；用户开始新的发送 / 重试时先清旧 transient，再按新结果派生。仅编辑草稿不强制清除持久化派生；旧失败行可保留短「未送达」，但最新出站成功后不得继续挂旧 alert。最新非 blocked 动作错误优先（如附件 / 语音 / 媒体选择错误或通用 <code>sendError</code>）：此时暂停持久化派生的 blocked alert，同一时刻只保留一个 assertive 发送错误区，避免双 alert 或旧 blocked 覆盖新错误；该错误消失后再按最新出站行 / outbox 重算。</span><span class="en">Extract <code>blockedSendNotice({messages, outboxItems, transientError, ownBlocked})</code>: a fresh <code>BLOCKED</code> transient wins; on load / switch / reload, compare persisted outbound with outbox and derive from the latest outbound attempt when it is <code>failureKind='blocked'</code> or <code>errorCode='BLOCKED'</code>. Clear on retry/new-send success, deletion/discard of the failed row/outbox item, conversation deletion, or local unblock/clearing of that peer’s block; starting a new send/retry clears the old transient first, then derives from the new result. Draft editing alone does not clear a persisted derivation; an old failed row may keep short “Not delivered”, but a successful latest outbound attempt must not leave the old alert hanging. A newer non-blocked action error (e.g. attachment / voice / media picker error or generic <code>sendError</code>) takes priority: suppress the persisted blocked alert meanwhile so only one assertive send-error region is shown at a time, preventing double alerts or an old blocked alert covering a new error; once that error clears, recompute from the latest outbound row / outbox.</span></p>
       </div>
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">重试结果与媒体关联（实现契约）</span><span class="en">RetryResult &amp; media linkage</span></h3>
@@ -892,7 +892,7 @@
     <div class="section-head">
       <span class="sec-code">B</span>
       <h2 id="bTitle"><span class="zh">CH-02 聊天 · 拉黑方阻塞提示与解锁入口</span><span class="en">CH-02 Chat · blocker notice and unblock entry</span></h2>
-      <p><span class="zh">场景一：本机拉黑后会话从列表隐藏；仍停留在会话页或他端进入时 composer 锁定并显示新提示与「解除拉黑」，点击后立即回到正常 accepted 会话（历史仍在、composer 解锁）。场景二：拉黑方过期页面尝试发送命中 blocked，显示 <code>chat.blockedSendOwn</code> 并保留重试与解除入口。场景三：旧 <code>rejected</code> 中性未送达会话不锁 composer，顶部提示改为可重试语义。</span><span class="en">Scene 1: after blocking locally the chat is hidden from the list; if still open or entered from another device, the composer locks, shows the new notice and Unblock, and unblocking returns to a normal accepted chat (history kept, composer unlocked). Scene 2: a blocker’s stale page that sends hits blocked and shows <code>chat.blockedSendOwn</code> with Retry and an unblock entry. Scene 3: an old <code>rejected</code> neutral undelivered chat keeps the composer usable and switches the top notice to retry wording.</span></p>
+      <p><span class="zh">场景一：本机拉黑后会话从列表隐藏；仍停留在会话页或他端进入时 composer 锁定并显示新提示与「解除拉黑」，点击后立即回到正常 accepted 会话（完整双向历史与发送恢复）。本人拉黑 / 过期 own-block 页面沿用内核 effective blocked 可读性：不显示任何对方入站气泡（只可能看到本人出站），未读与摘要同样暂不可读，不新增文案 key。场景二：拉黑方过期页面尝试发送命中 blocked，仅显示本人出站失败气泡，显示 <code>chat.blockedSendOwn</code> 并保留重试与解除入口。场景三：旧 <code>rejected</code> 中性未送达会话不锁 composer，顶部提示改为可重试语义。</span><span class="en">Scene 1: after blocking locally the chat is hidden from the list; if still open or entered from another device, the composer locks, shows the new notice and Unblock, and unblocking returns to a normal accepted chat (full bidirectional history and sending restored). Self-block / stale own-block pages follow kernel effective-blocked readability: no inbound peer bubbles appear (only own outbound is possible), and unread/summary stay unavailable, with no new copy keys. Scene 2: a blocker’s stale page that sends hits blocked and shows only the own outbound failed bubble plus <code>chat.blockedSendOwn</code> with Retry and an unblock entry. Scene 3: an old <code>rejected</code> neutral undelivered chat keeps the composer usable and switches the top notice to retry wording.</span></p>
     </div>
     <div class="phone-grid">
       <!-- B1 interactive -->
@@ -914,7 +914,7 @@
               <button class="btn secondary" id="bUnblock" type="button"><span class="zh">解除拉黑</span><span class="en">Unblock</span></button>
             </div>
             <div class="chat-scroll" id="bScroll" role="log" data-a11y-zh="消息" data-a11y-en="Messages">
-              <div class="bubble-row them">
+              <div class="bubble-row them" id="bInbound" hidden>
                 <div class="bubble them"><span class="zh">明天几点出发？</span><span class="en">What time do we leave tomorrow?</span></div>
               </div>
               <div class="bubble-row me">
@@ -940,7 +940,7 @@
           <span class="demo-chip" id="bChip" role="status" aria-live="polite"></span>
           <button class="btn ghost" id="bReset" type="button"></button>
         </div>
-        <p class="phone-caption"><span class="zh"><strong>B1 交互：</strong>默认 composer 锁定、占位「已拉黑 · 无法发送」；点提示区「解除拉黑」→ Toast「已解除拉黑，立即生效。」、提示消失、composer 解锁，可直接输入并发送（历史保留，无等待提示）。</span><span class="en"><strong>B1 interactive:</strong> the composer starts locked with placeholder “Blocked · Sending unavailable”; tap Unblock → toast “Unblocked. Effective immediately.”, the notice disappears, the composer unlocks, and typing/sending works right away with history kept.</span></p>
+        <p class="phone-caption"><span class="zh"><strong>B1 交互：</strong>默认 composer 锁定、占位「已拉黑 · 无法发送」，消息区只显示本人出站气泡，不显示对方入站气泡（effective blocked 期间入站 / 未读 / 摘要暂不可读）。点提示区「解除拉黑」→ Toast「已解除拉黑，立即生效。」、提示消失、composer 解锁，完整双向历史（含对方入站气泡）恢复，可直接输入并发送，无等待提示。</span><span class="en"><strong>B1 interactive:</strong> the composer starts locked with placeholder “Blocked · Sending unavailable”; the message area shows only the user’s own outbound bubble and no inbound peer bubbles (inbound / unread / summary stay unavailable while effectively blocked). Tap Unblock → toast “Unblocked. Effective immediately.”, the notice disappears, the composer unlocks, and the full bidirectional history (including the inbound bubble) returns; typing and sending work right away with no duration wording.</span></p>
       </div>
 
       <!-- B2 stale blocker -->
@@ -958,9 +958,6 @@
               <button class="icon-btn" type="button" data-t-aria="menuAria"><svg class="ic" aria-hidden="true"><use href="#i-menu"/></svg></button>
             </div>
             <div class="chat-scroll" role="log" data-a11y-zh="消息" data-a11y-en="Messages">
-              <div class="bubble-row them">
-                <div class="bubble them"><span class="zh">文件我发你了。</span><span class="en">I sent you the file.</span></div>
-              </div>
               <div class="bubble-row me">
                 <div class="bubble me">
                   <span class="zh">帮我带杯咖啡。</span><span class="en">Could you grab me a coffee?</span>
@@ -986,7 +983,7 @@
             </div>
           </div>
         </div>
-        <p class="phone-caption"><span class="zh"><strong>B2 拉黑方过期页面 / 他端发送：</strong>按离线可读的 <code>block_list({localOnly:true})</code> / <code>local_blocks</code> 本地事实显示 <code>chat.blockedSendOwn</code>：消息无法送达。你已拉黑对方，解除拉黑后可重新发送。保留失败气泡（短「未送达」）、重试、composer 上方完整 alert 与解除入口；无本地事实或读取失败时回退 §A 通用被拉黑句，读取失败不清空已有状态、不阻止发送，也不得只依赖联网 block 列表。</span><span class="en"><strong>B2 blocker’s stale page / other device:</strong> uses offline-readable <code>block_list({localOnly:true})</code> / <code>local_blocks</code> to show <code>chat.blockedSendOwn</code>: Not delivered. You blocked this person. Unblock them to send again. Keeps a short “Not delivered” bubble, Retry, the full alert above the composer and Unblock. With no local fact or a read failure it falls back to the §A generic sentence; a read failure does not clear existing state or block sending, and an online-only block list is insufficient.</span></p>
+        <p class="phone-caption"><span class="zh"><strong>B2 拉黑方过期页面 / 他端发送：</strong>本人拉黑期间不显示任何对方入站气泡，只保留本人出站失败气泡（短「未送达」）、重试、composer 上方完整 alert 与解除入口；解除后完整双向历史恢复。按离线可读的 <code>block_list({localOnly:true})</code> / <code>local_blocks</code> 本地事实显示 <code>chat.blockedSendOwn</code>：消息无法送达。你已拉黑对方，解除拉黑后可重新发送。无本地事实或读取失败时回退 §A 通用被拉黑句，读取失败不清空已有状态、不阻止发送，也不得只依赖联网 block 列表。</span><span class="en"><strong>B2 blocker’s stale page / other device:</strong> while self-blocked, no inbound peer bubbles appear; only the own outbound failed bubble (short “Not delivered”), Retry, the full alert above the composer and Unblock remain, and unblocking restores the full bidirectional history. Uses offline-readable <code>block_list({localOnly:true})</code> / <code>local_blocks</code> to show <code>chat.blockedSendOwn</code>: Not delivered. You blocked this person. Unblock them to send again. With no local fact or a read failure it falls back to the §A generic sentence; a read failure does not clear existing state or block sending, and an online-only block list is insufficient.</span></p>
       </div>
 
       <!-- B3 rejected -->
@@ -1030,7 +1027,11 @@
     <div class="spec-row">
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">B1 解锁即恢复</span><span class="en">B1 unblock is immediate</span></h3>
-        <p><span class="zh">解除入口位于提示区（沿用现会话菜单/提示区位置）；点击后错误提示消失、composer 解锁、历史保留、可立即发送；Toast 为共用文案 <code>blocked.unblocked</code>「已解除拉黑，立即生效。」，不出现按时间递减的提示。</span><span class="en">Unblock sits in the notice area (existing menu/notice location); after tapping, the notice clears, the composer unlocks, history stays and sending works at once; the shared toast <code>blocked.unblocked</code> reads “Unblocked. Effective immediately.” with no duration wording.</span></p>
+        <p><span class="zh">解除入口位于提示区（沿用现会话菜单/提示区位置）；正常无未决清理标记时一次解除即提示消失、composer 解锁、完整双向历史（含对方入站气泡与未读）恢复、可立即发送。若仍有未决的关联清理标记（<code>block_cleanup_pending</code>）则先做完整关系同步：失败、取消、限流或前后快照不一致时失败关闭——维持拉黑态与提示、保护项仍留在已拉黑列表并可重试、不发成功 Toast；仅同步确认服务端无 accepted 且拉黑稳定生效时清理旧 pending，服务端已解除且为 accepted/requested 则保留内容并解除，解除后新请求不误删；active 拉黑仍在且同步为 accepted 时只清标记、保留拉黑保护态。Toast 为共用文案 <code>blocked.unblocked</code>「已解除拉黑，立即生效。」，不出现按时间递减的提示。</span><span class="en">Unblock sits in the notice area (existing menu/notice location). With no pending cleanup marker, one unblock clears the notice, unlocks the composer, restores the full bidirectional history (inbound bubbles and unread) and lets the user send at once. If a cleanup marker (<code>block_cleanup_pending</code>) remains, a full relation sync runs first: on failure, cancellation, rate limiting or before/after snapshot mismatch it fails closed — keep the blocked state and notice, keep the protected item in the blocked list for retry, and emit no success toast. Only when sync confirms no accepted relation while the block is still stably active may old pending data be cleaned; if the server has no active block and returns accepted/requested, keep content and release the lock; a new request made after unblocking is never deleted; if the block is still active and sync returns accepted, clear only the marker and keep the protective blocked state. The shared toast <code>blocked.unblocked</code> reads “Unblocked. Effective immediately.” with no duration wording.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">本人拉黑期间不显示入站气泡</span><span class="en">No inbound bubbles while self-blocked</span></h3>
+        <p><span class="zh">沿用内核 effective blocked 可读性：本人拉黑或过期 own-block 页面中，<code>message_list</code> 只可能返回本人出站内容；B1 / B2 不绘制任何对方入站气泡，未读与摘要预览同样暂不可读。解除并确认后基础 accepted 恢复，完整双向历史（含入站气泡与未读）重新可见；不新增文案 key。B1 交互里对方入站气泡在解除后出现，用以示意恢复。</span><span class="en">Follows kernel effective-blocked readability: on self-blocked or stale own-block pages, <code>message_list</code> can return only the user’s own outbound content; B1 / B2 draw no inbound peer bubbles, and unread / summary previews stay unavailable. After unblocking is confirmed, the base accepted relation resumes and the full bidirectional history (inbound bubbles and unread) is visible again; no new copy keys. In B1 the inbound bubble appears only after Unblock to illustrate recovery.</span></p>
       </div>
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">方向来自离线本地事实</span><span class="en">Direction from offline local facts</span></h3>
@@ -1048,7 +1049,7 @@
     <div class="section-head">
       <span class="sec-code">C</span>
       <h2 id="cTitle"><span class="zh">CH-03 新建聊天 · 步骤 1 原样与步骤 2 被拉黑错误态</span><span class="en">CH-03 New chat · step 1 unchanged and step 2 blocked state</span></h2>
-      <p><span class="zh">步骤 1 只做地址校验（<code>directory_lookup</code>），不存在 / 无效 / 网络错误沿用现文案，不出现任何拉黑提示。步骤 2 点「发送请求」前不提示；命中拉黑后留在步骤 2，保留地址与文本，按钮恢复可用，并在原 <code>newChat.failed</code> 位置就地显示专属错误。</span><span class="en">Step 1 validates the address only (<code>directory_lookup</code>); not-found / invalid / network errors keep existing copy and no block hint appears. Step 2 shows nothing before “Send request”; on blocked it stays in step 2, keeps the address and text, re-enables the button, and shows the dedicated error inline where <code>newChat.failed</code> used to be.</span></p>
+      <p><span class="zh">步骤 1 只做地址校验（<code>directory_lookup</code>），不存在 / 无效 / 网络错误沿用现文案，不出现任何拉黑提示。步骤 2 点「发送请求」前不提示；命中拉黑后留在步骤 2（本次发送不跳转、不打开会话），保留地址与文本，按钮恢复可用，并在原 <code>newChat.failed</code> 位置就地显示专属错误。返回会话列表后，该失败出站行仍按方案 A 保留为可重试的未送达请求会话（C4：行内仅短「未送达」，不是 accepted / pending，也不表示已发送请求）。</span><span class="en">Step 1 validates the address only (<code>directory_lookup</code>); not-found / invalid / network errors keep existing copy and no block hint appears. Step 2 shows nothing before “Send request”; on blocked it stays in step 2 (this send attempt does not navigate or open a chat), keeps the address and text, re-enables the button, and shows the dedicated error inline where <code>newChat.failed</code> used to be. Back in the conversation list, that failed outbound row stays under Plan A as a retryable undelivered request chat (C4: row shows only short “Not delivered”, not accepted / pending, and not a sent request).</span></p>
     </div>
     <div class="phone-grid">
       <!-- C1 step 1 -->
@@ -1170,7 +1171,7 @@
           <button class="btn secondary" id="cToggle" type="button"></button>
           <button class="btn ghost" id="cReset" type="button"></button>
         </div>
-        <p class="phone-caption"><span class="zh"><strong>C2 交互：</strong>默认步骤 2 表单已填；点「发送请求」→「正在发送…」→ 原错误位置显示「你已经被拉黑，无法发送建立会话的请求。」，地址/文本保留、按钮恢复可用；再点仍显示同句；点「对方解除拉黑（演示）」后再点 → 成功进入待接受会话（pending notice，composer 禁用「等待对方接受…」）。不跳转、不出现通用失败文案。</span><span class="en"><strong>C2 interactive:</strong> step 2 starts filled; tap Send request → “Sending…” → the dedicated error shows in the old error slot while address/text stay and the button re-enables; tapping again repeats the same sentence; toggle “Peer unblocks you” then tap again → the pending chat opens with the pending notice and a disabled “Waiting for acceptance…” composer. No navigation and no generic failure copy.</span></p>
+        <p class="phone-caption"><span class="zh"><strong>C2 交互：</strong>默认步骤 2 表单已填；点「发送请求」→「正在发送…」→ 原错误位置显示「你已经被拉黑，无法发送建立会话的请求。」，地址/文本保留、按钮恢复可用；再点仍显示同句；点「对方解除拉黑（演示）」后再点 → 成功进入待接受会话（pending notice，composer 禁用「等待对方接受…」）。本次发送不跳转、不打开会话、不出现通用失败文案；返回列表后的可见性见 C4。</span><span class="en"><strong>C2 interactive:</strong> step 2 starts filled; tap Send request → “Sending…” → the dedicated error shows in the old error slot while address/text stay and the button re-enables; tapping again repeats the same sentence; toggle “Peer unblocks you” then tap again → the pending chat opens with the pending notice and a disabled “Waiting for acceptance…” composer. This send attempt does not navigate or open a chat and shows no generic failure copy; see C4 for list visibility after returning.</span></p>
       </div>
 
       <!-- C3 blockedOwn -->
@@ -1216,11 +1217,46 @@
         </div>
         <p class="phone-caption"><span class="zh"><strong>C3 本地已知自己拉黑该地址：</strong>从设置/其他会话拉黑过该地址，又通过新建聊天尝试发送；按离线 <code>block_list({localOnly:true})</code> / <code>local_blocks</code> 显示 <code>newChat.blockedOwn</code>：消息无法送达：你已拉黑对方，无法发送建立会话的请求。解除拉黑后可重新发送。无本地事实或读取失败时回退 C2 通用句且不阻止发送；长句换行不截断，按钮仍可重试，解除后重新发送成功。</span><span class="en"><strong>C3 locally known own block:</strong> the address was blocked earlier in Settings or another chat, then tried again from New chat; offline <code>block_list({localOnly:true})</code> / <code>local_blocks</code> selects <code>newChat.blockedOwn</code>: Not delivered. You blocked this person, so you can’t send a request. Unblock them to send again. Without a local fact or after a read failure it falls back to the C2 generic sentence without blocking the attempt. The long error wraps, the button can retry, and sending succeeds after unblocking.</span></p>
       </div>
+
+      <!-- C4 list return -->
+      <div class="phone-wrap">
+        <div class="phone" aria-label="C4 会话列表保留可重试的未送达请求会话">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true"><span>9:41</span><span class="status-icons"><svg class="ic"><use href="#i-signal"/></svg><svg class="ic"><use href="#i-wifi"/></svg><svg class="ic"><use href="#i-battery"/></svg></span></div>
+            <div class="chats-head" style="padding:8px 16px 2px">
+              <h1><span class="zh">聊天</span><span class="en">Chats</span></h1>
+            </div>
+            <div class="page-body">
+              <div class="chat-row">
+                <div class="avatar" aria-hidden="true">林</div>
+                <div class="row-main">
+                  <div class="row-name"><span class="zh">林夏</span><span class="en">Lin Xia</span></div>
+                  <div class="row-sub" style="display:flex;align-items:center;gap:4px;color:var(--danger-ink);font-weight:650"><svg class="ic-sm" aria-hidden="true"><use href="#i-alert"/></svg><span class="zh">未送达</span><span class="en">Not delivered</span></div>
+                </div>
+                <span class="row-time">9:41</span>
+              </div>
+              <div class="chat-row">
+                <div class="avatar" aria-hidden="true">陈</div>
+                <div class="row-main">
+                  <div class="row-name"><span class="zh">陈默</span><span class="en">Chen Mo</span></div>
+                  <div class="row-sub"><span class="zh">周末一起去看展吗？</span><span class="en">Want to see the exhibition this weekend?</span></div>
+                </div>
+                <span class="row-time">9:12</span>
+              </div>
+            </div>
+            <div class="tabbar" role="tablist" aria-label="Navigation" data-a11y-zh="导航" data-a11y-en="Navigation">
+              <button class="tab" type="button" role="tab" aria-current="page" aria-selected="true"><svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></button>
+              <button class="tab" type="button" role="tab" aria-selected="false"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></button>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>C4 返回列表后的未送达请求会话：</strong>被拉黑方 NewChat 的 <code>BLOCKED</code> 失败出站行按方案 A 保留在会话列表，作为可重试的未送达请求会话：行内只显示短「未送达 / Not delivered」，不显示 accepted、待接受或请求已发送文案，不新增长句 key。点击该行进入会话失败态（短「未送达」气泡 + composer 上方 alert，按 §A 规则派生）；仍被拉黑时重试显示 A 组 alert（本地 ownBlocked 时用 own 句），解除后重试成功进入 pending。本人拉黑时该 peer 由 <code>local_blocks</code> 隐藏；可像普通会话一样本地删除。本图为静态列表视觉，不模拟点击跳转。</span><span class="en"><strong>C4 undelivered request chat after returning to the list:</strong> the blocked side’s NewChat <code>BLOCKED</code> failed outbound row stays in the conversation list under Plan A as a retryable undelivered request chat: the row shows only the short “未送达 / Not delivered”, never accepted, pending or request-sent copy, and adds no long-sentence key. Tapping opens the failed chat state (short “Not delivered” bubble + alert above the composer, derived per §A); retry while still blocked shows the §A alert (own sentence when local ownBlocked is true), and after unblocking retry succeeds into pending. When the user blocks that peer, <code>local_blocks</code> hides it; it can be deleted locally like a normal chat. This is a static list visual and does not simulate tapping.</span></p>
+      </div>
     </div>
     <div class="spec-row">
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">错误位置</span><span class="en">Error placement</span></h3>
-        <p><span class="zh">沿用原 <code>newChat.failed</code> 的行内错误位置（输入区下方、发送按钮上方），<code>role="alert"</code> + <code>aria-live="assertive"</code>；输入框以 <code>aria-invalid</code> 与 <code>aria-describedby</code> 关联错误文本（C2 / C3 均需）；新发送动作开始先清旧 transient，再按结果显示。不弹系统框、不跳转、不打开会话。</span><span class="en">Reuses the inline slot of <code>newChat.failed</code> (below the input, above Send) with <code>role="alert"</code> + <code>aria-live="assertive"</code>; the field uses <code>aria-invalid</code> and <code>aria-describedby</code> to reference the error (both C2 / C3). A new send clears the old transient before applying the new result. No system alert, navigation or chat opening.</span></p>
+        <p><span class="zh">沿用原 <code>newChat.failed</code> 的行内错误位置（输入区下方、发送按钮上方），<code>role="alert"</code> + <code>aria-live="assertive"</code>；输入框以 <code>aria-invalid</code> 与 <code>aria-describedby</code> 关联错误文本（C2 / C3 均需）；新发送动作开始先清旧 transient，再按结果显示。本次发送不弹系统框、不跳转、不打开会话；失败出站行返回列表后仍可见（C4），不要误解为列表也不可见。</span><span class="en">Reuses the inline slot of <code>newChat.failed</code> (below the input, above Send) with <code>role="alert"</code> + <code>aria-live="assertive"</code>; the field uses <code>aria-invalid</code> and <code>aria-describedby</code> to reference the error (both C2 / C3). A new send clears the old transient before applying the new result. This send attempt shows no system alert, does not navigate or open a chat; the failed outbound row remains visible after returning to the list (C4), not hidden from the list.</span></p>
       </div>
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">其他错误不套用</span><span class="en">Other errors untouched</span></h3>
@@ -1233,6 +1269,10 @@
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">BLOCKED 优先，方向离线判定</span><span class="en">BLOCKED first; direction offline</span></h3>
         <p><span class="zh"><code>catch (failure)</code> 先判 <code>code === 'BLOCKED'</code>：设置 <code>newChat.blocked*</code> 专属错误、清 busy、停在本页，不得再走 <code>messageList</code> persisted 探测打开会话；只有非 blocked 的 <code>failed</code> / <code>expired</code> 业务响应保留旧探测。<code>ownBlocked</code> 同样取自 <code>block_list({localOnly:true})</code> / <code>local_blocks</code>，不依赖联网列表；无本地事实或读取失败用 <code>newChat.blocked</code>，读取失败不清空已有状态，也不阻止发送。步骤 1 <code>describeLookup</code> 不加 BLOCKED 分支。</span><span class="en"><code>catch (failure)</code> checks <code>code === 'BLOCKED'</code> first: set the dedicated <code>newChat.blocked*</code> error, clear busy and stay on the page; never run the <code>messageList</code> persisted probe and open a chat for BLOCKED. Only non-blocked <code>failed</code> / <code>expired</code> business responses keep that probe. <code>ownBlocked</code> also comes from <code>block_list({localOnly:true})</code> / <code>local_blocks</code>, not an online list; no local fact or a read failure uses <code>newChat.blocked</code>, keeps existing state and does not block the send. Step 1 <code>describeLookup</code> gains no BLOCKED branch.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="mark-ok">✓</span><span class="zh">返回列表：可重试的未送达请求会话（Rhea I2 方案 A）</span><span class="en">Back in list: retryable undelivered request chat (Rhea I2 Plan A)</span></h3>
+        <p><span class="zh">被拉黑方 NewChat 的 <code>BLOCKED</code> failed 出站行按现有「有出站消息的 peer」候选规则保留在会话列表（<code>conversation_list</code>），定位为可重试的未送达请求会话：不是 accepted，不是 pending，不显示「待接受 / 请求已发送」，行内只用现有短状态 <code>chat.failed</code>「未送达 / Not delivered」，不新增长句 key（见 C4）。<code>Err(BLOCKED)</code> 的「不跳转」只指发送当下留在 NewChat 步骤 2，不是列表不可见。点击进入会话失败态：持久化失败气泡显示短「未送达」+ 重试，完整句由 A 组 alert 派生（ownBlocked 时用 own 句）；重试复用同一 failed 行与 clientId。解除后重试成功进入 pending；本人拉黑该 peer 时由 <code>local_blocks</code> 过滤隐藏；删除会话走既有本地删除。</span><span class="en">The blocked side’s NewChat <code>BLOCKED</code> failed outbound row stays in the conversation list (<code>conversation_list</code>) under the existing “peer with outbound messages” candidate rule as a retryable undelivered request chat: not accepted, not pending, never “待接受 / 请求已发送”; the row uses only the existing short <code>chat.failed</code> state “未送达 / Not delivered” and adds no long-sentence key (see C4). “No navigation” for <code>Err(BLOCKED)</code> only means staying on NewChat step 2 for that send attempt, not hiding the row from the list. Tapping opens the failed chat: the persisted failed bubble shows short “Not delivered” + Retry, and the full sentence derives from the §A alert (own sentence when ownBlocked); retry reuses the same failed row and clientId. After unblocking, retry succeeds into pending; if the user blocks that peer, <code>local_blocks</code> filters it out; deleting the chat follows existing local deletion.</span></p>
       </div>
     </div>
   </section>
@@ -1526,7 +1566,7 @@
             </div>
           </div>
         </div>
-        <p class="phone-caption"><span class="zh"><strong>F2 拉黑成功 Toast：</strong>确认后会话从列表隐藏、历史保留，列表底部显示 <code>blocked.blockedToast</code>「已拉黑。双方的消息都无法送达。」；举报页同时拉黑与请求卡片拉黑共用同一确认/Toast（见 §E）。</span><span class="en"><strong>F2 block success toast:</strong> after confirming, the chat is hidden from the list with history kept, and <code>blocked.blockedToast</code> shows above the tab bar: “已拉黑。双方的消息都无法送达。 / Blocked. Neither of you can message the other.” Report’s block-as-well and the request-card Block entry share this confirm and toast (see §E).</span></p>
+        <p class="phone-caption"><span class="zh"><strong>F2 拉黑成功 Toast：</strong>确认后会话从列表隐藏，历史保留但 effective blocked 期间不显示对方入站内容，解除后完整双向历史恢复；列表底部显示 <code>blocked.blockedToast</code>「已拉黑。双方的消息都无法送达。」；举报页同时拉黑与请求卡片拉黑共用同一确认/Toast（见 §E）。</span><span class="en"><strong>F2 block success toast:</strong> after confirming, the chat is hidden from the list; history is kept but inbound peer content is not shown while effectively blocked, and the full bidirectional history returns after unblocking. <code>blocked.blockedToast</code> shows above the tab bar: “已拉黑。双方的消息都无法送达。 / Blocked. Neither of you can message the other.” Report’s block-as-well and the request-card Block entry share this confirm and toast (see §E).</span></p>
       </div>
     </div>
     <div class="spec-row">
@@ -1821,7 +1861,7 @@
       </div>
       <div class="spec-card">
         <h3><span class="zh">测试级别边界（技术稿 §7.4）</span><span class="en">Test-level boundary</span></h3>
-        <p><span class="zh">本页浏览器自检只验证静态 HTML 原型的布局、演示脚本与文案，不代表 React 实现或真实设备已验收。实现阶段的 node 纯函数 / 源码扫描只覆盖文案选择、<code>blockedSendNotice</code> 派生与清除、<code>outboxBubbleModel</code> 短状态、<code>RetryResult</code> 与 NewChat 结果分支；源码正则通过不等于交互验证。真实 390 宽应用视口、Android / iOS IME、安全区、Android 48dp 触控、TalkBack / aria 播报、刷新 / 切换会话与真实 WebView 焦点仍须在实现后做浏览器与设备验收；桌面固定 390 手机框不覆盖键盘、安全区或原生 WebView 行为。</span><span class="en">Browser self-checks on this page cover only the static HTML prototype’s layout, demo scripts and copy, not the React implementation or real devices. Implementation-stage node pure-function tests / source scans cover copy selection, <code>blockedSendNotice</code> derivation and clearing, <code>outboxBubbleModel</code> short status, <code>RetryResult</code> and NewChat result branches; passing source regexes is not interaction verification. The real 390-wide app viewport, Android / iOS IME, safe areas, Android 48dp touch, TalkBack / aria announcements, reload / chat switching and real WebView focus still require post-implementation browser and device acceptance; a fixed 390 desktop phone frame does not cover keyboard, safe-area or native WebView behavior.</span></p>
+        <p><span class="zh">本页浏览器自检只验证静态 HTML 原型的布局、演示脚本与文案，不代表 React 实现或真实设备已验收。实现阶段的 node 纯函数 / 源码扫描只覆盖文案选择、<code>blockedSendNotice</code> 派生与清除、<code>outboxBubbleModel</code> 短状态、<code>RetryResult</code> 与 NewChat 结果分支；源码正则通过不等于交互验证。真实 390 宽应用视口、Android / iOS IME、安全区、Android 48dp 触控、正确 role / aria 关联与焦点管理、刷新 / 切换会话与真实 WebView 焦点仍须在实现后做浏览器与设备验收；读屏专项（含 TalkBack / VoiceOver 朗读）不作为本批验收项，沿用现行不做专项口径，除非主 PM 另行批准。桌面固定 390 手机框不覆盖键盘、安全区或原生 WebView 行为。</span><span class="en">Browser self-checks on this page cover only the static HTML prototype’s layout, demo scripts and copy, not the React implementation or real devices. Implementation-stage node pure-function tests / source scans cover copy selection, <code>blockedSendNotice</code> derivation and clearing, <code>outboxBubbleModel</code> short status, <code>RetryResult</code> and NewChat result branches; passing source regexes is not interaction verification. The real 390-wide app viewport, Android / iOS IME, safe areas, Android 48dp touch, correct role/aria associations and focus management, reload / chat switching and real WebView focus still require post-implementation browser and device acceptance; a dedicated screen-reader pass (including TalkBack / VoiceOver speech) is not part of this batch’s acceptance, following the existing no-dedicated-pass rule unless the lead PM approves otherwise. A fixed 390 desktop phone frame does not cover keyboard, safe-area or native WebView behavior.</span></p>
       </div>
     </div>
   </section>
@@ -1849,8 +1889,8 @@
         aStateUnblocked: "演示状态：对方已解除拉黑。点气泡上的「重试」立即恢复。",
         reset: "重置演示",
         bPlaceholderLocked: "已拉黑 · 无法发送",
-        bChipLocked: "演示状态：你已拉黑对方，composer 锁定。点提示区「解除拉黑」查看即时恢复。",
-        bChipUnlocked: "演示状态：已解除拉黑，composer 已解锁，可立即发送。",
+        bChipLocked: "演示状态：你已拉黑对方，仅显示本人出站，composer 锁定。点提示区「解除拉黑」查看完整双向历史与发送恢复。",
+        bChipUnlocked: "演示状态：已解除拉黑，完整双向历史恢复、composer 已解锁，可立即发送。",
         cDraft: "你好，想和你聊聊周末的安排。",
         cToggleToUnblock: "对方解除拉黑（演示）", cToggleToBlock: "重新拉黑（演示）",
         cStateBlocked: "演示状态：对方已拉黑你。点「发送请求」查看就地错误。",
@@ -1882,8 +1922,8 @@
         aStateUnblocked: "Demo state: the peer unblocked you. Tap Retry on the bubble to recover.",
         reset: "Reset demo",
         bPlaceholderLocked: "Blocked · Sending unavailable",
-        bChipLocked: "Demo state: you blocked this person; composer is locked. Tap Unblock in the notice to see immediate recovery.",
-        bChipUnlocked: "Demo state: unblocked. The composer is unlocked and sending works immediately.",
+        bChipLocked: "Demo state: you blocked this person; only your outbound is shown and the composer is locked. Tap Unblock in the notice to restore the full bidirectional history and sending.",
+        bChipUnlocked: "Demo state: unblocked. Full bidirectional history and the composer are restored; sending works immediately.",
         cDraft: "Hi, I’d like to ask about your weekend plans.",
         cToggleToUnblock: "Peer unblocks you (demo)", cToggleToBlock: "Re-block (demo)",
         cStateBlocked: "Demo state: the peer is blocking you. Tap Send request to see the inline error.",
@@ -2110,7 +2150,7 @@
 
     /* B1 */
     (function () {
-      var notice = $("bNotice"), unblock = $("bUnblock"), scroll = $("bScroll"), toast = $("bToast"), input = $("bInput"), send = $("bSend"), attach = $("bAttach"), pill = $("bPill"), chip = $("bChip"), reset = $("bReset");
+      var notice = $("bNotice"), unblock = $("bUnblock"), scroll = $("bScroll"), inbound = $("bInbound"), toast = $("bToast"), input = $("bInput"), send = $("bSend"), attach = $("bAttach"), pill = $("bPill"), chip = $("bChip"), reset = $("bReset");
       if (!scroll) return;
       var locked = true, items = [], timers = [];
       function schedule(fn, ms) { var id = setTimeout(fn, ms); timers.push(id); return id; }
@@ -2152,6 +2192,7 @@
       });
       function render() {
         notice.hidden = !locked;
+        if (inbound) inbound.hidden = locked;
         input.disabled = locked;
         send.disabled = locked;
         attach.disabled = locked;

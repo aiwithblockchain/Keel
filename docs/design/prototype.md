@@ -3,6 +3,8 @@
 > 状态：**原型进行中**（2026-12-20：原型文件已按用户指示删除，本文仅作历史留档）。首启、锁定/解锁与「解锁中」已在应用代码与原型中验收；CH-00 会话列表设计基线已确认（2026-12-08），其余页面继续迭代。本文只验证操作过程——页面流转、点击数、状态分支——不是高保真视觉稿，也不代表已实现。
 
 > **2026-12-22 对话列表左滑操作（覆盖本文旧「行只点击进入、不做滑动/长按」条款）**：CH-00 会话行支持左滑四动作（置顶/取消置顶、未读/已读、折叠/取消折叠、删除）与长按/右键/Shift+F10 底部动作面板；左滑/全滑永不直接删除，删除必须点删除动作后在确认弹层确认（默认焦点取消）；Pending/Request expired 行不支持；分组为置顶组→普通组→底部已折叠组；折叠非拉黑，不提供关系级忽略；删除清本机消息/媒体/接收副本/草稿/outbox 与 pin/fold/marked_unread，保留 accepted 关系与联系人资料，不通知对方不删服务端，删除后本机不再显示该好友入口直到对方新消息或用其地址重新发起（仅降噪用折叠）；离线可执行本地动作。完整规格见 [chats-swipe-actions-ux-20261222.md](chats-swipe-actions-ux-20261222.md) 与 [chats-swipe-actions-hifi-20261222.html](chats-swipe-actions-hifi-20261222.html)。本文原型文件已删除，仅保留历史流转记录并同步交互口径。
+>
+> **2026-12-24 拉黑/解除拉黑 v4 设计同步（覆盖本文旧 24 小时冷却与旧拉黑文案）**：取消全部 24 小时冷却/`cooldownUntil`/`unblockedHours`；拉黑即时生效、拉黑期间双向发送均被服务端拒绝（`403 blocked` / `BLOCKED`）；被拉黑方气泡只保留短「未送达 + 重试」，完整句 `chat.blockedSend`「你已经被拉黑，消息无法送达。」在 composer 上方 `role="alert"`（本机同时拉黑用 `chat.blockedSendOwn`）；新建会话步骤 2 点「发送请求」命中拉黑就地显示 `newChat.blocked` / `newChat.blockedOwn`，不跳转；拉黑方提示 `chat.blockedNotice`「你已拉黑对方。解除拉黑后可立即恢复发送。」+ 占位 `chat.blockedPlaceholder`「已拉黑 · 无法发送」，本人拉黑期间只显示本人出站内容、解除并确认后恢复完整双向历史；解除立即生效（已接受直接恢复、未接受可立即重新发起），Toast `blocked.unblocked`「已解除拉黑，立即生效。」；确认框 `blocked.blockConfirmSend`/`Undo` 与成功 Toast `blocked.blockedToast`「已拉黑。双方的消息都无法送达。」为双向即时句；`blocked.note` 在已拉黑账号列表底部单次展示（ready/empty 显示，loading/error 不显示）；拒绝确认 `requests.rejectBody` 改为拒绝即拉黑、解除后可立即重新发起请求；未决保护项在完整同步+DELETE 成功前保留在列表可重试、失败关闭。完整规格与画面以 [block-unblock-ui-brief-20261224.md](block-unblock-ui-brief-20261224.md)、[block-unblock-hifi-20261224.md](block-unblock-hifi-20261224.md) / [.html](block-unblock-hifi-20261224.html) 及 [ui.md](ui.md) 文首 2026-12-24 条为准。
 
 > **2026-12-20 权限中心高保真与术语更新（2026-12-22 定稿覆盖）**：Settings 根页移除独立 `Notifications / 通知` 行与子页；`App permissions / 应用权限` 为唯一权限中心。**2026-12-22 最终口径**：删除相册行，新增无状态「网络 / Network」纯跳转行（位于新消息通知之后、录音与麦克风之前；右侧「前往设置 / Open Settings」+ chevron，点击 `openAppSettings("app")`）；所有权限行统一二态「已开启 / 未开启」（Face ID 二态 + 管理）；**统一检查无任何自定义权限列表页**（probe1 成功→系统通知权限弹窗(D31)→结束；失败→直接系统通知权限弹窗(D31)→probe2；成功→结束；仍失败→「开启网络访问」界面→结束；麦克风/相机/相册只在真正使用时弹系统授权）；统一检查流程在创建/导入成功首次进入空聊天列表后执行；详见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)、[`permission-redesign-20261222.md`](permission-redesign-20261222.md) 与 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html)。
 >
@@ -60,7 +62,7 @@
 | ST-02 | Delete account | 密码、后果确认、范围选择 | ST-01 | 确认 → 本地处理 → OB-01 | 默认只清本地；在线可选删服务端；离线只清本地；密码错误 |
 | ST-03 | Delete progress（已移除） | — | ST-02 | — | 2026-12-12 拍板：受理后立即擦除并回 OB-01；`taskId` 不展示不轮询，进度页取消 |
 | ST-04 | Lock & password | 生物识别、Auto-lock、改密码、自毁密码（Self-destruct password） | ST-00 Security 组 → Lock & password | 各子页/弹层 | 正常 / 生物识别失效 / 设备不支持生物识别 |
-| ST-05 | Blocked accounts | 黑名单管理 | ST-00 Security 组 → Blocked accounts | Unblock → 原页 | 空 / 列表 |
+| ST-05 | Blocked accounts | 黑名单管理（含未决保护项，可重试解除） | ST-00 Security 组 → Blocked accounts | Unblock → 原页（立即生效；底部 `blocked.note`） | 空 / 列表 / 加载 / 失败 / 解除中 |
 | ST-10 | App permissions | 唯一权限中心，普通列表：单张卡片、每行图标 + 权限名 + 状态/动作文字；可操作行带 chevron；无 legend/footnote/胶囊/自造标签/普通行副文案，不设应用级通知开关或分区。iOS：新消息通知 / 网络（无状态「前往设置」纯跳转，`openAppSettings("app")`）/ 录音与麦克风 / 相机 / Face ID（仅 iOS；二态 +「管理」，跳 Lock & password，不弹认证框）；Android：新消息通知 / 网络 / 录音与麦克风 / 相机（不渲染 Face ID）；所有权限行统一二态「已开启/未开启」；双端无相册行、无相册说明行；Face ID 管理见 ST-04 |
 | ST-11 | Storage | 缓存统计与清理（S7） | ST-00 | 返回 → ST-00 | 正常 / 清理中 / 清理失败 |
 | ST-06 | Membership | v4 两层状态（FREE / PROCESSING / PLUS）：FREE hero 为中性「免费版 / Free plan」+ 状态「尚未订阅 Plus / Not subscribed to Plus」+ 条件式说明（无金色「Plus 会员」、无「会员跟随此地址」）+ 升级区标题「升级到 Plus / Upgrade to Plus」（仅 iOS 购买分支）+ 两档方案（年度默认推荐 US$359.99、季度 US$105.99）+ 单一订阅 + 恢复购买文字入口；PLUS 金色「Plus 会员」hero + 当前订阅卡（具体到期日期时间 + 时区、自动续订状态、管理订阅、无订阅/同档按钮、唯一定向异档的切换入口），跨端只读保持 PLUS 活跃态 + 渠道说明；CHECKING / PROCESSING 中性标题「会员状态 / Membership status」（无 lede/金色 Plus 身份），PROCESSING 轻量同步态（购买中 / 购买确认中 / 恢复中 / 恢复待确认 / 待批准）；恢复购买全状态；异常与到期 | ST-00 | App Store / Google Play；Web/桌面无购买入口；返回 | Free / PROCESSING（购买确认中 / 恢复待确认 / 待批准）/ Plus（年度 / 季度 / autoRenew 开 / 关 / 未知 / 待生效 / 切换同步中）/ 检查中与失败 / 支付失败 / 校验失败 / 账号冲突 / 到期 / 离线 |
@@ -90,7 +92,7 @@
 | media download failed | 下载或解码失败 | “Couldn’t load image” / “Voice unavailable” + Retry | Retry | 伪装成功 |
 | voice recording | 按住麦克风 | rec-panel：Signal 圆点脉冲 + 时长 + `Release to send` / `Slide up to cancel · 1:00 max` + Cancel 按钮 + 2px 进度条；最长 1:00 | 松手发送、上滑取消、点 Cancel 取消 | 同时输入文字 |
 | voice recording cancel | 按住上移 ≥60px 进入取消态 | rec-panel 取消态：边框/主行/进度条 `--danger`，圆点不闪，主行 `Release to cancel`（无次行） | 松手丢弃、点 Cancel 丢弃 | 发送 |
-| blocked chat | 会话已拉黑（演示态） | notice “You can’t send messages in this conversation.”；composer 禁用、placeholder “Sending unavailable”、发送灰态 | 返回、`⋯` 菜单 Unblock、举报 | 发送文字/媒体、录音 |
+| blocked chat | 会话已拉黑（演示态） | 本人拉黑：notice `You blocked this person. Unblock to send messages again immediately.` /「你已拉黑对方。解除拉黑后可立即恢复发送。」；composer 禁用、placeholder `Blocked · Sending unavailable` /「已拉黑 · 无法发送」、发送灰态；本人拉黑期间只显示本人出站内容、不显示对方入站气泡，解除并确认后完整双向历史恢复。被拉黑方：composer 可用、气泡短「未送达 + 重试」，完整句 `You’ve been blocked. This message couldn’t be delivered.`（本机同时拉黑用 `chat.blockedSendOwn`）在 composer 上方 alert；不显示解除拉黑 | 返回、`⋯` 菜单 Unblock、举报、被拉黑方发送 | 拉黑方发送文字/媒体、录音；被拉黑方不显示解除入口 |
 | report submitting | 已选分类提交中 | `Sending report…`（`role="status"`）；分类按钮、证据勾选、Also block、Close 禁用；Escape/系统返回被锁定 | 等待（不关闭、不重复提交） | 重复提交、修改勾选、关闭/返回 |
 | report rate limited | 举报被限流 `RATE_LIMITED` | 显示限流提示 `Too many reports. Wait before trying again.` 与 `You can try again in m:ss.`（zh 对应中文）倒计时；分类、证据勾选、Also block 禁用；不显示 `Choose a category to try again.` 重试提示 | 等待倒计时结束、关闭面板（限流态 Close 仍可用，仅提交中锁关闭） | 倒计时期间提交、修改勾选、显示重试提示 |
 | report block failed | 举报成功但 Also block 失败 | 仍显示 Report received 回执 + `--danger` 提示 `The report was submitted, but blocking failed. You can try blocking again from this screen.`（入口无关，不指向会话菜单） | 关闭回执 | 把整份举报显示为失败、隐藏回执、指向不存在的会话菜单入口 |
@@ -206,7 +208,7 @@ flowchart TD
 - 请求卡视觉与状态（2026-12-17 高保真收尾）：动作区三列等宽 `repeat(3, minmax(0,1fr))`，普通卡 `Accept / Report / Reject`（合规排序，Report 在拒绝前），过滤卡 `Show / Report / Block`；引文最多 6 行截断（不提供整段展开）；过滤提示引文中性 `--muted`（Brass 仅会员）；离线时写操作 Accept / Report / Reject / Block 禁用，`Show` 为本地展开、离线可用；loading 176px 卡片骨架 + `Loading message requests…`；error 用 Settings 卡片语言 + Retry + 错误编号，在线 `Network error. Nothing was changed.`、离线 `Can't connect. Check your connection, then retry.`；empty `No message requests`；确认框复用 `useDialogFocus`（初始焦点、Escape、Tab trap、关闭回焦触发按钮）。
 - Reject 确认（2026-12-23 已实现口径）：确认框初始焦点在 `Cancel`（`[data-confirm-cancel]`），Escape/系统返回关闭确认框；提交中确认按钮禁用且焦点留在 `Cancel`；成功移除卡片并显示共享 Toast `Rejected and blocked` /「已拒绝并拉黑」，不提供 Undo；失败就地 `role="alert"` 并刷新列表；刷新后若该 peer 已不在列表，确认框自动关闭并优先回焦行内 `role="alert"` 错误提示，无错误提示时再回焦下一条请求/返回按钮。
 - 请求卡身份行原型简化：demo 请求均带昵称，固定渲染「昵称 + 短地址」两行；未模拟「无昵称仅短地址一行」与地址样昵称过滤（实现以 `docs/design/ui.md` §2.12 / C-18 为准）。
-- 拒绝即默认拉黑；解除后 24 小时冷却。
+- 拒绝即默认拉黑，即时生效、无冷却；解除后立即生效：已接受会话直接恢复通信，未接受请求的对方可立即重新发起请求。被拉黑方发送明确看到「你已经被拉黑，消息无法送达。」（新建会话步骤 2 显示 `newChat.blocked`，不跳转）。
 - 过滤只对消息请求生效；已接受会话依赖举报/拉黑（覆盖范围 **待法务/审核确认**）。
 
 ### 4.4 会话内举报（≤3 次点击）、会话菜单与拉黑/解除
@@ -224,11 +226,11 @@ flowchart TD
   H -->|Copy address| CP[复制规范小写完整地址 kl1…；toast Address copied.]
   H -->|Report conversation| RS
   H -->|Block| BC{CH-06 Block this person?}
-  BC -->|Block| BL[加入黑名单；会话隐藏；回 CH-00；toast Blocked. They can’t message you.]
+  BC -->|Block| BL[加入黑名单；会话隐藏；回 CH-00；toast Blocked. Neither of you can message the other.]
   BC -->|Cancel| C
-  H -->|Unblock（已拉黑会话）| UB[解除；toast 24 小时冷却说明]
+  H -->|Unblock（已拉黑会话）| UB[解除立即生效；toast Unblocked. Effective immediately.]
   S[ST-00 Settings → Security 组] --> BLK[ST-05 Blocked accounts]
-  BLK -->|Unblock| UB2[移除；Toast 说明 24h 冷却]
+  BLK -->|Unblock| UB2[移除；立即生效；Toast Unblocked. Effective immediately.]
   S -->|Disappearing messages（当前值 Off / Next sign-in / 1 day / 3 days / 7 days）| DM[CH-13 Quiet Dock 面板 Off / Next sign-in / 1 day / 3 days / 7 days]
   DM -->|选择即生效并关闭| S
 ```
@@ -239,8 +241,8 @@ flowchart TD
 - 提交中：`Sending report…`，分类按钮、证据勾选、Also block 禁用；Close 禁用，Escape/系统返回不关闭面板；失败就地 `--danger` `role="alert"`（按错误码 `Network error. The report wasn’t sent.` / `That report couldn’t be sent as requested.` / `The report didn’t go through.` + `Choose a category to try again.`），留在面板可重选分类重试。消息目标首次被 `INVALID_INPUT` 拒绝时自动回退为同分类地址级 `{ peer }` 举报（不带 `messageId`/明文，仅回退一次，不再重试），回退失败按对应错误显示。
 - 限流（`RATE_LIMITED`）：显示 `Too many reports. Wait before trying again.` /「举报次数过于频繁，请稍后再试。」与 `You can try again in m:ss.` /「请在 m:ss 后重试。」倒计时；倒计时期间分类、证据勾选、Also block 禁用，且不附加 `Choose a category to try again.` 重试提示；倒计时结束清除限流状态并恢复可操作；无可用的 `retryAfterMs` 时不启动倒计时、不锁控件。
 - 成功：同层替换为 `Report received` 回执（顶栏 ghost `Close` + 卡片 `Report ID` / `Received at` 两行标签+值 + `Reports go straight to the relay’s automated filters…` 说明 + 主按钮 `Done`，C-4 已对齐）；若勾选的 Also block 失败，回执不隐藏，附 `--danger` 提示 `The report was submitted, but blocking failed. You can try blocking again from this screen.`（入口无关，不指向会话菜单）。
-- 拉黑：打开会话（1）→ 顶部 `⋯` 菜单（1）→ Block（1）→ 确认（1）= 4 次点击；确认框标题 `Block this person?`，四句后果（会话隐藏 / 无通知 / 对方不能发消息 / 之后可在设置解除），按钮 `Block` / `Cancel`，默认焦点 Cancel；成功后移除会话、加入黑名单、回 Chats 并 toast；失败留在确认框就地 `role="alert"`。已拉黑会话演示态（侧栏 Blocked chat）显示 `You can’t send messages in this conversation.`，composer 禁用、placeholder `Sending unavailable`。
-- 解除：Settings（1）→ Security 组 Blocked accounts（1）→ Unblock（1）= 3 次点击；已拉黑会话的 Conversation 菜单也提供 `Unblock`（toast `Unblocked. They can send a new request after 24 hours.`），解除后新请求需等 24 小时冷却。
+- 拉黑：打开会话（1）→ 顶部 `⋯` 菜单（1）→ Block（1）→ 确认（1）= 4 次点击；确认框标题 `Block this person?`，四句后果（会话隐藏 / 无通知 / 拉黑期间双方的消息都无法送达 / 之后可在设置解除且解除立即生效），按钮 `Block` / `Cancel`，默认焦点 Cancel；成功后移除会话、加入黑名单、回 Chats 并 toast `Blocked. Neither of you can message the other.` /「已拉黑。双方的消息都无法送达。」；失败留在确认框就地 `role="alert"`。本人拉黑会话演示态（侧栏 Blocked chat）显示 `You blocked this person. Unblock to send messages again immediately.` /「你已拉黑对方。解除拉黑后可立即恢复发送。」，composer 禁用、placeholder `Blocked · Sending unavailable` /「已拉黑 · 无法发送」；只显示本人出站内容，解除并确认后恢复完整双向历史。
+- 解除：Settings（1）→ Security 组 Blocked accounts（1）→ Unblock（1）= 3 次点击；已拉黑会话的 Conversation 菜单/提示区也提供 `Unblock`；解除不需要确认，立即生效（已接受直接恢复、未接受可立即重新发起），成功 toast `Unblocked. Effective immediately.` /「已解除拉黑，立即生效。」，失败 `Couldn’t unblock. Try again.`；未决保护项完整同步+DELETE 成功前保留在列表可重试、失败关闭，不出现冷却/小时 Toast。
 - 审核演示开关 `Simulate: report block failure` 用于演示回执的 blockFailed 分支。
 
 ### 4.5 删除账号
@@ -336,7 +338,7 @@ flowchart TD
 ```
 
 - 演示标识必须可见；不设置只有审核员能触发的隐藏功能（App Store 2.3.1）。
-- 审核笔记需解释 E2E、服务端不可读、举报需主动附明文、拉黑 24 小时冷却。
+- 审核笔记需解释 E2E、服务端不可读、举报需主动附明文、拉黑即时生效且双向拒发、解除立即生效。
 - 演示数据不含真实地址、消息、密钥或令牌。
 
 ### 4.9 媒体：图片与语音（阶段一，Chat Quiet Dock）
@@ -494,8 +496,8 @@ flowchart TD
 | 非会员点媒体入口 | 会话 | 1 点击 | 入口可见但禁用（虚线边 + Brass 会员点）；打开统一会员门槛说明弹窗（iOS FREE 可「查看会员方案」→ 会员页；Android/桌面平台说明 +「关闭」；弹窗内无价格/订阅/恢复），不进入选择器/录音 |
 | 打开 App permissions | Settings | 2 点击 | Settings → General → App permissions（用户已确认）；去系统设置再 +1 |
 | 拉黑 | 会话 | 4 点击 | `⋯` → Block → 确认 Block |
-| 解除拉黑 | Chats | 4 点击 | 设置路径：Settings → Blocked accounts → Unblock |
-| 解除拉黑（会话菜单） | 会话 | 2 点击 | 已拉黑会话 `⋯` → Unblock（24 小时冷却说明 toast） |
+| 解除拉黑 | Chats | 3 点击 | 设置路径：Settings → Blocked accounts → Unblock（立即生效） |
+| 解除拉黑（会话菜单） | 会话 | 2 点击 | 已拉黑会话 `⋯` → Unblock（立即生效，Toast `Unblocked. Effective immediately.`） |
 | 删除账号 | Chats | 6 点击 + 密码 | 默认只清本地；在线可选删服务端（+1） |
 | 更换头像 | Settings | 4 点击 | Settings → Account → 头像 → 网格选择 → Done |
 | 升级会员 | Settings | 3 点击 | 购买中/失败；App Store / Play 分支，Web/桌面无入口 |

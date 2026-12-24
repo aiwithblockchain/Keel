@@ -129,30 +129,29 @@ impl MessagingService {
         keel_core::lsk::open(&lsk, &nonce, sealed).map_err(|_| internal_error())
     }
 
+    /// Writes a base relation (`requested` / `accepted` / `rejected`). Block
+    /// state lives in `local_blocks`; the legacy blocked columns stay declared
+    /// for old databases but are never read or written non-NULL again.
     pub(crate) fn set_relation(
         &self,
         peer: &str,
         relation: &str,
-        blocked_at: Option<u64>,
-        cooldown_until: Option<u64>,
+        _blocked_at: Option<u64>,
+        _cooldown_until: Option<u64>,
     ) -> Result<(), CommandError> {
+        if relation == "blocked" {
+            return Err(internal_error());
+        }
         let now = self.clock.now_ms();
         let epoch = self.storage_epoch();
         self.db
             .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
                     "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5) \
+                     VALUES (?1, ?2, NULL, NULL, ?3) \
                      ON CONFLICT(peer) DO UPDATE SET relation = excluded.relation, \
-                     blocked_at = excluded.blocked_at, cooldown_until = excluded.cooldown_until, \
-                     updated_at = excluded.updated_at",
-                    rusqlite::params![
-                        peer,
-                        relation,
-                        blocked_at.map(|value| value as i64),
-                        cooldown_until.map(|value| value as i64),
-                        now as i64
-                    ],
+                     blocked_at = NULL, cooldown_until = NULL, updated_at = excluded.updated_at",
+                    rusqlite::params![peer, relation, now as i64],
                 )?;
                 Ok(())
             })
@@ -164,11 +163,24 @@ impl MessagingService {
         self.db
             .with_connection(|connection| {
                 let count: i64 = connection.query_row(
-                    "SELECT COUNT(*) FROM relations WHERE relation = 'blocked'",
+                    "SELECT COUNT(*) FROM local_blocks",
                     [],
                     |row| row.get(0),
                 )?;
                 Ok(u32::try_from(count).unwrap_or(0))
+            })
+            .map_err(CommandError::from)
+    }
+
+    pub(crate) fn has_local_block(&self, peer: &str) -> Result<bool, CommandError> {
+        self.db
+            .with_connection(|connection| {
+                let exists: i64 = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_blocks WHERE peer = ?1)",
+                    [peer],
+                    |row| row.get(0),
+                )?;
+                Ok(exists != 0)
             })
             .map_err(CommandError::from)
     }

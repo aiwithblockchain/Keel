@@ -11,6 +11,7 @@
  * 2. `Content-Type`、`X-Keel-*` 头部、`to` canonical 化（非法 400，不查目录存在性）；
  * 3. 限流（30/min、100/day，原子计数，读体前）：每次带合法头的上传尝试都计数，
  *    含 sha/长度不符、409、幂等重放，超限 429（不能用失败请求绕过配额）；
+ * 3b. 限流后、读体前：双向 active block → 403 `blocked`（含服务端幂等重放也必须先拦截）；
  * 4. `Content-Length` 必须存在且不超过密文上限；流式读体并硬上限 10,616,832 字节，超限 413；
  * 5. 服务端计算 sha256，与头部（小写 hex）不一致 → 400；
  * 6. 幂等 `(owner, upload_id)`：`state='active'` 且同 `to` + 同 `sha` → 返回既有结果
@@ -40,6 +41,7 @@ import {
 import type { ClientPlatform, Env } from "./config";
 import { base64UrlEncode } from "./encoding";
 import {
+  blocked,
   conflict,
   invalidRequest,
   membershipRequired,
@@ -54,6 +56,7 @@ import {
   type MediaUploadHeaders,
 } from "./media-headers";
 import { enforceRateLimit } from "./ratelimit";
+import { assertPairNotBlocked, isPairBlocked } from "./relationships";
 
 /** mediaId = 32B 随机，base64url 无填充（客户端不可猜）。 */
 const MEDIA_ID_BYTES = 32;
@@ -277,6 +280,9 @@ export async function handleMediaUpload(
     RATE_LIMIT_DAY_WINDOW_MS,
   );
 
+  // v13：保留会员/头/发件人限流在前；其后、读 body 与幂等重放之前检查 active block。
+  await assertPairNotBlocked(env, auth.address, recipient);
+
   const body = await readCiphertext(request);
   const sha256 = await sha256Hex(body);
   if (sha256 !== headers.ciphertextSha256) {
@@ -313,6 +319,12 @@ export async function handleMediaUpload(
                 SELECT 1 FROM deletion_jobs
                  WHERE address IN (?, ?) AND status IN ('pending', 'running')
               )
+          AND NOT EXISTS (
+                SELECT 1 FROM blocks b
+                 WHERE ((b.blocker = ? AND b.blocked = ?)
+                     OR (b.blocker = ? AND b.blocked = ?))
+                   AND b.unblocked_at IS NULL
+              )
        ON CONFLICT(owner, upload_id) DO NOTHING`,
     )
       .bind(
@@ -327,6 +339,10 @@ export async function handleMediaUpload(
         auth.address,
         auth.address,
         recipient,
+        auth.address,
+        recipient,
+        recipient,
+        auth.address,
       )
       .run();
     created = (result.meta.changes ?? 0) === 1;
@@ -348,6 +364,12 @@ export async function handleMediaUpload(
             AND NOT EXISTS (
                   SELECT 1 FROM deletion_jobs
                    WHERE address IN (?, ?) AND status IN ('pending', 'running')
+                )
+            AND NOT EXISTS (
+                  SELECT 1 FROM blocks b
+                   WHERE ((b.blocker = ? AND b.blocked = ?)
+                       OR (b.blocker = ? AND b.blocked = ?))
+                     AND b.unblocked_at IS NULL
                 )`,
       )
         .bind(
@@ -362,6 +384,10 @@ export async function handleMediaUpload(
           auth.address,
           auth.address,
           recipient,
+          auth.address,
+          recipient,
+          recipient,
+          auth.address,
         )
         .run();
       replacedChanges = replaced.meta.changes ?? 0;
@@ -381,9 +407,14 @@ export async function handleMediaUpload(
       });
     }
 
-    // 守卫失败或并发同 uploadId：本次写的对象是孤儿，先删 R2 再判定。
+    // 守卫失败（含并发写入前发生的 block）或并发同 uploadId：本次写的对象是孤儿，
+    // 先删 R2 再判定；active block 优先返回 403 blocked。
+    const pairBlocked = await isPairBlocked(env, auth.address, recipient);
     const allowed = await uploadWriteAllowed(env, auth.address, recipient);
     await deleteObjectQuietly(env, key);
+    if (pairBlocked) {
+      throw blocked();
+    }
     if (!allowed) {
       throw unauthorized();
     }

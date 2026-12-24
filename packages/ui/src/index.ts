@@ -13,6 +13,7 @@ export type {
   MediaSendContext,
   MediaSendIds,
   MediaSendOptions,
+  MediaUploadedInfo,
   MediaSource,
   PickedImage,
   PickedImages,

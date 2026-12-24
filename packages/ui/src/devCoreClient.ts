@@ -9,6 +9,7 @@ import {
   type AccountDeleteStatusResponse,
   type AutoLockMinutes,
   type BlockedAddress,
+  type BlockListRequest,
   type BlockListResponse,
   type BlockRemoveResponse,
   type BlockRequest,
@@ -401,6 +402,15 @@ export function createDevCoreClient(): DevCoreClient {
     delete flags.__keelTestLegacyAccountDelete;
     delete flags.__keelTestSuspiciousAccountDelete;
   };
+  const clearBlockedTestFlags = () => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const flags = window as unknown as Record<string, unknown>;
+    delete flags.__keelTestBlockedSend;
+    delete flags.__keelTestBlockListFail;
+    delete flags.__keelTestLocalBlockListFail;
+  };
   const eraseDevLocalVault = () => {
     initialized = false;
     unlocked = false;
@@ -417,6 +427,7 @@ export function createDevCoreClient(): DevCoreClient {
     peerNotes.clear();
     profileNickname = null;
     profileAvatarId = null;
+    clearBlockedTestFlags();
   };
   const completeConfirmedDelete = (
     marker: Extract<DevDeleteMarker, { kind: "confirmed" }>,
@@ -1216,7 +1227,8 @@ export function createDevCoreClient(): DevCoreClient {
         address === FAKE_ADDRESS ||
         address === DEV_NEW_PEER ||
         conversations.some((conversation) => conversation.address === address) ||
-        requests.some((request) => request.peer === address);
+        requests.some((request) => request.peer === address) ||
+        blocked.some((row) => row.address.toLowerCase() === address);
       return { address, exists, suites: exists ? [1] : [] };
     },
 
@@ -1497,7 +1509,19 @@ export function createDevCoreClient(): DevCoreClient {
       return termsStatusNow();
     },
 
-    async blockList(): Promise<BlockListResponse> {
+    async blockList(
+      request?: BlockListRequest,
+    ): Promise<BlockListResponse> {
+      if (request?.localOnly === true) {
+        if (testFlag("__keelTestLocalBlockListFail")) {
+          throw { code: "NETWORK" } satisfies CommandError;
+        }
+      } else if (testFlag("__keelTestBlockListFail")) {
+        throw { code: "NETWORK" } satisfies CommandError;
+      }
+      // The dev client keeps the block list in memory, so local-only and
+      // network reads return the same local rows (including protected items)
+      // without touching a relay.
       return { blocks: blocked.map((row) => ({ ...row })) };
     },
 
@@ -1513,9 +1537,8 @@ export function createDevCoreClient(): DevCoreClient {
         throw { code: "NOT_FOUND" } satisfies CommandError;
       }
       blocked.splice(index, 1);
-      const now = Date.now();
-      // Mirrors the server: a fresh cooldown runs for 24 hours.
-      return { unblockedAt: now, cooldownUntil: now + 24 * 3_600_000 };
+      // Unblocking takes effect immediately; there is no cooldown period.
+      return { unblockedAt: Date.now() };
     },
 
     async blockAdd(request: BlockRequest): Promise<BlockedAddress> {
@@ -1689,6 +1712,42 @@ export function createDevCoreClient(): DevCoreClient {
       const key = `${request.to}:${request.clientId}`;
       const existingId = devClientIds.get(key);
       const list = messageStore.get(request.to) ?? [];
+      const isBlocked =
+        blocked.some(
+          (row) => row.address.toLowerCase() === request.to.toLowerCase(),
+        ) || testFlag("__keelTestBlockedSend");
+      if (isBlocked) {
+        if (existingId) {
+          const row = list.find((message) => message.id === existingId);
+          if (row) {
+            if (row.status === "failed") {
+              row.failureKind = "blocked";
+            }
+            throw { code: "BLOCKED" } satisfies CommandError;
+          }
+        }
+        // Mirror local failure-row retention: the failed row carries the
+        // blocked classification, and the command still rejects with BLOCKED.
+        const id = `dev-msg-${devNextId++}`;
+        const sentAt = Date.now();
+        devClientIds.set(key, id);
+        list.push({
+          id,
+          address: request.to,
+          direction: "out",
+          status: "failed",
+          sentAt,
+          kind: request.kind,
+          ...(request.text !== undefined ? { text: request.text } : {}),
+          ...(request.kind === "media"
+            ? { attachments: request.attachments }
+            : {}),
+          clientId: request.clientId,
+          failureKind: "blocked",
+        });
+        messageStore.set(request.to, list);
+        throw { code: "BLOCKED" } satisfies CommandError;
+      }
       if (existingId) {
         const row = list.find((message) => message.id === existingId);
         if (row) {
@@ -1710,8 +1769,13 @@ export function createDevCoreClient(): DevCoreClient {
         direction: "out",
         status,
         sentAt,
-        text: request.text,
+        kind: request.kind,
+        ...(request.text !== undefined ? { text: request.text } : {}),
+        ...(request.kind === "media"
+          ? { attachments: request.attachments }
+          : {}),
         clientId: request.clientId,
+        ...(shouldFail ? { failureKind: "network" as const } : {}),
       });
       messageStore.set(request.to, list);
       // Mirror the kernel: a first message to a new peer creates the
@@ -1753,10 +1817,39 @@ export function createDevCoreClient(): DevCoreClient {
     async messageRetry(
       request: MessageRetryRequest,
     ): Promise<MessageRetryResponse> {
-      for (const list of messageStore.values()) {
+      for (const [address, list] of messageStore) {
         const row = list.find((message) => message.id === request.id);
         if (row) {
+          if (
+            blocked.some(
+              (item) => item.address.toLowerCase() === address.toLowerCase(),
+            ) ||
+            testFlag("__keelTestBlockedSend")
+          ) {
+            if (row.status === "failed") {
+              row.failureKind = "blocked";
+            }
+            throw { code: "BLOCKED" } satisfies CommandError;
+          }
           row.status = "sent";
+          delete row.failureKind;
+          const conversation = conversations.find(
+            (item) => item.address.toLowerCase() === address.toLowerCase(),
+          );
+          if (conversation) {
+            conversation.lastMessageAt = row.sentAt;
+            conversation.lastPreview = row.text;
+          } else {
+            conversations.unshift({
+              address,
+              unread: 0,
+              lastMessageAt: row.sentAt,
+              relation: "requested",
+              lastPreview: row.text,
+              peerAvatarId: derivedAvatarId(address),
+              peerAvatarSource: "derived",
+            });
+          }
           return { id: row.id, status: row.status };
         }
       }

@@ -3051,6 +3051,19 @@ button.perm-row:focus-visible {
   font-size: 15px;
 }
 
+.convo-preview-failed {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--msg-status-failed-ink);
+  font-weight: 650;
+}
+
+.convo-preview-failed svg {
+  flex: 0 0 auto;
+}
+
 .convo-meta {
   flex: 0 0 auto;
   display: flex;
@@ -3762,8 +3775,16 @@ html.keel-keyboard-open .composer {
 }
 
 .chat-send-error {
-  margin: 0 16px 2px;
+  margin: 0 16px 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: 10px;
+  background: var(--danger-bg);
+  color: var(--danger-ink);
   font-size: 13px;
+  line-height: 1.5;
+  text-align: start;
+  overflow-wrap: anywhere;
 }
 
 /* CH-02 media drafts: local preview above the dock. */
@@ -4543,7 +4564,7 @@ button.msg-voice-play:disabled {
 }
 
 /* ST-05 blocked accounts inside Settings. Unblock sits on the row and skips
-   the confirmation; the toast explains the 24-hour cooldown. */
+   the confirmation; unblocking takes effect immediately. */
 .blocked {
   display: flex;
   flex-direction: column;
@@ -4566,7 +4587,17 @@ button.msg-voice-play:disabled {
   background: var(--accent-dim);
   font-size: 13px;
   font-weight: 600;
-  min-height: 36px;
+  min-height: 44px;
+}
+
+.blocked-note {
+  margin: 4px 2px 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.blocked-load-error {
+  margin: 0;
 }
 
 /* CH-02 older-history paging. The control sits at the top of the thread; the

@@ -19,6 +19,7 @@ import { AccountPage } from "./AccountPage.tsx";
 import { AvatarImage } from "./AvatarImage.tsx";
 import { BackIcon } from "./NavIcons.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
+import { mergeBlockedRows } from "./blockedAccounts.ts";
 import { shortAddress } from "./chats.ts";
 import { ExportSecretPage } from "./ExportSecretPage.tsx";
 import type { ExportKind } from "./exportSecret.ts";
@@ -644,20 +645,40 @@ export function SettingsScreen({
     void loadProfile();
   }, [page, loadProfile]);
 
-  // Root blocked row (§5.2): merged demo count, debounced on relation changes,
-  // blank on failure. Never blocks the page.
+  // Root blocked row (§5.2): local/protection rows first, then network
+  // calibration; blank on failure. Never blocks the page and never turns a
+  // failed read into a fake zero.
   const blockedReading = useRef(false);
+  const blockedRefreshQueued = useRef(false);
   const refreshBlockedCount = useCallback(async () => {
     if (blockedReading.current) {
+      blockedRefreshQueued.current = true;
       return;
     }
     blockedReading.current = true;
     try {
-      const list = await core.blockList();
-      const demo = __KEEL_DEMO__ === true ? demoBlocked() : [];
-      setBlockedCount(list.blocks.length + demo.length);
-    } catch {
-      setBlockedCount(undefined);
+      do {
+        blockedRefreshQueued.current = false;
+        const demo = __KEEL_DEMO__ === true ? demoBlocked() : [];
+        let localCount: number | null = null;
+        try {
+          const local = await core.blockList({ localOnly: true });
+          localCount = mergeBlockedRows(local.blocks, demo).length;
+          if (localCount > 0) {
+            setBlockedCount(localCount);
+          }
+        } catch {
+          localCount = null;
+        }
+        try {
+          const list = await core.blockList();
+          setBlockedCount(mergeBlockedRows(list.blocks, demo).length);
+        } catch {
+          if (localCount === null || localCount === 0) {
+            setBlockedCount(undefined);
+          }
+        }
+      } while (blockedRefreshQueued.current);
     } finally {
       blockedReading.current = false;
     }

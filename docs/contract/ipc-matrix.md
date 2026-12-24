@@ -1,9 +1,9 @@
 # Keel 页面 / 操作 ↔ IPC 命令矩阵
 
 > [!NOTE]
-> **历史快照 / 已部分 superseded（2026-12-21）**：账号删除口径以 [account-report-v1-draft.md](account-report-v1-draft.md)（2026-12-21 v10 增量 + 2026-12-23 v12 增量）为准——`account_delete` 响应新增 `nonce`、受理≠完成、`done` 后才擦本地、两阶段进度、状态查询 `account_delete_status`（`POST /v1/account/delete/status`）、离线仅在显式 `deleteServer=false` 时只清本地（`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级）、pending/running 期间拦截、删除恢复锁定态专用 `account_delete_unlock`（只认正常密码槽位，duress/错密码 `AUTH_FAILED` 不擦除）等。推送点击直达口径以 [push-v1-draft.md](push-v1-draft.md)（2026-12-23 v11 方案 A）为准——新增只读 `message_peer_get`、`push-wake` payload 可选 `{ messageId?: string }`、payload 可选 `mid`。当前契约基线为 **`CONTRACT_VERSION = 12` / 67 条命令**（较下文 2026-12-16 快照的 7 / 60 增加 `account_delete_status`、`message_peer_get` 与 `account_delete_unlock`；旧表「61 条」为未同步快照，实际 v10 为 65、v11 为 66、v12 为 67）；下文历史版本/命令数表述保留作当时记录。
+> **历史快照 / 已部分 superseded（2026-12-24）**：拉黑/解除 v13 口径以 [messaging-v1-draft.md](messaging-v1-draft.md) 与 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) 为准——`CONTRACT_VERSION` 12→13、新增 `blocked`/`BLOCKED`（错误码 23→24）、命令仍 67（`block_list` 请求可选 `{localOnly?: boolean}`，本地/联网响应均含保护项）、事件仍 14、WS 关闭码 10/WS error 6 不变；删除 `cooldownUntil`/24h 冷却；`block_add`/`block_remove` 无冷却，`request_reject` 先 accepted 后 active 幂等，`/v1/relations` 移除 active block 过滤且 `toRelation` 优先级 `accepted > requestedIn > requestedOut > rejected`，block/unblock 不向被拉黑方推事件，pending 清理写中性 `undelivered` 仅按实际插入行推送；`message_send` 保留早期 dedup 并仅同 recipient 命中返回前补 block 检查。账号删除口径以 [account-report-v1-draft.md](account-report-v1-draft.md)（2026-12-21 v10 增量 + 2026-12-23 v12 增量）为准——`account_delete` 响应新增 `nonce`、受理≠完成、`done` 后才擦本地、两阶段进度、状态查询 `account_delete_status`（`POST /v1/account/delete/status`）、离线仅在显式 `deleteServer=false` 时只清本地（`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级）、pending/running 期间拦截、删除恢复锁定态专用 `account_delete_unlock`（只认正常密码槽位，duress/错密码 `AUTH_FAILED` 不擦除）等。推送点击直达口径以 [push-v1-draft.md](push-v1-draft.md)（2026-12-23 v11 方案 A）为准——新增只读 `message_peer_get`、`push-wake` payload 可选 `{ messageId?: string }`、payload 可选 `mid`。当前契约基线为 **`CONTRACT_VERSION = 13` / 67 条命令 / 24 个错误码**（较下文 2026-12-16 快照的 7 / 60 增加 `account_delete_status`、`message_peer_get` 与 `account_delete_unlock`；旧表「61 条」为未同步快照，实际 v10 为 65、v11 为 66、v12 为 67、v13 仍 67；错误码 v13 为 24）；下文历史版本/命令数表述保留作当时记录。
 >
-> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令、2026-12-16 安全预览 2 条与地址校验 1 条命令后共 60 条；同日自动锁定字段改 `autoLockMinutes`，契约升 6，地址校验升 7；**2026-12-21 增补 `account_delete_status` 后实际共 65 条（旧表 61 为未同步快照），契约升 10；2026-12-23 v11 增补只读 `message_peer_get` 后共 66 条；v12 增补 `account_delete_unlock` 后共 67 条，事件仍 14**）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；历史行 `CONTRACT_VERSION = 7` 为当时快照，当前基线 v12。
+> 状态：**已冻结切片（媒体 v3、消息 MVP S0a + S0b、P0 网络门、举报与账号删除、v13 拉黑/解除）+ 其余为提案**（媒体 v3 已于 2026-12-07 冻结并已进契约；D11 图案命令删除已实现；S0a + S0b 消息 MVP 契约于 2026-12-09 冻结，事件 11 个，2026-12-12 增补 `connection-error` 后 12 个；同日增补缓存 2 条与举报/账号删除 2 条、2026-12-14 资料 4 条命令、2026-12-15 会员 3 条命令、2026-12-16 安全预览 2 条与地址校验 1 条命令后共 60 条；同日自动锁定字段改 `autoLockMinutes`，契约升 6，地址校验升 7；**2026-12-21 增补 `account_delete_status` 后实际共 65 条（旧表 61 为未同步快照），契约升 10；2026-12-23 v11 增补只读 `message_peer_get` 后共 66 条；v12 增补 `account_delete_unlock` 后共 67 条；2026-12-24 v13 拉黑/解除设计 v4 不增命令，新增 `blocked`/`BLOCKED`（错误码 24）、`block_list` 可选 `{localOnly?}`，命令仍 67、事件仍 14**）。本文除已冻结契约切片外只盘点原型暴露的 IPC 缺口，不修改 contracts；历史行 `CONTRACT_VERSION = 7` 为当时快照，当前基线 v13。
 > 页面与点击预算见 [操作原型](../design/prototype.md)，现有契约见 `crates/keel-contracts` 与 `packages/contracts`，交互基线见 [交互设计](../design/ui.md)。
 > 除媒体 v3 已冻结的 4 条命令、S0a 已冻结的 17 条消息命令与 1 条网络门、以及已定的 D11/D12 外，所有“建议请求/响应”都是提案，不是已冻结契约；新增命令必须双端同步并升级契约版本。D11：v3 删除三条图案命令；D12（2026-12-14 修订）：昵称随消息加密内层携带、头像仅限预置池、备注仅存本机，资料命令为 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`。
 
@@ -20,7 +20,7 @@
 | 不采用 | 原缺口提案已撤回或不再需要 |
 
 > 说明：当前 `crates/keel-contracts` 与 `packages/contracts` 只冻结了命令名、部分 DTO 和目录校验，**没有**完整的 command → request/response typed registry。表 1 中带 `*` 的响应是“DTO 存在但映射未冻结”或“建议值”，实现前必须评审。
-> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-14 已同批对齐 59 条，2026-12-16 地址校验后为 60 条；2026-12-21 状态查询后实际为 65 条（旧表 61 为未同步快照），契约 v10；2026-12-23 方案 A 后为 66 条，契约 v11；v12 增补 `account_delete_unlock` 后为 67 条，契约 v12）。
+> 命名权威：新增命令的命名以 [契约 v3 草案](v3-draft.md) 与 [媒体契约增量](media-v3-draft.md) 中已冻结的部分为准；本文只负责“页面/操作 → 需要什么命令”的映射，两者冲突时以 v3 草案为准（2026-12-14 已同批对齐 59 条，2026-12-16 地址校验后为 60 条；2026-12-21 状态查询后实际为 65 条（旧表 61 为未同步快照），契约 v10；2026-12-23 方案 A 后为 66 条，契约 v11；v12 增补 `account_delete_unlock` 后为 67 条，契约 v12；v13 不增命令，命令仍 67、错误码 24、契约 v13）。
 > 语言：不设语言选择命令或设置项；shell 启动时读取 OS locale，经 `core_init.locale` 传入，en 回退、zh-Hans 随系统。
 
 ## 1. v2 的 22 条命令（v3/v4 删除 #14–16、新增 4 条媒体、1 条导入校验、1 条关闭自毁、1 条网络门、17 条消息命令、2 条缓存、2 条举报/删除、4 条资料、3 条会员、2 条安全预览与 1 条地址校验命令后为 60 条；2026-12-21 增补 `account_delete_status` 后实际为 65 条（旧表 61 为未同步快照）；2026-12-23 v11 增补 `message_peer_get` 后为 66 条；2026-12-23 v12 增补 `account_delete_unlock` 后为 67 条）
@@ -76,9 +76,9 @@
 | 12 | `request_list` | `{}` | `{ requests }` | 已冻结 |
 | 13 | `request_accept` | `{ peer }` | `ConversationSummary` | 已冻结 |
 | 14 | `request_reject` | `{ peer }` | `{ blockedAt }` | 已冻结 |
-| 15 | `block_add` | `{ address }` | `BlockedAddress` | 已冻结 |
-| 16 | `block_remove` | `{ address }` | `BlockRemoveResponse`（`unblockedAt?`、`cooldownUntil?`；未拉黑过则省略） | 已冻结 |
-| 17 | `block_list` | `{}` | `{ blocks }` | 已冻结 |
+| 15 | `block_add` | `{ address }` | `BlockedAddress`（`{ address, blockedAt }`） | 已冻结；v13 去 cooldown，本地 `blocked_at` 取服务端返回 `blockedAt` |
+| 16 | `block_remove` | `{ address }` | `BlockRemoveResponse`（`{ unblockedAt? }`；未拉黑过则省略；无 `cooldownUntil`） | 已冻结；v13 无冷却 |
+| 17 | `block_list` | `{ localOnly?: boolean }`（可省略） | `{ blocks: BlockedAddress[] }` | 已冻结；v13 `localOnly:true` 仅读本地不联网，联网/本地均返回含保护项的本地有效列表；保护项可重试解除 |
 | 18 | `directory_lookup` | `{ address }` | `{ address, exists, suites }` | 已冻结 |
 | 19 | `relations_sync` | `{ cursor? }` | `{ updated, next? }` | 2026-12-14 补，见消息契约 §10.1；2B 实现 |
 | 20 | `message_peer_get` | `{ messageId }` | `{ address?, relation? }` | 2026-12-23 v11 方案 A；需解锁/已登录、只读本地 DB、不联网不解密；仅对有效本地行 `deleted_at IS NULL AND (expire_at IS NULL OR expire_at > now)` 返回 `address`+当前 `relation`（同时存在或同时省略）；无行/账号不匹配返回 `{}`；非法 id `INVALID_INPUT`；不返回内容/时间/类型；不写日志/事件 |
@@ -86,7 +86,7 @@
 > `session_login` 无入参：challenge 与签名不跨 IPC。core 在内部依次完成 `POST /v1/auth/challenge`（响应含 `iat`，Unix 秒整数）、本地签名（原样签入 `{act:"login", pk, ch, iat}`）与 `POST /v1/auth/verify`；签名密钥与 challenge 只在 core。
 > `request_list` 返回的 `MessageRequest` 含可选 `preview`（该 peer 最新一条本地 inbound 文本的内存解密摘要；缺省表示本地无消息）。该字段只在 IPC 侧，服务端 wire 不变；不落盘、不记录。UI：请求页接受前渲染 preview 作为首条内容，缺省回退固定「新消息请求」；过滤折叠态不渲染内容；会话列表不渲染任何消息内容或投递状态。
 > `message_list` 返回的每条 `Message` 含可选 `localSeq`（本地会话内单调序号，UI 用它作为下一页 `beforeSeq`）。该字段只在 IPC 侧，服务端 wire 不变。`message_list` 有入站门禁：只有 relation 为 `accepted` 时返回入站消息，其余关系只返回我方 outbound；`relation` 单字段无方向，`requested` 两个方向都按「不返回入站」处理。
-> `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话，并排除本地 `blocked` 关系（2026-12-14，Apple 1.2；历史消息仍留本地、仅列表隐藏；解除拉黑=关系重置，纯入向会话需重新被接受）；会话列表中出现的 `requested` 条目均含我方 outbound，入站未接受的请求只出现在 `request_list`。过期 outbound 保留会话行（`lastMessageStatus` 展示 `expired`）；未读只计 `accepted` 会话，未接受入站不参与 unread / `lastMessageAt` / `lastPreview` / `lastMessageStatus`。
+> `conversation_list` 只返回存在我方 outbound 消息、或 relation 为 `accepted` 的会话，并排除本地 `local_blocks` 叠加/保护项（2026-12-14，Apple 1.2；历史消息仍留本地、仅列表隐藏；v13 解除后 accepted 基础关系与完整双向历史恢复（含纯入站 accepted），不重置关系、纯入站会话不再需重新接受；旧「解除拉黑=关系重置」口径已废止）；会话列表中出现的 `requested` 条目均含我方 outbound，入站未接受的请求只出现在 `request_list`。过期 outbound 保留会话行（`lastMessageStatus` 展示 `expired`）；未读只计 `accepted` 会话，未接受入站不参与 unread / `lastMessageAt` / `lastPreview` / `lastMessageStatus`。
 > 首条请求终态（本地派生，服务端 wire 不变）：`undelivered` 把 `requested` 收敛为 `rejected`，UI 只用通用「消息未送达」、不暴露拒收；失败气泡 Retry 保留——关系仍为 `rejected` 时重试成功恢复 `requested`，关系已 `accepted` 时按普通消息重发；`expired` 保持 `requested`，由 `lastMessageStatus=expired` 表达，聊天页的「请求已过期、可重新发送」由 UI 读取该字段实现。被拒/过期的我方 outbound 副本保留在本地历史、状态不变，关系转为 `accepted` 后照常显示，不自动重发。
 > `ConversationSummary` 含可选 `lastMessageStatus`（该会话最新一条本地消息的状态），供会话行显示 `expired`/`failed`；IPC 侧字段，服务端 wire 与 `CONTRACT_VERSION` 不变。
 > `session_logout` 先清安全存储中的 refresh token；清除失败返回 `INTERNAL`，会话保持登录，UI 提示后可重试。4401/4409 等内部登出不因清除失败额外报错（refresh 401 仍返回 `AUTH_FAILED`）。
@@ -98,13 +98,13 @@
 | 20 | `terms_status` | `{}` | `TermsStatus { currentVersion, acceptedVersion?, acceptedAt?, digest? }` | 已进契约；安装级独立 `terms.json`；缺失/损坏视为未接受（fail-closed）；有保险库无记录时内核 grandfather 静默补写 |
 | 21 | `terms_accept` | `{ version, digest? }` | `TermsStatus` | 已进契约；版本不符 `INVALID_INPUT`、写失败 `INTERNAL`；全程不联网 |
 
-> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数当时为 60（`CONTRACT_VERSION` 当时为 7；2026-12-21 基线 v10 / 实际 65（旧表 61 为未同步快照）；当前基线 67 / v12）。
+> `TERMS_VERSION` 单一来源：`crates/keel-contracts/src/terms.rs` 与 `packages/contracts/src/terms.ts`，`check-contracts` 校验两侧一致；命令冻结计数当时为 60（`CONTRACT_VERSION` 当时为 7；2026-12-21 基线 v10 / 实际 65（旧表 61 为未同步快照）；当前基线 67 / v13）。
 
 ### 1.3 会员命令（v4，2026-12-15）
 
 | # | 命令 | 请求 | 响应 | 状态 |
 |---|---|---|---|---|
-| 22 | `membership_status` | `{}` | `MembershipStatus { active, until, tier, source, enforced?, productId?, autoRenew?, pendingProductId? }` | 已进契约；`GET /v1/membership` 是唯一读取路径；`until` 为 Unix 毫秒，无会员行时 `active:false`、`until:0`、`tier`/`source` 为空串；`enforced`（可选）为该请求平台的实时门禁状态（总闸 × 平台策略），缺省时客户端不得本地拦截；`productId?`/`autoRenew?`/`pendingProductId?` 为加性只读字段，仅 active 且 `source=ios` 且已知时返回，省略即未知（不得虚构方案/续订状态）；该行冻结时 `CONTRACT_VERSION` 为 9（2026-12-21 基线 10 / 实际 65（旧表 61 为未同步快照）；当前基线 12 / 67）。 |
+| 22 | `membership_status` | `{}` | `MembershipStatus { active, until, tier, source, enforced?, productId?, autoRenew?, pendingProductId? }` | 已进契约；`GET /v1/membership` 是唯一读取路径；`until` 为 Unix 毫秒，无会员行时 `active:false`、`until:0`、`tier`/`source` 为空串；`enforced`（可选）为该请求平台的实时门禁状态（总闸 × 平台策略），缺省时客户端不得本地拦截；`productId?`/`autoRenew?`/`pendingProductId?` 为加性只读字段，仅 active 且 `source=ios` 且已知时返回，省略即未知（不得虚构方案/续订状态）；该行冻结时 `CONTRACT_VERSION` 为 9（2026-12-21 基线 10 / 实际 65（旧表 61 为未同步快照）；当前基线 13 / 67）。 |
 | 23 | `membership_app_account_token` | `{}` | `AppAccountTokenResponse { token }` | 已进契约；服务端按地址幂等签发 `appAccountToken`（限流 10 次/分钟），购买时随 StoreKit 交易带上 |
 | 24 | `membership_submit_appstore` | `{ transactionId? \| originalTransactionId? }`（二选一、trim、≤64 字符） | `MembershipStatus` | 已进契约；服务端调 App Store Server API 校验后返回最新 entitlement；`MEMBERSHIP_CONFLICT`（绑定冲突）、`APPSTORE_UNAVAILABLE`（Apple 暂不可用，带 `retryAfterMs`）；恢复购买提交 `originalTransactionId`；响应包含上述 3 个可选只读字段；iOS 壳命令另收本地 `context?`（`PendingMembershipContext { kind, productId?, fromEntitlement? }`，仅写 pending 摘要，不进入服务端请求体） |
 
@@ -157,7 +157,7 @@
 | CH-00 错误/重试 | `conversations_list` | 缺失 | 同上；错误返回 `CommandError` | `NETWORK` 可重试，`INTERNAL` 显示编号 |
 | CH-00 离线 | 无 | — | — | 读缓存；不伪装发送成功 |
 | CH-01 接受请求 | `requests_accept` | 缺失 | `{ peer }` → `{ conversation }` | 服务端双向写关系；见 TECH 2.4.4 |
-| CH-01 拒绝请求 | `requests_reject` | 缺失 | `{ peer }` → `{ blockedAt }` | 拒绝即默认拉黑；发送方只看到通用失败 |
+| CH-01 拒绝请求 | `requests_reject` | 已进契约（v13） | `{ peer }` → `{ blockedAt }` | 拒绝即默认拉黑；待处理请求写中性 `undelivered` 回执不暴露原因；被拉黑方后续发送/重试收到专属 `blocked` |
 | CH-01 举报请求 | `report_submit` | 已进契约（2026-12-12） | 见 3.4 | 与消息举报共用命令，target 为 `peer` |
 | CH-02 打开会话 | `conversation_get` + `messages_list` | 缺失 | `{ address }` → `ConversationDetail`；`{ address, before?, limit }` → `{ messages }` | 也可只保留 `messages_list`，由列表项带摘要 |
 | CH-02 发送文字 | `message_send` | 缺失 | `{ to, clientId, kind: "text", text }` → `{ id, status, sentAt? }` | 首条请求也走同一命令，由服务端判定 |
@@ -172,10 +172,10 @@
 | CH-03 发起会话 | `message_send` | 缺失 | 同上 | 首条只允许 text |
 | CH-04 提交举报 | `report_submit` | 已进契约（2026-12-12） | 见 3.4 | 选择分类即提交 |
 | CH-05 消息菜单 | 本地 | — | — | Reply/Copy 本地完成；消息始终自动解密，无需 `message_decrypt` |
-| CH-06 拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 会话隐藏、停止推送 |
+| CH-06 拉黑 | `block_add` | 已进契约（v13） | `{ address }` → `{ blockedAt }` | 会话隐藏、停止推送；即时生效、无冷却；双向 blocked；保留 accepted 历史、只清 pending |
 | CH-07 举报回执 | `report_submit` 响应 | 已进契约（2026-12-12） | `{ reportId, receivedAt }` | 不承诺处理结果；状态查询不做（I8 已关闭，2026-12-18 用户拍板） |
 | CH-08 会话菜单：举报会话 | `report_submit` | 已进契约（2026-12-12） | `{ target: { peer }, category }` → `{ reportId, receivedAt }` | 与 CH-04 共用命令 |
-| CH-08 会话菜单：拉黑 | `block_add` | 缺失 | `{ address }` → `{ blockedAt }` | 先进入 CH-06 确认 |
+| CH-08 会话菜单：拉黑 | `block_add` | 已进契约（v13） | `{ address }` → `{ blockedAt }` | 先进入 CH-06 确认；即时生效、无冷却、双向 blocked；保留 accepted 历史 |
 | CH-08 会话菜单：复制地址 | 本地 | — | — | 不走 IPC |
 | CH-08 会话菜单：消失消息 | `settings_update`（扩展） | 待确认 | `{ patch: { expiry? } }` | 本地清理；服务端 7 天 TTL |
 
@@ -200,8 +200,8 @@
 | ST-04 关闭自毁 | `vault_disable_duress` | 已有（内核已实现，Android/iOS 壳已接线） | `{ password }` → `VaultStatus` | 不动生物识别 wrap；见 [v3 草案](v3-draft.md) 2.14 |
 | ST-04 生物识别开关 | `vault_enable_biometric` / `vault_disable_biometric` | 已有（B1 内核已实现） | `{ password }` → `VaultStatus` | |
 | ST-04 图案设置/清除（已移除） | `vault_set_pattern` / `vault_clear_pattern` | 已有·待删除 | — | 图案已从产品移除（2026-12-07）；v3 直接删除命令与 DTO（D11） |
-| ST-04 黑名单入口 | `blocks_list` | 缺失 | `{}` → `{ blocks }` | |
-| ST-05 解除拉黑 | `block_remove` | 缺失 | `{ address }` → `BlockRemoveResponse`（`unblockedAt?`、`cooldownUntil?`；未拉黑过则省略） | 24 小时冷却 |
+| ST-04 黑名单入口 | `block_list` | 已进契约（v13） | `{ localOnly?: boolean }` → `{ blocks: BlockedAddress[] }` | 本地优先渲染再联网校准；含未决保护项；列表底部单次说明 |
+| ST-05 解除拉黑 | `block_remove` | 已进契约（v13） | `{ address }` → `BlockRemoveResponse`（`{ unblockedAt? }`；无 `cooldownUntil`） | 即时生效、无 24 小时冷却；未决保护项完整同步成功且 DELETE 成功后清保护锁并发成功 Toast；失败保留保护项可重试 |
 | ST-06 恢复购买 | `membership_submit_appstore` | 已进契约（2026-12-15） | `{ originalTransactionId }` → `MembershipStatus` | StoreKit 恢复时逐笔提交原始交易号，服务端校验为准；与购买共用命令，错误需可区分；系统认证取消经平台适配器 `PurchaseRestoreResult.cancelled?` 透传（静默、不提交服务端） |
 | ST-06 管理订阅 | `membership_manage` | 待确认 | `{}` → `{ opened: boolean }` | 仍属平台适配器（`PlatformAdapter`），不是 core IPC |
 | ST-07 帮助与举报 | 无（系统邮件/浏览器） | — | — | 邮箱/URL 待运营配置 |
@@ -257,15 +257,15 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 |---|---|---|---|---|
 | `requests_list` | `{}` | `{ requests: MessageRequest[] }` | 缺失 | 含过滤命中标记 |
 | `requests_accept` | `{ peer }` | `{ conversation: ConversationSummary }` | 缺失 | 服务端双向写关系 |
-| `requests_reject` | `{ peer }` | `{ blockedAt }` | 缺失 | 拒绝即拉黑 |
+| `requests_reject` | `{ peer }` | `{ blockedAt }` | 已进契约（v13） | 拒绝即拉黑：先 accepted→409（即使已有 active block）；无 accepted 且有 pending → 拉黑并写中性 `undelivered`；无冷却 |
 
 ### 3.3 拉黑
 
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
-| `blocks_list` | `{}` | `{ blocks: BlockedAddress[] }` | 缺失 | 黑名单页 |
-| `block_add` | `{ address }` | `{ blockedAt }` | 缺失 | 会话菜单 |
-| `block_remove` | `{ address }` | `BlockRemoveResponse`（`unblockedAt?`、`cooldownUntil?`；未拉黑过则省略） | 缺失 | 24 小时冷却由服务端执行 |
+| `block_list` | `{ localOnly?: boolean }`（可省略） | `{ blocks: BlockedAddress[] }` | 已进契约（v13，见 1.1） | 黑名单页；`localOnly:true` 读本地保护项、缺省联网校准 |
+| `block_add` | `{ address }` | `{ blockedAt }` | 已进契约（见 1.1） | 会话菜单；即时生效、无冷却 |
+| `block_remove` | `{ address }` | `BlockRemoveResponse`（`{ unblockedAt? }`） | 已进契约（见 1.1） | 即时生效、无冷却（v13 取代旧建议） |
 
 ### 3.4 举报
 
@@ -301,8 +301,8 @@ type MessageStatus = "sending" | "sent" | "delivered" | "expired" | "failed";
 | 建议命令 | 建议请求 | 建议响应 | 状态 | 备注 |
 |---|---|---|---|---|
 | `account_delete` | `{ password, deleteServer }` | `{ taskId?, acceptedAt?, alreadyAccepted?, nonce? }` | 已进契约（2026-12-21 v10 更新） | 仅显式 `deleteServer=false` 可离线只清本地；`true` 先签名提交、`done` 后才擦本地（两阶段），`deleteServer=true` 离线/门关返回 `NETWORK` 不擦本地、不静默降级；首次响应含 `nonce`、已受理命中返回该任务 `nonce`（`alreadyAccepted:true`）；状态查询见 `account_delete_status`（无请求参数 → `AccountDeleteStatusResponse`；凭据 `{ address, nonce }` 仅属 HTTP `POST /v1/account/delete/status` body），`pending/running` 期间服务端拦截，`done` 后才擦本地；见[契约增量](account-report-v1-draft.md) |
-| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | 已进契约（2026-12-21 v10，当时实际 65〔旧表 61 为未同步快照〕；当前 v12 共 67） | 状态查询（`pending/running/done/failed` 或本地 `unconfirmed`）；服务端端点 `POST /v1/account/delete/status` body `{address, nonce}`，`requiresAccess:false`，按 `(address, nonce)` 查最新 `accepted_at`，限流 120/min/IP，`no-store`；未知/不匹配 HTTP 404 由内核映射 `phase="unconfirmed"`（非命令错误）；两阶段删除期间轮询，`done` 后才擦本地 |
-| `account_delete_unlock` | `{ password }` | `VaultStatus` | 已进契约（2026-12-23 v12，当前共 67） | 删除恢复锁定态专用正常密码解锁：仅有效删除 marker 可用（Missing `FORBIDDEN`、Suspicious `INTERNAL`+latch）；只验证 normal password slot，duress/错密码 `AUTH_FAILED` 不擦除、不锁、不写 marker、不改 push/网络；不执行普通 unlock 后副作用（不启动 scanner/network/messaging/WS/通知清理），与锁共享 `lock_ops` 并复核 marker；无 4409 解锁后 UI `network_enable` 只开网络门，marker 有效期间普通 messaging/WS/push/iOS replay 被 marker guard 抑制（`FORBIDDEN`/`"account_delete"`）；见[契约增量](account-report-v1-draft.md) §2.5 |
+| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | 已进契约（2026-12-21 v10，当时实际 65〔旧表 61 为未同步快照〕；当前 v13 共 67） | 状态查询（`pending/running/done/failed` 或本地 `unconfirmed`）；服务端端点 `POST /v1/account/delete/status` body `{address, nonce}`，`requiresAccess:false`，按 `(address, nonce)` 查最新 `accepted_at`，限流 120/min/IP，`no-store`；未知/不匹配 HTTP 404 由内核映射 `phase="unconfirmed"`（非命令错误）；两阶段删除期间轮询，`done` 后才擦本地 |
+| `account_delete_unlock` | `{ password }` | `VaultStatus` | 已进契约（2026-12-23 v12，当前 v13 共 67） | 删除恢复锁定态专用正常密码解锁：仅有效删除 marker 可用（Missing `FORBIDDEN`、Suspicious `INTERNAL`+latch）；只验证 normal password slot，duress/错密码 `AUTH_FAILED` 不擦除、不锁、不写 marker、不改 push/网络；不执行普通 unlock 后副作用（不启动 scanner/network/messaging/WS/通知清理），与锁共享 `lock_ops` 并复核 marker；无 4409 解锁后 UI `network_enable` 只开网络门，marker 有效期间普通 messaging/WS/push/iOS replay 被 marker guard 抑制（`FORBIDDEN`/`"account_delete"`）；见[契约增量](account-report-v1-draft.md) §2.5 |
 
 ### 3.8 目录与设置扩展
 
@@ -401,7 +401,7 @@ interface PlatformAdapter {
 | `message-received` | `{ messageId, serverSeq, unreadCount? }` | CH-02 / CH-00 | 刷新当前会话或会话列表；不展示内容 | `message_list` / `conversation_list` |
 | `request-updated` | `{ pendingCount }` | CH-03 | 只刷新请求页角标（接收方） | `request_list` |
 | `receipt-updated` | `{ messageId, status }` | CH-02 | 更新该条消息状态；请求方结果刷新会话列表 | `messages/status` / `conversation_list` |
-| `relation-updated` | `{ blockedCount }` | ST-03 | 刷新黑名单/关系 | `block_list` / `conversation_list` |
+| `relation-updated` | `{ blockedCount }` | ST-03 | 刷新黑名单/关系；`blockedCount` 含本地保护项 | `block_list`（缺省联网校准/`{localOnly:true}` 本地优先） / `conversation_list` |
 | `session-updated` | `{ loggedIn, accessExpiresAt? }` | 全局 | 登录态变化（登出、4409、token 过期） | `session_status` |
 | `connection-error` | `{ closeCode, at }` | 全局 / CH-00 | 4400 停连（会话与本地数据保留、不自动重连）；提示可重试 | `session_status` |
 
@@ -418,7 +418,7 @@ interface PlatformAdapter {
 ### 5.1 影响
 
 - S0a（2026-12-09）已改 `crates/keel-contracts` 与 `packages/contracts`（消息 MVP 18 命令、`FORBIDDEN`、版本 4）；其余切片按版本逐步追加。
-- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、66 / N 的目录校验。
+- 新增命令需要：Rust DTO + 命令常量、TS DTO + 常量、`contract_dump`、`check-contracts.mjs`、67 / N 的目录校验。
 - 当前 `check:contracts` 只比较目录清单，不校验 DTO 字段与命令映射；新增命令前应先补 payload 校验（见提交前复审 M2）。
 - 平台能力（媒体选择器、StoreKit 管理页、系统通知权限、打开本应用设置页）不应塞进 `CoreClient`；优先走 `PlatformAdapter`。
 

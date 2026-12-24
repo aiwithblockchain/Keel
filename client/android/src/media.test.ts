@@ -183,6 +183,15 @@ test("pick commands and sendMediaMessage wire filename through the helpers", () 
   assert.match(source, /entries\.map\(parsePickedImageTuple\)/);
   assert.match(source, /buildMessageAttachment\(options, main\.mediaId\)/);
   assert.match(source, /uploadMedia\(buildMediaUploadRequest\(/);
+  assert.match(
+    source,
+    /options\.onUploaded\?\.\(\{ uploadId, mediaId: main\.mediaId \}\);/,
+  );
+  assert.ok(
+    source.indexOf("options.onUploaded?.({ uploadId, mediaId: main.mediaId })") <
+      source.indexOf('invoke<MessageSendResponse>("message_send"'),
+    "onUploaded must run before message_send",
+  );
   assert.doesNotMatch(source, /extraMeta:\s*\{[^}]*filename/s);
 });
 
@@ -349,6 +358,122 @@ test("sendMediaMessage keeps filename out of upload and off camera/voice attachm
           assert.equal(attachment.filename, entry.expected, entry.label);
         }
       }
+    },
+  );
+});
+
+test("sendMediaMessage calls onUploaded before message_send and propagates BLOCKED", async () => {
+  const blocked = { code: "BLOCKED" };
+  const events: string[] = [];
+  const uploaded: Array<{ uploadId: string; mediaId: string }> = [];
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+
+  await withTauriInvoke(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === "media_upload") {
+        return { mediaId: "media-1" };
+      }
+      if (cmd === "message_send") {
+        events.push("message_send");
+        throw blocked;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    },
+    async () => {
+      const options = baseOptions();
+      options.onTask = (taskId) => events.push(`task:${taskId}`);
+      options.onUploaded = (info) => {
+        events.push("uploaded");
+        uploaded.push(info);
+      };
+
+      await assert.rejects(sendMediaMessage(options), (error: unknown) => {
+        assert.deepEqual(error, blocked);
+        return true;
+      });
+
+      assert.equal(events[0]?.startsWith("task:"), true);
+      assert.deepEqual(events.slice(1), ["uploaded", "message_send"]);
+      assert.deepEqual(uploaded, [
+        { uploadId: "upload-1", mediaId: "media-1" },
+      ]);
+      assert.deepEqual(
+        calls.map((call) => call.cmd),
+        ["media_upload", "message_send"],
+      );
+      const sendRequest = calls[1].args.request as {
+        attachments: Array<Record<string, unknown>>;
+      };
+      assert.equal(sendRequest.attachments[0].mediaId, "media-1");
+      assert.equal(sendRequest.attachments[0].attachmentId, "att-1");
+    },
+  );
+});
+
+test("sendMediaMessage keeps uploadId on retry and returns the uploaded mediaId", async () => {
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const uploaded: Array<{ uploadId: string; mediaId: string }> = [];
+
+  await withTauriInvoke(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === "media_upload") {
+        return { mediaId: "media-2" };
+      }
+      if (cmd === "message_send") {
+        return { messageId: "msg-1" };
+      }
+      throw new Error(`unexpected ${cmd}`);
+    },
+    async () => {
+      const options = baseOptions();
+      options.onUploaded = (info) => uploaded.push(info);
+      const sent = await sendMediaMessage(options);
+
+      assert.deepEqual(sent, {
+        uploadId: "upload-1",
+        mediaId: "media-2",
+        response: { messageId: "msg-1" },
+      });
+      assert.deepEqual(uploaded, [
+        { uploadId: "upload-1", mediaId: "media-2" },
+      ]);
+      const uploadRequest = calls[0].args.request as Record<string, unknown>;
+      assert.equal(uploadRequest.uploadId, "upload-1");
+      assert.equal(
+        calls.filter((call) => call.cmd === "media_upload").length,
+        1,
+      );
+    },
+  );
+});
+
+test("sendMediaMessage does not call onUploaded when upload fails", async () => {
+  const uploadError = { code: "NETWORK" };
+  const calls: string[] = [];
+  let uploaded = 0;
+
+  await withTauriInvoke(
+    (cmd) => {
+      calls.push(cmd);
+      if (cmd === "media_upload") {
+        throw uploadError;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    },
+    async () => {
+      const options = baseOptions();
+      options.onUploaded = () => {
+        uploaded += 1;
+      };
+
+      await assert.rejects(sendMediaMessage(options), (error: unknown) => {
+        assert.deepEqual(error, uploadError);
+        return true;
+      });
+      assert.equal(uploaded, 0);
+      assert.deepEqual(calls, ["media_upload"]);
     },
   );
 });

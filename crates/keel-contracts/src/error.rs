@@ -22,6 +22,7 @@ pub enum ErrorCode {
     MembershipRequired,
     NotFound,
     Forbidden,
+    Blocked,
     RateLimited,
     Conflict,
     MediaTooLarge,
@@ -32,7 +33,7 @@ pub enum ErrorCode {
     Internal,
 }
 
-pub const ALL_ERROR_CODES: [ErrorCode; 23] = [
+pub const ALL_ERROR_CODES: [ErrorCode; 24] = [
     ErrorCode::InvalidInput,
     ErrorCode::VaultUninitialized,
     ErrorCode::VaultLocked,
@@ -48,6 +49,7 @@ pub const ALL_ERROR_CODES: [ErrorCode; 23] = [
     ErrorCode::MembershipRequired,
     ErrorCode::NotFound,
     ErrorCode::Forbidden,
+    ErrorCode::Blocked,
     ErrorCode::RateLimited,
     ErrorCode::Conflict,
     ErrorCode::MediaTooLarge,
@@ -76,6 +78,7 @@ impl ErrorCode {
             Self::MembershipRequired => "MEMBERSHIP_REQUIRED",
             Self::NotFound => "NOT_FOUND",
             Self::Forbidden => "FORBIDDEN",
+            Self::Blocked => "BLOCKED",
             Self::RateLimited => "RATE_LIMITED",
             Self::Conflict => "CONFLICT",
             Self::MediaTooLarge => "MEDIA_TOO_LARGE",

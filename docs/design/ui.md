@@ -8,6 +8,8 @@
 >
 > **状态口径**：本文是设计基线；实现状态以 [§13 交付状态](#13-交付状态) 为准。设置 S1–S6、账号页与预置头像、修改密码、存储与数据、关于页已按设计落地；会员页当前落码仍为旧的一次性展示态；本批高保真收尾仅把会员页 UI 文案/结构收敛到自动续订订阅口径（`canPurchase=false`，不接 StoreKit/Play Billing/真实商品价格，Manage subscription 占位，接线归 IAP 批），Paywall 文案同批按自动续订口径更新（原型不演示 Paywall，C-8 维持）；扫码、会话内举报、权限中心/通知设置 IA 收敛（2026-12-20）、导出等未实现项在 §13 单独标注，不按完成计。
 >
+> **2026-12-24 拉黑/解除拉黑 v4 设计同步（产品口径变更，覆盖本文旧 24 小时冷却与旧拉黑文案）**：取消全部 24 小时冷却与 `cooldownUntil`/`unblockedHours`；拉黑期间双向发送均被服务端拒绝（`403 blocked` / `BLOCKED`），被拉黑方聊天内气泡只保留短「未送达 + 重试」，完整句在 composer 上方 `role="alert"` 显示「你已经被拉黑，消息无法送达。」（`chat.blockedSend`；本机同时拉黑对方用 `chat.blockedSendOwn`），新建会话步骤 2 点「发送请求」时就地显示 `newChat.blocked`（本机拉黑用 `newChat.blockedOwn`），不跳转；拉黑方提示改「你已拉黑对方。解除拉黑后可立即恢复发送。」/占位「已拉黑 · 无法发送」，沿用内核 effective blocked 可读性（本人拉黑期间不显示对方入站气泡，解除并确认后完整双向历史恢复）；解除立即生效（已接受直接恢复、未接受可立即重新发起），Toast `blocked.unblocked`「已解除拉黑，立即生效。」；确认框 `blocked.blockConfirmSend`/`Undo` 与成功 Toast `blocked.blockedToast` 改双向即时句；`blocked.note` 改为设置已拉黑列表底部单次展示（ready/empty 显示，loading/error 不显示）；请求拒绝确认 `requests.rejectBody` 改为立即拉黑且解除后立即重发；社区准则/举报文档 4 处去除 24 小时句。未决清理标记 `block_cleanup_pending` 存在时失败关闭（完整关系同步成功后 DELETE，失败保留保护锁与「已拉黑」列表项可重试，不提前恢复/不误报成功；保护项由 `block_list({localOnly:true})` 本地可见）。以 [block-unblock-ui-brief-20261224.md](block-unblock-ui-brief-20261224.md)、[block-unblock-hifi-20261224.md](block-unblock-hifi-20261224.md) / [.html](block-unblock-hifi-20261224.html) 与技术稿 [block-unblock-redesign-20261224.md](../tech/block-unblock-redesign-20261224.md) 为准；实现状态以 §13 为准（截至本同步尚未落码）。
+>
 > **历史留档（已废止，被下条覆盖）· 2026-12-22 iOS 引导期一次性网络探针例外（Bug 1，旧 2026-12-09 引导期零网络口径收窄）**：冷启动静默请求仍禁止；iOS 在用户接受条款后**第一次**选择创建/导入时，先展示一次性应用内说明（`network.onboarding.*`），点「继续」才调用既有 `core.networkProbe()`（固定 `GET /v1/health`，无 body/鉴权/敏感参数，不 await、不阻断本地流程，不开启 `network_enable`/不登录/不建 WS/push）以触发系统无线数据弹窗；「稍后」不调用并继续本地创建/导入；该说明卡**仅在接受条款后首次选择创建/导入且系统无线数据权限未作答（`cellularData=unknown`）时显示**；系统权限已作答（已授权/已拒绝）不显示自家提示，直接本地创建/导入。点「继续」仅调用一次既有探针拉起系统无线数据弹窗，**无论结果如何（允许/拒绝/未作答/不可达/超时）都不再显示「无法连接网络」中性失败层、不再重复提醒，直接继续本地创建/导入**；点「稍后」不探针直接本地流程；正式登录/聊天需要网络时由既有解锁后 `networkPermission` 中性层处理；Android 引导期仍零网络且不显示 iOS 文案；权限中心/Face ID/其余按需请求不变。实现边界（2026-12-22）：说明卡为本次引导流程内存态、不跨进程持久化（强杀重开可能再次出现）；探针结果静默不上屏，UI 不等待结果、无引导期失败层/重试/后台复检分支。详见 §6.4、§7.1 与 `network-permission-ux.md` §14；2026-12-09 旧「引导期零网络」原文保留在各节历史口径说明中。**2026-12-22 口述定稿覆盖（最终生效）**：该一次性说明卡与 `cellularData` 判定已废止，引导期零权限提示/零检查，统一检查在创建/导入成功首次进入空聊天列表后执行；详见 §6.4/§7.1 与 `permission-redesign-ui-20261222.md`。
 
 > **2026-12-22 对话列表左滑操作（新需求，覆盖本文旧「会话列表不做滑动/长按」条款）**：会话列表行支持**左滑 4 个固定直达动作**（行侧→右侧：置顶/取消置顶、标为未读/标为已读、折叠/取消折叠、删除）与**长按/桌面右键/Shift+F10 打开同一底部动作面板**；左滑/全滑永不直接删除，删除必须点击删除动作后再在确认弹层确认（默认焦点取消）。分组：置顶组（弱组头「置顶 / Pinned」）→ 普通组（无标题）→ 底部已折叠组（默认收起，展开态仅本次运行内存）；置顶与折叠互斥。折叠替代免打扰但非拉黑；不提供关系级忽略/拉黑动作；Pending/Request expired 行 v1 不支持左滑/动作面板；仍不做行内常驻更多按钮、不做搜索、不做滑动拉黑/滑动忽略好友。删除清本机消息/媒体/接收副本/草稿/outbox 与该 peer 的 pin/fold/marked_unread，保留 accepted 关系与联系人资料，不通知对方不删服务端；**删除后本机不再显示该好友入口直到对方新消息或用其地址重新发起会话**（仅降噪请用折叠）；无 Undo。离线对已渲染列表可执行全部本地动作；真实未读/手动未读/折叠聚合未读与 Chats tab 计数口径、持久化与完整规格见 [chats-swipe-actions-ux-20261222.md](chats-swipe-actions-ux-20261222.md) 与 [chats-swipe-actions-hifi-20261222.html](chats-swipe-actions-hifi-20261222.html)。历史口径（2026-12-21 前）：会话列表只点击进入、不做滑动/长按。
@@ -191,8 +193,8 @@
 - Chats 顶部 Message requests 入口显示待处理数量；数量为 0 时隐藏（**2026-12-08 已确认**）；过滤折叠的请求仍计数（**2026-12-08 已确认**）。
 - 未接受请求不进入主会话列表；接受后才出现在 Chats。
 - Reject 与 Block 在请求阶段是同一个动作：产品已确认“拒绝即默认拉黑”，因此不再提供单独的 Block 按钮，避免同一结果出现两个入口。
-- 确认对话框文案说明：“Reject and block? They won’t be able to message you. You can unblock in Settings.” 按钮为 “Reject and block” / “Cancel”。
-- 拒绝后卡片立即消失，显示一次 Toast “Rejected and blocked”；不提供 Undo（拉黑可在设置解除，但有 24 小时冷却）。
+- 确认对话框文案说明（v4 定稿）：“Reject and block? They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away.”（`requests.rejectBody`）/ 中文「拒绝并拉黑？对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。」按钮为 “Reject and block” / “Cancel”。
+- 拒绝后卡片立即消失，显示一次 Toast “Rejected and blocked”；不提供 Undo（拉黑即时生效、无冷却，解除后立即生效，可在设置中解除；见 §2.4 与文首 2026-12-24 条）。
 - 拒绝确认框细则（2026-12-23 已实现口径）：初始焦点在 `Cancel`（`useDialogFocus(..., "[data-confirm-cancel]")`），Escape/系统返回关闭确认框并回焦触发卡片；提交中确认按钮禁用且焦点留在 `Cancel`；成功移除卡片并显示共享 Toast `Rejected and blocked` /「已拒绝并拉黑」，失败就地 `role="alert"` 并刷新列表；刷新后若该 peer 已不在列表，确认框自动关闭并优先回焦行内 `role="alert"` 错误提示，无错误提示时再回焦下一条请求/返回按钮。
 - 请求卡片命中本地关键词/域名过滤表时先折叠，显示 “Possible spam or harassment” 与 Show / Report / Block；仍保持 ≤3 次点击可达，过滤表随包内置，不做服务端扫描。
 - 接受后请求消息进入会话；发送方收到通用“已接受”状态；不要求发送方再做确认。
@@ -222,10 +224,10 @@
 | 解除拉黑（设置） | Settings（1）→ Blocked accounts（1）→ Unblock（1） | 3 |
 
 - 拉黑入口只在会话顶部菜单；菜单项先打开确认框，确认后才提交，不放在会话行长按/左滑动作面板（动作面板仅置顶/未读/折叠/删除，2026-12-22）、不做滑动拉黑、不在三个地方重复。
-- 确认框保留四点：会话从列表隐藏、停止推送、对方无法再发消息、可在设置解除；按钮为 “Block” / “Cancel”。
-- 拉黑成功后返回会话列表并刷新，被拉黑的会话立即不再出现在列表（不出现幽灵会话）。
-- 会话内与设置黑名单页都提供解除拉黑，两处状态以服务端黑名单为准；解除不需要确认（可逆），但 Toast 提示：“Unblocked. They can send a new request after 24 hours.”；24 小时冷却由服务端执行。
-- 被拉黑方发送时只看到通用失败，不显示“被拉黑”。
+- 确认框保留四点：会话从列表隐藏、停止推送、拉黑期间双方消息都无法送达、之后可在设置解除且解除立即生效（`blocked.blockConfirmHide / Push / Send / Undo`）；按钮为 “Block” / “Cancel”，默认焦点 Cancel。
+- 拉黑成功后返回会话列表并刷新，被拉黑的会话立即不再出现在列表（不出现幽灵会话）；成功 Toast `blocked.blockedToast`「已拉黑。双方的消息都无法送达。」/ `Blocked. Neither of you can message the other.`。
+- 会话内（提示区/会话菜单）与设置黑名单页都提供解除拉黑，解除不需要确认（可逆），成功 Toast `blocked.unblocked`「已解除拉黑，立即生效。」/ `Unblocked. Effective immediately.`；解除立即生效（已接受直接恢复通信，未接受可立即重新发起），**无 24 小时冷却、无 `cooldownUntil`/`blocked.unblockedHours`**。已拉黑账号列表以 `block_list({localOnly:true})` 本地有效 `local_blocks`（含未决保护项）先渲染，联网校准失败保留列表与可重试提示、不切 error、不清保护锁；存在未决清理标记 `block_cleanup_pending` 时先做完整关系同步，失败/取消/限流/前后快照不一致则失败关闭（保留拉黑态、保护项留在已拉黑列表可重试、不发成功 Toast），完整同步与 DELETE 成功才清保护锁/移除并 Toast。
+- 被拉黑方发送时明确看到「你已经被拉黑，消息无法送达。」（`chat.blockedSend`，气泡内仅短「未送达」+ 重试，完整句在 composer 上方 `role="alert"`）；本机同时拉黑对方时用专属句 `chat.blockedSendOwn`；新建会话步骤 2 命中拉黑就地显示 `newChat.blocked` / `newChat.blockedOwn`，不跳转。
 
 ### 2.5 删除账号
 
@@ -496,7 +498,7 @@
 - `+`（`.composer-plus`）：视觉 38×38 圆形描边，位于输入 pill 左侧外（`::after inset:-4px` 命中 44）；`aria-label`/`title` 为 `Attach photo` /「添加照片」；非会员显示虚线边 + 右上 6px Brass 会员点；pending / 请求未接受 / 离线 / 录音中 / 选择中禁用（降透明度）。
 - 输入 `.composer-pill`：胶囊圆角 24、`--line` 边、`--card` 底，`:focus-within` 边转 `--signal`；textarea min-height 44 / max-height **132**（裁定沿用实现 `styles.css` / `COMPOSER_MAX_HEIGHT_PX` 既定值，约 5–6 行；原型 140 为近似，不要求改原型）、16px、输入区内部纵向滚动且无横向滚动（多行与长度上限见 §2.13）；内嵌 `.composer-mic` 44×44 无边框（`aria-label="Hold to record a voice message"` /「按住录制语音」），同样带 members-only 虚线 + Brass 会员点。
 - `send`：44×44 圆形、Signal 底 + navy 箭头；空 / 纯空白 / 超 15 KiB / 离线 / 禁用时 `--card-2` 底 + muted 字，并同时设置 `disabled` 与 `aria-disabled="true"`。
-- 禁用/不可用输入态：blocked 会话 placeholder `Sending unavailable` /「无法发送」；pending 会话 `Waiting for acceptance…` /「等待对方接受…」；离线时文本草稿仍可编辑、send 禁用；`+` 与麦克风禁用；所有媒体/语音入口与入队（`chooseSource` / `startVoice` / `sendHeldVoice` / `sendImageDraft` / `finishVoice`）早退、不产生 outbox；顶部离线仍用连接 banner，会话内离线文案按实现说明。
+- 禁用/不可用输入态：blocked 会话 placeholder `Blocked · Sending unavailable` /「已拉黑 · 无法发送」（`chat.blockedPlaceholder`）；pending 会话 `Waiting for acceptance…` /「等待对方接受…」；离线时文本草稿仍可编辑、send 禁用；`+` 与麦克风禁用；所有媒体/语音入口与入队（`chooseSource` / `startVoice` / `sendHeldVoice` / `sendImageDraft` / `finishVoice`）早退、不产生 outbox；顶部离线仍用连接 banner，会话内离线文案按实现说明。旧 `rejected` 中性未送达会话不锁 composer（提示 `chat.notDeliveredNotice`「消息未送达，可重新发送。」），仅 effective blocked 与未过期 requested 锁定。
 
 **录音态（rec-panel）**
 
@@ -547,9 +549,9 @@
 - 第二组：
   - `Report conversation ›` / 举报会话（进入 ReportSheet，目标为会话对端）；
   - `Block`（危险色）/ 拉黑；已拉黑会话显示 `Unblock ›` / 解除拉黑。
-- Block 流程：点 Block → 确认对话框（标题 `Block this person?` /「拉黑此人？」；正文沿用 `blocked.blockConfirmHide / Push / Send / Undo` 四句：`The chat is hidden from your list. You won’t get notifications from them. They can’t send you messages. You can unblock later in Settings.`；按钮 `Block` / `Cancel`，默认焦点 Cancel；提交中 `Blocking…` 禁用；失败 `role="alert"` 就地显示 `Couldn’t block. Try again.` 留在确认框）。确认成功：加入黑名单、从 Chats 列表移除会话并返回 Chats，toast `Blocked. They can’t message you.`（C-7 统一：实现沿用 `AppTabs` 既有 `blocked.blockedToast`，原型已改同文案）。
-- Unblock：已拉黑会话菜单点击 `Unblock`；成功 toast `Unblocked. They can send a new request after 24 hours.`（服务端返回 `cooldownUntil` 时按剩余小时显示 `blocked.unblockedHours`），失败 `Couldn’t unblock. Try again.`；关闭冷却说明沿用 Settings → Blocked accounts。
-- Blocked chat 演示态：会话内 notice `You can’t send messages in this conversation.` /「你无法在此会话中发送消息。」；composer 禁用、placeholder `Sending unavailable` /「无法发送」、发送按钮灰态。
+- Block 流程：点 Block → 确认对话框（标题 `Block this person?` /「拉黑此人？」；正文沿用 `blocked.blockConfirmHide / Push / Send / Undo` 四句：`The chat is hidden from your list.` / `You won’t get notifications from them.` / `While blocked, neither of you can send messages to the other.` / `You can unblock later in Settings. Unblocking takes effect immediately.`；按钮 `Block` / `Cancel`，默认焦点 Cancel；提交中 `Blocking…` 禁用；失败 `role="alert"` 就地显示 `Couldn’t block. Try again.` 留在确认框）。确认成功：加入黑名单、从 Chats 列表移除会话并返回 Chats，toast `Blocked. Neither of you can message the other.` /「已拉黑。双方的消息都无法送达。」（`blocked.blockedToast`）。
+- Unblock：已拉黑会话菜单与提示区点击 `Unblock`；正常无未决清理标记时一次服务端成功即立即恢复 accepted 会话（完整双向历史、composer 解锁、可立即发送），成功 toast `Unblocked. Effective immediately.` /「已解除拉黑，立即生效。」（`blocked.unblocked`），失败 `Couldn’t unblock. Try again.`（`blocked.actionFailed`）。存在未决清理标记 `block_cleanup_pending` 时先做完整关系同步，失败/取消/限流/前后快照不一致则失败关闭：维持拉黑态与提示、不发成功 Toast；完整同步与 DELETE 成功才清保护锁/移除并 toast；保护项仍留在 Settings → Blocked accounts 可重试。不出现按小时/分钟的冷却 Toast，`blocked.unblockedHours` 删除。
+- Blocked chat 演示态：会话内 notice `You blocked this person. Unblock to send messages again immediately.` /「你已拉黑对方。解除拉黑后可立即恢复发送。」（`chat.blockedNotice`）；composer 禁用、placeholder `Blocked · Sending unavailable` /「已拉黑 · 无法发送」（`chat.blockedPlaceholder`）、发送按钮灰态；本人拉黑期间沿用内核 effective blocked 可读性，只显示本人出站内容、不显示对方入站气泡，解除并确认后完整双向历史恢复。被拉黑方对等态见文首 2026-12-24 条与 [block-unblock-hifi-20261224.md](block-unblock-hifi-20261224.md)：气泡只短「未送达 + 重试」，完整句 `chat.blockedSend`（本机同时拉黑用 `chat.blockedSendOwn`）在 composer 上方 inline alert。
 - 保留全部现有入口与键盘行为：View contact、Report、Block/Unblock、备注、权限恢复等不得因重构丢失；菜单打开接入 `useDialogFocus` + `useMenuKeyboard` + `aria-labelledby`。
 
 **Disappearing messages（2026-12-17 入口迁移：Settings 根页 → Security 组）**
@@ -686,7 +688,7 @@
 | 拉黑 | 确认对话框 | 关系性、会影响对方；不可用 Undo 绕过 |
 | 拒绝请求（默认拉黑） | 确认对话框 | 同上；请求阶段没有单独 Block |
 | 删除账号 | 密码 + 勾选 + 确认对话框 | 不可逆；默认仅本地，可选择同时删除服务端 |
-| 解除拉黑 | 不确认，Toast 说明 24 小时冷却 | 可逆；但要让用户知道冷却 |
+| 解除拉黑 | 不确认，成功 Toast「已解除拉黑，立即生效。」；未决保护项失败关闭留在列表可重试 | 可逆；立即生效，无冷却 |
 | 举报 | 不确认，选分类即提交，显示回执 | 满足 3 次点击；误报可通过支持渠道撤回（待运营） |
 | 复制地址 | Toast | 可逆、低风险 |
 | 缩短消息自动删除时长 | 待产品确认 | 可能提前删除消息 |
@@ -839,7 +841,7 @@
 |---|---|---|---|
 | Membership | Membership | 1 | 非会员行值显示 `Free`（中性色，不显示价格）；PLUS 显示 `Member until YYYY-MM-DD HH:mm`（完整日期时分、不截断，同一 helper，无时区标注）；FREE 层 PROCESSING 显示 `处理中…`；PLUS 切换/待批准期间保持 `Member until …` 不显示处理中；不出现 Manage / Upgrade 字样；会员操作统一从本行进入会员页；会员关键值可用 Brass，整行不加暖色底；购买与提前续买走本行进入会员页，按 App Store / Google Play 分流（Web/桌面不提供购买入口）；Restore 仅在 App Store / Google Play 可用；entitlement 以服务端为准 |
 | General | Appearance、Storage & data、App permissions（外观首行入口已开启，见 §2.16） | 3 | 外观子页见 §2.16；存储与数据页页内为缓存合计与分类、用户数据、自动清理、清除缓存，说明收敛为一句「Only rebuildable files. Messages, media and keys stay.」。**App permissions 是唯一完整权限中心入口**（§6.4）：单张卡片普通权限列表（图标 + 权限名 + 简短状态文字；可操作行带 chevron；无 legend/footnote/胶囊/自造标签/副文案），iOS 通知/网络/录音与麦克风/相机/Face ID，Android 通知/网络/录音与麦克风/相机（不渲染 Face ID）；无相册行；所有权限行统一二态（已开启/未开启，含 Face ID 二态 + 管理），未开启点击按内部状态走 D31 门控/系统授权/系统设置；统一检查无自定义权限列表页（旧四行页已删除）；不新增相册权限声明；**不再设 Notifications 独立行/页**，行名与页面标题一致；不设应用级通知开关或分区；语言跟随系统，不在此组 |
-| Security | Lock & password、Disappearing messages、Blocked accounts | 3 | 三行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组，顺序为：生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）→ Auto-lock（硬锁时长，15 分钟 / 1 小时默认 / 4 小时，选择弹层，见下）→ Change password（三级整页，见下）→ Self-destruct password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0） |
+| Security | Lock & password、Disappearing messages、Blocked accounts | 3 | 三行各自二级页，不再有「隐私与安全」混合页。锁定与密码页只有一组，顺序为：生物识别开关（按平台命名 Face ID / 指纹 / Touch ID / Windows Hello，不支持时显示「此设备不可用」、未录入显示「未录入」）→ Auto-lock（硬锁时长，15 分钟 / 1 小时默认 / 4 小时，选择弹层，见下）→ Change password（三级整页，见下）→ Self-destruct password（确认弹层）；改密需当前密码 + 新密码 + 确认，新密码最少 8 个码点，不校验字符类型与大小写，且不得等于自毁密码。已拉黑账号为独立页，行值显示数量（为 0 显示 0；计数含未决保护项）；列表先按 `block_list({localOnly:true})` 本地有效 `local_blocks`（含保护项）渲染，联网校准失败保留列表与可重试提示、不切 error、不清保护锁，仅 localOnly 无数据才 error；`blocked.note` 列表底部单次展示（ready/empty 显示，loading/error 不显示），解除成功 Toast `blocked.unblocked`，未决保护项完整同步+DELETE 成功才移除并清保护锁 |
 | Help & legal | Support、Report abuse、Community guidelines & reporting、Terms of Service、Privacy Policy、About Keel | 6 | 两个邮箱都直接展示；邮箱/URL 待运营配置；社区准则与举报合并为一篇文档弹层；Terms of Service / Privacy Policy 直接在本组打开（从 About 移出，会员页仍保留 Terms/Privacy 链接）；About Keel 行右侧显示版本号，关于页保留只读版本（版本 (build) 格式）、Licenses、What Keel is 三篇/项，不再放 Terms/Privacy；说明 E2E 与举报需主动附明文；演示模式不进入最终设计，设置内无 Demo 分组或行。**条款入口可达性作为 0.3.10 同批复核项**：Settings 重排后 Terms / Privacy / Community guidelines / About 入口必须与新分组一致（首启第 1 步仍可直达 Terms/Privacy/Community guidelines）；法务正文本身 Android 0.3.9 已 PASS，不重验 |
 
 **硬性约束（2026-12-16 用户确认）：**
@@ -1046,7 +1048,7 @@
 | 年龄分级/年龄自述 | 17+；不做首启年龄自述 | — | 已确认 |
 
 - 举报入口三个位置是合规要求，不是重复设计；共用同一表单与同一提交接口。
-- 拉黑只保留一个主入口；解除在设置黑名单页。
+- 拉黑只保留一个主入口（会话顶部菜单，请求阶段 Reject/Block 同义）；解除在会话菜单与设置黑名单页均可，立即生效、无冷却。
 - 账号删除与自毁口令在交互上严格区分：前者显式、可展示进度、默认仅本地并可选择含服务端；后者静默、仅解锁时触发、仅本地。
 - 举报失败必须明确提示“未提交”，不伪装成功；离线时可保留表单内容，恢复网络后由用户重新提交。
 
@@ -1072,7 +1074,7 @@
 - 演示包覆盖的操作：首启四步（条款与创建/导入、助记词、密码、Done 昵称/地址）、资料页（头像/昵称）与账号卡 Plus/Free 小徽标、添加联系人、消息请求接受/拒绝/举报、会话内举报、拉黑/解除、删除账号、恢复购买/提前续买、图片与语音（含非会员会员门槛说明弹窗、发送失败重试）、系统权限四态与去设置返回、系统语言、条款/隐私。
 - 商店截图页面：首启（条款/创建或导入/助记词/密码/Done 昵称/地址）、Chats（含页头 New chat、请求入口、未读与 Pending）、New chat（Step 1 Find address → Step 2 Send message，含 Step 1 底部分享替代块）、会话、图片预览/图片气泡/语音条、App permissions（各组状态行）、举报表单、拉黑确认、Settings（账号卡：头像/昵称/Plus 或 Free 小徽标 + 4 组正式口径）、Account（头像/昵称/地址/二维码）、Lock & password、Change password、Delete account、Membership、Settings（Help & legal 组）、About。
 - 每张截图展示真实可操作的界面；演示数据带 “Demo” 标识；不含真实地址/消息/令牌。
-- 审核备注说明：E2E、服务端不可读、举报为地址级且需主动附明文、拉黑 24 小时冷却、演示数据仅本地。
+- 审核备注说明：E2E、服务端不可读、举报为地址级且需主动附明文、拉黑即时生效且双向拒发、解除立即生效、演示数据仅本地。
 - 状态：演示模式未开始；截图未开始。
 
 ---
@@ -1128,7 +1130,7 @@
 | D31 推送提示 UI | 旧实现已落码；**2026-12-20 权限中心 IA 收敛设计已完成，待共享 UI 改造** | `pushPrompt.ts` 本地频控（`keel.pushPrompt.v1`）与能力探测保留；新口径（§2.17、高保真 §4）：强/弱提示为非设置页情境提示；强提示主按钮与弱提示 undetermined/Android 重试走现有 D31 门控 `push_set_enabled`/`pushPrompt.setEnabled(true)`（未询问时由门控路径发起系统权限请求，不绕过门控直调 `requestNotificationPermission`）；denied iOS 只给 Open Settings（打开系统通知设置页）；App permissions 页只保留系统权限行、无状态网络跳转行与 Face ID 行（无相册行/说明行；通知行二态已开启/未开启），不设应用级通知开关或分区；通知提示文案与隐私政策默认开启口径同步；能力缺失时不弹提示、系统权限行只读/回退 |
 | 图片消息（阶段一） | 已实现 | ≤10 MB（按明文）；JPEG/PNG/WebP；预览、发送中/取消、失败重试、全屏查看；接收加载/失败重试 |
 | 语音消息（阶段一） | 已实现 | M4A/AAC；按住录音、松手发送、上滑取消；自动发送上限、播放进度、麦克风拒绝引导 |
-| 拉黑/解除/黑名单 | 已实现 | 请求阶段拒绝即拉黑、BlockedAccounts 解除、会话头菜单 Block 入口均已接线 |
+| 拉黑/解除/黑名单 | 旧实现已接线（旧 24h 冷却口径）；**v4 拉黑改造待实现（随 v13 / Stage U）** | 请求阶段拒绝即拉黑、BlockedAccounts 解除、会话头菜单 Block 入口已接线；v4 改造须按文首 2026-12-24 条与 `block-unblock-*` 稿更新文案/行为（双向 blocked 提示、`chat.blockedSend`/`chat.blockedSendOwn`、`newChat.blocked`/`blockedOwn`、无冷却、`block_list({localOnly:true})` 本地保护项、`blocked.note` 底部单次、删除 `blocked.unblockedHours` 等），截至本同步尚未落码 |
 | Chat Quiet Dock 阶段 1（i18n / ChatScreen / styles.css） | 阶段 1 评审通过（Vera 2026-12-17），已提交 `828a492` | 消息气泡与分组/tail、composer（+ 左置、pill 输入、mic 内嵌、send 44）、`.composer.recording` + rec-panel 录音态（含 Cancel 按钮、`Release to send` / `Release to cancel`、`Slide up to cancel · 1:00 max`）、Attach photo sheet、Conversation 菜单、Disappearing messages（C 类已 Quiet Dock 化，Vera 复核通过（2026-12-17）；2026-12-17 入口迁至 Settings → Security，见 §2.15）、Message 菜单、i18n 改值/新增键已落码（旧 `.voice-recording` / `.report-menu` 已替换；§2.15、§13.4）；阶段 2 遗留两项 P2 已在阶段 2 落码（`memberLocked` 纳入 `membershipEnforced` + 订阅 membership store；未知 `messageExpirySecs` 不再误高亮 Off），Vera 阶段 2 复核通过（2026-12-17） |
 | 会话菜单（Conversation）与 Disappearing messages | 菜单设计已定稿（Vera PASS，bf354827）；阶段 1 评审通过（Vera 2026-12-17）；**Disappearing 入口 2026-12-17 用户裁定迁至 Settings → Security** | 会话菜单项（en / zh-Hans）：View contact / 查看联系人、Copy address / 复制地址（复制规范小写完整地址 `kl1…`，toast `Address copied.` /「地址已复制。」）、Report conversation / 举报会话、Block / 拉黑（已拉黑态 Unblock / 解除拉黑）；**不再包含 Disappearing messages**。Disappearing 行与 Quiet Dock 面板现位于 Settings 根页 Security 组（`SettingsScreen.tsx`），NL-3 已改为 5 选项 `Off`（`null`）/ `Next sign-in`（`0`）/ `1 day`（`86400`）/ `3 days`（`259200`）/ `7 days`（`604800`）、`role="menuitemradio"` + `aria-checked` + 双说明，说明口径见 §2.15；读取/更新经 `settingsGet` / `settingsUpdate`（`devCoreClient.ts` 允许持久化 `messageExpirySecs` 供预览/测试）。**发布风险（2026-12-17 裁定；NL-3 后）**：NL-0 契约 v9 `cc7cc95` 已提交，NL-1 内核（crates 本地清理/冷启动全清 + 视需要 server/R2 提前删除）仍在实现/待合并；NL-1 落地并验收前，该入口不得随对外发布版本放行（release gate 挂起），不作为已完成隐私功能验收；详见 §2.15 / §13.4 |
 | ContactPage / ReportSheet / MediaViewer（阶段 2） | 实现已落码并按 Vera 首轮评审返修（P1-1/P2-1/P2-2/P2-3），Vera 复核通过（2026-12-17），已提交 `2897bc4`（`ae2f9d4`、`45f7834` 同批） | **P1-2**：ContactPage 改昵称 + 短地址（无昵称仅短地址，保留整页结构裁定）、ReportSheet 目标行改昵称 · 短地址（无昵称仅短地址；消息目标用截断引文/媒体摘要），Copy 复制规范小写完整地址 `kl1…`（C 类统一）；**P1-5**：MediaViewer 接入 `useDialogFocus`（初始焦点/Tab 陷阱/关闭归还焦点到缩略图/消息行）、`.viewer-notice` 底部安全区、保留 Escape/关闭/缩放提示/失败重试；**P2-B**：MediaViewer 补齐顶栏/文件名大小（NL-3 起有 `MessageAttachment.filename` 时显示文件名，无则 `Photo` + `plaintextSize` 格式化大小）/计数 `1 / N`/隐私说明/Prev·Next 44 按钮与 `aria-label`，分页按 `viewerPaging.ts stepIndex` clamp 且两端禁用，关闭符号统一 `×`；**P2-C**：`.icon-btn::after inset:-7px` 命中 44；紧凑控件热区补齐（`.report-check` 等）；阶段 1 遗留 P2（`memberLocked`、未知 `messageExpirySecs`）已修；新增 i18n 键 7 个（`chat.zoomHintBrowse` / `previousPhoto` / `nextPhoto` / `viewerPosition` / `viewerPrivacyNote`、`report.targetLine` / `thisMessage`，en + zh-Hans）；全量 `npm test` + `npm run typecheck` 通过；未决项见 §13.4；ContactPage 地址口径为改版前记录，2026-12-21 定稿方案 A 见 §2.15 |
@@ -1281,7 +1283,7 @@
 | 4 | 回执呈现与按钮 | C-4 已落码，Vera 复核通过（2026-12-17）：`Report received` 顶栏 ghost `Close` + 卡片两行 `dock-row`（`report.receiptIdLabel` 右 `.value.mono` `receipt.reportId`；`report.receiptTimeLabel` 右 `.value` 绝对时间）+ 主按钮 `report.receiptDone`（Done/完成，`onClose`）；移除旧 `.secondary` Close；旧 `t.report.receiptId/receiptTime` 不再使用 | 已落码，Vera 复核通过（2026-12-17），已提交 `cff9722` |
 | 5 | Report 提示句 | C-5 已落码，Vera 复核通过（2026-12-17）：Also block 之后、提交中之前显示 `.hint.report-hint` `report.categoryHint`（`Choosing a category submits immediately.` /「选择分类后立即提交。」）；原型同位置 | 已落码，Vera 复核通过（2026-12-17），已提交 `cff9722` |
 | 6 | 消息复制成功反馈 | C-6 已落码（territory 同步），Vera 复核通过（2026-12-17）：复制成功 toast `report.messageCopied`（`Message copied.` /「消息已复制。」）；键由 Steven 预加 | 已落码，Vera 复核通过（2026-12-17），已提交 `cff9722` |
-| 7 | Block 成功 / 备注保存 toast | C-7 已落码，Vera 复核通过（2026-12-17）：Block 成功沿用 `AppTabs` 既有 `blocked.blockedToast`（`Blocked. They can’t message you.`），原型已改同文案；备注保存成功显示 `profile.noteSaved` `ob-toast`（`role="status"` `aria-live="polite"`，约 2400ms 清空），失败仍回滚 + `noteSaveError` | 已落码，Vera 复核通过（2026-12-17），已提交 `cff9722` |
+| 7 | Block 成功 / 备注保存 toast | C-7 已落码，Vera 复核通过（2026-12-17）：Block 成功沿用 `AppTabs` 既有 `blocked.blockedToast`（`Blocked. They can’t message you.`），原型已改同文案；**2026-12-24 v4 起该 key 改为双向句 `Blocked. Neither of you can message the other.` /「已拉黑。双方的消息都无法送达。」，旧单向句作废（见文首 2026-12-24 条）**；备注保存成功显示 `profile.noteSaved` `ob-toast`（`role="status"` `aria-live="polite"`，约 2400ms 清空），失败仍回滚 + `noteSaveError` | 已落码，Vera 复核通过（2026-12-17），已提交 `cff9722` |
 | 8 | Members-only 入口点击 | 旧实现（截至 0.3.46）：iOS 点击直达付费墙；Android / 桌面显示 `Members only` 短 toast；服务端 `membership_required` 使用既有 `membersOnlyTitle/Body` inline notice | **2026-12-21 新裁定（主 PM 审阅通过，用户全权委托）**：旧 C-8 口径由媒体门禁方案 A 取代——统一说明弹窗（iOS FREE「查看会员方案」→ 会员页；Android/桌面 `androidNote`/`desktopNote` +「关闭」；无价格/订阅/恢复/商品加载）；旧 inline notice 退役，`membersOnlyShort` 保留；待 union 4409 后共享 UI 实施（见 §6.3 / §13 媒体入口行）；本项重新打开并挂实现排期 |
 | 9 | 侧栏/菜单关闭形态 | 阶段 1 已 Quiet Dock 化（Vera 2026-12-17 评审通过，已提交 `828a492`）：Message / Conversation / Attach 为 `.sheet.sheet-dock` + Close，旧 `.report-menu` 已替换；阶段 2 已落码 ReportSheet `.sheet.sheet-dock`；C-9 已落码：Disappearing 面板 Quiet Dock 化（`.sheet.sheet-dock` + `.sheet-handle` + `.sheet-head` + `.dock-group-card` 内 `dock-row` 三项 + `.dock-note`；原型已改、实现 territory 同步，保留 `menuitemradio` + `aria-checked`）；2026-12-17 入口迁移至 Settings 根页 Security 组，仍由 `SettingsScreen.tsx` 承载同款面板；Contact 按裁定保留整页 | 已统一，Vera 复核通过（2026-12-17），已提交 `cff9722` |
 | 10 | MediaViewer 关闭符号 / 分页边界 | 阶段 2 已按 P2-B 落码：关闭 `×`、顶栏 `Photo` + `1 / N`、`viewer-meta`（NL-3 起有 `filename` 显示文件名，无则 `Photo` + plaintextSize 大小）、`viewer-actions` Prev/Next 与 `1 of N`、隐私说明、分页 `stepIndex` clamp 两端禁用；原型关闭栏 `←`、`image-step` 取模循环 | 实现口径为准；原型待后续跟随调整 |

@@ -59,9 +59,8 @@ impl MessagingService {
                        FROM relations r WHERE r.relation = 'accepted' \
                      ) AS visible \
                      LEFT JOIN conversation_prefs p ON p.peer = visible.peer \
-                     WHERE NOT EXISTS (SELECT 1 FROM relations b \
-                                       WHERE b.peer = visible.peer \
-                                         AND b.relation = 'blocked') \
+                     WHERE NOT EXISTS (SELECT 1 FROM local_blocks b \
+                                       WHERE b.peer = visible.peer) \
                        AND p.hidden_at IS NULL \
                      GROUP BY visible.peer ORDER BY last_at DESC",
                 )?;
@@ -412,7 +411,7 @@ impl MessagingService {
     ) -> Result<ConversationSummary, CommandError> {
         // Inbound content is only part of a conversation once it is accepted:
         // pending requests stay in `request_list`, never as unread or preview.
-        let relation = self.relation_of(peer)?;
+        let relation = self.effective_relation_of(peer)?;
         let inbound_readable = relation == Relation::Accepted;
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let (unread, last_at, last_id, pinned, folded, marked_unread) = self
@@ -491,7 +490,10 @@ impl MessagingService {
         })
     }
 
-    pub(crate) fn relation_of(&self, peer: &str) -> Result<Relation, CommandError> {
+    /// Base relation from the inferred `relations` cache only. Sending gates
+    /// and state transitions must use this; UI/readability uses the effective
+    /// overlay in [`Self::effective_relation_of`].
+    pub(crate) fn base_relation_of(&self, peer: &str) -> Result<Relation, CommandError> {
         use rusqlite::OptionalExtension;
 
         let name: Option<String> = self
@@ -513,6 +515,15 @@ impl MessagingService {
             Some("blocked") => Relation::Blocked,
             _ => Relation::None,
         })
+    }
+
+    /// Effective relation for UI/read paths: a local block overlay is reported
+    /// as blocked without touching the base relation or its history.
+    pub(crate) fn effective_relation_of(&self, peer: &str) -> Result<Relation, CommandError> {
+        if self.has_local_block(peer)? {
+            return Ok(Relation::Blocked);
+        }
+        self.base_relation_of(peer)
     }
 }
 

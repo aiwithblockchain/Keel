@@ -69,18 +69,20 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEFAULT_PLIST="$ROOT/src-tauri/gen/apple/keel-ios_iOS/Info.plist"
+DEFAULT_EXTENSION_PLIST="$ROOT/src-tauri/gen/apple/NotificationService/Info.plist"
 
 usage() {
   cat <<'EOF'
 Usage: ios-build-number.sh [--apply | --restore] [--raw] [--plist <path>]
 
-  --apply          write the timestamp CFBundleVersion into the generated
-                   Info.plist, keeping the whole original file for --restore
-                   (default: src-tauri/gen/apple/keel-ios_iOS/Info.plist)
-  --restore        copy the whole original Info.plist back (byte-identical to
-                   the committed file) and drop the backup
+  --apply          write the timestamp CFBundleVersion into the main app and
+                   NotificationService Info.plist files, keeping each whole
+                   original file for --restore
+  --restore        copy each whole original Info.plist back (byte-identical to
+                   the committed file) and drop the backups
   --raw            print only the number, for the host display string
-  --plist <path>   Info.plist to patch instead of the default path
+  --plist <path>   patch only this Info.plist instead of the default dual
+                   app + NotificationService targets
 
 Exit codes: 0 success, 1 failure, 2 bad arguments, 3 --restore found no backup.
 EOF
@@ -89,7 +91,8 @@ EOF
 apply=0
 restore=0
 raw=0
-plist="$DEFAULT_PLIST"
+custom_plist=0
+plist=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) apply=1 ;;
@@ -98,6 +101,7 @@ while [ $# -gt 0 ]; do
     --plist)
       [ $# -ge 2 ] || { echo "error: --plist requires a path" >&2; exit 2; }
       plist="$2"
+      custom_plist=1
       shift
       ;;
     -h|--help) usage; exit 0 ;;
@@ -111,27 +115,46 @@ if [ "$apply" -eq 1 ] && [ "$restore" -eq 1 ]; then
   exit 2
 fi
 
-# A relative --plist must resolve the same backup from any working directory.
-plist_dir="$(dirname "$plist")"
-if [ -d "$plist_dir" ]; then
-  plist="$(cd "$plist_dir" && pwd)/$(basename "$plist")"
+plists=()
+if [ "$custom_plist" -eq 1 ]; then
+  plists+=("$plist")
+else
+  plists+=("$DEFAULT_PLIST" "$DEFAULT_EXTENSION_PLIST")
 fi
+normalized_plists=()
+for target in "${plists[@]}"; do
+  target_dir="$(dirname "$target")"
+  if [ -d "$target_dir" ]; then
+    target="$(cd "$target_dir" && pwd)/$(basename "$target")"
+  fi
+  normalized_plists+=("$target")
+done
+plists=("${normalized_plists[@]}")
 
-# Backup lives outside the repository so `git status` stays clean (# keyed by
-# the plist path so several checkouts do not collide).
-backup_key="$(printf '%s' "$plist" | /usr/bin/shasum -a 256 | cut -c1-16)"
-backup="${TMPDIR:-/tmp}/keel-ios-cfbundleversion.$backup_key.orig"
+# Backups live outside the repository so `git status` stays clean (keyed by
+# each plist path so several checkouts/targets do not collide).
+backup_path_for() {
+  local target="$1" key
+  key="$(printf '%s' "$target" | /usr/bin/shasum -a 256 | cut -c1-16)"
+  printf '%s\n' "${TMPDIR:-/tmp}/keel-ios-cfbundleversion.$key.orig"
+}
 
 read_version() {
   /usr/bin/plutil -extract CFBundleVersion raw "$1" 2>/dev/null
 }
 
+read_short_version() {
+  /usr/bin/plutil -extract CFBundleShortVersionString raw "$1" 2>/dev/null
+}
+
 # Write the backup atomically (temp file in the same directory, then rename)
 # so an interrupted copy never leaves a truncated backup for --restore.
 write_backup() {
-  local src="$1" tmp="${backup}.tmp.$$"
+  local src="$1"
+  local dest="$2"
+  local tmp="${dest}.tmp.$$"
   cp -p "$src" "$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f "$tmp" "$backup" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
 }
 
 write_version() {
@@ -149,44 +172,61 @@ write_version() {
 }
 
 if [ "$restore" -eq 1 ]; then
-  # Exit 3 means "nothing to restore": there is no backup, either because
-  # nothing was ever injected or because a previous --restore already cleaned
-  # it up. Manual callers still see a non-zero status; ios-archive.sh treats 3
-  # as benign only when its own --apply never succeeded.
-  [ -f "$backup" ] || {
-    echo "error: no backup for $plist at $backup (exit 3: nothing was injected or it was already restored);" >&2
-    echo "the tracked value is in git — restore it with:" >&2
-    echo "  git -C $(dirname "$plist") checkout -- $(basename "$plist")" >&2
-    exit 3
-  }
-  original="$(read_version "$backup")" || original=""
-  [ -n "$original" ] || {
-    echo "error: backup $backup has no readable CFBundleVersion; refusing to restore" >&2
-    exit 1
-  }
-  # The copy replaces the injected file wholesale, so the working tree returns
-  # to the committed bytes; a file already identical only needs the cleanup.
-  if ! cmp -s "$backup" "$plist"; then
-    cp "$backup" "$plist" || {
-      echo "error: cannot copy $backup over $plist" >&2
+  # Exit 3 means "nothing to restore": there is no backup for any target,
+  # either because nothing was ever injected or because a previous --restore
+  # already cleaned it up. A partial restore exits 1 fail-closed.
+  restored_count=0
+  missing_count=0
+  first_original=""
+  for target in "${plists[@]}"; do
+    backup="$(backup_path_for "$target")"
+    if [ ! -f "$backup" ]; then
+      echo "error: no backup for $target at $backup (exit 3: nothing was injected or it was already restored);" >&2
+      echo "the tracked value is in git — restore it with:" >&2
+      echo "  git -C $(dirname "$target") checkout -- $(basename "$target")" >&2
+      missing_count=$((missing_count + 1))
+      continue
+    fi
+    original="$(read_version "$backup")" || original=""
+    [ -n "$original" ] || {
+      echo "error: backup $backup has no readable CFBundleVersion; refusing to restore" >&2
       exit 1
     }
-  fi
-  /usr/bin/plutil -lint "$plist" >/dev/null || {
-    echo "error: $plist is not a valid property list after restoring" >&2
+    # The copy replaces the injected file wholesale, so the working tree returns
+    # to the committed bytes; a file already identical only needs the cleanup.
+    if ! cmp -s "$backup" "$target"; then
+      cp "$backup" "$target" || {
+        echo "error: cannot copy $backup over $target" >&2
+        exit 1
+      }
+    fi
+    /usr/bin/plutil -lint "$target" >/dev/null || {
+      echo "error: $target is not a valid property list after restoring" >&2
+      exit 1
+    }
+    written="$(read_version "$target")" || written=""
+    if [ "$written" != "$original" ]; then
+      echo "error: CFBundleVersion read-back mismatch after restoring $target (expected $original, read ${written:-<missing>}); backup kept at $backup" >&2
+      exit 1
+    fi
+    rm -f "$backup"
+    echo "keel-ios: restored CFBundleVersion=$original in $target" >&2
+    if [ -z "$first_original" ]; then
+      first_original="$original"
+    fi
+    restored_count=$((restored_count + 1))
+  done
+  if [ "$missing_count" -gt 0 ]; then
+    if [ "$restored_count" -eq 0 ]; then
+      exit 3
+    fi
+    echo "error: restored $restored_count target(s) but $missing_count backup(s) were missing; refusing to report success" >&2
     exit 1
-  }
-  written="$(read_version "$plist")" || written=""
-  if [ "$written" != "$original" ]; then
-    echo "error: CFBundleVersion read-back mismatch after restoring $plist (expected $original, read ${written:-<missing>}); backup kept at $backup" >&2
-    exit 1
   fi
-  rm -f "$backup"
-  echo "keel-ios: restored CFBundleVersion=$original in $plist" >&2
   if [ "$raw" -eq 1 ]; then
-    printf '%s\n' "$original"
+    printf '%s\n' "$first_original"
   else
-    printf 'CFBundleVersion=%s\n' "$original"
+    printf 'CFBundleVersion=%s\n' "$first_original"
   fi
   exit 0
 fi
@@ -204,45 +244,77 @@ if [ "$((10#$version))" -gt 4294967295 ]; then
 fi
 
 if [ "$apply" -eq 1 ]; then
-  [ -f "$plist" ] || {
-    echo "error: Info.plist not found: $plist (run tauri ios init first)" >&2
-    exit 1
-  }
-  # Keep the whole pre-build file (plutil re-serializes on every write, so a
-  # value-only backup would not restore the committed bytes). A 10-digit
-  # CFBundleVersion is this script's timestamp, so an existing backup is kept
-  # (the previous injection is still pending a --restore). Anything else means
-  # the file was regenerated or restored underneath us: refresh the backup to
-  # the current file, which is what "snapshot before injection" means.
-  if [ -f "$backup" ]; then
-    current="$(read_version "$plist")" || current=""
+  expected_short_set=0
+  expected_short=""
+  # Read-only preflight for every target before creating any backup or
+  # writing any plist: a missing plist, unreadable version, or short-version
+  # mismatch must not leave a one-sided backup behind.
+  for target in "${plists[@]}"; do
+    [ -f "$target" ] || {
+      echo "error: Info.plist not found: $target (run tauri ios init first)" >&2
+      exit 1
+    }
+    current="$(read_version "$target")" || current=""
     [ -n "$current" ] || {
-      echo "error: $plist has no readable CFBundleVersion; refusing to inject" >&2
+      echo "error: $target has no readable CFBundleVersion; refusing to inject" >&2
       exit 1
     }
-    case "$current" in
-      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
-      *)
-        echo "keel-ios: current CFBundleVersion=$current is not a timestamp; refreshing the backup to this file" >&2
-        write_backup "$plist" || {
-          echo "error: cannot refresh the backup at $backup" >&2
-          exit 1
-        }
-        ;;
-    esac
-  else
-    original="$(read_version "$plist")" || original=""
-    [ -n "$original" ] || {
-      echo "error: $plist has no readable CFBundleVersion to back up" >&2
+    short="$(read_short_version "$target")" || short=""
+    [ -n "$short" ] || {
+      echo "error: $target has no readable CFBundleShortVersionString" >&2
       exit 1
     }
-    write_backup "$plist" || {
-      echo "error: cannot write the backup at $backup" >&2
+    if [ "$expected_short_set" -eq 0 ]; then
+      expected_short="$short"
+      expected_short_set=1
+    elif [ "$short" != "$expected_short" ]; then
+      echo "error: CFBundleShortVersionString mismatch: $target has $short, expected $expected_short" >&2
       exit 1
-    }
-  fi
-  write_version "$plist" "$version"
-  echo "keel-ios: injected CFBundleVersion=$version into $plist (original in $backup; run --restore after the build)" >&2
+    fi
+  done
+
+  # All targets passed validation; snapshot every target before writing.
+  created_backups=()
+  for target in "${plists[@]}"; do
+    current="$(read_version "$target")" || current=""
+    backup="$(backup_path_for "$target")"
+    # Keep the whole pre-build file (plutil re-serializes on every write, so a
+    # value-only backup would not restore the committed bytes). A 10-digit
+    # CFBundleVersion is this script's timestamp, so an existing backup is kept
+    # (the previous injection is still pending a --restore). Anything else means
+    # the file was regenerated or restored underneath us: refresh the backup to
+    # the current file, which is what "snapshot before injection" means.
+    if [ -f "$backup" ]; then
+      case "$current" in
+        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+        *)
+          echo "keel-ios: current CFBundleVersion=$current is not a timestamp; refreshing the backup to this file" >&2
+          if ! write_backup "$target" "$backup"; then
+            for created in ${created_backups[@]+"${created_backups[@]}"}; do
+              rm -f "$created"
+            done
+            echo "error: cannot refresh the backup at $backup" >&2
+            exit 1
+          fi
+          ;;
+      esac
+    else
+      if ! write_backup "$target" "$backup"; then
+        for created in ${created_backups[@]+"${created_backups[@]}"}; do
+          rm -f "$created"
+        done
+        echo "error: cannot write the backup at $backup" >&2
+        exit 1
+      fi
+      created_backups+=("$backup")
+    fi
+  done
+
+  for target in "${plists[@]}"; do
+    write_version "$target" "$version"
+    backup="$(backup_path_for "$target")"
+    echo "keel-ios: injected CFBundleVersion=$version into $target (original in $backup; run --restore after the build)" >&2
+  done
 fi
 
 if [ "$raw" -eq 1 ]; then

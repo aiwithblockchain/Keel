@@ -281,13 +281,10 @@ describe("POST /v1/messages", () => {
     expect(counter?.next_seq).toBe(2);
   });
 
-  it("returns the original result for a duplicate id even after the pair is blocked", async () => {
+  it("returns 403 blocked for a duplicate id while the pair is blocked", async () => {
     const session = await login();
     const envelope = buildEnvelope();
-    const first = (await (await send(session.accessToken, envelope)).json()) as {
-      serverSeq: number;
-      receivedAt: number;
-    };
+    expect((await send(session.accessToken, envelope)).status).toBe(202);
 
     await env.DB.prepare(
       "INSERT INTO blocks (blocker, blocked, blocked_at) VALUES (?, ?, ?)",
@@ -296,13 +293,10 @@ describe("POST /v1/messages", () => {
       .run();
 
     const replay = await send(session.accessToken, envelope);
-    expect(replay.status).toBe(202);
-    const body = (await replay.json()) as {
-      serverSeq: number;
-      receivedAt: number;
-    };
-    expect(body.serverSeq).toBe(first.serverSeq);
-    expect(body.receivedAt).toBe(first.receivedAt);
+    expect(replay.status).toBe(403);
+    expect(
+      (await replay.json() as { error: { code: string } }).error.code,
+    ).toBe("blocked");
   });
 
   it("rejects one of two concurrent sends that reuse an id for different recipients", async () => {
@@ -752,8 +746,8 @@ describe("POST /v1/messages", () => {
     ).toBe(MAX_SERVER_SEQ + 1);
   });
 
-  it("applies the cooldown guard only to the previously blocked sender", async () => {
-    // 无已接受关系，走请求路径，冷却守卫生效。
+  it("ignores legacy cooldown_until on an unblocked row for both directions", async () => {
+    // 冷却列已废弃：即使历史行残留未来的 cooldown_until，双方均可发送。
     await env.DB.prepare("DELETE FROM requests").run();
     const now = Date.now();
     await env.DB.prepare(
@@ -761,7 +755,11 @@ describe("POST /v1/messages", () => {
     )
       .bind(ADDRESS)
       .run();
-    // blocker = RECIPIENT、blocked = ADDRESS：冷却只约束 ADDRESS → RECIPIENT。
+    await env.DB.prepare(
+      "INSERT INTO seq_counters (address, next_seq) VALUES (?, 1)",
+    )
+      .bind(RECIPIENT)
+      .run();
     await env.DB.prepare(
       `INSERT INTO blocks (blocker, blocked, blocked_at, unblocked_at, cooldown_until)
        VALUES (?, ?, ?, ?, ?)`,
@@ -784,16 +782,19 @@ describe("POST /v1/messages", () => {
       });
 
     const blockedParty = await build(ADDRESS, RECIPIENT).run();
-    expect(blockedParty.meta.changes).toBe(0);
+    expect(blockedParty.meta.changes).toBe(1);
 
+    // RECIPIENT → ADDRESS 已有待处理请求（前一条），因此走已接受路径或不同对测试。
+    await env.DB.prepare("DELETE FROM requests").run();
     const unblocker = await build(RECIPIENT, ADDRESS).run();
     expect(unblocker.meta.changes).toBe(1);
   });
 
-  it("allows a previously blocked sender to reply in an accepted session during cooldown", async () => {
-    // RECIPIENT 拉黑 ADDRESS 后解除（ADDRESS 仍在 24h 冷却期），随后关系已 accepted：
-    // 已接受会话内 ADDRESS 的回复不受冷却限制，重复同一 id 仍幂等。
+  it("allows a previously blocked sender to send after unblock (legacy cooldown ignored)", async () => {
+    // RECIPIENT 拉黑 ADDRESS 后解除（历史行残留冷却期），无 active block：
+    // ADDRESS 立即可以发起新请求，重复同一 id 仍幂等。
     const session = await login();
+    await env.DB.prepare("DELETE FROM requests").run();
     const now = Date.now();
     await env.DB.prepare(
       `INSERT INTO blocks (blocker, blocked, blocked_at, unblocked_at, cooldown_until)
@@ -827,8 +828,8 @@ describe("POST /v1/messages", () => {
     expect(count?.count).toBe(1);
   });
 
-  it("rejects a previously blocked sender's new request during cooldown", async () => {
-    // 无已接受关系（unblock 已重置关系）：冷却期内 ADDRESS → RECIPIENT 仍 403 且不落库。
+  it("creates a new request after unblock with no cooldown", async () => {
+    // 解除后原 pending 不复活，立即可以发起新的首条请求。
     const session = await login();
     await env.DB.prepare("DELETE FROM requests").run();
     const now = Date.now();
@@ -839,16 +840,23 @@ describe("POST /v1/messages", () => {
       .bind(RECIPIENT, ADDRESS, now - 2_000, now - 1_000, now + 60_000)
       .run();
 
-    const response = await send(session.accessToken, buildEnvelope());
-    expect(response.status).toBe(403);
+    const envelope = buildEnvelope();
+    const response = await send(session.accessToken, envelope);
+    expect(response.status).toBe(202);
     const count = await env.DB.prepare(
       "SELECT COUNT(*) AS count FROM messages",
     ).first<{ count: number }>();
-    expect(count?.count).toBe(0);
+    expect(count?.count).toBe(1);
+    const request = await env.DB.prepare(
+      "SELECT state FROM requests WHERE from_address = ? AND to_address = ?",
+    )
+      .bind(ADDRESS, RECIPIENT)
+      .first<{ state: string }>();
+    expect(request?.state).toBe("requested");
   });
 
   it("still rejects an accepted-session message while an active block exists", async () => {
-    // 已接受关系不能绕过未解除的拉黑：blocked 始终 403。
+    // 已接受关系不能绕过未解除的拉黑：active block 返回 403 blocked。
     const session = await login();
     await env.DB.prepare(
       "INSERT INTO blocks (blocker, blocked, blocked_at) VALUES (?, ?, ?)",
@@ -858,6 +866,9 @@ describe("POST /v1/messages", () => {
 
     const response = await send(session.accessToken, buildEnvelope());
     expect(response.status).toBe(403);
+    expect(
+      (await response.json() as { error: { code: string } }).error.code,
+    ).toBe("blocked");
     const count = await env.DB.prepare(
       "SELECT COUNT(*) AS count FROM messages",
     ).first<{ count: number }>();
@@ -953,8 +964,13 @@ describe("POST /v1/messages", () => {
         post(`/v1/block/${peer}`, {}, session.accessToken),
       ]);
       expect(blocked.status).toBe(200);
-      // 先送后拉黑 → 202（消息被 block 批清理）；先拉黑后送 → 403。
+      // 先送后拉黑 → 202（消息被 block 批清理）；先拉黑后送 → 403 blocked。
       expect([202, 403]).toContain(sent.status);
+      if (sent.status === 403) {
+        expect(
+          (await sent.json() as { error: { code: string } }).error.code,
+        ).toBe("blocked");
+      }
 
       const messages = await env.DB.prepare(
         "SELECT COUNT(*) AS count FROM messages WHERE sender = ? AND recipient = ?",

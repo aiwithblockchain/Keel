@@ -27,7 +27,8 @@ use keel_contracts::media::{
     MediaUploadRequest, MediaUploadResponse,
 };
 use keel_contracts::messaging::{
-    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
+    BlockListRequest, BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress,
+    ContactNoteSetRequest,
     ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
     DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
@@ -3190,9 +3191,12 @@ impl CoreState {
         service.block_remove(request).await
     }
 
-    pub async fn block_list(&self) -> Result<BlockListResponse, CommandError> {
+    pub async fn block_list(
+        &self,
+        request: Option<BlockListRequest>,
+    ) -> Result<BlockListResponse, CommandError> {
         let service = self.inner.messaging()?;
-        service.block_list().await
+        service.block_list(request.unwrap_or_default()).await
     }
 
     /// This device's own profile. Synchronous DB read on the blocking pool.
@@ -8469,7 +8473,7 @@ mod tests {
     #[cfg(not(target_os = "android"))]
     use keel_session::messaging::tokens::MemoryTokenStore;
     use keel_session::messaging::tokens::TokenError;
-    use keel_session::messaging::transport::{HttpResponse, HttpTransport, MockHttp};
+    use keel_session::messaging::transport::{HttpMethod, HttpResponse, HttpTransport, MockHttp};
     use keel_session::messaging::ws::conn::{WsConnection, WsConnector, WsEvent, WsFuture};
     use keel_session::messaging::MessagingService;
     use zeroize::Zeroizing;
@@ -15057,6 +15061,73 @@ mod tests {
                 .await
                 .expect_err("offline");
             assert_eq!(error.code, ErrorCode::Network);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn block_list_forwards_optional_request_and_local_only() {
+        tauri::async_runtime::block_on(async {
+            let (state, dir) = relations_sync_core("block-list-shell");
+            let (http, _address) = mock_relations_service(&state.inner).await;
+            let peer = test_peer_address(0x2B);
+            let snapshot =
+                format!("{{\"blocks\":[{{\"address\":\"{peer}\",\"blockedAt\":111}}]}}");
+            let expected = vec![BlockedAddress {
+                address: peer,
+                blocked_at: 111,
+            }];
+            let before = http.requests().len();
+
+            for request in [
+                None,
+                Some(BlockListRequest::default()),
+                Some(BlockListRequest {
+                    local_only: Some(false),
+                }),
+            ] {
+                http.push(200, snapshot.clone().into_bytes());
+                http.push(200, b"{\"relations\":[]}".to_vec());
+                http.push(200, snapshot.clone().into_bytes());
+                let start = http.requests().len();
+                let response = state.block_list(request).await.expect("network list");
+                assert_eq!(response.blocks, expected);
+                let requests = http.requests();
+                assert_eq!(requests.len(), start + 3);
+                assert_eq!(requests[start].method, HttpMethod::Get);
+                assert!(
+                    requests[start].url.ends_with("/v1/block"),
+                    "default block_list must sync with /v1/block: {}",
+                    requests[start].url
+                );
+                assert_eq!(requests[start + 1].method, HttpMethod::Get);
+                assert!(
+                    requests[start + 1].url.ends_with("/v1/relations"),
+                    "marker resolution must fetch relations after the pre-sync snapshot: {}",
+                    requests[start + 1].url
+                );
+                assert_eq!(requests[start + 2].method, HttpMethod::Get);
+                assert!(
+                    requests[start + 2].url.ends_with("/v1/block"),
+                    "marker resolution must re-fetch the block snapshot: {}",
+                    requests[start + 2].url
+                );
+            }
+            assert_eq!(http.requests().len(), before + 9);
+
+            let after_network = http.requests().len();
+            let local = state
+                .block_list(Some(BlockListRequest {
+                    local_only: Some(true),
+                }))
+                .await
+                .expect("local list");
+            assert_eq!(local.blocks, expected);
+            assert_eq!(
+                http.requests().len(),
+                after_network,
+                "localOnly must not touch the network"
+            );
             let _ = std::fs::remove_dir_all(&dir);
         });
     }

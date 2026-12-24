@@ -384,7 +384,7 @@ test("the report sheet offers to block only after the report is accepted", () =>
 
 test("the chats list filters blocked peers as an idempotent guard", () => {
   const chatsList = source("../src/ChatsScreen.tsx");
-  assert.match(chatsList, /core\.blockList\(\)/);
+  assert.match(chatsList, /core\.blockList\(\{ localOnly: true \}\)/);
   assert.match(chatsList, /new Set\(/);
   assert.match(chatsList, /row\.address\.toLowerCase\(\)/);
 });

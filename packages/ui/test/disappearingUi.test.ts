@@ -212,7 +212,7 @@ test("chat metadata reads re-check the lock gate before setting state", () => {
   const block = chat.slice(blockStart, blockEnd);
   const blockGate = block.indexOf("if (!vaultInteractiveRef.current)");
   const blockEpoch = block.indexOf("const lockEpoch = lockEpochRef.current;");
-  const blockCall = block.indexOf("core\n      .blockList()");
+  const blockCall = block.indexOf(".blockList({ localOnly: true })");
   assert.ok(blockGate >= 0 && blockEpoch > blockGate && blockCall > blockEpoch);
   guarded(block, "setPeerBlocked(");
 

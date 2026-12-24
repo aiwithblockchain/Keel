@@ -15,10 +15,10 @@
  * `next_seq` → `changes()=1` 时递增（钳制 ≤ 2^53-1）→ 读回胜者行；重复请求返回同一
  * `serverSeq`/`receivedAt`，同 id 换 `to` → 409 `conflict`。
  *
- * 关系与配额（冻结稿 §3/§2.4.4）：
- * - 被拉黑（任一方向）→ 403 通用文案；解除拉黑后的 24h 冷却只约束被拉黑方
- *   （blocked → blocker）在未建立已接受关系时「再次发起请求」；已接受会话内的
- *   回复不受冷却限制；解除方主动发消息不受限；
+ * 关系与配额（v13，2026-12-24）：
+ * - 任一方向 active block → 403 `blocked`（新 id 在收件人存在性后、收件人入站限流与请求配额前；
+ *   已有 (from,id) 同 recipient 命中在 202/终态返回前补查；recipient 不一致仍 409）；
+ * - 无解除冷却；解除后立即恢复（accepted 保留或按首条请求重新发起）；
  * - 未建立已接受关系 → 该条按「消息请求」处理：只允许 text、密文 ≤ 4 KiB、
  *   每对仅 1 条（SQL 级原子守卫），写入 `requests`（同一批完成，消息进请求队列）；
  *   同对已有待处理请求 → 429 `rate_limited`；
@@ -53,6 +53,7 @@ import {
 import type { Env } from "./config";
 import { base64UrlDecode, base64UrlEncode } from "./encoding";
 import {
+  blocked,
   conflict,
   forbidden,
   invalidRequest,
@@ -75,6 +76,7 @@ import { deliverGenericPush } from "./push-delivery";
 import { requireMediaMembership } from "./media";
 import { sha256Hex } from "./tokens";
 import {
+  assertPairNotBlocked,
   evaluateSendGate,
   requestExpiresAt,
   requestInsertStatement,
@@ -267,7 +269,7 @@ export interface MessageInsert {
   envelope: Uint8Array;
   /** 外层信封原始字节 sha256（小写 hex）；缺省时落 NULL（仅测试直调可能省略）。 */
   envelopeSha256?: string;
-  /** 未建立已接受关系时走请求路径，批内额外守卫冷却与请求唯一性。 */
+  /** 未建立已接受关系时走请求路径，批内额外守卫请求唯一性。 */
   requestPath: boolean;
   now: number;
 }
@@ -275,9 +277,9 @@ export interface MessageInsert {
 /**
  * 消息插入（含 SQL 级关系守卫）。
  *
- * 门禁是批前读；为避免「块提交后入批的发送仍落库」，插入语句本身复查：
+ * 门禁是批前读；为避免「block 提交后入批的发送仍落库」，插入语句本身复查：
  * - 任一方向 active block → 0 行；
- * - 请求路径：解除冷却中、已有待处理请求、已有已接受关系 → 0 行。
+ * - 请求路径：已有待处理请求、已有已接受关系 → 0 行（无解除冷却守卫）。
  *
  * `changes()` 由调用方用于决定 403/500 与计数器递增。
  */
@@ -314,16 +316,6 @@ export function messageInsertStatement(
   ];
 
   if (input.requestPath) {
-    conditions.push(
-      `NOT EXISTS (
-         SELECT 1 FROM blocks b
-          WHERE b.blocker = ? AND b.blocked = ?
-            AND b.unblocked_at IS NOT NULL AND b.cooldown_until > ?
-       )`,
-    );
-    // 冷却只约束「被拉黑/被拒绝方」：blocker = 收件人、blocked = 发件人。
-    guards.push(input.recipient, input.sender, input.now);
-
     conditions.push(
       `NOT EXISTS (
          SELECT 1 FROM requests r
@@ -409,24 +401,6 @@ async function hasActiveBlock(
       LIMIT 1`,
   )
     .bind(sender, recipient, recipient, sender)
-    .first<{ found: number }>();
-  return row !== null;
-}
-
-async function hasCooldown(
-  env: Env,
-  sender: string,
-  recipient: string,
-  now: number,
-): Promise<boolean> {
-  // 冷却是非对称的：只有被拉黑方（sender）在解除后 24h 内被限制向解除方发起请求。
-  const row = await env.DB.prepare(
-    `SELECT 1 AS found FROM blocks
-      WHERE blocker = ? AND blocked = ?
-        AND unblocked_at IS NOT NULL AND cooldown_until > ?
-      LIMIT 1`,
-  )
-    .bind(recipient, sender, now)
     .first<{ found: number }>();
   return row !== null;
 }
@@ -707,6 +681,9 @@ export async function handleSendMessage(
     if (existing.recipient !== header.to) {
       throw conflict("Message id already used for another recipient");
     }
+    // v13：同 recipient 命中原本可返回 202 的分支，在返回前补双向 active block 检查；
+    // 无 block 时完全沿用原响应，不重校验会员/媒体/限流/存在性、不新增配额消耗。
+    await assertPairNotBlocked(env, auth.address, header.to);
     return jsonResponse(
       {
         id: header.id,
@@ -745,7 +722,7 @@ export async function handleSendMessage(
     RATE_LIMIT_DAY_WINDOW_MS,
   );
 
-  // 冻结稿 §1：关系与存在性失败一律 403 通用文案，不区分原因。
+  // v13：收件人不存在 → 403 forbidden（不探测地址）；已注册后的双向 active block 由第 7 步返回 403 blocked。
   const recipient = await env.DB.prepare(
     "SELECT 1 AS found FROM accounts WHERE address = ?",
   )
@@ -756,6 +733,10 @@ export async function handleSendMessage(
     throw forbidden();
   }
 
+  // v13 第 7 步：存在性之后、收件人入站限流与关系门禁/请求配额之前检查 active block。
+  // 正常命中在此直接 403 blocked，不进入第 8 步（不消耗收件人入站桶）。
+  await assertPairNotBlocked(env, auth.address, header.to);
+
   // 收件箱入站限流只对存在的账号分桶。
   await enforceRateLimit(
     env,
@@ -765,13 +746,9 @@ export async function handleSendMessage(
     RATE_LIMIT_MINUTE_WINDOW_MS,
   );
 
-  // 关系门禁（冻结稿 §2.4.4）：拉黑（任一方向）→ 403；解除拉黑后的 24h 冷却只约束
-  // 被拉黑方在未接受关系下「再次发起请求」，已接受会话内的回复不受冷却限制。
+  // 关系门禁：accepted / pending；无冷却。block 已在第 7 步检查，批内竞态由插入守卫复查。
   const gate = await evaluateSendGate(env, auth.address, header.to, now);
   const requestPath = !gate.accepted;
-  if (gate.blocked || (gate.cooldown && requestPath)) {
-    throw forbidden();
-  }
   if (requestPath) {
     // 媒体只能在已接受会话发送（契约 §6.2.3）：已有 pending → 429，否则通用 403。
     if (mediaMessage) {
@@ -1010,12 +987,9 @@ export async function handleSendMessage(
     if (reread !== null) {
       row = reread;
     } else {
-      // 拉黑优先：同一对同时被拉黑且有待处理请求时一律 403。
+      // active block 优先：同一对同时被拉黑且有待处理请求时一律 403 blocked。
       if (await hasActiveBlock(env, auth.address, header.to)) {
-        throw forbidden();
-      }
-      if (requestPath && (await hasCooldown(env, auth.address, header.to, now))) {
-        throw forbidden();
+        throw blocked();
       }
       if (requestPath) {
         if (await pairAccepted(env, auth.address, header.to)) {
@@ -1048,12 +1022,19 @@ export async function handleSendMessage(
       claimChanges = claimCount > 0 ? sumClaimChanges(retried) : 0;
       row = retried[selectIndex]?.results?.[0] as InsertedRow | undefined;
       if (row === undefined) {
+        if (await hasActiveBlock(env, auth.address, header.to)) {
+          throw blocked();
+        }
         throw new Error("message insert produced no row");
       }
     }
   }
   if (row.recipient !== header.to) {
     throw conflict("Message id already used for another recipient");
+  }
+  if (!inserted) {
+    // 并发同 (from,id) 命中的败方/终态重放：同 recipient 返回 202 前补 active block 检查。
+    await assertPairNotBlocked(env, auth.address, header.to);
   }
 
   // 媒体认领必须与消息插入一致：要么全部认领，要么全部不认领；不一致失败关闭。

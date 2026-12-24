@@ -72,6 +72,7 @@ describe("error code table matches the frozen contract (S0a §2)", () => {
     "invalid_request",
     "unauthorized",
     "forbidden",
+    "blocked",
     "membership_required",
     "not_found",
     "method_not_allowed",

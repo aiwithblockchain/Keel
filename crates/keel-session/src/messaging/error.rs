@@ -96,6 +96,7 @@ fn code_error(code: &str) -> ErrorCode {
         "invalid_request" | "method_not_allowed" | "payload_too_large" => ErrorCode::InvalidInput,
         "unauthorized" => ErrorCode::AuthFailed,
         "forbidden" => ErrorCode::Forbidden,
+        "blocked" => ErrorCode::Blocked,
         "membership_required" => ErrorCode::MembershipRequired,
         "invalid_transaction" => ErrorCode::InvalidInput,
         "membership_conflict" => ErrorCode::MembershipConflict,
@@ -186,6 +187,19 @@ mod tests {
         assert_eq!(
             mapped(TransportError::server(403, Some("forbidden"), None)).code,
             ErrorCode::Forbidden
+        );
+        assert_eq!(
+            mapped(TransportError::server(403, Some("blocked"), None)).code,
+            ErrorCode::Blocked
+        );
+        assert_eq!(
+            mapped(TransportError::server(403, None, None)).code,
+            ErrorCode::Forbidden,
+            "a bare 403 never guesses blocked"
+        );
+        assert_eq!(
+            mapped(TransportError::server(403, Some("mystery"), None)).code,
+            ErrorCode::Internal
         );
         assert_eq!(
             mapped(TransportError::server(

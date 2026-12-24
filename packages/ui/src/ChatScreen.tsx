@@ -83,6 +83,14 @@ import { historyAfterRefresh, locateOutcome, messageDomId } from "./messageLocat
 import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.ts";
 import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
+import {
+  blockedFailedAttemptKeys,
+  blockedSendNotice,
+  blockedSendNoticeText,
+  clearBlockedSuppression,
+  retryResultText,
+} from "./blockedSend.ts";
+import { normalizePeerAddress } from "./newChatFlow.ts";
 import { mediaFailureCopy, visibleThreadMessages } from "./outbox.ts";
 import {
   MediaSession,
@@ -126,7 +134,7 @@ import {
   subscribeOutboxMembership,
   withDraftGate,
 } from "./sharedQueue.ts";
-import type { OutboxItem } from "./sendQueue.ts";
+import type { OutboxItem, RetryResult } from "./sendQueue.ts";
 import { submitTextToQueue } from "./sendQueue.ts";
 import { networkProbeFor } from "./connection.ts";
 import type { VaultCoreClient } from "./types.ts";
@@ -341,6 +349,17 @@ export function ChatScreen({
   const [errorCode, setErrorCode] = useState("");
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
+  /** Latest retry action failed with the authoritative BLOCKED code. */
+  const [blockedTransient, setBlockedTransient] = useState(false);
+  // Snapshot of attempts suppressed after a local unblock; U-B passes it to
+  // blockedSendNotice. New send/retry actions and conversation switches clear
+  // it; draft edits never do.
+  const suppressedBlockedKeysRef = useRef<ReadonlySet<string>>(new Set());
+  const blockStateSeqRef = useRef(0);
+  function clearBlockedAlertSuppression(): void {
+    suppressedBlockedKeysRef.current = clearBlockedSuppression();
+    setBlockedTransient(false);
+  }
   const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
   const retryingRef = useRef(new Set<string>());
   const [outboxRetrying, setOutboxRetrying] = useState<ReadonlySet<string>>(
@@ -853,6 +872,8 @@ export function ChatScreen({
   // through the ref so the callback never captures a stale loadInitial.
   useEffect(() => {
     setOutboxItems(outboxQueue.itemsFor(address));
+    clearBlockedAlertSuppression();
+    setSendError("");
     const stops = [
       subscribeOutboxItems(address, (items) => {
         if (mounted.current) {
@@ -1114,6 +1135,8 @@ export function ChatScreen({
       setSendError(t.chat.voiceSendFailed);
       return;
     }
+    clearBlockedAlertSuppression();
+    setSendError("");
     const item = outboxQueue.enqueueVoice({
       to: addressRef.current,
       path: clip.path,
@@ -1234,6 +1257,8 @@ export function ChatScreen({
       }
       stopVoicePreview();
       setHeldVoice(null);
+      clearBlockedAlertSuppression();
+      setSendError("");
       const item = outboxQueue.enqueueVoice({
         to: addressRef.current,
         path: clip.path,
@@ -1279,6 +1304,8 @@ export function ChatScreen({
     // The composer text is this image's caption; it only leaves the composer
     // once the image reached the queue.
     const caption = draft;
+    clearBlockedAlertSuppression();
+    setSendError("");
     const item = outboxQueue.enqueueImage({
       to: addressRef.current,
       path: image.path,
@@ -1325,6 +1352,9 @@ export function ChatScreen({
     if (!session) {
       return;
     }
+    // A new attach starts clean: the latest non-blocked error replaces any old
+    // one, and a successful send re-derives the blocked alert afterwards.
+    setSendError("");
     const pickImages = media?.pickImages;
     if (source === "camera" || typeof pickImages !== "function") {
       // Old shells and the camera keep the single-image flow.
@@ -1368,6 +1398,8 @@ export function ChatScreen({
       const caption = draft;
       let firstFailed = false;
       let dropped = 0;
+      clearBlockedAlertSuppression();
+      setSendError("");
       plan.images.forEach((image, index) => {
         const item = outboxQueue.enqueueImage({
           to: addressRef.current,
@@ -1550,8 +1582,10 @@ export function ChatScreen({
     messageReturnRef.current?.focus();
   }
 
-  // Whether this peer is already blocked decides which menu action shows. A
-  // missing blockList leaves it unknown; Block stays available (idempotent).
+  // Whether this peer is already blocked decides which menu action shows and
+  // which blocked-send copy to use. The offline local_blocks fact comes first
+  // (including protected items); network calibration only refines it, and a
+  // failed local read keeps the existing state instead of clearing it.
   // The header menu re-reads this on every open, so a report that also blocked
   // the peer cannot leave the menu showing a stale action.
   const refreshBlockState = useCallback((): Promise<void> => {
@@ -1562,21 +1596,45 @@ export function ChatScreen({
       return Promise.resolve();
     }
     const lockEpoch = lockEpochRef.current;
+    const seq = (blockStateSeqRef.current += 1);
+    const canonicalPeer = normalizePeerAddress(address);
+    const peerIsBlocked = (blocks: readonly { address: string }[]): boolean =>
+      blocks.some(
+        (row) => normalizePeerAddress(row.address) === canonicalPeer,
+      );
     return core
-      .blockList()
-      .then((list) => {
-        if (
-          !mounted.current ||
-          !vaultInteractiveRef.current ||
-          lockEpochRef.current !== lockEpoch
-        ) {
-          return;
-        }
-        const target = address.toLowerCase();
-        setPeerBlocked(
-          list.blocks.some((row) => row.address.toLowerCase() === target),
-        );
-      })
+      .blockList({ localOnly: true })
+      .then(
+        (list) => {
+          if (
+            !mounted.current ||
+            !vaultInteractiveRef.current ||
+            lockEpochRef.current !== lockEpoch ||
+            blockStateSeqRef.current !== seq
+          ) {
+            return;
+          }
+          setPeerBlocked(peerIsBlocked(list.blocks));
+          return core
+            .blockList()
+            .then((calibrated) => {
+              if (
+                !mounted.current ||
+                !vaultInteractiveRef.current ||
+                lockEpochRef.current !== lockEpoch ||
+                blockStateSeqRef.current !== seq
+              ) {
+                return;
+              }
+              setPeerBlocked(peerIsBlocked(calibrated.blocks));
+            })
+            .catch(() => undefined);
+        },
+        () => {
+          // Local fact unavailable: keep existing state (unknown falls back to
+          // the generic blocked sentence and never blocks sending).
+        },
+      )
       .catch(() => undefined);
   }, [core, address]);
 
@@ -1730,6 +1788,7 @@ export function ChatScreen({
   }
 
   function settlePeerBlocked(exitAfterReport: boolean): void {
+    blockStateSeqRef.current += 1;
     setRelation("blocked");
     setPeerBlocked(true);
     if (exitAfterReport) {
@@ -1764,6 +1823,47 @@ export function ChatScreen({
     }
   }
 
+  async function refreshAfterUnblock(): Promise<void> {
+    const lockEpoch = lockEpochRef.current;
+    const seq = (blockStateSeqRef.current += 1);
+    const [list, blocks] = await Promise.all([
+      core.conversationList().catch(() => null),
+      typeof core.blockList === "function"
+        ? core.blockList({ localOnly: true }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (
+      !mounted.current ||
+      !vaultInteractiveRef.current ||
+      lockEpochRef.current !== lockEpoch ||
+      blockStateSeqRef.current !== seq
+    ) {
+      return;
+    }
+    const canonicalPeer = normalizePeerAddress(address);
+    if (
+      blocks &&
+      blocks.blocks.some(
+        (row) => normalizePeerAddress(row.address) === canonicalPeer,
+      )
+    ) {
+      setPeerBlocked(true);
+      return;
+    }
+    const row = list?.conversations.find(
+      (conversation) =>
+        normalizePeerAddress(conversation.address) === canonicalPeer,
+    );
+    if (row) {
+      setRelation(row.relation);
+    } else {
+      setRelation((current) => (current === "blocked" ? "none" : current));
+    }
+    if (blocks) {
+      setPeerBlocked(false);
+    }
+  }
+
   async function unblockPeer(): Promise<void> {
     if (blockBusy || typeof core.blockRemove !== "function") {
       return;
@@ -1771,24 +1871,32 @@ export function ChatScreen({
     setBlockBusy(true);
     setBlockError("");
     try {
-      const response = await core.blockRemove({ address });
-      blockExitHandledRef.current = false;
-      setPeerBlocked(false);
-      // The server owns the cooldown; fall back to the 24-hour copy when it
-      // does not report one.
-      const until = response.cooldownUntil;
-      const now = Date.now();
-      if (typeof until === "number" && Number.isFinite(until) && until > now) {
-        setBlockToast(
-          t.blocked.unblockedHours(
-            Math.max(1, Math.ceil((until - now) / 3_600_000)),
-          ),
-        );
-      } else {
-        setBlockToast(t.blocked.unblocked);
+      await core.blockRemove({ address });
+      if (!mounted.current) {
+        return;
       }
+      blockStateSeqRef.current += 1;
+      blockExitHandledRef.current = false;
+      // Snapshot only after DELETE resolves: an action-time clear during the
+      // await must not be overwritten, and these old blocked-failed attempts
+      // stay short-only instead of re-deriving the alert after local unblock.
+      suppressedBlockedKeysRef.current = blockedFailedAttemptKeys({
+        messages: messagesRef.current,
+        outboxItems: outboxQueue.itemsFor(addressRef.current),
+      });
+      setBlockedTransient(false);
+      setPeerBlocked(false);
+      setRelation((current) => (current === "blocked" ? "none" : current));
+      // Unblocking takes effect immediately; DELETE success is the only path
+      // that clears the local block and shows the success toast.
+      setBlockToast(t.blocked.unblocked);
       closeHeaderMenu();
+      // Restore the effective relation and full two-way history explicitly
+      // rather than waiting only for a relation-updated event.
+      void refreshMessages();
+      void refreshAfterUnblock();
     } catch {
+      // A failed/protected cleanup keeps the block and the retryable error.
       setBlockError(t.blocked.actionFailed);
     } finally {
       setBlockBusy(false);
@@ -2757,9 +2865,13 @@ export function ChatScreen({
           return;
         }
         const lockEpoch = lockEpochRef.current;
+        const seq = (blockStateSeqRef.current += 1);
+        const canonicalPeer = normalizePeerAddress(address);
+        // Offline local_blocks is the authoritative effective-block fact
+        // (including protected items); a failed read keeps existing state.
         const blocks =
           typeof core.blockList === "function"
-            ? core.blockList().catch(() => null)
+            ? core.blockList({ localOnly: true }).catch(() => null)
             : Promise.resolve(null);
         void Promise.all([
           core.conversationList().catch(() => null),
@@ -2768,18 +2880,24 @@ export function ChatScreen({
           if (
             !mounted.current ||
             !vaultInteractiveRef.current ||
-            lockEpochRef.current !== lockEpoch
+            lockEpochRef.current !== lockEpoch ||
+            blockStateSeqRef.current !== seq
           ) {
             return;
           }
-          // A blocked peer disappears from conversationList, so the block
-          // list is authoritative for the blocked transition.
-          if (blockList && isBlockedAddress(blockList.blocks, address)) {
+          // A blocked peer disappears from conversationList, so the local
+          // block list is authoritative for the blocked transition.
+          if (
+            blockList &&
+            isBlockedAddress(blockList.blocks, canonicalPeer)
+          ) {
             settlePeerBlocked(reportTargetRef.current !== null);
+            void refreshMessages();
             return;
           }
           const row = list?.conversations.find(
-            (conversation) => conversation.address === address,
+            (conversation) =>
+              normalizePeerAddress(conversation.address) === canonicalPeer,
           );
           if (row) {
             setRelation(row.relation);
@@ -2788,6 +2906,7 @@ export function ChatScreen({
               setPeerBlocked(false);
             }
           }
+          void refreshMessages();
         });
       }),
       // Locks normally unmount the tab shell (cleanup stops playback); these
@@ -3097,9 +3216,39 @@ export function ChatScreen({
   }
 
   const effectiveRelation = peerBlocked === true ? "blocked" : relation;
+  const ownBlocked = effectiveRelation === "blocked";
   const notice = chatNoticeState(effectiveRelation, requestExpired);
   const locked = composerLocked(effectiveRelation, requestExpired);
   lockedRef.current = locked;
+  // Only this conversation's rows/items may derive its inline alert.
+  const canonicalPeer = normalizePeerAddress(address);
+  const alertMessages = messages.filter(
+    (message) => normalizePeerAddress(message.address) === canonicalPeer,
+  );
+  const alertOutboxItems = outboxItems.filter(
+    (item) => normalizePeerAddress(item.to) === canonicalPeer,
+  );
+  const mediaFlowFailure =
+    mediaFlow.phase === "failed" && mediaFlow.code !== "BLOCKED"
+      ? mediaFailureCopy(mediaFlow.code, t.chat.attachFailed, t.chat)
+      : "";
+  const mediaFlowBlocked =
+    mediaFlow.phase === "failed" && mediaFlow.code === "BLOCKED";
+  const genericAlert = sendError || mediaFlowFailure;
+  const blockedNotice = blockedSendNotice({
+    messages: alertMessages,
+    outboxItems: alertOutboxItems,
+    transientError:
+      genericAlert !== ""
+        ? genericAlert
+        : blockedTransient || mediaFlowBlocked
+          ? "BLOCKED"
+          : null,
+    ownBlocked,
+    suppressedBlockedKeys: suppressedBlockedKeysRef.current,
+  });
+  const blockedAlertText = blockedSendNoticeText(blockedNotice, t.chat);
+  const activeSendAlert = genericAlert || blockedAlertText || "";
   const draftState = composerTextState(textByteLength(draft));
   const overLimit = draftState === "over";
   // The composer styles members-only media with a dashed outline + brass dot;
@@ -3202,6 +3351,7 @@ export function ChatScreen({
       return;
     }
     textInFlight.current = true;
+    clearBlockedAlertSuppression();
     setSendError("");
     // The queue always exists; a failure to mint ids must keep the draft and
     // never silently drop the message.
@@ -3297,19 +3447,28 @@ export function ChatScreen({
     }
     retryingRef.current.add(id);
     setRetrying(new Set(retryingRef.current));
+    clearBlockedAlertSuppression();
     setSendError("");
     let failed = false;
+    let blockedFailure = false;
     try {
       try {
         const response = await core.messageRetry({ id });
         failed = response.status === "failed" || response.status === "expired";
-      } catch {
-        // Keep the row failed and show only the generic retry copy; never
-        // expose block or cooldown details.
+      } catch (failure) {
+        const code = (failure as Partial<CommandError> | null)?.code;
+        blockedFailure = code === "BLOCKED";
         failed = true;
       }
+      const result: RetryResult = blockedFailure
+        ? { ok: false, errorCode: "BLOCKED", waiting: false }
+        : failed
+          ? { ok: false, errorCode: "SEND_FAILED", waiting: false }
+          : { ok: true, errorCode: null, waiting: false };
+      const mapped = retryResultText(result, ownBlocked, t.chat);
       if (mounted.current) {
-        setSendError(failed ? t.chat.sendFailed : "");
+        setBlockedTransient(blockedFailure);
+        setSendError(blockedFailure ? "" : mapped ?? "");
       }
       await refreshMessages();
     } finally {
@@ -3330,12 +3489,17 @@ export function ChatScreen({
     }
     outboxRetryingRef.current.add(itemId);
     setOutboxRetrying(new Set(outboxRetryingRef.current));
+    clearBlockedAlertSuppression();
     setSendError("");
-    let ok = false;
+    let result: RetryResult = {
+      ok: false,
+      errorCode: "INTERNAL",
+      waiting: false,
+    };
     try {
-      ok = await outboxQueue.retry(itemId);
+      result = await outboxQueue.retry(itemId);
     } catch {
-      ok = false;
+      result = { ok: false, errorCode: "INTERNAL", waiting: false };
     } finally {
       outboxRetryingRef.current.delete(itemId);
       if (mounted.current) {
@@ -3344,7 +3508,14 @@ export function ChatScreen({
           next.delete(itemId);
           return next;
         });
-        setSendError(ok ? "" : t.chat.sendFailed);
+        const mapped = retryResultText(result, ownBlocked, t.chat);
+        if (result.errorCode === "BLOCKED") {
+          setSendError("");
+          setBlockedTransient(true);
+        } else {
+          setBlockedTransient(false);
+          setSendError(mapped ?? "");
+        }
       }
     }
   }
@@ -3411,7 +3582,13 @@ export function ChatScreen({
     setActive: registerActiveVoice,
     clearActive: clearActiveVoice,
   };
-  const shownMessages = visibleThreadMessages(outboxItems, messages);
+  // Active self-block hides inbound peer bubbles even if an older page had
+  // already loaded them; unblocking reloads the full two-way history.
+  const threadMessages =
+    effectiveRelation === "blocked"
+      ? messages.filter((message) => message.direction === "out")
+      : messages;
+  const shownMessages = visibleThreadMessages(outboxItems, threadMessages);
 
   return (
     <VoiceUiContext.Provider value={voiceUi}>
@@ -3934,9 +4111,13 @@ export function ChatScreen({
           </div>
         )}
 
-        {sendError ? (
-          <p className="lock-error chat-send-error" role="alert">
-            {sendError}
+        {activeSendAlert ? (
+          <p
+            className="lock-error chat-send-error"
+            role="alert"
+            aria-live="assertive"
+          >
+            {activeSendAlert}
           </p>
         ) : null}
 
@@ -3959,11 +4140,6 @@ export function ChatScreen({
                   void sessionRef.current?.cancel();
                 }}
               />
-            ) : null}
-            {mediaFlow.phase === "failed" ? (
-              <p className="lock-error" role="alert">
-                {mediaFailureCopy(mediaFlow.code, t.chat.attachFailed, t.chat)}
-              </p>
             ) : null}
             <div className="media-draft-actions">
               {mediaFlow.phase === "preview" ? (

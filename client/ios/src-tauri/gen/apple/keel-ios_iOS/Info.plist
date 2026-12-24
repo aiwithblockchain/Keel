@@ -18,6 +18,8 @@
 	<string>0.3.62</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>KeelAppGroupIdentifier</key>
+	<string>$(KEEL_APP_GROUP_ID)</string>
 	<key>KeelMessagingBaseURL</key>
 	<string>$(KEEL_MESSAGING_BASE_URL)</string>
 	<key>LSRequiresIPhoneOS</key>

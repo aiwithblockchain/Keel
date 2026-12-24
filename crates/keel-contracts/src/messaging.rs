@@ -54,6 +54,17 @@ pub enum MessageStatus {
     Failed,
 }
 
+/// Why a locally persisted outgoing row failed. IPC only; the server never
+/// produces or serializes this field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum MessageFailureKind {
+    Network,
+    Terminal,
+    Blocked,
+}
+
 impl MessageKind {
     /// Kinds this client may put into a request; `Unknown` exists only on
     /// inbound message DTOs and must never be sent.
@@ -432,6 +443,10 @@ pub struct Message {
     /// persisted row to its optimistic bubble. IPC only; absent inbound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// Failure classification for locally persisted failed rows. IPC only;
+    /// omitted for non-failed and legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<MessageFailureKind>,
 }
 
 impl fmt::Debug for Message {
@@ -449,6 +464,7 @@ impl fmt::Debug for Message {
             .field("attachments", &self.attachments.as_ref().map(Vec::len))
             .field("undecodable", &self.undecodable)
             .field("client_id", &self.client_id.is_some())
+            .field("failure_kind", &self.failure_kind)
             .finish()
     }
 }
@@ -769,8 +785,6 @@ impl fmt::Debug for BlockRequest {
 pub struct BlockedAddress {
     pub address: String,
     pub blocked_at: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cooldown_until: Option<u64>,
 }
 
 impl fmt::Debug for BlockedAddress {
@@ -778,26 +792,32 @@ impl fmt::Debug for BlockedAddress {
         f.debug_struct("BlockedAddress")
             .field("address", &"<redacted>")
             .field("blocked_at", &self.blocked_at)
-            .field("cooldown_until", &self.cooldown_until)
             .finish()
     }
 }
 
-/// `block_remove` result. Both timestamps are absent when the address was not
+/// `block_remove` result. The timestamp is absent when the address was not
 /// blocked, so the command is idempotent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockRemoveResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unblocked_at: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cooldown_until: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockListResponse {
     pub blocks: Vec<BlockedAddress>,
+}
+
+/// Optional arguments to `block_list`. `localOnly` reads the local cache
+/// without touching the network; omitted/false calibrates against `/v1/block`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockListRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
 }
 
 /// One page of `GET /v1/relations` (contract §10.1). `cursor` is the previous
@@ -1145,6 +1165,7 @@ mod tests {
             attachments: None,
             undecodable: None,
             client_id: None,
+            failure_kind: None,
         };
         let debug = format!("{message:?}");
         assert!(!debug.contains("secret text"));
@@ -1413,7 +1434,6 @@ mod tests {
                 BlockedAddress {
                     address: secret.into(),
                     blocked_at: 1,
-                    cooldown_until: None,
                 }
             ),
             format!(
@@ -1531,20 +1551,83 @@ mod tests {
 
     #[test]
     fn block_remove_omits_absent_timestamps() {
-        let empty = BlockRemoveResponse {
-            unblocked_at: None,
-            cooldown_until: None,
-        };
+        let empty = BlockRemoveResponse { unblocked_at: None };
         assert_eq!(serde_json::to_value(&empty).expect("serialize"), json!({}));
 
         let unblocked = BlockRemoveResponse {
             unblocked_at: Some(10),
-            cooldown_until: Some(20),
         };
         assert_eq!(
             serde_json::to_value(&unblocked).expect("serialize"),
-            json!({ "unblockedAt": 10, "cooldownUntil": 20 })
+            json!({ "unblockedAt": 10 })
         );
+        let blocked = BlockedAddress {
+            address: "kl1example".into(),
+            blocked_at: 42,
+        };
+        let value = serde_json::to_value(&blocked).expect("serialize");
+        assert_eq!(
+            value,
+            json!({ "address": "kl1example", "blockedAt": 42 })
+        );
+        assert!(value.get("cooldownUntil").is_none());
+    }
+
+    #[test]
+    fn block_list_request_defaults_and_serializes_local_only() {
+        let default = BlockListRequest::default();
+        assert_eq!(serde_json::to_value(&default).expect("serialize"), json!({}));
+        let decoded: BlockListRequest = serde_json::from_value(json!({})).expect("decode");
+        assert_eq!(decoded.local_only, None);
+        let local = BlockListRequest {
+            local_only: Some(true),
+        };
+        assert_eq!(
+            serde_json::to_value(&local).expect("serialize"),
+            json!({ "localOnly": true })
+        );
+        let network = BlockListRequest {
+            local_only: Some(false),
+        };
+        assert_eq!(
+            serde_json::to_value(&network).expect("serialize"),
+            json!({ "localOnly": false })
+        );
+    }
+
+    #[test]
+    fn message_failure_kind_is_optional_and_serializes_lowercase() {
+        let base = Message {
+            id: "m1".into(),
+            address: "peer".into(),
+            direction: MessageDirection::Out,
+            status: MessageStatus::Failed,
+            kind: MessageKind::Text,
+            sent_at: 1,
+            server_seq: None,
+            local_seq: Some(1),
+            text: Some("hi".into()),
+            attachments: None,
+            undecodable: None,
+            client_id: Some("c1".into()),
+            failure_kind: None,
+        };
+        assert!(serde_json::to_value(&base).unwrap().get("failureKind").is_none());
+        let blocked = Message {
+            failure_kind: Some(MessageFailureKind::Blocked),
+            ..base
+        };
+        assert_eq!(
+            serde_json::to_value(&blocked).unwrap()["failureKind"],
+            json!("blocked")
+        );
+        for (kind, text) in [
+            (MessageFailureKind::Network, "network"),
+            (MessageFailureKind::Terminal, "terminal"),
+            (MessageFailureKind::Blocked, "blocked"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), json!(text));
+        }
     }
 
     #[test]
@@ -1656,6 +1739,7 @@ mod tests {
             attachments: None,
             undecodable: None,
             client_id: None,
+            failure_kind: None,
         };
         let value = serde_json::to_value(&message).expect("serialize");
         assert_eq!(value["kind"], json!({ "kind": "unknown", "innerKind": 99 }));
@@ -1694,6 +1778,7 @@ mod tests {
             attachments: None,
             undecodable: None,
             client_id: None,
+            failure_kind: None,
         };
         let plain = serde_json::to_value(&base).expect("serialize");
         assert!(plain.get("undecodable").is_none(), "{plain}");

@@ -3,13 +3,14 @@
 use std::time::Duration;
 
 use keel_contracts::error::{CommandError, ErrorCode};
-use keel_contracts::events::{MessageReceivedPayload, RelationUpdatedPayload};
+use keel_contracts::events::MessageReceivedPayload;
 use keel_contracts::media::MediaKind;
 use keel_contracts::messaging::{
     AVATAR_POOL_SIZE, DeliveryStatus, Message, MessageAckRequest, MessageAckResponse,
-    MessageAttachment, MessageDirection, MessageKind, MessageListRequest, MessageListResponse,
-    MessagePeerGetRequest, MessagePeerGetResponse, MessageRetryRequest, MessageRetryResponse,
-    MessageSendRequest, MessageSendResponse, MessageStatus, Relation, is_valid_message_id,
+    MessageAttachment, MessageDirection, MessageFailureKind, MessageKind, MessageListRequest,
+    MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse, MessageRetryRequest,
+    MessageRetryResponse, MessageSendRequest, MessageSendResponse, MessageStatus, Relation,
+    is_valid_message_id,
 };
 use keel_contracts::settings::is_transmissible_message_expiry_secs;
 use serde::Deserialize;
@@ -18,7 +19,6 @@ use zeroize::Zeroizing;
 
 use super::conversations::{deleted_through_server_seq, note_new_activity};
 use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded_db_error};
-use super::events::MessagingEvent;
 use super::http;
 use super::media_files::valid_object_id;
 use super::profile::validate_nickname;
@@ -67,14 +67,15 @@ fn first_request_too_long() -> CommandError {
 enum FailureKind {
     Network,
     Terminal,
+    Blocked,
 }
 
 impl FailureKind {
     fn of(error: &CommandError) -> Self {
-        if error.code == ErrorCode::Network {
-            Self::Network
-        } else {
-            Self::Terminal
+        match error.code {
+            ErrorCode::Network => Self::Network,
+            ErrorCode::Blocked => Self::Blocked,
+            _ => Self::Terminal,
         }
     }
 
@@ -82,7 +83,20 @@ impl FailureKind {
         match self {
             Self::Network => "network",
             Self::Terminal => "terminal",
+            Self::Blocked => "blocked",
         }
+    }
+}
+
+fn message_failure_kind(row: &StoredMessage) -> Option<MessageFailureKind> {
+    if rows::parse_status(&row.status) != MessageStatus::Failed {
+        return None;
+    }
+    match row.failure_kind.as_deref() {
+        Some("network") => Some(MessageFailureKind::Network),
+        Some("terminal") => Some(MessageFailureKind::Terminal),
+        Some("blocked") => Some(MessageFailureKind::Blocked),
+        _ => None,
     }
 }
 
@@ -331,14 +345,31 @@ impl MessagingService {
         if text.len() > MAX_TEXT_BYTES {
             return Err(invalid());
         }
-        // A repeated clientId is the same logical send: report the stored row
-        // even if the relation has changed since. §6.1 scopes the idempotency
-        // key to `(from, to)`.
+        // A repeated clientId is the same logical send: non-failed rows are
+        // reported as stored. A failed row is retried in place through the
+        // same delivery path so no duplicate local row is created.
         if let Some((id, status, sent_at)) = self.client_send(&peer, &request.client_id)? {
+            if status != MessageStatus::Failed {
+                return Ok(MessageSendResponse {
+                    id,
+                    status,
+                    sent_at: Some(sent_at),
+                });
+            }
+            let row = self.message_row(&id)?.ok_or_else(not_found)?;
+            let check_now = self.clock.now_ms();
+            if row.deleted_at.is_some()
+                || row
+                    .expire_at
+                    .is_some_and(|expire_at| expire_at <= check_now)
+            {
+                return Err(not_found());
+            }
+            let status = self.resend_stored_row(&row).await?;
             return Ok(MessageSendResponse {
-                id,
+                id: row.id,
                 status,
-                sent_at: Some(sent_at),
+                sent_at: Some(row.sent_at),
             });
         }
         // New-message only: snapshot the setting after (peer, clientId) dedupe
@@ -374,7 +405,7 @@ impl MessagingService {
                 // 4 KiB first-request judgment below structurally covers media
                 // (by inner length), but it can never fire for one: accepted
                 // conversations stay at the 15 KiB text budget.
-                if self.relation_of(&peer)? != Relation::Accepted {
+                if self.base_relation_of(&peer)? != Relation::Accepted {
                     return Err(invalid());
                 }
                 let attachments = request.attachments.as_deref().ok_or_else(invalid)?;
@@ -402,7 +433,7 @@ impl MessagingService {
         // Deliberate: a second message to a peer that is still not accepted is
         // NOT size-checked here; the server's rate limiting is the backstop for
         // that case (the 4 KiB cap only covers the genuine first request).
-        if self.relation_of(&peer)? != Relation::Accepted
+        if self.base_relation_of(&peer)? != Relation::Accepted
             && !self.has_outbound(&peer)?
             && !first_request_fits(inner.len())
         {
@@ -465,6 +496,14 @@ impl MessagingService {
                 status: current,
             });
         }
+        let status = self.resend_stored_row(&row).await?;
+        Ok(MessageRetryResponse { id: row.id, status })
+    }
+
+    /// Re-delivers an existing local row after clearing its previous failure
+    /// classification. Shared by `message_retry` and a repeated `message_send`
+    /// whose `clientId` maps to a failed row.
+    async fn resend_stored_row(&self, row: &StoredMessage) -> Result<MessageStatus, CommandError> {
         let id_bytes = rows::parse_message_id(&row.id).ok_or_else(internal_error)?;
         let (peer_key, peer) = rows::peer_key(&row.peer)?;
         let lsk = self.vault.lsk_copy()?;
@@ -499,13 +538,13 @@ impl MessagingService {
         };
         // The row is being resent: the previous classification no longer
         // applies, so a network failure now may re-enter the receipt poll.
-        self.reset_failure_kind(&row.id)?;
+        self.mark_resending(&row.id)?;
         match self
             .deliver(&peer, &peer_key, &id_bytes, now, kind, &inner, &media_ids)
             .await
             .and_then(|delivery| self.settle_delivery(&row.id, &peer, delivery))
         {
-            Ok(status) => Ok(MessageRetryResponse { id: row.id, status }),
+            Ok(status) => Ok(status),
             Err(error) => {
                 let _ = self.mark_failed(&row.id, FailureKind::of(&error));
                 Err(error)
@@ -545,11 +584,43 @@ impl MessagingService {
     /// left alone. A later `delivered` receipt promotes a stale `requested`
     /// to `accepted`.
     fn mark_request_if_new(&self, peer: &str) -> Result<(), CommandError> {
-        if matches!(self.relation_of(peer)?, Relation::None | Relation::Rejected) {
-            self.set_relation(peer, "requested", None, None)?;
-            self.emit(MessagingEvent::RelationUpdated(RelationUpdatedPayload {
-                blocked_count: self.blocked_count()?,
-            }));
+        use rusqlite::OptionalExtension;
+
+        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
+        let epoch = self.storage_epoch();
+        let changed = self
+            .db
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
+                let transaction = connection.transaction()?;
+                let blocked: i64 = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_blocks WHERE peer = ?1)",
+                    [peer],
+                    |row| row.get(0),
+                )?;
+                let base: Option<String> = transaction
+                    .query_row(
+                        "SELECT relation FROM relations WHERE peer = ?1",
+                        [peer],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if blocked == 0 && matches!(base.as_deref(), None | Some("rejected")) {
+                    transaction.execute(
+                        "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
+                         VALUES (?1, 'requested', NULL, NULL, ?2) \
+                         ON CONFLICT(peer) DO UPDATE SET relation = 'requested', \
+                         blocked_at = NULL, cooldown_until = NULL, updated_at = excluded.updated_at",
+                        rusqlite::params![peer, now],
+                    )?;
+                    commit_guarded(transaction, guard, epoch)?;
+                    return Ok(true);
+                }
+                commit_guarded(transaction, guard, epoch)?;
+                Ok(false)
+            })
+            .map_err(|error| guarded_db_error("mark_request_if_new", error))?;
+        if changed {
+            self.emit_relation_updated()?;
         }
         Ok(())
     }
@@ -590,7 +661,7 @@ impl MessagingService {
         if request.limit == 0 || request.limit > 200 {
             return Err(invalid());
         }
-        let inbound_readable = self.relation_of(&peer)? == Relation::Accepted;
+        let inbound_readable = self.effective_relation_of(&peer)? == Relation::Accepted;
         let limit = i64::from(request.limit);
         let before = request.before_seq.map(|value| value as i64);
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
@@ -651,6 +722,7 @@ impl MessagingService {
                     attachments,
                     undecodable: row.inbound_placeholder.is_some().then_some(true),
                     client_id: row.client_id.clone(),
+                    failure_kind: message_failure_kind(row),
                 })
             })
             .collect::<Result<Vec<_>, CommandError>>()?;
@@ -694,7 +766,7 @@ impl MessagingService {
                 relation: None,
             });
         };
-        let relation = self.relation_of(&peer)?;
+        let relation = self.effective_relation_of(&peer)?;
         Ok(MessagePeerGetResponse {
             address: Some(peer),
             relation: Some(relation),
@@ -1235,36 +1307,7 @@ impl MessagingService {
     /// a receipt proves the server took a first message even when the failed
     /// send never got to mark the request locally.
     fn promote_request_accepted(&self, id: &str) -> Result<(), CommandError> {
-        use rusqlite::OptionalExtension;
-
-        let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
-        let peer: Option<String> = self
-            .db
-            .with_connection(|connection| {
-                Ok(connection
-                    .query_row(
-                        "SELECT peer FROM messages WHERE id = ?1 AND direction = ?2 \
-                         AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?3)",
-                        rusqlite::params![id, rows::DIRECTION_OUT, now],
-                        |row| row.get(0),
-                    )
-                    .optional()?)
-            })
-            .map_err(CommandError::from)?;
-        let Some(peer) = peer else {
-            return Ok(());
-        };
-        if !matches!(
-            self.relation_of(&peer)?,
-            Relation::Requested | Relation::None
-        ) {
-            return Ok(());
-        }
-        self.set_relation(&peer, "accepted", None, None)?;
-        self.emit(MessagingEvent::RelationUpdated(RelationUpdatedPayload {
-            blocked_count: self.blocked_count()?,
-        }));
-        Ok(())
+        self.settle_request_relation(id, "accepted")
     }
 
     /// An `undelivered` first request is terminal: the server will never
@@ -1273,35 +1316,67 @@ impl MessagingService {
     /// indistinguishable from any other non-delivery. `none` also qualifies,
     /// for the same reason as [`Self::promote_request_accepted`].
     fn settle_request_undelivered(&self, id: &str) -> Result<(), CommandError> {
+        self.settle_request_relation(id, "rejected")
+    }
+
+    /// Applies a terminal receipt to the local request relation in one guarded
+    /// transaction so the local-block guard, base check and write cannot
+    /// interleave with a concurrent purge.
+    fn settle_request_relation(
+        &self,
+        id: &str,
+        next_relation: &'static str,
+    ) -> Result<(), CommandError> {
         use rusqlite::OptionalExtension;
 
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
-        let peer: Option<String> = self
+        let epoch = self.storage_epoch();
+        let changed = self
             .db
-            .with_connection(|connection| {
-                Ok(connection
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
+                let transaction = connection.transaction()?;
+                let peer: Option<String> = transaction
                     .query_row(
                         "SELECT peer FROM messages WHERE id = ?1 AND direction = ?2 \
                          AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?3)",
                         rusqlite::params![id, rows::DIRECTION_OUT, now],
                         |row| row.get(0),
                     )
-                    .optional()?)
+                    .optional()?;
+                let Some(peer) = peer else {
+                    commit_guarded(transaction, guard, epoch)?;
+                    return Ok(false);
+                };
+                let blocked: i64 = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_blocks WHERE peer = ?1)",
+                    [peer.as_str()],
+                    |row| row.get(0),
+                )?;
+                let base: Option<String> = transaction
+                    .query_row(
+                        "SELECT relation FROM relations WHERE peer = ?1",
+                        [peer.as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if blocked == 0 && matches!(base.as_deref(), None | Some("requested")) {
+                    transaction.execute(
+                        "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
+                         VALUES (?1, ?2, NULL, NULL, ?3) \
+                         ON CONFLICT(peer) DO UPDATE SET relation = excluded.relation, \
+                         blocked_at = NULL, cooldown_until = NULL, updated_at = excluded.updated_at",
+                        rusqlite::params![peer, next_relation, now],
+                    )?;
+                    commit_guarded(transaction, guard, epoch)?;
+                    return Ok(true);
+                }
+                commit_guarded(transaction, guard, epoch)?;
+                Ok(false)
             })
-            .map_err(CommandError::from)?;
-        let Some(peer) = peer else {
-            return Ok(());
-        };
-        if !matches!(
-            self.relation_of(&peer)?,
-            Relation::Requested | Relation::None
-        ) {
-            return Ok(());
+            .map_err(|error| guarded_db_error("settle_request_relation", error))?;
+        if changed {
+            self.emit_relation_updated()?;
         }
-        self.set_relation(&peer, "rejected", None, None)?;
-        self.emit(MessagingEvent::RelationUpdated(RelationUpdatedPayload {
-            blocked_count: self.blocked_count()?,
-        }));
         Ok(())
     }
 
@@ -1539,20 +1614,25 @@ impl MessagingService {
             .map_err(|error| guarded_db_error("mark_sent", error))
     }
 
-    /// Clears the previous failure classification before a resend.
-    fn reset_failure_kind(&self, id: &str) -> Result<(), CommandError> {
+    /// Clears the previous failure classification before a resend. A failed
+    /// row also moves to `sending` in the same transaction so a crash or
+    /// cancellation before delivery never leaves a failed row with a NULL
+    /// kind (startup reconcile turns `sending` into a pollable network fault).
+    fn mark_resending(&self, id: &str) -> Result<(), CommandError> {
         let epoch = self.storage_epoch();
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         self.db
             .with_connection_guarded(self.gate(), epoch, |connection, _guard| {
                 connection.execute(
-                    "UPDATE messages SET failure_kind = NULL WHERE id = ?1 \
+                    "UPDATE messages SET \
+                     status = CASE WHEN status = 'failed' THEN 'sending' ELSE status END, \
+                     failure_kind = NULL WHERE id = ?1 \
                      AND deleted_at IS NULL AND (expire_at IS NULL OR expire_at > ?2)",
                     rusqlite::params![id, now],
                 )?;
                 Ok(())
             })
-            .map_err(|error| guarded_db_error("reset_failure_kind", error))
+            .map_err(|error| guarded_db_error("mark_resending", error))
     }
 
     /// Local send/retry failure; never downgrades an already accepted row and

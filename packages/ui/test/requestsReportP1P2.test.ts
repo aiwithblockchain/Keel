@@ -46,7 +46,7 @@ test("P1-2 report blocking converges RequestsScreen and ChatScreen", () => {
   // and relation-updated events that only carry blockList.
   assert.match(
     chat,
-    /function settlePeerBlocked\(exitAfterReport: boolean\): void \{\s*setRelation\("blocked"\);\s*setPeerBlocked\(true\);/,
+    /function settlePeerBlocked\(exitAfterReport: boolean\): void \{\s*blockStateSeqRef\.current \+= 1;\s*setRelation\("blocked"\);\s*setPeerBlocked\(true\);/,
   );
   assert.match(chat, /setBlockConfirm\(false\);\s*settlePeerBlocked\(false\);/);
   assert.match(
@@ -60,7 +60,7 @@ test("P1-2 report blocking converges RequestsScreen and ChatScreen", () => {
   );
   assert.match(
     chat,
-    /if \(blockList && isBlockedAddress\(blockList\.blocks, address\)\) \{\s*settlePeerBlocked\(reportTargetRef\.current !== null\);\s*return;\s*\}/,
+    /if \(\s*blockList &&\s*isBlockedAddress\(blockList\.blocks, canonicalPeer\)\s*\) \{\s*settlePeerBlocked\(reportTargetRef\.current !== null\);\s*void refreshMessages\(\);\s*return;\s*\}/,
   );
   assert.match(
     chat,
@@ -70,7 +70,7 @@ test("P1-2 report blocking converges RequestsScreen and ChatScreen", () => {
   // stale, and a block during a report exits once the receipt is dismissed.
   assert.match(
     chat,
-    /const effectiveRelation = peerBlocked === true \? "blocked" : relation;\s*const notice = chatNoticeState\(effectiveRelation, requestExpired\);\s*const locked = composerLocked\(effectiveRelation, requestExpired\);/,
+    /const effectiveRelation = peerBlocked === true \? "blocked" : relation;[\s\S]*?const notice = chatNoticeState\(effectiveRelation, requestExpired\);\s*const locked = composerLocked\(effectiveRelation, requestExpired\);/,
   );
   assert.match(
     chat,

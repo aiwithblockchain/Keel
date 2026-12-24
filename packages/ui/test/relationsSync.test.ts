@@ -113,7 +113,7 @@ test("the local list paints before the server request count and block list", () 
   assert.doesNotMatch(runOnce, /await core\.blockList\(\)/);
   const painted = runOnce.indexOf("setPhase(nextPhase)");
   const requests = runOnce.indexOf(".requestList()");
-  const blocks = runOnce.indexOf(".blockList()");
+  const blocks = runOnce.indexOf(".blockList({ localOnly: true })");
   assert.ok(painted >= 0 && requests > painted, "the paint precedes request_list");
   assert.ok(blocks > requests, "block_list stays a non-blocking guard");
   assert.match(runOnce, /metaEpochRef\.current === metaEpoch/);

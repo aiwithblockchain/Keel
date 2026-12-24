@@ -2,8 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { BlockedAddress, CommandError } from "@keel/contracts";
 
-import { peerTitle, shortAddress } from "./chats.ts";
+import { peerDisplayName, peerTitle, shortAddress } from "./chats.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
+import {
+  isBlockedRefreshCurrent,
+  mergeBlockedRows,
+  resolveBlockedListFailure,
+} from "./blockedAccounts.ts";
 import type { Strings } from "./i18n.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
@@ -25,8 +30,8 @@ declare const __KEEL_DEMO__: boolean;
 /**
  * ST-05 blocked accounts, hosted by its own Settings page (root → Blocked
  * accounts) since the §5 split.
- * Unblocking takes no confirmation (the action is reversible); the toast
- * reports the server's 24-hour cooldown instead.
+ * Local blocks (including protected pending-cleanup items) render first from
+ * the offline cache; network calibration can fail without discarding them.
  */
 export function BlockedAccounts({
   core,
@@ -42,9 +47,12 @@ export function BlockedAccounts({
   const [profiles, setProfiles] = useState<Map<string, RowProfile>>(new Map());
   const [phase, setPhase] = useState<Phase>("loading");
   const [errorCode, setErrorCode] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [toast, setToast] = useState("");
+  const blocksRef = useRef<BlockedAddress[]>([]);
+  const refreshSeqRef = useRef(0);
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -65,6 +73,10 @@ export function BlockedAccounts({
   // derives its default with a different hash, so a UI-side stand-in would
   // show the same peer with two different faces. Demo rows skip the kernel.
   const refresh = useCallback(async (): Promise<void> => {
+    const seq = (refreshSeqRef.current += 1);
+    const isCurrent = () =>
+      isBlockedRefreshCurrent(seq, refreshSeqRef.current, mounted.current);
+
     async function loadProfiles(
       rows: BlockedAddress[],
     ): Promise<Map<string, RowProfile>> {
@@ -94,36 +106,64 @@ export function BlockedAccounts({
       return new Map(entries);
     }
 
+    const demoRows = __KEEL_DEMO__ === true ? demoBlocked() : [];
+    let localRows: BlockedAddress[] | null =
+      demoRows.length > 0 ? mergeBlockedRows([], demoRows) : null;
+    if (mounted.current) {
+      setLoadError("");
+    }
+
+    // Offline local cache first: protection items are included here, so a
+    // failed network calibration must never hide or clear them.
+    try {
+      const local = await core.blockList({ localOnly: true });
+      if (!isCurrent()) {
+        return;
+      }
+      localRows = mergeBlockedRows(local.blocks, demoRows);
+      if (localRows.length > 0) {
+        const loaded = await loadProfiles(localRows);
+        if (!isCurrent()) {
+          return;
+        }
+        blocksRef.current = localRows;
+        setBlocks(localRows);
+        setProfiles(loaded);
+        setErrorCode("");
+        setPhase("ready");
+      }
+    } catch (failure) {
+      if (!isCurrent()) {
+        return;
+      }
+      const code = (failure as CommandError | null)?.code ?? "INTERNAL";
+      if (code === "AUTH_FAILED") {
+        onSignedOutRef.current?.();
+        return;
+      }
+      // localOnly unavailable: try network calibration; fail closed below if
+      // it also fails and no local/rendered rows exist.
+    }
+
     try {
       const list = await core.blockList();
-      if (!mounted.current) {
+      if (!isCurrent()) {
         return;
       }
-      const merged = [
-        ...list.blocks,
-        ...(__KEEL_DEMO__ === true ? demoBlocked() : []),
-      ];
+      const merged = mergeBlockedRows(list.blocks, demoRows);
       const loaded = await loadProfiles(merged);
-      if (!mounted.current) {
+      if (!isCurrent()) {
         return;
       }
+      blocksRef.current = merged;
       setBlocks(merged);
       setProfiles(loaded);
       setErrorCode("");
+      setLoadError("");
       setPhase(merged.length > 0 ? "ready" : "empty");
     } catch (failure) {
-      if (!mounted.current) {
+      if (!isCurrent()) {
         return;
-      }
-      // Demo rows are local; they survive a relay failure.
-      if (__KEEL_DEMO__ === true) {
-        const demo = demoBlocked();
-        if (demo.length > 0) {
-          setBlocks(demo);
-          setProfiles(await loadProfiles(demo));
-          setPhase("ready");
-          return;
-        }
       }
       const code = (failure as CommandError | null)?.code ?? "INTERNAL";
       // An expired session has no retry that can pass; hand the user back to
@@ -132,7 +172,28 @@ export function BlockedAccounts({
         onSignedOutRef.current?.();
         return;
       }
-      setErrorCode(code);
+      const resolution = resolveBlockedListFailure({
+        localRows,
+        renderedRows: blocksRef.current,
+        code,
+      });
+      if (resolution.phase === "ready") {
+        const loaded = await loadProfiles(resolution.rows);
+        if (!isCurrent()) {
+          return;
+        }
+        blocksRef.current = resolution.rows;
+        setBlocks(resolution.rows);
+        setProfiles(loaded);
+        setErrorCode("");
+        setLoadError(resolution.errorCode);
+        setPhase("ready");
+        return;
+      }
+      blocksRef.current = [];
+      setBlocks([]);
+      setLoadError("");
+      setErrorCode(resolution.errorCode);
       setPhase("error");
     }
   }, [core]);
@@ -186,8 +247,11 @@ export function BlockedAccounts({
       return;
     }
     if (__KEEL_DEMO__ === true && isDemoAddress(address)) {
+      refreshSeqRef.current += 1;
+      setActionError("");
       demoUnblock(address);
-      const next = blocks.filter((row) => row.address !== address);
+      const next = blocksRef.current.filter((row) => row.address !== address);
+      blocksRef.current = next;
       setBlocks(next);
       setPhase(next.length > 0 ? "ready" : "empty");
       setToast(t.blocked.unblocked);
@@ -196,23 +260,20 @@ export function BlockedAccounts({
     setBusy(address);
     setActionError("");
     try {
-      const response = await core.blockRemove({ address });
+      await core.blockRemove({ address });
       if (!mounted.current) {
         return;
       }
-      const next = blocks.filter((row) => row.address !== address);
+      // Invalidate any in-flight refresh so its stale rows cannot repopulate
+      // the row we just removed.
+      refreshSeqRef.current += 1;
+      const next = blocksRef.current.filter((row) => row.address !== address);
+      blocksRef.current = next;
       setBlocks(next);
       setPhase(next.length > 0 ? "ready" : "empty");
-      // The server owns the cooldown; fall back to the 24-hour copy when it
-      // does not report one.
-      const until = response.cooldownUntil;
-      const now = Date.now();
-      if (typeof until === "number" && Number.isFinite(until) && until > now) {
-        const hours = Math.max(1, Math.ceil((until - now) / 3_600_000));
-        setToast(t.blocked.unblockedHours(hours));
-      } else {
-        setToast(t.blocked.unblocked);
-      }
+      // Unblocking takes effect immediately; only a completed DELETE shows the
+      // success toast (a protected item's failed sync throws before this).
+      setToast(t.blocked.unblocked);
     } catch {
       if (mounted.current) {
         setActionError(t.blocked.actionFailed);
@@ -265,6 +326,26 @@ export function BlockedAccounts({
         </div>
       ) : null}
 
+      {loadError && phase !== "error" ? (
+        <div className="chats-error blocked-load-error" role="alert">
+          <p className="hint">
+            {loadError === "NETWORK"
+              ? t.blocked.errorNetwork
+              : t.blocked.errorGeneric}
+          </p>
+          <div className="chats-error-ref mono">
+            {t.blocked.errorRef(loadError || "INTERNAL")}
+          </div>
+          <button
+            className="secondary"
+            type="button"
+            onClick={() => void refresh()}
+          >
+            {t.retry}
+          </button>
+        </div>
+      ) : null}
+
       {actionError ? (
         <p className="lock-error" role="alert">
           {actionError}
@@ -281,6 +362,13 @@ export function BlockedAccounts({
                 ? demoAvatarId(row.address)
                 : -1);
             const name = peerTitle(profile?.nickname ?? undefined, row.address);
+            const nickname = peerDisplayName(
+              profile?.nickname ?? undefined,
+              row.address,
+            );
+            const ariaName = nickname
+              ? `${nickname} ${shortAddress(row.address)}`
+              : shortAddress(row.address);
             return (
               <div className="req-card" key={row.address}>
                 <div className="req-top">
@@ -307,9 +395,10 @@ export function BlockedAccounts({
                     type="button"
                     aria-label={
                       busy === row.address
-                        ? t.blocked.unblocking
-                        : `${t.blocked.unblock} ${shortAddress(row.address)}`
+                        ? `${t.blocked.unblocking} ${ariaName}`
+                        : `${t.blocked.unblock} ${ariaName}`
                     }
+                    aria-busy={busy === row.address ? true : undefined}
                     disabled={busy !== null}
                     onClick={() => void unblock(row.address)}
                   >
@@ -318,11 +407,14 @@ export function BlockedAccounts({
                       : t.blocked.unblock}
                   </button>
                 </div>
-                <div className="tiny">{t.blocked.note}</div>
               </div>
             );
           })}
         </div>
+      ) : null}
+
+      {phase === "ready" || phase === "empty" ? (
+        <p className="hint blocked-note">{t.blocked.note}</p>
       ) : null}
 
       {toast ? (

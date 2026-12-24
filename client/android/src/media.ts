@@ -262,6 +262,7 @@ export async function sendMediaMessage(
   const taskId = newId("task");
   options.onTask?.(taskId);
   const main = await uploadObject(options, uploadId, taskId);
+  options.onUploaded?.({ uploadId, mediaId: main.mediaId });
   const attachment = buildMessageAttachment(options, main.mediaId);
   const response = await invoke<MessageSendResponse>("message_send", {
     request: {

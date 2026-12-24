@@ -89,6 +89,95 @@ test("messagePeerGet forwards the request to message_peer_get", async () => {
   }
 });
 
+test("blockList forwards omitted, null, empty, false and true request shapes", async () => {
+  const globals = globalThis as unknown as { window?: unknown };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          calls.push({ cmd, args });
+          return { blocks: [] };
+        },
+      },
+    },
+  });
+  try {
+    const client = createAndroidCoreClient();
+    const blockList = client.blockList as (
+      request?: unknown,
+    ) => Promise<unknown>;
+    const cases: Array<[unknown, Record<string, unknown>]> = [
+      [undefined, {}],
+      [null, {}],
+      [{}, {}],
+      [{ localOnly: false }, { localOnly: false }],
+      [{ localOnly: true }, { localOnly: true }],
+    ];
+    for (const [request, expected] of cases) {
+      assert.deepEqual(await blockList(request), { blocks: [] });
+      assert.deepEqual(calls.at(-1), {
+        cmd: "block_list",
+        args: { request: expected },
+      });
+    }
+    assert.equal(calls.length, cases.length);
+  } finally {
+    if (previousDescriptor) {
+      Object.defineProperty(globalThis, "window", previousDescriptor);
+    } else {
+      delete globals.window;
+    }
+  }
+});
+
+test("blockList passes through non-empty blocks without trimming fields", async () => {
+  const globals = globalThis as unknown as { window?: unknown };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const syntheticPeer = "synthetic-peer-0001";
+  const mockResponse = {
+    blocks: [{ address: syntheticPeer, blockedAt: 1_700_000_000_123 }],
+  };
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          calls.push({ cmd, args });
+          return mockResponse;
+        },
+      },
+    },
+  });
+  try {
+    const client = createAndroidCoreClient();
+    const response = await client.blockList({ localOnly: true });
+    assert.equal(response.blocks.length, 1);
+    assert.equal(response.blocks[0].address, mockResponse.blocks[0].address);
+    assert.equal(response.blocks[0].address.length, syntheticPeer.length);
+    assert.ok(response.blocks[0].address.startsWith("synthetic-"));
+    assert.ok(response.blocks[0].address.endsWith("-0001"));
+    assert.equal(response.blocks[0].blockedAt, 1_700_000_000_123);
+    assert.deepEqual(Object.keys(response.blocks[0]).sort(), [
+      "address",
+      "blockedAt",
+    ]);
+    assert.deepEqual(calls.at(-1), {
+      cmd: "block_list",
+      args: { request: { localOnly: true } },
+    });
+  } finally {
+    if (previousDescriptor) {
+      Object.defineProperty(globalThis, "window", previousDescriptor);
+    } else {
+      delete globals.window;
+    }
+  }
+});
+
 test("the Android shell asserts every optional member it implements", () => {
   // The list is the shell's actual support, not the contract's optionals.
   assert.deepEqual([...REQUIRED_CORE_MEMBERS], [

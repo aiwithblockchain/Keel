@@ -17,7 +17,7 @@ use rusqlite::Connection;
 
 use crate::storage::{GateError, GuardedError, ReadGuard, StorageGate};
 
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Marks the one-shot legacy media cleanup done (v7 migration). Kept as data
 /// continuity for databases migrated through v6.
@@ -79,6 +79,15 @@ CREATE TABLE IF NOT EXISTS peer_profiles (
 CREATE TABLE IF NOT EXISTS contact_notes (
   peer TEXT PRIMARY KEY NOT NULL, note TEXT NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS local_blocks (
+    peer TEXT PRIMARY KEY NOT NULL,
+    blocked_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS block_cleanup_pending (
+    peer TEXT PRIMARY KEY NOT NULL,
+    marker_id TEXT NOT NULL
+);
 "#;
 
 /// Profile, peer-profile and contact-note tables (design §3, v8). New installs
@@ -109,6 +118,21 @@ CREATE TABLE IF NOT EXISTS conversation_prefs (
     marked_unread INTEGER NOT NULL DEFAULT 0,
     hidden_at INTEGER,
     deleted_through_server_seq INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
+/// Per-peer local active block set and deferred cleanup markers (schema v11).
+/// `local_blocks` is the local authority for "I blocked this peer"; markers
+/// protect pending content until a complete server proof resolves them.
+const LOCAL_BLOCKS_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS local_blocks (
+    peer TEXT PRIMARY KEY NOT NULL,
+    blocked_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS block_cleanup_pending (
+    peer TEXT PRIMARY KEY NOT NULL,
+    marker_id TEXT NOT NULL
 );
 "#;
 
@@ -641,7 +665,7 @@ CREATE TABLE IF NOT EXISTS inbound_quarantine (
 "#;
 
 /// Column list matching [`StoredMessage::read`], in order.
-pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder, exp_secs, read_at, expire_at, deleted_at, exp_checked, client_id";
+pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder, exp_secs, read_at, expire_at, deleted_at, exp_checked, client_id, failure_kind";
 
 /// One row of `messages` as the messaging layer reads it.
 #[derive(Clone)]
@@ -669,6 +693,8 @@ pub(crate) struct StoredMessage {
     pub exp_checked: bool,
     /// Send idempotency key on outgoing rows; `None` for inbound rows.
     pub client_id: Option<String>,
+    /// Local failure classification on failed outgoing rows.
+    pub failure_kind: Option<String>,
 }
 
 impl fmt::Debug for StoredMessage {
@@ -690,6 +716,7 @@ impl fmt::Debug for StoredMessage {
             .field("expire_at", &self.expire_at)
             .field("deleted_at", &self.deleted_at)
             .field("client_id", &self.client_id.as_ref().map(|_| "<id>"))
+            .field("failure_kind", &self.failure_kind)
             .finish()
     }
 }
@@ -729,6 +756,7 @@ impl StoredMessage {
                 .and_then(|value| u64::try_from(value).ok()),
             exp_checked: row.get::<_, i64>(16)? != 0,
             client_id: row.get(17)?,
+            failure_kind: row.get(18)?,
         })
     }
 }
@@ -781,6 +809,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -798,6 +827,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -818,6 +848,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -834,6 +865,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -848,6 +880,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -862,6 +895,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -876,6 +910,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -888,6 +923,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             ensure_profile_tables(&transaction)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -899,6 +935,7 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_message_expiry_columns(&transaction)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -908,6 +945,18 @@ fn migrate(connection: &mut Connection) -> Result<(), DbError> {
             // v10 adds local conversation preferences and delete tombstones.
             let transaction = connection.transaction().map_err(DbError::Sqlite)?;
             ensure_conversation_prefs(&transaction)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
+            transaction
+                .pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(DbError::Sqlite)?;
+            transaction.commit().map_err(DbError::Sqlite)?;
+        }
+        10 => {
+            // v11 splits local blocks out of `relations` and adds deferred
+            // cleanup markers. Legacy `blocked` rows migrate into `local_blocks`
+            // and keep pending content protected until an authoritative sync.
+            let transaction = connection.transaction().map_err(DbError::Sqlite)?;
+            ensure_local_blocks_and_migrate(&transaction)?;
             transaction
                 .pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(DbError::Sqlite)?;
@@ -983,6 +1032,28 @@ fn ensure_profile_tables(connection: &Connection) -> Result<(), DbError> {
 fn ensure_conversation_prefs(connection: &Connection) -> Result<(), DbError> {
     connection
         .execute_batch(CONVERSATION_PREFS_SCHEMA)
+        .map_err(DbError::Sqlite)?;
+    Ok(())
+}
+
+/// v11 adds `local_blocks` and `block_cleanup_pending` and moves every legacy
+/// `relations.relation='blocked'` row out of the base-relation cache. The
+/// random marker is an opaque local token; migrated rows can never prove the
+/// old pending state is safe to delete, so they wait for a complete sync.
+fn ensure_local_blocks_and_migrate(connection: &Connection) -> Result<(), DbError> {
+    connection
+        .execute_batch(LOCAL_BLOCKS_SCHEMA)
+        .map_err(DbError::Sqlite)?;
+    connection
+        .execute_batch(
+            "INSERT OR REPLACE INTO local_blocks (peer, blocked_at, updated_at) \
+             SELECT peer, COALESCE(blocked_at, updated_at), updated_at \
+             FROM relations WHERE relation = 'blocked'; \
+             INSERT OR IGNORE INTO block_cleanup_pending (peer, marker_id) \
+             SELECT peer, lower(hex(randomblob(16))) \
+             FROM relations WHERE relation = 'blocked'; \
+             DELETE FROM relations WHERE relation = 'blocked';",
+        )
         .map_err(DbError::Sqlite)?;
     Ok(())
 }
@@ -1825,21 +1896,34 @@ mod tests {
         .expect("table")
     }
 
+    fn has_local_blocks_tables(db: &MessageDb) -> bool {
+        db.with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name IN ('local_blocks', 'block_cleanup_pending')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )? == 2)
+        })
+        .expect("tables")
+    }
+
     #[test]
-    fn a_fresh_install_is_v10_with_prefs_and_expiry_columns() {
-        let dir = TestDir::new("fresh-v8");
+    fn a_fresh_install_is_v11_with_prefs_expiry_and_local_blocks() {
+        let dir = TestDir::new("fresh-v11");
         let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
         db.with_connection(|connection| {
             let version: u32 =
                 connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
             assert_eq!(version, SCHEMA_VERSION);
-            assert_eq!(SCHEMA_VERSION, 10);
+            assert_eq!(SCHEMA_VERSION, 11);
             Ok(())
         })
         .expect("version");
         assert!(has_profile_tables(&db));
         assert!(has_conversation_prefs_table(&db));
         assert!(has_expiry_columns(&db));
+        assert!(has_local_blocks_tables(&db));
     }
 
     /// Seeds a database at the exact schema shape of `version`, without the
@@ -1908,6 +1992,21 @@ mod tests {
                     .execute_batch(PROFILE_SCHEMA)
                     .expect("v9 profiles");
                 ensure_message_expiry_columns(&connection).expect("v9 expiry columns");
+            }
+            10 => {
+                connection.execute_batch(SCHEMA_V3).expect("base");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN failure_kind TEXT")
+                    .expect("failure_kind column");
+                connection
+                    .execute_batch("ALTER TABLE messages ADD COLUMN inbound_placeholder TEXT")
+                    .expect("placeholder column");
+                connection.execute_batch(MEDIA_SCHEMA).expect("v10 media");
+                connection
+                    .execute_batch(PROFILE_SCHEMA)
+                    .expect("v10 profiles");
+                ensure_message_expiry_columns(&connection).expect("v10 expiry columns");
+                ensure_conversation_prefs(&connection).expect("v10 conversation prefs");
             }
             other => panic!("unexpected seed version {other}"),
         }
@@ -1990,8 +2089,8 @@ mod tests {
     }
 
     #[test]
-    fn every_historical_version_upgrades_to_v10_with_profile_expiry_and_prefs() {
-        for version in 1u32..=9 {
+    fn every_historical_version_upgrades_to_v11_with_profile_expiry_and_prefs() {
+        for version in 1u32..=10 {
             let dir = TestDir::new(&format!("profile-v{version}"));
             let path = dir.path().join("messages.db");
             seed_version(&path, version);
@@ -2000,7 +2099,7 @@ mod tests {
             db.with_connection(|connection| {
                 let stamped: u32 =
                     connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-                assert_eq!(stamped, SCHEMA_VERSION, "v{version} stamps v10");
+                assert_eq!(stamped, SCHEMA_VERSION, "v{version} stamps v11");
                 Ok(())
             })
             .expect("version");
@@ -2016,6 +2115,187 @@ mod tests {
                 has_conversation_prefs_table(&db),
                 "v{version} upgrade creates conversation_prefs"
             );
+            assert!(
+                has_local_blocks_tables(&db),
+                "v{version} upgrade creates local_blocks and block_cleanup_pending"
+            );
         }
+    }
+
+    fn local_blocks_columns(db: &MessageDb, table: &str) -> Vec<String> {
+        db.with_connection(|connection| {
+            let mut statement =
+                connection.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .expect("columns")
+    }
+
+    #[test]
+    fn v10_to_v11_migrates_legacy_blocks_and_creates_markers_without_since() {
+        let dir = TestDir::new("v10-v11");
+        let path = dir.path().join("messages.db");
+        seed_version(&path, 10);
+        {
+            let connection = Connection::open(&path).expect("seed open");
+            connection
+                .execute_batch(
+                    "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
+                     VALUES ('kl1blocked1', 'blocked', 111, 999, 222), \
+                            ('kl1blocked2', 'blocked', NULL, NULL, 444), \
+                            ('kl1accepted', 'accepted', NULL, NULL, 1), \
+                            ('kl1requested', 'requested', NULL, NULL, 2), \
+                            ('kl1rejected', 'rejected', NULL, NULL, 3);",
+                )
+                .expect("seed relations");
+        }
+
+        let db = MessageDb::open(&path).expect("migrate");
+        assert!(has_local_blocks_tables(&db));
+        db.with_connection(|connection| {
+            let version: u32 =
+                connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, 11);
+            Ok(())
+        })
+        .expect("version");
+
+        let local_blocks: Vec<(String, i64, i64)> = db
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT peer, blocked_at, updated_at FROM local_blocks ORDER BY peer",
+                )?;
+                let rows =
+                    statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                Ok(out)
+            })
+            .expect("local blocks");
+        assert_eq!(
+            local_blocks,
+            vec![
+                ("kl1blocked1".to_string(), 111, 222),
+                ("kl1blocked2".to_string(), 444, 444),
+            ],
+            "blocked_at falls back to updated_at, legacy cooldown is dropped"
+        );
+
+        let relations: Vec<(String, String)> = db
+            .with_connection(|connection| {
+                let mut statement =
+                    connection.prepare("SELECT peer, relation FROM relations ORDER BY peer")?;
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                Ok(out)
+            })
+            .expect("relations");
+        assert_eq!(
+            relations,
+            vec![
+                ("kl1accepted".to_string(), "accepted".to_string()),
+                ("kl1rejected".to_string(), "rejected".to_string()),
+                ("kl1requested".to_string(), "requested".to_string()),
+            ],
+            "legacy blocked rows leave the base relation cache; others stay"
+        );
+
+        let markers: Vec<(String, String)> = db
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT peer, marker_id FROM block_cleanup_pending ORDER BY peer",
+                )?;
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                Ok(out)
+            })
+            .expect("markers");
+        assert_eq!(markers.len(), 2);
+        assert_eq!(markers[0].0, "kl1blocked1");
+        assert_eq!(markers[1].0, "kl1blocked2");
+        assert!(!markers[0].1.is_empty());
+        assert_ne!(markers[0].1, markers[1].1);
+
+        assert_eq!(
+            local_blocks_columns(&db, "local_blocks"),
+            vec!["peer", "blocked_at", "updated_at"],
+            "local_blocks has no clock/since column"
+        );
+        assert_eq!(
+            local_blocks_columns(&db, "block_cleanup_pending"),
+            vec!["peer", "marker_id"]
+        );
+
+        drop(db);
+        let reopened = MessageDb::open(&path).expect("reopen");
+        let markers_after: Vec<(String, String)> = reopened
+            .with_connection(|connection| {
+                let mut statement = connection.prepare(
+                    "SELECT peer, marker_id FROM block_cleanup_pending ORDER BY peer",
+                )?;
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                Ok(out)
+            })
+            .expect("markers");
+        assert_eq!(markers_after, markers, "reopen keeps marker ids stable");
+    }
+
+    #[test]
+    fn failed_v11_migration_rolls_back_atomically() {
+        let dir = TestDir::new("v10-v11-rollback");
+        let path = dir.path().join("messages.db");
+        seed_version(&path, 10);
+        {
+            let connection = Connection::open(&path).expect("seed");
+            connection
+                .execute(
+                    "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
+                     VALUES ('kl1rollback', 'blocked', 10, NULL, 20)",
+                    [],
+                )
+                .expect("seed relation");
+            let transaction = connection.unchecked_transaction().expect("tx");
+            ensure_local_blocks_and_migrate(&transaction).expect("helper");
+            transaction.rollback().expect("rollback");
+        }
+        let connection = Connection::open(&path).expect("open");
+        let version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, 10);
+        let tables: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name IN ('local_blocks', 'block_cleanup_pending')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("tables");
+        assert_eq!(tables, 0, "rolled back migration leaves no v11 tables");
+        let relation: String = connection
+            .query_row(
+                "SELECT relation FROM relations WHERE peer = 'kl1rollback'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("legacy relation");
+        assert_eq!(relation, "blocked");
     }
 }

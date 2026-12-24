@@ -28,7 +28,8 @@ use keel_contracts::media::{
     MediaUploadRequest, MediaUploadResponse,
 };
 use keel_contracts::messaging::{
-    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
+    BlockListRequest, BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress,
+    ContactNoteSetRequest,
     ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
     DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest, MessageAckResponse,
@@ -1212,6 +1213,8 @@ async fn relock_for_delete_marker_async(inner: &Arc<CoreInner>) {
         inner.clear_all_previews();
         inner.soft_locked.store(false, Ordering::SeqCst);
         inner.app_locked_reported.store(true, Ordering::SeqCst);
+        let badge_dir = inner.app_badge_state_dir();
+        let _ = crate::push_bridge::mark_app_badge_inactive(badge_dir.as_deref());
         crate::push_bridge::rearm_delivered_clear();
     })
     .await;
@@ -1990,6 +1993,27 @@ impl CoreState {
                 connection: Some(self.inner.terminal_ws_status_payload()),
             });
         }
+        let badge_inner = self.inner.clone();
+        let badge_blocked = tauri::async_runtime::spawn_blocking(move || {
+            crate::push_bridge::app_badge_blocks_status(
+                badge_inner.app_badge_state_dir().as_deref(),
+            )
+        })
+        .await
+        .unwrap_or(true);
+        if badge_blocked {
+            // Pending reset or ledger markers fail closed as "not logged in"
+            // (not a command error) so auto-login re-enters session_login and
+            // retries the reset before the kernel login.
+            return Ok(SessionStatus {
+                address: None,
+                logged_in: false,
+                access_expires_at: None,
+                refresh_expires_at: None,
+                connection_error: None,
+                connection: None,
+            });
+        }
         // Locked with no cached service: report the locked shape without
         // opening the database. `open_ready` refuses a build behind a locked
         // vault, so this short-circuit is what keeps a lock-screen read from
@@ -2010,8 +2034,43 @@ impl CoreState {
             .map_err(|_| error::internal())??;
         if status.logged_in {
             self.inner.refresh_account_tag_cache();
+            let badge_inner = self.inner.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if badge_inner.is_unlocked() && !badge_inner.session_invalidation_active() {
+                    let badge_dir = badge_inner.app_badge_state_dir();
+                    let _ = crate::push_bridge::arm_app_badge_calibration(
+                        badge_dir.as_deref(),
+                    );
+                }
+            })
+            .await;
         }
         Ok(status)
+    }
+
+    async fn reset_app_badge_for_login(&self) -> Result<(), CommandError> {
+        let badge_dir = self.inner.app_badge_state_dir();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            crate::push_bridge::reset_app_badge_for_lifecycle(badge_dir.as_deref())
+        })
+        .await
+        .map_err(|_| error::internal())?;
+        if !result.ledger_ok {
+            log_warn("app badge reset failed before login; staying fail-closed");
+            return Err(error::internal());
+        }
+        Ok(())
+    }
+
+    async fn finish_login_app_badge(&self) {
+        let badge_dir = self.inner.app_badge_state_dir();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::push_bridge::note_new_session_and_resume_display_app_badge(
+                badge_dir.as_deref(),
+            );
+            let _ = crate::push_bridge::arm_app_badge_calibration(badge_dir.as_deref());
+        })
+        .await;
     }
 
     fn terms_path(&self) -> Result<PathBuf, CommandError> {
@@ -2084,6 +2143,9 @@ impl CoreState {
                 force_invalidate_lock_async(&self.inner).await;
             } else if self.inner.is_unlocked() {
                 relock_for_delete_marker_async(&self.inner).await;
+            } else {
+                let badge_dir = self.inner.app_badge_state_dir();
+                let _ = crate::push_bridge::mark_app_badge_inactive(badge_dir.as_deref());
             }
             return Err(CommandError::new(ErrorCode::Forbidden));
         }
@@ -2155,6 +2217,7 @@ impl CoreState {
                     return Err(error);
                 }
             };
+            self.reset_app_badge_for_login().await?;
             if let Err(error) = self
                 .inner
                 .session()
@@ -2238,6 +2301,7 @@ impl CoreState {
             crate::scanner::unlock_vault();
             self.inner.start_messaging_ws(service);
             self.finish_next_login_webkit_clear();
+            self.finish_login_app_badge().await;
             return Ok(status);
         }
         let service = self.inner.messaging()?;
@@ -2245,6 +2309,7 @@ impl CoreState {
             force_invalidate_lock_async(&self.inner).await;
             return Err(CommandError::new(ErrorCode::Forbidden));
         }
+        self.reset_app_badge_for_login().await?;
         let terminal_epoch_before = self.inner.invalidation.terminal_epoch.load(Ordering::SeqCst);
         let service_generation_before = self.inner.service_generation.load(Ordering::SeqCst);
         let status = {
@@ -2266,6 +2331,7 @@ impl CoreState {
         crate::scanner::unlock_vault();
         self.inner.start_messaging_ws(service);
         self.finish_next_login_webkit_clear();
+        self.finish_login_app_badge().await;
         Ok(status)
     }
 
@@ -2549,9 +2615,12 @@ impl CoreState {
         service.block_remove(request).await
     }
 
-    pub async fn block_list(&self) -> Result<BlockListResponse, CommandError> {
+    pub async fn block_list(
+        &self,
+        request: BlockListRequest,
+    ) -> Result<BlockListResponse, CommandError> {
         let service = self.inner.messaging()?;
-        service.block_list().await
+        service.block_list(request).await
     }
 
     /// This device's own profile; synchronous kernel DB read kept off the
@@ -3327,6 +3396,13 @@ impl CoreInner {
         self.data_dir.as_ref().ok().map(|dir| marker_path(dir))
     }
 
+    fn app_badge_state_dir(&self) -> Option<PathBuf> {
+        self.data_dir
+            .as_ref()
+            .ok()
+            .map(|dir| dir.join(SECURE_DIR))
+    }
+
     fn vault_is_uninitialized(&self) -> bool {
         let Ok(dir) = self.data_dir.as_ref() else {
             return false;
@@ -3646,6 +3722,12 @@ impl CoreInner {
         } else {
             self.invalidation.cleanup_pending.store(true, Ordering::SeqCst);
             self.schedule_invalidation_cleanup_retry(0);
+        }
+        let badge_dir = self.app_badge_state_dir();
+        let badge_reset =
+            crate::push_bridge::reset_app_badge_for_lifecycle(badge_dir.as_deref());
+        if !badge_reset.ledger_ok {
+            log_warn("force invalidation: app badge reset pending; staying fail-closed");
         }
         crate::push_bridge::rearm_delivered_clear();
     }
@@ -4188,6 +4270,15 @@ impl CoreInner {
                     if had_vault && self.vault_wiped() {
                         self.lock_generation.fetch_add(1, Ordering::SeqCst);
                         self.clear_all_previews();
+                        let badge_dir = self.app_badge_state_dir();
+                        let badge_reset = crate::push_bridge::reset_app_badge_for_lifecycle(
+                            badge_dir.as_deref(),
+                        );
+                        if !badge_reset.ledger_ok {
+                            log_warn(
+                                "biometric duress wipe: app badge reset pending; staying fail-closed",
+                            );
+                        }
                         if self.reset_push_after_wipe() {
                             self.reset_session_invalidation_after_wipe();
                         } else {
@@ -4281,6 +4372,12 @@ impl CoreInner {
         if !self.read_session_invalidation_marker().is_active() {
             let code = self.effective_terminal_close_code();
             self.write_terminal_marker(code);
+        }
+        let badge_dir = self.app_badge_state_dir();
+        let badge_reset =
+            crate::push_bridge::reset_app_badge_for_lifecycle(badge_dir.as_deref());
+        if !badge_reset.ledger_ok {
+            log_warn("new vault invalidation: app badge reset pending; staying fail-closed");
         }
         error::internal()
     }
@@ -4403,6 +4500,8 @@ impl CoreInner {
         // Locked or wiped: the supervisor must stop before the service's
         // database and session state are rebuilt on the next unlock.
         self.stop_messaging_ws();
+        let badge_dir = self.app_badge_state_dir();
+        let _ = crate::push_bridge::mark_app_badge_inactive(badge_dir.as_deref());
         crate::push_bridge::rearm_delivered_clear();
         Ok(status)
     }
@@ -4469,6 +4568,8 @@ impl CoreInner {
         F: FnOnce(),
     {
         self.set_app_active(false);
+        let badge_dir = self.app_badge_state_dir();
+        let _ = crate::push_bridge::mark_app_badge_inactive(badge_dir.as_deref());
         crate::push_bridge::rearm_delivered_clear();
         emit_background();
         match self.sample_clock() {
@@ -4653,6 +4754,14 @@ impl CoreInner {
                 // stays idle).
                 self.spawn_push_foreground_reconcile();
                 self.maybe_clear_delivered_notifications();
+            }
+            let badge_dir = self.app_badge_state_dir();
+            if self.session_invalidation_active() {
+                let _ = crate::push_bridge::resume_app_badge_display_if_pending(
+                    badge_dir.as_deref(),
+                );
+            } else {
+                crate::push_bridge::retry_app_badge_on_foreground(badge_dir.as_deref());
             }
         }
     }
@@ -4917,6 +5026,8 @@ impl CoreInner {
         if self.session_invalidation_active() {
             self.invalidation.bump_recovery_epoch();
         }
+        let badge_dir = self.app_badge_state_dir();
+        let _ = crate::push_bridge::mark_app_badge_inactive(badge_dir.as_deref());
         crate::scanner::lock_vault();
         // A soft lock hides the UI behind the lock screen; a camera left
         // running would keep the preview behind it.
@@ -5140,6 +5251,8 @@ impl CoreInner {
         crate::purchases::cancel_replay("session_invalidated");
         self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
         self.stop_messaging_ws();
+        let badge_dir = self.app_badge_state_dir();
+        crate::push_bridge::handle_session_invalidated_app_badge(badge_dir.as_deref());
     }
 
     /// Explicit logout success tail: stop the old supervisor, drop the cached
@@ -5160,6 +5273,12 @@ impl CoreInner {
         *lock(&self.current_account_tag) = None;
         self.invalidation.bump_recovery_epoch();
         crate::scanner::lock_vault();
+        let badge_dir = self.app_badge_state_dir();
+        let badge_reset =
+            crate::push_bridge::reset_app_badge_for_lifecycle(badge_dir.as_deref());
+        if !badge_reset.ledger_ok {
+            log_warn("logout: app badge reset pending; staying fail-closed");
+        }
         let marker_ok = self.remove_session_invalidation_marker();
         if marker_ok {
             self.invalidation
@@ -5297,6 +5416,9 @@ impl CoreInner {
         let push_service = Arc::clone(&service);
         let push_lock = Arc::clone(&self.push_lock);
         let inner = Arc::clone(self);
+        let badge_dir = self.app_badge_state_dir();
+        let _ = crate::push_bridge::resume_app_badge_display_if_pending(badge_dir.as_deref());
+        let _ = crate::push_bridge::arm_app_badge_calibration(badge_dir.as_deref());
         self.start_messaging_ws(service);
         self.maybe_clear_delivered_notifications();
         tauri::async_runtime::spawn(async move {
@@ -5666,6 +5788,12 @@ impl CoreInner {
                             service.push_unregister_before_local_erase();
                         }
                     }
+                    let badge_dir = self.app_badge_state_dir();
+                    if !crate::push_bridge::begin_account_delete_app_badge(
+                        badge_dir.as_deref(),
+                    ) {
+                        log_warn("account delete: app badge fail-closed latch failed before local erase");
+                    }
                     self.erase_local_data()?;
                     if !self.remove_account_delete_marker() {
                         log_warn(
@@ -5727,6 +5855,11 @@ impl CoreInner {
                 (address, nonce)
             }
         };
+        let badge_dir = self.app_badge_state_dir();
+        if !crate::push_bridge::begin_account_delete_app_badge(badge_dir.as_deref()) {
+            log_warn("account delete: app badge fail-closed latch failed");
+            return Err(error::internal());
+        }
         if !invalidation_active && !session.network_enabled() {
             return Err(CommandError::new(ErrorCode::Network));
         }
@@ -5751,6 +5884,10 @@ impl CoreInner {
             task_id: accepted.task_id.clone(),
             accepted_at: accepted.accepted_at,
         })?;
+        let badge_dir = self.app_badge_state_dir();
+        if !crate::push_bridge::begin_account_delete_app_badge(badge_dir.as_deref()) {
+            log_warn("account delete: app badge fail-closed latch pending after accepted");
+        }
         Ok(AccountDeleteResponse {
             task_id: Some(accepted.task_id),
             accepted_at: Some(accepted.accepted_at),
@@ -5760,6 +5897,10 @@ impl CoreInner {
     }
 
     fn erase_confirmed_local(&self) -> Result<(), CommandError> {
+        let badge_dir = self.app_badge_state_dir();
+        if !crate::push_bridge::begin_account_delete_app_badge(badge_dir.as_deref()) {
+            log_warn("account delete: app badge fail-closed latch failed before confirmed erase");
+        }
         self.erase_local_data()?;
         if !self.remove_account_delete_marker() {
             log_warn(
@@ -6092,6 +6233,15 @@ impl CoreInner {
         // Stay blocked from the first step; only a fully complete erase may
         // lift the block (and a restart retries whatever failed).
         self.erase_failed.store(true, Ordering::SeqCst);
+        let badge_dir = self.app_badge_state_dir();
+        let badge_reset =
+            crate::push_bridge::reset_app_badge_for_lifecycle(badge_dir.as_deref());
+        let mut badge_ledger_ok = badge_reset.ledger_ok;
+        if !badge_ledger_ok {
+            log_warn(&format!(
+                "{reason}: app badge reset pending; staying fail-closed"
+            ));
+        }
         let session = self.session_arc()?;
         // Close the gate first: no new request may start, and the kernel
         // discards anything that was already in flight.
@@ -6261,6 +6411,24 @@ impl CoreInner {
             }
             self.clear_webview_data(reason);
         }
+        if !badge_ledger_ok {
+            let retry = crate::push_bridge::reset_app_badge_for_lifecycle(badge_dir.as_deref());
+            badge_ledger_ok = retry.ledger_ok;
+            if !badge_ledger_ok {
+                log_warn(&format!(
+                    "{reason}: app badge reset retry pending; staying fail-closed"
+                ));
+            }
+        }
+        complete = complete && badge_ledger_ok;
+        if complete
+            && !crate::push_bridge::clear_account_delete_app_badge_latch(badge_dir.as_deref())
+        {
+            log_warn(&format!(
+                "{reason}: account-delete badge latch could not be cleared"
+            ));
+            complete = false;
+        }
         // A complete erase lifts the latch. A failed one keeps it set: the
         // process stays fail-closed (no erase retry, service build or write is
         // accepted), and the deletion segment is retried in full by the
@@ -6381,9 +6549,62 @@ impl CoreInner {
 
     fn cleanup_residual_account_data(&self) {
         let Ok(dir) = self.data_dir.as_ref() else {
+            let _ = crate::push_bridge::reset_app_badge_for_lifecycle(None);
             return;
         };
         let keystore = dir.join(SECURE_DIR).join(KEYSTORE_FILE);
+        let badge_dir = self.app_badge_state_dir();
+        let badge_reset_was_pending =
+            crate::push_bridge::app_badge_reset_pending(badge_dir.as_deref());
+        if badge_reset_was_pending {
+            // A persisted pending reset must be retried before any business,
+            // arm or login path — even with a live keystore.
+            let result =
+                crate::push_bridge::reset_app_badge_for_lifecycle(badge_dir.as_deref());
+            if !result.ledger_ok {
+                log_warn(
+                    "residual cleanup: app badge reset still pending; staying fail-closed",
+                );
+                return;
+            }
+        } else {
+            // A display reset pending is independent and never blocks ledger
+            // arm/login; retry only the icon zero.
+            let _ = crate::push_bridge::resume_app_badge_display_if_pending(
+                badge_dir.as_deref(),
+            );
+        }
+        let _ = crate::push_bridge::cleanup_orphan_app_badges(badge_dir.as_deref());
+        if crate::push_bridge::app_badge_has_blocking_markers() {
+            log_warn(
+                "residual cleanup: app badge markers still block; staying fail-closed",
+            );
+            return;
+        }
+        let keystore_absent_or_empty = match std::fs::symlink_metadata(&keystore) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Ok(metadata) => metadata.file_type().is_file() && metadata.len() == 0,
+            Err(_) => false,
+        };
+        if crate::push_bridge::app_badge_account_delete_latched(badge_dir.as_deref())
+            && matches!(
+                self.read_account_delete_marker(),
+                AccountDeleteMarkerState::Missing
+            )
+            && !keystore_absent_or_empty
+        {
+            // The app-side account-delete latch is authoritative even when the
+            // account-delete marker files are missing: rebuild the shared
+            // fail-closed markers and leave the live vault untouched.
+            let _ = crate::push_bridge::begin_account_delete_app_badge(
+                badge_dir.as_deref(),
+            );
+            self.erase_failed.store(true, Ordering::SeqCst);
+            log_warn(
+                "residual cleanup: account-delete badge latch present without marker; staying fail-closed",
+            );
+            return;
+        }
         let suspicious_without_keystore = matches!(
             self.read_account_delete_marker(),
             AccountDeleteMarkerState::Suspicious
@@ -6401,6 +6622,11 @@ impl CoreInner {
             && !self.has_erase_continuation_evidence(&keystore)
             && !suspicious_without_keystore
         {
+            // Cold start with an uninitialized vault: show no stale badge and
+            // reset the shared ledger; the invalidation marker itself stays.
+            let _ = crate::push_bridge::reset_app_badge_for_lifecycle(
+                badge_dir.as_deref(),
+            );
             log_warn(
                 "residual cleanup skipped: invalidation gate active on uninitialized vault",
             );
@@ -6421,6 +6647,9 @@ impl CoreInner {
                     }
                     _ => {
                         self.erase_failed.store(true, Ordering::SeqCst);
+                        let _ = crate::push_bridge::mark_app_badge_inactive(
+                            badge_dir.as_deref(),
+                        );
                         log_warn(
                             "account delete marker suspicious; account creation stays blocked",
                         );
@@ -6429,6 +6658,9 @@ impl CoreInner {
                 }
             }
             AccountDeleteMarkerState::Valid(AccountDeleteMarker::Confirmed { .. }) => {
+                let _ = crate::push_bridge::begin_account_delete_app_badge(
+                    badge_dir.as_deref(),
+                );
                 if self.erase_local_data().is_err() {
                     log_warn(
                         "confirmed account delete: local erase incomplete; staying fail-closed",
@@ -6448,6 +6680,11 @@ impl CoreInner {
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::Accepted { .. })
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyIntent)
             | AccountDeleteMarkerState::Valid(AccountDeleteMarker::LegacyAccepted { .. }) => {
+                // Repair the shared fail-closed badge markers and durable
+                // app-side latch while deletion is pending.
+                let _ = crate::push_bridge::begin_account_delete_app_badge(
+                    badge_dir.as_deref(),
+                );
                 log_warn("account delete marker is not confirmed; residual cleanup skipped");
                 return;
             }
@@ -6471,6 +6708,12 @@ impl CoreInner {
                 Err(_) => false,
             };
             if !retried {
+                let badge_reset = crate::push_bridge::reset_app_badge_for_lifecycle(
+                    badge_dir.as_deref(),
+                );
+                if !badge_reset.ledger_ok {
+                    log_warn("residual cleanup: app badge reset pending; staying fail-closed");
+                }
                 log_warn("residual cleanup: keystore wipe retry failed; staying fail-closed");
                 self.erase_failed.store(true, Ordering::SeqCst);
                 return;
@@ -6488,10 +6731,12 @@ impl CoreInner {
                 } else if metadata.is_dir() {
                     log_warn("residual cleanup skipped: keystore path is not a file");
                 }
+                let _ = crate::push_bridge::mark_app_badge_inactive(badge_dir.as_deref());
                 return;
             }
             Err(_) => {
                 log_warn("residual cleanup skipped: keystore could not be inspected");
+                let _ = crate::push_bridge::mark_app_badge_inactive(badge_dir.as_deref());
                 return;
             }
         }
@@ -6508,6 +6753,12 @@ impl CoreInner {
             log_warn("residual cleanup: kernel push state could not be cleared");
             self.erase_failed.store(true, Ordering::SeqCst);
             latched = true;
+        }
+        let badge_reset =
+            crate::push_bridge::reset_app_badge_for_lifecycle(badge_dir.as_deref());
+        let badge_ledger_ok = badge_reset.ledger_ok;
+        if !badge_ledger_ok {
+            log_warn("residual cleanup: app badge reset pending; staying fail-closed");
         }
         let db = dir.join(SECURE_DIR).join(MESSAGES_DB_FILE);
         // Startup residual cleanup is a destructive segment: fence write side
@@ -6593,14 +6844,28 @@ impl CoreInner {
             log_warn(&format!("residual account data removed ({removed} entries)"));
         }
         if clear_marker_after_cleanup {
-            // No keystore protects this marker: a complete residual cleanup
-            // plus a clearable suspicious marker means the account is gone.
-            // The 4409 marker/gate is deliberately left untouched.
-            if complete && !latched && self.remove_account_delete_marker() {
-                self.erase_failed.store(false, Ordering::SeqCst);
-                lease.clear_erase_latched();
-                drop(lease);
-                log_warn("suspicious account delete marker cleared after residual cleanup");
+            // No keystore protects this marker: only a complete residual
+            // cleanup with a clean badge ledger may clear the durable
+            // account-delete badge latch and the suspicious marker. Any
+            // failure path keeps the latch and marker fail-closed (including
+            // a failed latch removal, which also sets erase_failed again).
+            if complete && badge_ledger_ok && !latched {
+                let badge_latch_ok =
+                    crate::push_bridge::clear_account_delete_app_badge_latch(
+                        badge_dir.as_deref(),
+                    );
+                if badge_latch_ok && self.remove_account_delete_marker() {
+                    self.erase_failed.store(false, Ordering::SeqCst);
+                    lease.clear_erase_latched();
+                    drop(lease);
+                    log_warn("suspicious account delete marker cleared after residual cleanup");
+                } else {
+                    self.erase_failed.store(true, Ordering::SeqCst);
+                    drop(lease);
+                    log_warn(
+                        "suspicious marker remediation incomplete; account creation stays blocked",
+                    );
+                }
             } else {
                 self.erase_failed.store(true, Ordering::SeqCst);
                 drop(lease);
@@ -6610,9 +6875,9 @@ impl CoreInner {
             }
             return;
         }
-        if !complete || latched {
-            // Residue is still reachable (or marker/push cleanup failed): no
-            // new vault may be created on it, and the latch stays set.
+        if !complete || latched || !badge_ledger_ok {
+            // Residue is still reachable (or marker/push/badge cleanup failed):
+            // no new vault may be created on it, and the latch stays set.
             self.erase_failed.store(true, Ordering::SeqCst);
             drop(lease);
             if latched {
@@ -6622,6 +6887,14 @@ impl CoreInner {
             } else {
                 log_warn("residual cleanup incomplete; account creation stays blocked");
             }
+            return;
+        }
+        if !crate::push_bridge::clear_account_delete_app_badge_latch(badge_dir.as_deref()) {
+            self.erase_failed.store(true, Ordering::SeqCst);
+            drop(lease);
+            log_warn(
+                "residual cleanup: account-delete badge latch could not be cleared; account creation stays blocked",
+            );
             return;
         }
         if !self.clear_session_invalidation_after_residual_erase() {
@@ -6840,6 +7113,7 @@ mod tests {
     use std::sync::Weak;
 
     use keel_contracts::error::ErrorCode;
+    use keel_contracts::messaging::{MessageFailureKind, MessageKind, MessageStatus};
     use keel_contracts::settings::{AUTO_LOCK_MINUTES_OPTIONS, CacheCleanupInterval, SettingsPatch};
     use keel_platform::DEFAULT_HARD_LOCK_MS;
     use keel_platform::PlatformErrorCode;
@@ -6847,7 +7121,7 @@ mod tests {
     use keel_session::messaging::db::{DbError, MessageDb};
     use keel_session::messaging::error::TransportError;
     use keel_session::messaging::tokens::{MemoryTokenStore, RefreshTokenStore, TokenError};
-    use keel_session::messaging::transport::{HttpResponse, HttpTransport, MockHttp};
+    use keel_session::messaging::transport::{HttpMethod, HttpResponse, HttpTransport, MockHttp};
     use keel_session::messaging::ws::conn::{WsConnection, WsConnector, WsEvent, WsFuture};
 
     use crate::clock::{Clock, TestClock};
@@ -16479,6 +16753,79 @@ mod tests {
     }
 
     #[test]
+    fn suspicious_marker_recovery_keeps_badge_latch_until_cleanup_complete() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        const LATCH_FILE: &str = ".keel-badge-account-delete.pending";
+
+        // Incomplete cleanup (push bookkeeping failure) must not clear the
+        // durable account-delete badge latch.
+        let dir = temp_dir("delete-recover-badge-latch-incomplete");
+        let secure = dir.join(SECURE_DIR);
+        std::fs::create_dir_all(&secure).unwrap();
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        write_invalidation_marker(&dir, None, 4409);
+        inner.invalidation.pending.store(true, Ordering::SeqCst);
+        plant_suspicious_marker(&inner, &dir, SuspiciousMarker::Directory);
+        let latch = write_file(&secure.join(LATCH_FILE), b"1");
+        inner
+            .fail_next_kernel_push_bookkeeping
+            .store(true, Ordering::SeqCst);
+        inner.cleanup_residual_account_data();
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(marker_path(&dir).exists());
+        assert!(
+            latch.exists(),
+            "incomplete cleanup must not clear the badge latch"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // An unclearable latch (a directory instead of a flag file) counts as
+        // incomplete and keeps the suspicious marker and erase latch set.
+        let dir = temp_dir("delete-recover-badge-latch-clear-fail");
+        let secure = dir.join(SECURE_DIR);
+        std::fs::create_dir_all(&secure).unwrap();
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        write_invalidation_marker(&dir, None, 4409);
+        inner.invalidation.pending.store(true, Ordering::SeqCst);
+        plant_suspicious_marker(&inner, &dir, SuspiciousMarker::BadJson);
+        let latch = secure.join(LATCH_FILE);
+        std::fs::create_dir(&latch).unwrap();
+        inner.cleanup_residual_account_data();
+        assert!(inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Suspicious
+        );
+        assert!(marker_path(&dir).exists());
+        assert!(latch.is_dir(), "unclearable badge latch remains on disk");
+        assert!(inner.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Complete cleanup clears both the suspicious marker and badge latch.
+        let dir = temp_dir("delete-recover-badge-latch-clear-ok");
+        let secure = dir.join(SECURE_DIR);
+        std::fs::create_dir_all(&secure).unwrap();
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        write_invalidation_marker(&dir, None, 4409);
+        inner.invalidation.pending.store(true, Ordering::SeqCst);
+        plant_suspicious_marker(&inner, &dir, SuspiciousMarker::BadJson);
+        let latch = write_file(&secure.join(LATCH_FILE), b"1");
+        inner.cleanup_residual_account_data();
+        assert!(!inner.erase_failed.load(Ordering::SeqCst));
+        assert_eq!(
+            inner.read_account_delete_marker(),
+            AccountDeleteMarkerState::Missing
+        );
+        assert!(!latch.exists(), "complete cleanup clears the badge latch");
+        assert!(!inner.gate.erase_latched());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn residual_kernel_push_bookkeeping_failure_latches_and_preserves_invalidation_marker() {
         let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
         let (dir, inner, _clock, _events) = imported_core("inv-residual-kernel-push-fail");
@@ -17424,5 +17771,199 @@ mod tests {
                 "must stay closed for {blocked:?}"
             );
         }
+    }
+
+    fn block_shell_state(name: &str) -> (PathBuf, CoreState) {
+        let dir = temp_dir(name);
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let state = test_state(dir.clone());
+        state
+            .inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        (dir, state)
+    }
+
+    #[tokio::test]
+    async fn block_list_forwards_request_and_local_only_without_cooldown() {
+        let (dir, state) = block_shell_state("block-list-shell");
+        let (http, _address) = mock_relations_service(&state.inner).await;
+        let peer = CONVERSATION_PEER_B.to_owned();
+        let snapshot =
+            format!("{{\"blocks\":[{{\"address\":\"{peer}\",\"blockedAt\":111}}]}}");
+        let expected = vec![BlockedAddress {
+            address: peer,
+            blocked_at: 111,
+        }];
+
+        for request in [
+            BlockListRequest::default(),
+            BlockListRequest {
+                local_only: Some(false),
+            },
+        ] {
+            http.push(200, snapshot.clone().into_bytes());
+            http.push(200, b"{\"relations\":[]}".to_vec());
+            http.push(200, snapshot.clone().into_bytes());
+            let start = http.requests().len();
+            let response = state.block_list(request).await.expect("network list");
+            assert_eq!(response.blocks, expected);
+            let requests = http.requests();
+            assert_eq!(requests.len(), start + 3);
+            assert_eq!(requests[start].method, HttpMethod::Get);
+            assert!(
+                requests[start].url.ends_with("/v1/block"),
+                "default block_list must sync with /v1/block: {}",
+                requests[start].url
+            );
+            assert_eq!(requests[start + 1].method, HttpMethod::Get);
+            assert!(
+                requests[start + 1].url.ends_with("/v1/relations"),
+                "marker resolution must fetch relations: {}",
+                requests[start + 1].url
+            );
+            assert_eq!(requests[start + 2].method, HttpMethod::Get);
+            assert!(
+                requests[start + 2].url.ends_with("/v1/block"),
+                "marker resolution must re-fetch the block snapshot: {}",
+                requests[start + 2].url
+            );
+        }
+
+        let after_network = http.requests().len();
+        let local = state
+            .block_list(BlockListRequest {
+                local_only: Some(true),
+            })
+            .await
+            .expect("local list");
+        assert_eq!(local.blocks, expected);
+        assert_eq!(
+            http.requests().len(),
+            after_network,
+            "localOnly must not touch the network"
+        );
+        let serialized = serde_json::to_value(&local).expect("json");
+        assert!(serialized["blocks"][0].get("cooldownUntil").is_none());
+        assert!(serialized["blocks"][0].get("unblockedAt").is_none());
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn blocked_and_forbidden_errors_pass_through_shell_unchanged() {
+        let (dir, state) = block_shell_state("blocked-error-shell");
+        let (http, _address) = mock_relations_service(&state.inner).await;
+        let peer = CONVERSATION_PEER_B.to_owned();
+
+        http.push_error(TransportError::server(403, Some("blocked"), None));
+        let error = state
+            .block_add(BlockRequest {
+                address: peer.clone(),
+            })
+            .await
+            .expect_err("blocked add");
+        assert_eq!(error.code, ErrorCode::Blocked);
+        assert_eq!(
+            serde_json::to_value(&error).expect("json")["code"],
+            serde_json::json!("BLOCKED")
+        );
+
+        http.push_error(TransportError::server(403, Some("blocked"), None));
+        let error = state
+            .block_list(BlockListRequest::default())
+            .await
+            .expect_err("blocked list");
+        assert_eq!(error.code, ErrorCode::Blocked);
+
+        http.push_error(TransportError::server(403, None, None));
+        let error = state
+            .block_add(BlockRequest { address: peer })
+            .await
+            .expect_err("forbidden add");
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        assert_eq!(
+            serde_json::to_value(&error).expect("json")["code"],
+            serde_json::json!("FORBIDDEN")
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn block_remove_returns_unblocked_at_without_cooldown() {
+        let (dir, state) = block_shell_state("block-remove-shell");
+        let (http, _address) = mock_relations_service(&state.inner).await;
+        http.push(200, b"{\"unblockedAt\":222}".to_vec());
+
+        let response = state
+            .block_remove(BlockRequest {
+                address: CONVERSATION_PEER_B.to_owned(),
+            })
+            .await
+            .expect("unblock");
+        assert_eq!(response.unblocked_at, Some(222));
+        let serialized = serde_json::to_value(&response).expect("json");
+        assert_eq!(serialized["unblockedAt"], serde_json::json!(222));
+        assert!(serialized.get("cooldownUntil").is_none());
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn message_failure_kind_and_blocked_retry_pass_through_shell() {
+        let (dir, state) = block_shell_state("message-failure-kind-shell");
+        let (http, _address) = mock_relations_service(&state.inner).await;
+        let peer = CONVERSATION_PEER_B.to_owned();
+        let send = MessageSendRequest {
+            to: peer.clone(),
+            client_id: "client-blocked-shell".to_owned(),
+            kind: MessageKind::Text,
+            text: Some("hello".to_owned()),
+            attachments: None,
+        };
+
+        http.push_error(TransportError::server(403, Some("blocked"), None));
+        let error = state.message_send(send).await.expect_err("blocked send");
+        assert_eq!(error.code, ErrorCode::Blocked);
+
+        let list = || {
+            state.message_list(MessageListRequest {
+                address: peer.clone(),
+                before_seq: None,
+                limit: 10,
+            })
+        };
+        let listed = list().await.expect("listed");
+        assert_eq!(listed.messages.len(), 1);
+        assert_eq!(listed.messages[0].status, MessageStatus::Failed);
+        assert_eq!(
+            listed.messages[0].failure_kind,
+            Some(MessageFailureKind::Blocked)
+        );
+        assert_eq!(
+            serde_json::to_value(&listed.messages[0]).expect("json")["failureKind"],
+            serde_json::json!("blocked")
+        );
+        let id = listed.messages[0].id.clone();
+
+        http.push_error(TransportError::server(403, Some("blocked"), None));
+        let error = state
+            .message_retry(MessageRetryRequest { id })
+            .await
+            .expect_err("blocked retry");
+        assert_eq!(error.code, ErrorCode::Blocked);
+        assert_eq!(
+            serde_json::to_value(&error).expect("json")["code"],
+            serde_json::json!("BLOCKED")
+        );
+
+        let listed = list().await.expect("listed after retry");
+        assert_eq!(listed.messages.len(), 1);
+        assert_eq!(
+            listed.messages[0].failure_kind,
+            Some(MessageFailureKind::Blocked)
+        );
+        teardown_shell_state(&state, &dir);
     }
 }

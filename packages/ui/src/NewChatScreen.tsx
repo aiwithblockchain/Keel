@@ -23,6 +23,12 @@ import {
   textByteLength,
 } from "./chatText.ts";
 import type { Strings } from "./i18n.ts";
+import {
+  classifySendFailure,
+  classifySendResponse,
+  readOwnBlockedLocal,
+  resolveBlockedCopy,
+} from "./newChatFlow.ts";
 import { BackIcon } from "./NavIcons.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { scanEntryAvailable } from "./scan.ts";
@@ -291,6 +297,20 @@ export function NewChatScreen({
     }
   }
 
+  async function showBlockedError(to: string): Promise<void> {
+    // Offline local fact: unknown/read failure falls back to the generic
+    // blocked sentence without treating the peer as unblocked.
+    const ownBlocked = await readOwnBlockedLocal({
+      core,
+      canonicalPeer: to,
+    });
+    if (mounted.current) {
+      setError(resolveBlockedCopy({ ownBlocked, copy: t.newChat }));
+      setBusy(null);
+    }
+    restoreComposerFocusIfRequested();
+  }
+
   async function start() {
     const committed = committedTextRef.current;
     committedTextRef.current = null;
@@ -339,10 +359,14 @@ export function NewChatScreen({
         kind: "text",
         text: body,
       });
-      // A retried clientId returns the stored row; a terminal failure is not
-      // a successful send. The catch below routes a persisted row to CH-02,
-      // where it can be retried.
-      if (response.status === "failed" || response.status === "expired") {
+      // A blocked failure takes the dedicated path before any persisted-row
+      // probe; only non-blocked failed/expired responses route to CH-02.
+      const outcome = classifySendResponse(response);
+      if (outcome === "blocked") {
+        await showBlockedError(to);
+        return;
+      }
+      if (outcome === "persisted") {
         throw { code: "SEND_FAILED" };
       }
       ticket.current = null;
@@ -350,7 +374,11 @@ export function NewChatScreen({
       if (mounted.current) {
         onOpenConversation(to, "requested");
       }
-    } catch {
+    } catch (failure) {
+      if (classifySendFailure(failure) === "blocked") {
+        await showBlockedError(to);
+        return;
+      }
       // A row that made it to disk is retried from CH-02; otherwise keep the
       // text and the same client id so the next tap is not a duplicate.
       const persisted = await core

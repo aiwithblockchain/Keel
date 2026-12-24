@@ -29,6 +29,7 @@ SCRIPTS="$ROOT/scripts"
 APPLE_DIR="$ROOT/src-tauri/gen/apple"
 PRODUCT="$APPLE_DIR/build/arm64-sim/Keel.app"
 PRODUCT_PLIST="$PRODUCT/Info.plist"
+PRODUCT_EXTENSION_PLIST="$PRODUCT/PlugIns/NotificationService.appex/Info.plist"
 EXPECTED_SHORT_VERSION="$(node -e 'const fs=require("fs");process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version)' "$ROOT/src-tauri/tauri.conf.json")"
 
 # shellcheck source=./ios-build-lock.sh
@@ -50,8 +51,8 @@ on_exit() {
       if [ "$restore_status" -eq 3 ] && [ "$apply_ok" -eq 0 ]; then
         echo "keel-ios: nothing was injected; nothing to restore" >&2
       else
-        echo "error: restoring the tracked Info.plist failed; restore it before committing:" >&2
-        echo "  git -C $APPLE_DIR checkout -- keel-ios_iOS/Info.plist" >&2
+        echo "error: restoring the tracked Info.plist files failed; restore them before committing:" >&2
+        echo "  git -C $APPLE_DIR checkout -- keel-ios_iOS/Info.plist NotificationService/Info.plist" >&2
         if [ "$status" -eq 0 ]; then
           status=1
         fi
@@ -70,6 +71,10 @@ trap 'exit 143' TERM
 }
 [ -f "$APPLE_DIR/keel-ios_iOS/Info.plist" ] || {
   echo "error: $APPLE_DIR/keel-ios_iOS/Info.plist is missing" >&2
+  exit 1
+}
+[ -f "$APPLE_DIR/NotificationService/Info.plist" ] || {
+  echo "error: $APPLE_DIR/NotificationService/Info.plist is missing" >&2
   exit 1
 }
 
@@ -109,6 +114,20 @@ if [ "$short" != "$EXPECTED_SHORT_VERSION" ]; then
   echo "error: built CFBundleShortVersionString ${short:-<missing>} != $EXPECTED_SHORT_VERSION ($PRODUCT_PLIST)" >&2
   exit 1
 fi
+[ -f "$PRODUCT_EXTENSION_PLIST" ] || {
+  echo "error: simulator NotificationService plist is missing: $PRODUCT_EXTENSION_PLIST" >&2
+  exit 1
+}
+extension_actual="$(/usr/bin/plutil -extract CFBundleVersion raw "$PRODUCT_EXTENSION_PLIST" 2>/dev/null)" || extension_actual=""
+if [ "$extension_actual" != "$version" ]; then
+  echo "error: built NotificationService CFBundleVersion ${extension_actual:-<missing>} != injected $version ($PRODUCT_EXTENSION_PLIST)" >&2
+  exit 1
+fi
+extension_short="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$PRODUCT_EXTENSION_PLIST" 2>/dev/null)" || extension_short=""
+if [ "$extension_short" != "$short" ]; then
+  echo "error: built NotificationService CFBundleShortVersionString ${extension_short:-<missing>} != $short ($PRODUCT_EXTENSION_PLIST)" >&2
+  exit 1
+fi
 bash "$SCRIPTS/ios-plist-usage-check.sh" "$PRODUCT_PLIST" || exit 1
-echo "keel-ios: verified simulator product version $short ($actual) at $PRODUCT" >&2
+echo "keel-ios: verified simulator product app+extension version $short ($actual) at $PRODUCT" >&2
 printf 'CFBundleShortVersionString=%s\nCFBundleVersion=%s\nPRODUCT=%s\n' "$short" "$actual" "$PRODUCT"

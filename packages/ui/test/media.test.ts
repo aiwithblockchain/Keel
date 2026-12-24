@@ -307,8 +307,10 @@ test("voice durations render minutes and seconds", () => {
   assert.equal(formatVoiceDuration(VOICE_MAX_MS), "1:00");
 });
 
-test("error codes fall back to INTERNAL", () => {
+test("error codes fall back to INTERNAL and preserve BLOCKED", () => {
   assert.equal(mediaErrorCode({ code: "FORBIDDEN" }), "FORBIDDEN");
+  assert.equal(mediaErrorCode({ code: "BLOCKED" }), "BLOCKED");
+  assert.equal(mediaErrorCode({ code: "BLOCKED", message: "blocked" }), "BLOCKED");
   assert.equal(mediaErrorCode(new Error("boom")), "INTERNAL");
   assert.equal(mediaErrorCode(null), "INTERNAL");
 });
@@ -445,6 +447,45 @@ test("upload stages report uploading without a fake 100%", async () => {
   // sets 1 (the "waiting for confirmation" stage), and the tail null clears
   // the bar when the send returns.
   assert.deepEqual(progress, [0, null, null, 1, null]);
+});
+
+test("MediaSession forwards the adapter onUploaded callback for image and voice", async () => {
+  const { adapter } = fakeMedia();
+  const events: string[] = [];
+  const observed: MediaAdapter = {
+    ...adapter,
+    async sendMedia(options) {
+      options.onUploaded?.({
+        uploadId: options.ids.uploadId ?? "upload-1",
+        mediaId: "media-uploaded",
+      });
+      events.push("returned");
+      return {
+        uploadId: options.ids.uploadId ?? "upload-1",
+        mediaId: "media-uploaded",
+        response: { id: options.clientId, status: "sent", sentAt: 1 },
+      };
+    },
+  };
+  const uploaded: Array<{ uploadId: string; mediaId: string }> = [];
+  const session = new MediaSession(observed, {
+    onUploaded: (info) => {
+      uploaded.push(info);
+      events.push(`uploaded:${info.uploadId}`);
+    },
+  });
+  await session.pick("camera");
+  await session.sendImage({ to: "alice" });
+  await session.startRecording();
+  await session.stopRecording({ to: "alice" });
+  assert.equal(uploaded.length, 2);
+  assert.equal(uploaded.every((info) => info.mediaId === "media-uploaded"), true);
+  assert.deepEqual(events, [
+    `uploaded:${uploaded[0].uploadId}`,
+    "returned",
+    `uploaded:${uploaded[1].uploadId}`,
+    "returned",
+  ]);
 });
 
 test("a confirmed send converts, uploads and emits a bubble", async () => {

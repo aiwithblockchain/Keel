@@ -1264,7 +1264,10 @@ test("ChatsScreen wires grouping, folded header, modal states and delete cleanup
   assert.match(chatsScreen, /accepted && folded \? t\.chats\.foldedState : ""/);
   assert.match(chatsScreen, /realUnread \? t\.chats\.unreadAria\(unread\) : ""/);
   assert.match(chatsScreen, /accepted \? t\.chats\.actionsHint : ""/);
-  assert.match(chatsScreen, /const subtitle = conversationRowSubtitle\(conversation, \{/);
+  assert.match(chatsScreen, /const failedRequest = isUndeliveredRequestConversation\(conversation\);/);
+  assert.match(chatsScreen, /const subtitle = failedRequest\s*\?\s*""\s*: conversationRowSubtitle\(conversation, \{/);
+  assert.match(chatsScreen, /const requestState = conversationRequestState\(conversation, \{/);
+  assert.match(chatsScreen, /className="convo-preview convo-preview-failed"[\s\S]*?t\.chat\.failed/);
   assert.match(chatsScreen, /\.join\(", "\)/);
 });
 

@@ -10,7 +10,8 @@ use keel_contracts::media::{
     MediaDownloadRequest, MediaDownloadResponse, MediaUploadRequest, MediaUploadResponse,
 };
 use keel_contracts::messaging::{
-    BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress, ContactNoteSetRequest,
+    BlockListRequest, BlockListResponse, BlockRemoveResponse, BlockRequest, BlockedAddress,
+    ContactNoteSetRequest,
     ContactNoteSetResponse, ConversationListResponse, ConversationLocalDeleteResponse,
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
     DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest, MessageAckResponse,
@@ -642,9 +643,12 @@ pub async fn block_remove(
 }
 
 #[tauri::command]
-pub async fn block_list(state: State<'_, CoreState>) -> Result<BlockListResponse, CommandError> {
+pub async fn block_list(
+    state: State<'_, CoreState>,
+    request: Option<BlockListRequest>,
+) -> Result<BlockListResponse, CommandError> {
     state.guard_command("block_list")?;
-    state.block_list().await
+    state.block_list(request.unwrap_or_default()).await
 }
 
 #[tauri::command]

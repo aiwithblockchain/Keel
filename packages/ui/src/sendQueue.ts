@@ -1,4 +1,5 @@
 import type {
+  ErrorCode,
   MediaUploadProgressPayload,
   Message,
   MessageRetryResponse,
@@ -11,6 +12,7 @@ import {
   type ConvertedImage,
   type MediaAdapter,
   type MediaFileSource,
+  type MediaUploadedInfo,
 } from "./media.ts";
 
 /**
@@ -40,6 +42,53 @@ export type SendState =
   | "failed"
   | "expired"
   | "canceled";
+
+/**
+ * UI-only pseudo-code for non-blocked business failed/expired retries; the
+ * frozen contract ErrorCode has no SEND_FAILED entry. BLOCKED remains the real
+ * contract code and must stay distinguishable.
+ */
+export type RetryErrorCode = ErrorCode | "SEND_FAILED";
+
+export interface RetryResult {
+  ok: boolean;
+  errorCode: RetryErrorCode | null;
+  waiting: boolean;
+}
+
+const retryOk = (): RetryResult => ({
+  ok: true,
+  errorCode: null,
+  waiting: false,
+});
+
+const retryWaiting = (): RetryResult => ({
+  ok: true,
+  errorCode: null,
+  waiting: true,
+});
+
+const retryFailed = (errorCode: RetryErrorCode): RetryResult => ({
+  ok: false,
+  errorCode,
+  waiting: false,
+});
+
+function uploadedIdsFromFailure(
+  failure: unknown,
+): Partial<MediaUploadedInfo> {
+  const value = failure as
+    | { uploadId?: unknown; mediaId?: unknown }
+    | null;
+  return {
+    ...(typeof value?.uploadId === "string" && value.uploadId.length > 0
+      ? { uploadId: value.uploadId }
+      : {}),
+    ...(typeof value?.mediaId === "string" && value.mediaId.length > 0
+      ? { mediaId: value.mediaId }
+      : {}),
+  };
+}
 
 export interface OutboxItem {
   /** Local queue id (UI key). */
@@ -331,26 +380,33 @@ export class SendQueue {
    * Retry a failed item. A known `rowId` replays the stored row; otherwise the
    * item returns to the conversation tail and resends with the same ids. A
    * resend that comes back failed/expired means the row exists: refresh, match
-   * it, then replay it (second hop). Returns false when the immediate replay
-   * failed and the bubble stays retryable, so the UI can show its retry error.
+   * it, then replay it (second hop). The structured result lets the UI map
+   * BLOCKED, waiting (soft lock), membership removal, and generic failures
+   * without losing the original error code.
    */
-  async retry(itemId: string): Promise<boolean> {
+  async retry(itemId: string): Promise<RetryResult> {
     const item = this.items.get(itemId);
     if (!item) {
-      return true;
+      return retryOk();
     }
     if (item.state !== "failed" && item.state !== "expired") {
-      return true;
+      return retryOk();
     }
     // A Retry while the network is paused proves the link first: a failed
     // probe leaves the bubble exactly as it was (Retry stays), so a tap never
     // turns into a silent requeue that immediately fails again.
     if (this.pausedReasons.has("network") && this.probeNetwork) {
       const online = await this.probeNetwork().catch(() => false);
+      if (!this.items.has(item.id)) {
+        return retryOk();
+      }
       if (!online) {
-        return false;
+        return retryFailed("NETWORK");
       }
       this.resume("network");
+    }
+    if (!this.items.has(item.id)) {
+      return retryOk();
     }
     if (item.rowId) {
       return this.retryPersisted(item, item.rowId);
@@ -359,12 +415,16 @@ export class SendQueue {
     // createdAt window before anything resets it); replay it instead of
     // resending.
     const row = await this.matchRow(item);
+    if (!this.items.has(item.id)) {
+      return retryOk();
+    }
     if (row) {
       item.rowId = row.id;
       return this.retryPersisted(item, row.id);
     }
     if (!item.clientId) {
-      return false;
+      this.fail(item, "INTERNAL");
+      return retryFailed("INTERNAL");
     }
     item.rowId = null;
     item.messageId = null;
@@ -377,7 +437,7 @@ export class SendQueue {
     item.seq = ++this.seqCounter;
     this.notify(item.to);
     this.pump();
-    return true;
+    return retryOk();
   }
 
   /** Stops handing out new work for one reason; in-flight sends finish. */
@@ -878,6 +938,17 @@ export class SendQueue {
         this.fail(item, "MEDIA_TOO_LARGE");
         return;
       }
+      const rememberUploaded = (ids: Partial<MediaUploadedInfo>): void => {
+        if (!this.items.has(item.id)) {
+          return;
+        }
+        if (ids.uploadId) {
+          this.setUploadId(item, ids.uploadId);
+        }
+        if (ids.mediaId) {
+          item.mediaId = ids.mediaId;
+        }
+      };
       const sent = await this.adapter.sendMedia({
         to: item.to,
         clientId: item.clientId,
@@ -891,17 +962,26 @@ export class SendQueue {
         onTask: (taskId) => {
           item.taskId = taskId;
         },
+        onUploaded: (info) => {
+          rememberUploaded(info);
+        },
       });
       if (!this.items.has(item.id)) {
         return;
       }
-      this.setUploadId(item, sent.uploadId);
-      if (sent.mediaId && !item.mediaId) {
-        item.mediaId = sent.mediaId;
-      }
+      rememberUploaded({ uploadId: sent.uploadId, mediaId: sent.mediaId });
       await this.handleResponse(item, sent.response);
     } catch (failure) {
       if (this.items.has(item.id)) {
+        // A typed error may carry the upload ids when message_send failed
+        // after upload; keep them on the item for row association/retry.
+        const uploaded = uploadedIdsFromFailure(failure);
+        if (uploaded.uploadId) {
+          this.setUploadId(item, uploaded.uploadId);
+        }
+        if (uploaded.mediaId) {
+          item.mediaId = uploaded.mediaId;
+        }
         this.handleSendError(item, mediaErrorCode(failure));
       }
     } finally {
@@ -1071,18 +1151,19 @@ export class SendQueue {
   private async retryPersisted(
     item: OutboxItem,
     rowId: string,
-  ): Promise<boolean> {
+  ): Promise<RetryResult> {
     if (!this.items.has(item.id)) {
-      return true;
+      return retryOk();
     }
     if (!this.retryStored) {
       this.fail(item, "INTERNAL");
-      return false;
+      return retryFailed("INTERNAL");
     }
+    item.attempts += 1;
     try {
       const response = await this.retryStored(rowId);
       if (!this.items.has(item.id)) {
-        return true;
+        return retryOk();
       }
       if (
         response.status === "sent" ||
@@ -1090,19 +1171,23 @@ export class SendQueue {
         response.status === "sending"
       ) {
         this.accepted(item, response.id);
-        return true;
+        return retryOk();
       }
       this.fail(item, "SEND_FAILED");
-      return false;
+      return retryFailed("SEND_FAILED");
     } catch (failure) {
       if (!this.items.has(item.id)) {
-        return true;
+        return retryOk();
       }
-      this.handleSendError(item, mediaErrorCode(failure));
-      return (
-        !this.items.has(item.id) ||
-        (item.state !== "failed" && item.state !== "expired")
-      );
+      const code = mediaErrorCode(failure) as RetryErrorCode;
+      this.handleSendError(item, code);
+      if (!this.items.has(item.id)) {
+        return retryOk();
+      }
+      if (code === "VAULT_LOCKED" || item.state === "waiting") {
+        return retryWaiting();
+      }
+      return retryFailed(code);
     } finally {
       this.pump();
       this.maybeIdle();

@@ -119,6 +119,11 @@ export interface MediaSendIds {
   uploadId?: string;
 }
 
+export interface MediaUploadedInfo {
+  uploadId: string;
+  mediaId: string;
+}
+
 export interface MediaSendOptions {
   to: string;
   clientId: string;
@@ -127,6 +132,11 @@ export interface MediaSendOptions {
   text?: string;
   /** Called with the shell task id so the UI can cancel the transfer. */
   onTask?: (taskId: string) => void;
+  /**
+   * Called as soon as upload completes, before `message_send`. The queue keeps
+   * these ids even if sending then fails (including BLOCKED).
+   */
+  onUploaded?: (info: MediaUploadedInfo) => void;
 }
 
 /** Result of one media send; keep `uploadId` for a retry. */
@@ -396,6 +406,8 @@ export interface MediaSessionCallbacks {
   onSendStage?: (stage: "encrypting" | "uploading" | null) => void;
   /** A recorded clip failed to send; Retry can resend the same clip. */
   onVoiceFailed?: (code: string) => void;
+  /** Upload completed before message_send; ids stay reusable after failure. */
+  onUploaded?: (info: MediaUploadedInfo) => void;
 }
 
 async function quiet(operation: () => Promise<unknown>): Promise<void> {
@@ -698,6 +710,9 @@ export class MediaSession {
         onTask: (taskId) => {
           this.activeTaskId = taskId;
         },
+        onUploaded: (info) => {
+          this.callbacks.onUploaded?.(info);
+        },
       });
       if (this.disposed) {
         return;
@@ -974,6 +989,9 @@ export class MediaSession {
         main: pending.source,
         onTask: (taskId) => {
           this.activeTaskId = taskId;
+        },
+        onUploaded: (info) => {
+          this.callbacks.onUploaded?.(info);
         },
       });
       if (this.disposed) {

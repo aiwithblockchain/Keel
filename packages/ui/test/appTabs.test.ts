@@ -307,12 +307,158 @@ test("the chats tab badge sums unread conversations and requests", () => {
     source("../src/chats.ts"),
     /conversations\.reduce\(\s*\(total, conversation\) =>\s*conversationGroup\(conversation\) === "folded"\s*\?\s*total\s*:\s*total \+ conversationUnread\(conversation\.unread\),\s*conversationUnread\(requestCount\),\s*\)/,
   );
-  assert.match(appTabs, /onCountsChange=\{setChatsUnread\}/);
+  assert.match(appTabs, /onCountsChange=\{handleChatsUnreadChange\}/);
+  assert.match(
+    appTabs,
+    /const handleChatsUnreadChange = useCallback\(\(unread: number\) => \{\s*setChatsUnread\(unread\);\s*setBadgeCalibrationEpoch\(\(epoch\) => epoch \+ 1\);\s*\}, \[\]\);/,
+  );
   // One spoken label per tab; the badge number is visual only.
   assert.match(appTabs, /t\.tabs\.chatsUnread\(chatsUnread\)/);
   assert.match(appTabs, /aria-label=\{[\s\S]{0,120}t\.tabs\.chatsUnread/);
   assert.match(appTabs, /tab-badge" aria-hidden="true"/);
   assert.match(appTabs, /"99\+"/);
+});
+
+function appBadgeValueForTest(): (
+  listReady: boolean,
+  vaultInteractive: boolean,
+  unread: number,
+) => number {
+  const start = appTabs.indexOf("export function appBadgeValue(");
+  const end = appTabs.indexOf("\n}\n", start);
+  assert.ok(start >= 0 && end > start);
+  const raw = appTabs.slice(start, end + 3);
+  const source = raw.replace(
+    /export function appBadgeValue\(\s*listReady: boolean,\s*vaultInteractive: boolean,\s*unread: number,\s*\): number/,
+    "function appBadgeValue(listReady, vaultInteractive, unread)",
+  );
+  assert.ok(!source.includes("export "));
+  assert.ok(!source.includes(": boolean"));
+  assert.ok(!source.includes(": number"));
+  return new Function(`${source}\nreturn appBadgeValue;`)() as (
+    listReady: boolean,
+    vaultInteractive: boolean,
+    unread: number,
+  ) => number;
+}
+
+test("app badge is the raw authoritative total only when ready and interactive", () => {
+  const badge = appBadgeValueForTest();
+  assert.equal(badge(false, true, 5), 0);
+  assert.equal(badge(true, false, 5), 0);
+  assert.equal(badge(false, false, 5), 0);
+  assert.equal(badge(true, true, 0), 0);
+  assert.equal(badge(true, true, 3), 3);
+  // Raw integer: no 99+ cap or string conversion on the home-screen badge.
+  assert.equal(badge(true, true, 100), 100);
+  assert.equal(badge(true, true, 1234), 1234);
+  // Invalid values fail closed.
+  assert.equal(badge(true, true, -1), 0);
+  assert.equal(badge(true, true, 1.5), 0);
+  assert.equal(badge(true, true, Number.NaN), 0);
+  assert.equal(badge(true, true, Number.POSITIVE_INFINITY), 0);
+  // Visibility is not an input: hidden preserves the last authoritative value.
+  const start = appTabs.indexOf("export function appBadgeValue(");
+  const end = appTabs.indexOf("\n}\n", start);
+  const pure = appTabs.slice(start, end);
+  assert.ok(!pure.includes("document"));
+  assert.ok(!pure.includes("hidden"));
+  assert.ok(!pure.includes("visibility"));
+});
+
+test("AppTabs calibrates with a captured generation and never writes zero on unmount", () => {
+  assert.match(
+    appTabs,
+    /const appBadge = appBadgeValue\(chatsListReady, vaultInteractive, chatsUnread\);/,
+  );
+  assert.match(
+    appTabs,
+    /const \[badgeCalibrationEpoch, setBadgeCalibrationEpoch\] = useState\(0\);/,
+  );
+  assert.match(appTabs, /subscribeAppBadgeAuthority/);
+  assert.match(appTabs, /platform\.subscribeAppState\(\(state\) => \{/);
+  assert.match(
+    appTabs,
+    /const active = state === "active";\s*setAppActive\(active\);\s*if \(active\) \{\s*\/\/ Returning to foreground drives a same-value recalibration\.\s*setBadgeCalibrationEpoch\(\(epoch\) => epoch \+ 1\);/,
+  );
+  assert.match(
+    appTabs,
+    /const \[appActive, setAppActive\] = useState\(\(\) => platformIsForeground\(platform\)\);/,
+  );
+  assert.match(
+    appTabs,
+    /if \(!appActive \|\| !platformIsForeground\(platform\)\) \{\s*return;/,
+  );
+  assert.match(
+    appTabs,
+    /const generation = badgePlatform\.getAppBadgeGeneration\?\.\(\);/,
+  );
+  assert.match(
+    appTabs,
+    /!shouldCalibrateAppBadge\(\s*chatsListReady,\s*vaultInteractive,\s*generation,\s*appActive,\s*\)/,
+  );
+  assert.match(
+    appTabs,
+    /badgePlatform\.setAppBadgeForGeneration\(appBadge, generation\);/,
+  );
+  assert.match(
+    appTabs,
+    /\[\s*appActive,\s*appBadge,\s*badgeCalibrationEpoch,\s*chatsListReady,\s*platform,\s*readTick,\s*syncTick,\s*vaultInteractive,\s*\]/,
+  );
+  // Lock, background, logout, and unmount preserve the native baseline; no
+  // cleanup writes 0 and no cache is replayed.
+  assert.ok(!appTabs.includes("platform.setAppBadge?.(0)"));
+  assert.doesNotMatch(
+    appTabs,
+    /useEffect\(\s*\(\) => \(\) => \{\s*platform\.setAppBadge/,
+  );
+  // The badge effect itself must not inspect visibility and zero on hidden.
+  const effectStart = appTabs.indexOf("const appBadge = appBadgeValue(");
+  const effectEnd = appTabs.indexOf("const chatsRootActive =", effectStart);
+  assert.ok(effectStart >= 0 && effectEnd > effectStart);
+  const effects = appTabs.slice(effectStart, effectEnd);
+  assert.ok(!effects.includes("document.hidden"));
+  assert.ok(!effects.includes("visibilityState"));
+});
+
+test("background late refresh cannot calibrate; foreground active recalibrates", () => {
+  const start = appTabs.indexOf("export function shouldCalibrateAppBadge(");
+  const end = appTabs.indexOf("\n}\n", start);
+  assert.ok(start >= 0 && end > start);
+  const helperSource = appTabs
+    .slice(start, end + 3)
+    .replace("export ", "")
+    .replace(
+      /\([\s\S]*?\)\s*:\s*boolean\s*\{/,
+      "(listReady, vaultInteractive, generation, appActive) {",
+    );
+  const shouldCalibrate = new Function(
+    `${helperSource}; return shouldCalibrateAppBadge;`,
+  )() as (
+    listReady: boolean,
+    vaultInteractive: boolean,
+    generation: number | null | undefined,
+    appActive: boolean,
+  ) => boolean;
+
+  assert.equal(shouldCalibrate(true, true, 5, false), false);
+  assert.equal(shouldCalibrate(true, true, 5, true), true);
+  assert.equal(shouldCalibrate(true, true, null, true), false);
+  assert.equal(shouldCalibrate(false, true, 5, true), false);
+
+  let appActive = false;
+  let calibrations = 0;
+  const lateRefresh = (generation: number) => {
+    if (shouldCalibrate(true, true, generation, appActive)) {
+      calibrations += 1;
+    }
+  };
+  lateRefresh(5);
+  lateRefresh(5);
+  assert.equal(calibrations, 0, "background late refresh must not calibrate");
+  appActive = true;
+  lateRefresh(5);
+  assert.equal(calibrations, 1, "foreground recovery calibrates the same value");
 });
 
 test("reading an open chat refreshes the list and the badge", () => {

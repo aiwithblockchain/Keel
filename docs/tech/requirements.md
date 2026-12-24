@@ -269,7 +269,7 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
 12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 12），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
+> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 13），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -323,53 +323,53 @@ R2：加密媒体
 
 1. 客户端用通信钥匙加密，构造信封；`kind` 由内层类型映射（文字→text，媒体→media）。
 2. `POST /v1/messages`，`Authorization: Bearer <access_token>`；服务端校验 token → 地址，要求 `envelope.from == token.address`。
-3. **只读查重（先于关系/限流）**：按全局唯一索引 `(from_addr, id)` 查已有行。命中且存量行 `to` 与 `envelope.to` 一致 → 直接 `202` 返回首次的 `serverSeq`/`receivedAt`，不再走尺寸、关系与限流（收件人事后拉黑、首条请求仍待处理都不影响重试幂等）；命中且 `to` 不一致 → 409 `conflict`；未命中继续。此步只读，并发正确性仍由步骤 9 的批内唯一索引保证。
-4. 校验 `envelope.to == 目标收件箱地址`（本次投递的目标）；不等返回通用 403。目录存在性与账号可用性不在本步判断，并入步骤 6 的通用 403。
-5. 尺寸、版本与 `kind`：未知 `v/suite/kind` 拒绝（`invalid_request`）；文字密文 > 16 KiB、整个信封 > 64 KiB → 413 `payload_too_large`。16/64 KiB 检查先于步骤 6 的 4 KiB 策略判断。
-6. 会员与关系策略（D1 权威）：
-   - `kind=media` 在任何目录/拉黑/关系判断之前先判会员：命中所属平台策略（§2.4.7，当前仅 `ios`）且非会员 → 403 `membership_required`（不依赖目标状态，避免反推拉黑）；未命中平台按非会员放行；会员继续后续判断。
-   - 目录存在/账号可用/拉黑三类判断，任一不满足 → 通用 403，不泄露「是否存在、是否拉黑」。
-   - 未接受（首条陌生请求）：先判该对是否已有待处理请求，有 → 429（「每对 1 条」）；无待处理再判 text-only：`kind=media`（命中平台策略的会员发出）→ 通用 403（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 通用 403（策略上限）。
-   - 已接受 + `kind=text` → 正常。
-   - 已接受 + `kind=media`（命中平台策略的会员）→ 正常。
-   - 429 只用于「每对 1 条」与限流/配额。
-7. 限流（D1 权威：全局 + 每对 + 每收件人）；检查收件箱配额（D1）。任何一步不通过直接拒绝，不写库。
-8. 全部校验通过后才写入 D1（按下一步的单批原子分配），成功后通知 `MailboxDO(to)` 推送。
-9. D1 单批原子分配：批内先查 `(from_addr, id)`——存在 → 按步骤 3 返回 202/409，不得因守卫判成 403；不存在 → 带 `NOT EXISTS` 守卫（block/关系；未接受对另加「无待处理请求」）条件插入并分配 `next_seq`；`changes()=1` 时递增 counter 并返回同一 `serverSeq`；`receivedAt` 与 `expire_at = received_at + 7d`（服务端不读内层 `exp`）。
-10. 并发/重试同一 `(from_addr,id)`：只有一侧 `changes()=1`；守卫命中时两侧都可能为 `changes()=0`，**先重读 `(from_addr,id)`**：存在 → 202/409（即使此时已有 block/pending，也不得判 403/429）；仅当不存在才按分类处理：block/关系命中 → 通用 403；未接受且已有待处理请求 → 429；两者同时命中 → 403（不泄露）；都未命中视为竞态，重试一次或 500 失败关闭。`to` 不一致仍返回 409。
-11. 返回 `202` 与 `serverSeq`（D1 提交后）；DO 推送为尽力步骤，失败由重连补发/`sync_pull` 恢复（S0b）。
-- **block/reject 独立成批**：block/reject 是独立 D1 批；消息插入批内的 `NOT EXISTS` 守卫读取已提交的 block/关系状态。block 已提交**且不存在同 id 行**时插入 `changes()=0` → 通用 403、不得落库；先插入后 block 的已落库消息自然保留，不回删。
+3. **只读查重（先于关系/限流，v13 收窄保留）**：按全局唯一索引 `(from_addr, id)` 查已有行。命中且存量行 `to` 与 `envelope.to` 一致、原本可返回 `202`/既有终态时，**仅在返回前补一次双向 active block 检查**：active → `403 blocked`；无 block → 完全沿用原 `202`/`409`/终态响应与 `serverSeq`，不再重校验会员、媒体、限流、存在性、请求配额；命中且 `to` 不一致 → `409 conflict`，不新增 block 检查；未命中继续后续步骤。此步只读，并发正确性仍由插入批内唯一索引保证；早期重放不消耗发件人/请求/收件人配额。
+4. 校验 `envelope.to == 目标收件箱地址`（本次投递的目标）；不等返回通用 403。
+5. 尺寸、版本与 `kind`：未知 `v/suite/kind` 拒绝（`invalid_request`）；文字密文 > 16 KiB、整个信封 > 64 KiB → 413 `payload_too_large`。16/64 KiB 检查先于后续 4 KiB 策略判断。
+6. 媒体消息：`requireMediaMembership`（命中平台策略且非会员 → 403 `membership_required`，先于目录/拉黑/关系）→ `parseMediaIdsField` → `validateMediaIds`；非媒体继续。
+7. 发件人分钟/日限流（新 id；保留现有顺序；被拉黑者的探测/重试仍消耗发件人配额，防滥用）。
+8. 收件人存在性：不存在/不可用 → `403 forbidden`（未注册地址不伪装 blocked，也不向被拉黑方暴露目录）。
+9. **双向 active block 检查（新 id）**：查 `blocks WHERE unblocked_at IS NULL`；任一方向 active → `403 blocked`（`{"error":{"code":"blocked","message":"Blocked"}}`，不携带方向、地址、时间戳）。位于存在性之后、收件人入站限流与请求配额之前；正常命中在此直接返回，不进入第 10 步，不扣收件人桶。
+10. **收件人入站限流 + 关系门禁**：先按现顺序执行 `msg_send_recipient` 收件人分钟限流（独立 batch 立即扣减、不可随插入回滚），再执行 `evaluateSendGate`：删除 `cooldown`/`hasCooldown`/`UNBLOCK_COOLDOWN_MS`；读取 `accepted/pendingOutbound/pendingInbound`（过期请求惰性清理保留）。正常 blocked 已在第 9 步返回；若 block 在检查通过后、插入前竞态提交，发送仍会进入本步并可能扣减收件桶（见第 12 步副作用）。
+11. 请求路径：媒体需 accepted；已有 pending → `429 rate_limited`；首条请求密文 ≤ 4 KiB（否则 `forbidden`）；请求日/周配额；大小/期限校验。全部通过才写库。
+12. D1 单批原子插入（`messageInsertStatement` + request 行/seq 计数器）：批内先查 `(from_addr, id)`——存在 → 按步骤 3 返回 202/409，不得因守卫判成 403；不存在 → 带 `NOT EXISTS` 守卫（active block/关系；未接受对另加「无待处理请求」）条件插入并分配 `next_seq`；`receivedAt` 与 `expire_at = received_at + 7d`。**副作用口径**：发件人限流（第 7 步）在 block 前已扣；竞态下请求日/周配额与收件人入站限流（第 10 步）也可能作为独立 batch 已扣，不可回滚，按实际检查顺序如实断言；除限流/配额计数外不落 messages/requests/receipts 行，不推进 seq。**正常 blocked 新 id 在第 9 步拦截，不进入请求配额扣减。**
+13. 批结果：message 0 行时先重读 `(from_addr,id)`；存在 → 202/409；不存在再复查 active block → `blocked()`；否则按现逻辑返回 `forbidden`/`rate_limited` 等，且不得留下 request 行或已推进 seq。并发/重试同一 id 只有一侧 `changes()=1`。`message_retry` 重发自同一 `deliver` 路径。
+14. 返回 `202` 与 `serverSeq`；DO 推送为尽力步骤，失败由重连补发/`sync_pull` 恢复。
+- **block/reject 独立成批**：block/reject 是独立 D1 批；消息插入批内的 `NOT EXISTS` 守卫读取已提交的 block/关系状态。block 已提交且不存在同 id 行时插入 `changes()=0` → `403 blocked`、不得落库；先插入后 block 的已落库消息自然保留，不回删。
+- **媒体上传门禁（v13）**：`POST /v1/media` 保留会员/头校验/发件人限流；其后、读 body 前执行双向 `assertPairNotBlocked`（含服务端幂等重放）→ `403 blocked`；`media_objects` 写守卫加 active block；孤儿对象按生命周期清理。
+- **错误与探测边界**：未注册地址仍 `forbidden`；只有 active block 明确返回 `blocked`。新 id 发件人限流/存在性位于 block 前，保留防探测与既有错误面。
 
-#### 2.4.4 关系状态必须双向一致（R1）
+#### 2.4.4 关系状态必须双向一致（R1；v13 拉黑/解除设计 v4）
 
 - **接受**：D1 事务写 `peers(A)=accepted`（双向视图读同一权威行），并通知双方 DO 推送给客户端。
 - **直接回复 = 接受**：B 客户端先调用 accept，再发送回复。
-- **拒绝**：D1 删除请求消息、标记 `peers(A)=rejected/blocked`；A 客户端收到通用“未送达”控制通知。
-- **拉黑/解除**：D1 更新；解除后 24 小时冷却由 D1 时间戳判定，DO 只负责推送。冷却仅约束被拉黑方在未建立已接受关系时再次发起请求（已接受会话内的回复不受冷却限制）；解除方主动发消息不受限。
-- 关系表权威在 D1；DO 只读缓存，不持久化关系状态。
-- 验收用例：A 请求 → B 接受 → B 发文字/图片给 A → A 正常收到，不触发第二次请求限制。
+- **拒绝**：D1 先查 accepted（即使本方已有 active block 也 → 409 `conflict`）；无 accepted 且已有 active block → 200 原 `blockedAt`；无 accepted 且有 inbound pending → 拉黑并删除本对 pending 请求，写中性 `undelivered` 回执；A 客户端收到通用「未送达」回执，不暴露拒绝原因。
+- **拉黑/解除**：即时生效、无 24 小时冷却；服务端不删除 accepted 关系与历史，只清 pending；解除不删关系、不回复活旧请求；解除后被拉黑方可立即重新发起。拉黑期间双向发送均拒绝；被拉黑方收到 `403 blocked`（用户已确认暴露方向）；block/unblock 只向操作方设备推 `relation{change:"blocked"|"unblocked",blockedCount}`，**不向被拉黑方推 block/relation 事件**；批内实际删除的 pending 若插入中性 `undelivered`，按实际插入行向请求方推送（不含原因/方向），重复 active block 不重复清理/推送。
+- `/v1/relations` 不再过滤 active block，按基础关系返回 accepted/requested/rejected（pending 已删）；`toRelation` 合并优先级为 `accepted > requestedIn > requestedOut > rejected`，历史 `rejected` 不遮盖现存 pending。
+- 关系表权威在 D1；DO 只读缓存，不持久化关系状态；客户端本地 `local_blocks` 为拉黑叠加层/缓存，清理旧 pending 须有服务端权威证明（见拉黑设计 v4 §5.2：`request_reject` 成功，或 active block 前后同 `blockedAt` 且完整 relations 同步 none/rejected；本地 requested/rejected/部分页不作证据）。
+- 验收用例：A 请求 → B 接受 → B 发文字/图片给 A → A 正常收到，不触发第二次请求限制；A 被拉黑期间重试旧消息/新消息均 `403 blocked`；解除后立即恢复/重新请求成功。
 
-关系状态：
+关系状态（服务端基础关系 + 客户端有效叠加层）：
 
 | 状态 | 含义 |
 |---|---|
 | `none` | 无关系 |
-| `requested` | A 已向 B 发出首条请求，等待 B 处理 |
+| `requested` | 一方已发出首条请求，等待另一方处理 |
 | `accepted` | 双方已接受，正常收发 |
-| `rejected` | B 拒绝；A 被拉黑，消息被删 |
-| `blocked` | 任一方拉黑；消息被拒 |
+| `rejected` | 首条请求未接受/未送达的历史基础状态；不删除 accepted 历史，不永久锁 composer |
+| `blocked` | 客户端有效关系叠加层：任一方拉黑；服务端基础关系仍可为 accepted/requested/rejected，不写入 `relation='blocked'` |
 
 转移：
 
 1. `none` + A 发首条文字 → `requested`；消息进入 B 的请求队列，不进入主会话；A 最多只能发这 1 条。
 2. B 接受（显式按钮或直接回复）→ `accepted`；请求消息移入主会话；D1 更新后双方 DO 只负责推送；A 收到“已接受”控制通知。
-3. B 拒绝 → `rejected` + 拉黑；服务器删除请求消息；A 只看到通用“未送达”；A 不能再发。
-4. B 在 `accepted` 中拉黑 → `blocked`；A 的消息被通用 403 拒绝，不推送。
-5. B 解除拉黑 → `none`（或保留 `rejected` 冷却）；A 在 24 小时后可再发 1 条新请求。
-6. 请求 7 天未处理 → 过期，消息删除；A 可重试，但受全局限流。
+3. B 拒绝 → 拉黑 A 并删除 pending 请求；A 只收到中性「未送达」回执；A 之后发送返回 `403 blocked`，解除后可立即重新请求。
+4. B 在 `accepted` 中拉黑 → 有效关系 blocked；保留 accepted 基础关系与历史；A 的消息/重试返回专属 `403 blocked`，不推送拉黑事件。
+5. B 解除拉黑 → 立即生效、无冷却；accepted 基础关系恢复可直接通信；未接受者按首次请求流程可立即重新发起；不恢复已删除的旧 pending。
+6. 请求 7 天未处理 → 自然过期，消息删除并写 `expired` 回执；A 可重试，但受全局限流。
 7. 首条请求只允许 `text`，密文 ≤ 4 KiB；媒体请求直接拒绝。
 
-- 拒绝语义已确认：拒绝即默认拉黑，用户可解除；解除后有 24 小时冷却。PRD 2.3 已同步。（2026-12-07）
+- 拒绝语义（2026-12-24 拉黑设计 v4）：拒绝即默认拉黑，解除立即生效、无冷却；PRD 2.3、消息契约 v13 与本条同步。
 
 #### 2.4.5 接收、ack 与回执
 
@@ -405,7 +405,7 @@ R2：加密媒体
 | 媒体下载签名 | 按地址限流（初始值随实现校准） | Worker |
 
 - 全局发件人计数不能只放在收件人 DO（换收件人即可绕过）；权威计数在 D1 `rate_counters`（原子 UPSERT），DO 的窗口仅作热缓存。
-- 429 返回 `Retry-After`；对陌生请求使用通用错误，不暴露拉黑/不存在等细节。
+- 429 返回 `Retry-After`；未注册/不可用/目录等非 block 面保持通用错误；active block 按 v13 返回专属 `blocked`（用户已确认暴露），不携带方向/地址/时间戳。
 
 #### 2.4.7 API 轮廓
 
@@ -440,10 +440,12 @@ R2：加密媒体
 | POST | `/v1/membership/app-account-token` | access token | 幂等签发每地址一枚 `appAccountToken`：`{token}`；StoreKit 购买时回传；限流 10 次/分钟/地址 |
 | POST | `/v1/webhooks/appstore` | 无（Apple 调用；按 IP 限流） | ASSN V2 通知：`{signedPayload}`（整包 ≤64 KiB、payload ≤48 KiB）；先验 x5c 链、Apple 叶/中间扩展与签名，再按 `notificationUUID` 幂等处理；非法 400 不落库、D1 失败 500 交 Apple 重试；事件矩阵与保留见 2.5.1 |
 | GET | `/v1/requests` | access token | 拉取消息请求 |
-| GET | `/v1/relations` | access token | 同步关系状态（accepted/requested，keyset 分页；见消息契约 §10.1） |
-| POST | `/v1/requests/{peer}/accept` | access token | 接受请求（双向同步关系） |
-| POST | `/v1/requests/{peer}/reject` | access token | 拒绝并拉黑 |
-| POST | `/v1/block/{peer}` | access token | 拉黑/解除 |
+| GET | `/v1/relations` | access token | 同步基础关系状态（accepted/requested/rejected，keyset 分页；**v13 移除 active block 过滤**；`toRelation` 优先级 `accepted > requestedIn > requestedOut > rejected`；见消息契约 §10.1） |
+| POST | `/v1/requests/{peer}/accept` | access token | 接受请求（双向同步关系；批内 active block 守卫） |
+| POST | `/v1/requests/{peer}/reject` | access token | 拒绝并拉黑：**先查 accepted → 409（即使已有 active block）**；无 accepted 且已有 active block → 200 原 `blockedAt`；否则同 block 路径 |
+| POST | `/v1/block/{peer}` | access token | 拉黑：200 `{blockedAt}`；重复 active 返回原值；保留 accepted、只清 pending；不向被拉黑方推事件；推 `relation{change:"blocked",blockedCount}` 给拉黑方 |
+| DELETE | `/v1/block/{peer}` | access token | 解除：200 `{unblockedAt?}`；不删任何关系、无 `cooldownUntil`；已解除返回原值/未拉黑返回 `{}`；推 `relation{change:"unblocked",blockedCount}` 给拉黑方 |
+| GET | `/v1/block` | access token | 返回本方 active blocks `{blocks:[{address, blockedAt}]}`（无 cooldown；完整响应） |
 | POST | `/v1/report` | access token | 提交地址级举报证据：`target` 为 `{ messageId, sentAt?, envelope? }` 或 `{ peer }`（`sentAt` 可选、仅作 ±24h 交叉校验；`envelope` 由内核补充，服务端用 `envelope_sha256` 校验）；可选 `includePlaintext` + `plaintext`（base64url，仅文字、≤16 KiB）；请求体 ≤128 KiB；限流 10 次/分钟、50 次/天（`csam` 免日限） |
 | POST | `/v1/account/delete` | access token + 挑战签名（`purpose=delete`） | 受理删除服务端账号数据（目录、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体等）；仅用户选择“同时删服务端”时调用；响应含 `taskId`、`acceptedAt`、`nonce`，命中既有 active 任务时 `alreadyAccepted=true` 且 `nonce` 为该任务 nonce；**受理 ≠ 完成**，需轮询状态端点 |
 | POST | `/v1/account/delete/status` | 无（凭 `(address, nonce)`，`requiresAccess:false`） | 查询删除进度：请求 body 仅 `{address, nonce}`；200 `{status: pending\|running\|done\|failed, acceptedAt, updatedAt, completedAt?}`；未知/不匹配统一 404 `not_found`；畸形/非规范化 400 `invalid_request`；429 `rate_limited` + `Retry-After`（120 次/分钟/IP）；全部 `no-store`；不返回地址/taskId/attempts/last_error |
@@ -465,7 +467,7 @@ R2：加密媒体
 - 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`（向量不变）；响应含 `taskId`、`acceptedAt`、`nonce` 与 `alreadyAccepted`；幂等只命中 `status IN ('pending','running')` 的同址 active 任务，`done`/`failed` 不命中、重建账号后再删新建任务。
 - 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
-- 状态：契约已更新（2026-12-21 v10：`CONTRACT_VERSION` 10，命令 60→65〔旧记 61 为未同步快照〕，新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase`/`AccountDeleteStatusResponse`；2026-12-23 v11：`CONTRACT_VERSION` 11，命令 65→66，新增只读 `message_peer_get`；2026-12-23 v12：`CONTRACT_VERSION` 12，命令 66→67，新增删除恢复锁定解锁 `account_delete_unlock`；事件仍 14、错误码仍 23）；服务端与客户端按阶段实现与验收。
+- 状态：契约已更新（2026-12-21 v10：`CONTRACT_VERSION` 10，命令 60→65〔旧记 61 为未同步快照〕，新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase`/`AccountDeleteStatusResponse`；2026-12-23 v11：`CONTRACT_VERSION` 11，命令 65→66，新增只读 `message_peer_get`；2026-12-23 v12：`CONTRACT_VERSION` 12，命令 66→67，新增删除恢复锁定解锁 `account_delete_unlock`；2026-12-24 v13 拉黑/解除设计 v4：`CONTRACT_VERSION` 12→13，新增服务端 `blocked`/客户端 `BLOCKED`（错误码 23→24），命令仍 67（`block_list` 可选 `{localOnly?}`）、事件仍 14，删除 `cooldownUntil`/冷却，block 检查位于存在性后、收件人限流与请求配额前；原 24 小时冷却设计废止）；服务端与客户端按阶段实现与验收。
 
 #### 2.4.9 个人资料与账号（昵称 / 头像；2026-12-16 定稿）
 
@@ -519,14 +521,15 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 #### 2.5.3 拉黑、举报与 UGC 合规（Apple 1.2）
 
-状态：待实现（关系状态与 `/v1/block`、`/v1/report` 仅有接口轮廓）；客户端入口、运营后台、SLA 均未开始。以下为审核前必须落地的要求。
+状态（2026-12-24）：拉黑/解除 v4 设计已通过四路评审，随 v13 实现更新；举报服务端与限流已实现，运营后台/SLA 待运营。以下为审核前必须落地的要求。
 
-**拉黑**
+**拉黑（v13 / 2026-12-24 设计 v4）**
 
-- 会话内提供拉黑/解除；设置内提供黑名单管理页，列出已拉黑地址与拉黑时间，可解除。
-- 拉黑后：本地隐藏会话、停止推送、拒收新消息；服务端在 D1 标记 `blocked`，对方向该地址发送返回通用 403，不泄露“被拉黑”还是“不存在”。
-- 解除后 24 小时冷却，由 D1 时间戳判定；冷却期内对方不能重新发起请求。
-- 拉黑关系长期保留，随账号删除清理；客户端缓存只用于 UI，服务端以 D1 为权威。
+- 会话内提供拉黑/解除；设置内提供黑名单管理页（本地优先渲染，保护项仍可见可重试；列表底部单次说明），可解除。
+- 拉黑即时生效、无 24 小时冷却：拉黑后本地隐藏会话、停止推送、锁定发送；服务端在 D1 写 active block，拉黑期间双向发送/重试/新建请求均返回专属 `403 blocked`（不携带方向/地址/时间戳）；未注册地址仍 `forbidden`。
+- 已接受会话保留 accepted 基础关系与完整历史，不因拉黑删除；被拉黑方收到专属 blocked 文案（用户已确认接受暴露；客户端按离线 `ownBlocked` 区分「你已拉黑对方」与「你已经被拉黑」）。
+- 解除立即生效、无冷却，不删除任何关系；已接受会话直接恢复双向历史与发送，未接受者可立即重新发起；仅按权威证明清理非 accepted 旧 pending 与本地待发内容，完整同步未决期间保留保护态/保护锁，失败/取消/限流可重试且不发成功 Toast；不谎报恢复。
+- 拉黑关系长期保留，随账号删除清理；客户端缓存只用于 UI，服务端以 D1 为权威；block/unblock 不向被拉黑方推事件，pending 清理写中性 `undelivered` 回执（自然过期 `expired` 保留）。
 
 **举报入口**
 
@@ -569,7 +572,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 **验收**
 
 - 举报入口可达性、分类、默认不附明文、回执展示、证据访问审计。
-- 拉黑后发送方只看到通用错误；解除后 24 小时内仍不能发起请求。
+- 拉黑即时生效、无冷却；拉黑期间双向发送/重试/新建请求返回专属 blocked（被拉黑方可见）；已接受历史保留；解除后立即恢复/可重新请求，完整同步未决保护项可重试且不发成功 Toast。
 - 无网络时举报失败要明确提示，不伪装成功。
 
 #### 2.5.4 Sybil 与滥用
@@ -741,7 +744,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - token 刷新：FCM `onNewToken` 由 shell 直接调用 Rust core API（如 `on_push_token_refreshed`），core 再读 `PushRegistrar::current_token`；token 不经过 JS，也不新增 IPC 命令。
 - 请求消息的推送用同一条通用文案，不暴露“陌生人请求”。
 - 第二阶段可做“服务端不可读的预览”：每设备通知公钥，信封内附带加密预览块，NSE 解密展示；首期不做。
-- 契约与验收：v11 新增只读 `message_peer_get`、`push-wake` 可选 `messageId`，`CONTRACT_VERSION` 10→11、命令 65→66；v12 新增 `account_delete_unlock`（`CONTRACT_VERSION` 11→12、命令 66→67），事件仍 14、错误码 23 不变；完整字段/生命周期/日志脱敏见 [push-v1-draft.md](../contract/push-v1-draft.md) 与 [messaging-v1-draft.md](../contract/messaging-v1-draft.md)。
+- 契约与验收：v11 新增只读 `message_peer_get`、`push-wake` 可选 `messageId`，`CONTRACT_VERSION` 10→11、命令 65→66；v12 新增 `account_delete_unlock`（`CONTRACT_VERSION` 11→12、命令 66→67）；v13（2026-12-24 拉黑/解除设计 v4）`CONTRACT_VERSION` 12→13，新增 `blocked`/`BLOCKED`（错误码 23→24），命令仍 67、事件仍 14，`block_list` 可选 `{localOnly?}`、去 cooldown；完整字段/生命周期/日志脱敏见 [push-v1-draft.md](../contract/push-v1-draft.md) 与 [messaging-v1-draft.md](../contract/messaging-v1-draft.md)。
 
 ### 2.8 测试向量与验收
 
@@ -759,7 +762,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 篡改 AAD 任一字段、错误收件人、重放、重复 id、超大信封、未知版本、混合大小写地址、错误校验和、空的/错误的 `to`、`from != token.address`。
 - 媒体：截断最后一块、交换块顺序、重复块、篡改 header、错误 final tag。
 - keystore：错误密码、自毁密码、改密冲突、keystore 损坏、崩溃恢复；开启/未开启自毁的文件同形同长、槽位顺序交换后仍能正确解锁、两个槽位均不能提前短路。
-- 关系状态：A 请求 → B 接受 → B 回复 A 正常；A 请求 → B 拒绝 → A 重发被拒；解除拉黑后 24 小时冷却。
+- 关系状态：A 请求 → B 接受 → B 回复 A 正常；A 请求 → B 拒绝 → A 重试返回 `403 blocked`；解除立即生效、无冷却，A 可立即重新请求并成功；拉黑/解除保留 accepted 历史。
 
 **平台矩阵：**
 
@@ -777,7 +780,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 |---|---|---|---|
 | D1 | 首期单设备还是多设备 | 单设备 | 已确认 |
 | D2 | Q3 通信私钥是否导出 | 不导出 | 已确认 |
-| D3 | 拒绝陌生请求是否默认拉黑 | 默认拉黑，可解除，24 小时冷却 | 已确认 |
+| D3 | 拒绝陌生请求是否默认拉黑 | 默认拉黑，可解除，解除立即生效、无冷却（2026-12-24 v4 更新） | 已确认 |
 | D4 | 平台范围 | 四端：macOS / Windows / iOS / Android | 已确认 |
 | D5 | 本地元数据明文是否接受 | 接受，文案写清 | 已确认 |
 | D6 | 出口合规结论 | 按法务 / 自分类结论设置 plist | 待法务 |
@@ -788,7 +791,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | D11 | Android 推送支持范围 | 仅 GMS 设备，仅 FCM | 已确认 |
 | D12 | 软锁 / 硬锁阈值 | 软锁 2 分钟（固定）；硬锁 15 分钟 / 1 小时 / 4 小时，默认 1 小时（2026-12-16 调整） | 已确认 |
 | D13 | 产品边界 | 身份钱包；不做支付、托管、转账、代付 gas、发币、链上交易 | 已确认（文案与入口未开始） |
-| D14 | UGC 举报 / 拉黑 / 内容过滤 | 入口、分类、默认不附明文、本地过滤、24h 冷却 | 待实现；运营后台待运营 |
+| D14 | UGC 举报 / 拉黑 / 内容过滤 | 入口、分类、默认不附明文、本地过滤；拉黑即时生效无冷却、双向阻断、专属 blocked 提示（2026-12-24 v4） | 拉黑 v4 设计已评审通过，随 v13 实现；举报服务端已实现，运营后台待运营 |
 | D15 | 首启条款与年龄分级 | ToS/隐私/社区准则主动接受；17+，不做年龄自述 | 待实现；年龄已确认 |
 | D16 | 账号删除 | App 内删除，密码确认；默认只清本地，联网可选删服务端 | 待实现 |
 | D17 | 昵称 / 头像 | 本地 `profile` 单行 + 随消息加密信封携带；预置头像池 144 个、不上传；服务端不存储、不审核（2026-12-16 定稿） | 已实现 |
@@ -803,9 +806,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 12`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9；2026-12-21 v10 新增账号删除状态查询命令 `account_delete_status`、`AccountDeleteResponse.nonce` 与 `AccountDeletePhase`/`AccountDeleteStatusResponse` 故升 10；2026-12-23 v11 方案 A 新增只读 `message_peer_get` 并扩展 `push-wake` 可选 `messageId` 故升 11；2026-12-23 v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁，duress/错密码 `AUTH_FAILED` 不擦除）故升 12，事件数仍 14）；67 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条；2026-12-21 新增 `account_delete_status` 一条〔v10 实际 65，旧记 61 为未同步快照〕；2026-12-23 新增 `message_peer_get` 一条；2026-12-23 新增 `account_delete_unlock` 一条〔v12〕）、14 个 UI 事件（2026-12-17 新增 `messages-expired`；2026-12-23 `push-wake` payload 可选 `messageId`，事件数不变）、23 个错误码、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报、删除与 `account_delete_unlock` 的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)；推送点击直达与 `message_peer_get` 见 [push-v1-draft.md](../contract/push-v1-draft.md)。
+- 契约版本 `CONTRACT_VERSION = 13`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9；2026-12-21 v10 新增账号删除状态查询命令 `account_delete_status`、`AccountDeleteResponse.nonce` 与 `AccountDeletePhase`/`AccountDeleteStatusResponse` 故升 10；2026-12-23 v11 方案 A 新增只读 `message_peer_get` 并扩展 `push-wake` 可选 `messageId` 故升 11；2026-12-23 v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁，duress/错密码 `AUTH_FAILED` 不擦除）故升 12；2026-12-24 v13 拉黑/解除设计 v4 新增服务端 `blocked`/客户端 `BLOCKED` 错误码并升级 `toRelation`/关系语义，命令/事件数不变，故升 13）；67 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条；2026-12-21 新增 `account_delete_status` 一条〔v10 实际 65，旧记 61 为未同步快照〕；2026-12-23 新增 `message_peer_get` 一条；2026-12-23 新增 `account_delete_unlock` 一条〔v12〕；v13 无新增命令，`block_list` 请求可选 `{localOnly?: boolean}`）、14 个 UI 事件（2026-12-17 新增 `messages-expired`；2026-12-23 `push-wake` payload 可选 `messageId`，事件数不变；v13 事件数不变）、24 个错误码（v13 新增 `BLOCKED`，序列化 `"BLOCKED"`；服务端错误码冻结表新增 `blocked` 对应 HTTP 403；WS error 6 不变）、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报、删除与 `account_delete_unlock` 的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)；推送点击直达与 `message_peer_get` 见 [push-v1-draft.md](../contract/push-v1-draft.md)；拉黑/解除 v13 设计见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
-- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 12），媒体加入不再另升。core 与服务端未实现。
+- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 13），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`、`messages-expired`。事件 payload 不得包含密钥、助记词、token 或完整地址；`push-wake` 的 `messageId` 可选（无字段为 `{}`），仅作本地 `message_peer_get` 查找提示，不展示、不写日志。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 14 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。

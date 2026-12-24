@@ -1,7 +1,7 @@
 # 契约 v3 草案（P0 缺口）
 
 > [!NOTE]
-> **历史草稿 / 已部分 superseded（2026-12-21）**：本文为历史草案；账号删除口径以 [account-report-v1-draft.md](account-report-v1-draft.md)（2026-12-21 v10 增量 + 2026-12-23 v12 增量）为准——`account_delete` 响应含 `nonce`、受理≠完成、`done` 后才擦本地、两阶段进度、状态查询 `account_delete_status`（`POST /v1/account/delete/status`）、仅显式 `deleteServer=false` 可离线只清本地（`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级）、`pending/running` 期间服务端拦截、删除恢复锁定态专用 `account_delete_unlock`（只认正常密码槽位，duress/错密码 `AUTH_FAILED` 不擦除；无 4409 解锁后 UI `networkEnable` 再重试，4409 走 Direct）等。当前契约基线为 **`CONTRACT_VERSION = 12` / 67 条命令**（2026-12-21 当时基线为 10 / 61，属历史快照；实际 v10 为 65 条，v11 增 `message_peer_get` 后为 66 条，v12 增 `account_delete_unlock` 后为 67 条）；下文历史版本/命令数（v4/43 等）与旧删除口径仅保留作当时记录，与 [account-report-v1-draft.md](account-report-v1-draft.md) 冲突处以该文档为准。
+> **历史草稿 / 已部分 superseded（2026-12-24）**：本文为历史草案；拉黑/解除 v13 口径以 [messaging-v1-draft.md](messaging-v1-draft.md) 与 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) 为准——`CONTRACT_VERSION` 12→13、新增服务端 `blocked`/客户端 `BLOCKED`（错误码 23→24）、命令仍 67（`block_list` 可选 `{localOnly?: boolean}`，返回含保护项）、事件仍 14、删除 `cooldownUntil`/24h 冷却；`request_reject` 先 accepted 后 active 幂等；`/v1/relations` 移除 active block 过滤，`toRelation` 优先级 `accepted > requestedIn > requestedOut > rejected`；block/unblock 不向被拉黑方推事件，pending 清理写中性 `undelivered` 按实际插入行推送；`message_send` 保留早期 dedup 并仅同 recipient 命中返回前补 block 检查。账号删除口径以 [account-report-v1-draft.md](account-report-v1-draft.md)（2026-12-21 v10 增量 + 2026-12-23 v12 增量）为准——`account_delete` 响应含 `nonce`、受理≠完成、`done` 后才擦本地、两阶段进度、状态查询 `account_delete_status`（`POST /v1/account/delete/status`）、仅显式 `deleteServer=false` 可离线只清本地（`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级）、`pending/running` 期间服务端拦截、删除恢复锁定态专用 `account_delete_unlock`（只认正常密码槽位，duress/错密码 `AUTH_FAILED` 不擦除；无 4409 解锁后 UI `networkEnable` 再重试，4409 走 Direct）等。当前契约基线为 **`CONTRACT_VERSION = 13` / 67 条命令 / 24 个错误码**（2026-12-21 当时基线为 10 / 61，属历史快照；实际 v10 为 65 条，v11 增 `message_peer_get` 后为 66 条，v12 增 `account_delete_unlock` 后为 67 条，v13 不增命令）；下文历史版本/命令数（v4/43 等）与旧删除/拉黑口径仅保留作当时记录，与上述现行文档冲突处以现行文档为准。
 
 > 状态：**已冻结（2026-12-09，S0a + S0b）**（媒体增量已于 2026-12-07 冻结；D11 图案命令删除已实现；消息 MVP 契约见 [messaging-v1-draft.md](messaging-v1-draft.md)）。S0a/S0b 已修改 `crates/keel-contracts` 与 `packages/contracts`；其余缺口命令仍为提案。
 > D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。消息 MVP（S0a/S0b）已于 2026-12-09 冻结并将版本升到 4；其余缺口命令仍为提案。
@@ -92,12 +92,12 @@ interface AccountProfile {
 | `conversation_list` | `{}` | `{ conversations: ConversationSummary[] }` | `VAULT_LOCKED`、`NETWORK` | 缺失 |
 | `message_list` | `{ conversationId, beforeSeq?, limit }` | `{ messages: Message[], hasMore }` | `NOT_FOUND`、`NETWORK` | 缺失 |
 | `sync_pull` | `{ cursor, limit? }` | `{ changes, nextCursor, resync: boolean }` | `NETWORK`、`INTERNAL` | 缺失·待确认。cursor 失效时 `resync: true` 触发全量刷新；是否与 `message_list` 合并待定 |
-| `message_send` | `{ to, clientId, kind: "text", text }` / `{ to, clientId, kind: "media", text?, attachments }` | `{ id, serverSeq?, status, sentAt? }` | `INVALID_INPUT`、`NETWORK`、新增错误码待确认（被拉黑/限流） | 缺失。首条消息请求走同一命令；重试复用 `clientId` |
+| `message_send` | `{ to, clientId, kind: "text", text }` / `{ to, clientId, kind: "media", text?, attachments }` | `{ id, serverSeq?, status, sentAt? }` | `INVALID_INPUT`、`NETWORK`、`BLOCKED`（v13）、`MEMBERSHIP_REQUIRED`、`RATE_LIMITED` | 已进契约；首条消息请求走同一命令；重试复用 `clientId`；block 检查位置与早期 dedup 收窄见消息契约 §6.1 |
 | `message_ack` | `{ ids: string[] }` | `{ acked: string[] }` | `INVALID_INPUT`、`NETWORK` | 缺失。本地持久化后再 ack |
 | `message_decrypt` | `{ id }` | `{ text }` | `VAULT_LOCKED`、`NOT_FOUND`、`INTERNAL` | 不采用·待评审。仅服务于已取消的“关闭态”；始终自动解密后不再需要，从契约移除 |
 
 ```ts
-// 草案
+// 草案（历史；v13 基础 relations 不存 blocked，本地 local_blocks 叠加；以 messaging-v1-draft §10 为准）
 type Relation = "none" | "requested" | "accepted" | "blocked";
 
 interface ConversationSummary {
@@ -127,7 +127,7 @@ interface Message {
 |---|---|---|---|---|
 | `request_list` | `{}` | `{ requests: MessageRequest[] }` | `NETWORK` | 缺失。是否并入 `conversation_list` 待确认 |
 | `request_accept` | `{ peer }` | `{ conversation: ConversationSummary }` | `NOT_FOUND`、`NETWORK` | 缺失 |
-| `request_reject` | `{ peer }` | `{ blockedAt }` | `NOT_FOUND`、`NETWORK` | 缺失。拒绝即拉黑；发送方只得到通用失败 |
+| `request_reject` | `{ peer }` | `{ blockedAt }` | `NOT_FOUND`、`CONFLICT`、`NETWORK` | 已进契约（v13 更新）。拒绝即拉黑；先查 accepted → 409（即使已有 active block）；发送方收到中性 undelivered 回执，不暴露拒绝原因 |
 
 ```ts
 // 草案
@@ -144,17 +144,21 @@ interface MessageRequest {
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
 | `report_submit` | `{ target: { messageId } \| { peer }, category, includePlaintext? }` | `{ reportId, receivedAt }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED` | 已进契约（2026-12-12）。分类 `spam`/`harassment`/`csam`/`other`；默认不附明文；完整错误面见 2.16；见 [契约增量](account-report-v1-draft.md) |
-| `block_set` | `{ address, blocked: boolean }` | `{ blocked, blockedAt?, cooldownUntil? }` | `NOT_FOUND`、`NETWORK` | 缺失。解除拉黑有 24 小时冷却（服务端执行），合并了 add/remove |
-| `block_list` | `{}` | `{ blocks: BlockedAddress[] }` | `NETWORK` | 缺失 |
+| `block_add` | `{ address }` | `BlockedAddress`（`{ address, blockedAt }`） | `INVALID_INPUT`、`NETWORK`、`BLOCKED`（服务端） | 已进契约（v13）；即时生效、无冷却；保留 accepted 历史、只清 pending；本地 `blocked_at` 取服务端返回 `blockedAt` |
+| `block_remove` | `{ address }` | `BlockRemoveResponse`（`{ unblockedAt? }`） | `NETWORK`、`BLOCKED`（服务端） | 已进契约（v13）；即时生效、无 24h 冷却、无 `cooldownUntil`；未决保护项完整同步成功后 DELETE，失败保留保护锁可重试 |
+| `block_list` | `{ localOnly?: boolean }`（可省略） | `{ blocks: BlockedAddress[] }` | `NETWORK`（仅联网校准） | 已进契约（v13）；`localOnly:true` 只读本地不联网；联网/本地均返回含保护项的本地有效列表 |
 
 ```ts
-// 草案
+// 草案（v13 已去 cooldownUntil）
 type ReportCategory = "spam" | "harassment" | "csam" | "other";
 
 interface BlockedAddress {
   address: string;
   blockedAt: number;
-  cooldownUntil?: number;
+}
+
+interface BlockRemoveResponse {
+  unblockedAt?: number;
 }
 ```
 
@@ -202,19 +206,20 @@ interface MembershipState {
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
 | `account_delete` | `{ password, deleteServer: boolean }` | `AccountDeleteResponse { taskId?, acceptedAt?, alreadyAccepted?, nonce? }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`RATE_LIMITED`、`INVALID_INPUT`、`INTERNAL` | 已进契约（2026-12-21 v10 更新）。仅显式 `deleteServer=false` 可离线/只清本地（不发服务端请求、无 `taskId`/`nonce`）；`true` 时先签名提交、受理≠完成，`done` 后才擦本地（两阶段进度，期间经 `account_delete_status` 轮询）；`deleteServer=true` 请求前离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级；受理响应含 `nonce`；`pending/running` 期间服务端拦截；完整错误面见 2.16。见 [契约增量](account-report-v1-draft.md) |
-| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`INTERNAL`（HTTP 404 映射 `phase="unconfirmed"`，非命令错误） | 已进契约（2026-12-21 v10，当时实际命令 65〔旧表 61 为未同步快照〕；当前基线 v12 / 67，v11 增 `message_peer_get`、v12 增 `account_delete_unlock`）。IPC 无请求参数；内核凭本地持久化的 `(address, nonce)` 调服务端 `POST /v1/account/delete/status`（body 仅属 HTTP 层；`requiresAccess:false`、限流 120/min/IP、`no-store`、未知/不匹配 404）；按最新 `accepted_at` 轮询；`phase` 六值含本地 `unconfirmed`；不返回地址/taskId/attempts/last_error |
+| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`INTERNAL`（HTTP 404 映射 `phase="unconfirmed"`，非命令错误） | 已进契约（2026-12-21 v10，当时实际命令 65〔旧表 61 为未同步快照〕；当前基线 v13 / 67，v11 增 `message_peer_get`、v12 增 `account_delete_unlock`、v13 拉黑/解除不增命令）。IPC 无请求参数；内核凭本地持久化的 `(address, nonce)` 调服务端 `POST /v1/account/delete/status`（body 仅属 HTTP 层；`requiresAccess:false`、限流 120/min/IP、`no-store`、未知/不匹配 404）；按最新 `accepted_at` 轮询；`phase` 六值含本地 `unconfirmed`；不返回地址/taskId/attempts/last_error |
 | `account_delete_unlock` | `{ password: string }` | `VaultStatus` | `AUTH_FAILED`、`FORBIDDEN`、`VAULT_UNINITIALIZED`、`INTERNAL` | 已进契约（2026-12-23 v12，当前共 67）。删除恢复锁定态专用正常密码解锁：仅有效删除会话标记可用（入口 guard 与 `lock_ops` 内复核；`Missing` → `FORBIDDEN`、`Suspicious` → `INTERNAL`+`erase_failed` latch）；只验证正常密码槽位/正常 payload，duress/错密码 `AUTH_FAILED`，不擦除、不锁定、不写 wipe/删除 marker、不改 push/网络/生物识别/preview；与普通 `vault_unlock` 隔离，不启动 scanner/network/messaging/WS/通知清理；4409 gate 活跃时成功仅记录 fresh-unlock proof（由 `session_login_preflight` 消费，`account_delete`/`begin` 不消费）；UI 在 `account_delete` 返回 `VAULT_LOCKED` 时调用，无 4409 解锁后由 UI `networkEnable` 再重试 `account_delete`，4409 走 Direct。见 [契约增量](account-report-v1-draft.md) §2.5 |
 
 > 上表是 IPC 层：UI 只传本地密码与 `deleteServer`；core 解锁后按 G3 生成签名对象并提交；服务端请求/响应以 2.11.3 为准。签名与幂等（G3）见 2.11.3；响应含 `alreadyAccepted` 与受理 `nonce`（首次响应给出请求 nonce；命中 active 任务返回该任务 nonce）。仅显式 `deleteServer=false` 时只执行本地擦除、不产生服务端任务；`deleteServer=true` 时受理≠完成，客户端持久化 `(address, nonce)` 轮询 `account_delete_status`，服务端 `done` 后才擦本地；`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级。
 
 ### 2.9 新增错误码（媒体 5 个 + 消息 1 个已进契约）
 
-现有 15 个错误码保持不变，v3/v4 只做增量；当前已进契约为 21 个：
+现有 15 个错误码保持不变，v3/v4 只做增量；当前已进契约为 24 个（v13 新增 `BLOCKED`）：
 
 | 建议错误码 | 用途 | 状态 / 备注 |
 |---|---|---|
 | `RATE_LIMITED` | 发送/请求频率超限 | 已进契约；携带 `retryAfterMs` |
-| `FORBIDDEN` | 被拉黑或关系不允许发送（通用失败） | 已进契约（S0a）；对发送方不区分「被拉黑/对方不存在」，UI 只显示通用失败 |
+| `FORBIDDEN` | 未注册/账号不可用/关系不允许等通用失败 | 已进契约（S0a）；v13 起仅保留通用旧面，UI 显示通用失败文案 |
+| `BLOCKED` | 双向 active block（v13 新增；服务端 `blocked` HTTP 403） | 已进契约（v13，错误码 23→24）；错误体不携带方向/地址/时间戳；UI 使用专属被拉黑文案；旧 v12 客户端按未知码失败关闭 `INTERNAL` |
 | `CONFLICT` | 同步 cursor 失效、版本冲突、媒体幂等冲突 | 已进契约；`sync_pull` 用 `resync` 表达，未必需要独立码 |
 | `MEDIA_TOO_LARGE` | 超出大小上限 | 已进契约；附件 10 MB（按明文计量）；视频 ≤25 MB 且 ≤1 分钟（2026-12-07 已确认） |
 | `MEDIA_FORMAT_UNSUPPORTED` | 媒体格式不在首期支持范围 | 已进契约；首期图片 JPEG / PNG / WebP；语音 M4A / AAC（2026-12-07 已确认） |
@@ -388,7 +393,7 @@ interface PlatformAdapter {
 | `conversation_mark_read` | `{ address }` | 与 ack 区分 |
 | `sync_pull` | `{ cursor, limit? }` | cursor 失效时 `resync` |
 | `request_list` / `request_accept` / `request_reject` | `{}` / `{ peer }` / `{ peer }` | 拒绝即拉黑 |
-| `block_add` / `block_remove` / `block_list` | `{ address }` / `{ address }` / `{}` | 解除后 24h 冷却 |
+| `block_add` / `block_remove` / `block_list` | `{ address }` / `{ address }` / `{ localOnly?: boolean }` | 即时生效、无冷却（v13 取代旧 24h 冷却）；`block_list` 返回含保护项的本地有效列表 |
 | `directory_lookup` | `{ address }` | 精确匹配，不返回相似地址 |
 | `terms_status` / `terms_accept` | `{}` / `{ version, digest? }` | 条款接受记录（2026-12-14，v4）。安装级独立 `terms.json`；精确版本匹配，版本不符 `INVALID_INPUT`，写失败 `INTERNAL`；`accept` 返回与 `status` 同形；有保险库无记录时内核 grandfather 静默补写；全程不联网 |
 
@@ -439,7 +444,7 @@ WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP �
 | D1 | `account_get` 是否必要，或由现有 `vault_status` + `push_status` 组合 | 首屏调用次数；D12 已定用 `account_get` 聚合资料与会员 |
 | D2 | `sync_pull` 与 `message_list` 的边界 | 离线同步复杂度 |
 | D3 | `request_list` 是否并入 `conversation_list` | 首屏调用次数 |
-| D4 | 被拉黑/限流的错误码拆分 | 发送失败文案与重试策略 |
+| D4 | 被拉黑/限流的错误码拆分 | 发送失败文案与重试策略；已定（v13 拉黑设计 v4）：新增服务端 `blocked` / 客户端 `BLOCKED`（错误码 24），限流继续用 `RATE_LIMITED`；block 与 `forbidden` 分离；详见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) |
 | D5 | 媒体命令模型与取消信令、服务端可见元数据、ack/删除错误码粒度 | 已关闭（2026-12-07）：新增 `media_cancel`；中继只暴露 `kind=media` + 密文大小；ack/tombstone 按增量文档；媒体契约已冻结 |
 | D6 | `membership_manage` 是否属于 `PlatformAdapter` | 分层与双端实现 |
 | D7 | `account_delete_status` 的轮询还是推送 | 2026-12-12 曾关闭（受理后立即本地擦除，移除命令与端点）；**2026-12-21 新决策重新引入状态查询**：恢复 `account_delete_status` 命令并新增 `POST /v1/account/delete/status`（`requiresAccess:false`，凭 `(address, nonce)` 轮询 `pending/running/done/failed`），配合“先删服务端完成再擦本地”的两阶段删除与 `nonce` 持久化；`taskId` 仅回执；见 [account-report-v1-draft.md](account-report-v1-draft.md) |

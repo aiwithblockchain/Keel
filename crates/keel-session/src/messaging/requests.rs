@@ -1,6 +1,6 @@
 //! Message requests: list, accept, reject (reject also blocks).
 
-use keel_contracts::error::CommandError;
+use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::{
     ConversationSummary, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
     RequestRejectResponse,
@@ -9,6 +9,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::MessagingService;
+use super::blocks::{ensure_cleanup_marker_in_tx, purge_unaccepted_pending_in_tx};
+use super::db::{commit_guarded, guarded_db_error};
 use super::http;
 use super::profile::effective_avatar;
 use super::rows;
@@ -54,6 +56,7 @@ impl MessagingService {
         request: RequestAcceptRequest,
     ) -> Result<ConversationSummary, CommandError> {
         self.require_network()?;
+        let _sync_guard = self.block_sync_guard.lock().await;
         let (_, peer) = rows::peer_key(&request.peer)?;
         let body = json!({});
         let bytes = self
@@ -64,7 +67,41 @@ impl MessagingService {
             )
             .await?;
         let _accepted: AcceptedAt = http::decode_json(&bytes).map_err(CommandError::from)?;
-        self.set_relation(&peer, "accepted", None, None)?;
+        let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
+        let accepted = self
+            .db
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
+                let transaction = connection.transaction()?;
+                let blocked: i64 = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM local_blocks WHERE peer = ?1)",
+                    [peer.as_str()],
+                    |row| row.get(0),
+                )?;
+                if blocked != 0 {
+                    // A local block overlay wins over a racing accept; keep the
+                    // blocked state and marker intact.
+                    commit_guarded(transaction, guard, epoch)?;
+                    return Ok(false);
+                }
+                transaction.execute(
+                    "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
+                     VALUES (?1, 'accepted', NULL, NULL, ?2) \
+                     ON CONFLICT(peer) DO UPDATE SET relation = 'accepted', \
+                     blocked_at = NULL, cooldown_until = NULL, updated_at = excluded.updated_at",
+                    rusqlite::params![peer, i64::try_from(now).unwrap_or(i64::MAX)],
+                )?;
+                transaction.execute(
+                    "DELETE FROM block_cleanup_pending WHERE peer = ?1",
+                    [peer.as_str()],
+                )?;
+                commit_guarded(transaction, guard, epoch)?;
+                Ok(true)
+            })
+            .map_err(|error| guarded_db_error("request_accept", error))?;
+        if !accepted {
+            return Err(CommandError::new(ErrorCode::Conflict));
+        }
         self.conversation_summary(&peer)
     }
 
@@ -73,6 +110,9 @@ impl MessagingService {
         request: RequestRejectRequest,
     ) -> Result<RequestRejectResponse, CommandError> {
         self.require_network()?;
+        // Serializes every local_blocks/marker mutation, including block_list
+        // calibration and block_remove DELETE, across the network round-trip.
+        let _sync_guard = self.block_sync_guard.lock().await;
         let (_, peer) = rows::peer_key(&request.peer)?;
         let body = json!({});
         let bytes = self
@@ -83,7 +123,36 @@ impl MessagingService {
             )
             .await?;
         let blocked: BlockedAt = http::decode_json(&bytes).map_err(CommandError::from)?;
-        self.set_relation(&peer, "blocked", Some(blocked.blocked_at), None)?;
+        let now = self.clock.now_ms();
+        let epoch = self.storage_epoch();
+        let (purged_media, protected) = self
+            .db
+            .with_connection_guarded(self.gate(), epoch, |connection, guard| {
+                let transaction = connection.transaction()?;
+                transaction.execute(
+                    "INSERT INTO local_blocks (peer, blocked_at, updated_at) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT(peer) DO UPDATE SET blocked_at = excluded.blocked_at, \
+                     updated_at = excluded.updated_at",
+                    rusqlite::params![
+                        peer,
+                        i64::try_from(blocked.blocked_at).unwrap_or(i64::MAX),
+                        i64::try_from(now).unwrap_or(i64::MAX)
+                    ],
+                )?;
+                let media = purge_unaccepted_pending_in_tx(&transaction, &peer)?;
+                let protected = media.is_none();
+                if protected {
+                    ensure_cleanup_marker_in_tx(&transaction, &peer)?;
+                }
+                commit_guarded(transaction, guard, epoch)?;
+                Ok((media.unwrap_or_default(), protected))
+            })
+            .map_err(|error| guarded_db_error("request_reject", error))?;
+        self.cleanup_purged_media(purged_media);
+        self.emit_relation_updated()?;
+        if protected {
+            return Err(CommandError::new(ErrorCode::Network));
+        }
         Ok(RequestRejectResponse {
             blocked_at: blocked.blocked_at,
         })

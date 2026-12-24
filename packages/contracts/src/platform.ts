@@ -124,6 +124,14 @@ export interface PlatformAdapter {
   setSystemBars?(style: SystemBarStyle): void;
 
   /**
+   * Best-effort home-screen badge sync. `count` is the raw nonnegative integer
+   * (0 clears; never capped or formatted). Optional so shells without a badge
+   * API keep compiling; the UI treats a missing member as a no-op and ignores
+   * failures. Idempotent.
+   */
+  setAppBadge?(count: number): void;
+
+  /**
    * iOS-only best-effort toggle for the WKWebView left-edge back gesture.
    * Optional so other shells and older iOS builds keep compiling; the UI
    * treats a missing member as unsupported and ignores failures. Starts

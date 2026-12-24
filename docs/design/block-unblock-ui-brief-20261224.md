@@ -1,7 +1,7 @@
 # 拉黑 / 解除拉黑高保真与文案修改清单（给 Steven，2026-12-24）
 
-> 状态：设计阶段交付给高保真线；**v2 已吸收 Vera 与 bob 评审，只做设计稿/原型与文案，不改 `packages/ui` 等实现代码**。
-> 技术依据：`docs/tech/block-unblock-redesign-20261224.md`（同批送评审；文案与交互以本清单为准，若技术评审调整待确认项再同步修订）。
+> 状态：设计阶段交付给高保真线；**v4 已吸收 Vera、bob、Rhea 评审与 david/bob/Rhea v3 delta 复核（含 PM B1 收窄），只做设计稿/原型与文案，不改 `packages/ui` 等实现代码**。
+> 技术依据：`docs/tech/block-unblock-redesign-20261224.md`（同批送评审；文案与交互以本清单为准，若技术评审调整待确认项再同步修订；v4 仅同步未决清理标记的保护态说明，客户可见文案与画面结构不变）。
 > 依据用户 2026-12-24 产品口径：取消全部 24 小时冷却；拉黑期间双向发送均拒绝，被拉黑方明确看到「你已经被拉黑，消息无法送达。」；新建会话在步骤 2 点「发送请求」时才做拉黑检查并就地提示；解除后立即恢复（已接受直接恢复，未接受按首次请求重新发起）；拒绝即拉黑。用户确认接受向被拉黑方暴露被拉黑。
 
 ## 1. 交付要求
@@ -30,12 +30,13 @@
 - 重试按钮保留；重试仍被拉黑时刷新/保留同一条 alert。不要禁用 composer 或把会话标成永久「blocked」（对方解除后应立即恢复，无需刷新）。
 - 被拉黑方**不显示**「解除拉黑」按钮，也不显示「你已拉黑对方」；不要出现对方是「对方已拉黑你」之外的猜测文案。
 - 重载后旧 failed 行（内核 `failureKind='blocked'`）：加载/切换会话时从最新出站 blocked-failed 行派生同一条 alert，气泡仍为短「未送达」；不要退回通用「发送失败，请重试。」，也不要求用户先点一次重试才看到原因。
-- alert 清除/重算：重试成功、新消息发送成功、失败行/outbox 被删除或丢弃、本机解除对该 peer 的 block 后清除；用户开始新的发送/重试动作时先清旧 transient，再按最新结果派生。旧 blocked 行的短状态可保留，但不能在新消息已成功后继续挂旧 alert。
+- alert 清除/重算：重试成功、新消息发送成功、失败行/outbox 被删除或丢弃、会话被删除、本机解除对该 peer 的 block 后清除；用户开始新的发送/重试动作时先清旧 transient，再按最新结果派生。旧 blocked 行的短状态可保留，但不能在新消息已成功后继续挂旧 alert。
+- 最新动作错误优先：若随后发生附件/语音/媒体选择等非 blocked 错误，只显示该最新错误，暂停持久化派生的 blocked alert；同一时刻只保留一个 assertive 发送错误区，新错误消失后再按最新出站行/outbox 重算（Rhea 建议 2）。
 - 说明：对方解除后，同一气泡点「重试」立即变已发送/已送达，alert 消失（原型可做交互演示）。
 
 ### B. CH-02 聊天：拉黑方阻塞提示与解锁入口
 
-场景一（当前设备拉黑后）：会话从列表隐藏；若仍停留在会话页或他端进入，composer 锁定并显示提示：
+场景一（当前设备拉黑后）：会话从列表隐藏；若仍停留在会话页或他端进入，composer 锁定并显示提示。**Rhea I3 定案**：沿用现有内核可读性，effective blocked 时 `message_list` 只返回本人出站消息，对方入站历史、未读与摘要预览暂不可读；页面不得再展示对方的入站气泡。解除后基础 accepted 恢复，完整双向历史重新可见：
 
 - `chat.blockedNotice` 修改为：
   - zh：`你已拉黑对方。解除拉黑后可立即恢复发送。`
@@ -43,7 +44,7 @@
 - `chat.blockedPlaceholder` 修改为：
   - zh：`已拉黑 · 无法发送`
   - en：`Blocked · Sending unavailable`
-- 提供清晰「解除拉黑」入口（沿用现有聊天菜单/提示区入口位置），点击后立即回到正常 accepted 会话（历史仍在、composer 解锁、可发送），**不出现 24h/小时倒计时 Toast**；解除成功 Toast 见 D 组统一文案。
+- 提供清晰「解除拉黑」入口（沿用现有聊天菜单/提示区入口位置），点击后服务端成功即立即回到正常 accepted 会话（完整双向历史恢复、composer 解锁、可发送），**不出现 24h/小时倒计时 Toast**；解除成功 Toast 见 D 组统一文案。正常无未决标记时一次解除即时生效；极少数旧版升级/未决清理标记（`block_cleanup_pending`）时失败关闭：先做完整关系同步，失败/取消/限流/前后快照不一致则保留保护性拉黑态与提示、保护项仍留在已拉黑列表供重试、不发「已解除」Toast；仅同步确认服务端无 accepted（none/rejected）且拉黑仍稳定生效时清理旧 pending；服务端无拉黑且为 accepted/requested 保留内容、清标记；解除后新请求（requested）保留不误删；active block 仍在且同步为 accepted 时只清标记、保留拉黑保护态；不新增画面文案。
 - 场景二（拉黑方过期页面/他端尝试发送命中 blocked）：显示专用失败句（按本地已拉黑事实）：
   - `chat.blockedSendOwn` zh：`消息无法送达。你已拉黑对方，解除拉黑后可重新发送。`
   - en：`Not delivered. You blocked this person. Unblock them to send again.`
@@ -64,6 +65,7 @@
   - en：`Not delivered. You blocked this person, so you can’t send a request. Unblock them to send again.`
 - `newChat.blockedOwn` 的方向判定同样使用 `block_list({localOnly:true})`/本地拉黑事实；新建会话页不得只依赖联网 block 列表。无本地事实或读取失败时用 `newChat.blocked`，并保留发送尝试由服务端判定。
 - 不跳转、不打开会话、不出现通用「发送失败，请重试。」；`Err(BLOCKED)` 必须优先于现有 `messageList` persisted 行探测，不能因本地同 clientId 的 failed 行误开会话。只有非 blocked 的 failed/expired 业务响应保留旧 persisted 逻辑。原型可演示：失败后再次点「发送请求」仍显示同句；解除后（可做状态切换）再点发送成功进入待接受会话。
+- **失败后返回会话列表（Rhea I2 方案 A）**：该出站 failed 行仍按现有「有出站消息的 peer」规则出现在列表，定位为**可重试的未送达请求会话**，不是 accepted 正常会话，不显示「待接受/请求已发送」；行内用现有短状态「未送达 / Not delivered」（`chat.failed`），不新增长句。从列表重进复用同一失败行重试，仍 blocked 显示 A 组 alert（自己同时拉黑时按 ownBlocked 用 own 句），解除后再重试成功进入 pending；用户可像普通会话一样本地删除。高保真须补该列表行/重进态或明确为 spec 说明，不得把「不跳转」误解为列表也不可见。
 - 其他错误（未注册、非法输入、网络、会员、限流、首条过长）保持现有反馈，不套用被拉黑文案。
 
 ### D. SET 已拉黑账号（Settings → Blocked accounts）：解除文案与 Toast
@@ -77,7 +79,7 @@
   - en：`Unblocked. Effective immediately.`
 - **删除** `blocked.unblockedHours` 及一切按小时/分钟显示冷却的 Toast 形态（旧「对方可在 24 小时后重新发送请求」不得出现）。
 - 空列表、加载中、加载失败、解除失败文案保持不变（`actionFailed` 仍为失败重试，不出现冷却）。
-- 行内操作保持「解除拉黑 / Unblock」（进行中「正在解除… / Unblocking…」）；按钮 `aria-label` 含动作与短地址（如「解除拉黑，周屿 KL1QYP…A91C」/「正在解除，周屿 KL1QYP…A91C」），静态与动态状态一致；触控 ≥ 44×44。
+- 行内操作保持「解除拉黑 / Unblock」（进行中「正在解除… / Unblocking…」）；按钮 `aria-label` 含动作、昵称与短地址（无昵称时至少含短地址；如「解除拉黑，周屿 KL1QYP…A91C」/「正在解除，周屿 KL1QYP…A91C」），静态与动态状态一致；触控 ≥ 44×44。未决保护项在完整同步确认前仍显示在已拉黑列表，可重试解除，不误显示成功 Toast。
 
 ### E. Requests 消息请求：拒绝并拉黑确认
 
@@ -139,14 +141,14 @@
 | `requests.rejectBody`（改） | 对方将无法再给你发消息。你可以在设置中解除拉黑；24 小时后对方可以再次发送请求。/ They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours. | 对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。 | They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away. |
 | 法律/社区条款段落（改，**4 处**） | en×2（1177 Onboarding、1801 Settings）+ zh×2（2236 Onboarding、2834 Settings）旧句见 §G | 见 §G 中文句（两处均替换） | 见 §G 英文句（两处均替换） |
 
-说明：blocked 气泡短状态复用现有 `chat.failed`（en `Not delivered` / zh `未送达`）；`chat.sendFailed`、`newChat.failed`、`mediaSendFailed`、`voiceSendFailed` 只保留给非拉黑失败，不用于 BLOCKED 的完整原因。`blocked.unblockedHours` 类型定义与调用一起删除。新增 key 的确切命名可由 union 实现时确定，但中英文文案按本表定稿，其中 `chat.blockedSendOwn` / `newChat.blockedOwn` **为必需**（不得省略回退通用句），`blocked.note` 列表底部单次显示且 ready/empty 均显示。
+说明：blocked 气泡短状态复用现有 `chat.failed`（en `Not delivered` / zh `未送达`）；`chat.sendFailed`、`newChat.failed`、`mediaSendFailed`、`voiceSendFailed` 只保留给非拉黑失败，不用于 BLOCKED 的完整原因。`blocked.unblockedHours` 类型定义与调用一起删除。新增 key 的确切命名可由 union 实现时确定，但中英文文案按本表定稿，其中 `chat.blockedSendOwn` / `newChat.blockedOwn` **为必需**：凡本地事实确认 ownBlocked=true（`block_list({localOnly:true})`/`local_blocks`）必须使用专属句，不得用通用句替代；仅本地无事实或读取失败、无法确认方向时按 §A/§C 回退通用被拉黑句。`blocked.note` 列表底部单次显示且 ready/empty 均显示。
 
 ## 3. 视觉与交互注意
 
 - **失败提示位置（已统一）**：气泡/outbox 状态区只显示短「未送达 / Not delivered」与重试，沿用现有危险色图标/状态文字；完整 blocked 句放在 composer 上方的页内 inline alert，不塞进窄状态行，也不仅用一闪而过的 Toast。NewChat 错误在步骤 2 表单内、靠近发送按钮的原错误位置。
-- **可访问性**：错误/提示使用 `role="alert"` 或 `role="status"` 对应现有模式；发送失败句（A1–A3、B2、B3 等）必须 `role="alert"` + assertive 语义（A3 持久化失败行不得用 `aria-live="polite"`）；Toast 用 `role="status"` + `aria-live="polite"`；按钮有明确中英文 `aria-label`（D1/D2 行内解除/正在解除含短地址）；输入错误同时 `aria-invalid` 与 `aria-describedby` 关联错误文本（C2 的 `#cInput` 必须 `aria-describedby="cError"`，C3 同理）；弹窗焦点契约见 §E/§F；文字对比度满足 4.5:1；错误句不截断。
-- **BLOCKED 链路（UI 侧必做）**：outbox/持久化失败气泡遇 `errorCode==='BLOCKED'` 或 `failureKind==='blocked'` 只显示短「未送达」，完整句由 `blockedSendNotice({messages,outboxItems,transientError,ownBlocked})` 派生到 alert，不得降级成 `SEND_FAILED`/通用发送失败；`failureKind` 是内核随本地消息返回的可选字段（`network|terminal|blocked`），重试/新行清零。`retry`/`retryPersisted` 需返回 `RetryResult={ok,errorCode,waiting}` 而非 bool；`VAULT_LOCKED` 是 `waiting` + soft-lock，不显示失败，BLOCKED 必须把 errorCode 传到 ChatScreen。图片/语音上传完成后即使随后 `message_send` BLOCKED，适配器也须经 `onUploaded({uploadId,mediaId})` 或 typed error 把 mediaId 交回队列，用于关联内核失败行、避免双气泡和重复上传；解除后优先复用 rowId/mediaId。NewChat 收到 Err(BLOCKED) 直接显示专属错误，只有非 blocked 的 failed/expired 业务响应才走既有 persisted 探测；拉黑/拒绝确认弹窗保持 `useDialogFocus` 契约。
-- **真实视口验收（高保真不能替代）**：实现按真实 390px 宽、明暗、长中英文、Android IME/安全区与 48dp 触控、TalkBack/aria 验收；不要以桌面设备框的 `@media(max-width:460px)` 缩小效果作为已覆盖键盘/安全区的证据。测试级别按技术稿 §7.4：文案选择、alert 派生/清除、retry 结果映射抽纯函数跑 node 测试，焦点/刷新/键盘/主题另做浏览器与设备验收。
+- **可访问性**：错误/提示使用 `role="alert"` 或 `role="status"` 对应现有模式；发送失败句（A1–A3、B2、B3 等）必须 `role="alert"` + assertive 语义（A3 持久化失败行不得用 `aria-live="polite"`）；Toast 用 `role="status"` + `aria-live="polite"`；按钮有明确中英文 `aria-label`（D1/D2 行内解除/正在解除含昵称与短地址，无昵称至少短地址）；输入错误同时 `aria-invalid` 与 `aria-describedby` 关联错误文本（C2 的 `#cInput` 必须 `aria-describedby="cError"`，C3 同理）；弹窗焦点契约见 §E/§F；文字对比度满足 4.5:1；错误句不截断。
+- **BLOCKED 链路（UI 侧必做）**：outbox/持久化失败气泡遇 `errorCode==='BLOCKED'` 或 `failureKind==='blocked'` 只显示短「未送达」，完整句由 `blockedSendNotice({messages,outboxItems,transientError,ownBlocked})` 派生到 alert，不得降级成 `SEND_FAILED`/通用发送失败；最新非 blocked 动作错误优先，同一时刻只有一个 assertive 错误区。`failureKind` 是内核随本地消息返回的可选字段（`network|terminal|blocked`），重试/新行清零。`retry`/`retryPersisted` 需返回 `RetryResult={ok,errorCode,waiting}` 而非 bool；`VAULT_LOCKED` 是 `waiting` + soft-lock，不显示失败，BLOCKED 必须把 errorCode 传到 ChatScreen。图片/语音上传完成后即使随后 `message_send` BLOCKED，适配器也须经 `onUploaded({uploadId,mediaId})` 或 typed error 把 mediaId 交回队列，用于关联内核失败行、避免双气泡和重复上传；解除后优先复用 rowId/mediaId。NewChat 收到 Err(BLOCKED) 直接显示专属错误，只有非 blocked 的 failed/expired 业务响应才走既有 persisted 探测；拉黑/拒绝确认弹窗保持 `useDialogFocus` 契约。
+- **真实视口验收（高保真不能替代）**：实现按真实 390px 宽、明暗、长中英文、Android IME/安全区、48dp 触控、正确 ARIA 角色/关联与焦点管理验收；**读屏专项（含 TalkBack/VoiceOver 朗读）不作为本次验收项**（Rhea 建议 3，沿用现行不做专项口径，除非主 PM 另行批准）。不要以桌面设备框的 `@media(max-width:460px)` 缩小效果或 Chromium 证据作为已覆盖键盘/安全区/WKWebView/Android WebView 的证据。测试级别按技术稿 §7.4：文案选择、alert 派生/清除、retry 结果映射抽纯函数跑 node 测试，焦点/刷新/键盘/主题另做浏览器与设备验收。
 - **不误导**：被拉黑方不出现「解除拉黑」；拉黑方不出现「对方拒绝」；任何地方不出现倒计时/冷却/小时数；不把未注册/网络错误显示成拉黑。
 - **即时恢复演示**：原型可加入「对方解除拉黑」/「解除拉黑」的状态切换，让同一失败气泡点击重试变成功、会话解锁、历史保留；无需真实网络。
 - **删除确认**：原型与说明文档中全页搜索 `24` / `小时` / `hours` / `cooldown`，除引用旧文案被删的对照表外不得命中。

@@ -1,9 +1,11 @@
 //! Relation-state bootstrap sync (`GET /v1/relations`, contract §10.1).
 //!
-//! The local `relations` table is an inferred cache; this command aligns it
-//! with the server's authoritative state one page at a time. The merge only
-//! ever upgrades: `accepted`/`blocked` are never downgraded and no local row is
-//! deleted.
+//! The local `relations` table caches only base relations
+//! (`requested`/`accepted`/`rejected`); own blocks live in `local_blocks` and
+//! cleanup markers in `block_cleanup_pending`. Legacy `blocked` rows are
+//! migrated out and never written here. The merge only upgrades base state:
+//! `accepted` is never downgraded; requested overrides stale rejected/none;
+//! rejected overrides none/requested; no base row is deleted.
 
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::messaging::{RelationsSyncRequest, RelationsSyncResponse};
@@ -17,25 +19,25 @@ use super::transport::HttpMethod;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RelationsPage {
-    relations: Vec<RemoteRelation>,
+pub(crate) struct RelationsPage {
+    pub(crate) relations: Vec<RemoteRelation>,
     #[serde(default)]
-    next: Option<String>,
+    pub(crate) next: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RemoteRelation {
-    peer: String,
-    state: RemoteState,
+pub(crate) struct RemoteRelation {
+    pub(crate) peer: String,
+    pub(crate) state: RemoteState,
     /// Diagnostic only; the merge never depends on it.
     #[allow(dead_code)]
     updated_at: u64,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase")]
-enum RemoteState {
+pub(crate) enum RemoteState {
     Accepted,
     Rejected,
     RequestedIn,
@@ -56,12 +58,11 @@ fn valid_cursor(cursor: &str) -> bool {
 }
 
 impl MessagingService {
-    pub async fn relations_sync(
+    pub(crate) async fn fetch_relations_page(
         &self,
-        request: RelationsSyncRequest,
-    ) -> Result<RelationsSyncResponse, CommandError> {
+        cursor: Option<&str>,
+    ) -> Result<RelationsPage, CommandError> {
         self.require_network()?;
-        let cursor = request.cursor.as_deref().filter(|value| !value.is_empty());
         if let Some(cursor) = cursor
             && !valid_cursor(cursor)
         {
@@ -72,14 +73,18 @@ impl MessagingService {
             None => "/v1/relations".to_owned(),
         };
         let bytes = self.authorized_json(HttpMethod::Get, &path, None).await?;
-        let page: RelationsPage = http::decode_json(&bytes).map_err(CommandError::from)?;
+        http::decode_json(&bytes).map_err(CommandError::from)
+    }
+
+    pub async fn relations_sync(
+        &self,
+        request: RelationsSyncRequest,
+    ) -> Result<RelationsSyncResponse, CommandError> {
+        let cursor = request.cursor.as_deref().filter(|value| !value.is_empty());
+        let page = self.fetch_relations_page(cursor).await?;
         // Canonicalize before the transaction: an invalid address must abort
         // the page before anything is written.
-        let mut entries = Vec::with_capacity(page.relations.len());
-        for remote in &page.relations {
-            let (_, peer) = rows::peer_key(&remote.peer)?;
-            entries.push((peer, remote.state));
-        }
+        let entries = canonical_entries(&page)?;
         let updated = self.merge_relations_page(&entries)?;
         Ok(RelationsSyncResponse {
             updated,
@@ -89,7 +94,10 @@ impl MessagingService {
 
     /// Applies one page in a single transaction. Any failure rolls the whole
     /// page back, so a retry starts from unchanged local state.
-    fn merge_relations_page(&self, entries: &[(String, RemoteState)]) -> Result<u32, CommandError> {
+    pub(crate) fn merge_relations_page(
+        &self,
+        entries: &[(String, RemoteState)],
+    ) -> Result<u32, CommandError> {
         use rusqlite::OptionalExtension;
 
         let now = self.clock.now_ms();
@@ -107,16 +115,23 @@ impl MessagingService {
                         )
                         .optional()?;
                     let next = match (state, current.as_deref()) {
-                        // Blocked is local and authoritative: never downgraded.
-                        (RemoteState::Accepted, Some("blocked")) => None,
                         (RemoteState::Accepted, Some("accepted")) => None,
                         (RemoteState::Accepted, _) => Some("accepted"),
-                        // The cache does not distinguish request direction.
-                        (RemoteState::RequestedIn | RemoteState::RequestedOut, None) => {
+                        // Requested overrides stale rejected/none but never
+                        // downgrades an authoritative accepted relation.
+                        (RemoteState::RequestedIn | RemoteState::RequestedOut, Some("accepted")) => {
+                            None
+                        }
+                        (RemoteState::RequestedIn | RemoteState::RequestedOut, Some("requested")) => {
+                            None
+                        }
+                        (RemoteState::RequestedIn | RemoteState::RequestedOut, _) => {
                             Some("requested")
                         }
-                        (RemoteState::Rejected, None | Some("requested")) => Some("rejected"),
-                        _ => None,
+                        // Rejected wins over none/requested, not accepted.
+                        (RemoteState::Rejected, Some("accepted")) => None,
+                        (RemoteState::Rejected, Some("rejected")) => None,
+                        (RemoteState::Rejected, _) => Some("rejected"),
                     };
                     let Some(relation) = next else {
                         continue;
@@ -124,7 +139,7 @@ impl MessagingService {
                     transaction.execute(
                         "INSERT INTO relations (peer, relation, updated_at) VALUES (?1, ?2, ?3) \
                          ON CONFLICT(peer) DO UPDATE SET relation = excluded.relation, \
-                         updated_at = excluded.updated_at",
+                         blocked_at = NULL, cooldown_until = NULL, updated_at = excluded.updated_at",
                         rusqlite::params![peer, relation, i64::try_from(now).unwrap_or(i64::MAX)],
                     )?;
                     updated = updated.saturating_add(1);
@@ -134,4 +149,15 @@ impl MessagingService {
             })
             .map_err(|error| guarded_db_error("merge_relations_page", error))
     }
+}
+
+pub(crate) fn canonical_entries(
+    page: &RelationsPage,
+) -> Result<Vec<(String, RemoteState)>, CommandError> {
+    let mut entries = Vec::with_capacity(page.relations.len());
+    for remote in &page.relations {
+        let (_, peer) = rows::peer_key(&remote.peer)?;
+        entries.push((peer, remote.state));
+    }
+    Ok(entries)
 }

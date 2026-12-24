@@ -827,6 +827,13 @@ describe("runAccountDeletionJobs", () => {
     const outgoing = await sendMessage(target, peer.address);
     const incoming = await sendMessage(stranger, target.address);
     const untouched = await sendMessage(bystander, unrelated.address);
+    // v13 S18：accepted 基础关系与双向 blocks 均须随账号删除彻底清理。
+    await env.DB.prepare(
+      `UPDATE requests SET state = 'accepted', accepted_at = ?
+        WHERE from_address = ? AND to_address = ?`,
+    )
+      .bind(now, target.address, peer.address)
+      .run();
     await env.DB.prepare(
       `INSERT INTO message_receipts (sender, id, status, updated_at, retain_until)
        VALUES (?, ?, 'delivered', ?, ?), (?, ?, 'delivered', ?, ?)`,
@@ -874,9 +881,9 @@ describe("runAccountDeletionJobs", () => {
 
     // 关系、限流、鉴权附属数据。
     await env.DB.prepare(
-      "INSERT INTO blocks (blocker, blocked, blocked_at) VALUES (?, ?, ?)",
+      "INSERT INTO blocks (blocker, blocked, blocked_at) VALUES (?, ?, ?), (?, ?, ?)",
     )
-      .bind(target.address, peer.address, now)
+      .bind(target.address, peer.address, now, peer.address, target.address, now)
       .run();
     await env.DB.prepare(
       "INSERT INTO rate_counters (dimension, key, window_start, count) VALUES ('message_sender', ?, 0, 1), ('auth_challenge', ?, 0, 1), ('message_sender', ?, 0, 1)",

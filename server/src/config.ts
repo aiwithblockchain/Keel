@@ -67,9 +67,6 @@ export const PENDING_REQUESTS_PER_RECIPIENT = 20;
 /** 固定 7 天窗口（周配额；按 epoch 对齐，契约允许自然/滑动窗口，S1 先固定窗）。 */
 export const RATE_LIMIT_WEEK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** 解除拉黑后的 24 小时冷却（冻结稿 §3.1，requirements §2.4.4）。 */
-export const UNBLOCK_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-
 /** 首条陌生请求的密文上限：4 KiB（冻结稿 §1，requirements §2.4.4）。 */
 export const FIRST_REQUEST_MAX_CT_BYTES = 4 * 1024;
 

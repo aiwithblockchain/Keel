@@ -9,12 +9,14 @@ import { deliveryStatusToMessageStatus } from "@keel/contracts";
 import {
   chatNoticeState,
   composerLocked,
+  conversationRequestState,
   conversationSubtitle,
   conversationUnread,
   displayAddress,
   formatConversationTime,
   formatMessageTime,
   isRequestExpired,
+  isUndeliveredRequestConversation,
   mergeMessages,
   mergeOlderMessages,
   messageBodyKind,
@@ -154,11 +156,20 @@ test("an expired outgoing request unlocks the composer", () => {
   assert.equal(chatNoticeState("requested", false), "pending");
 });
 
-test("a rejected request keeps the composer locked with neutral copy", () => {
-  assert.equal(composerLocked("rejected", false), true);
+test("a rejected request unlocks the composer with neutral copy", () => {
+  assert.equal(composerLocked("rejected", false), false);
+  assert.equal(composerLocked("blocked", false), true);
+  assert.equal(composerLocked("requested", false), true);
+  assert.equal(composerLocked("requested", true), false);
   assert.equal(chatNoticeState("rejected", false), "rejected");
-  assert.equal(STRINGS.en.chat.notDeliveredNotice, "Not delivered");
-  assert.equal(STRINGS["zh-Hans"].chat.notDeliveredNotice, "消息未送达");
+  assert.equal(
+    STRINGS.en.chat.notDeliveredNotice,
+    "Not delivered. You can send it again.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].chat.notDeliveredNotice,
+    "消息未送达，可重新发送。",
+  );
   // Neutral copy: no wording that names a block or a refusal.
   for (const strings of Object.values(STRINGS)) {
     assert.doesNotMatch(
@@ -173,6 +184,56 @@ test("a rejected request keeps the composer locked with neutral copy", () => {
   assert.equal(
     STRINGS["zh-Hans"].chat.expiredRequestNotice,
     "请求已过期，可重新发送",
+  );
+});
+
+test("a failed undelivered request row shows only a short failure", () => {
+  const labels = {
+    pending: "Pending",
+    expired: "Request expired",
+    failed: "Not delivered",
+  };
+  // C4 minimal判定: accepted/requested are excluded; other relations with a
+  // failed newest message show the short failure, never pending/expired.
+  for (const relation of ["none", "rejected"] as const) {
+    const conversation = { relation, lastMessageStatus: "failed" as const };
+    assert.equal(isUndeliveredRequestConversation(conversation), true);
+    assert.equal(conversationRequestState(conversation, labels), labels.failed);
+  }
+  assert.equal(
+    isUndeliveredRequestConversation({
+      relation: "none",
+      lastMessageStatus: "sent",
+    }),
+    false,
+  );
+  assert.equal(
+    conversationRequestState(
+      { relation: "none", lastMessageStatus: "sent" },
+      labels,
+    ),
+    "",
+  );
+  // Accepted rows never show delivery status.
+  for (const status of ["failed", "expired", "sent"] as const) {
+    const accepted = { relation: "accepted" as const, lastMessageStatus: status };
+    assert.equal(isUndeliveredRequestConversation(accepted), false);
+    assert.equal(conversationRequestState(accepted, labels), "");
+  }
+  // Ordinary request rows keep their pending/expired behavior.
+  assert.equal(
+    conversationRequestState(
+      { relation: "requested", lastMessageStatus: "failed" },
+      labels,
+    ),
+    labels.pending,
+  );
+  assert.equal(
+    conversationRequestState(
+      { relation: "requested", lastMessageStatus: "expired" },
+      labels,
+    ),
+    labels.expired,
   );
 });
 

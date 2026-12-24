@@ -29,6 +29,7 @@ const DEV_DIR = "dev-media";
  * - `__keelTestMediaMicDenied` — recording start rejects with FORBIDDEN
  * - `__keelTestMediaSendFail` — upload rejects with NETWORK after half
  * - `__keelTestMediaMembership` — upload rejects with MEMBERSHIP_REQUIRED
+ * - `__keelTestMediaBlocked` — upload succeeds then message_send rejects BLOCKED
  * - `__keelTestMediaDownloadFail` — download rejects with NETWORK
  */
 function flag(name: string): boolean {
@@ -117,6 +118,7 @@ export function createDevMediaAdapter(): DevMediaAdapter {
   let voiceUrl: string | null = null;
   const tempFiles = new Set<string>();
   const objects = new Map<string, DevMediaObject>();
+  const uploadedByUploadId = new Map<string, string>();
   // Fixtures matching the media rows seeded in `devCoreClient`, so the dev
   // thread can exercise receive-side and sender-side playback.
   objects.set("dev-media-image-in-1", {
@@ -279,38 +281,49 @@ export function createDevMediaAdapter(): DevMediaAdapter {
       const taskId = `dev-task-${nextId++}`;
       options.onTask?.(taskId);
       const uploadId = options.ids.uploadId ?? `dev-upload-${nextId++}`;
-      const total = Math.max(1, options.main.sizeBytes);
-      const progress = (uploaded: number, phase: "running" | "completed" | "failed") =>
-        emitUpload({
-          taskId,
-          uploadId,
-          messageId: options.ids.messageId,
-          phase,
-          uploadedBytes: uploaded,
-          totalBytes: total,
+      const cachedMediaId = uploadedByUploadId.get(uploadId);
+      let mediaId = cachedMediaId;
+      if (!mediaId) {
+        const total = Math.max(1, options.main.sizeBytes);
+        const progress = (uploaded: number, phase: "running" | "completed" | "failed") =>
+          emitUpload({
+            taskId,
+            uploadId,
+            messageId: options.ids.messageId,
+            phase,
+            uploadedBytes: uploaded,
+            totalBytes: total,
+          });
+        progress(0, "running");
+        await delay(180);
+        progress(Math.round(total / 2), "running");
+        await delay(180);
+        if (flag("__keelTestMediaMembership")) {
+          progress(0, "failed");
+          fail("MEMBERSHIP_REQUIRED");
+        }
+        if (flag("__keelTestMediaSendFail")) {
+          progress(0, "failed");
+          fail("NETWORK");
+        }
+        mediaId = `dev-media-${nextId++}`;
+        uploadedByUploadId.set(uploadId, mediaId);
+        objects.set(mediaId, {
+          path: options.main.path,
+          mime: options.main.mime,
+          kind: options.main.kind,
+          durationMs: options.main.durationMs,
+          width: options.main.width,
+          height: options.main.height,
         });
-      progress(0, "running");
-      await delay(180);
-      progress(Math.round(total / 2), "running");
-      await delay(180);
-      if (flag("__keelTestMediaMembership")) {
-        progress(0, "failed");
-        fail("MEMBERSHIP_REQUIRED");
+        progress(total, "completed");
       }
-      if (flag("__keelTestMediaSendFail")) {
-        progress(0, "failed");
-        fail("NETWORK");
+      // Mirror the shell pipeline: upload ids are handed over before the
+      // message_send step, so a failed send (including BLOCKED) can keep them.
+      options.onUploaded?.({ uploadId, mediaId });
+      if (flag("__keelTestMediaBlocked")) {
+        throw { code: "BLOCKED", uploadId, mediaId };
       }
-      const mediaId = `dev-media-${nextId++}`;
-      objects.set(mediaId, {
-        path: options.main.path,
-        mime: options.main.mime,
-        kind: options.main.kind,
-        durationMs: options.main.durationMs,
-        width: options.main.width,
-        height: options.main.height,
-      });
-      progress(total, "completed");
       return {
         uploadId,
         mediaId,
@@ -382,6 +395,7 @@ export function createDevMediaAdapter(): DevMediaAdapter {
       recordPath = null;
       tempFiles.clear();
       objects.clear();
+      uploadedByUploadId.clear();
     },
   } satisfies DevMediaAdapter;
 }

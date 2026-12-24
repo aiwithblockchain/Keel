@@ -1,17 +1,18 @@
 # 消息 MVP 契约（S0a + S0b 冻结）
 
-> 状态：**S0a + S0b 冻结（2026-12-09）**。当前 `CONTRACT_VERSION = 12`（2026-12-23 v12 增 `account_delete_unlock`，见 [account-report-v1-draft.md](account-report-v1-draft.md) §2.5）。
+> 状态：**S0a + S0b 冻结（2026-12-09）**。当前 `CONTRACT_VERSION = 13`（2026-12-24 v13 拉黑/解除设计 v4，新增 `blocked`/`BLOCKED` 并调整关系/block 语义，见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) §4）。
 > 2026-12-09 按 Cloudflare 评审补齐：TTL 锚点、429 码集、状态权威、限流可观察面、幂等边界、challenge 生命周期、refresh 幂等窗、access 形态、requestId、`serverSeq` 上限、开发 TTL 拆分。
 > 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；当时版本为 4，关闭码不属于 21 个 IPC 错误码。2026-12-12 增补 `connection-error`（§9/§11），事件合计 12，当时版本不变。
 > 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（30 秒，见 §4），其余 token 仍只存 hash。
 > 2026-12-11 媒体消息增补（S6，当时 `CONTRACT_VERSION` 保持 4）：`message_send` 增加 `kind:"media"` 变体与附件引用；`Message` 增加 `kind` 与 `attachments`；`POST /v1/messages` 的 `kind=media` 外层仍只暴露 kind 与密文大小，附件对象经不透明 `mediaIds` 关联并重锚媒体 TTL。
 > 依据：[消息 MVP 计划](../tech/messaging-mvp-plan.md)、[技术要求 2.3/2.4/2.11](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
-> 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。当前 `CONTRACT_VERSION = 12`（初版冻结为 4；v12 增 `account_delete_unlock`）。
+> 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。当前 `CONTRACT_VERSION = 13`（初版冻结为 4；v12 增 `account_delete_unlock`；v13 拉黑/解除设计 v4）。
 > 2026-12-17 B1-0 协议/契约增补（`CONTRACT_VERSION` 7→8）：内层可选 `exp`（仅文本/图像/语音，出站白名单 86400/604800，入站边界见 §8 与技术要求 2.3.3/2.6.5）、固定向量新增 `suite1-text-exp`/`suite1-media-exp`（既有 2 条逐字节不变）、新增 IPC 事件 `messages-expired`（§11，事件 13→14）。命令数 60、错误码 23、WS 关闭码 10 与服务端契约均不变。
 > 2026-12-17 v9 契约冻结（`CONTRACT_VERSION` 8→9，并入 B2 + C-17/C-18 + NL）：`MessageRequest` 增 `peerAvatarId`（B2）；内层 `atts[].fn` 可选文件名字段与 `MessageAttachment.filename`（C-17）；内层 `exp` 出站白名单扩为 `86400|259200|604800`（入站仍 `1..=604800`，`0` 永不写内层）；设置值白名单扩为 `null|0|86400|259200|604800`（`0` 为仅本机的「下次登录」sentinel）；固定向量追加第 5 条 `suite1-media-filename`（旧 4 条逐字节不变）。命令数 60、事件数 14、错误码 23、WS 关闭码 10 与服务端契约均不变。
 > 2026-12-21 v10：新增 `account_delete_status` 命令（命令数 60→65〔旧表 61 为未同步快照〕；事件仍 14、错误码 23、WS 关闭码 10 不变）。
 > 2026-12-23 v11 方案 A 推送点击直达（`CONTRACT_VERSION` 10→11）：新增只读 IPC 命令 `message_peer_get`（命令数 65→66，见 §6），按本地消息 ID 返回 `{ address?, relation? }`（不联网、不解密、不返回内容/时间/类型）；既有事件 `push-wake` payload 扩展为可选 `{ messageId?: string }`（无字段仍 `{}`，事件数仍 14）；服务端推送 payload 仅新增随机消息 ID `mid`（详见 [push-v1-draft.md](push-v1-draft.md) §1.1a/§3）。错误码 23、WS 关闭码 10 与既有 HTTP 契约不变。
 > 2026-12-23 v12 账号删除恢复解锁：新增 IPC 命令 `account_delete_unlock`（命令数 66→67，`CONTRACT_VERSION` 11→12；删除恢复锁定态专用正常密码解锁，只认正常密码槽位，duress/错密码返回 `AUTH_FAILED` 不擦除、不锁、不写 marker，语义见 [account-report-v1-draft.md](account-report-v1-draft.md) §2.5）。事件 14、错误码 23、WS 关闭码 10 与服务端契约不变。
+> 2026-12-24 v13 拉黑/解除设计 v4（`CONTRACT_VERSION` 12→13）：新增服务端稳定码 `blocked`（HTTP 403，错误体不携带方向/地址/时间戳）与客户端 `ErrorCode::Blocked` 序列化 `"BLOCKED"`（错误码 23→24）；命令仍 67（`block_list` 请求可选 `{localOnly?: boolean}`，响应含本地保护项）、事件仍 14、WS 关闭码 10/WS server error 6 不变。删除 `cooldownUntil` 与 24 小时冷却；保留早期 `(from,id)` dedup 并收窄为仅同 recipient 命中返回前补双向 active block 检查；新 id 的 block 检查位于收件人存在性后、收件人限流与请求配额前；`/v1/relations` 移除 active block 过滤，`toRelation` 优先级改为 `accepted > requestedIn > requestedOut > rejected`；`request_reject` 先查 accepted 再处理 active 幂等；block/unblock 不向被拉黑方推事件，pending 清理写中性 `undelivered` 并按实际插入行推送；媒体上传增加 active block 门禁。完整口径见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) §4。
 
 ## 1. HTTP API（MVP 子集）
 
@@ -37,15 +38,17 @@
 | POST | `/v1/requests/{peer}/accept` | access | `{}` | `{ acceptedAt }` |
 | POST | `/v1/requests/{peer}/reject` | access | `{}` | `{ blockedAt }` |
 | POST | `/v1/block/{peer}` | access | `{}` | `{ blockedAt }` |
-| DELETE | `/v1/block/{peer}` | access | — | `{ unblockedAt, cooldownUntil }` |
-| GET | `/v1/block` | access | — | `{ blocks: [{ address, blockedAt, cooldownUntil? }] }` |
+| DELETE | `/v1/block/{peer}` | access | — | `{ unblockedAt? }`（无冷却；未拉黑过省略） |
+| GET | `/v1/block` | access | — | `{ blocks: [{ address, blockedAt }] }`（仅本方 active blocks；完整响应） |
 
 约束：
 
-- 发信校验顺序：token→地址；`envelope.from == token 地址`；按 `(from_addr,id)` 只读查重（命中且 `to` 一致 → 直接 202 原 `serverSeq`，不再走后续校验）；`envelope.to == 目标收件箱地址`（等值）；尺寸/版本/`kind`；`kind=media` 先判会员（非会员任何场景 403 `membership_required`，先于目录/拉黑/关系），再校验 `mediaIds`（§6.2.3）；关系与策略（目录存在/账号可用/拉黑 → 通用 403；未接受先判每对 1 条 → 429，再判 text-only）；限流与配额；全部通过才写库。任何不满足都不得泄露「对方是否拉黑/是否存在」。
+- 发信校验顺序（v13，详见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) §4.2）：token→地址；`envelope.from == token 地址`；按 `(from_addr,id)` 只读查重（命中且 `to` 一致时，在返回原 202/终态前补双向 active block 检查：active → 403 `blocked`，无 block → 完全沿用原响应，不再重校验会员/媒体/限流/存在性/配额；`to` 不一致 → 409）；`envelope.to == 目标收件箱地址`；尺寸/版本/`kind`；`kind=media` 先判会员（非会员 403 `membership_required`，先于目录/拉黑/关系）并校验 `mediaIds`（§6.2.3）；发件人分钟/日限流；收件人存在性（不存在/不可用 → 403 `forbidden`，不伪装 blocked）；双向 active block（新 id → 403 `blocked`，位于存在性后、收件人入站限流与请求配额前）；收件人入站限流 + `evaluateSendGate`（去 cooldown；过期请求惰性清理保留）；请求路径（媒体需 accepted、每对 1 条 → 429、首条 text-only ≤4 KiB、请求日/周配额）；单批插入守卫；全部通过才落库。正常 blocked 新 id 在 block 步直接返回、不扣收件人桶；竞态下收件人限流/请求配额可能已作为独立 batch 扣减（如实断言、不可回滚）；早期 dedup 命中不消耗配额。
+- 未注册地址仍 403 `forbidden`；只有 active block 返回 403 `blocked`（`{"error":{"code":"blocked","message":"Blocked"}}`），不得泄露拉黑方向、地址或时间戳。
 - `POST /v1/messages` 的 `202` 表示 D1 已持久化（消息行 + `serverSeq`），不代表对方已收；DO 推送失败不回滚。送达回执走 WS（§9），为 best-effort 提示。
 - 媒体上传接口不在本批（S6 由媒体契约定义）；本批只定义媒体消息的信封、`mediaIds` 关联与 `message_send` 形状。
-- 首条陌生请求（通过 16/64 KiB 检查后）：先做 media 会员判断——非会员发 media 一律 403 `membership_required`；会员才继续。随后判该对是否已有待处理请求，有 → 429；无待处理时仅 `kind=text`：会员发 media → 通用 403（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 403（策略上限，不是 413）。已接受 + media 才允许（会员）。
+- 首条陌生请求（通过 16/64 KiB 检查后）：先做 media 会员判断——非会员发 media 一律 403 `membership_required`；会员才继续。收件人存在性后先判 active block → 403 `blocked`；无 block 再判该对是否已有待处理请求，有 → 429；无待处理时仅 `kind=text`：会员发 media → 403 `forbidden`（媒体不能作为首条请求）；`4 KiB < 文字密文 ≤ 16 KiB` → 403（策略上限，不是 413）。已接受 + media 才允许（会员）。
+- 拉黑/解除相关错误体不得包含 peer 地址、内容或密钥；仅 `requestId`/状态码。block/reject 不向被拉黑方推送 `relation`/`request` 事件；批内实际删除的 pending 插入中性 `undelivered` 回执，仅按实际插入行向请求方推送（不覆盖 delivered/terminal、不含原因/方向）；自然过期仍为 `expired`。
 - `/v1/ws` 只接受 Upgrade；普通 GET 返回 426，映射 `NETWORK`。S1 仅握手桩；S1b 起按 §9 实现完整帧协议（首帧 auth、帧类型、resume、回执、关闭码）。
 
 ## 2. 错误体与映射
@@ -57,7 +60,7 @@
 ```
 
 - `code` 为服务端稳定小写蛇形码；`message` 不面向用户、可省略；`retryAfterMs` 仅限流时出现；`requestId` 为 UUID v4，同一值回显在响应头 `X-Request-Id`，不含用户信息。
-- 服务端码与 HTTP 状态固定：`invalid_request` 400、`unauthorized` 401、`forbidden` 403（通用，不解释原因）、`membership_required` 403、`not_found` 404、`method_not_allowed` 405、`conflict` 409、`payload_too_large` 413、`upgrade_required` 426、`rate_limited` 429（同时带 `Retry-After` 秒）、`mailbox_full` 429（同时带 `Retry-After` 秒）、`internal` 500、`unavailable` 503。
+- 服务端码与 HTTP 状态固定：`invalid_request` 400、`unauthorized` 401、`forbidden` 403（通用，不解释原因）、`blocked` 403（v13：仅双向 active block；`message:"Blocked"`，不携带方向/地址/时间戳）、`membership_required` 403、`not_found` 404、`method_not_allowed` 405、`conflict` 409、`payload_too_large` 413、`upgrade_required` 426、`rate_limited` 429（同时带 `Retry-After` 秒）、`mailbox_full` 429（同时带 `Retry-After` 秒）、`internal` 500、`unavailable` 503。`FORBIDDEN` 仅保留用于未注册地址等旧面；未知地址不伪装 `blocked`。
 - 请求体不是合法 JSON、`content-type` 不是 `application/json`、字段类型/未知字段不合法：一律 400 `invalid_request`，不另设码。
 - 客户端（core）映射为 `CommandError`：
 
@@ -65,7 +68,8 @@
 |---|---|
 | 400 `invalid_request` | `INVALID_INPUT` |
 | 401 `unauthorized`（refresh 后仍失败） | `AUTH_FAILED` |
-| 403 `forbidden` | `FORBIDDEN`（新增；UI 只显示通用失败文案） |
+| 403 `forbidden` | `FORBIDDEN`（通用失败；未注册/不可用/目录等旧面） |
+| 403 `blocked` | `BLOCKED`（v13 新增；客户端 `ErrorCode::Blocked`，序列化 `"BLOCKED"`；发送/媒体等返回专属被拉黑错误） |
 | 403 `membership_required` | `MEMBERSHIP_REQUIRED` |
 | 404 `not_found` | `NOT_FOUND` |
 | 405 `method_not_allowed` | `INVALID_INPUT` |
@@ -79,18 +83,18 @@
 | 传输失败、超时、DNS、TLS | `NETWORK` |
 | WS 鉴权失败 / 关闭码 4401 | `AUTH_FAILED` |
 
-- 未知服务端码一律按 `INTERNAL`；拒绝/拉黑/对方不存在对发送方一律 403 `forbidden`，不得区分。
-- `FORBIDDEN` 是唯一新增错误码（20→21）；旧客户端按未知码处理为 `INTERNAL`。
+- 未知服务端码一律按 `INTERNAL`；未注册/账号不可用仍 403 `forbidden`；只有 active block 返回 403 `blocked`（不得把 403 默认一律映射成 `blocked`，仅显式 `blocked()`）。
+- `FORBIDDEN` 为早期新增错误码（20→21）；v13 新增 `BLOCKED`（23→24，`ALL_ERROR_CODES` 共 24），旧 v12 客户端收到未知 `blocked` 按失败关闭 `INTERNAL`，不得猜测为 blocked；旧客户端不识别 `BLOCKED` 仅影响自身覆盖，禁止 v12/v13 混跑。
 
 ## 3. TTL 与幂等
 
 - 消息 `id` 为 128 位随机数；重试复用同一 `id`（可重新加密，但 `id` 与 `from` 不变）。
-- 服务端按全局唯一索引 `(from_addr, id)` 去重（落在 `messages` 或独立 `message_ids` 表）：重复请求返回 `202` 与同一 `serverSeq`，不重复入队、不重复推送；冲突时比较 `to`，不匹配 → 409 `conflict`，匹配 → 返回同一 seq。查重在任何关系/限流判断之前只读执行：已投递消息在收件人拉黑后重试仍返回 `202` + 原 `serverSeq`；首条请求待处理时重试同一 `id` 不受「每对 1 条」限制；`(from,id)` 相同但 `to` 不同一律 409。
+- 服务端按全局唯一索引 `(from_addr, id)` 去重（落在 `messages` 或独立 `message_ids` 表）：重复请求返回 `202` 与同一 `serverSeq`，不重复入队、不重复推送；冲突时比较 `to`，不匹配 → 409 `conflict`，匹配 → 返回同一 seq。查重在任何关系/限流判断之前只读执行；**v13 收窄**：命中且 `to` 一致时，在返回原 202/终态前**仅补一次双向 active block 检查**——active → 403 `blocked`；无 block → 完全沿用原响应（不再校验会员/媒体/限流/存在性/配额），因此已投递消息无 active block 时重试仍 `202` + 原 `serverSeq`，首条待处理重试不受每对 1 条限制；`to` 不同一律 409。早期 dedup 命中不消耗发件人/请求/收件人配额。
 - **TTL 锚点**：服务端只认 `receivedAt + 7d`。`receivedAt` 在 D1 插入时确定；信封内层 `exp` 服务端不可见，也不参与服务端过期；客户端 `exp` 只能让本地提前丢弃，不能延长服务端 7 天。服务端不信任客户端时钟。
 - ack 幂等：已 ack 的 id 视为成功；`acked` 返回收到的 id 集合（含已处理）。服务端只处理属于调用者收件箱（`to == token 地址`）的 id；其他收件箱的 id 忽略且不出现在 `acked`，不报错、不泄露。
 - ack 只清空该消息的密文/内容，保留 `(from_addr,id)`、`to`、`serverSeq`、`receivedAt` 等元数据至 7 天；`to` 是重试查重比较所需字段，去重锚点不得随 ack 消失。
 - 请求 7 天未处理 → 过期并删除；发件人可重试（受全局限流）。
-- 拉黑解除冷却 24 小时（服务端执行，D1 时间戳）：**仅约束被拉黑方再次发起请求**（未建立已接受关系时；已接受会话内的回复不受冷却限制），冷却期内返回通用 403；**解除方主动发消息不受限**。
+- **拉黑/解除无冷却（v13）**：解除立即生效，无 24 小时冷却/`cooldownUntil`；已接受会话直接恢复通信；未接受者可按首次请求流程立即重新发起。拉黑即时生效，保留 accepted 基础关系与历史，只清 pending；拉黑期间双向发送均 `403 blocked`；服务端不因 block 修改/删除 `requests` 中的已 accepted 关系。
 - 收件箱配额：每收件箱待处理 ≤ 10,000 条或 256 MiB；每对 ≤ 100 条；满 → 429 `mailbox_full`（映射 `RATE_LIMITED`，`Retry-After` 至少 60 秒，收件人 ack 后才可能恢复）。
 - `serverSeq` 由 D1 在消息插入的同一批内分配（每收件人 `seq_counters(address, next_seq)`），收件人维度单调递增，JSON 中按 number 传，上限 `2^53-1`（避免 JS 精度丢失）。服务端不得发出超过该值的 `serverSeq`；异常时失败关闭（500 `internal`）并告警，不回绕、不截断。
 
@@ -102,17 +106,18 @@
 | 同一 `(from, id)` 换了 `to` | 409 `conflict` |
 | 重复 accept | 200，返回同一 `acceptedAt` |
 | 对已接受会话再 accept | 200，同上（幂等） |
-| 重复 reject / 已拉黑再 reject | 200，返回同一 `blockedAt` |
+| 已接受会话 reject（即使本方已有 active block） | 409 `conflict`（accepted 优先于 active 幂等；拉黑请用 `block_add`） |
+| 重复 reject / 无 accepted 且已有 active block 再 reject | 200，返回同一 `blockedAt` |
 | 对已接受会话 reject | 409 `conflict`（拉黑请用 `block_add`，避免一条命令叠加两种语义） |
-| accept 一个已拉黑自己（或已被自己拉黑）的 peer | 404 `not_found`（没有待处理请求；不区分拉黑/不存在） |
-| accept/reject 不存在的 peer 或无待处理请求 | 404 `not_found`（与目录查询一致，不泄露存在性） |
+| accept 一个已拉黑自己（或已被自己拉黑）的 peer | 404 `not_found`（没有待处理请求；不区分拉黑/不存在；批内 active block 守卫） |
+| accept/reject 不存在的 peer 或无待处理请求且无 active block | 404 `not_found`（与目录查询一致，不泄露存在性） |
 | accept/reject 自己 | 400 `invalid_request` |
 | 发送给自己 | 400 `invalid_request` |
-| 重复 block_add（含冷却期内再 block） | 200，返回同一 `blockedAt`；冷却从下次 unblock 起重新计算 |
+| 重复 block_add（已 active） | 200，返回同一 `blockedAt`；不重复清理/推送，无冷却；先 unblock 再 block 取新 `blockedAt` |
 | block 不存在地址 | 200（本地黑名单，不做存在性校验，避免成为目录探测） |
 | block 自己 | 400 `invalid_request` |
-| 重复 unblock（冷却中） | 200，返回原 `unblockedAt` 与 `cooldownUntil` |
-| unblock 从未拉黑/已过冷却 | 200，`unblockedAt: null`（或原值）、`cooldownUntil: null` |
+| 重复 unblock（已解除） | 200，返回原 `unblockedAt`（无 `cooldownUntil`；不重置关系） |
+| unblock 从未拉黑 | 200，省略 `unblockedAt`（或 null），无冷却字段 |
 
 ### 3.2 限流（可观察面冻结）
 
@@ -140,8 +145,8 @@
 
 - **D1 = 权威持久态**：accounts/目录、messages（外层信封密文、`serverSeq`、`receivedAt`、过期时间、ack 标记）、`seq_counters`、requests、blocks、challenges、refresh family/token hash 与 `refresh_rotations`（30 秒密文例外）、devices、`rate_counters`。TTL、过期与吊销清理均在 D1 侧执行（Cron + 读时惰性）。
 - **每账号 DO = 实时态**：`rate_windows` 热缓存、收件箱/单对配额状态、WS 连接与 fanout。DO 不持久化消息、密文或元数据，也不分配 `serverSeq`；被驱逐后从 D1 重建。
-- **发信顺序（批内原子）**：先按 `(from_addr, id)` 只读查重（命中且 `to` 一致 → 202 原 seq；`to` 不一致 → 409），再依次校验 `to` 等值、尺寸/版本/`kind`、关系/策略（目录存在/账号可用与拉黑合并为通用 403）、限流/配额。全部通过后进入消息插入批：① 先查 `(from_addr,id)`——存在则读取存量行：`to` 一致返回 202 原 `serverSeq`/`receivedAt`，不一致 409，绝不能因后续守卫判成 403；② 不存在则带 `NOT EXISTS` 守卫做条件插入（block/关系；未接受对另加「无待处理请求」）；③ `changes()=1` 时分配 `next_seq`（`seq_counters(address, next_seq)`）并递增 counter；`changes()=0` 时**先重读 `(from_addr,id)`**：存在 → 202 原 seq / 409（即使此时已有 block/pending，也不得判 403/429）；仅当不存在再做诊断读分类：block/关系命中 → 通用 403；未接受且已有待处理请求 → 429；两者同时命中按 403（不泄露）；都未命中视为竞态，重试一次或 500 失败关闭。并发或重试同一 id 只有一侧得到 `changes()=1`；守卫命中时两侧都可能为 0，按上述分类处理。
-- **block/reject 独立成批**：block/reject 是独立 D1 批；消息插入批内的 `NOT EXISTS` 守卫读取已提交的 block/关系状态。block 已提交**且不存在同 id 行**时插入 `changes()=0` → 通用 403、不得落库；先插入后 block 的已落库消息自然保留，不回删。
+- **发信顺序（v13，批内原子）**：先按 `(from_addr, id)` 只读查重（命中且 `to` 一致时返回前补双向 active block 检查：active → 403 `blocked`，无 block → 原 202/终态；`to` 不一致 → 409）。未命中继续：`to` 等值 → 尺寸/版本/kind → kind=media 会员 → mediaIds 校验 → 发件人限流 → 收件人存在性（403 `forbidden`）→ 双向 active block（403 `blocked`）→ 收件人入站限流（独立 batch 扣减）→ `evaluateSendGate`（去 cooldown）→ 请求路径（每对1条/首条 ≤4 KiB/请求配额）→ 消息插入批。插入批①先查 `(from_addr,id)`：存在则返回 202/409，不得判 403；②不存在则带 `NOT EXISTS`（block/关系；未接受另加无待处理请求）条件插入并分配 `next_seq`；③ `changes()=0` 先重读 `(from_addr,id)`（存在→202/409），不存在再分类：active block → 403 `blocked`，未接受且已有 pending → 429，两者同时命中按 `blocked`（不泄露）；都未命中视为竞态重试一次或 500。正常 blocked 新 id 在 block 步返回、不进入收件人限流/请求配额；竞态下已独立扣减的收件人/请求配额不可回滚（如实断言）。并发或重试同一 id 只有一侧 `changes()=1`。
+- **block/reject 独立成批**：block/reject 是独立 D1 批；消息插入批内 `NOT EXISTS` 守卫读取已提交的 block/关系状态。block 已提交且不存在同 id 行时插入 `changes()=0` → 403 `blocked`、不得落库；先插入后 block 的已落库消息自然保留，不回删。pending 清理回执统一中性 `undelivered`（block/reject 批内实际删除的行按实际插入行推送，自然过期保留 `expired`）。
 - 202 在 D1 提交后返回；DO 推送是提交后的尽力步骤，失败不丢消息，由重连补发/`sync_pull` 恢复（§10）。**S1 只保证 D1 持久化与 ack 幂等；推送丢失后的补发属 S0b。**
 - 具体表结构、索引与迁移归 S1；本文冻结字段锚点（`messages.serverSeq`、`messages.receivedAt`、全局唯一索引 `(from_addr, id)`、`seq_counters(address, next_seq)`、`refresh_rotations`、`rate_counters`）与上述顺序。
 
@@ -162,7 +167,7 @@
 - **锁语义**：`Locked`（手动锁、超时锁、息屏锁）只关闭本地库、清 access 与内存会话状态，**保留 refresh token**——它静态存放于系统安全存储（Keystore/Keychain），且锁定时网络门已关闭；`Wiped`（duress 擦除）才清除 refresh token 并保持失败关闭。
 - **`session_status` 地址回退与 `loggedIn` 口径**：重启后内存会话为空；解锁态下 `address` 回退为 `vault.chat_address()`。`loggedIn` 仅在「refresh 凭证存在 + 凭证内绑定地址与 `vault.chat_address()` 的 canonical 小写 kl1 精确相等 + `refreshExpiresAt` 未过期」三条件同时成立时为 true。凭证以带版本值（`v=1`：token、绑定地址、refresh 过期时间）与 token 原子持久化在同一系统安全存储项内，登录与每次 refresh 轮换同步写回。**锁定态取不到库地址，`loggedIn` 一律 false（有意变更），但不清除凭证；解锁后离线即可恢复 true**。地址不一致时 best-effort 清除并 false；过期只报 false、读路径不清（下一次 refresh 的预检查清除）；旧版裸 token 或其他不可解析值 fail-closed 清除并视为未登录（一次性重新登录属预期迁移）；`v>1` 的较新格式不清除、按不可用处理（防止降级误擦）。AUTH_FAILED 仍走独立错误事件，不用 `loggedIn` 表达。不设独立 restore 命令，首次 WS 连接经 `access_token_for_ws()` 自动 refresh。
 - **启动对账**：打开本地库后，`direction=out` 且 `status='sending'` 的行一律置 `failed`（可 `message_retry`），避免进程重启后悬挂发送态。
-- **发送方关系标记**：`message_send`/`message_retry` 投递成功且该 peer 关系为 `none` 时，本地置 `requested`（已 `accepted`/`blocked` 不变），供会话列表显示「等待接受」；随后到达的 `delivered` 回执再把它提升为 `accepted`（§9）。
+- **发送方关系标记**：`message_send`/`message_retry` 投递成功且该 peer 基础关系为 `none` 时，本地置 `requested`（已 `accepted` 不变；本人拉黑叠加由 `local_blocks` 独立维护），供会话列表显示「等待接受」；随后到达的 `delivered` 回执再把它提升为 `accepted`（§9）。
 
 ## 4. Token 轮换与吊销
 
@@ -192,11 +197,11 @@
 - 进程崩溃/重启后，`sending` 状态的行按 `clientId` 与服务端去重对齐：同 `clientId` 已有服务端记录则转为 `sent`，否则允许重试。
 - 202 只表示服务端已持久化并入队；送达以 D1 消息状态为准，WS 回执仅为 best-effort 提示（§9/§10）。
 
-## 6. IPC 命令表（初版冻结 60 条；当前 v12 共 67 条）
+## 6. IPC 命令表（初版冻结 60 条；当前 v13 共 67 条）
 
 两个安全预览命令 `vault_secret_preview_begin` / `vault_secret_preview_end` 见 [ipc-matrix §1.4](ipc-matrix.md)；地址校验命令 `address_validate` 见 [ipc-matrix §1.5](ipc-matrix.md)。
 
-vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14 补资料 4 条）；2026-12-21 v10 增 `account_delete_status`（v10 实际 65，旧表 61 为未同步快照）；2026-12-23 v11 增只读 `message_peer_get`（66）；v12 增 `account_delete_unlock`（67，删除恢复锁定态专用，见 [account-report-v1-draft.md](account-report-v1-draft.md) §2.5）：
+vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14 补资料 4 条）；2026-12-21 v10 增 `account_delete_status`（v10 实际 65，旧表 61 为未同步快照）；2026-12-23 v11 增只读 `message_peer_get`（66）；v12 增 `account_delete_unlock`（67，删除恢复锁定态专用，见 [account-report-v1-draft.md](account-report-v1-draft.md) §2.5）；v13 不新增命令，`block_list` 入参增加可选 `{localOnly?: boolean}`：
 
 | 命令 | 入参 | 响应（S0a 约定） |
 |---|---|---|
@@ -218,14 +223,15 @@ vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14
 | `peer_profile_get` | `{ peer }` | `{ nickname?, avatarId?, effectiveAvatarId, avatarSource, note? }`（`peer` 经 canonical 规范化，非法 `INVALID_INPUT`） |
 | `contact_note_set` | `{ peer, note?: string\|null }` | `{ peer, note?, updatedAt? }`（`null` 或空串删行；仅本机） |
 | `request_accept` | `{ peer }` | `ConversationSummary` |
-| `request_reject` | `{ peer }` | `{ blockedAt }` |
-| `block_add` | `{ address }` | `BlockedAddress` |
-| `block_remove` | `{ address }` | `BlockRemoveResponse`（`unblockedAt?`、`cooldownUntil?`；未拉黑过则两项省略） |
-| `block_list` | `{}` | `{ blocks: BlockedAddress[] }` |
+| `request_reject` | `{ peer }` | `{ blockedAt }`（已 accepted → 409，即使已有 active block；无 accepted 且有 pending → 拉黑、中性 undelivered、清除旧 pending） |
+| `block_add` | `{ address }` | `BlockedAddress`（`{ address, blockedAt }`） |
+| `block_remove` | `{ address }` | `BlockRemoveResponse`（`{ unblockedAt? }`；无 `cooldownUntil`；未拉黑过则省略；有未决清理 marker 时先完整同步成功后 DELETE，失败保留保护锁并返回可重试错误） |
+| `block_list` | `{ localOnly?: boolean }`（可省略） | `{ blocks: BlockedAddress[] }`（`localOnly:true` 仅读本地 `local_blocks` 不联网；缺省/false 联网拉 `/v1/block` 校准；**两者均返回本地有效 `local_blocks`（含未决保护项）**） |
 | `directory_lookup` | `{ address }` | `{ address, exists, suites }` |
 | `message_peer_get` | `{ messageId }` | `{ address?: string, relation?: Relation }`（2026-12-23 v11 方案 A；需解锁/已登录，复用 `messaging()`/guard，只读本地 DB、不联网不解密；仅返回有效本地行 `deleted_at IS NULL AND (expire_at IS NULL OR expire_at > now)` 的 `address`+当前 `relation`，两字段同时存在或同时省略；无行/账号不匹配返回 `{}`；非法 id `INVALID_INPUT`；不返回内容/时间/类型） |
 
 - 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（67）同批更新。
+- **拉黑 DTO（v13）**：`BlockedAddress = { address: string; blockedAt: number }`；`BlockRemoveResponse = { unblockedAt?: number }`；删除 `cooldownUntil`。`block_add` 本地 `local_blocks.blocked_at` 必须取服务端 `POST /v1/block` 返回的 `blockedAt`（重复 active 为原值），不得用本地 now。`block_list({localOnly:true})` 不访问网络且不清理；联网校准失败/完整同步解析失败且有本地保护项时返回本地列表并可由 UI 以可重试提示展示（保护项可重试解除）。
 - DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
 - **资料加性字段（2026-12-14）**：`ConversationSummary` 增必填 `peerAvatarId`（生效值）、`peerAvatarSource`（来源，`"set"|"derived"`），以及可选 `peerNickname?`、`peerNote?`；`MessageRequest` 增可选 `peerNickname?`。无新事件，当时 `CONTRACT_VERSION` 仍为 4；`AVATAR_POOL_SIZE = 144` 由 `contract_dump` 与 `check-contracts` 双端比对。
 - **`MessageRequest.peerAvatarId`（2026-12-17 v9，B2）**：必填生效头像 id，由 core 用 `peer_profile_snapshot` + `effective_avatar` 本地填回（与 `ConversationSummary` 同源）；`GET /v1/requests` 响应仍为 `{id, peer, receivedAt}`，不传该字段；契约反序列化缺省为 0。Debug 输出中 peer 保持脱敏，avatar id 非敏感。
@@ -245,11 +251,13 @@ vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14
 - `MessageRequest.preview` 是 **IPC 侧可选字段**（`preview?: string`，缺省即本地无消息）：core 用该 peer 最新一条本地 inbound 文本消息**在内存解密**填入，同时供本地过滤（如陌生请求 spam 判定）使用；不落盘、不记录、不进 server wire（`GET /v1/requests` 响应仍是 `{id, peer, receivedAt}`）。**UI 口径（2026-12-11 用户拍板）：请求页在接受前渲染 preview 作为首条消息内容；preview 缺省时回退固定文案「新消息请求」；进入过滤折叠态时不渲染内容。会话列表仍不渲染任何消息内容与投递状态。**
 - `MessageRequest.peerAvatarId` 是 **IPC 侧必填字段**（`peerAvatarId: number`）：B2 起由 core 本地填回生效头像 id，不进入服务端 wire；与 `ConversationSummary.peerAvatarId` 同源。
 
-### 6.1 `clientId` 与消息 `id`
+### 6.1 `clientId` 与消息 `id`（含 v13 发送/重试顺序与幂等收窄）
 
 - `clientId`：调用方（UI）生成的幂等键，UUID v4；core 在本地库持久化 `clientId` 与消息行的映射，作用域为 `(from, to)`。重复 `message_send` 传入同一 `clientId` 时返回已存在的消息（同一 `id` 与状态），不重复入队、不重复加密。
 - `id`：core 生成的 128 位随机数，首次发送时确定，重试不变；服务端按 `(from, id)` 去重，并校验同一 `(from, id)` 的 `to` 不变，不匹配返回 409 `conflict`。
-- `message_retry` 只收本地 `id`；core 先用 `clientId→id` 映射定位，再按原 `id` 重发。
+- `message_retry` 只收本地 `id`；core 先用 `clientId→id` 映射定位，再按原 `id` 重发；重发走同一 `POST /v1/messages` 顺序与幂等语义（不新增独立路径）。
+- **v13 幂等与顺序收窄**：保留早期只读 `(from,id)` dedup；命中且同 recipient 原本可返回 202/既有终态时，仅在返回前补一次双向 active block 检查（active → 403 `blocked`，无 block → 完全沿用原响应与 `serverSeq`，不重新校验会员/媒体/限流/存在性/配额）；recipient 不一致仍 409；新 id 的 active block 检查位于收件人存在性之后、收件人入站限流与请求配额之前；媒体消息保留会员/媒体校验顺序。
+- **UI 费用与文案边界（v13）**：`Err(BLOCKED)` 必须作为专属错误保留，不得降级为通用 `sendFailed`/`SEND_FAILED`；NewChat 的 `BLOCKED` 优先于 `messageList` persisted 探测；`message_retry` 返回统一 `RetryResult = { ok, errorCode, waiting }`，不吞错误码。
 
 ### 6.2 媒体消息（`kind:"media"`，2026-12-11 补，S6）
 
@@ -267,7 +275,7 @@ type MessageSendRequest =
 - `kind:"media"`：`text` 为可选 caption（同一字节上限；空串按无 caption 处理）；`attachments` 至少 1 项，顺序即气泡展示顺序。MVP 客户端每条消息发送 1 个附件；契约形状允许 N 个，上限只由 64 KiB 信封与上传配额约束，不另设数值。
 - 附件只引用**已上传对象**：`mediaId` / `previewMediaId` 取 `media_upload` 响应的 `mediaId`（对应 `variant` 为 `media` / `preview`）；`uploadId` 只是传输幂等键，不进入 `message_send`。（2026-12-12 首期口径：客户端只产生并引用 `variant:"media"`，不填 `previewMediaId`，见 [媒体契约](media-v3-draft.md) §2.2。）
 - 附件元数据（`kind`、`mime`、`plaintextSize`、`durationMs`、`width`/`height`）随请求带上，core 必须与本地 `media_upload` 记录逐项核对：缺少记录、`to` 不一致、variant 不对应、元数据不一致、`attachmentId`/`mediaId` 重复 → `INVALID_INPUT`，不得静默纠正。
-- 关系非 `accepted`、非会员、附件校验失败都在本地失败关闭（`INVALID_INPUT` / `MEMBERSHIP_REQUIRED`），不发 HTTP；服务端仍按 §1 与 §6.2.3 重复校验。
+- 关系非 `accepted`、非会员、附件校验失败都在本地失败关闭（`INVALID_INPUT` / `MEMBERSHIP_REQUIRED`），不发 HTTP；服务端仍按 §1 与 §6.2.3 重复校验。**本人拉黑（local_blocks/保护锁）不合成 `INVALID_INPUT`**：本地内部门禁使用基础关系，由服务端返回 `BLOCKED`；`media_upload` 本地 own-block 先于缓存返回 `BLOCKED`。
 - 幂等：`clientId` 语义不变；重复 `clientId` 返回已有消息，不重复加密。媒体对象本身以 `(owner, uploadId)` 幂等（不同 owner 互不影响）。
 - 顺序：先完成 `media_upload`（拿到 `mediaId`）再调用 `message_send`；上传完成但消息未发出时，孤儿对象按上传时间 + 7 天清理，本地密文与内容密钥保留 7 天供重试。
 - `message_retry` 不变：同一 `id`、同一份密文与内层 payload 重发；内容密钥与密文在本地保留 7 天，过期返回 `expired`。
@@ -286,6 +294,7 @@ interface Message {
   localSeq?: number;
   text?: string;                 // 文字正文；媒体消息为可选 caption
   attachments?: MessageAttachment[];
+  failureKind?: "network" | "terminal" | "blocked"; // v13 本地 DTO 字段：仅本地失败行可填；服务端不产生/不序列化；旧行或非失败省略
 }
 
 interface MessageAttachment {
@@ -335,7 +344,8 @@ interface MessageAttachment {
 
 - 请求为 `{ envelope, mediaIds? }`。`mediaIds` 只在 `envelope.kind=2`（media）时出现，至少 1 项，值为上传响应里的 `mediaId` 字符串，顺序不要求；text 请求携带 `mediaIds` → 400。
 - 外层信封仍只暴露 `kind=2` 与密文大小；不含 image/voice、mime、尺寸、时长或 caption，服务端也不解析 `ct`。`mediaIds` 只暴露附件数量与分组，不暴露媒体类型——这是 TTL 重锚的必要取舍，已记入媒体契约 §5。附件数为 2 时服务端可推断该消息含一张预览图（主媒体 + 预览），为 1 时无预览；**不承诺对媒体内容的零推断**，只保证不读取 image/voice、mime、尺寸与时长。
-- 服务端校验顺序（在既有顺序中插入）：`(from,id)` 去重 → token/地址 → 尺寸/版本/kind → `kind=media` 会员 → **`mediaIds` 校验** → 关系与策略 → 限流。`mediaIds` 每项必须：对象存在、`owner=from`、`recipient=to`、未过期/未 ack，且未被其它消息认领。
+- 服务端校验顺序（v13，在既有顺序中插入）：`(from,id)` 去重（同 recipient 命中返回前补双向 block 检查）→ token/地址 → `to` 等值 → 尺寸/版本/kind → `kind=media` 会员 → `mediaIds` 校验 → 发件人限流 → 收件人存在性 → **双向 active block（403 `blocked`）** → 收件人入站限流 + 关系门禁（去 cooldown）→ 请求路径配额 → 插入批。`mediaIds` 每项必须：对象存在、`owner=from`、`recipient=to`、未过期/未 ack，且未被其它消息认领。
+- **媒体上传（`POST /v1/media`）v13**：保留会员/头校验/发件人限流；其后、读 body 前执行双向 `assertPairNotBlocked`（含服务端幂等重放）→ `403 blocked`；`media_objects` 写守卫加 active block；孤儿对象按生命周期删除。
 - 对象不存在、不属于该 owner/收件人、已过期/已 ack 或列表内重复 → 400 `invalid_request`，不得区分具体原因，避免探测；对象已被其它消息认领 → 409 `CONFLICT`，不得静默改认领。
 - 受理成功后，在写入消息的同一批内把这些对象标记为已认领，并将 `expiresAt` 重锚为 `receivedAt + 7d`（只能延长，不缩短）；未列出的对象保持“上传时间 + 7d”的孤儿 TTL。
 - 客户端 core 保证 `mediaIds` 恰为内层 `atts` 的全部 `obj`（主媒体与预览图）；服务端不解析密文，无法校验一一对应，只按关联表重锚 TTL。
@@ -399,13 +409,13 @@ interface MessageAttachment {
 | `message` | `{ messageId, serverSeq, envelope, receivedAt }` | 唯一携带 `serverSeq` 的实时帧 |
 | `receipt` | `{ messageId, status }` | 只发给消息发送方；`status ∈ DeliveryStatus`；best-effort，**不带 `serverSeq`** |
 | `request` | `{ change: "created"\|"accepted"\|"rejected", pendingCount }` | 只发给请求接收方（pending 列表所有者）；`pendingCount` 为接收方变更后的待处理数 |
-| `relation` | `{ change: "blocked"\|"unblocked", blockedCount }` | 只发给操作方，绝不发给被拉黑方 |
-| `error` | `{ code, message?, retryAfterMs?, requestId? }` | `code` 类型允许 21 个；服务端实际只发 `AUTH_FAILED`/`FORBIDDEN`/`NETWORK`/`RATE_LIMITED`/`INTERNAL`/`INVALID_INPUT`；`message` 不得含 token、地址或明文，客户端日志只打 `code` |
+| `relation` | `{ change: "blocked"\|"unblocked", blockedCount }` | 只发给操作方，绝不发给被拉黑方；`blockedCount` 含客户端本地保护项（见 §6 `block_list`） |
+| `error` | `{ code, message?, retryAfterMs?, requestId? }` | `code` 类型允许 24 个（v13 新增 `BLOCKED`）；服务端实际只发 `AUTH_FAILED`/`FORBIDDEN`/`NETWORK`/`RATE_LIMITED`/`INTERNAL`/`INVALID_INPUT`（`blocked` 不走 WS error 帧）；`message` 不得含 token、地址或明文，客户端日志只打 `code` |
 | `resume_done` | `{ lastSeq, hasMore }` | `lastSeq = next_seq - 1`（已分配最大 seq） |
 | `pong` | `{}` | 心跳应答 |
 
 - `receipt`、`request`、`relation` 都不带 `serverSeq`；它们不进 resume 重放（见 §10）。
-- 请求方的结果通过 `receipt` 传达：首条请求被 accept 即视为 `delivered`（与请求接受同批写回执账本，不依赖收件方 ack）；reject → `undelivered`（UI 只显示通用「未送达」，不暴露拒绝）。后续消息的 `delivered` 仍以收件方 ack 为准。发送方本地关系为 `requested` 时收到该条终态回执：`delivered` 把关系置 `accepted`；`undelivered` 把关系收敛为 `rejected`（本地派生，见 §6「首条请求终态」）；`expired` 不改关系，由 `lastMessageStatus=expired` 表达。只在关系实际变化时发 `relation-updated`（`delivered`→`accepted`、`undelivered`→`rejected`）；`expired` 不改关系、不发该事件。
+- 请求方的结果通过 `receipt` 传达：首条请求被 accept 即视为 `delivered`（与请求接受同批写回执账本，不依赖收件方 ack）；reject → `undelivered`（UI 只显示通用「未送达」，不暴露拒绝）；block/reject 删除旧 pending 时写中性 `undelivered`，仅对批内实际插入的回执行向请求方推送（含双向 pending 中另一方向；已 delivered/terminal 不覆盖、不重复推；重复 active block 不重复清理/推送）；自然过期仍为 `expired`。后续消息的 `delivered` 仍以收件方 ack 为准。发送方本地关系为 `requested` 时收到该条终态回执：`delivered` 把关系置 `accepted`；`undelivered` 把关系收敛为 `rejected`（本地派生，见 §6「首条请求终态」）；`expired` 不改关系，由 `lastMessageStatus=expired` 表达。只在关系实际变化时发 `relation-updated`（`delivered`→`accepted`、`undelivered`→`rejected`）；`expired` 不改关系、不发该事件。
 - `message.envelope` 与 `POST /v1/messages` 的 `envelope` 是**同一字节串**（整段外层 CBOR，base64url），内含 `from/ts/nonce/eph`；`messageId` 必须等于信封内 `id`。WS 传输允许，日志/事件/崩溃报告禁止。
 
 心跳与关闭码：
@@ -414,7 +424,7 @@ interface MessageAttachment {
 - 关闭码：1000 正常；1001 服务端重启/下线；1013 过载稍后重试；4400 协议错误；4401 鉴权失败/过期；4403 账号不可用；4408 首帧鉴权超时；4409 `session-replaced`；4429 限流（附 `retryAfterMs`）；4500 内部错误。
 - 客户端关闭行为：4400 停止本轮 supervisor、不自动重连、不登出、不清 token 与本地数据，上报 `connection-error { closeCode, at }` 并在 `SessionStatus.connectionError` 暴露；用户动作可开新一轮（iOS 为前台/解锁/登录，Android 为下次 Home/解锁/登录；不设 halted 标志，supervisor 内部不会形成密集重试）。4403 登出；4401 只 refresh 一次，失败即登出并返回 `AUTH_FAILED`；4409 不 refresh、直接登出；4403/4409 均不清本地消息数据。退避 1/2/4/8/16/30 秒 + jitter。
 - 连接状态事件（2026-12-14 补，§11）：`auth_ok` 成功后发 `ws-status{state:"connected"}`；进入任一次退避 sleep 之前发 `ws-status{state:"disconnected",attempt,retryInMs}`（`attempt` 为本次失败前的连续失败次数，从 0 起；`retryInMs` 为实际等待时长，含 slow-retry 与服务端 4429 要求）；本轮 supervisor 以 `Stop` 终止时发 `ws-status{state:"stopped",closeCode}`（1000 为锁屏/登出等主动停止，UI 可抑制展示；4400/4401/4403/4409/4500 为终止原因）。事件只带状态、计数与关闭码，不含 URL、token、地址或明文；`SessionStatus.connection` 只是同一口径的可选快照，事件仍是实时权威。
-- 关闭码不属于 21 个 IPC 错误码；`check-contracts` 的 `errorCodes` 仍为 21。
+- 关闭码不属于 24 个 IPC 错误码；`check-contracts` 的 `errorCodes` 为 24（v13 新增 `BLOCKED`）。
 - 4409 是 best-effort：旧设备离线收不到时，refresh 返回 401 时客户端同样视为会话失效并登出。MVP 接受旧 access 在到期前（≤15 分钟）仍可调 HTTP 的窗口；refresh family 在新登录时立即吊销。将来用 epoch/版本号做即时吊销，列入 S1b 备注。
 
 ## 10. 补发、去重与 `sync_pull`（S0b 冻结）
@@ -457,15 +467,15 @@ Authorization: Bearer <access>
 ```
 
 - `peer`：canonical 小写（界面大写展示由客户端负责）。
-- `state` 枚举：`accepted` | `rejected` | `requestedIn` | `requestedOut`；每个 peer 至多一行，同 peer 冲突时按 `accepted > rejected > requestedIn > requestedOut` 取值。
+- `state` 枚举：`accepted` | `rejected` | `requestedIn` | `requestedOut`；每个 peer 至多一行，同 peer 冲突时按 v13 优先级 **`accepted > requestedIn > requestedOut > rejected`** 取值（历史 `rejected` 不得遮盖现存 pending；S23）。
 - `updatedAt`：毫秒整数（UTC）；来源固定为：`accepted → accepted_at ?? created_at`、`rejected → rejected_at ?? created_at`、`requestedIn/requestedOut → created_at`。仅作诊断/展示，客户端 merge 不依赖它。
 - `next`：仅当还有下一页时返回，值为本页最后一个 `peer`；缺失即结束。客户端原样作为下一次 `cursor`。
-- 覆盖范围：双向 `accepted`；未过期 `requested`（`requestedIn`/`requestedOut`）；**过期 pending 双向排除**（`state='requested' AND expires_at<=now`，不下发、不惰性删除，与 `/v1/requests` 列表及发送门禁同口径）；**服务端双向过滤 active block**（`unblocked_at IS NULL`）；客户端 merge 的「`blocked` 跳过」保留为兜底；v1 不返回最后活动时间或消息内容。
+- 覆盖范围：双向 `accepted`；未过期 `requested`（`requestedIn`/`requestedOut`）；**过期 pending 双向排除**（`state='requested' AND expires_at<=now`，不下发、不惰性删除，与 `/v1/requests` 列表及发送门禁同口径）；**v13 移除 active block 过滤**——拉黑期间服务端仍返回 accepted 基础关系、pending 已被删故不出现；客户端基础关系合并不再有 `blocked` 跳过分支，本地拉黑叠加层/保护锁由 `local_blocks` 与 `block_list` 独立维护。v1 不返回最后活动时间或消息内容。
 
 **`rejected` 口径（统一说法）**
 
-- 本端点返回的 `rejected` **仅来自历史遗留行**：当前 `POST /v1/requests/{peer}/reject` 的语义是「拉黑 + 删除双向关系行」，新拒绝不会以 `rejected` 出现（由 `/v1/block` 表达）。
-- 客户端收到 `rejected` 时并入本地 `rejected`（§6「首条请求终态」的本地派生值）：表示首条请求确定不会送达，UI 只用通用文案「消息未送达」，不得出现「对方拒绝」；本地 `blocked` 不被 `rejected` 覆盖。
+- 本端点返回的 `rejected` 来自历史遗留行或特殊未清理行；当前 `POST /v1/requests/{peer}/reject` 的语义是「拉黑 + 删除双向关系行」，新拒绝通常不会以 `rejected` 出现（由 `/v1/block` 表达）；v13 移除 active block 过滤后 accepted 基础关系在拉黑期间仍返回。
+- 客户端收到 `rejected` 时并入本地 `rejected`（§6「首条请求终态」的本地派生值）：表示首条请求确定不会送达，UI 只用通用文案「消息未送达」，不得出现「对方拒绝」；本地 `accepted` 不被 `rejected` 降级；本地陈旧 `rejected` 遇服务端 `requested` 必须升级为 `requested`（见下 merge）。
 
 **错误**
 
@@ -490,10 +500,10 @@ relations_sync { cursor?: string } → { updated: number, next?: string }
 ```
 
 - 一次一页，页内单事务应用；失败整页回滚、零副作用。
-- `accepted` → 本地置 `accepted`；本地 `blocked` 跳过（不降级）。
-- `requestedIn`/`requestedOut` → 仅本地 `none` 时置 `requested`（本地不区分方向）。
-- `rejected` → 仅本地 `none`|`requested` 时置 `rejected`；不覆盖 `accepted`/`blocked`。
-- 任何情况下不把 `accepted`/`blocked` 降级；不删除本地已有行。
+- `accepted` → 本地置 `accepted`；本地 `accepted` 保持不降级（基础关系不再存 `blocked`；旧迁移后无 `blocked` 行）。
+- `requestedIn`/`requestedOut` → 本地 `none` **或陈旧 `rejected`** 均置 `requested`（本地不区分方向）；本地 `accepted` 不降级（v13 / bob P3-3：普通 `relations_sync` 与内核完整同步 helper 共用同一合并语义）。
+- `rejected` → 本地 `none`|`requested` 时置 `rejected`；不覆盖 `accepted`。
+- 任何情况下不把 `accepted` 降级；普通 `relations_sync` 不删除本地已有行、不修改 `local_blocks`/清理 marker；只有内核内部完整同步 helper 翻到 `next` 为空时才按拉黑设计 v4 §5.2 解析 marker（inactive none 可清陈旧 `requested` 基础行并保留历史内容，requested 返回则置 requested 并保留全部内容）。
 - `updated` 为实际变更行数（仅诊断）。
 
 **实时性**：`accept` 事件当前只发给被请求方本人，发起方不实时得知「已接受」，仍依赖本端点（下次启动/回前台）或出站首条的 `delivered` 回执。带 peer 的 relation 实时帧不在本轮（协议与隐私口径另议）。
@@ -515,7 +525,7 @@ relations_sync { cursor?: string } → { updated: number, next?: string }
 
 - 2026-12-12 增补 `connection-error`：纯加法，关闭码仍不属于 IPC 错误码，当时 `CONTRACT_VERSION` 不变，事件总数 11 → 12。
 - 2026-12-14 增补 `ws-status`：纯加法，当时 `CONTRACT_VERSION` 仍为 4，事件总数 12 → 13；新增 `WsStatusPayload`/`WsConnectionState`（`crates/keel-contracts/src/events.rs`、`packages/contracts/src/events.ts`），`SessionStatus.connection` 为可选快照字段（additive）。锁屏/登出导致的主动停止按 `stopped{closeCode:1000}` 上报，UI 可抑制展示；`disconnected` 不含关闭码，`stopped` 不含重连字段。
-- 2026-12-17 增补 `messages-expired`（B1-0 冻结）：`CONTRACT_VERSION` 7→8，事件总数 13→14；Rust 常量 `MESSAGES_EXPIRED_EVENT = "messages-expired"` 位于 `UI_EVENTS` 末位，payload 类型 `MessagesExpiredPayload` 与 TS 侧 `messagesExpired`/`MessagesExpiredPayload`/`UiEventPayloads["messages-expired"]` 同名同形态。payload 仅含 `messageIds`（去重、非空、不截断）与 `mediaIds`（去重、可为空数组），camelCase；不含地址/peer、服务端序号、明文、密钥、nonce、路径或时间戳。仅本地清理事务提交成功且实际墓碑 ≥1 行后发：每个已提交批按其 tombstone 逻辑生成 1 个事件；若该批 `mediaIds` 超 600 上限则按 600 拆为多条事件（每条 payload 仍仅 `messageIds`/`mediaIds`，单条事件内 `messageIds` 不重复；无墓碑/未提交批不发）；发射在提交后、事务外，通道不可用则丢弃不阻塞。命令 60（当时快照；当前 v12 为 67）、错误码 23、WS 关闭码 10 与服务端契约不变。
+- 2026-12-17 增补 `messages-expired`（B1-0 冻结）：`CONTRACT_VERSION` 7→8，事件总数 13→14；Rust 常量 `MESSAGES_EXPIRED_EVENT = "messages-expired"` 位于 `UI_EVENTS` 末位，payload 类型 `MessagesExpiredPayload` 与 TS 侧 `messagesExpired`/`MessagesExpiredPayload`/`UiEventPayloads["messages-expired"]` 同名同形态。payload 仅含 `messageIds`（去重、非空、不截断）与 `mediaIds`（去重、可为空数组），camelCase；不含地址/peer、服务端序号、明文、密钥、nonce、路径或时间戳。仅本地清理事务提交成功且实际墓碑 ≥1 行后发：每个已提交批按其 tombstone 逻辑生成 1 个事件；若该批 `mediaIds` 超 600 上限则按 600 拆为多条事件（每条 payload 仍仅 `messageIds`/`mediaIds`，单条事件内 `messageIds` 不重复；无墓碑/未提交批不发）；发射在提交后、事务外，通道不可用则丢弃不阻塞。命令 60（当时快照；当前 v13 为 67）、错误码 23（当时；v13 为 24）、WS 关闭码 10 与服务端契约不变。
 - 事件只带 id、状态、计数、`serverSeq` 或过期时间，不含地址、明文、密文、token 或密钥；UI 收到事件后用命令重取数据。
 - `DeliveryStatus ∈ delivered | undelivered | expired`（`crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts`）；本地消息行仍用 `MessageStatus`。
 - 事件是唤醒信号，不是权威数据源；错过事件不影响正确性。
