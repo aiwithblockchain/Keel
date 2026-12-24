@@ -79,7 +79,7 @@ targets:
           - UIInterfaceOrientationPortrait
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
-        CFBundleShortVersionString: 0.3.63
+        CFBundleShortVersionString: 0.3.64
         CFBundleVersion: "1"
         KeelAppGroupIdentifier: "$(KEEL_APP_GROUP_ID)"
         # Mirrors src-tauri/Info.ios.plist so regenerating the project keeps the
@@ -157,7 +157,7 @@ targets:
       path: NotificationService/Info.plist
       properties:
         CFBundleDisplayName: Keel Notification Service
-        CFBundleShortVersionString: 0.3.63
+        CFBundleShortVersionString: 0.3.64
         CFBundleVersion: "1"
         KeelAppGroupIdentifier: "$(KEEL_APP_GROUP_ID)"
         NSExtension:
