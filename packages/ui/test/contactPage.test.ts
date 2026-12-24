@@ -223,3 +223,98 @@ test("note card and destructive-action boundaries are preserved", () => {
   // Report / block live in the conversation menu, not on the profile page.
   assert.doesNotMatch(contact, /ReportSheet|reportConversation|Block|blocked|onBlock|unblock/i);
 });
+
+test("note editor actions put Cancel before Save in a labelled action row", () => {
+  const actionsStart = contact.indexOf(
+    'className="profile-actions contact-note-actions"',
+  );
+  assert.ok(actionsStart > 0, "note actions container exists");
+  const containerStart = contact.lastIndexOf("<div", actionsStart);
+  assert.ok(containerStart >= 0 && containerStart < actionsStart);
+  const blockEnd = contact.indexOf("</div>", actionsStart);
+  assert.ok(blockEnd > actionsStart);
+  const container = contact.slice(containerStart, blockEnd);
+  assert.match(container, /aria-busy=\{saving\}/);
+
+  const block = contact.slice(actionsStart, blockEnd);
+  const cancelAt = block.indexOf("className=\"secondary\"");
+  const saveAt = block.indexOf("className=\"primary\"");
+  assert.ok(cancelAt > 0 && saveAt > cancelAt, "Cancel button precedes Save button");
+  assert.ok(
+    block.indexOf("{t.profile.cancel}") > cancelAt &&
+      block.indexOf("{t.profile.cancel}") < saveAt,
+  );
+  assert.ok(block.indexOf("{t.profile.save}") > saveAt);
+
+  const cancelButton = slice(block, 'className="secondary"', "</button>");
+  assert.match(cancelButton, /type="button"/);
+  assert.match(cancelButton, /disabled=\{saving\}/);
+  assert.match(cancelButton, /onClick=\{cancelEditing\}/);
+  const saveButton = slice(block, 'className="primary"', "</button>");
+  assert.match(saveButton, /type="button"/);
+  assert.match(saveButton, /disabled=\{!check\.ok \|\| saving\}/);
+  assert.match(saveButton, /onClick=\{\(\) => void saveNote\(\)\}/);
+});
+
+test("contact note action CSS is scoped and keeps legacy profile-actions intact", () => {
+  const actions = cssRule(".contact-page .contact-note-actions");
+  assert.match(actions, /justify-content:\s*flex-end;/);
+  assert.match(actions, /align-items:\s*center;/);
+  assert.match(actions, /gap:\s*10px;/);
+  assert.match(actions, /margin-top:\s*4px;/);
+
+  const buttons = cssRule(".contact-page .contact-note-actions > button");
+  assert.match(buttons, /width:\s*auto;/);
+  assert.match(buttons, /flex:\s*none;/);
+  assert.match(buttons, /min-width:\s*72px;/);
+  assert.match(buttons, /min-height:\s*44px;/);
+  assert.match(buttons, /padding:\s*10px 16px;/);
+  assert.match(buttons, /border-radius:\s*11px;/);
+  assert.match(buttons, /font-size:\s*13px;/);
+  assert.match(buttons, /line-height:\s*1\.2;/);
+
+  const secondary = cssRule(".contact-page .contact-note-actions > .secondary");
+  assert.match(secondary, /border:\s*1px solid var\(--border-control\);/);
+  assert.match(secondary, /background:\s*transparent;/);
+  assert.match(secondary, /color:\s*var\(--text\);/);
+  assert.match(secondary, /font-weight:\s*600;/);
+
+  const primary = cssRule(".contact-page .contact-note-actions > .primary");
+  assert.match(primary, /border:\s*1px solid var\(--accent\);/);
+  assert.match(primary, /background:\s*var\(--accent\);/);
+  assert.match(primary, /color:\s*var\(--on-accent\);/);
+  assert.match(primary, /font-weight:\s*700;/);
+  assert.match(primary, /padding-left:\s*20px;/);
+  assert.match(primary, /padding-right:\s*20px;/);
+
+  const android = cssRule(
+    "html.keel-platform-android .contact-page .contact-note-actions > button",
+  );
+  assert.match(android, /min-height:\s*48px;/);
+
+  // Legacy nickname-editor rules remain untouched for AccountPage.
+  const legacyActions = cssRule(".profile-actions");
+  assert.match(legacyActions, /display:\s*flex;/);
+  assert.match(legacyActions, /gap:\s*8px;/);
+  assert.match(legacyActions, /margin-top:\s*8px;/);
+  const legacyButtons = cssRule(".profile-actions > button");
+  assert.match(legacyButtons, /width:\s*auto;/);
+  assert.match(legacyButtons, /flex:\s*none;/);
+  assert.match(legacyButtons, /min-width:\s*44px;/);
+  assert.match(legacyButtons, /padding:\s*9px 8px;/);
+  assert.match(legacyButtons, /border-radius:\s*10px;/);
+  assert.match(legacyButtons, /font-size:\s*12px;/);
+  assert.match(legacyButtons, /min-height:\s*44px;/);
+  const legacyPrimary = cssRule(".profile-actions > .primary");
+  assert.match(legacyPrimary, /border:\s*1px solid var\(--accent-ink\);/);
+  assert.match(legacyPrimary, /background:\s*var\(--accent-dim\);/);
+  assert.match(legacyPrimary, /color:\s*var\(--accent-ink\);/);
+  assert.match(legacyPrimary, /font-weight:\s*400;/);
+
+  const account = readFileSync(
+    new URL("../src/AccountPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(account, /className="profile-actions"/);
+  assert.ok(!account.includes("contact-note-actions"));
+});

@@ -239,4 +239,28 @@ test("editable fields declare keyboard and autocorrect hints", () => {
   assert.match(contactNote, /autoComplete="off"/);
   assert.match(contactNote, /spellCheck=\{false\}/);
   assert.match(contactNote, /autoCapitalize="sentences"/);
+  assert.match(contactNote, /disabled=\{saving\}/);
+
+  // Note editor actions keep native disabled/busy semantics while saving.
+  const actionsStart = contactPage.indexOf(
+    'className="profile-actions contact-note-actions"',
+  );
+  assert.notEqual(actionsStart, -1, "missing contact note actions");
+  const actionsEnd = contactPage.indexOf("</div>", actionsStart);
+  const actions = contactPage.slice(actionsStart, actionsEnd);
+  assert.match(
+    contactPage,
+    /<div\s+className="profile-actions contact-note-actions"\s+aria-busy=\{saving\}\s*>/,
+  );
+  const cancelAt = actions.indexOf('className="secondary"');
+  const saveAt = actions.indexOf('className="primary"');
+  assert.ok(cancelAt > 0 && saveAt > cancelAt);
+  assert.match(
+    actions.slice(cancelAt, actions.indexOf("</button>", cancelAt)),
+    /disabled=\{saving\}/,
+  );
+  assert.match(
+    actions.slice(saveAt, actions.indexOf("</button>", saveAt)),
+    /disabled=\{!check\.ok \|\| saving\}/,
+  );
 });

@@ -5165,6 +5165,45 @@ button.msg-voice-play:disabled {
   font-weight: 400;
 }
 
+/* Contact note editor actions: Cancel left (neutral), Save right (filled primary). */
+.contact-page .contact-note-actions {
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.contact-page .contact-note-actions > button {
+  width: auto;
+  flex: none;
+  min-width: 72px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 11px;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.contact-page .contact-note-actions > .secondary {
+  border: 1px solid var(--border-control);
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.contact-page .contact-note-actions > .primary {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  padding-left: 20px;
+  padding-right: 20px;
+}
+
+html.keel-platform-android .contact-page .contact-note-actions > button {
+  min-height: 48px;
+}
+
 .profile-note {
   margin: 0;
   font-size: 12px;

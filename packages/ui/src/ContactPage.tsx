@@ -193,15 +193,10 @@ export function ContactPage({
           <p className="report-error" role="alert">
             {noteSaveError || hint}
           </p>
-          <div className="profile-actions">
-            <button
-              className="primary"
-              type="button"
-              disabled={!check.ok || saving}
-              onClick={() => void saveNote()}
-            >
-              {t.profile.save}
-            </button>
+          <div
+            className="profile-actions contact-note-actions"
+            aria-busy={saving}
+          >
             <button
               className="secondary"
               type="button"
@@ -209,6 +204,14 @@ export function ContactPage({
               onClick={cancelEditing}
             >
               {t.profile.cancel}
+            </button>
+            <button
+              className="primary"
+              type="button"
+              disabled={!check.ok || saving}
+              onClick={() => void saveNote()}
+            >
+              {t.profile.save}
             </button>
           </div>
         </div>
