@@ -997,7 +997,10 @@ export function createDevCoreClient(): DevCoreClient {
               !hiddenConversations.has(row.address.toLowerCase()) &&
               row.relation !== "blocked",
           )
-          .map((row) => ({ ...row })),
+          .map((row) => {
+            const peerNote = peerNotes.get(row.address.toLowerCase());
+            return peerNote ? { ...row, peerNote } : { ...row };
+          }),
       };
     },
 

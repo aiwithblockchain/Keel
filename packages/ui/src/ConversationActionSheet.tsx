@@ -8,7 +8,8 @@ import type { ConversationSummary } from "@keel/contracts";
 import { AvatarImage } from "./AvatarImage.tsx";
 import {
   conversationRowState,
-  peerDisplayName,
+  peerDisplayTitle,
+  peerTitleShowsAddress,
   shortAddress,
 } from "./chats.ts";
 import {
@@ -63,13 +64,19 @@ function sheetIdentity(conversation: ConversationSummary): {
   name: string;
   address: string;
 } {
-  const nickname = peerDisplayName(
-    conversation.peerNickname,
-    conversation.address,
-  );
   return {
-    name: nickname ?? shortAddress(conversation.address),
-    address: nickname ? shortAddress(conversation.address) : "",
+    name: peerDisplayTitle(
+      conversation.peerNote,
+      conversation.peerNickname,
+      conversation.address,
+    ),
+    address: peerTitleShowsAddress(
+      conversation.peerNote,
+      conversation.peerNickname,
+      conversation.address,
+    )
+      ? shortAddress(conversation.address)
+      : "",
   };
 }
 

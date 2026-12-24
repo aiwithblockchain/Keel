@@ -25,8 +25,8 @@ import {
   isRequestExpired,
   markConversationUnread,
   nextPendingPushWake,
-  peerDisplayName,
-  peerTitle,
+  peerDisplayTitle,
+  peerTitleShowsAddress,
   pinConversation,
   shortAddress,
   shouldRestoreFoldExpansion,
@@ -1851,8 +1851,12 @@ export function ChatsScreen({
   }
 
   function renderConversationRow(conversation: ConversationSummary) {
-    // §5: nickname when the last message carried one, else address.
-    const title = peerTitle(conversation.peerNickname, conversation.address);
+    // §5: local note first, then the last message's nickname, else address.
+    const title = peerDisplayTitle(
+      conversation.peerNote,
+      conversation.peerNickname,
+      conversation.address,
+    );
     const time = formatConversationTime(
       Date.now(),
       conversation.lastMessageAt,
@@ -1878,10 +1882,13 @@ export function ChatsScreen({
       : pending
         ? t.chats.pending
         : "";
-    const addressLine =
-      peerDisplayName(conversation.peerNickname, conversation.address) !== null
-        ? shortAddress(conversation.address)
-        : "";
+    const addressLine = peerTitleShowsAddress(
+      conversation.peerNote,
+      conversation.peerNickname,
+      conversation.address,
+    )
+      ? shortAddress(conversation.address)
+      : "";
     const label = [
       title,
       addressLine,

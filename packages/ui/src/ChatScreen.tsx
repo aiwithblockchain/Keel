@@ -45,6 +45,7 @@ import {
   mergeOlderMessages,
   messageBodyKind,
   outgoingRequestExpired,
+  peerDisplayTitle,
   peerTitle,
   shortAddress,
 } from "./chats.ts";
@@ -3340,7 +3341,13 @@ export function ChatScreen({
                 />
               </span>
               <div className="chat-title-text">
-                <h1>{peerTitle(peerProfile?.nickname, address)}</h1>
+                <h1>
+                  {peerDisplayTitle(
+                    peerProfile?.note,
+                    peerProfile?.nickname,
+                    address,
+                  )}
+                </h1>
                 <div className="sub mono">{shortAddress(address)}</div>
               </div>
             </div>
@@ -4420,7 +4427,11 @@ export function ChatScreen({
               </span>
               <div className="grow">
                 <div className="name">
-                  {peerTitle(peerProfile?.nickname, address)}
+                  {peerDisplayTitle(
+                    peerProfile?.note,
+                    peerProfile?.nickname,
+                    address,
+                  )}
                 </div>
                 <div className="addr mono">{shortAddress(address)}</div>
               </div>

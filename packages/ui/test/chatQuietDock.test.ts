@@ -110,7 +110,10 @@ test("chat header carries the compact title row and always shows the short addre
   assert.match(header, /className="chat-title-row"/);
   assert.match(header, /className="chat-avatar"/);
   assert.match(header, /className="chat-title-text"/);
-  assert.match(header, /<h1>\{peerTitle\(peerProfile\?\.nickname, address\)\}<\/h1>/);
+  assert.match(
+    header,
+    /<h1>\s*\{peerDisplayTitle\(\s*peerProfile\?\.note,\s*peerProfile\?\.nickname,\s*address,?\s*\)\}\s*<\/h1>/,
+  );
   assert.match(header, /<div className="sub mono">\{shortAddress\(address\)\}<\/div>/);
   assert.match(header, /className="icon-btn"/);
   assert.match(header, /aria-label=\{t\.report\.headerMenuTitle\}/);

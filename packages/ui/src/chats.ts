@@ -58,6 +58,38 @@ export function peerDisplayName(
   return name;
 }
 
+/**
+ * Title for list rows, the chat header and identity cards: the peer's local
+ * note when it trims to something (even when it happens to equal the address,
+ * since a note is user-authored), otherwise peerTitle's nickname → address
+ * rule.
+ */
+export function peerDisplayTitle(
+  note: string | undefined,
+  nickname: string | undefined,
+  address: string,
+): string {
+  const text = typeof note === "string" ? note.trim() : "";
+  return text ? text : peerTitle(nickname, address);
+}
+
+/**
+ * Whether the secondary short-address line is shown under the title: only
+ * when the title came from a note or a valid nickname, never for the plain
+ * address fallback. Decided by source instead of comparing strings, so a
+ * note that looks like an address still counts as a note.
+ */
+export function peerTitleShowsAddress(
+  note: string | undefined,
+  nickname: string | undefined,
+  address: string,
+): boolean {
+  if (typeof note === "string" && note.trim()) {
+    return true;
+  }
+  return peerDisplayName(nickname, address) !== null;
+}
+
 /** Row and tab badges cap at 99+ (2026-12-08 product decision). */
 export function unreadLabel(count: number): string {
   return count > 99 ? "99+" : String(count);
