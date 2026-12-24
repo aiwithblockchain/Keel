@@ -344,7 +344,9 @@ test("OutboxBubble renders the shared icon, label and wrap tiers from status", (
   );
   assert.match(bubble, /model\.retryable && onRetry/);
   const retry = bubble.slice(bubble.indexOf("msg-retry"));
-  assert.doesNotMatch(retry, /aria-busy|disabled=/);
+  assert.match(retry, /disabled=\{retrying\}/);
+  assert.match(retry, /aria-busy=\{retrying \? true : undefined\}/);
+  assert.match(retry, /\{retrying \? "…" : t\.retry\}/);
   assert.doesNotMatch(bubble, /model\.failed/);
 
   const wrap = block(styles, ".msg-status.wrap {");

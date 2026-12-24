@@ -331,15 +331,16 @@ export class SendQueue {
    * Retry a failed item. A known `rowId` replays the stored row; otherwise the
    * item returns to the conversation tail and resends with the same ids. A
    * resend that comes back failed/expired means the row exists: refresh, match
-   * it, then replay it (second hop).
+   * it, then replay it (second hop). Returns false when the immediate replay
+   * failed and the bubble stays retryable, so the UI can show its retry error.
    */
-  async retry(itemId: string): Promise<void> {
+  async retry(itemId: string): Promise<boolean> {
     const item = this.items.get(itemId);
     if (!item) {
-      return;
+      return true;
     }
     if (item.state !== "failed" && item.state !== "expired") {
-      return;
+      return true;
     }
     // A Retry while the network is paused proves the link first: a failed
     // probe leaves the bubble exactly as it was (Retry stays), so a tap never
@@ -347,13 +348,12 @@ export class SendQueue {
     if (this.pausedReasons.has("network") && this.probeNetwork) {
       const online = await this.probeNetwork().catch(() => false);
       if (!online) {
-        return;
+        return false;
       }
       this.resume("network");
     }
     if (item.rowId) {
-      await this.retryPersisted(item, item.rowId);
-      return;
+      return this.retryPersisted(item, item.rowId);
     }
     // A refresh may already show the stored row (matched by the original
     // createdAt window before anything resets it); replay it instead of
@@ -361,11 +361,10 @@ export class SendQueue {
     const row = await this.matchRow(item);
     if (row) {
       item.rowId = row.id;
-      await this.retryPersisted(item, row.id);
-      return;
+      return this.retryPersisted(item, row.id);
     }
     if (!item.clientId) {
-      return;
+      return false;
     }
     item.rowId = null;
     item.messageId = null;
@@ -378,6 +377,7 @@ export class SendQueue {
     item.seq = ++this.seqCounter;
     this.notify(item.to);
     this.pump();
+    return true;
   }
 
   /** Stops handing out new work for one reason; in-flight sends finish. */
@@ -1071,18 +1071,18 @@ export class SendQueue {
   private async retryPersisted(
     item: OutboxItem,
     rowId: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!this.items.has(item.id)) {
-      return;
+      return true;
     }
     if (!this.retryStored) {
       this.fail(item, "INTERNAL");
-      return;
+      return false;
     }
     try {
       const response = await this.retryStored(rowId);
       if (!this.items.has(item.id)) {
-        return;
+        return true;
       }
       if (
         response.status === "sent" ||
@@ -1090,14 +1090,19 @@ export class SendQueue {
         response.status === "sending"
       ) {
         this.accepted(item, response.id);
-      } else {
-        this.fail(item, "SEND_FAILED");
+        return true;
       }
+      this.fail(item, "SEND_FAILED");
+      return false;
     } catch (failure) {
       if (!this.items.has(item.id)) {
-        return;
+        return true;
       }
       this.handleSendError(item, mediaErrorCode(failure));
+      return (
+        !this.items.has(item.id) ||
+        (item.state !== "failed" && item.state !== "expired")
+      );
     } finally {
       this.pump();
       this.maybeIdle();

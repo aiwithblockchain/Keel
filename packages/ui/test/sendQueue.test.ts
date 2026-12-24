@@ -41,6 +41,7 @@ function harness(
     probeNetwork?: () => Promise<boolean | null>;
     draftActive?: () => boolean;
     retryStored?: boolean;
+    retryStoredError?: string;
     newId?: () => string | null;
     suppressTempCleanup?: () => boolean;
   } = {},
@@ -170,6 +171,9 @@ function harness(
           ? undefined
           : async (rowId: string) => {
               retriedRows.push(rowId);
+              if (config.retryStoredError) {
+                throw { code: config.retryStoredError };
+              }
               return { id: rowId, status: retryStatus };
             },
       loadMessages: async (to: string) => rowsByAddress.get(to) ?? [],
@@ -439,6 +443,52 @@ test("retry refreshes first and replays the row without resending", async () => 
   );
   assert.equal(text.state, "sent");
   assert.equal(text.messageId, "row-1");
+});
+
+test("a persisted retry rejection reports failure and keeps Retry available", async () => {
+  const h = harness({ retryStoredError: "FORBIDDEN" });
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].settle("failed", "row-1");
+  await flush();
+  assert.equal(text.rowId, "row-1");
+  assert.equal(text.state, "failed");
+
+  const ok = await h.queue.retry(text.id);
+
+  assert.equal(ok, false);
+  assert.deepEqual(h.retriedRows, ["row-1"]);
+  assert.equal(text.state, "failed");
+  assert.equal(text.errorCode, "FORBIDDEN");
+  assert.equal(text.rowId, "row-1", "Retry stays bound to the persisted row");
+});
+
+test("a persisted retry success reports true", async () => {
+  const h = harness();
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].settle("failed", "row-1");
+  await flush();
+  assert.equal(text.rowId, "row-1");
+
+  const ok = await h.queue.retry(text.id);
+
+  assert.equal(ok, true);
+  assert.deepEqual(h.retriedRows, ["row-1"]);
+  assert.equal(text.state, "sent");
+  assert.equal(text.messageId, "row-1");
+});
+
+test("a failed persisted retry without retryStored reports failure", async () => {
+  const h = harness({ retryStored: false });
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].settle("failed", "row-1");
+  await flush();
+  assert.equal(text.rowId, "row-1");
+
+  const ok = await h.queue.retry(text.id);
+
+  assert.equal(ok, false);
+  assert.equal(text.state, "failed");
+  assert.equal(text.errorCode, "INTERNAL");
 });
 
 test("an idempotent resend returning Ok(failed) binds the row and retries it", async () => {

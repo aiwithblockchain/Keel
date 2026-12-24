@@ -134,6 +134,37 @@ test("send keeps the draft when the queue cannot take the text", () => {
   assert.match(send, /setSendError\(t\.chat\.sendFailed\)/);
 });
 
+test("stored row retry reports generic failure and clears busy in finally", () => {
+  const start = chatScreen.indexOf("async function retry(id: string)");
+  const end = chatScreen.indexOf("async function retryOutbox(", start);
+  assert.ok(start > 0 && end > start);
+  const retry = chatScreen.slice(start, end);
+  assert.match(retry, /retryingRef\.current\.has\(id\)/);
+  assert.match(retry, /await core\.messageRetry\(\{ id \}\)/);
+  assert.match(retry, /failed = true;/);
+  assert.match(retry, /setSendError\(failed \? t\.chat\.sendFailed : ""\)/);
+  assert.match(retry, /finally \{/);
+  assert.match(retry, /retryingRef\.current\.delete\(id\)/);
+  assert.match(retry, /next\.delete\(id\)/);
+  assert.doesNotMatch(retry, /catch \{\s*\}/);
+  assert.doesNotMatch(retry, /BLOCKED|COOLDOWN|冷却|拉黑/);
+});
+
+test("outbox retry tracks busy, reports failure and clears it on success", () => {
+  const start = chatScreen.indexOf("async function retryOutbox(");
+  const end = chatScreen.indexOf("function statusLabel(", start);
+  assert.ok(start > 0 && end > start);
+  const retryOutbox = chatScreen.slice(start, end);
+  assert.match(retryOutbox, /outboxRetryingRef\.current\.has\(itemId\)/);
+  assert.match(retryOutbox, /ok = await outboxQueue\.retry\(itemId\)/);
+  assert.match(retryOutbox, /setSendError\(ok \? "" : t\.chat\.sendFailed\)/);
+  assert.match(retryOutbox, /finally \{/);
+  assert.match(retryOutbox, /outboxRetryingRef\.current\.delete\(itemId\)/);
+  assert.match(retryOutbox, /next\.delete\(itemId\)/);
+  assert.match(chatScreen, /retrying=\{outboxRetrying\.has\(item\.id\)\}/);
+  assert.match(chatScreen, /onRetry=\{\(itemId\) => void retryOutbox\(itemId\)\}/);
+});
+
 test("the session wrapper gates only cleanupTemp and leaves the queue bare", () => {
   const gate = sharedQueue.slice(
     sharedQueue.indexOf("export function withDraftGate"),

@@ -141,7 +141,7 @@ test("throwing listeners do not break delete cleanup, restore, retry or clearFor
     assert.equal(restored[0].errorCode, "NETWORK");
 
     const sendsBeforeRetry = pendingSends.length;
-    let retrying: Promise<void> | undefined;
+    let retrying: Promise<boolean> | undefined;
     assert.doesNotThrow(() => {
       retrying = queue.retry(restored[0].id);
     });

@@ -20,6 +20,7 @@ export function OutboxBubble({
   locale,
   urlFor,
   onRetry,
+  retrying = false,
   onOpenImage,
 }: {
   item: OutboxItem;
@@ -28,6 +29,7 @@ export function OutboxBubble({
   /** Map a local draft path to a URL this runtime can render. */
   urlFor?: (path: string) => string;
   onRetry?: (itemId: string) => void;
+  retrying?: boolean;
   onOpenImage?: (item: OutboxItem) => void;
 }) {
   const model = outboxBubbleModel(item, t.chat);
@@ -106,11 +108,15 @@ export function OutboxBubble({
         <button
           className="ghost msg-retry"
           type="button"
+          disabled={retrying}
+          aria-busy={retrying ? true : undefined}
           onClick={() => {
-            onRetry(item.id);
+            if (!retrying) {
+              onRetry(item.id);
+            }
           }}
         >
-          {t.retry}
+          {retrying ? "…" : t.retry}
         </button>
       ) : null}
     </div>

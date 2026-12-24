@@ -342,6 +342,11 @@ export function ChatScreen({
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
   const [retrying, setRetrying] = useState<ReadonlySet<string>>(new Set());
+  const retryingRef = useRef(new Set<string>());
+  const [outboxRetrying, setOutboxRetrying] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const outboxRetryingRef = useRef(new Set<string>());
   const [hasMore, setHasMore] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierError, setEarlierError] = useState("");
@@ -3227,22 +3232,60 @@ export function ChatScreen({
   }
 
   async function retry(id: string) {
-    if (retrying.has(id)) {
+    if (retryingRef.current.has(id)) {
       return;
     }
-    setRetrying((current) => new Set(current).add(id));
+    retryingRef.current.add(id);
+    setRetrying(new Set(retryingRef.current));
+    setSendError("");
+    let failed = false;
     try {
-      await core.messageRetry({ id });
-    } catch {
-      // The row stays failed; Retry is still available.
+      try {
+        const response = await core.messageRetry({ id });
+        failed = response.status === "failed" || response.status === "expired";
+      } catch {
+        // Keep the row failed and show only the generic retry copy; never
+        // expose block or cooldown details.
+        failed = true;
+      }
+      if (mounted.current) {
+        setSendError(failed ? t.chat.sendFailed : "");
+      }
+      await refreshMessages();
+    } finally {
+      retryingRef.current.delete(id);
+      if (mounted.current) {
+        setRetrying((current) => {
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
+      }
     }
-    await refreshMessages();
-    if (mounted.current) {
-      setRetrying((current) => {
-        const next = new Set(current);
-        next.delete(id);
-        return next;
-      });
+  }
+
+  async function retryOutbox(itemId: string) {
+    if (outboxRetryingRef.current.has(itemId)) {
+      return;
+    }
+    outboxRetryingRef.current.add(itemId);
+    setOutboxRetrying(new Set(outboxRetryingRef.current));
+    setSendError("");
+    let ok = false;
+    try {
+      ok = await outboxQueue.retry(itemId);
+    } catch {
+      ok = false;
+    } finally {
+      outboxRetryingRef.current.delete(itemId);
+      if (mounted.current) {
+        setOutboxRetrying((current) => {
+          const next = new Set(current);
+          next.delete(itemId);
+          return next;
+        });
+        setSendError(ok ? "" : t.chat.sendFailed);
+      }
     }
   }
 
@@ -3787,7 +3830,8 @@ export function ChatScreen({
                 t={t}
                 locale={locale}
                 urlFor={(path) => media?.displayUrl(path) ?? path}
-                onRetry={(itemId) => void outboxQueue.retry(itemId)}
+                retrying={outboxRetrying.has(item.id)}
+                onRetry={(itemId) => void retryOutbox(itemId)}
                 onOpenImage={(entry) => {
                   const path = entry.previewPath ?? entry.source?.path;
                   if (!path) {

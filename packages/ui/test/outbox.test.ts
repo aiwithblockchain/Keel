@@ -341,6 +341,10 @@ test("OutboxBubble wires status, retry and the image preview callback", () => {
   );
   assert.match(bubbleSource, /model\.retryable && onRetry/);
   assert.match(bubbleSource, /onRetry\(item\.id\)/);
+  assert.match(bubbleSource, /disabled=\{retrying\}/);
+  assert.match(bubbleSource, /aria-busy=\{retrying \? true : undefined\}/);
+  assert.match(bubbleSource, /\{retrying \? "…" : t\.retry\}/);
+  assert.match(bubbleSource, /if \(!retrying\)/);
   assert.match(bubbleSource, /onOpenImage\?\.\(item\)/);
   assert.match(bubbleSource, /formatMessageTime\(item\.createdAt, locale\)/);
   assert.doesNotMatch(bubbleSource, /model\.failed/);
