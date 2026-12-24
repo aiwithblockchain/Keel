@@ -36,7 +36,7 @@
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -47,25 +47,25 @@
   border-color: var(--warn-ink);
   background: var(--warn-dim);
   color: var(--warn-ink);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.08em;
 }
 
 .membership-renew {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--warn-ink);
 }
 
 .membership-renew.neutral {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
 .membership-title {
   margin: 10px 0 0;
-  font-size: 22px;
-  font-weight: 600;
+  font-size: 28px;
+  font-weight: 700;
   color: var(--text);
 }
 
@@ -75,15 +75,15 @@
 
 .membership-lede {
   margin: 8px 0 0;
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.5;
   color: var(--text-body);
 }
 
 .membership-upgrade-heading {
   margin: 0 2px;
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 15px;
+  font-weight: 600;
   line-height: 1.4;
   color: var(--text);
   text-align: left;
@@ -91,7 +91,7 @@
 
 .membership-checking {
   margin: 10px 0 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--text-muted);
 }
@@ -106,7 +106,7 @@
   border-radius: 12px;
   background: var(--surface);
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text);
 }
 
@@ -153,7 +153,7 @@
 
 .plan-card strong {
   display: block;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
   margin-bottom: 2px;
   color: var(--text);
@@ -161,11 +161,11 @@
 
 .plan-sub {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 15px;
 }
 
 .plan-price {
-  font-size: 18px;
+  font-size: 22px;
   font-weight: 700;
   color: var(--warn-ink);
   white-space: nowrap;
@@ -173,7 +173,7 @@
 
 .plan-tag {
   display: inline-block;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--warn-ink);
   border: 1px solid var(--warn-ink);
@@ -210,7 +210,7 @@
 
 .membership-note {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
   line-height: 1.55;
 }
@@ -238,7 +238,7 @@
   border: 0;
   background: none;
   color: var(--accent-ink);
-  font-size: 11px;
+  font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -265,7 +265,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 }
 
 .membership-paywall-status {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -310,7 +310,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   border-radius: 12px;
   background: var(--accent-dim);
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--accent-ink);
 }
@@ -354,21 +354,21 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 
 .membership-sync-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--text);
 }
 
 .membership-sync-sub {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.55;
   color: var(--text-body);
 }
 
 .membership-sync-hint {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-muted);
 }
@@ -376,7 +376,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 .membership-steps {
   margin: 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.7;
   color: var(--text-muted);
 }
@@ -388,7 +388,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   border: 0;
   background: none;
   color: var(--accent-ink);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -401,7 +401,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   border: 0;
   background: none;
   color: var(--accent-ink);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -410,7 +410,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 .membership-restore-hint {
   margin: 0;
   text-align: center;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-muted);
 }
@@ -433,7 +433,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 }
 
 .membership-current-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -447,7 +447,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   padding: 2px 7px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.6;
   color: var(--text-muted);
@@ -467,21 +467,21 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 
 .membership-current-plan {
   margin: 0;
-  font-size: 18px;
-  font-weight: 600;
+  font-size: 22px;
+  font-weight: 700;
   color: var(--warn-ink);
 }
 
 .membership-current-until {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.5;
   color: var(--text);
 }
 
 .membership-remaining {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -509,7 +509,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
 }
 
 .change-card-head strong {
-  font-size: 14px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--text);
 }
@@ -519,7 +519,7 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   border-radius: 999px;
   border: 1px solid var(--warn-ink);
   color: var(--warn-ink);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -542,14 +542,14 @@ html.keel-platform-android .change-card > button {
 
 .change-text {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.55;
   color: var(--text-body);
 }
 
 .change-rules {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--text-muted);
 }

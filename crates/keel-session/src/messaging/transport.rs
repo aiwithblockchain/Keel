@@ -112,6 +112,11 @@ impl fmt::Debug for HttpResponse {
 
 pub trait HttpTransport: Send + Sync {
     fn send<'a>(&'a self, request: HttpRequest) -> HttpFuture<'a>;
+
+    /// Drops idle pooled connections so the next request reconnects. Shells
+    /// call this when returning to the foreground, where the OS may have
+    /// closed sockets while the process was suspended.
+    fn reset_connections(&self) {}
 }
 
 /// Reqwest-backed transport with two clients: one for JSON API calls and one
@@ -377,6 +382,29 @@ impl ReqwestTransport {
             .clone()
     }
 
+    /// Rebuilds every client pool, discarding idle connections that may have
+    /// died while the app was suspended. Unlike `after_failure`, this always
+    /// runs and resets the rebuild cooldown so an immediate failure does not
+    /// churn clients again.
+    fn reset_pools(&self) {
+        let now = Instant::now();
+        for (slot, class, follow_redirects) in [
+            (&self.json, RequestClass::Json, true),
+            (&self.transfer, RequestClass::Upload, true),
+            (&self.probe, RequestClass::Json, false),
+        ] {
+            let Ok(client) = build_client(class, follow_redirects) else {
+                continue;
+            };
+            let mut slot = slot
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.client = client;
+            slot.generation += 1;
+            slot.last_rebuild = Some(now);
+        }
+    }
+
     /// A transport failure means pooled connections may be dead: rebuild that
     /// class's client. Server and protocol errors keep the pool. A rebuild that
     /// itself fails keeps the old client rather than dropping the transport.
@@ -420,6 +448,10 @@ impl ReqwestTransport {
 }
 
 impl HttpTransport for ReqwestTransport {
+    fn reset_connections(&self) {
+        self.reset_pools();
+    }
+
     fn send<'a>(&'a self, request: HttpRequest) -> HttpFuture<'a> {
         Box::pin(async move {
             let method = match request.method {
@@ -845,6 +877,15 @@ mod tests {
             t0 + Duration::from_secs(6),
         );
         assert_eq!(transport.generation(RequestClass::Upload, true), 2);
+    }
+
+    #[test]
+    fn explicit_reset_discards_every_idle_pool() {
+        let transport = ReqwestTransport::new().expect("client");
+        transport.reset_connections();
+        assert_eq!(transport.generation(RequestClass::Json, true), 1);
+        assert_eq!(transport.generation(RequestClass::Upload, true), 1);
+        assert_eq!(transport.generation(RequestClass::Json, false), 1);
     }
 
     #[test]

@@ -361,11 +361,11 @@ test("FREE plan A copy and neutral styles stay aligned with the design draft", (
   assert.match(css, /\.membership-renew\s*\{[^}]*color:\s*var\(--warn-ink\);/);
   assert.match(
     css,
-    /\.membership-renew\.neutral\s*\{[^}]*font-size:\s*12px;[^}]*color:\s*var\(--text-muted\);/,
+    /\.membership-renew\.neutral\s*\{[^}]*font-size:\s*13px;[^}]*color:\s*var\(--text-muted\);/,
   );
   assert.match(
     css,
-    /\.membership-upgrade-heading\s*\{[^}]*font-size:\s*13px;[^}]*font-weight:\s*650;[^}]*color:\s*var\(--text\);/,
+    /\.membership-upgrade-heading\s*\{[^}]*font-size:\s*15px;[^}]*font-weight:\s*600;[^}]*color:\s*var\(--text\);/,
   );
 });
 

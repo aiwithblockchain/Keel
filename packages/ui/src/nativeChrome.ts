@@ -38,6 +38,10 @@ export interface NativeChromeState {
     visible: boolean;
     title: string;
     subtitle: string;
+    /** Chat headers carry the peer avatar; other pages keep the centered title. */
+    hasAvatar: boolean;
+    /** PNG data URL of the rendered avatar, or "" while it is unavailable. */
+    avatar: string;
     left: NativeChromeButton[];
     right: NativeChromeButton[];
   };
@@ -208,6 +212,57 @@ function tabLabel(tab: HTMLElement | null, fallback: string): string {
   return normalizeText(label) || fallback;
 }
 
+// Rendered once per avatar URL and shipped as a small PNG data URL so the
+// native bar needs no access to the web asset bundle.
+const avatarDataCache = new Map<string, string>();
+const avatarWatch = new WeakSet<HTMLImageElement>();
+
+function readAvatar(
+  doc: Document,
+  header: HTMLElement,
+): { hasAvatar: boolean; avatar: string } {
+  const host = header.querySelector<HTMLElement>(".chat-avatar");
+  if (host === null) {
+    return { hasAvatar: false, avatar: "" };
+  }
+  const img = host.querySelector<HTMLImageElement>("img");
+  if (img === null) {
+    return { hasAvatar: true, avatar: "" };
+  }
+  const src = img.currentSrc || img.src || "";
+  if (!src) {
+    return { hasAvatar: true, avatar: "" };
+  }
+  const cached = avatarDataCache.get(src);
+  if (cached !== undefined) {
+    return { hasAvatar: true, avatar: cached };
+  }
+  if (!img.complete || img.naturalWidth === 0) {
+    if (!avatarWatch.has(img)) {
+      avatarWatch.add(img);
+      img.addEventListener("load", () => scheduleUpdate(), { once: true });
+      img.addEventListener("error", () => scheduleUpdate(), { once: true });
+    }
+    return { hasAvatar: true, avatar: "" };
+  }
+  try {
+    const size = 64;
+    const canvas = doc.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const context = canvas.getContext("2d");
+    if (context === null) {
+      return { hasAvatar: true, avatar: "" };
+    }
+    context.drawImage(img, 0, 0, size, size);
+    const data = canvas.toDataURL("image/png");
+    avatarDataCache.set(src, data);
+    return { hasAvatar: true, avatar: data };
+  } catch {
+    return { hasAvatar: true, avatar: "" };
+  }
+}
+
 export function computeNativeChromeState(
   doc: Document,
 ): NativeChromeState {
@@ -222,6 +277,8 @@ export function computeNativeChromeState(
     visible: false,
     title: "",
     subtitle: "",
+    hasAvatar: false,
+    avatar: "",
     left: [],
     right: [],
   };
@@ -231,8 +288,9 @@ export function computeNativeChromeState(
       header.querySelector(".chat-title .sub, .chat-title .chat-address")
         ?.textContent,
     );
+    const { hasAvatar, avatar } = readAvatar(doc, header);
     const { left, right } = collectButtons(header);
-    nav = { visible: true, title, subtitle, left, right };
+    nav = { visible: true, title, subtitle, hasAvatar, avatar, left, right };
   }
 
   const keyboardOpen = doc.documentElement.classList.contains(
@@ -380,6 +438,7 @@ export function attachNativeChrome(): boolean {
           "class",
           "id",
           "data-theme",
+          "src",
         ],
       });
     }

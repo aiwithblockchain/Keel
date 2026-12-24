@@ -30,7 +30,7 @@ export interface NetworkAutoPromptStore {
   spent(): boolean;
   /** Records that the automatic prompt was actually opened. */
   spend(): void;
-  /** A confirmed server success makes the automatic prompt eligible again. */
+  /** Clears the marker (local data reset/tests only); success never clears it. */
   clear(): void;
 }
 
@@ -215,14 +215,6 @@ export function createNetworkPermission(
     }
   }
 
-  function clearStoredAutoPrompt(): void {
-    try {
-      deps.autoPromptStore?.clear();
-    } catch {
-      // Storage failures fall back to the in-memory guard only.
-    }
-  }
-
   function run(trigger: Trigger): Promise<void> {
     if (suspended) {
       return Promise.resolve();
@@ -261,7 +253,6 @@ export function createNetworkPermission(
         return;
       }
       if (reachable) {
-        clearStoredAutoPrompt();
         publish("ready", false);
         deps.onReady?.();
         return;
@@ -330,11 +321,12 @@ export function createNetworkPermission(
         return;
       }
       // Only a confirmed server round trip reaches here; it outranks a probe
-      // still in flight and never fires onReady.
+      // still in flight and never fires onReady. The persisted auto-prompt
+      // marker intentionally survives: the automatic dialog is at most once
+      // per installation, and only an explicit Retry may reopen it.
       generation += 1;
       inFlight = null;
       judgment = null;
-      clearStoredAutoPrompt();
       publish("ready", false);
     },
     dismiss() {

@@ -84,6 +84,18 @@ test("native chrome state source is imported and fail-safe", () => {
   assert.match(nativeChrome, /readSafeInsets/);
   assert.match(nativeChrome, /insets: \{/);
   assert.match(nativeChrome, /return \{ dark, accent, insets, nav, tabs \};/);
+  // Chat headers ship the rendered peer avatar to the native bar; other
+  // pages keep hasAvatar=false and the system centered title.
+  assert.match(nativeChrome, /hasAvatar: boolean;/);
+  assert.match(nativeChrome, /avatar: string;/);
+  assert.match(nativeChrome, /header\.querySelector<HTMLElement>\("\.chat-avatar"\)/);
+  assert.match(nativeChrome, /canvas\.toDataURL\("image\/png"\)/);
+  assert.match(bridge, /@interface KeelNavTitleView : UIView/);
+  assert.match(bridge, /gKeelNavItem\.titleView = gKeelNavTitleView;/);
+  assert.match(bridge, /gKeelNavItem\.titleView = nil;/);
+  assert.match(bridge, /KeelAvatarImageFromDataURL\(gKeelNavAvatarData\)/);
+  assert.match(bridge, /\[nav objectForKey:@"hasAvatar"\]/);
+  assert.match(bridge, /const CGFloat sideLane = 60\.0;/);
   // Native actions are whitelisted before replaying a web click.
   assert.match(nativeChrome, /const ACTION_IDS: readonly NativeActionId\[\] = \[/);
   for (const action of ["back", "share", "lock", "newChat", "menu"]) {

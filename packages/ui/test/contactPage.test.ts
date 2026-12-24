@@ -106,8 +106,8 @@ test("identity header is open, centered, and never shows the short address", () 
   assert.match(avatarRule, /width:\s*96px;/);
   assert.match(avatarRule, /height:\s*96px;/);
   const name = cssRule(".contact-name");
-  assert.match(name, /font-size:\s*20px;/);
-  assert.match(name, /font-weight:\s*650;/);
+  assert.match(name, /font-size:\s*22px;/);
+  assert.match(name, /font-weight:\s*700;/);
   assert.match(name, /overflow-wrap:\s*anywhere;/);
   assert.doesNotMatch(name, /text-overflow|line-clamp|white-space:\s*nowrap/);
 });
@@ -153,7 +153,7 @@ test("address card shows the full uppercase address and copies the canonical low
   assert.match(head, /align-items:\s*center;/);
   assert.match(head, /justify-content:\s*space-between;/);
   const label = cssRule(".contact-card-label");
-  assert.match(label, /font-size:\s*13px;/);
+  assert.match(label, /font-size:\s*15px;/);
   assert.match(label, /font-weight:\s*600;/);
   assert.match(label, /color:\s*var\(--text-muted\);/);
   const copy = cssRule(".contact-card-head .secondary");
@@ -167,7 +167,7 @@ test("address card shows the full uppercase address and copies the canonical low
 
   // Full address wraps, never truncates, and stays selectable (address whitelist).
   const value = cssRule(".contact-address-value");
-  assert.match(value, /font-size:\s*13px;/);
+  assert.match(value, /font-size:\s*15px;/);
   assert.match(value, /line-height:\s*1\.65;/);
   assert.match(value, /overflow-wrap:\s*anywhere;/);
   assert.match(value, /word-break:\s*break-all;/);
@@ -204,7 +204,7 @@ test("copy feedback is conditional inline status cleared after 2400ms", () => {
   assert.match(toast, /\{savedToast\}/);
 
   const status = cssRule(".contact-address-status");
-  assert.match(status, /font-size:\s*12px;/);
+  assert.match(status, /font-size:\s*13px;/);
   assert.match(status, /color:\s*var\(--accent-ink\);/);
   assert.match(cssRule(".contact-address-status.failed"), /color:\s*var\(--danger-ink\);/);
 });

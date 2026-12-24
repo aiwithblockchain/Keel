@@ -247,7 +247,7 @@ test("Android tab badge sits compactly over the icon with a glass ring", () => {
   assert.equal(badge["min-width"], "16px");
   assert.equal(badge.height, "16px");
   assert.equal(badge.padding, "0 4px");
-  assert.equal(badge["font-size"], "9px");
+  assert.equal(badge["font-size"], "11px");
   assert.equal(badge["line-height"], "1");
   assert.equal(badge["white-space"], "nowrap");
   assert.equal(badge["box-shadow"], "0 0 0 2px var(--tabbar-glass-bg)");

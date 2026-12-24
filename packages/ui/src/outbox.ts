@@ -104,12 +104,49 @@ export function outboxBubbleModel(
   }
 }
 
+function rowClaimsItem(row: Message, item: OutboxItem): boolean {
+  if (row.address !== item.to) {
+    return false;
+  }
+  if (item.messageId && row.id === item.messageId) {
+    return true;
+  }
+  if (item.rowId && row.id === item.rowId) {
+    return true;
+  }
+  if (item.clientId && row.clientId === item.clientId) {
+    return true;
+  }
+  return (
+    !!item.mediaId &&
+    (row.attachments ?? []).some(
+      (attachment) => attachment.mediaId === item.mediaId,
+    )
+  );
+}
+
+/**
+ * While a send is still live (or failed locally), the outbox bubble carries
+ * the freshest status and retry path, so a persisted row for the same send
+ * must not render beside it. Once the item is accepted (`sent`) the row takes
+ * over; a persisted failed/expired row also takes over from a failed item.
+ */
+function rowOwnsItem(item: OutboxItem, row: Message): boolean {
+  if (item.state === "sent") {
+    return true;
+  }
+  return (
+    (item.state === "failed" || item.state === "expired") &&
+    (row.status === "failed" || row.status === "expired")
+  );
+}
+
 /**
  * Items still worth showing under the thread: everything the queue holds for
- * this conversation except canceled entries and entries whose persisted row is
- * already on screen. A row claims an item by message id, backfilled row id, or
- * the cached media object id (row arrived before the send response). Rows from
- * another conversation never hide an item.
+ * this conversation except canceled entries and entries whose persisted row
+ * already owns rendering. A row claims an item by message id, backfilled row
+ * id, send client id, or the cached media object id (row arrived before the
+ * send response). Rows from another conversation never hide an item.
  */
 export function visibleOutboxItems(
   items: readonly OutboxItem[],
@@ -120,24 +157,31 @@ export function visibleOutboxItems(
       return false;
     }
     for (const row of messages) {
-      if (row.address !== item.to) {
-        continue;
-      }
-      if (item.messageId && row.id === item.messageId) {
-        return false;
-      }
-      if (item.rowId && row.id === item.rowId) {
-        return false;
-      }
-      if (
-        item.mediaId &&
-        (row.attachments ?? []).some(
-          (attachment) => attachment.mediaId === item.mediaId,
-        )
-      ) {
+      if (rowClaimsItem(row, item) && rowOwnsItem(item, row)) {
         return false;
       }
     }
     return true;
   });
+}
+
+/**
+ * Thread rows minus persisted rows that an outbox item still owns (the same
+ * send is already rendered by its optimistic bubble). Without this, a refresh
+ * landing while a local send row is still in flight renders the message twice.
+ */
+export function visibleThreadMessages(
+  items: readonly OutboxItem[],
+  messages: readonly Message[],
+): readonly Message[] {
+  const live = items.filter((item) => item.state !== "canceled");
+  if (live.length === 0) {
+    return messages;
+  }
+  return messages.filter(
+    (row) =>
+      !live.some(
+        (item) => rowClaimsItem(row, item) && !rowOwnsItem(item, row),
+      ),
+  );
 }

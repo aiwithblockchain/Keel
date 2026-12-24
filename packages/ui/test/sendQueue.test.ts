@@ -563,6 +563,33 @@ test("a media failure without a mediaId never matches another row", async () => 
   assert.equal(h.sends[1].options.clientId, image.clientId);
 });
 
+test("failed-row handover trusts the send client id over content heuristics", async () => {
+  const h = harness();
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].reject("NETWORK");
+  await flush();
+  const foreign: Message = {
+    ...failedRow("x", "row-other", "hi", text.createdAt),
+    clientId: "someone-else",
+  };
+  h.queue.syncMessages("x", [foreign]);
+  assert.equal(
+    h.queue.itemsFor("x").length,
+    1,
+    "another send's row never claims the item",
+  );
+  const mine: Message = {
+    ...failedRow("x", "row-1", "hi", text.createdAt + 60_000),
+    clientId: text.clientId,
+  };
+  h.queue.syncMessages("x", [mine]);
+  assert.equal(
+    h.queue.itemsFor("x").length,
+    0,
+    "the client id claims the row outside the text window",
+  );
+});
+
 test("accepted bubbles stay on screen until their row appears", async () => {
   const h = harness();
   const text = h.queue.enqueueText({ to: "x", text: "yo" });

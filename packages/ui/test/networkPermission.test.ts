@@ -279,7 +279,7 @@ test("markReady is ignored while suspended and leaves the persisted marker intac
   assert.equal(state.spent, true);
 });
 
-test("reachable probes and markReady clear the persisted auto-prompt marker", async () => {
+test("reachable probes and markReady keep the persisted auto-prompt marker spent", async () => {
   const state = createPromptStore(true);
   const machine = createNetworkPermission({
     probe: async () => true,
@@ -287,13 +287,21 @@ test("reachable probes and markReady clear the persisted auto-prompt marker", as
   });
   await machine.start();
   assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
-  assert.equal(state.spent, false);
-  assert.ok(state.calls.clear >= 1);
+  assert.equal(state.spent, true);
+  assert.equal(state.calls.clear, 0);
 
-  state.setSpent(true);
   machine.markReady();
-  assert.equal(state.spent, false);
-  assert.ok(state.calls.clear >= 2);
+  assert.equal(state.spent, true);
+  assert.equal(state.calls.clear, 0);
+
+  // A later process with a failed probe stays silent once the marker was spent.
+  const restarted = createNetworkPermission({
+    probe: async () => false,
+    autoPromptStore: state.store,
+  });
+  await restarted.start();
+  assert.deepEqual(restarted.getView(), { state: "blocked", dialogOpen: false });
+  assert.equal(state.calls.spend, 0);
 });
 
 test("a throwing auto-prompt store degrades to the in-memory guard", async () => {
@@ -747,7 +755,7 @@ test("the network dialog keeps platform shape, button order and back handling", 
   // The shared network dialog body uses body-sized text on both cards.
   const bodyRule =
     styles.match(/\.network-dialog \.hint\s*\{[^}]*\}/)?.[0] ?? "";
-  assert.match(bodyRule, /font-size:\s*13px;/);
+  assert.match(bodyRule, /font-size:\s*15px;/);
   assert.match(bodyRule, /color:\s*var\(--text-body\);/);
   assert.match(bodyRule, /line-height:\s*1\.5;/);
   assert.match(

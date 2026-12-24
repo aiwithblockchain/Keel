@@ -1,0 +1,622 @@
+# Keel UI 风格规范
+
+> 2026-12-24 初版。本文记录**当前已落地**的界面视觉风格：设计 token、排版、尺寸与触控、组件外观、双主题、双端差异，以及修改流程与守卫测试。
+>
+> 相关文档：[品牌与 Logo](brand.md)（标志资产与使用规则）、[交互设计基线](ui.md)（页面结构、操作流与信息架构）、[操作原型](prototype.md)（页面流转）、[浅色主题方案（历史提案）](light-theme-proposal-20261218.md)、[工程架构](../tech/architecture.md)。
+>
+> **口径优先级**：视觉数值（颜色、字号、圆角、间距、组件外观）以 `packages/ui/src/styles.css` 与本文为准；交互流程与页面 IA 以 `ui.md` 为准；品牌标志以 `brand.md` 为准。代码与本文不一致时，以代码为准修正本文，或按本文规范改代码并补测试。
+
+---
+
+## 0. 先记住这 8 条
+
+1. **共享优先**：Android 与 iOS 的大部分 UI 都在 `packages/ui` 共用，改共享 UI 默认两端同时生效。确需平台差异时，只使用本文列出的平台入口（`html.keel-platform-android`、`html.keel-native-*-visible`、`platform.kind`），**不要把页面或组件复制成两套**。
+2. **只改 token，不写死颜色**：所有主题相关颜色都引用语义 token。`contrast.test.ts` 会拦截 `styles.css` / `membership.css` 规则里的硬编码颜色与 legacy token。
+3. **双主题同时成立**：新增或修改颜色必须同时更新三处且完全一致——`styles.css` 的 `:root`（深色）、`:root[data-theme="light"]`（浅色）、`@media (prefers-color-scheme: light)` 的首帧兜底块（`themeBootstrap.test.ts` / `contrast.test.ts` 校验）。
+4. **填充与文字分开**：强调填充用 `--accent`（其上文字 `--on-accent` 固定海军蓝）；浅底上的强调文字/图标/描边用 `--accent-ink`。会员/警示用 `--warn`（填充）/ `--warn-ink`（文字），危险用 `--danger` / `--danger-ink`。浅色主题下不要把 `#5EEAD4` / `#E8B86D` 直接当文字或描边色。
+5. **触控**：iOS / 桌面 ≥44px，Android ≥48dp。视觉尺寸可以更小，命中区用 `::after` 扩大。
+6. **固定深色面不随主题翻转**：扫码层 `.scan-*`、查看器 `.viewer*`、地址二维码 `.qr-frame`；系统栏明暗也按 `systemBars.ts` 的 fixed-dark 规则处理（见 §8）。
+7. **文案双语**：新增可见文案同时补 `packages/ui/src/i18n.ts` 的 `en` 与 `zh-Hans`，只走语义 key，不拼字符串。
+8. **改完验证**：至少跑 `contrast.test.ts`、`lockScreenLayout.test.ts`、`layoutRedesign.test.ts`、`androidTabBar.test.ts`、`themeBootstrap.test.ts`，并在浅色/深色两种主题下目视检查（命令见 §12）。
+
+---
+
+## 1. 代码与资产地图
+
+| 区域 | 路径 | 说明 |
+|---|---|---|
+| 全局样式 | `packages/ui/src/styles.css` | 全局设计 token 与所有共享页面/组件样式（约 7,100 行），由 `KeelApp.tsx` 引入 |
+| 会员样式 | `packages/ui/src/membership.css` | 会员页与 Paywall；只含 `.membership-*` / `.plan-*` 作用域类，由 `MembershipPage.tsx`、`MembershipPaywall.tsx` 引入 |
+| 结束页样式 | `packages/ui/src/sessionEnded.css` | 会话结束页 `.ended-*` 作用域类，由 `SessionEndedScreen.tsx` 引入 |
+| 共享 UI 组件 | `packages/ui/src/*.tsx` | 页面与组件（`KeelApp.tsx`、`AppTabs.tsx`、`ChatsScreen.tsx`、`ChatScreen.tsx`、`SettingsScreen.tsx`、`LockScreen.tsx`、`Onboarding.tsx`、`MembershipPage.tsx` 等） |
+| 图标组件 | `NavIcons.tsx`、`ConversationActionIcons.tsx`、`MessageStatusIcon.tsx`、`NewChatIcon.tsx`、各页内联 SVG | 统一内联 SVG，见 §7 |
+| 主题逻辑 | `packages/ui/src/theme.ts` | `system` / `light` / `dark` 偏好解析，写 `<html data-theme>`，持久化键 `keel.theme.v1` |
+| 系统栏同步 | `packages/ui/src/systemBars.ts` | 把当前有效主题与固定暗面层合成为 `{ dark }` 下发给原生壳 |
+| 原生导航桥（Web 侧） | `packages/ui/src/nativeChrome.ts` | iOS 原生导航栏 / 原生 tab 的状态推导与动作回放 |
+| iOS 壳 | `client/ios/src-tauri/gen/apple/Sources/keel-ios/NativeChromeBridge.mm`、`ThemeBridge.mm`、`Assets.xcassets/LaunchBackground.colorset`；`client/ios/src-tauri/src/theme.rs`、`native_chrome.rs` | 原生导航栏/tab 外观、系统栏、启动首帧背景 |
+| Android 壳 | `client/android/src-tauri/gen/android/app/src/main/java/com/huaxia/keel/KeelSystemBars.kt`、`KeelPlatform.kt`、`MainActivity.kt`；`res/values/colors.xml`、`res/values-night/colors.xml`、`values/bools.xml` | 系统栏颜色与图标明暗、WebView 首帧背景、启动 Theme 跟随系统 |
+| 品牌资产 | `design/logo/*.svg`（源）、`design/logo/export/`（产物）；iOS `client/ios/src-tauri/icons/ios/`；Android `client/android/src-tauri/gen/android/app/src/main/res/mipmap-*` 与 `client/android/src-tauri/icons/` | 改主标只改 SVG 再导出，规则见 [brand.md](brand.md) |
+| 文档 | `docs/design/brand.md`、`ui.md`、`prototype.md`、本文 `ui-style-guide.md`；索引见 `docs/README.md` | 视觉规范单一入口是本文 |
+
+---
+
+## 2. 视觉基调
+
+- **品牌气质**：克制、成熟、私密、可靠。Keel Navy 是稳定底色，Signal Teal 是唯一日常强调色，Brass 只属于会员/高级场景（见 [brand.md](brand.md)）。
+- **结构倾向**：一屏一个主任务、层级浅；卡片与列表靠细边框和低对比表面分层，不堆阴影；不做装饰性渐变（锁定页环境光与 Android 玻璃胶囊是明确例外）。
+- **信息密度**：正文 17px、行高 1.45（对齐 iOS Body）；辅助文字 12–15px（Caption1 / Footnote / Subheadline）；大标题 28–34px（Title1 / LargeTitle），只在锁定页、会员页、结束页出现。
+- **状态表达**：选中/可操作/链接主要靠 `--accent-ink` 与描边；危险操作靠红色 token；禁用态统一降低不透明度并禁止指针事件。
+- **双主题等价**：深色与浅色都是正式主题，新组件必须同时在两种主题下可读（WCAG AA）。
+- **平台原生感**：iOS 使用原生导航栏与原生 tab（系统玻璃外观）；Android 使用 Web 页头 + 悬浮玻璃胶囊底栏；桌面 ≥900px 使用 220px 左侧栏。
+
+---
+
+## 3. 色彩系统
+
+### 3.1 品牌基础色（与 `brand.md` 一致）
+
+| 名称 | 值 | 用途 |
+|---|---|---|
+| Keel Navy | `#0B1220` | 主背景（深色）、主图标底色 |
+| White | `#FFFFFF` | 主图标白色竖条；浅色主题页面与栏背景 |
+| Ice | `#E9F4F2` | 深色背景上的正文/字标；浅色版图标底色 |
+| Signal Teal | `#5EEAD4` | 深色背景上的强调色（chevron、主按钮填充） |
+| Deep Teal | `#0D9488` | 浅色背景上的**品牌**强调（浅色版 Logo / favicon） |
+| Brass | `#E8B86D` | 唯一受限辅助色；仅会员/高级场景，不进入日常界面 |
+| Danger Red | `#F87171`（深色）/ `#B42318`（浅色） | 连接错误、危险操作、失败状态 |
+
+> 浅色主题的 UI 强调文字/图标使用 `--accent-ink: #0B6E66`（为满足白底对比度而设，不是品牌 Deep Teal）；品牌浅色版 Logo 仍用 Deep Teal `#0D9488`，两者不要混用。
+
+### 3.2 语义 token 速查（`styles.css` 顶部）
+
+深色值定义在 `:root`（默认），浅色值定义在 `:root[data-theme="light"]`，并在 `@media (prefers-color-scheme: light) { :root[data-appearance="on"]:not([data-theme]) }` 块里逐项复制一份（首帧兜底，不含 `color-scheme`）。
+
+**背景与表面**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--bg` | `#0b1220` | `#FFFFFF` | 页面底色 |
+| `--bar-bg` | `#0b1220` | `#FFFFFF` | 页头 / 底部 tab 栏 / 安全区延伸背景 |
+| `--surface` | `rgba(233,244,242,0.055)` | `#FFFFFF` | 卡片、列表项、提示条底 |
+| `--surface-2` | `rgba(233,244,242,0.095)` | `#E9F1EF` | 次级表面、按压/选中底、对方气泡底 |
+| `--tabbar-glass-bg` | `rgba(19,29,44,0.86)` | `rgba(233,241,239,0.92)` | Android 悬浮胶囊底 |
+| `--tabbar-glass-border` | `rgba(233,244,242,0.18)` | `rgba(11,18,32,0.12)` | 胶囊边框 |
+| `--tabbar-selected-bg` | `rgba(233,244,242,0.16)` | `rgba(11,18,32,0.08)` | 胶囊选中项底 |
+| `--input-bg` | `rgba(233,244,242,0.055)` | `#EDEEEF` | 表单输入框/文本域与 composer 胶囊底（无边框填充） |
+| `--input-bg-strong` | `rgba(233,244,242,0.095)` | `#EDEEEF` | 昵称编辑等次级输入底 |
+| `--notice-bg` | `rgba(127,127,127,0.14)` | `rgba(11,18,32,0.06)` | demo 提示条底 |
+
+**文字**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--text` | `#e9f4f2` | `#0B1220` | 正文、标题 |
+| `--text-body` | `rgba(233,244,242,0.84)` | `#1F2A33` | 说明段落、较弱正文 |
+| `--doc-text` | `rgba(233,244,242,0.82)` | `#1F2A33` | 条款/文档正文 |
+| `--text-muted` | `rgba(233,244,242,0.58)` | `#52616B` | 次要文字、标签、说明 |
+| `--text-faint` | `rgba(233,244,242,0.4)` | `#5F6E78` | 三级文字、占位、系统行 |
+
+**边框与分隔**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--line` | `rgba(233,244,242,0.13)` | `rgba(11,18,32,0.12)` | 分隔线、装饰边框 |
+| `--line-strong` | `rgba(233,244,242,0.24)` | `rgba(11,18,32,0.24)` | 强调分隔、卡片边 |
+| `--convo-separator` | `var(--line)` | `#F1F1F2` | 会话列表行间分隔线 |
+| `--control-border` | `var(--line)` | `var(--border-control)` | 控件边框（composer 胶囊等；表单输入框已无边框） |
+| `--border-control` | `var(--line-strong)` | `#7A8791` | 浅色控件边界（对白底 3.68:1） |
+
+**强调（Signal Teal）**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--accent` | `#5eead4` | `#5EEAD4` | 主按钮底、选中指示、开关开启底 |
+| `--accent-ink` | `#5eead4` | `#0B6E66` | 浅底上的强调文字/图标/选中描边 |
+| `--on-accent` | `#0b1220` | `#0B1220` | 强调填充上的文字（固定海军蓝） |
+| `--accent-dim` | `rgba(94,234,212,0.14)` | `#E3F3F0` | 选中行/标签浅底 |
+| `--msg-them-bg` | `var(--surface-2)` | `#EDEEEF` | 聊天左侧（对方）气泡底 |
+| `--msg-me-bg` | `#54EFD1` | `#54EFD1` | 聊天右侧（自己）气泡底 |
+| `--accent-border` | `rgba(94,234,212,0.28)` | `rgba(11,110,102,0.35)` | 弱强调边（成功横幅等） |
+| `--accent-border-strong` | `rgba(94,234,212,0.42)` | `rgba(11,110,102,0.5)` | 加强边（录音态等） |
+| `--focus-ring` | `#5eead4` | `#0B6E66` | `:focus-visible` 轮廓、输入聚焦内嵌环 |
+
+**会员 / 警示（Brass）**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--warn` | `#e8b86d` | `#E8B86D` | 会员/警示填充 |
+| `--warn-ink` | `#e8b86d` | `#8A5A0B` | 浅底上的会员/警示文字与图标 |
+| `--warn-dim` | `rgba(232,184,109,0.14)` | `#F7EBD6` | 会员/警示浅底 |
+
+**危险与错误**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--danger` | `#f87171` | `#B42318` | 危险按钮填充、危险行文字/图标 |
+| `--danger-ink` | `#f87171` | `#B42318` | 危险文字/图标 |
+| `--danger-soft` | `#f4a3a3` | `#B42318` | 软危险文字 |
+| `--on-danger` | `#0b1220` | `#FFFFFF` | 危险填充上的文字 |
+| `--danger-bg` | `rgba(248,113,113,0.12)` | `#FDECEA` | 连接横幅/错误底 |
+| `--danger-bg-armed` | `rgba(248,113,113,0.18)` | `#F9DAD6` | 连接横幅加重底 |
+| `--danger-bg-soft` | `rgba(248,113,113,0.1)` | `#FDECEA` | 软错误底 |
+| `--danger-border` | `rgba(248,113,113,0.35)` | `rgba(180,35,24,0.35)` | 错误边框 |
+| `--danger-border-strong` | `rgba(248,113,113,0.5)` | `rgba(180,35,24,0.5)` | 加强危险边 |
+| `--danger-border-soft` | `rgba(244,163,163,0.45)` | `rgba(180,35,24,0.35)` | 软危险边框 |
+| `--msg-status-failed-ink` | `#ff8a8a` | `#B42318` | 消息发送失败状态 |
+| `--msg-status-expired-ink` | `#c79a55` | `#8A5A0B` | 消息过期状态 |
+
+**弹层、遮罩与阴影**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--scrim` | `rgba(11,18,32,0.72)` | `rgba(11,18,32,0.32)` | 底部 sheet 遮罩 |
+| `--scrim-dialog` | `rgba(11,18,32,0.76)` | `rgba(11,18,32,0.32)` | 居中对话框遮罩 |
+| `--scrim-strong` | `rgba(11,18,32,0.94)` | `rgba(11,18,32,0.55)` | 全屏锁定/导出遮罩 |
+| `--sheet-bg` | `#0b1220` | `#FFFFFF` | 底部 sheet 底 |
+| `--dialog-bg` | `#0b1220` | `#FFFFFF` | 对话框底 |
+| `--shadow` | `rgba(0,0,0,0.35)` | `rgba(11,18,32,0.12)` | 浮层/胶囊阴影 |
+| `--track-bg` | `rgba(233,244,242,0.12)` | `rgba(11,18,32,0.12)` | 进度/录音轨底 |
+
+**锁定页专用（背景与图标）**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--lock-glow-1` | `rgba(94,234,212,0.16)` | `rgba(94,234,212,0.26)` | 环境光（左上） |
+| `--lock-glow-2` | `rgba(59,130,246,0.14)` | `rgba(147,197,253,0.22)` | 环境光（右下） |
+| `--lock-placeholder` | `rgba(233,244,242,0.4)` | `#B2B4BA` | 锁定页输入框占位文字 |
+| `--lock-icon-filter` | `brightness(0) invert(1)` | `none` | 锁定图标着色 |
+| `--lock-subtitle` | `var(--text-muted)` | `#767A82` | 副标题 |
+| `--lock-focus-ring` | `#54EFD1` | `#54EFD1` | 锁定页输入框内嵌聚焦环 |
+
+> 全局输入框已采用无边框、6px 圆角与 `--input-bg` 填充（浅色 `#EDEEEF`、深色 `rgba(233,244,242,0.055)`）。锁定页输入框复用这套全局基础样式，仅叠加 48px 高、居中、占位与聚焦环等差异；主按钮直接复用全局 `.primary`（6px 圆角），无锁定页专用覆盖（见 §6.4、§6.9）。
+
+> 完整 token 列表（含 `--viewer-*`、`--scan-*`、`--qr-*` 等固定深色面）见 `packages/ui/src/styles.css` 顶部 `:root`。`--keel-safe-bottom` 等布局变量见 §5。
+
+### 3.3 固定深色面（不随主题翻转）
+
+下列表面在浅色主题下也保持深色外观，只允许使用固定 token，不能引用语义 token 或 legacy token（`contrast.test.ts` 校验）：
+
+- **地址二维码**：`.qr-frame` 底 `--qr-bg: #E9F4F2`，模块 `--qr-fg: #0B1220`（`AddressQr.tsx` 用 `fill="var(--qr-fg)"`）。浅色下也不反色，保证识别率。
+- **全屏媒体查看器**：`.viewer*` —— `--viewer-bg`、`--viewer-notice-bg`、`--viewer-fg`、`--viewer-muted`、`--viewer-surface`、`--viewer-surface-hover`、`--viewer-border`、`--viewer-border-hover`、`--viewer-border-strong`、`--viewer-accent`。
+- **扫码叠层**：`.scan-*` —— `--scan-fg`、`--scan-fg-muted`、`--scan-fg-subtle`、`--scan-border`、`--scan-border-hover`、`--scan-surface-hover`、`--scan-mask`、`--scan-card-bg`、`--scan-notice-bg`、`--scan-gradient`、`--scan-gradient-clear`、`--scan-corner-glow`、`--scan-accent`、`--scan-on-accent`。
+- 固定 token 只定义在深色 `:root` 中，浅色覆盖块不覆盖它们；`contrast.test.ts` 还断言它们在深色底上的 AA 对比度。
+
+### 3.4 色彩硬规则
+
+- **禁止**在 `styles.css` / `membership.css` 的非固定规则里写 `#hex`、`rgb()`、`rgba()`；也禁止引用 legacy token（`--navy`、`--ice`、`--signal`、`--signal-dim`、`--muted`、`--muted-2`、`--card`、`--card-2`、`--brass`、`--brass-dim`、`--conn-*`）。这些只在 `:root` 里保留定义，当前规则使用数为 0。
+- 组件 TSX 里同样不写死颜色：图形用 `currentColor` 或 `var(--token)`；目前唯一白名单是 `devMediaAdapter.ts` 的 5 处（仅浏览器 dev 占位图）。
+- 浅色下 `--accent #5EEAD4` / `--warn #E8B86D` 只作**填充**；文字、图标、描边、focus ring 一律改用 `--accent-ink` / `--warn-ink` / `--focus-ring`。
+- 只有两种强调来源：Signal Teal（日常）与 Brass（会员/高级）。不要新增第四个强调色；危险红不是强调色。
+- 选中态不能只靠颜色区分时（浅色 tab 选中项）补 `font-weight: 600` 或描边等非颜色线索。
+
+---
+
+## 4. 字体与排版
+
+### 4.1 字体栈（当前实现）
+
+| 用途 | 字体栈 | 位置 |
+|---|---|---|
+| 界面与正文 | `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif` | `styles.css` 的 `body` |
+| 代码、地址、密钥 | `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` | `.mono`，地址/密钥等使用 |
+
+- 基准：`body` 17px / 行高 1.45（iOS Body），`-webkit-font-smoothing: antialiased`。
+- 所有输入控件继承界面字体；`input:not([type="checkbox"]):not([type="radio"])`、`textarea`、`select` 固定 `font-size: 16px`（iOS Callout），避免 iOS 聚焦时放大页面；`.profile-input` 与 `.composer-input` 同样是 16px；锁定页输入框占位 16px。
+- 标题 `h1–h3` 与 `p` 默认 `margin: 0`，间距由容器负责。
+- 字重只用 iOS 规范档：400（正文）、500（Caption1 强调）、600（Headline / Title3 / 列表标签 / 正文强调）、700（LargeTitle / Title1 / Title2 粗体与徽标数字）。**不再使用 650**。
+
+> **与品牌文档的已知差异**：[brand.md](brand.md) §3.1 规划拉丁界面使用自托管 Inter；当前 `packages/ui` 没有 Inter 字体资源或 `@font-face`，实际使用上面的系统字体栈。在字体集成变更落地前，以本文的系统栈为准。
+
+### 4.2 字号阶梯（对齐 iOS 文本样式，2026-12-24 上调）
+
+| iOS 样式 | 字号 | 规范字重 | 本应用典型用途 |
+|---|---|---|---|
+| LargeTitle | 34px | 400 / 700 | 存储总量数字（`.storage-total strong`，700） |
+| Title1 | 28px | 400 / 700 | 引导页标题（`.ob-title`）、会话结束页 `h1`、会员卡标题（`.membership-title`），均 700 |
+| Title2 | 22px | 400 / 700 | 锁定页 `h1`、联系人名（`.contact-name`）、权限引导 `h1`、方案价格（`.plan-price`）、当前方案名（`.membership-current-plan`），均 700 |
+| Title3 | 20px | 400 / 600 | 页头 `h1`（`.chats-head h1` / `.settings-head h1`）、对话框 / sheet 标题、导出页头、扫码页头、账户名、普通页 `h2`，均 600 |
+| Headline | 17px | 600 | 设置行主标签、聊天气泡、列表项名（`.convo-name`）、聊天页标题、主按钮、权限名、空状态标题、dock 选项标题 |
+| Body | 17px | 400 / 600 | 页面正文、`.msg` 气泡、会员 lede、锁定页副标题、次按钮（400）、文字按钮 `.ghost`（400）、设置值、表单正文 |
+| Callout | 16px | 400 / 600 | 输入控件（`input` / `textarea` / `select` / `.profile-input` / `.composer-input`）、锁定页占位 |
+| Subheadline | 15px | 400 / 600 | 辅助说明（`.choice span`、会员方案说明、同步副标题、错误卡正文）、小号操作按钮 / 链接、桌面侧栏 tab、会话列表预览、导出单词（`.export-word`，窄屏 14.5px 保 3 列） |
+| Footnote | 13px | 400 / 600 | 字段标签、通用说明 / 提示条 / 对话框正文、地址与 URL 辅助、小标签、小组件副标题、设置分组标题（`13px 600` 大写） |
+| Caption1 | 12px | 400 / 500 | 通用 `.tiny` / `.hint`、tab 标签、行内旁注、字符计数、会员辅助说明 |
+| Caption2 | 11px | 400 / 600 | 徽标（`.badge` / `.tier-badge` / `.membership-badge`，大写、`letter-spacing: 0.06–0.08em`）、聊天气泡脚注（时间 / 状态）、导出提示与索引、最小号按钮文字 |
+
+规则：
+
+- 标题层级按 iOS 规范：Title1 / Title2 用 `font-weight: 700`；Title3 / Headline 用 `600`；不要用 650 / 800 / 900 等非规范字重。
+- 图标字形（`.send` 20px、`.composer-plus .icon-glyph` 21px、`.settings-chevron` / `.dock-* .chev` 18–20px、`.icon-btn` 16–22px、`.consent .box` / `.report-check .box` 等）保留原尺寸，不随文本阶梯放大。
+- 导出助记词 `.export-word` 维持 15px（375/390px 三列时 14.5px），避免窄屏单列放不下 8 字母单词。
+- 标题尽量单行省略（`white-space: nowrap; text-overflow: ellipsis`），但**联系人页长昵称允许折行、不截断**（`ui.md` 方案 A）。
+- 中文与英文共用同一字号阶梯，不出现英文大中文小。
+- 数字徽标圆角胶囊，99+ 封顶。
+
+---
+
+## 5. 间距、圆角、阴影与尺寸
+
+### 5.1 间距
+
+| 场景 | 值 |
+|---|---|
+| 页面内容容器 `.content` | `padding: 16px 16px 24px` |
+| 页头 `.chats-head` / `.settings-head` | `padding: 12px 16px`，`min-height: 56px`，`gap: 10px` |
+| 聊天页头 `.chat-head` | `padding: 7px 16px`，`gap: 10px` |
+| 设置卡 `.settings-card` | 外边距 `margin-bottom: 18px`；卡内行 `padding: 16px 16px`，`gap: 14px` |
+| 聊天气泡列表 | 容器 `padding: 14px 16px 8px`，消息间距 `gap: 12px` |
+| composer | `padding: 10px 12px`，元素 `gap: 8px` |
+| 锁定页 | 左右 `padding: 0 24px`；表单宽 `min(302px, 100%)`，纵向 `gap: 14px` |
+| 会员页 `.membership-page` | `padding: 16px 16px 44px`，`gap: 14px` |
+| 结束页 `.ended-screen` | `padding: 44px 24px calc(34px + var(--keel-safe-bottom))` |
+
+常用间距值：4 / 6 / 8 / 10 / 12 / 14 / 16 / 18 / 24px。新增页面优先复用这些值，不引入 13、17、19 等零散数。
+
+### 5.2 圆角阶梯
+
+| 圆角 | 用途 |
+|---|---|
+| 6px | 全局表单输入框（`input` / `textarea` / `.profile-input`）、主/次按钮（`.primary` / `.secondary`、桌面 `.tabbar-new`）、锁定页输入框与解锁按钮；气泡尾部角（`.msg.them.tail` 左下、`.msg.me.tail` 右下） |
+| 10px | 图标按钮（`.icon-btn` / `.header-cta`）、提示条、桌面侧栏选中 tab、导出 toast |
+| 11px | 举报类别等小选择按钮 |
+| 12px | 卡片、请求横幅、提示条、媒体气泡、骨架屏等非控件容器（`.new-chat-share`、`.report-check` 等沿用） |
+| 14px | 设置卡、会员卡、请求横幅、资料行 |
+| 15–16px | 自定义资料行；聊天气泡（16px）、对话框（16px）、录音面板 |
+| 20px | 底部 sheet 顶部两角（`20px 20px 0 0`） |
+| 24px / 999px | composer 胶囊（24px）；tab 项、胶囊底栏、徽标、开关、发送圆钮（999px） |
+
+新组件按语义就近选择：**表单输入框与标准按钮 6px、图标按钮 10px、卡片 14、气泡/对话框 16、底部抽屉 20、胶囊/圆形 999**。不要给普通卡片加全圆角。
+
+### 5.3 阴影与描边
+
+- 阴影只用于**浮在内容之上**的元素：底部 sheet 顶边（依赖描边与遮罩）、Android 悬浮胶囊（`0 8px 24px var(--shadow)`）、新消息提示（`0 4px 14px var(--shadow)`）。普通卡片靠 `1px solid var(--line)` + `--surface`，不加阴影。
+- 焦点轮廓统一 `outline: 2px solid var(--focus-ring); outline-offset: 2px`，且只在 `:focus-visible` 出现（鼠标/触摸点击不出现）；全局输入框无边框，聚焦时显示 `box-shadow: 0 0 0 1px var(--focus-ring) inset` 内嵌环；锁定页输入框聚焦时显示 `box-shadow: 0 0 0 1px var(--lock-focus-ring) inset` 内嵌环。
+- 按钮按压反馈：`button:not(:disabled):active, [role="button"]:active { filter: brightness(0.92); }`；不使用灰色 tap highlight（全局 `-webkit-tap-highlight-color: transparent`）。
+
+### 5.4 动效
+
+- 常规过渡：`0.15s`（composer 边框）、`0.18s ease`（tab、开关、颜色）、`160ms ease`（下拉刷新位移）。不要超过 300ms。
+- 持续动画：加载 spinner 0.9s linear、消息 "sending" 图标 1.2s linear、连接横幅 spinner 0.9s。
+- 必须提供 `@media (prefers-reduced-motion: reduce)` 关闭动画的规则（现有 spinner、skeleton、点状脉冲、Android tab 过渡等均已处理）。新增动画时同步补。
+
+### 5.5 触控与命中区
+
+| 对象 | 视觉尺寸 | 命中区 / 最小高度 |
+|---|---|---|
+| 导航图标按钮 `.icon-btn` | 32×32（原生导航栏内为 24px 图标、无边框） | `::after { inset: -7px }` → 46×46；Android `inset: -9px` → 50×50 |
+| 页头主操作 `.header-cta` | 32×32 | `::after { inset: -6px }` → 44×44 |
+| 主/次按钮 `.primary` / `.secondary` | 宽度撑满容器 | `min-height: 44px`；Android `min-height: 48px` |
+| 文字按钮 `.ghost` | 自适应 | `min-width/height: 44px`；Android 48px |
+| 输入框 | 继承 font-size 16px；全局输入框 `padding: 12px 14px`；锁定页输入框 `48px` 高 | composer 输入 `min-height: 44px`、`max-height: 132px` |
+| tab 项 `.tab` | 图标 24 + 标签 12 | `min-height: 48px`，宽度均分；整块可点 |
+| 发送按钮 `.send` | 44×44 圆形 | 44×44 |
+| 开关 `.switch` | 44×26 轨、18px 滑块 | 开关本体 + 所在整行可点 |
+| 选择/确认行 | — | 多数 `min-height: 44px`，Android 48px |
+
+- 禁止通过缩小命中区来"省空间"：空间不够时用 `::after` 外扩，或调整布局。
+- Android 48dp 规则通过 `html.keel-platform-android` 选择器统一加，不在组件里写平台分支。
+- 页面 `html, body` 禁止文本选中/长按菜单（`user-select: none`、`-webkit-touch-callout: none`）；仅输入框、地址、URL、导出密钥等明确允许的例外放开。
+
+### 5.6 安全区、键盘与断点
+
+- **底部安全区单一变量**：`--keel-env-bottom: env(safe-area-inset-bottom)`；`--keel-safe-bottom: max(var(--keel-env-bottom), var(--keel-nav-safe-bottom, 0px))`。所有组件只读 `--keel-safe-bottom`，不要直接读 `env(safe-area-inset-bottom)`。
+- `.keel-app` 用视觉视口变量 `--keel-vv-top` / `--keel-vv-height` 固定定位，并加 `env(safe-area-inset-*)` 内边距；`:has(.app-tabs)::before` 与 `:has(.tab-panels + .tabbar)::after` 用 `--bar-bg` 把栏背景延伸进状态栏/Home Indicator 区。
+- 键盘打开时根节点加 `html.keel-keyboard-open`：隐藏 tab 栏、去掉底部安全区间距、composer 底距回到 10px、锁定页改为可滚动布局（头部不裁切）。所有依赖键盘避让的规则都挂这个 class，不要用 `:has(input:focus)`。
+- **断点**：`@media (min-width: 900px)` 桌面侧栏（220px）；`@media (max-width: 899.98px)` 移动布局与 Android 悬浮胶囊。两个断点互补，不要另加 768/1024 断点。
+- 视口缩放锁定在三个入口 HTML（`packages/ui/index.html`、`client/ios/index.html`、`client/android/index.html`）的 viewport meta 中统一维护；文本缩放靠 `text-size-adjust: 100%`，布局需承受 130% 系统字号而不溢出（`layoutRedesign.test.ts` 有守卫）。
+
+---
+
+## 6. 组件规范
+
+### 6.1 页头（根页与子页）
+
+| 项目 | 规格 |
+|---|---|
+| 结构 | `.chats-head` / `.settings-head`（根页）与各子页页头；`min-height: 56px`，`padding: 12px 16px`，`border-bottom: 1px solid var(--line)`，背景 `--bar-bg` |
+| 标题 | 20px / 600 / 行高 1.2 / 居中于整条栏（`position: absolute; left: 50%`），`max-width: calc(100% - 112px)` 单行省略 |
+| 操作区 | 32×32 视觉、44×44 命中；根页无返回箭头；Chats 根页右侧为 Lock now（锁）+ New chat（填充气泡加号）；子页左侧 Back、右侧按页面需要 |
+| 聊天页头 `.chat-head` | `padding: 7px 16px`（行高 52px + 1px 底边）；返回键右侧为头像 + 昵称（17px 600）+ 短地址/副标题（13px muted），整块 `flex: 1` 左对齐（`justify-content: flex-start`），右侧为 `⋯` 菜单；页头以下滚动内容中的消息时间/状态保持原有层级 |
+| 原生覆盖 | iOS 原生导航栏可见时（`html.keel-native-nav-visible`）Web 页头隐藏，内容顶部按 `--keel-native-nav-*` 让位；Android 始终使用 Web 页头。iOS 聊天页原生导航栏通过 `UINavigationItem.titleView` 渲染头像 + 昵称 + 短地址并整体左对齐（与 Android 一致），其他页面仍用系统居中标题/副标题；头像由 `nativeChrome.ts` 从 `.chat-avatar img` 生成 64×64 PNG data URL 传给原生 |
+
+### 6.2 底部 tab 与导航
+
+- **移动端仅两个 tab**：Chats（对话气泡）与 Settings（齿轮），图标 24px 描边、标签 12px（Caption1），未选中 `--text-muted`、选中 `--accent-ink`。不给每个 tab 加卡片底或边框（Android 胶囊除外）。
+- **iOS**：原生 `UITabBar`（iOS 26+ 为系统 Liquid Glass，系统着色由 `nativeChrome.ts` 传入的 `dark` 与 `accent` 驱动）；Web `.tabbar` 通过 `html.keel-native-tabs-visible` 隐藏，桥缺失时回退 Web tab 栏。
+- **Android（窄屏 <900px）**：Web 自绘悬浮玻璃胶囊——`.tabbar` 透明、去顶边；`.tablist` 宽 `min(280px, 100%)`、`padding: 4px`、`gap: 2px`、`border-radius: 999px`、`backdrop-filter: blur(20px) saturate(1.5)`、`1px solid var(--tabbar-glass-border)`、背景 `--tabbar-glass-bg`、阴影 `0 8px 24px var(--shadow)`；`.tab` `min-height: 48px`、`padding: 4px 8px`、`gap: 2px`、选中为 `--tabbar-selected-bg` 胶囊 + `--accent-ink` + 600；徽标 16px 高并带 `2px var(--tabbar-glass-bg)` 玻璃环。
+- **桌面（≥900px）**：220px 左侧栏，`padding: 18px 12px`，右分隔线；顶部品牌名（600）→ 全宽 New chat 主按钮（`--accent` 底、`--on-accent` 字 17px 600、44px 高、6px 圆角）→ 两个 tab（横向排列、44px 高、15px 标签、选中 `--surface-2` 底）→ 底部地址（12px muted，自动换行）。
+- **未读徽标**：数字徽标压在 Chats 图标右上角，`--accent` 实底 + `--on-accent` 字，最小 16px 高，99+ 封顶；`aria-label` 本地化（`Chats, N unread` / `聊天，N 条未读`），徽标容器 `aria-hidden`。
+
+### 6.3 按钮
+
+| 类型 | 类 | 外观 |
+|---|---|---|
+| 主按钮 | `.primary` | 全宽 / `padding: 13px 16px` / 6px 圆角 / `--accent` 底 / `--on-accent` 字 / 17px 600 / `min-height: 44px`（Android 48px）；禁用时 `--surface-2` 底 + `--text-muted` 字 + `pointer-events: none` |
+| 危险确认主按钮 | `.primary.account-confirm-danger` | `--danger` 底 + `--on-danger` 字 |
+| 次按钮 | `.secondary` | 全宽 / `padding: 12px 16px` / 6px 圆角 / `1px solid var(--border-control)` / 透明底 / `--text` / 17px |
+| 文本按钮 | `.ghost` | 行内、`--text-muted` 17px、最小 44×44；用于取消、关闭、文字入口 |
+| 图标按钮 | `.icon-btn` / `.header-cta` | 透明底（`.icon-btn` 默认 `--surface` 底 + 细边；导航栏内无边框）、`--text` 图标；见 §5.5 命中区 |
+| 圆钮 | `.send` | 44×44 圆、`--accent` 底、`--on-accent` 字、20px；禁用为 `--surface-2` + `--text-muted` |
+
+- 一屏只放一个主按钮（通常放底部）；破坏性操作必须在对话框内二次确认，默认焦点在取消。
+- 标准操作按钮统一 6px 圆角：`.primary`、`.secondary` 与桌面侧栏 `.tabbar-new`；图标按钮保持 10px，圆形按钮（`.send`、composer 加号/麦克风）保持 999px，卡片/列表容器不受影响。
+- 锁定页解锁按钮（含生物识别主按钮）直接复用全局 `.primary`（6px 圆角、`--accent` 底、17px 600、最小 44px / Android 48px），无锁定页专用按钮覆盖。
+- 按钮 disabled 统一：`opacity: 0.45`（或语义禁用色）+ `cursor: not-allowed` + 不可点；不要用 hover 区分。
+
+### 6.4 输入
+
+- 通用 `input` / `textarea`：**无边框**（`border: 0`）、**6px 圆角**、`--input-bg` 底（浅色 `#EDEEEF`、深色 `rgba(233,244,242,0.055)`）、`padding: 12px 14px`、16px 字；聚焦时显示 `box-shadow: 0 0 0 1px var(--focus-ring) inset`；`textarea` `min-height: 96px`、`resize: none`。
+- `.profile-input`（昵称编辑）沿用同一规则：无边框、6px 圆角、`--input-bg-strong` 底（浅色同为 `#EDEEEF`）、聚焦内嵌 1px `--focus-ring`。
+- 字段容器 `.field`：标签 13px `--text-muted`，纵向 `gap: 6px`，`margin-bottom: 12px`。
+- 复选框/单选框保留原生尺寸与外观，`accent-color: var(--accent)`。
+- 地址、密钥、URL 等允许选中与长按复制（四类选择例外）；其余界面禁止选中。
+- 锁定页输入框复用全局无边框 / 6px / `--input-bg` 基础样式，仅叠加锁定页覆盖：`48px` 高、`padding: 0 16px`、文字与占位居中、占位 16px `--lock-placeholder`、聚焦内嵌 1px `--lock-focus-ring` 环。
+- 例外：聊天 composer 外层 `.composer-pill` 仍是 24px 圆角 + `1px solid var(--control-border)` 的胶囊容器，内部 `.composer-input` 透明无边框；其底色跟随 `--input-bg`（浅色 `#EDEEEF`）。
+
+### 6.5 卡片与列表行
+
+- 设置分组 `.settings-card`：`1px solid var(--line)`、14px 圆角、`--surface` 底、`overflow: hidden`、`margin-bottom: 18px`；分组标题在卡外。
+- 设置行 `.settings-row`：左右 `16px`、上下 `16px`、`gap: 14px`、行间 `border-bottom: 1px solid var(--line)`（最后一行无）；主标签 17px 600，右侧值 17px `--text-muted`（最长 150px 单行省略），可进入行在右侧显示 `--accent-ink` 的 chevron（20px）。
+- 危险行 `.settings-row.danger`：标签与 chevron 用 `--danger`，值仍保持 muted。
+- 会员值/日期用 `--warn-ink`（600）；普通值不能染成强调色。
+- 会话列表行 `.convo`：`padding: 14px 16px`、`gap: 12px`、行高约 76px，主区 `.convo-main` 间距 1px；头像 `.avatar` 48px 圆形无描边；右侧时间 `.convo-meta .tiny` 12px 等宽数字，颜色与锁定页副标题一致（`--lock-subtitle`：深色 `var(--text-muted)`、浅色 `#767A82`）；`.chats-list` 用 `margin-top: -16px` 抵消滚动区内边距，首行与后续行等高并紧贴页头/原生导航栏；行分隔线用 `.convo::after` 绝对定位（`left: 76px` = 16px 内边距 + 48px 头像 + 12px gap，`right: 0`，`height: 1px`，`--convo-separator`；浅色 `#F1F1F2`，深色沿用 `--line`），起点与 `.convo-name-text` 左缘对齐；左滑动作面板与确认弹层遵循 `ui.md` §2.11 与 `chats-swipe-actions-*` 文档。
+- 资料/联系人卡片使用 14–15px 圆角 + 细边 + `--surface`，与设置卡同语言。
+
+### 6.6 弹层：sheet 与 dialog
+
+| 类型 | 规格 |
+|---|---|
+| 底部 sheet `.sheet` | 挂 `.sheet-wrap`（`position: fixed; inset: 0; z-index: 30`，`--scrim` 遮罩，底对齐）；`border-radius: 20px 20px 0 0`、`--sheet-bg`、`border-top: 1px solid var(--border-control)`、`max-height: 82%`、`padding: 16px 16px calc(22px + var(--keel-safe-bottom))`；标题 20px / 600；带拖拽柄的行 `.sheet-handle` |
+| 居中对话框 `.dialog` | 挂 `.dialog-wrap`（`position: fixed; inset: 0; z-index: 31`，`--scrim-dialog`，居中，`padding: 24px`）；`border: 1px solid var(--border-control)`、16px 圆角、`--dialog-bg`、`padding: 18px`、`gap: 12px`、`max-height: calc(100dvh - 48px)`；标题 20px / 600，正文 13px muted、行高 1.55；按钮纵向排列、`gap: 8px`，主/次按钮 `min-height: 48px`（iOS 44px）；确认类对话框 `max-width: 320px / 360px` |
+| 动作面板 `.sheet.sheet-dock` | 复用底部 sheet 视觉；`.dock-group-card` 卡片 + `.dock-row` / `.dock-option` 行；危险项 `.dock-row.danger` 用危险色；带 `--keel-safe-bottom` 底部内边距 |
+
+- 任何弹层必须挂到页面/视口的顶层，不能被 tab 栏覆盖仍可点；焦点管理用 `dialogFocus.ts`，返回/返回键顺序为「对话框 → 子页 → 根 tab → 退出」。
+- 模态遮罩不可透点，点击遮罩关闭规则按交互文档执行；破坏性确认默认焦点在取消。
+
+### 6.7 聊天页
+
+- **消息行与气泡**：外层 `.msg-row`（`max-width: 78%`、`display: flex; flex-direction: column`）负责左右对齐与连续消息间距 `.msg-row.grouped { margin-top: -8px }`；气泡 `.msg` 占满行宽上限、`padding: 10px 12px 8px`、16px 圆角、17px / 1.45、气泡内 `gap: 0`，尾部角 6px（自己的右下、对方左下）；文本/图片/语音与发件箱气泡共用。
+  - 对方 `.msg.them`：`--msg-them-bg` 底（深色 `--surface-2`、浅色 `#EDEEEF`），无边框。
+  - 自己 `.msg.me`：`--msg-me-bg` 底（深色与浅色均为 `#54EFD1`），文字与语音控件用 `--on-accent`（深色海军蓝），无边框。
+  - 系统行 `.msg.system`：居中、13px、`--text-faint`、透明无边框、不可交互，时间留在行内 `.foot`。
+- **气泡外时间 `.msg-meta`**：在气泡下方、气泡外部显示时间（自己的气泡后附带 `.msg-status` 送达/失败状态），11px、`--text-muted`、`gap: 4px`、`margin-top: 4px`、时间 `.msg-time` 不换行；对方行 `.msg-row.them .msg-meta` 左对齐（气泡左下角），自己行右对齐（气泡右下角）。失败消息的 Retry 按钮位于 `.msg-meta` 之后。
+- **消息状态 `.msg-status`**：14×14 图标（`MessageStatusIcon`，16 viewBox，stroke 1.75）+ 可选文字；`sending` 旋转、`sent` 单勾、`delivered` 双勾、`failed` 用 `--msg-status-failed-ink`（600）、`expired` 用 `--msg-status-expired-ink`；`wrap` 版最大宽度 `min(190px, calc(100% - 34px))`。
+- **系统提示条 `.notice`**：`margin: 8px 16px 0`、`padding: 8px 10px`、10px 圆角、`--surface` 底、13px muted；`.pending` 用 `--accent-dim` 底 + `--accent-ink`。
+- **连接横幅 `.connection-banner`**：固定红色一行，`min-height: 52px`、`padding: 10px 16px`、`--danger-bg` 底、`--danger-border` 下边、`--danger-ink` 字 17px 600；armed 态用 `--danger-bg-armed`；无按钮/倒计时/动画（spinner 除外）。
+  - **位置**：iOS 原生导航栏可见时位于原生页头下方（`.keel-app` 预留 `--keel-native-nav-h`）；Android、桌面与 iOS 回退等 Web 页头平台由 `html:not(.keel-native-nav-visible)` 规则把横幅绝对定位在页头正下方——`.chats-head` / `.settings-head` 下 57px（56px + 1px 边），`.chat-head` 下 53px（52px + 1px 边），`.content > .chats-head` 下 73px（内容区内 16px 缩进），`z-index: 6` 高于 `.tab-overlay`（5）避免聊天/新建等覆盖层挡住横幅。页头同时增加横幅高度（52px）的底部内边距让位（`.chat-head` 为 `calc(7px + 52px)`），内容从横幅下方开始，不遮挡。
+- **composer**：`padding: 10px 12px`、上分隔线；输入胶囊 `border-radius: 24px`、`--input-bg`（浅色 `#EDEEEF`）、`1px solid var(--control-border)`、聚焦 `--focus-ring`；输入区 16px、`min-height: 44px`、`max-height: 132px`，且 `.composer-input:focus` 不带内嵌 `box-shadow`/`outline`，聚焦时只保留胶囊边框变化；加号/麦克风 38px（胶囊内麦克风 44px），发送 44px 圆 `--accent`；录音态 `.rec-panel` 16px 圆角、`--accent-dim` 底、`--accent-border-strong` 边。
+- **新消息提示 `.new-messages`**：胶囊、`min-height: 44px`、`--surface-2` 底、`--accent-ink` 字 13px、`0 4px 14px var(--shadow)`。
+- **Quiet Dock / 附件菜单 / 消息操作**：沿用底部 sheet 与 `.dock-*` 组件；具体交互见 `ui.md` §2.15 与 `prototype.md` §4.9。
+
+### 6.8 空状态、提示与徽标
+
+- 空状态：居中，主标题 17px 600、说明 17px、操作区 `.empty-actions` 宽 `max-width: 260px`、纵向 `gap: 10px`；按钮 `.empty-cta` 用 `.primary`/`.secondary`。Chats 空态只给 New chat，不放地址/二维码。
+- 顶部通知条 `.network-notice`：`--surface-2` 底、`--line-strong` 下边、13px muted；与连接横幅同样位于 Web 页头下方，页头预留 61px 底部内边距（44px 按钮 + 16px 内边距 + 1px 边）。
+- Toast / inline 反馈：导出页 `.export-toast` 用 `--accent-dim` 底 + `--accent-border`（失败用危险 token）；错误文案 `--danger-ink`，成功/进行文案 `--accent-ink`。
+- 徽标 `.badge`：胶囊、11px 600 大写、`--line-strong` 边 + `--surface-2` 或透明底；`.badge.signal` 用 `--accent-ink` 描边文字；`.badge.pending` 用 `--accent-dim`；`.badge.expired` 用 muted。
+- 开关 `.switch`：44×26 轨、18px 滑块、`--surface-2` 底；开启时 `--accent` 填充 + `--accent-ink` 边、滑块 `--on-accent` 且平移 18px；过渡 180ms。
+- 分段/选项 `.choice`、`.auto-lock-option`、`.appearance-option`：选中时 `--accent-ink` 描边/文字 + `--accent-dim` 底（或加粗），未选中 `--text-muted`。
+
+### 6.9 锁定页（LockScreen）
+
+- 布局：`.lock-screen` 满高网格三行（上弹性 / 表单 / 下弹性），左右 `24px`，居中；背景 `--bg` + `::before` 两层径向渐变环境光（`--lock-glow-1` / `--lock-glow-2`，`filter: blur(56px)`）。
+- 图标：`locked-icon@2x/@3x.png`，视觉 `55×92px`，`margin-bottom: 26px`，`filter: var(--lock-icon-filter)`（深色反白、浅色原色）。
+- 文案：标题 22px / 700 / `letter-spacing: -0.01em`（zh-Hans：`Keel已被锁定`）；副标题 17px、`--lock-subtitle`（`输入密码以继续`）；输入框占位 `请输入密码`。
+- 表单：宽 `min(302px, 100%)`、`gap: 14px`；**输入框复用全局无边框 / 6px 圆角 / `--input-bg` 填充样式**（浅色 `#EDEEEF`、深色 `rgba(233,244,242,0.055)`），仅叠加锁定页覆盖：48px 高、`padding: 0 16px`、16px 字、文字与占位居中（占位 16px `--lock-placeholder`）、聚焦内嵌 1px `--lock-focus-ring` 环；**解锁按钮直接复用全局 `.primary`**（6px 圆角、`--accent` 底、`--on-accent` 字、17px 600、`min-height: 44px`，Android 48px），无 `.lock-main .primary` 专用覆盖。
+- 键盘打开：`.lock-screen` 改为 `grid-template-rows: auto auto minmax(0, 1fr)` 且 `overflow-y: auto`，头部靠上不被裁切。
+- 锁定页是**跟随主题**的表面（`systemBars.ts` 中 `lock` 为 `theme` 层，防御层 120），不是固定暗面；`FLAG_SECURE` 保护与视觉无关。
+- 守卫测试：`lockScreenLayout.test.ts` 锁定图标 55×92、标题 22px、表单宽 302px、输入框复用全局无边框 6px 填充样式并叠加锁定页覆盖、解锁按钮为全局 `.primary`（6px 圆角）、键盘布局与中文文案。
+
+### 6.10 会员页（Brass 范围）
+
+- 仅会员/付费场景使用 Brass token：`--warn`、`--warn-ink`、`--warn-dim`。
+- `.membership-card`：14px 圆角、`--line` 边、`--surface` 底、`padding: 15px`；`.plus` 用 `--warn-ink` 边 + `--warn-dim` 底；`.membership-title` 28px 700；`.membership-badge` 11px 600 大写、胶囊、`letter-spacing: 0.06–0.08em`；`.membership-badge.plus` 用 `--warn-ink` + `--warn-dim`。
+- 方案卡 `.plan-card`、价格与推荐标签同样使用 warn token；其他页面不得借用 Brass 做装饰。
+- 具体状态与文案口径见 `ui.md` §6.3、`membership-v4-handoff-20261221.md` 与各高保真文档；页面结构由 `MembershipPage.tsx` / `MembershipPaywall.tsx` 承载。
+
+### 6.11 会话结束页（SessionEndedScreen）
+
+- `.ended-screen`：`padding: 44px 24px calc(34px + var(--keel-safe-bottom))`、`--bg` 底；品牌行 `.ended-brand`（17px 600）；`h1` 28px / 700 / 行高 1.25 / `letter-spacing: -0.01em`；正文 17px / 1.6、`--text-body`、`max-width: 34em`；进度卡/错误卡 12px 圆角、`--surface` 底、`--line` 边；主操作固定在底部纵向排列。
+
+---
+
+## 7. 图标与品牌资产
+
+### 7.1 界面图标
+
+- 一律内联 SVG，不引入图标字体或外部图标库。
+- 默认规格：`viewBox="0 0 24 24"`、`fill="none"`、`stroke="currentColor"`、`stroke-width="1.8"`、`stroke-linecap="round"`、`stroke-linejoin="round"`；颜色由父级 `color` 控制（强调色用 `--accent-ink`，普通用 `--text` / `--text-muted`，危险用 `--danger`）。
+- `aria-hidden="true"`、`focusable="false"`；图标按钮必须由外层按钮提供本地化 `aria-label`。
+- tab 图标 24px、描边 1.8；消息状态图标 `MessageStatusIcon.tsx` 为 16 viewBox、显示 14×14、描边 1.75；New chat 图标 `NewChatIcon.tsx` 是品牌填充式气泡加号，使用 `fill="currentColor"`，不要改回线性图标。
+- 图标语义保持线性风格统一，不混用实心与线性（品牌填充图标 New chat 是唯一约定例外）。
+
+### 7.2 品牌 Logo 与启动图标
+
+- 规则、尺寸、禁止项、几何参数与导出清单见 [brand.md](brand.md) §2–§6。要点：
+  - 唯一源文件是 `design/logo/*.svg`；改主标只改 SVG，再用既有导出流程重导出 PNG/ICO/ICNS，不要直接改 PNG。
+  - 主标**不加**渐变、阴影、描边或其它颜色；青色只用于 chevron；字标是自定义路径，不用界面字体重排。
+  - 最小尺寸 24px（16px 仅 favicon）；四周留白至少一个竖条宽度（1024 母版约 143px）。
+  - Android：传统 `ic_launcher` / `ic_launcher_round` 覆盖 mdpi 48 / hdpi 72 / xhdpi 96 / xxhdpi 144 / xxxhdpi 192；自适应前景/背景/单色层源图 1080，按密度导出 108 / 162 / 216 / 324 / 432；前景 glyph 在 66dp 安全圆内，缩放 0.7663；单色层供 Android 13+ 主题图标。
+  - iOS：1024×1024 满幅不预切圆角；macOS：1024 圆角方、四周 80px 留白；Windows：ICO 16–256。
+- 守卫测试：`packages/ui/test/androidLauncherIcons.test.ts`（Android 各密度图标与自适应层）、`packages/ui/test/avatar*.test.ts`（头像资源）等。
+- 启动页背景色跟随系统：iOS `LaunchBackground.colorset`（Any `#FFFFFF` / Dark `#0B1220`）；Android `values/colors.xml` 与 `values-night/colors.xml`；图标底色固定 `#0B1220`。
+
+---
+
+## 8. 主题与原生系统栏
+
+### 8.1 主题偏好与生效
+
+- 三态：`system`（默认）/ `light` / `dark`；设置入口「设置 → 通用 → 外观」，文案 `System / Light / Dark`、`跟随系统 / 浅色 / 深色`。
+- 存储：`localStorage` 键 `keel.theme.v1`（本地设备，不同步账号/服务端；登出、删除账号、清理缓存后回退 `system`）。
+- 解析与写入：`theme.ts` 把有效主题写到 `<html data-theme="light|dark">`；`system` 时监听 `matchMedia("(prefers-color-scheme: light)")`，手动选择后解绑系统监听。
+- CSS 结构：
+  1. `:root` 定义深色（默认），带 `color-scheme: dark`；
+  2. `:root[data-theme="light"]` 覆盖浅色 token，带 `color-scheme: light`；
+  3. `@media (prefers-color-scheme: light) { :root[data-appearance="on"]:not([data-theme]) { … } }` 首帧兜底；`data-appearance="on"` 由 `initTheme()` 写入（正常路径），兜底块 token 与浅色块逐项一致（不含 `color-scheme`）。
+- 首帧防闪烁：`packages/ui/index.html`、`client/ios/index.html`、`client/android/index.html` 头部各有一段同步内联脚本，在样式绘制前读 `keel.theme.v1` 与 `prefers-color-scheme: light`，写入 `data-appearance` 与 `data-theme`。三处脚本必须与 `settingsSections.ts` 的 `APPEARANCE_SETTING_ENABLED`、Android `values/bools.xml` 的 `keel_appearance_enabled` 同步（`themeBootstrap.test.ts` 跨壳断言）。
+- 关闭分支 `forceDarkAppearance()` 只作防御与单测注入，不是正常路径。
+- 原生启动首帧跟随系统（Android DayNight、iOS `LaunchBackground`），随后 Web 首帧按存储偏好切换。
+
+### 8.2 系统栏与固定暗面同步
+
+- `packages/ui/src/systemBars.ts` 汇总当前主题与已注册表面，取最高层决定系统栏 `{ dark }`：
+  - `viewer`：`fixed-dark`，层 60；
+  - `scan`：`fixed-dark`，层 32；
+  - `lock`：`theme`，层 120（仅防御，锁定页本身跟随主题）。
+- 下发通道：共享 UI → `platform.setSystemBars({ dark })`。
+  - Android：`KeelSystemBars.kt` 根据 `dark` 画 `#0B1220`（浅色图标）或 `#FFFFFF`（深色图标）系统栏与窗口背景；`MainActivity.kt` 读取 `R.color.keel_navy` / `R.color.keel_light_background`；`values/colors.xml` 与 `values-night/colors.xml` 控制启动首帧。
+  - iOS：`ThemeBridge.mm` / `theme.rs` 经 WKWebView script message `keelSystemBars` 更新状态栏与窗口底色；`NativeChromeBridge.mm` 用 `dark` 切换原生导航栏/tab 的 `overrideUserInterfaceStyle`，用 `accent` 设置 `tintColor`，Scanner 预览期间保留扫描层自管。
+- 新增“固定暗面”页面时必须：在 `systemBars.ts` 注册一个 `fixed-dark` 表面并给层级；CSS 规则以固定 token 命名（`.viewer*` / `.scan-*` 等）；在 `contrast.test.ts` 的固定面清单中同步。
+
+### 8.3 对比度要求
+
+- 文字对背景 ≥ 4.5:1（WCAG AA）；UI 控件/边界 ≥ 3:1。
+- 浅色主题关键值：`--text #0B1220`、`--text-muted #52616B`、`--text-faint #5F6E78`、`--accent-ink #0B6E66`、`--warn-ink #8A5A0B`、`--danger #B42318`、`--border-control #7A8791`（对白底 3.68:1）、`--focus-ring #0B6E66`。
+- 固定深色面各自在其暗底上满足对比度（`contrast.test.ts` 单独断言）。
+- `contrast.test.ts` 强制：深色 legacy token 定义不变、浅色 token 与批准值一致、兜底块与浅色块一致、非固定面规则无硬编码色/legacy token、`packages/ui/src` 硬编码色白名单只允许 `devMediaAdapter.ts`。
+
+---
+
+## 9. 平台差异清单
+
+| 项目 | iOS | Android | 桌面（≥900px） |
+|---|---|---|---|
+| 标记类 | `keel-native-nav-visible`、`keel-native-tabs-visible`（由 `NativeChromeBridge.mm` 写入） | `keel-platform-android`（`KeelApp.tsx` 按 `platform.kind` 写入） | — |
+| 顶部导航 | 原生 `UINavigationBar`（标题/副标题/左右按钮由 `nativeChrome.ts` 发送；聊天页用自定义 `titleView` 显示头像 + 昵称 + 短地址并左对齐，其余页居中）；原生可见时隐藏 Web 页头 | Web 页头（`.chats-head` / `.settings-head` / `.chat-head`） | Web 页头 |
+| 底部导航 | 原生 `UITabBar`（iOS 26+ Liquid Glass；`tintColor` 取 `accent`）；桥缺失回退 Web tab 栏 | Web 悬浮玻璃胶囊（280px 居中，`backdrop-filter: blur(20px) saturate(1.5)`） | 220px 左侧栏 + New chat 主按钮 + 底部地址 |
+| 触控最小高度 | ≥44px（全局按钮、输入框、锁定页按钮）；锁定页输入框 48px；整页主操作、导出复制与 tab 为 48px | ≥48dp（`html.keel-platform-android` 规则统一加） | ≥44px |
+| 系统栏 / 窗口底 | `ThemeBridge.mm`：状态栏图标明暗 + 窗口底色（`#FFFFFF` / `#0B1220`） | `KeelSystemBars.kt`：系统栏底色 + 图标明暗 + WebView 首帧底 | 跟随页面主题 |
+| 启动首帧背景 | `LaunchBackground.colorset` Any `#FFFFFF` / Dark `#0B1220` | `values/colors.xml` 与 `values-night/colors.xml` + DayNight 主题 | — |
+| 返回手势 | 左缘右滑返回（D36，仅限会话详情/新建会话/设置子页；壳侧 `UIPanGestureRecognizer` 触发共享 `backRouter`） | 系统返回键/手势走共享 `backRouter` | 点击返回 / 键盘返回 |
+| 安全区 | Web 读 `env(safe-area-inset-*)` + 壳注入的 `--keel-native-*` 内边距 | `--keel-safe-bottom` 含 `--keel-nav-safe-bottom`（三键导航） | 无 |
+| 键盘 | 壳调整 WebView/视觉视口，Web 加 `html.keel-keyboard-open` | `interactive-widget=resizes-content` + `html.keel-keyboard-open` | — |
+| 原生桥缺失 | 回退到完整 Web 页头 + Web tab 栏（不出现空白或双栏） | 不适用 | — |
+
+约束：
+
+- 平台差异只允许出现在：`styles.css` 中以 `html.keel-platform-android` / `html.keel-native-*` 开头的规则、组件里的 `platform.kind` 能力判断、以及各端壳自身代码。**不要把整个页面复制成 iOS/Android 两份**。
+- 新增任何依赖平台的样式，先判断能否用语义 token / 共享布局解决；确有平台差异时，Android 的 48dp 规则写在 `html.keel-platform-android` 下，iOS 原生导航让位写在 `html.keel-native-nav-visible` 下，并补对应守卫测试（`androidTabBar.test.ts`、`nativeChrome.test.ts`、`layoutRedesign.test.ts` 等）。
+
+---
+
+## 10. 修改指南（改哪里、怎么改）
+
+### 10.1 改颜色 / 新增 token
+
+1. 在 `styles.css` 的 `:root` 加深色值；在 `:root[data-theme="light"]` 加浅色值；在 `@media (prefers-color-scheme: light)` 的 `:root[data-appearance="on"]:not([data-theme])` 块里加完全相同的一行浅色值。
+2. 如果 token 属于固定暗面（`--qr-*` / `--viewer-*` / `--scan-*`），只加在 `:root`。
+3. 在 `contrast.test.ts` 中同步期望值表（深色 `LEGACY_DARK_TOKENS` 之外的 `LIGHT_SEMANTIC_TOKENS`、`FIXED_TOKENS` 等）与 AA 断言。
+4. 用语义 token 替换调用点，不要用 legacy token（`--navy` / `--signal` / `--brass` 等）。`focus-ring` 与文字色在浅色下逐项核对对比度。
+5. 跑 `node --test test/contrast.test.ts test/themeBootstrap.test.ts test/theme.test.ts`。
+
+### 10.2 改某个页面的样式
+
+1. 先确认它是共享 UI 还是平台专用：`packages/ui/src` 默认两端共享；只有 `client/ios/.../Sources`、`client/android/.../java` 与相关资源是平台专属。
+2. 在 `styles.css`（或 `membership.css` / `sessionEnded.css`）里改对应规则；优先用已有语义 token、圆角阶梯、间距档位。
+3. 同步检查浅色/深色：新增的 `:root[data-theme="light"] ...` 特例只在需要非颜色线索时使用（如 tab 选中加粗、自己气泡加强边框），不要写死色值。
+4. 同步 i18n：`packages/ui/src/i18n.ts` 的 `en` 与 `zh-Hans` 都要有对应 key。
+5. 补/改守卫测试：布局类改 `layoutRedesign.test.ts`、锁定页改 `lockScreenLayout.test.ts`、Android tab 改 `androidTabBar.test.ts`、图标改对应测试。
+6. 若改动涉及 iOS 原生导航栏/原生 tab（标题、按钮、颜色、显隐），同步 `nativeChrome.ts` 与 `NativeChromeBridge.mm`；若涉及系统栏颜色/明暗，同步 `systemBars.ts`、Android `KeelSystemBars.kt` 与 iOS `ThemeBridge.mm`。
+7. 目视验收：浅色 + 深色各一遍；涉及 Android 时装到模拟器/真机看实际渲染（注意锁定页/首启未初始化状态有 `FLAG_SECURE`，`adb screencap` 会是全黑，需用 CDP `Page.captureScreenshot` 或界面内截图验证）。
+
+### 10.3 新增页面 / 组件检查清单
+
+- [ ] 颜色全部用语义 token，浅/深色都通过对比度要求
+- [ ] 字体走界面字体栈；输入控件 16px；标题层级使用 4.2 阶梯
+- [ ] 可点目标 iOS/桌面 ≥44px、Android ≥48dp（用 `::after` 扩命中区）
+- [ ] 有焦点样式（`:focus-visible` 2px `--focus-ring`）与禁用态
+- [ ] 尊重 `prefers-reduced-motion`
+- [ ] 适配 `--keel-safe-bottom` 与 `html.keel-keyboard-open`
+- [ ] 文案同时补 `en` / `zh-Hans`
+- [ ] 图标为内联 SVG，`currentColor`，带 `aria-hidden` / 按钮 `aria-label`
+- [ ] 固定暗面（扫码/查看器/二维码）复用固定 token，不改语义 token
+- [ ] 需要平台差异时只走 §9 的两个入口，不复制页面
+- [ ] 新增测试或更新对应守卫测试；跑完 §12 的命令
+
+### 10.4 改品牌图标 / 启动图标
+
+1. 改 `design/logo/*.svg`（母版见 `brand.md` §2、§4），按 `design/logo/export/` 现有目录结构重导出各平台产物。
+2. iOS：更新 `client/ios/src-tauri/icons/ios/` 全套尺寸；Android：更新 5 密度传统图标 + 5 密度 foreground/background/monochrome，保持 `mipmap-anydpi-v26` XML 引用不变；Web favicon、macOS `.icns`、Windows `.ico` 同步导出。
+3. 跑 `node --test test/androidLauncherIcons.test.ts` 与 `brand.md` 里的几何/比例核对项；更新 `brand.md` 中记录的母版版本或日期。
+
+---
+
+## 11. 守卫测试清单
+
+| 测试 | 守护内容 |
+|---|---|
+| `packages/ui/test/contrast.test.ts` | 深色 legacy token 不变；浅色 token 与批准值一致；首帧兜底块与浅色块一致；非固定规则只用语义 token 且无硬编码色；固定暗面 token 不翻转且满足 AA；`packages/ui/src` 硬编码色白名单 |
+| `packages/ui/test/theme.test.ts` | `system/light/dark` 偏好解析、`data-theme` 写入、存储异常回退 |
+| `packages/ui/test/themeBootstrap.test.ts` | 三处 HTML 首帧脚本一致；`APPEARANCE_SETTING_ENABLED` / `keel_appearance_enabled` / iOS 静态项同步；关闭分支钉深色 |
+| `packages/ui/test/systemBars.test.ts` | 主题与固定暗面层合成系统栏 `{ dark }` 的优先级 |
+| `packages/ui/test/lockScreenLayout.test.ts` | 锁定页图标 55×92、标题 22px、表单 302px、输入框复用全局无边框 6px 填充样式并叠加锁定页覆盖、解锁按钮为全局 `.primary`（6px 圆角）、键盘布局、中文文案 |
+| `packages/ui/test/globalControlsStyle.test.ts` | 全局输入框/文本域无边框、6px 圆角、浅色 `#EDEEEF` 底与聚焦内嵌环；`.profile-input` 同规则；`.primary` / `.secondary` / 桌面 `.tabbar-new` 6px 圆角 |
+| `packages/ui/test/layoutRedesign.test.ts` | 2 tab 布局、页头无返回/标题居中、44px 命中区与 130% 字号、浅色栏背景纯白、桌面侧栏 220px、设置分组与字号/行高、返回顺序 |
+| `packages/ui/test/androidTabBar.test.ts` | Android 悬浮胶囊的隔离、毛玻璃 token、48dp、徽标、对比度、安全区与键盘隐藏、窄屏/横屏适配 |
+| `packages/ui/test/androidLauncherIcons.test.ts` | Android 各密度 launcher / 自适应 / 单色图标 |
+| `packages/ui/test/messageStatusIcon.test.ts` | 消息状态图标形状、颜色与无障碍属性 |
+| `packages/ui/test/nativeChrome.test.ts`、`nativeTouch.test.ts`、`safeAreaBottom.test.ts`、`viewport.test.ts` | 原生导航状态推导、触摸/长按策略、底部安全区单一变量与视口处理 |
+| `packages/ui/test/settingsIa.test.ts`、`settingsDocs.test.ts`、`settingsDisappearing.test.ts` 等 | 设置页信息架构与外观入口 |
+| `packages/ui/test/contactPage.test.ts`、`chatsEdgeStates.test.ts`、`chatsSwipeActions.test.ts`、`chatQuietDock*.test.ts`、`membershipPresentation.test.ts` 等 | 各页面布局/文案/状态与样式语义 |
+
+> 新增 `packages/ui/src` 中的 CSS 文件或样式规则时，请确认它是否被 `contrast.test.ts` 扫描范围覆盖（当前扫描 `styles.css` 与 `membership.css`）；未覆盖的文件也仍受硬编码色白名单统计。
+
+---
+
+## 12. 常用验证命令
+
+在仓库根或 `packages/ui` 下执行（测试由主 PM 统一跑，平台验收用对应脚本）：
+
+```bash
+cd packages/ui && npm run typecheck
+```
+
+```bash
+cd packages/ui && npm test
+```
+
+定向跑样式守卫（改动较小时先用这套）：
+
+```bash
+cd packages/ui && node --test test/contrast.test.ts test/globalControlsStyle.test.ts test/themeBootstrap.test.ts test/lockScreenLayout.test.ts test/layoutRedesign.test.ts test/androidTabBar.test.ts test/systemBars.test.ts test/nativeChrome.test.ts test/safeAreaBottom.test.ts
+```
+
+Android 实机/模拟器验收（设备 serial 写入 `KEEL_SERIAL`，脚本入口在 `client/android/scripts/acceptance/`）：
+
+```bash
+cd client/android/scripts/acceptance && KEEL_SERIAL=emulator-5554 ./run.sh 01
+```
+
+---
+
+## 13. 已知偏差与待决事项
+
+1. **Inter 字体**：[brand.md](brand.md) §3.1 规划自托管 Inter WOFF2；当前 `packages/ui` 没有字体文件或 `@font-face`，实现仍为系统字体栈（§4.1）。后续如引入 Inter，需同时更新 `styles.css`、打包配置、CSP/资源校验与本文章节。
+2. **浅色背景值**：`light-theme-proposal-20261218.md` 的原始提案 `--bg: #F4F8F7` 已被 2026-12-23 的纯白方案取代（`--bg` / `--bar-bg` = `#FFFFFF`，`ui.md` §2.16 已同步）；以本文与 `styles.css` 为准。
+3. **Legacy token**：`--navy`、`--ice`、`--signal`、`--signal-dim`、`--muted`、`--muted-2`、`--card`、`--card-2`、`--brass`、`--brass-dim`、`--conn-*` 仍保留在 `:root` 供历史测试/对照，但当前样式规则 0 引用，新代码禁止使用。
+4. **品牌 Deep Teal 与 UI `--accent-ink`**：品牌浅色版 Logo 用 `#0D9488`；浅色 UI 文字强调用 `#0B6E66`（AA 对比度需要），不要合并成一个值。
+5. **启动页/加载态/空状态的辅助图形**仍在 `brand.md` §7 待定；定稿后在本文章节与对应组件补规格。
+6. **文档分工**：`ui.md` 顶部有大量按日期叠加的口径覆盖块，容易与视觉细节混淆；视觉问题一律先看本文与代码，交互流程看 `ui.md` 最新生效段。
+
+---
+
+## 14. 变更记录
+
+| 日期 | 版本 | 变更 | 涉及文件 |
+|---|---|---|---|
+| 2026-12-24 | 初版 | 基于当前 `main` 代码整理：语义 token 速查（含浅色纯白与固定暗面）、字体/字号、间距/圆角/触控、组件规范、锁定页、平台差异、主题与系统栏同步、修改流程与守卫测试清单 | 本文；`docs/README.md` 索引 |
+| 2026-12-24 | 修订 | 锁定页专用输入框与按钮样式改为复用全局 `input` / `.primary`：移除 `.lock-main input` / `.lock-main .primary` 覆盖与 `--lock-field-bg`、`--lock-placeholder`、`--lock-focus-ring` 三个 token；更新 `lockScreenLayout.test.ts` 与本文 §3.2、§4.2、§5.2、§5.3、§5.5、§6.3、§6.4、§6.9、§11 | `packages/ui/src/styles.css`、`packages/ui/test/lockScreenLayout.test.ts`、本文 |
+| 2026-12-24 | 修订 2 | 按用户纠正：锁定页输入框恢复专用样式（无边框、浅色底 `#EDEEEF`、48px 高、6px 圆角、居中、内嵌聚焦环，恢复三个 `--lock-*` 控件 token）；解锁按钮保持复用全局 `.primary`；同步测试与本文 §3.2、§5.2、§5.3、§5.5、§6.4、§6.9、§9、§11 | `packages/ui/src/styles.css`、`packages/ui/test/lockScreenLayout.test.ts`、本文 |
+| 2026-12-24 | 修订 3 | 锁定页解锁按钮圆角改为 6px（新增 `.lock-main .primary { border-radius: 6px; }`，其余沿用全局 `.primary`）；同步测试与本文 §3.2、§5.2、§6.3、§6.9、§11 | `packages/ui/src/styles.css`、`packages/ui/test/lockScreenLayout.test.ts`、本文 |
+| 2026-12-24 | 修订 4 | 将锁定页输入框风格提升为全局样式：全局 `input`/`textarea` 与 `.profile-input` 改为无边框、6px 圆角、浅色 `--input-bg`/`--input-bg-strong` = `#EDEEEF`、聚焦内嵌 1px `--focus-ring`；`.primary`、`.secondary`、桌面 `.tabbar-new` 统一 6px 圆角；锁定页输入框复用全局基础样式并保留居中/48px/占位/聚焦覆盖，移除 `.lock-main .primary` 与 `--lock-field-bg`；新增 `globalControlsStyle.test.ts` | `packages/ui/src/styles.css`、`packages/ui/test/contrast.test.ts`、`packages/ui/test/lockScreenLayout.test.ts`、`packages/ui/test/globalControlsStyle.test.ts`、本文 |
+| 2026-12-24 | 修订 5 | 按 iOS 设计规范（系统文本样式）整体上调字号与字重：Body 14→17、Caption1/2 11/10.5→12/11、Footnote 12/12.5→13、Subheadline 13→15、Callout 16（输入控件保留）、Title3 17/18→20/600、Title2 20→22/700、Title1 22/24→28/700、LargeTitle 28→34/700；非规范 `650` 字重全部改为 `600`/`700`；图标字形与导出助记词保持原尺寸；同步更新守卫测试与本文 §2、§4、§5.5、§6、§11 | `packages/ui/src/styles.css`、`packages/ui/src/membership.css`、`packages/ui/src/sessionEnded.css`、`packages/ui/test/*`、本文 |
+| 2026-12-24 | 修订 6 | Web 页头平台（Android / 桌面 / iOS 回退）将连接横幅与 `network-notice` 移到页头下方：横幅绝对定位在 `.chats-head`/`.settings-head`（57px）、`.chat-head`（53px）、`.content > .chats-head`（73px）之下，页头增加底部内边距让位；iOS 原生导航栏路径保持不变；`connection.test.ts` 新增位置守卫 | `packages/ui/src/styles.css`、`packages/ui/test/connection.test.ts`、本文 |
+| 2026-12-24 | 修订 7 | 会话列表：`.chats-list` 增加 `margin-top: -16px`，首行与后续行等高并紧贴页头/原生导航栏；行分隔线由 `.convo` 的 `border-bottom` 改为 `.convo::after` 绝对定位，左起点 68px 与用户名左缘对齐、右侧到行尾；同步更新 `layoutRedesign.test.ts` 与本文 §6.5 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、本文 |
+| 2026-12-24 | 修订 8 | 会话列表行加高与头像调整：`.convo` 内边距 12px→14px（行高约 76px）；`.avatar` 40px→48px 并移除 1px 描边；分隔线新增 `--convo-separator` token（浅色 `#F1F1F2`，深色沿用 `--line`），左起点随头像改为 76px；骨架屏行高同步 76px；同步 `layoutRedesign.test.ts`、`contrast.test.ts` 与本文 §3.2、§6.5 | `packages/ui/src/styles.css`、`packages/ui/src/ChatsScreen.tsx`、`packages/ui/test/layoutRedesign.test.ts`、`packages/ui/test/contrast.test.ts`、本文 |
+| 2026-12-24 | 修订 9 | 会话列表右侧时间颜色改为与锁定页副标题一致（`.convo-meta .tiny` 使用 `--lock-subtitle`：深色 `var(--text-muted)`、浅色 `#767A82`）；同步 `layoutRedesign.test.ts` 与本文 §6.5 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、本文 |
+| 2026-12-24 | 修订 10 | 聊天详情页：composer 输入聚焦不再叠加全局内嵌 `box-shadow` 框；移除自己/对方气泡边框（及浅色自己气泡加强边框规则）；新增 `.msg-row` 外层与气泡外 `.msg-meta` 时间行（对方左下、自己右下），同步 `OutboxBubble`、`ChatScreen`、测试与本文 §6.7 | `packages/ui/src/styles.css`、`packages/ui/src/ChatScreen.tsx`、`packages/ui/src/OutboxBubble.tsx`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/contrast.test.ts`、`packages/ui/test/globalControlsStyle.test.ts`、`packages/ui/test/messageStatusIcon.test.ts`、`packages/ui/test/outbox.test.ts`、本文 |
+| 2026-12-24 | 修订 11 | 聊天气泡背景色改用独立 token：浅色左侧（对方）`--msg-them-bg: #EDEEEF`、右侧（自己）`--msg-me-bg: #54EFD1`；深色保持 `--surface-2` / `--accent-dim`；同步 `contrast.test.ts`、`chatQuietDock.test.ts` 与本文 §3.2、§6.7 | `packages/ui/src/styles.css`、`packages/ui/test/contrast.test.ts`、`packages/ui/test/chatQuietDock.test.ts`、本文 |
+| 2026-12-24 | 修订 12 | 聊天页头：头像+昵称+短地址整块改为紧跟返回键左对齐（取消绝对定位居中，`padding: 7px 16px` 保持 52px+1px 行高）；修复 Android 离线时页头变高：`.connection-banner`/`.network-notice` `z-index` 4→6 高于 `.tab-overlay`（5）使其可见，`chat-head` 底部留白改为 `calc(7px + 52px)` / `calc(7px + 61px)` 与 53px 头高对齐；同步 `layoutRedesign.test.ts`、`connection.test.ts` 与本文 §5、§6.7、§6.6 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、`packages/ui/test/connection.test.ts`、本文 |
+| 2026-12-24 | 修订 13 | iOS 原生导航栏同步聊天页头像与左对齐：`nativeChrome.ts` 在 `nav` 增加 `hasAvatar`/`avatar`（`.chat-avatar img` 经 canvas 转 64×64 PNG data URL，加载完成后重新上报）；`NativeChromeBridge.mm` 新增 `KeelNavTitleView`（32pt 圆头像 + 17pt 600 昵称 + 13pt 等宽短地址）并作为聊天页 `titleView`，左右各预留 60pt 车道实现紧跟返回键左对齐，其他页面清空 `titleView` 保持系统居中；同步 `nativeChrome.test.ts` 与本文 §6.7、§9 | `packages/ui/src/nativeChrome.ts`、`client/ios/src-tauri/gen/apple/Sources/keel-ios/NativeChromeBridge.mm`、`packages/ui/test/nativeChrome.test.ts`、本文 |
+| 2026-12-24 | 修订 14 | 暗色模式右侧（自己）气泡底统一为浅色同款 `--msg-me-bg: #54EFD1`，`.msg.me` 文字与语音播放/进度/时间改用 `--on-accent` 保证对比度；同步 `contrast.test.ts`（深色 `--on-accent`/`--msg-me-bg` = 13.06）与本文 §3.2、§6.7 | `packages/ui/src/styles.css`、`packages/ui/test/contrast.test.ts`、本文 |

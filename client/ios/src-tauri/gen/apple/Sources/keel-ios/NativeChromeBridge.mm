@@ -30,11 +30,14 @@ static const int64_t kKeelChromeSlowRetryDelayMs = 500;
 
 @class KeelChromeController;
 @class KeelChromeOverlayView;
+@class KeelNavTitleView;
 
 static KeelChromeController *gKeelChromeController = nil;
 static KeelChromeOverlayView *gKeelChromeOverlay = nil;
 static UINavigationBar *gKeelNavBar = nil;
 static UINavigationItem *gKeelNavItem = nil;
+static KeelNavTitleView *gKeelNavTitleView = nil;
+static NSString *gKeelNavAvatarData = @"";
 static UITabBar *gKeelTabBar = nil;
 static UITabBarItem *gKeelChatsItem = nil;
 static UITabBarItem *gKeelSettingsItem = nil;
@@ -168,6 +171,24 @@ static NSString *KeelTrimmedString(id value, NSUInteger maxLength) {
     return text;
 }
 
+static UIImage *KeelAvatarImageFromDataURL(NSString *dataURL) {
+    if (dataURL.length == 0) {
+        return nil;
+    }
+    NSRange comma = [dataURL rangeOfString:@","];
+    if (comma.location == NSNotFound || comma.location + 1 >= dataURL.length) {
+        return nil;
+    }
+    NSString *payload = [dataURL substringFromIndex:comma.location + 1];
+    NSData *data = [[NSData alloc]
+        initWithBase64EncodedString:payload
+                            options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    if (data.length == 0) {
+        return nil;
+    }
+    return [UIImage imageWithData:data];
+}
+
 static NSArray<NSDictionary *> *KeelActionArray(id value) {
     if (![value isKindOfClass:[NSArray class]]) {
         return @[];
@@ -274,6 +295,75 @@ static void KeelSendEvent(NSDictionary *event) {
 - (void)applyStateOnMain:(NSDictionary *)state;
 @end
 
+// Chat pages mirror the shared web header: a 32pt peer avatar beside the
+// left-aligned name and short address. Other pages clear the titleView so
+// the system keeps its centered title/subtitle.
+@interface KeelNavTitleView : UIView
+@property(nonatomic, strong) UIImageView *avatarView;
+@property(nonatomic, strong) UILabel *titleLabel;
+@property(nonatomic, strong) UILabel *subtitleLabel;
+@end
+
+@implementation KeelNavTitleView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self != nil) {
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        _avatarView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _avatarView.contentMode = UIViewContentModeScaleAspectFill;
+        _avatarView.layer.cornerRadius = 16.0;
+        _avatarView.layer.masksToBounds = YES;
+        _avatarView.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.18];
+        [self addSubview:_avatarView];
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+        _titleLabel.textColor = [UIColor labelColor];
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _titleLabel.numberOfLines = 1;
+        [self addSubview:_titleLabel];
+        _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        if (@available(iOS 13.0, *)) {
+            _subtitleLabel.font =
+                [UIFont monospacedSystemFontOfSize:13.0 weight:UIFontWeightRegular];
+        } else {
+            _subtitleLabel.font = [UIFont systemFontOfSize:13.0];
+        }
+        _subtitleLabel.textColor = [UIColor secondaryLabelColor];
+        _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _subtitleLabel.numberOfLines = 1;
+        [self addSubview:_subtitleLabel];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGFloat height = CGRectGetHeight(self.bounds);
+    const CGFloat avatarSize = 32.0;
+    const CGFloat gap = 10.0;
+    self.avatarView.frame =
+        CGRectMake(0.0, (height - avatarSize) / 2.0, avatarSize, avatarSize);
+    const CGFloat textX = avatarSize + gap;
+    const CGFloat textWidth = MAX(0.0, CGRectGetWidth(self.bounds) - textX);
+    if (self.subtitleLabel.text.length > 0) {
+        const CGFloat titleHeight = 21.0;
+        const CGFloat subtitleHeight = 17.0;
+        const CGFloat top = (height - titleHeight - subtitleHeight) / 2.0;
+        self.titleLabel.frame = CGRectMake(textX, top, textWidth, titleHeight);
+        self.subtitleLabel.frame =
+            CGRectMake(textX, top + titleHeight, textWidth, subtitleHeight);
+        self.subtitleLabel.hidden = NO;
+    } else {
+        self.titleLabel.frame = CGRectMake(textX, 0.0, textWidth, height);
+        self.subtitleLabel.frame = CGRectZero;
+        self.subtitleLabel.hidden = YES;
+    }
+}
+
+@end
+
 @implementation KeelChromeController
 
 - (void)createViews {
@@ -287,6 +377,8 @@ static void KeelSendEvent(NSDictionary *event) {
     gKeelNavBar.hidden = YES;
     gKeelNavItem = [[UINavigationItem alloc] initWithTitle:@""];
     gKeelNavBar.items = @[ gKeelNavItem ];
+    gKeelNavTitleView =
+        [[KeelNavTitleView alloc] initWithFrame:CGRectMake(0.0, 0.0, 240.0, 40.0)];
     [gKeelChromeOverlay addSubview:gKeelNavBar];
 
     gKeelTabBar = [[UITabBar alloc] initWithFrame:CGRectZero];
@@ -485,13 +577,41 @@ static void KeelSendEvent(NSDictionary *event) {
                       [(NSNumber *)navVisibleValue boolValue];
     NSString *title = KeelTrimmedString([nav objectForKey:@"title"], 200);
     NSString *subtitle = KeelTrimmedString([nav objectForKey:@"subtitle"], 120);
+    id hasAvatarValue = [nav objectForKey:@"hasAvatar"];
+    BOOL hasAvatar = [hasAvatarValue isKindOfClass:[NSNumber class]] &&
+                     [(NSNumber *)hasAvatarValue boolValue];
+    NSString *avatarData = KeelTrimmedString([nav objectForKey:@"avatar"], 400000);
     NSArray<UIBarButtonItem *> *leftItems =
         [self barItemsForActions:KeelActionArray([nav objectForKey:@"left"])];
     NSArray<UIBarButtonItem *> *rightItems =
         [self barItemsForActions:KeelActionArray([nav objectForKey:@"right"])];
-    gKeelNavItem.title = title;
-    if (@available(iOS 26.0, *)) {
-        gKeelNavItem.subtitle = subtitle.length > 0 ? subtitle : nil;
+    if (hasAvatar && gKeelNavTitleView != nil) {
+        // Chat page: the system title stays empty and the custom titleView
+        // mirrors the shared web header (avatar + name + short address).
+        gKeelNavItem.title = @"";
+        if (@available(iOS 26.0, *)) {
+            gKeelNavItem.subtitle = nil;
+        }
+        gKeelNavTitleView.titleLabel.text = title;
+        gKeelNavTitleView.subtitleLabel.text = subtitle;
+        if (![avatarData isEqualToString:gKeelNavAvatarData]) {
+            gKeelNavAvatarData = [avatarData copy];
+            gKeelNavTitleView.avatarView.image =
+                KeelAvatarImageFromDataURL(gKeelNavAvatarData);
+        }
+        if (gKeelNavItem.titleView != gKeelNavTitleView) {
+            gKeelNavItem.titleView = gKeelNavTitleView;
+        }
+        [gKeelNavTitleView setNeedsLayout];
+    } else {
+        gKeelNavAvatarData = @"";
+        if (gKeelNavItem.titleView != nil) {
+            gKeelNavItem.titleView = nil;
+        }
+        gKeelNavItem.title = title;
+        if (@available(iOS 26.0, *)) {
+            gKeelNavItem.subtitle = subtitle.length > 0 ? subtitle : nil;
+        }
     }
     gKeelNavItem.leftBarButtonItems = leftItems.count > 0 ? leftItems : nil;
     // rightBarButtonItems places the first item at the outer right edge.
@@ -571,6 +691,15 @@ static void KeelLayoutChrome(void) {
     // title or items inside the status-bar band when bar safe insets are
     // unavailable.
     gKeelNavBar.frame = CGRectMake(0.0, safe.top, width, 44.0);
+    if (gKeelNavTitleView != nil) {
+        // The bar centers a fixed-size titleView, so spanning the space
+        // between the symmetric Back/Menu item lanes left-aligns its content
+        // right after the back button like the Android web header.
+        const CGFloat sideLane = 60.0;
+        const CGFloat titleWidth = MAX(0.0, width - sideLane * 2.0);
+        gKeelNavTitleView.frame = CGRectMake(0.0, 0.0, titleWidth, 40.0);
+        [gKeelNavTitleView setNeedsLayout];
+    }
 
     // On iOS 26+ UITabBar.sizeThatFits already reports the floating glass
     // bar's full height including its bottom margin; adding the safe-area

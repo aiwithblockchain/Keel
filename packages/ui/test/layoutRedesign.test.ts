@@ -78,7 +78,7 @@ test("mobile keeps exactly two equal destinations and hides the bar on subpages"
   assert.match(styles, /\.tablist \{[^}]*flex: 1;[^}]*flex-direction: row/);
   assert.match(styles, /\.tab \{[^}]*flex: 1;/);
   assert.match(styles, /\.tab-icon svg \{[^}]*width: 24px;[^}]*height: 24px/);
-  assert.match(styles, /\.tab-label \{[^}]*font-size: 11px/);
+  assert.match(styles, /\.tab-label \{[^}]*font-size: 12px/);
   const selected = styles.match(/\.tab\[aria-selected="true"\] \{[^}]*\}/);
   assert.ok(selected);
   assert.match(selected![0], /color: var\(--accent-ink\)/);
@@ -265,7 +265,7 @@ test("New chat uses the bubble-plus icon in the header CTA and desktop sidebar",
   assert.match(sidebarIcon![0], /fill: currentColor;[^}]*stroke: none;/);
 });
 
-test("navigation bar titles center on the bar at every page level", () => {
+test("page bar titles center; the chat header title follows Back on the left", () => {
   const pageBar = styles.match(/\.chats-head,\s*\.settings-head \{[^}]*\}/);
   assert.ok(pageBar);
   assert.match(pageBar![0], /position: relative/);
@@ -279,16 +279,16 @@ test("navigation bar titles center on the bar at every page level", () => {
   const chatHead = styles.match(/\.chat-head \{[^}]*\}/);
   assert.ok(chatHead);
   assert.match(chatHead![0], /position: relative/);
-  assert.match(chatHead![0], /justify-content: space-between/);
+  assert.doesNotMatch(chatHead![0], /justify-content: space-between/);
+  assert.match(chatHead![0], /padding: 7px 16px/);
   const chatTitle = styles.match(/\.chat-title \{[^}]*\}/);
   assert.ok(chatTitle);
-  assert.match(chatTitle![0], /position: absolute/);
-  assert.match(chatTitle![0], /left: 50%/);
-  assert.match(chatTitle![0], /transform: translate\(-50%, -50%\)/);
-  assert.match(chatTitle![0], /max-width: calc\(100% - 112px\)/);
+  assert.match(chatTitle![0], /flex: 1 1 auto/);
+  assert.doesNotMatch(chatTitle![0], /position: absolute/);
+  assert.doesNotMatch(chatTitle![0], /translate\(-50%, -50%\)/);
   const chatRow = styles.match(/\.chat-title-row \{[^}]*\}/);
   assert.ok(chatRow);
-  assert.match(chatRow![0], /justify-content: center/);
+  assert.match(chatRow![0], /justify-content: flex-start/);
 
   const exportHead = styles.match(/\.export-head \{[^}]*\}/);
   assert.ok(exportHead);
@@ -458,14 +458,24 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
   assert.doesNotMatch(styles, /\.settings \{/);
   assert.match(styles, /\.chats > \* \{\s*flex: none;/);
   assert.match(styles, /\.chats-head,\s*\.settings-head \{[^}]*padding: 12px 16px;/);
-  assert.match(styles, /\.chats-list \{[^}]*margin-left: -16px;[^}]*margin-right: -16px;/);
-  assert.match(styles, /\.convo \{[^}]*padding: 12px 16px;/);
+  assert.match(styles, /\.chats-list \{[^}]*margin-top: -16px;[^}]*margin-left: -16px;[^}]*margin-right: -16px;/);
+  assert.match(styles, /\.convo \{[^}]*position: relative;[^}]*padding: 14px 16px;/);
   assert.doesNotMatch(styles, /\.convo:first-child/);
-  assert.match(styles, /\.convo-name \{[^}]*font-size: 13px;[^}]*font-weight: 600;/);
-  assert.match(styles, /\.convo-preview \{[^}]*font-size: 12px;/);
+  const convo = styles.match(/\.convo \{[^}]*\}/);
+  assert.ok(convo);
+  assert.doesNotMatch(convo![0], /border-bottom:/);
+  const convoSeparator = styles.match(/\.convo::after \{[^}]*\}/);
+  assert.ok(convoSeparator);
+  assert.match(convoSeparator![0], /left: 76px;/);
+  assert.match(convoSeparator![0], /right: 0;/);
+  assert.match(convoSeparator![0], /height: 1px;/);
+  assert.match(convoSeparator![0], /background: var\(--convo-separator\);/);
+  assert.match(styles, /\.convo-name \{[^}]*font-size: 17px;[^}]*font-weight: 600;/);
+  assert.match(styles, /\.convo-preview \{[^}]*font-size: 15px;/);
+  assert.match(styles, /\.convo-meta \.tiny \{[^}]*color: var\(--lock-subtitle\);/);
   assert.match(styles, /\.convo\.unread \.convo-preview \{[^}]*color: var\(--text\);/);
-  assert.match(styles, /\.chats-empty \.hint \{[^}]*font-size: 14px;/);
-  assert.match(styles, /\.badge \{[^}]*padding: 2px 6px;[^}]*font-size: 9px;[^}]*font-weight: 600;[^}]*letter-spacing: 0\.06em;/);
+  assert.match(styles, /\.chats-empty \.hint \{[^}]*font-size: 17px;/);
+  assert.match(styles, /\.badge \{[^}]*padding: 2px 6px;[^}]*font-size: 11px;[^}]*font-weight: 600;[^}]*letter-spacing: 0\.06em;/);
   const pending = styles.match(/\.badge\.pending \{[^}]*\}/);
   assert.ok(pending);
   assert.match(pending![0], /color: var\(--accent-ink\);/);
@@ -478,28 +488,29 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
   assert.match(signalBadge![0], /background: transparent;/);
   assert.match(signalBadge![0], /color: var\(--accent-ink\);/);
   assert.doesNotMatch(signalBadge![0], /--accent-dim/);
-  assert.match(styles, /\.unread-badge \{[^}]*min-width: 18px;[^}]*height: 18px;[^}]*padding: 0 5px;[^}]*font-size: 10px;[^}]*font-weight: 700;/);
+  assert.match(styles, /\.unread-badge \{[^}]*min-width: 18px;[^}]*height: 18px;[^}]*padding: 0 5px;[^}]*font-size: 11px;[^}]*font-weight: 600;/);
   const tabBadge = styles.match(/\.badge\.tab-badge \{[^}]*\}/);
   assert.ok(tabBadge);
   assert.match(tabBadge![0], /background: var\(--accent\);/);
   assert.match(tabBadge![0], /color: var\(--on-accent\);/);
   assert.match(tabBadge![0], /border-color: transparent;/);
-  assert.match(tabBadge![0], /font-weight: 700;/);
-  assert.match(styles, /\.field label \{[^}]*font-size: 12px;/);
+  assert.match(tabBadge![0], /font-weight: 600;/);
+  assert.match(styles, /\.field label \{[^}]*font-size: 13px;/);
   assert.match(styles, /\.chats-loading \{[^}]*gap: 12px;/);
-  assert.match(styles, /\.skeleton \{[^}]*height: 64px;[^}]*border-radius: 12px;/);
+  assert.match(styles, /\.skeleton \{[^}]*height: 76px;[^}]*border-radius: 12px;/);
   assert.match(styles, /\.chats-error \{[^}]*padding: 16px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 14px;[^}]*background: var\(--surface\);/);
-  assert.match(styles, /\.chats-error-ref \{[^}]*font-size: 10px;/);
-  assert.match(styles, /\.refresh-strip \{[^}]*padding: 8px 12px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 12px;[^}]*background: var\(--surface\);[^}]*font-size: 11px;/);
+  assert.match(styles, /\.chats-error-ref \{[^}]*font-size: 11px;/);
+  assert.match(styles, /\.refresh-strip \{[^}]*padding: 8px 12px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 12px;[^}]*background: var\(--surface\);[^}]*font-size: 12px;/);
   assert.match(styles, /\.request-banner \{[^}]*padding: 12px 14px;[^}]*border: 1px solid var\(--control-border\);[^}]*border-radius: 14px;[^}]*background: var\(--surface\);/);
   assert.match(styles, /\.request-banner \.tiny \{[^}]*color: var\(--text\);/);
   const avatar = styles.match(/^\.avatar \{[^}]*\}/m);
   assert.ok(avatar);
-  assert.match(avatar![0], /width: 40px;/);
-  assert.match(avatar![0], /height: 40px;/);
+  assert.match(avatar![0], /width: 48px;/);
+  assert.match(avatar![0], /height: 48px;/);
+  assert.doesNotMatch(avatar![0], /border:/);
   assert.match(
     chats,
-    /<AvatarImage\s+id=\{conversation\.peerAvatarId\}\s+width=\{40\}\s+height=\{40\}/,
+    /<AvatarImage\s+id=\{conversation\.peerAvatarId\}\s+width=\{48\}\s+height=\{48\}/,
   );
   assert.match(styles, /\.new-chat \{[^}]*gap: 16px;/);
   assert.match(styles, /\.new-chat-steps \{[^}]*display: flex;[^}]*align-items: center;[^}]*gap: 8px;/);
@@ -508,7 +519,7 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
   assert.match(styles, /\.new-chat-cta-hint \{[^}]*min-height: 18px;/);
   assert.match(styles, /\.new-chat-cta-hint\[hidden\] \{[^}]*display: block;\s*visibility: hidden;/);
   assert.match(styles, /\.new-chat-recipient \{[^}]*display: flex;[^}]*gap: 12px;[^}]*min-height: 56px;/);
-  assert.match(styles, /\.new-chat-share \{[^}]*width: auto;[^}]*min-height: 44px;[^}]*border-radius: 12px;[^}]*background: var\(--surface\);[^}]*font-size: 13px;/);
+  assert.match(styles, /\.new-chat-share \{[^}]*width: auto;[^}]*min-height: 44px;[^}]*border-radius: 12px;[^}]*background: var\(--surface\);[^}]*font-size: 15px;/);
   assert.match(styles, /\.new-chat-share svg \{[^}]*width: 16px;[^}]*height: 16px;[^}]*stroke: var\(--accent-ink\);/);
   assert.match(styles, /\.new-chat-send \{\s*scroll-margin-bottom: 16px;/);
 });
@@ -717,10 +728,10 @@ test("Settings root values and the permission center stay narrow", () => {
 test("Settings rows keep readable type sizes", () => {
   assert.match(
     styles,
-    /\.settings-row > span:first-child \{[^}]*font-size: 16px;[^}]*font-weight: 600;/,
+    /\.settings-row > span:first-child \{[^}]*font-size: 17px;[^}]*font-weight: 600;/,
   );
-  assert.match(styles, /\.settings-value \{[^}]*font-size: 14px;/);
-  assert.match(styles, /\.settings-group-head \{[^}]*font-size: 12\.5px;/);
+  assert.match(styles, /\.settings-value \{[^}]*font-size: 17px;/);
+  assert.match(styles, /\.settings-group-head \{[^}]*font-size: 13px;/);
   assert.match(styles, /\.settings-chevron \{[^}]*font-size: 20px;/);
   assert.match(styles, /\.perm-chevron > svg \{[^}]*width: 20px;[^}]*height: 20px;/);
 });

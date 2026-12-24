@@ -83,7 +83,7 @@ import { historyAfterRefresh, locateOutcome, messageDomId } from "./messageLocat
 import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.ts";
 import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
-import { mediaFailureCopy } from "./outbox.ts";
+import { mediaFailureCopy, visibleThreadMessages } from "./outbox.ts";
 import {
   MediaSession,
   downloadAndAck,
@@ -3351,6 +3351,7 @@ export function ChatScreen({
     setActive: registerActiveVoice,
     clearActive: clearActiveVoice,
   };
+  const shownMessages = visibleThreadMessages(outboxItems, messages);
 
   return (
     <VoiceUiContext.Provider value={voiceUi}>
@@ -3591,7 +3592,7 @@ export function ChatScreen({
             outboxItems.length === 0 ? (
               <p className="hint chat-empty">{t.chats.noMessages}</p>
             ) : null}
-            {messages.map((message, messageIndex) => {
+            {shownMessages.map((message, messageIndex) => {
               const bodyKind = messageBodyKind(message);
               if (bodyKind === "unknown" || bodyKind === "undecodable") {
                 const systemText =
@@ -3614,8 +3615,8 @@ export function ChatScreen({
               }
               const mine = message.direction === "out";
               const failed = mine && message.status === "failed";
-              const prevRow = messages[messageIndex - 1];
-              const nextRow = messages[messageIndex + 1];
+              const prevRow = shownMessages[messageIndex - 1];
+              const nextRow = shownMessages[messageIndex + 1];
               const prevKind = prevRow ? messageBodyKind(prevRow) : null;
               const nextKind = nextRow ? messageBodyKind(nextRow) : null;
               const regularPrev =
@@ -3662,38 +3663,43 @@ export function ChatScreen({
               const voiceBlocked = recording !== null || recordStarting;
               return (
                 <div
-                  className={`msg ${mine ? "me" : "them"}${
+                  className={`msg-row ${mine ? "me" : "them"}${
                     grouped ? " grouped" : ""
-                  }${tail ? " tail" : ""}${
-                    isVoiceAttachment ? " msg-voice-wrap" : ""
-                  }${focusedMessageId === message.id ? " msg-target" : ""}`}
-                  // Same-address layers can duplicate this DOM id; the
-                  // notification batch scopes it once only one layer exists.
-                  id={messageDomId(message.id)}
+                  }`}
                   key={message.id}
-                  tabIndex={0}
-                  aria-haspopup="dialog"
-                  aria-expanded={messageMenu?.id === message.id}
-                  onKeyDown={(event) => {
-                    // Enter stays free for the media viewer; the menu has its
-                    // own keys.
-                    if (isMessageMenuKey(event)) {
+                >
+                  <div
+                    className={`msg ${mine ? "me" : "them"}${
+                      tail ? " tail" : ""
+                    }${isVoiceAttachment ? " msg-voice-wrap" : ""}${
+                      focusedMessageId === message.id ? " msg-target" : ""
+                    }`}
+                    // Same-address layers can duplicate this DOM id; the
+                    // notification batch scopes it once only one layer exists.
+                    id={messageDomId(message.id)}
+                    tabIndex={0}
+                    aria-haspopup="dialog"
+                    aria-expanded={messageMenu?.id === message.id}
+                    onKeyDown={(event) => {
+                      // Enter stays free for the media viewer; the menu has its
+                      // own keys.
+                      if (isMessageMenuKey(event)) {
+                        event.preventDefault();
+                        openMessageMenu(message, event.currentTarget);
+                      }
+                    }}
+                    onPointerDown={(event) =>
+                      startMessagePress(message, event)
+                    }
+                    onPointerMove={moveMessagePress}
+                    onPointerUp={cancelPress}
+                    onPointerCancel={cancelPress}
+                    onPointerLeave={cancelPress}
+                    onContextMenu={(event) => {
                       event.preventDefault();
                       openMessageMenu(message, event.currentTarget);
-                    }
-                  }}
-                  onPointerDown={(event) =>
-                    startMessagePress(message, event)
-                  }
-                  onPointerMove={moveMessagePress}
-                  onPointerUp={cancelPress}
-                  onPointerCancel={cancelPress}
-                  onPointerLeave={cancelPress}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    openMessageMenu(message, event.currentTarget);
-                  }}
-                >
+                    }}
+                  >
                   {showVoiceUnread ? (
                     <span className="voice-unread" aria-hidden="true" />
                   ) : null}
@@ -3783,8 +3789,11 @@ export function ChatScreen({
                   {attachment && caption ? (
                     <div className="body msg-caption">{caption}</div>
                   ) : null}
-                  <div className="foot">
-                    <span>{formatMessageTime(message.sentAt, locale)}</span>
+                  </div>
+                  <div className="msg-meta">
+                    <span className="msg-time">
+                      {formatMessageTime(message.sentAt, locale)}
+                    </span>
                     {mine ? (
                       <span
                         className={`msg-status${

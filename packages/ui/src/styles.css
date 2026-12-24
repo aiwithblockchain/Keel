@@ -34,11 +34,14 @@
   /* Inputs and controls that originally used --line keep its dark value and
      take the stronger --border-control value in light. */
   --control-border: var(--line);
+  --convo-separator: var(--line);
   --accent: #5eead4;
   --accent-ink: #5eead4;
   --on-accent: #0b1220;
   --on-danger: #0b1220;
   --accent-dim: rgba(94, 234, 212, 0.14);
+  --msg-them-bg: var(--surface-2);
+  --msg-me-bg: #54EFD1;
   --accent-border: rgba(94, 234, 212, 0.28);
   --accent-border-strong: rgba(94, 234, 212, 0.42);
   --focus-ring: #5eead4;
@@ -70,7 +73,6 @@
   /* Lock screen: blurred ambient backdrop and centered unlock form. */
   --lock-glow-1: rgba(94, 234, 212, 0.16);
   --lock-glow-2: rgba(59, 130, 246, 0.14);
-  --lock-field-bg: rgba(233, 244, 242, 0.055);
   --lock-placeholder: rgba(233, 244, 242, 0.4);
   --lock-icon-filter: brightness(0) invert(1);
   --lock-subtitle: var(--text-muted);
@@ -130,6 +132,7 @@
   --text-faint: #5F6E78;
   --line: rgba(11, 18, 32, 0.12);
   --line-strong: rgba(11, 18, 32, 0.24);
+  --convo-separator: #F1F1F2;
   --danger: #B42318;
   --border-control: #7A8791;
   --control-border: var(--border-control);
@@ -138,6 +141,8 @@
   --on-accent: #0B1220;
   --on-danger: #FFFFFF;
   --accent-dim: #E3F3F0;
+  --msg-them-bg: #EDEEEF;
+  --msg-me-bg: #54EFD1;
   --accent-border: rgba(11, 110, 102, 0.35);
   --accent-border-strong: rgba(11, 110, 102, 0.5);
   --focus-ring: #0B6E66;
@@ -160,15 +165,14 @@
   --scrim-strong: rgba(11, 18, 32, 0.55);
   --sheet-bg: #FFFFFF;
   --dialog-bg: #FFFFFF;
-  --input-bg: #FFFFFF;
-  --input-bg-strong: #FFFFFF;
+  --input-bg: #EDEEEF;
+  --input-bg-strong: #EDEEEF;
   --notice-bg: rgba(11, 18, 32, 0.06);
   --doc-text: #1F2A33;
   --text-body: #1F2A33;
   --shadow: rgba(11, 18, 32, 0.12);
   --lock-glow-1: rgba(94, 234, 212, 0.26);
   --lock-glow-2: rgba(147, 197, 253, 0.22);
-  --lock-field-bg: #EDEEEF;
   --lock-placeholder: #B2B4BA;
   --lock-icon-filter: none;
   --lock-subtitle: #767A82;
@@ -196,6 +200,7 @@
     --text-faint: #5F6E78;
     --line: rgba(11, 18, 32, 0.12);
     --line-strong: rgba(11, 18, 32, 0.24);
+    --convo-separator: #F1F1F2;
     --danger: #B42318;
     --border-control: #7A8791;
     --control-border: var(--border-control);
@@ -204,6 +209,8 @@
     --on-accent: #0B1220;
   --on-danger: #FFFFFF;
     --accent-dim: #E3F3F0;
+    --msg-them-bg: #EDEEEF;
+    --msg-me-bg: #54EFD1;
     --accent-border: rgba(11, 110, 102, 0.35);
     --accent-border-strong: rgba(11, 110, 102, 0.5);
     --focus-ring: #0B6E66;
@@ -226,15 +233,14 @@
     --scrim-strong: rgba(11, 18, 32, 0.55);
     --sheet-bg: #FFFFFF;
     --dialog-bg: #FFFFFF;
-    --input-bg: #FFFFFF;
-    --input-bg-strong: #FFFFFF;
+    --input-bg: #EDEEEF;
+    --input-bg-strong: #EDEEEF;
     --notice-bg: rgba(11, 18, 32, 0.06);
     --doc-text: #1F2A33;
     --text-body: #1F2A33;
     --shadow: rgba(11, 18, 32, 0.12);
     --lock-glow-1: rgba(94, 234, 212, 0.26);
     --lock-glow-2: rgba(147, 197, 253, 0.22);
-    --lock-field-bg: #EDEEEF;
     --lock-placeholder: #B2B4BA;
     --lock-icon-filter: none;
     --lock-subtitle: #767A82;
@@ -316,7 +322,7 @@ body {
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, "Noto Sans SC", sans-serif;
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
@@ -362,8 +368,8 @@ textarea {
   font: inherit;
   color: var(--text);
   background: var(--input-bg);
-  border: 1px solid var(--control-border);
-  border-radius: 12px;
+  border: 0;
+  border-radius: 6px;
   padding: 12px 14px;
   width: 100%;
   outline: none;
@@ -405,7 +411,7 @@ input:where([type="checkbox"], [type="radio"]):focus-visible {
 
 input:focus,
 textarea:focus {
-  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--focus-ring) inset;
 }
 
 textarea {
@@ -494,7 +500,7 @@ html.keel-keyboard-open .content.new-chat {
   align-items: center;
   gap: 10px;
   padding: 8px 14px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-muted);
   background: var(--surface-2);
   border-bottom: 1px solid var(--line-strong);
@@ -516,7 +522,7 @@ html.keel-keyboard-open .content.new-chat {
   background: var(--danger-bg);
   border-bottom: 1px solid var(--danger-border);
   color: var(--danger-ink);
-  font-size: 14.5px;
+  font-size: 17px;
   font-weight: 600;
   line-height: 1.25;
 }
@@ -591,12 +597,12 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .tiny {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
 .hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
   line-height: 1.5;
 }
@@ -612,7 +618,7 @@ html.keel-keyboard-open .content.new-chat {
 
 .settings-address-value {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.6;
   word-break: break-all;
 }
@@ -627,7 +633,7 @@ html.keel-keyboard-open .content.new-chat {
   justify-content: center;
   font-weight: 700;
   color: var(--accent-ink);
-  font-size: 13px;
+  font-size: 15px;
   flex: 0 0 auto;
 }
 
@@ -647,8 +653,8 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .ob-brand strong {
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
 }
 
 .ob-bar {
@@ -669,7 +675,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .ob-step {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -702,9 +708,9 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .ob-title {
-  font-size: 24px;
+  font-size: 28px;
   line-height: 1.2;
-  font-weight: 650;
+  font-weight: 700;
   margin-bottom: 8px;
   letter-spacing: -0.01em;
 }
@@ -712,7 +718,7 @@ html.keel-keyboard-open .content.new-chat {
 .ob-lede {
   color: var(--text-muted);
   margin-bottom: 20px;
-  font-size: 13px;
+  font-size: 17px;
 }
 
 .choice-row {
@@ -744,14 +750,14 @@ html.keel-keyboard-open .content.new-chat {
 
 .choice strong {
   display: block;
-  font-size: 15px;
+  font-size: 17px;
   margin-bottom: 2px;
   color: var(--text);
 }
 
 .choice span {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.45;
 }
 
@@ -762,11 +768,11 @@ html.keel-keyboard-open .content.new-chat {
   gap: 8px;
   width: 100%;
   padding: 13px 16px;
-  border-radius: 12px;
+  border-radius: 6px;
   background: var(--accent);
   color: var(--on-accent);
-  font-weight: 700;
-  font-size: 14px;
+  font-weight: 600;
+  font-size: 17px;
 }
 
 .primary.disabled {
@@ -793,10 +799,10 @@ html.keel-keyboard-open .content.new-chat {
   gap: 8px;
   width: 100%;
   padding: 12px 16px;
-  border-radius: 12px;
+  border-radius: 6px;
   border: 1px solid var(--border-control);
   color: var(--text);
-  font-size: 13px;
+  font-size: 17px;
 }
 
 .ghost {
@@ -804,7 +810,7 @@ html.keel-keyboard-open .content.new-chat {
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 17px;
   padding: 8px;
 }
 
@@ -826,7 +832,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .field label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -841,7 +847,7 @@ html.keel-keyboard-open .content.new-chat {
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 8px 6px;
-  font-size: 11px;
+  font-size: 13px;
   text-align: center;
   background: var(--surface);
 }
@@ -868,7 +874,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .confirm-row .word {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .confirm-row .word.selected {
@@ -885,7 +891,7 @@ html.keel-keyboard-open .content.new-chat {
   border-radius: 12px;
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.55;
 }
 
@@ -920,21 +926,21 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .age {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   margin: 12px 0 0;
   line-height: 1.5;
 }
 
 .data-note {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   line-height: 1.55;
   margin: 0 2px 10px;
 }
 
 .gate-hint {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--accent-ink);
   margin: 10px 2px 0;
   line-height: 1.5;
@@ -948,7 +954,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .keel-error-hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--accent-ink);
   line-height: 1.5;
   margin: 4px 0 0;
@@ -964,7 +970,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .identity-addr {
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.55;
   word-break: break-all;
   color: var(--text);
@@ -1031,15 +1037,15 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .lock-head h1 {
-  font-size: 20px;
+  font-size: 22px;
   line-height: 1.2;
-  font-weight: 650;
+  font-weight: 700;
   letter-spacing: -0.01em;
 }
 
 .lock-head .lede {
   color: var(--lock-subtitle);
-  font-size: 14px;
+  font-size: 17px;
   margin-top: 8px;
   line-height: 1.5;
 }
@@ -1063,27 +1069,17 @@ html.keel-keyboard-open .content.new-chat {
 .lock-main input {
   height: 48px;
   padding: 0 16px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--lock-field-bg);
   text-align: center;
 }
 
 .lock-main input::placeholder {
   color: var(--lock-placeholder);
-  font-size: 14px;
+  font-size: 16px;
   opacity: 1;
 }
 
 .lock-main input:focus {
   box-shadow: 0 0 0 1px var(--lock-focus-ring) inset;
-}
-
-.lock-main .primary {
-  height: 48px;
-  padding: 0 16px;
-  border-radius: 6px;
-  font-size: 16px;
 }
 
 /* With the keyboard open the header flows from the top of the shortened
@@ -1100,7 +1096,7 @@ html.keel-keyboard-open .lock-top {
 }
 
 .lock-error {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--accent-ink);
   line-height: 1.5;
   text-align: center;
@@ -1136,11 +1132,12 @@ html.keel-keyboard-open .lock-top {
 }
 
 .dialog h2 {
-  font-size: 17px;
+  font-size: 20px;
+  font-weight: 600;
 }
 
 .dialog p {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   line-height: 1.55;
 }
@@ -1187,7 +1184,7 @@ html.keel-keyboard-open .lock-top {
 }
 
 .network-dialog .hint {
-  font-size: 13px;
+  font-size: 15px;
   color: var(--text-body);
   line-height: 1.5;
 }
@@ -1221,8 +1218,9 @@ html.keel-keyboard-open .lock-top {
 }
 
 .sheet-head h2 {
-  font-size: 17px;
+  font-size: 20px;
   flex: 1;
+  font-weight: 600;
 }
 
 .report-sheet .req-addr {
@@ -1247,7 +1245,7 @@ html.keel-keyboard-open .lock-top {
   padding: 10px 8px;
   border: 1px solid var(--border-control);
   border-radius: 11px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.3;
   text-align: center;
 }
@@ -1276,7 +1274,7 @@ html.keel-keyboard-open .lock-top {
   border: 1px solid var(--control-border);
   border-radius: 12px;
   background: var(--surface);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.4;
   color: var(--text);
   text-align: left;
@@ -1340,21 +1338,21 @@ html.keel-keyboard-open .lock-top {
 .doc-body {
   max-width: 68ch;
   margin: 0 auto;
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.7;
   color: var(--doc-text);
 }
 
 .doc-body p {
   margin: 0 0 12px;
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.7;
 }
 
 .doc-body h3 {
   margin: 18px 0 8px;
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 20px;
+  font-weight: 600;
   letter-spacing: 0;
   color: var(--text);
 }
@@ -1370,7 +1368,7 @@ html.keel-keyboard-open .lock-top {
 
 .doc-body .doc-meta {
   margin: 0 0 16px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--text-muted);
 }
@@ -1386,7 +1384,7 @@ html.keel-keyboard-open .lock-top {
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
   color: var(--text);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.45;
   text-align: center;
   z-index: 40;
@@ -1446,9 +1444,9 @@ html.keel-keyboard-open .lock-top {
   transform: translateX(-50%);
   max-width: calc(100% - 112px);
   min-width: 0;
-  font-size: 18px;
+  font-size: 20px;
   line-height: 1.2;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: 0.01em;
   text-align: center;
   overflow: hidden;
@@ -1582,7 +1580,7 @@ html.keel-keyboard-open .lock-top {
 
 .auto-lock-option-description {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
   line-height: 1.4;
 }
@@ -1619,14 +1617,14 @@ html.keel-keyboard-open .lock-top {
 .settings-row > span:first-child {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 600;
 }
 
 .settings-value {
   flex: 0 0 auto;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: 17px;
   text-align: right;
   max-width: 150px;
   overflow: hidden;
@@ -1752,7 +1750,7 @@ html.keel-keyboard-open .lock-top {
   max-width: 100%;
   text-align: left;
   color: var(--text);
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1767,7 +1765,7 @@ html.keel-keyboard-open .lock-top {
 
 .account-link {
   color: var(--accent-ink);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .account-address {
@@ -1778,7 +1776,7 @@ html.keel-keyboard-open .lock-top {
 }
 
 .account-address .settings-address-value {
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
@@ -1797,7 +1795,7 @@ html.keel-keyboard-open .lock-top {
   width: auto;
   flex: none;
   padding: 9px 8px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* Show QR is a centered dialog (prototype .dialog); E1 fills the QR slot. */
@@ -1811,14 +1809,14 @@ html.keel-keyboard-open .lock-top {
 
 .qr-address {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.6;
   word-break: break-all;
 }
 
 /* Copy fallback for a link the shell cannot open: wrap, never overflow. */
 .settings-url {
-  font-size: 13px;
+  font-size: 15px;
   overflow-wrap: anywhere;
 }
 
@@ -1879,7 +1877,7 @@ html.keel-keyboard-open .lock-top {
 }
 
 .settings-account-name {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1892,7 +1890,7 @@ html.keel-keyboard-open .lock-top {
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   line-height: 1.6;
@@ -1909,7 +1907,7 @@ html.keel-keyboard-open .lock-top {
   margin: 0;
   padding: 0 4px 10px;
   color: var(--accent-ink);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -1963,7 +1961,7 @@ html.keel-keyboard-open .lock-top {
   width: 100%;
   min-height: 44px;
   padding: 12px 16px;
-  font-size: 13px;
+  font-size: 17px;
 }
 
 .block-confirm-points {
@@ -1986,7 +1984,7 @@ html.keel-keyboard-open .lock-top {
   flex-direction: column;
   gap: 6px;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: 17px;
 }
 
 .account-choice {
@@ -2004,7 +2002,7 @@ html.keel-keyboard-open .lock-top {
   padding: 0;
   margin-bottom: 8px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -2073,7 +2071,7 @@ html.keel-keyboard-open .lock-top {
 }
 
 .account-radio-title {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 600;
   line-height: 1.35;
   color: var(--text);
@@ -2082,7 +2080,7 @@ html.keel-keyboard-open .lock-top {
 .account-radio .hint {
   display: block;
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.4;
 }
 
@@ -2090,7 +2088,7 @@ html.keel-keyboard-open .lock-top {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  font-size: 14px;
+  font-size: 17px;
 }
 
 .account-progress {
@@ -2130,21 +2128,22 @@ html.keel-keyboard-open .lock-top {
 .account-sub-head h2,
 .account-sub-head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.35;
   color: var(--text);
+  font-weight: 600;
 }
 
 .account-sub-card p {
   margin: 0;
   color: var(--text-body);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.5;
 }
 
 .account-sub-card p.hint {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .account-sub-icon,
@@ -2182,7 +2181,7 @@ html.keel-keyboard-open .lock-top {
   padding: 4px 10px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text);
   background: var(--surface);
 }
@@ -2194,7 +2193,7 @@ html.keel-keyboard-open .lock-top {
   border-radius: 10px;
   background: var(--warn-dim);
   color: var(--text);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.45;
   display: flex;
   align-items: flex-start;
@@ -2203,14 +2202,14 @@ html.keel-keyboard-open .lock-top {
 
 .account-sub-prompt p {
   margin: 0 0 8px;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.5;
   color: var(--text-body);
 }
 
 .account-sub-prompt p.hint {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .account-sub-prompt .lock-error {
@@ -2235,9 +2234,10 @@ html.keel-keyboard-open .lock-top {
 .progress-head h2,
 .error-head h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 20px;
   line-height: 1.35;
   color: var(--text);
+  font-weight: 600;
 }
 
 .account-spinner {
@@ -2281,7 +2281,7 @@ html.keel-keyboard-open .lock-top {
 .account-error-state .error-card p {
   margin: 0;
   color: var(--text-body);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.55;
 }
 
@@ -2335,7 +2335,7 @@ html.keel-platform-android .account-gate .settings-actions button {
 .storage-section h2 {
   margin: 0;
   padding: 0 4px 10px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -2354,8 +2354,8 @@ html.keel-platform-android .account-gate .settings-actions button {
 }
 
 .storage-total strong {
-  font-size: 28px;
-  font-weight: 600;
+  font-size: 34px;
+  font-weight: 700;
 }
 
 .storage-muted {
@@ -2376,7 +2376,7 @@ html.keel-platform-android .account-gate .settings-actions button {
 
 .storage-sub {
   margin: 0 0 4px;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-faint);
 }
 
@@ -2391,7 +2391,7 @@ html.keel-platform-android .account-gate .settings-actions button {
   padding: 9px 10px;
   border: 1px solid var(--border-control);
   border-radius: 10px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -2406,7 +2406,7 @@ html.keel-platform-android .account-gate .settings-actions button {
   align-self: flex-start;
   width: auto;
   padding: 8px 14px;
-  font-size: 13px;
+  font-size: 15px;
   color: var(--danger-soft);
   border-color: var(--danger-border-soft);
 }
@@ -2435,7 +2435,7 @@ html.keel-platform-android .account-gate .settings-actions button {
   border-radius: 12px;
   background: var(--surface);
   color: var(--text-body);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
@@ -2537,14 +2537,14 @@ button.perm-row:focus-visible {
 
 .perm-name {
   color: var(--text);
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
   line-height: 1.35;
 }
 
 .perm-sub {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -2560,7 +2560,7 @@ button.perm-row:focus-visible {
 .perm-status {
   flex: none;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 400;
   line-height: 1.3;
   white-space: nowrap;
@@ -2568,7 +2568,7 @@ button.perm-row:focus-visible {
 
 .perm-manage {
   color: var(--accent-ink);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -2662,9 +2662,9 @@ button.perm-row:focus-visible {
 
 .permission-setup-progress h1 {
   margin: 4px 0 0;
-  font-size: 18px;
+  font-size: 22px;
   line-height: 1.3;
-  font-weight: 650;
+  font-weight: 700;
   letter-spacing: -0.01em;
 }
 
@@ -2672,7 +2672,7 @@ button.perm-row:focus-visible {
   margin: 0;
   max-width: 26ch;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.6;
 }
 
@@ -2682,7 +2682,7 @@ button.perm-row:focus-visible {
 
 .permission-setup-network-dialog .lock-error {
   margin: 8px 0 0;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .perm-row.network-row .perm-main {
@@ -2761,13 +2761,14 @@ button.perm-row:focus-visible {
 
 .lock-block-card h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
+  font-weight: 600;
 }
 
 .lock-block-card p {
   margin: 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.5;
 }
 
@@ -2778,7 +2779,7 @@ button.perm-row:focus-visible {
 }
 
 .skeleton {
-  height: 64px;
+  height: 76px;
   border-radius: 12px;
   background: linear-gradient(
     100deg,
@@ -2822,8 +2823,8 @@ button.perm-row:focus-visible {
 
 .chats-empty strong,
 .chats-error strong {
-  font-size: 16px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
 }
 
 .chats-empty strong {
@@ -2831,7 +2832,7 @@ button.perm-row:focus-visible {
 }
 
 .chats-empty .hint {
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.5;
 }
 
@@ -2850,7 +2851,7 @@ button.perm-row:focus-visible {
 }
 
 .chats-error-ref {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
@@ -2863,7 +2864,7 @@ button.perm-row:focus-visible {
   border-radius: 12px;
   background: var(--surface);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .refresh-strip .dot {
@@ -2896,8 +2897,8 @@ button.perm-row:focus-visible {
 }
 
 .request-banner strong {
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .request-banner .tiny {
@@ -2917,7 +2918,7 @@ button.perm-row:focus-visible {
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
 }
@@ -2946,32 +2947,47 @@ button.perm-row:focus-visible {
 .chats-list {
   display: flex;
   flex-direction: column;
+  /* Cancel the scroller's 16px top padding so the first row starts flush
+     under the header like every following row. */
+  margin-top: -16px;
   margin-left: -16px;
   margin-right: -16px;
 }
 
 .convo {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
+  padding: 14px 16px;
+}
+
+/* Inset separator: starts at the name column (16px padding + 48px avatar +
+   12px gap) and runs to the trailing edge, as in an iOS table cell. */
+.convo::after {
+  content: "";
+  position: absolute;
+  left: 76px;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--convo-separator);
+  pointer-events: none;
 }
 
 .avatar {
   flex: 0 0 auto;
-  width: 40px;
-  height: 40px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--surface-2);
-  border: 1px solid var(--line);
   color: var(--text);
-  font-size: 16px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
   overflow: hidden;
 }
 
@@ -3008,14 +3024,14 @@ button.perm-row:focus-visible {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .convo-name {
   display: flex;
   align-items: center;
   min-width: 0;
-  font-size: 13px;
+  font-size: 17px;
   font-weight: 600;
 }
 
@@ -3032,7 +3048,7 @@ button.perm-row:focus-visible {
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 15px;
 }
 
 .convo-meta {
@@ -3045,6 +3061,7 @@ button.perm-row:focus-visible {
 
 .convo-meta .tiny {
   font-variant-numeric: tabular-nums;
+  color: var(--lock-subtitle);
 }
 
 .unread-badge {
@@ -3057,8 +3074,8 @@ button.perm-row:focus-visible {
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3083,41 +3100,38 @@ button.perm-row:focus-visible {
   position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  padding: 10px 16px;
+  padding: 7px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--bar-bg);
 }
 
-/* The title block (avatar, name, short address) centres on the header;
-   Back and the menu stay pinned to the edges. */
+/* The title block (avatar, name, short address) follows the Back button and
+   fills the row up to the menu button; the menu stays pinned to the right. */
 .chat-title {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  max-width: calc(100% - 112px);
+  flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
 }
 
 .chat-title-row {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 10px;
   min-width: 0;
   max-width: 100%;
 }
 
 .chat-title-text {
+  flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
 }
 
 .chat-title h1 {
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
   line-height: 1.25;
   letter-spacing: 0;
   white-space: nowrap;
@@ -3126,7 +3140,7 @@ button.perm-row:focus-visible {
 }
 
 .chat-title .sub {
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.3;
   color: var(--text-muted);
   white-space: nowrap;
@@ -3135,7 +3149,7 @@ button.perm-row:focus-visible {
 }
 
 .chat-address {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -3149,7 +3163,7 @@ button.perm-row:focus-visible {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .notice.pending {
@@ -3187,7 +3201,7 @@ button.perm-row:focus-visible {
   border: 1px solid var(--line-strong);
   background: var(--surface-2);
   color: var(--accent-ink);
-  font-size: 12.5px;
+  font-size: 13px;
   box-shadow: 0 4px 14px var(--shadow);
 }
 
@@ -3207,23 +3221,41 @@ button.perm-row:focus-visible {
   margin-top: 24px;
 }
 
+.msg-row {
+  display: flex;
+  flex-direction: column;
+  max-width: 78%;
+}
+
+.msg-row.them {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+.msg-row.me {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.msg-row.grouped {
+  margin-top: -8px;
+}
+
 .msg {
   position: relative;
-  max-width: 78%;
+  max-width: 100%;
   padding: 10px 12px 8px;
   border-radius: 16px;
-  background: var(--surface-2);
+  background: var(--msg-them-bg);
   display: flex;
   flex-direction: column;
   gap: 0;
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.45;
 }
 
 .msg.them {
-  align-self: flex-start;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
+  background: var(--msg-them-bg);
 }
 
 .msg.them.tail {
@@ -3232,10 +3264,6 @@ button.perm-row:focus-visible {
 
 .msg.me.tail {
   border-bottom-right-radius: 6px;
-}
-
-.msg.grouped {
-  margin-top: -8px;
 }
 
 /* Deep-link/notification target: a static ring, no animation. */
@@ -3252,15 +3280,21 @@ button.perm-row:focus-visible {
 }
 
 .msg.me {
-  align-self: flex-end;
-  background: var(--accent-dim);
-  border: 1px solid var(--accent-border);
+  background: var(--msg-me-bg);
+  color: var(--on-accent);
 }
 
-/* Light fills for own/other bubbles are close in value; a stronger accent
-   border keeps ownership legible without changing dark values. */
-:root[data-theme="light"] .msg.me {
-  border-color: var(--accent-border-strong);
+.msg.me .msg-voice-play,
+.msg.me .msg-voice-time {
+  color: var(--on-accent);
+}
+
+.msg.me .msg-voice-bar > span {
+  background: var(--on-accent);
+}
+
+.msg.me .msg-voice-spin {
+  border-top-color: var(--on-accent);
 }
 
 /* System rows (e.g. a message from a newer client): centered, muted, inert. */
@@ -3279,7 +3313,7 @@ button.perm-row:focus-visible {
 }
 
 .msg.system .body {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .msg.system .foot {
@@ -3287,10 +3321,33 @@ button.perm-row:focus-visible {
 }
 
 .msg .body {
-  font-size: 14px;
+  font-size: 17px;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+/* Message timestamps sit outside the bubble: peer rows align to the bubble's
+   bottom-left, own rows to its bottom-right. */
+.msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-muted);
+}
+
+.msg-row.them .msg-meta {
+  justify-content: flex-start;
+}
+
+.msg-time {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .msg .foot {
@@ -3299,7 +3356,7 @@ button.perm-row:focus-visible {
   gap: 4px;
   justify-content: flex-end;
   margin-top: 4px;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.2;
   color: var(--text-muted);
 }
@@ -3372,7 +3429,7 @@ button.perm-row:focus-visible {
   padding: 0 8px;
   margin: 0 0 0 auto;
   align-self: flex-end;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--accent-ink);
 }
 
@@ -3400,7 +3457,7 @@ html.keel-keyboard-open .composer {
   flex-basis: 100%;
   order: -1;
   padding: 0 6px 2px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -3450,6 +3507,8 @@ html.keel-keyboard-open .composer {
 
 .composer-pill .composer-input:focus {
   border-color: transparent;
+  box-shadow: none;
+  outline: none;
 }
 
 .composer-plus,
@@ -3607,8 +3666,8 @@ html.keel-keyboard-open .composer {
 }
 
 .rec-time {
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text);
   flex: 0 0 auto;
@@ -3625,14 +3684,14 @@ html.keel-keyboard-open .composer {
 }
 
 .rec-main {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.3;
   color: var(--text);
 }
 
 .rec-sub {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
   color: var(--text-muted);
 }
@@ -3642,7 +3701,7 @@ html.keel-keyboard-open .composer {
   min-height: 44px;
   padding: 0 12px;
   border-radius: 10px;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text);
 }
@@ -3704,7 +3763,7 @@ html.keel-keyboard-open .composer {
 
 .chat-send-error {
   margin: 0 16px 2px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* CH-02 media drafts: local preview above the dock. */
@@ -3745,7 +3804,7 @@ html.keel-keyboard-open .composer {
 }
 
 .voice-time {
-  font-size: 14px;
+  font-size: 17px;
   color: var(--text);
 }
 
@@ -3908,12 +3967,12 @@ button.msg-voice-play:disabled {
 }
 
 .msg-voice-time {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
 .msg-voice-soon {
-  font-size: 10px;
+  font-size: 11px;
 }
 
 /* Full-screen local viewer. */
@@ -3948,8 +4007,8 @@ button.msg-voice-play:disabled {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
   color: var(--viewer-fg);
   white-space: nowrap;
   overflow: hidden;
@@ -3958,7 +4017,7 @@ button.msg-voice-play:disabled {
 
 .viewer-count {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--viewer-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -4054,7 +4113,7 @@ button.msg-voice-play:disabled {
   justify-content: space-between;
   gap: 12px;
   padding: 6px 2px 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--viewer-muted);
 }
 
@@ -4120,7 +4179,7 @@ button.msg-voice-play:disabled {
 .viewer-hint {
   flex: 0 0 auto;
   margin: 6px 2px 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--viewer-muted);
 }
@@ -4128,7 +4187,7 @@ button.msg-voice-play:disabled {
 .viewer-note {
   flex: 0 0 auto;
   margin: 8px 2px 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--viewer-muted);
 }
@@ -4176,15 +4235,15 @@ button.msg-voice-play:disabled {
 }
 
 .req-name {
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .req-addr {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--text-muted);
   /* Short addresses are still one unbreakable token under nowrap; allowing
      breaks keeps the row's min-content at one glyph on narrow widths and in
@@ -4199,7 +4258,7 @@ button.msg-voice-play:disabled {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 6;
   overflow: hidden;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.45;
   white-space: pre-wrap;
   color: var(--text);
@@ -4222,7 +4281,7 @@ button.msg-voice-play:disabled {
 .req-actions button {
   min-width: 0;
   padding: 10px 12px;
-  font-size: 13px;
+  font-size: 15px;
   min-height: 44px;
 }
 
@@ -4268,7 +4327,7 @@ button.msg-voice-play:disabled {
   gap: 7px;
   min-height: 24px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -4281,8 +4340,8 @@ button.msg-voice-play:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   line-height: 1;
   flex: 0 0 auto;
 }
@@ -4323,7 +4382,7 @@ button.msg-voice-play:disabled {
 }
 
 .new-chat-req {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
   font-weight: 400;
 }
@@ -4347,7 +4406,7 @@ button.msg-voice-play:disabled {
 }
 
 .new-chat .hint.bad {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .new-chat .composer-limit {
@@ -4363,7 +4422,7 @@ button.msg-voice-play:disabled {
 .new-chat-cta-hint {
   margin: 0;
   min-height: 18px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   line-height: 1.5;
 }
@@ -4393,13 +4452,13 @@ button.msg-voice-play:disabled {
 }
 
 .new-chat-recipient .k {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
   line-height: 1.4;
 }
 
 .new-chat-recipient .addr {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -4412,7 +4471,7 @@ button.msg-voice-play:disabled {
   padding: 0 4px 0 12px;
   display: inline-flex;
   align-items: center;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--accent-ink);
   flex: 0 0 auto;
@@ -4436,7 +4495,7 @@ button.msg-voice-play:disabled {
 }
 
 .new-chat-share-prompt {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text);
 }
@@ -4455,7 +4514,7 @@ button.msg-voice-play:disabled {
   border: 1px solid var(--border-control);
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 500;
   gap: 8px;
 }
@@ -4505,7 +4564,7 @@ button.msg-voice-play:disabled {
   border-color: var(--accent-ink);
   color: var(--accent-ink);
   background: var(--accent-dim);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   min-height: 36px;
 }
@@ -4521,7 +4580,7 @@ button.msg-voice-play:disabled {
 .load-earlier .secondary {
   width: auto;
   padding: 8px 14px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* Tab shell (§1.1/1.2): bottom bar on phones, left column on desktop. */
@@ -4625,7 +4684,7 @@ button.msg-voice-play:disabled {
   padding: 6px 4px;
   border-radius: 10px;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -4667,7 +4726,7 @@ button.msg-voice-play:disabled {
 }
 
 .tab-label {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.2;
 }
 
@@ -4689,7 +4748,7 @@ button.msg-voice-play:disabled {
   background: var(--accent);
   color: var(--on-accent);
   border-color: transparent;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.5;
 }
 
@@ -4703,7 +4762,7 @@ button.msg-voice-play:disabled {
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 8px 14px;
-  font-size: 13px;
+  font-size: 15px;
   z-index: 20;
 }
 
@@ -4738,11 +4797,11 @@ button.msg-voice-play:disabled {
     width: 100%;
     min-height: 44px;
     padding: 10px 12px;
-    border-radius: 12px;
+    border-radius: 6px;
     background: var(--accent);
     color: var(--on-accent);
-    font-size: 13px;
-    font-weight: 700;
+    font-size: 17px;
+    font-weight: 600;
     margin-bottom: 6px;
   }
 
@@ -4777,7 +4836,7 @@ button.msg-voice-play:disabled {
   }
 
   .tab-label {
-    font-size: 13px;
+    font-size: 15px;
   }
 
   .tabbar-address {
@@ -4785,7 +4844,7 @@ button.msg-voice-play:disabled {
     margin-top: auto;
     padding: 12px 8px 2px;
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 12px;
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
@@ -4856,7 +4915,7 @@ button.msg-voice-play:disabled {
     min-width: 16px;
     height: 16px;
     padding: 0 4px;
-    font-size: 9px;
+    font-size: 11px;
     line-height: 1;
     white-space: nowrap;
     box-shadow: 0 0 0 2px var(--tabbar-glass-bg);
@@ -4875,11 +4934,11 @@ button.msg-voice-play:disabled {
   gap: 4px;
 }
 
-.outbox-bubble .msg-status:not(.wrap) {
+.outbox-row .msg-status:not(.wrap) {
   white-space: nowrap;
 }
 
-.outbox-bubble .msg-retry {
+.outbox-row .msg-retry {
   margin-top: 2px;
 }
 
@@ -4896,7 +4955,7 @@ button.msg-voice-play:disabled {
   padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid currentColor;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -4917,7 +4976,7 @@ button.msg-voice-play:disabled {
   padding: 8px 10px;
   border-radius: 10px;
   background: var(--notice-bg);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .demo-page {
@@ -4929,7 +4988,7 @@ button.msg-voice-play:disabled {
 
 .demo-page-text {
   margin: 0;
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.5;
 }
 
@@ -4942,7 +5001,8 @@ button.msg-voice-play:disabled {
 }
 
 .profile-page h2 {
-  font-size: 18px;
+  font-size: 20px;
+  font-weight: 600;
 }
 
 .profile-row {
@@ -4958,7 +5018,7 @@ button.msg-voice-play:disabled {
 .profile-row-label {
   flex: none;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: 17px;
   color: var(--text);
 }
 
@@ -4966,7 +5026,7 @@ button.msg-voice-play:disabled {
   flex: 1;
   min-width: 0;
   text-align: right;
-  font-size: 14px;
+  font-size: 17px;
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
@@ -4975,7 +5035,7 @@ button.msg-voice-play:disabled {
   width: auto;
   flex: none;
   padding: 8px 14px;
-  font-size: 13px;
+  font-size: 15px;
 }
 
 .contact-page {
@@ -5003,8 +5063,8 @@ button.msg-voice-play:disabled {
   margin: 0;
   max-width: 100%;
   color: var(--text);
-  font-size: 20px;
-  font-weight: 650;
+  font-size: 22px;
+  font-weight: 700;
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
@@ -5026,7 +5086,7 @@ button.msg-voice-play:disabled {
 
 .contact-card-label {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
 }
 
@@ -5037,7 +5097,7 @@ button.msg-voice-play:disabled {
   min-height: 44px;
   padding: 8px 13px;
   border-radius: 11px;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -5051,7 +5111,7 @@ button.msg-voice-play:disabled {
 .contact-address-value {
   margin: 10px 0 0;
   color: var(--text);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.65;
   letter-spacing: 0.01em;
   overflow-wrap: anywhere;
@@ -5061,7 +5121,7 @@ button.msg-voice-play:disabled {
 .contact-address-status {
   margin: 8px 0 0;
   color: var(--accent-ink);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.45;
 }
 
@@ -5070,13 +5130,13 @@ button.msg-voice-play:disabled {
 }
 
 .contact-page .profile-row-label {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--text-muted);
 }
 
 .contact-page .profile-row-value {
-  font-size: 13px;
+  font-size: 15px;
 }
 
 .profile-row-value.set {
@@ -5122,20 +5182,20 @@ button.msg-voice-play:disabled {
 .profile-input {
   width: 100%;
   padding: 11px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  border: 0;
   background: var(--input-bg-strong);
   color: var(--text);
   font-size: 16px;
 }
 
 .profile-input:focus {
-  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--focus-ring) inset;
   outline: none;
 }
 
 .profile-count {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   text-align: right;
 }
@@ -5155,7 +5215,7 @@ button.msg-voice-play:disabled {
   min-width: 44px;
   padding: 9px 8px;
   border-radius: 10px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .profile-actions > .primary {
@@ -5206,7 +5266,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
 
 .profile-note {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   line-height: 1.5;
 }
@@ -5252,7 +5312,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   border: 1px solid var(--border-control);
   background: none;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .avatar-tab.selected {
@@ -5384,7 +5444,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 15px;
   line-height: 1.55;
   color: var(--text-muted);
 }
@@ -5399,7 +5459,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   background: var(--danger-bg);
   border-bottom: 1px solid var(--danger-border);
   color: var(--danger-ink);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.35;
 }
 
@@ -5433,8 +5493,8 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
 
 .export-warning-copy strong {
   display: block;
-  font-size: 13.5px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 600;
   line-height: 1.4;
   color: var(--danger-ink);
 }
@@ -5442,7 +5502,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
 .export-warning-risk {
   display: block;
   margin-top: 1px;
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
   color: var(--text-body);
   overflow-wrap: anywhere;
@@ -5490,8 +5550,8 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   margin: 0;
   min-width: 0;
   text-align: center;
-  font-size: 17px;
-  font-weight: 650;
+  font-size: 20px;
+  font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -5525,8 +5585,8 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
 }
 
 .export-timer-count {
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 600;
   line-height: 1.4;
   color: var(--text);
   font-variant-numeric: tabular-nums;
@@ -5534,7 +5594,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
 
 .export-timer-sub {
   margin: 1px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--text-muted);
   overflow-wrap: anywhere;
@@ -5611,7 +5671,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   width: 14px;
   text-align: right;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.2;
   color: var(--text-faint);
@@ -5639,7 +5699,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   border-radius: 10px;
   background: var(--surface);
   color: var(--text);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.6;
   word-break: break-all;
 }
@@ -5683,7 +5743,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   border-radius: 10px;
   background: var(--accent-dim);
   color: var(--text-body);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
 }
 
@@ -5719,8 +5779,8 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   border-radius: 14px;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 14.5px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
   gap: 8px;
 }
 
@@ -5741,8 +5801,8 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   border-radius: 14px;
   background: transparent;
   color: var(--text);
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
 }
 
 .export-hints {
@@ -5754,7 +5814,7 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
 .export-hint {
   margin: 0;
   text-align: center;
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-muted);
   overflow-wrap: anywhere;
@@ -5900,7 +5960,7 @@ html.scanning .tabbar {
   transform: translateX(-50%);
   margin: 0;
   text-align: center;
-  font-size: 17px;
+  font-size: 20px;
   font-weight: 600;
 }
 
@@ -5998,7 +6058,7 @@ html.scanning .tabbar {
 /* Own class on purpose: the global 11px hint rule must not shrink it. */
 .scan-hint {
   margin: 0;
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.4;
   color: var(--scan-fg-muted);
   text-align: center;
@@ -6017,7 +6077,7 @@ html.scanning .tabbar {
   border-radius: 10px;
   background: var(--scan-notice-bg);
   color: var(--scan-fg);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.4;
   text-align: center;
   pointer-events: none;
@@ -6048,12 +6108,12 @@ html.scanning .tabbar {
 }
 
 .scan-card strong {
-  font-size: 15px;
+  font-size: 17px;
 }
 
 .scan-card p {
   margin: 0;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.55;
   color: var(--scan-fg-muted);
 }
@@ -6101,7 +6161,7 @@ html.scanning .tabbar {
   margin: 0 16px calc(12px + var(--keel-safe-bottom, 0px));
   min-height: 44px;
   color: var(--scan-fg);
-  font-size: 14px;
+  font-size: 17px;
 }
 
 .scan-screen button:active {
@@ -6239,7 +6299,7 @@ html.scanning .tabbar {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.3;
   color: var(--text-muted);
 }
@@ -6265,14 +6325,14 @@ html.scanning .tabbar {
 }
 
 .sheet-dock .sheet-head h2 {
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: 0;
 }
 
 .sheet-dock .sheet-head .ghost {
   min-height: 44px;
   padding: 0 8px;
-  font-size: 13px;
+  font-size: 17px;
 }
 
 .dock-group {
@@ -6328,14 +6388,14 @@ html.scanning .tabbar {
 }
 
 .dock-option strong {
-  font-size: 14px;
+  font-size: 17px;
   font-weight: 600;
   line-height: 1.25;
   color: var(--text);
 }
 
 .dock-option .sub {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.35;
   color: var(--text-muted);
 }
@@ -6349,7 +6409,7 @@ html.scanning .tabbar {
 
 .dock-note {
   margin: 12px 2px 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--text-muted);
 }
@@ -6377,8 +6437,8 @@ html.scanning .tabbar {
 }
 
 .dock-identity .name {
-  font-size: 15px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -6386,7 +6446,7 @@ html.scanning .tabbar {
 }
 
 .dock-identity .addr {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -6413,14 +6473,14 @@ html.scanning .tabbar {
 }
 
 .dock-row .label {
-  font-size: 14px;
+  font-size: 17px;
   line-height: 1.3;
   color: var(--text);
 }
 
 .dock-row .value {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
 }
 
@@ -6478,7 +6538,7 @@ html.scanning .tabbar {
 
 .report-error {
   margin: 10px 2px 0;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--danger-ink);
 }
@@ -6556,15 +6616,16 @@ html.keel-platform-android .secondary {
 }
 
 .push-prompt-sheet h2 {
-  font-size: 17px;
+  font-size: 20px;
   line-height: 1.35;
   color: var(--text);
   margin: 0 0 8px;
+  font-weight: 600;
 }
 
 .push-prompt-sheet .hint {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.55;
   margin: 0 0 16px;
 }
@@ -6611,13 +6672,13 @@ html.keel-platform-android .secondary {
 }
 
 .push-prompt-inline > strong {
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.4;
 }
 
 .push-prompt-inline .hint {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.45;
   margin: 0;
 }
@@ -6668,7 +6729,7 @@ html.keel-platform-android .secondary {
   margin: 0;
   padding: 9px 16px 4px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   background: var(--bg);
 }
@@ -6709,7 +6770,7 @@ html.keel-platform-android .secondary {
 }
 
 .swipe-row .convo.folded.unread .convo-name-text {
-  font-weight: 650;
+  font-weight: 600;
   color: var(--text);
 }
 
@@ -6718,7 +6779,7 @@ html.keel-platform-android .secondary {
 }
 
 .swipe-row .convo.marked .convo-name-text {
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .swipe-row.open .convo {
@@ -6763,7 +6824,7 @@ html.keel-platform-android .secondary {
   background: linear-gradient(var(--surface-2), var(--surface-2)), var(--bg);
   color: var(--text);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.15;
   text-align: center;
 }
@@ -6775,7 +6836,7 @@ html.keel-platform-android .secondary {
 }
 
 .swipe-action span {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.15;
   white-space: nowrap;
 }
@@ -6787,7 +6848,7 @@ html.keel-platform-android .secondary {
 .swipe-action.danger {
   background: var(--danger);
   color: var(--on-danger);
-  font-weight: 650;
+  font-weight: 600;
   border-left-color: transparent;
 }
 
@@ -6845,7 +6906,7 @@ html.keel-platform-android .secondary {
   background: var(--bg);
   color: var(--text-body);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
 }
 
@@ -6868,7 +6929,7 @@ html.keel-platform-android .secondary {
 }
 
 .folded-head .fold-title {
-  font-weight: 650;
+  font-weight: 600;
   color: var(--text-body);
 }
 
@@ -6886,8 +6947,8 @@ html.keel-platform-android .secondary {
   align-items: center;
   gap: 5px;
   color: var(--accent-ink);
-  font-size: 11px;
-  font-weight: 650;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .folded-head .fold-chevron {
@@ -6917,7 +6978,7 @@ html.keel-platform-android .secondary {
   padding: 8px 16px;
   background: var(--bg);
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.45;
 }
 
@@ -6949,9 +7010,9 @@ html.keel-platform-android .secondary {
 
 .chats-sheet h2 {
   margin: 0 0 6px;
-  font-size: 16px;
+  font-size: 20px;
   line-height: 1.35;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text);
 }
 
@@ -6973,7 +7034,7 @@ html.keel-platform-android .secondary {
 .chats-sheet-preview .avatar {
   width: 38px;
   height: 38px;
-  font-size: 13px;
+  font-size: 15px;
 }
 
 .chats-sheet-preview .who {
@@ -6984,7 +7045,7 @@ html.keel-platform-android .secondary {
 }
 
 .chats-sheet-preview .who strong {
-  font-size: 13px;
+  font-size: 15px;
   color: var(--text);
   overflow: hidden;
   white-space: nowrap;
@@ -6992,7 +7053,7 @@ html.keel-platform-android .secondary {
 }
 
 .chats-sheet-preview .who span {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   overflow: hidden;
@@ -7017,7 +7078,7 @@ html.keel-platform-android .secondary {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 14px;
+  font-size: 17px;
   text-align: left;
 }
 
@@ -7038,7 +7099,7 @@ html.keel-platform-android .secondary {
 
 .chats-action-item.danger {
   color: var(--danger-ink);
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .chats-action-item.danger svg {
@@ -7066,8 +7127,8 @@ html.keel-platform-android .secondary {
   padding: 12px 16px;
   border-radius: 13px;
   font: inherit;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
 }
 
 .chats-sheet-actions .chats-sheet-cancel {
@@ -7085,7 +7146,7 @@ html.keel-platform-android .secondary {
 .chats-delete-body {
   margin: 0 0 12px;
   color: var(--text-body);
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.55;
 }
 
@@ -7102,7 +7163,7 @@ html.keel-platform-android .chats-delete-confirm {
 @media (max-width: 359px) {
   .swipe-action,
   .swipe-action span {
-    font-size: 10.5px;
+    font-size: 11px;
   }
 }
 
@@ -7209,3 +7270,70 @@ html.keel-native-nav-visible.keel-keyboard-open
   .composer {
   padding-bottom: 10px;
 }
+
+/* Web page headers (Android, desktop and the iOS fallback) sit above the
+   connection banner: the banner is pinned just under the header while the
+   header reserves its height so content still starts below the banner. iOS
+   native navigation keeps its own below-bar rules further down. Header
+   heights: .chats-head/.settings-head 56px + 1px border, .chat-head 52px +
+   1px border, and a .chats-head nested in .content starts 16px lower.
+   .network-notice is 61px tall (44px button + 16px padding + 1px border).
+   The banner must sit above .tab-overlay (z-index 5) so chat/new/requests
+   overlays never cover it. */
+html:not(.keel-native-nav-visible) .keel-app > .connection-banner,
+html:not(.keel-native-nav-visible) .keel-app > .network-notice {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 57px);
+  left: 0;
+  right: 0;
+  z-index: 6;
+}
+
+html:not(.keel-native-nav-visible)
+  .keel-app:has(.chat-head)
+  > .connection-banner,
+html:not(.keel-native-nav-visible)
+  .keel-app:has(.chat-head)
+  > .network-notice {
+  top: calc(env(safe-area-inset-top, 0px) + 53px);
+}
+
+html:not(.keel-native-nav-visible)
+  .keel-app:has(.content > .chats-head)
+  > .connection-banner,
+html:not(.keel-native-nav-visible)
+  .keel-app:has(.content > .chats-head)
+  > .network-notice {
+  top: calc(env(safe-area-inset-top, 0px) + 73px);
+}
+
+html:not(.keel-native-nav-visible)
+  .keel-app:has(> .connection-banner)
+  .chats-head,
+html:not(.keel-native-nav-visible)
+  .keel-app:has(> .connection-banner)
+  .settings-head {
+  padding-bottom: calc(12px + 52px);
+}
+
+html:not(.keel-native-nav-visible)
+  .keel-app:has(> .connection-banner)
+  .chat-head {
+  padding-bottom: calc(7px + 52px);
+}
+
+html:not(.keel-native-nav-visible)
+  .keel-app:has(> .network-notice)
+  .chats-head,
+html:not(.keel-native-nav-visible)
+  .keel-app:has(> .network-notice)
+  .settings-head {
+  padding-bottom: calc(12px + 61px);
+}
+
+html:not(.keel-native-nav-visible)
+  .keel-app:has(> .network-notice)
+  .chat-head {
+  padding-bottom: calc(7px + 61px);
+}
+

@@ -21,7 +21,7 @@ import {
   type PushPromptState,
 } from "./pushPrompt.ts";
 
-export const PROBE_DEADLINE_MS = 5000;
+export const PROBE_DEADLINE_MS = 10000;
 export const NOTIFY_REQUEST_DEADLINE_MS = 30000;
 export const NETWORK_RECHECK_DEBOUNCE_MS = 300;
 
