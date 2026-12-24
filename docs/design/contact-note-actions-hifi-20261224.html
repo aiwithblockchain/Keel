@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-platform="ios">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 联系人页备注编辑态按钮优化 Hi-Fi（2026-12-24）</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.86);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --border-control: rgba(233, 244, 242, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --on-accent: #0b1220;
+    --shadow: rgba(0, 0, 0, 0.35);
+    --focus-ring: #5eead4;
+    --page-bg: #070c16;
+    --device-shell: #1b2434;
+    --danger-ink: #f87171;
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --ok-ink: #5eead4;
+    --code-bg: rgba(233, 244, 242, 0.06);
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --border-control: #7a8791;
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --on-accent: #0b1220;
+    --shadow: rgba(11, 18, 32, 0.12);
+    --focus-ring: #0b6e66;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    --danger-ink: #b42318;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --ok-ink: #0b6e66;
+    --code-bg: rgba(11, 18, 32, 0.06);
+    color-scheme: light;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+
+  button { font: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: 0.45; }
+  button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+  .toolbar {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 24px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-muted);
+    font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px; min-height: 36px;
+  }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); letter-spacing: 0.06em; }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 0 24px 64px; }
+  .hero { padding: 36px 0 10px; max-width: 980px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.18; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 12px; color: var(--text-body); font-size: 15px; line-height: 1.75; max-width: 80ch; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .meta-chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 11px; font-size: 12px; color: var(--text-muted); }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+
+  .section { padding: 30px 0 8px; }
+  .section > h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.01em; }
+  .section > .lede { margin: 0 0 18px; color: var(--text-muted); font-size: 14px; max-width: 86ch; line-height: 1.65; }
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr)); gap: 26px; align-items: start; }
+  .specimen { min-width: 0; }
+  .specimen-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .specimen-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
+  .specimen-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; border-radius: 999px; padding: 3px 8px; border: 1px solid var(--line); color: var(--text-muted); }
+  .specimen-tag.signal { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-dim); }
+  .specimen-tag.warn { color: var(--danger-ink); border-color: var(--danger-border); }
+  .specimen-note { margin: 10px 2px 0; font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+  .single-phone-wrap { display: flex; justify-content: flex-start; }
+  .phone {
+    width: 375px; height: 812px;
+    border-radius: 46px; border: 1px solid var(--line-strong);
+    background: var(--device-shell); padding: 10px;
+    box-shadow: 0 26px 70px var(--shadow); flex: 0 0 auto;
+  }
+  .screen {
+    width: 100%; height: 100%; border-radius: 36px; overflow: hidden;
+    background: var(--bg); display: flex; flex-direction: column; position: relative;
+    border: 1px solid var(--line);
+  }
+  .statusbar {
+    height: 44px; flex: 0 0 auto; display: grid; grid-template-columns: 1fr auto 1fr;
+    align-items: center; padding: 0 20px; font-size: 12px; font-weight: 650;
+    color: var(--text); padding-top: 4px;
+  }
+  .statusbar .island { width: 92px; height: 25px; border-radius: 16px; background: #05080f; }
+  :root[data-theme="light"] .statusbar .island { background: #0b1220; }
+  .statusbar .sys { justify-self: end; font-size: 11px; }
+  .appbar {
+    flex: 0 0 auto; display: grid; grid-template-columns: 44px 1fr 44px;
+    align-items: center; padding: 4px 8px 10px; min-height: 52px;
+    border-bottom: 1px solid var(--line);
+  }
+  .appbar h1 { margin: 0; text-align: center; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  .back-btn { width: 44px; height: 44px; border-radius: 12px; border: 0; background: transparent; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
+  .scroll { flex: 1 1 auto; overflow-y: auto; padding: 10px 14px 24px; overscroll-behavior: contain; }
+
+  .contact-hero { text-align: center; padding: 14px 10px 18px; }
+  .avatar {
+    width: 96px; height: 96px; border-radius: 50%; margin: 0 auto 12px;
+    overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); display: block;
+  }
+  .avatar svg { width: 100%; height: 100%; display: block; }
+  .contact-name { margin: 0; font-size: 20px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 15px;
+    padding: 12px 14px; margin-bottom: 12px;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card-label { font-size: 13px; font-weight: 600; color: var(--text-muted); }
+  .address-value {
+    margin: 10px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px; line-height: 1.65; letter-spacing: 0.01em; color: var(--text);
+    overflow-wrap: anywhere; word-break: break-all;
+  }
+  .note-hint { margin: 0 4px; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+
+  /* Shared mock button basics */
+  .secondary, .primary {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 44px; border-radius: 12px; white-space: nowrap;
+  }
+  .secondary { border: 1px solid var(--border-control); background: transparent; color: var(--text); font-size: 13px; padding: 12px 16px; }
+  .primary { border: 0; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 700; padding: 13px 16px; }
+
+  /* Editor form shared */
+  .note-form { display: flex; flex-direction: column; gap: 12px; }
+  .note-label { flex: none; font-size: 13px; font-weight: 600; color: var(--text-muted); }
+  .note-input {
+    width: 100%; padding: 11px 12px; border-radius: 12px;
+    border: 1px solid var(--border-control); background: var(--surface-2);
+    color: var(--text); font-size: 16px; line-height: 1.4;
+  }
+  .note-input:focus { border-color: var(--focus-ring); outline: none; }
+  .note-count { font-size: 12px; color: var(--text-muted); text-align: right; margin-top: -6px; }
+  .note-error { margin: 0; font-size: 12px; line-height: 1.5; color: var(--danger-ink); min-height: 18px; }
+
+  /* BEFORE: actual production rules (.profile-actions at styles.css:5143-5166) */
+  .before .actions { display: flex; gap: 8px; margin-top: 8px; }
+  .before .actions > button {
+    width: auto; flex: none; min-width: 44px; padding: 9px 8px;
+    border-radius: 10px; font-size: 12px; min-height: 44px;
+  }
+  .before .actions > .primary {
+    border: 1px solid var(--accent-ink); background: var(--accent-dim);
+    color: var(--accent-ink); font-weight: 400;
+  }
+  .before .actions > .secondary { border: 1px solid var(--border-control); color: var(--text); font-weight: 400; background: transparent; }
+  .before .empty-alert { margin: 10px 2px 0; }
+
+  /* AFTER: finalized rules */
+  .after .actions {
+    display: flex; justify-content: flex-end; align-items: center;
+    gap: 10px; margin-top: 4px;
+  }
+  .after .actions > button {
+    width: auto; flex: none; min-width: 72px; min-height: 44px;
+    padding: 10px 16px; border-radius: 11px; font-size: 13px; line-height: 1.2;
+  }
+  .after .actions > .secondary {
+    border: 1px solid var(--border-control); background: transparent;
+    color: var(--text); font-weight: 600;
+  }
+  .after .actions > .primary {
+    border: 1px solid var(--accent); background: var(--accent);
+    color: var(--on-accent); font-weight: 700; padding-left: 20px; padding-right: 20px;
+  }
+  html[data-platform="android"] .after .actions > button { min-height: 48px; }
+
+  /* View state in after phone */
+  .note-row { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+  .note-row .note-label { color: var(--text-muted); }
+  .note-value { flex: 1 1 auto; min-width: 0; text-align: right; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
+  .note-value.set { color: var(--text); }
+  .note-row .secondary { width: auto; flex: none; min-width: 44px; padding: 8px 14px; border-radius: 11px; font-size: 13px; font-weight: 600; }
+
+  .toast {
+    position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);
+    background: var(--text); color: var(--bg); font-size: 12px; font-weight: 600;
+    padding: 8px 14px; border-radius: 999px; box-shadow: 0 8px 24px var(--shadow); white-space: nowrap;
+  }
+
+  .preset-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+  .preset-row button {
+    border: 1px solid var(--line); background: var(--surface); color: var(--text-muted);
+    border-radius: 999px; padding: 7px 11px; font-size: 12px; font-weight: 600; min-height: 36px;
+  }
+  .preset-row button[aria-pressed="true"] { color: var(--accent-ink); border-color: var(--accent-border); background: var(--accent-dim); }
+
+  /* Anatomy board */
+  .board {
+    border: 1px solid var(--line); border-radius: 20px; background: var(--surface);
+    padding: 26px 26px 22px; margin-top: 6px;
+  }
+  .anatomy-wrap { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(240px, 0.8fr); gap: 26px; align-items: start; }
+  .anatomy-card {
+    margin: 0 auto; width: min(100%, 360px); background: var(--surface); border: 1px solid var(--line);
+    border-radius: 15px; padding: 12px 14px;
+  }
+  .anatomy-card .note-label { display: block; margin-bottom: 10px; }
+  .anatomy-card .fake-input {
+    min-height: 46px; border-radius: 12px; border: 1px solid var(--border-control);
+    background: var(--surface-2); display: flex; align-items: center; padding: 0 12px; font-size: 16px; color: var(--text);
+  }
+  .anatomy-card .note-count { margin-top: 8px; }
+  .anatomy-actions { position: relative; padding-top: 22px; }
+  .ruler {
+    display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--accent-ink);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin-top: 8px;
+  }
+  .ruler i { display: block; height: 1px; background: currentColor; flex: 0 0 24px; opacity: 0.7; }
+  .ruler.gap i { flex: 0 0 18px; }
+  .anatomy-actions .after-row { display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
+  .anatomy-actions .btn-demo { width: auto; flex: none; min-width: 72px; min-height: 44px; padding: 10px 16px; border-radius: 11px; font-size: 13px; line-height: 1.2; }
+  .anatomy-actions .btn-demo.secondary { border: 1px solid var(--border-control); background: transparent; color: var(--text); font-weight: 600; }
+  .anatomy-actions .btn-demo.primary { border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; padding-left: 20px; padding-right: 20px; }
+  html[data-platform="android"] .anatomy-actions .btn-demo { min-height: 48px; }
+  .dim-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .dim-tag {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
+    color: var(--accent-ink); background: var(--accent-dim); border: 1px solid var(--accent-border);
+    border-radius: 999px; padding: 2px 7px; white-space: nowrap;
+  }
+  .spec-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 9px; }
+  .spec-list li { display: grid; grid-template-columns: 92px 1fr; gap: 10px; font-size: 12.5px; line-height: 1.55; color: var(--text-body); }
+  .spec-list b { color: var(--text); font-weight: 600; }
+
+  /* State matrix */
+  .matrix { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 14px; }
+  .state-card { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 16px; }
+  .state-card h4 { margin: 0 0 4px; font-size: 13px; font-weight: 650; }
+  .state-card p { margin: 0 0 14px; font-size: 11.5px; color: var(--text-muted); line-height: 1.55; }
+  .state-card .mini-error { font-size: 11.5px; color: var(--danger-ink); margin: 0 0 8px; }
+  .state-card .after-row { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+  .state-card .btn-demo { width: auto; flex: none; min-width: 72px; min-height: 44px; padding: 10px 16px; border-radius: 11px; font-size: 13px; line-height: 1.2; }
+  .state-card .btn-demo.secondary { border: 1px solid var(--border-control); background: transparent; color: var(--text); font-weight: 600; }
+  .state-card .btn-demo.primary { border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; padding-left: 20px; padding-right: 20px; }
+  .state-card .btn-demo:disabled { opacity: 0.45; }
+  html[data-platform="android"] .state-card .btn-demo { min-height: 48px; }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  th { color: var(--text-muted); font-weight: 600; background: var(--surface); white-space: nowrap; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; background: var(--code-bg); padding: 1px 5px; border-radius: 5px; }
+  .swatch-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; border: 1px solid var(--line); }
+
+  .callout { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 16px 18px; margin-top: 16px; }
+  .callout h3 { margin: 0 0 6px; font-size: 14px; font-weight: 650; }
+  .callout p { margin: 0; font-size: 12.5px; color: var(--text-body); line-height: 1.65; }
+  .foot { margin-top: 34px; border-top: 1px solid var(--line); padding-top: 16px; color: var(--text-muted); font-size: 12px; line-height: 1.65; }
+
+  @media (max-width: 900px) {
+    main { padding: 0 14px 48px; }
+    .anatomy-wrap { grid-template-columns: 1fr; }
+    .phone { width: 340px; height: 736px; }
+    .spec-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <div class="toolbar-title">Keel · <span>备注编辑态按钮优化</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">THEME</span>
+  <div class="seg" id="themeSeg">
+    <button type="button" data-theme="dark" aria-pressed="true"><span class="zh">深色</span><span class="en">Dark</span></button>
+    <button type="button" data-theme="light" aria-pressed="false"><span class="zh">浅色</span><span class="en">Light</span></button>
+  </div>
+  <span class="seg-label">LANG</span>
+  <div class="seg" id="langSeg">
+    <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+    <button type="button" data-lang="en" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">PLATFORM</span>
+  <div class="seg" id="platformSeg">
+    <button type="button" data-platform="ios" aria-pressed="true">iOS 44</button>
+    <button type="button" data-platform="android" aria-pressed="false">Android 48</button>
+  </div>
+</div>
+
+<main>
+  <header class="hero">
+    <h1><span class="zh">联系人页「备注」编辑态：让取消和保存各归其位。</span><span class="en">Contact note editor: put Cancel and Save in their right places.</span></h1>
+    <p class="zh">只优化联系人页备注编辑态底部的两个按钮：左「取消」为中性次按钮，右「保存」为实心主按钮；统一 13px、≥44/48 触控、右对齐与 10px 间距，并明确非法禁用与保存中状态。备注逻辑、文案、校验、成功 toast、失败回滚与焦点恢复保持不变。</p>
+    <p class="en">Only the two buttons at the bottom of the contact note editor change: Cancel on the left as a neutral secondary, Save on the right as a filled primary; 13px text, ≥44/48 touch targets, right alignment and 10px gap, with clear invalid-disabled and saving states. Note logic, copy, validation, saved toast, rollback and focus restore stay unchanged.</p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>375×812</strong> / 390×844</span>
+      <span class="meta-chip"><span class="zh">深色 / 浅色</span><span class="en">Dark / Light</span></span>
+      <span class="meta-chip"><span class="zh">中文 / English</span><span class="en">English / 中文</span></span>
+      <span class="meta-chip">iOS 44pt · Android 48dp</span>
+    </div>
+  </header>
+
+  <section class="section" id="compare">
+    <h2><span class="zh">1 · 现状 vs 优化</span><span class="en">1 · Before vs after</span></h2>
+    <p class="lede"><span class="zh">左侧是当前实现：保存被覆盖成暗色描边小按钮（12px / 400），排在取消左边，整行左对齐。右侧是优化后：取消左、保存右，保存使用全局主按钮的实心遮罩，整行右对齐；可点「取消 / 保存」体验。</span><span class="en">Left: current build — Save is a dim outlined 12px/400 button placed before Cancel, left-aligned. Right: proposed — Cancel left, Save right, Save uses the filled primary token, right-aligned; try Cancel / Save in the phone.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag warn">Current</span><h3><span class="zh">现状（生产样式还原）</span><span class="en">Current (production styles)</span></h3></div>
+        <div class="single-phone-wrap">
+          <div class="phone"><div class="screen">
+            <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+            <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><h1><span class="zh">联系人</span><span class="en">Contact</span></h1><span></span></div>
+            <div class="scroll">
+              <div class="contact-hero">
+                <span class="avatar"><svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" fill="#b9d6e8"/><path d="M0 72l22-30 15 20 18-36 26 38 15-18v50H0z" fill="#55708c"/></svg></span>
+                <p class="contact-name">OtisTest0337</p>
+              </div>
+              <div class="card">
+                <div class="card-head"><span class="card-label"><span class="zh">地址</span><span class="en">Address</span></span><button class="secondary" type="button"><span class="zh">复制地址</span><span class="en">Copy address</span></button></div>
+                <p class="address-value">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYV</p>
+              </div>
+              <div class="card before">
+                <div class="note-form">
+                  <span class="note-label"><span class="zh">备注</span><span class="en">Note</span></span>
+                  <input class="note-input" type="text" value="张家备份联系人" readonly aria-label="Note">
+                  <div class="note-count">7/64</div>
+                  <p class="note-error empty-alert" role="alert"></p>
+                  <div class="actions">
+                    <button class="primary" type="button"><span class="zh">保存</span><span class="en">Save</span></button>
+                    <button class="secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                  </div>
+                </div>
+              </div>
+              <p class="note-hint"><span class="zh">最多 64 个字符，仅你可见；留空即删除。</span><span class="en">Up to 64 characters, only you can see it. Leave it empty to remove it.</span></p>
+            </div>
+          </div></div>
+        </div>
+        <p class="specimen-note"><span class="zh">问题：保存是暗色描边 12px / 400，与取消同级且在其左侧；整行左对齐；min-width 仅 44。空错误行仍占位（范围外，未改）。</span><span class="en">Issues: Save is a dim outline 12px/400, same weight as Cancel and placed before it; left-aligned; min-width only 44. The empty alert line still occupies space (out of scope, unchanged).</span></p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Final</span><h3><span class="zh">优化后（可交互）</span><span class="en">Proposed (interactive)</span></h3></div>
+        <div class="single-phone-wrap">
+          <div class="phone"><div class="screen after" id="afterScreen"></div></div>
+        </div>
+        <div class="preset-row" id="presetRow" aria-label="States">
+          <button type="button" data-preset="normal" aria-pressed="true"><span class="zh">合法</span><span class="en">Valid</span></button>
+          <button type="button" data-preset="invalid" aria-pressed="false"><span class="zh">非法（保存禁用）</span><span class="en">Invalid (Save disabled)</span></button>
+          <button type="button" data-preset="saving" aria-pressed="false"><span class="zh">保存中</span><span class="en">Saving</span></button>
+        </div>
+        <p class="specimen-note"><span class="zh">点「取消」回到查看态，再点「编辑」重进；输入超过 64 字符会看到保存禁用；「保存中」展示两按钮与输入框禁用及 <code>aria-busy</code>。</span><span class="en">Tap Cancel to return to view, then Edit to reopen; typing past 64 characters disables Save; Saving shows both buttons and the input disabled with <code>aria-busy</code>.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section" id="anatomy">
+    <h2><span class="zh">2 · 尺寸、间距与层级</span><span class="en">2 · Size, spacing and hierarchy</span></h2>
+    <p class="lede"><span class="zh">动作行保持卡片内轻量内容宽按钮：右对齐、10px 间距、取消在左、保存在右。高度沿用 44 / 48 触控口径，最小宽度 72，圆角 11，文字 13px；保存以实心 <code>--accent</code> 建立唯一主操作。</span><span class="en">A lightweight content-sized action row inside the card: right-aligned, 10px gap, Cancel left, Save right. Heights keep 44/48 touch targets, min-width 72, radius 11, 13px text; Save is the single primary via filled <code>--accent</code>.</span></p>
+    <div class="board">
+      <div class="anatomy-wrap">
+        <div class="anatomy-card anatomy-actions">
+          <span class="note-label"><span class="zh">备注</span><span class="en">Note</span></span>
+          <div class="fake-input">张家备份联系人</div>
+          <div class="note-count">7/64</div>
+          <div class="after-row">
+            <button class="btn-demo secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+            <button class="btn-demo primary" type="button"><span class="zh">保存</span><span class="en">Save</span></button>
+          </div>
+          <div class="ruler gap"><i></i><span>gap 10px · <span class="zh">右对齐</span><span class="en">right aligned</span></span></div>
+          <div class="dim-legend">
+            <span class="dim-tag"><span class="zh">取消：透明底 + 中性描边 · 600</span><span class="en">Cancel: transparent + neutral border · 600</span></span>
+            <span class="dim-tag"><span class="zh">保存：--accent 实心 · 700</span><span class="en">Save: filled --accent · 700</span></span>
+          </div>
+        </div>
+        <ul class="spec-list">
+          <li><b><span class="zh">顺序</span><span class="en">Order</span></b><span><span class="zh">DOM 与视觉均为取消在左、保存在右（Tab：输入框 → 取消 → 保存）。</span><span class="en">DOM and visual order: Cancel left, Save right (Tab: input → Cancel → Save).</span></span></li>
+          <li><b><span class="zh">高度</span><span class="en">Height</span></b><span><span class="zh">iOS 44pt；Android 48dp（平台类）。</span><span class="en">iOS 44pt; Android 48dp via platform class.</span></span></li>
+          <li><b><span class="zh">宽度</span><span class="en">Width</span></b><span><span class="zh">内容宽 + <code>min-width:72px</code>，不拉伸整行。</span><span class="en">Content width + <code>min-width:72px</code>; never full-width.</span></span></li>
+          <li><b><span class="zh">内边距</span><span class="en">Padding</span></b><span><span class="zh">取消 10×16；保存 10×20（略宽，强化主操作）。</span><span class="en">Cancel 10×16; Save 10×20 (slightly wider to reinforce primary).</span></span></li>
+          <li><b><span class="zh">间距</span><span class="en">Gap</span></b><span><span class="zh">两按钮 10px；动作行 <code>margin-top:4px</code>（承接卡片 12px 纵向节奏）。</span><span class="en">10px between buttons; row <code>margin-top:4px</code> on top of the card’s 12px stack gap.</span></span></li>
+          <li><b><span class="zh">圆角 / 字号</span><span class="en">Radius / type</span></b><span><span class="zh">11px；13px / 1.2；取消 600，保存 700。</span><span class="en">11px; 13px / 1.2; Cancel 600, Save 700.</span></span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="states">
+    <h2><span class="zh">3 · 状态矩阵</span><span class="en">3 · State matrix</span></h2>
+    <p class="lede"><span class="zh">状态只改变可用性，不改变按钮位置、尺寸与主次；禁用统一使用全局 <code>opacity:.45</code>，保存始终保持实心填充。</span><span class="en">States only affect availability, never order, size or hierarchy; disabled uses the global <code>opacity:.45</code>, Save stays filled.</span></p>
+    <div class="matrix">
+      <div class="state-card">
+        <h4><span class="zh">合法草稿（含空串）</span><span class="en">Valid draft (incl. empty)</span></h4>
+        <p><span class="zh">取消可用；保存可用（空串即删除备注，既有语义）。</span><span class="en">Cancel enabled; Save enabled (empty removes the note, existing semantics).</span></p>
+        <div class="after-row"><button class="btn-demo secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button><button class="btn-demo primary" type="button"><span class="zh">保存</span><span class="en">Save</span></button></div>
+      </div>
+      <div class="state-card">
+        <h4><span class="zh">非法草稿</span><span class="en">Invalid draft</span></h4>
+        <p><span class="zh">超过 64 标量或含不可见字符：错误文案沿用现有 <code>noteSaveError || hint</code>，保存禁用。</span><span class="en">Over 64 scalars or invisible characters: existing error copy stays, Save disabled.</span></p>
+        <div class="mini-error"><span class="zh">备注不能超过 64 个字符。</span><span class="en">Use 64 characters or fewer.</span></div>
+        <div class="after-row"><button class="btn-demo secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button><button class="btn-demo primary" type="button" disabled><span class="zh">保存</span><span class="en">Save</span></button></div>
+      </div>
+      <div class="state-card">
+        <h4><span class="zh">保存中</span><span class="en">Saving</span></h4>
+        <p><span class="zh">输入框、取消、保存同时禁用；动作容器 <code>aria-busy="true"</code>；文案不变、无 spinner。</span><span class="en">Input, Cancel and Save disabled together; actions container gets <code>aria-busy="true"</code>; copy unchanged, no spinner.</span></p>
+        <div class="after-row"><button class="btn-demo secondary" type="button" disabled><span class="zh">取消</span><span class="en">Cancel</span></button><button class="btn-demo primary" type="button" disabled><span class="zh">保存</span><span class="en">Save</span></button></div>
+      </div>
+      <div class="state-card">
+        <h4><span class="zh">保存失败回滚重开</span><span class="en">Failure rollback</span></h4>
+        <p><span class="zh">保留用户草稿并重开编辑，显示既有 <code>saveFailed</code> 错误；两按钮恢复可用。</span><span class="en">Keeps the draft and reopens the editor with existing <code>saveFailed</code>; both buttons return to enabled.</span></p>
+        <div class="mini-error"><span class="zh">保存失败，请重试。</span><span class="en">Couldn’t save. Try again.</span></div>
+        <div class="after-row"><button class="btn-demo secondary" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button><button class="btn-demo primary" type="button"><span class="zh">保存</span><span class="en">Save</span></button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="tokens">
+    <h2><span class="zh">4 · Token 与对比度</span><span class="en">4 · Tokens and contrast</span></h2>
+    <p class="lede"><span class="zh">不新增 token、不硬编码颜色；保存复用全局 <code>.primary</code> 的 <code>--accent</code> / <code>--on-accent</code>，取消沿用中性控制描边。</span><span class="en">No new tokens, no hard-coded colors: Save reuses global <code>.primary</code> tokens, Cancel keeps the neutral control border.</span></p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th><span class="zh">项</span><span class="en">Item</span></th><th><span class="zh">深色</span><span class="en">Dark</span></th><th><span class="zh">浅色</span><span class="en">Light</span></th><th><span class="zh">对比度</span><span class="en">Contrast</span></th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="zh">保存 填充 / 文字</span><span class="en">Save fill / ink</span></td>
+            <td><span class="swatch-dot" style="background:#5eead4"></span><code>--accent #5EEAD4</code> / <code>--on-accent #0B1220</code></td>
+            <td><span class="swatch-dot" style="background:#5eead4"></span><code>--accent #5EEAD4</code> / <code>--on-accent #0B1220</code></td>
+            <td>12.66 : 1</td>
+          </tr>
+          <tr>
+            <td><span class="zh">取消 文字</span><span class="en">Cancel ink</span></td>
+            <td><code>--text #E9F4F2</code> on ≈ <code>#171E2C</code></td>
+            <td><code>--text #0B1220</code> on <code>#FFFFFF</code></td>
+            <td><span class="zh">深 14.85 : 1 / 浅 18.72 : 1</span><span class="en">14.85 : 1 dark / 18.72 : 1 light</span></td>
+          </tr>
+          <tr>
+            <td><span class="zh">取消 边框</span><span class="en">Cancel border</span></td>
+            <td><code>--border-control rgba(233,244,242,.24)</code></td>
+            <td><code>--border-control #7A8791</code></td>
+            <td><span class="zh">沿用现有控制 token</span><span class="en">Existing control token</span></td>
+          </tr>
+          <tr>
+            <td><span class="zh">焦点环</span><span class="en">Focus ring</span></td>
+            <td><code>--focus-ring #5EEAD4</code></td>
+            <td><code>--focus-ring #0B6E66</code></td>
+            <td><span class="zh">全局 2px + offset 2px</span><span class="en">Global 2px + 2px offset</span></td>
+          </tr>
+          <tr>
+            <td><span class="zh">禁用</span><span class="en">Disabled</span></td>
+            <td colspan="3"><span class="zh">全局 <code>button:disabled { opacity:.45; cursor:not-allowed }</code>；保存保持实心填充。</span><span class="en">Global <code>button:disabled { opacity:.45; cursor:not-allowed }</code>; Save keeps its filled background.</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section" id="scope">
+    <h2><span class="zh">5 · 范围与实现映射</span><span class="en">5 · Scope and implementation map</span></h2>
+    <div class="callout">
+      <h3><span class="zh">改动（确认后派共享 UI）</span><span class="en">Changes (dispatch after confirmation)</span></h3>
+      <p><span class="zh"><code>ContactPage.tsx</code> 备注编辑态动作容器加 <code>contact-note-actions</code> 与 <code>aria-busy={saving}</code>，DOM 改为取消在前、保存在后；<code>styles.css</code> 新增限定 <code>.contact-page .contact-note-actions</code> 作用域的规则（不改旧 <code>.profile-actions</code>，不误伤 <code>AccountPage</code> 昵称编辑）；补 <code>contactPage.test.ts</code> 顺序/CSS 断言。</span><span class="en">In <code>ContactPage.tsx</code>, add <code>contact-note-actions</code> and <code>aria-busy={saving}</code> to the note editor actions, with Cancel before Save in the DOM; in <code>styles.css</code>, add rules scoped to <code>.contact-page .contact-note-actions</code> (old <code>.profile-actions</code> untouched so the AccountPage nickname editor is unaffected); add order/CSS assertions in <code>contactPage.test.ts</code>.</span></p>
+    </div>
+    <div class="callout">
+      <h3><span class="zh">不在本批</span><span class="en">Out of scope</span></h3>
+      <p><span class="zh">清除入口、返回拦截/草稿确认、错误行条件渲染、输入框/计数/说明排版、备注保存逻辑与文案、成功 toast、焦点恢复、键盘避让、<code>AccountPage</code> 昵称编辑；不改契约、原生壳、版本与构建。</span><span class="en">Clear entry, back interception/draft confirm, conditional error line, input/count/hint layout, note save logic and copy, saved toast, focus restore, keyboard avoidance, AccountPage nickname editor; no contract, shell, version or build changes.</span></p>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span class="zh">配套规格：<code>docs/design/contact-note-actions-20261224.md</code> · 交互基线：<code>docs/design/ui.md</code> §2.12 / §2.15 · 本文件为只读高保真定稿稿，待用户确认；不改实现代码。</span>
+    <span class="en">Spec: <code>docs/design/contact-note-actions-20261224.md</code> · Baseline: <code>docs/design/ui.md</code> §2.12 / §2.15 · Read-only high-fidelity draft awaiting user confirmation; no implementation code here.</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  const html = document.documentElement;
+  const afterScreen = document.getElementById('afterScreen');
+  const presetRow = document.getElementById('presetRow');
+
+  const TEXT = {
+    zh: {
+      title: '联系人', addressLabel: '地址', copyAddress: '复制地址',
+      full: 'KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYV',
+      noteLabel: '备注', notePlaceholder: '添加备注', noteUnset: '暂无备注',
+      noteHint: '最多 64 个字符，仅你可见；留空即删除。',
+      save: '保存', cancel: '取消', edit: '编辑', noteSaved: '备注已保存。',
+      saveFailed: '保存失败，请重试。', tooLong: '备注不能超过 64 个字符。',
+      invalid: '请去掉不可见字符。',
+    },
+    en: {
+      title: 'Contact', addressLabel: 'Address', copyAddress: 'Copy address',
+      full: 'KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYV',
+      noteLabel: 'Note', notePlaceholder: 'Add a note', noteUnset: 'No note',
+      noteHint: 'Up to 64 characters, only you can see it. Leave it empty to remove it.',
+      save: 'Save', cancel: 'Cancel', edit: 'Edit', noteSaved: 'Note saved.',
+      saveFailed: 'Couldn’t save. Try again.', tooLong: 'Use 64 characters or fewer.',
+      invalid: 'Remove invisible characters.',
+    },
+  };
+
+  const state = {
+    editing: true,
+    note: '张家备份联系人',
+    draft: '张家备份联系人',
+    saving: false,
+    saveError: '',
+    toast: '',
+    preset: 'normal',
+  };
+  let toastTimer = null;
+
+  function lang() { return html.getAttribute('data-lang') === 'en' ? 'en' : 'zh'; }
+  function T() { return TEXT[lang()]; }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function countOf(s) { return Array.from(s.trim()).length; }
+  function checkDraft(s) {
+    const trimmed = s.trim();
+    const n = Array.from(trimmed).length;
+    if (n > 64) return { ok: false, reason: 'tooLong' };
+    if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/.test(trimmed)) {
+      return { ok: false, reason: 'forbidden' };
+    }
+    return { ok: true };
+  }
+  function problemText(r) {
+    const t = T();
+    if (r === 'tooLong') return t.tooLong;
+    if (r === 'forbidden') return t.invalid;
+    return '';
+  }
+
+  function avatarSVG() {
+    return '<svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" fill="#b9d6e8"/><path d="M0 72l22-30 15 20 18-36 26 38 15-18v50H0z" fill="#55708c"/></svg>';
+  }
+
+  function editorHTML() {
+    const t = T();
+    const check = checkDraft(state.draft);
+    const n = countOf(state.draft);
+    const hint = !check.ok ? problemText(check.reason) : '';
+    const message = state.saveError || hint;
+    const disabled = state.saving;
+    const saveDisabled = !check.ok || state.saving;
+    return '<div class="card">' +
+      '<div class="note-form">' +
+        '<label class="note-label" for="afterNote">' + esc(t.noteLabel) + '</label>' +
+        '<input id="afterNote" class="note-input" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="' + esc(t.notePlaceholder) + '" value="' + esc(state.draft) + '"' + (disabled ? ' disabled' : '') + '>' +
+        '<div class="note-count">' + n + '/64</div>' +
+        '<p class="note-error" role="alert">' + esc(message) + '</p>' +
+        '<div class="actions" aria-busy="' + (state.saving ? 'true' : 'false') + '">' +
+          '<button class="secondary" type="button" data-act="cancel"' + (disabled ? ' disabled' : '') + '>' + esc(t.cancel) + '</button>' +
+          '<button class="primary" type="button" data-act="save"' + (saveDisabled ? ' disabled' : '') + '>' + esc(t.save) + '</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function viewHTML() {
+    const t = T();
+    const value = state.note ? esc(state.note) : esc(t.noteUnset);
+    return '<div class="card">' +
+      '<div class="note-row">' +
+        '<span class="note-label">' + esc(t.noteLabel) + '</span>' +
+        '<span class="note-value' + (state.note ? ' set' : '') + '">' + value + '</span>' +
+        '<button class="secondary" type="button" data-act="edit">' + esc(t.edit) + '</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function render() {
+    const t = T();
+    const body = state.editing ? editorHTML() : viewHTML();
+    afterScreen.innerHTML =
+      '<div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>' +
+      '<div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><h1>' + esc(t.title) + '</h1><span></span></div>' +
+      '<div class="scroll">' +
+        '<div class="contact-hero">' +
+          '<span class="avatar">' + avatarSVG() + '</span>' +
+          '<p class="contact-name">OtisTest0337</p>' +
+        '</div>' +
+        '<div class="card">' +
+          '<div class="card-head"><span class="card-label">' + esc(t.addressLabel) + '</span><button class="secondary" type="button">' + esc(t.copyAddress) + '</button></div>' +
+          '<p class="address-value">' + esc(t.full) + '</p>' +
+        '</div>' +
+        body +
+        '<p class="note-hint">' + esc(t.noteHint) + '</p>' +
+      '</div>' +
+      (state.toast ? '<div class="toast" role="status" aria-live="polite">' + esc(state.toast) + '</div>' : '');
+
+    const input = document.getElementById('afterNote');
+    if (input) {
+      input.addEventListener('input', (event) => {
+        state.draft = event.target.value;
+        state.saveError = '';
+        state.preset = checkDraft(state.draft).ok ? 'normal' : 'invalid';
+        if (!state.saving) {
+          // Keep focus and caret while re-rendering the rest.
+          const pos = event.target.selectionStart;
+          render();
+          const next = document.getElementById('afterNote');
+          if (next) {
+            next.focus();
+            try { next.setSelectionRange(pos, pos); } catch (_) {}
+          }
+        } else {
+          state.draft = event.target.value;
+        }
+        syncPreset();
+      });
+    }
+    afterScreen.querySelectorAll('[data-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = btn.getAttribute('data-act');
+        if (act === 'edit') {
+          state.editing = true;
+          state.draft = state.note;
+          state.saveError = '';
+          state.preset = 'normal';
+          render();
+          syncPreset();
+        } else if (act === 'cancel') {
+          state.draft = state.note;
+          state.saveError = '';
+          state.editing = false;
+          render();
+        } else if (act === 'save') {
+          const check = checkDraft(state.draft);
+          if (!check.ok || state.saving) return;
+          state.note = state.draft.trim();
+          state.draft = state.note;
+          state.editing = false;
+          state.saveError = '';
+          state.toast = T().noteSaved;
+          render();
+          if (toastTimer) clearTimeout(toastTimer);
+          toastTimer = setTimeout(() => { state.toast = ''; render(); }, 2400);
+        }
+      });
+    });
+  }
+
+  function syncPreset() {
+    presetRow.querySelectorAll('button').forEach((b) => {
+      b.setAttribute('aria-pressed', b.getAttribute('data-preset') === state.preset ? 'true' : 'false');
+    });
+  }
+
+  presetRow.addEventListener('click', (event) => {
+    const btn = event.target.closest('button[data-preset]');
+    if (!btn) return;
+    const preset = btn.getAttribute('data-preset');
+    state.preset = preset;
+    state.editing = true;
+    state.saveError = '';
+    state.toast = '';
+    if (preset === 'invalid') {
+      state.draft = '长'.repeat(65);
+      state.saving = false;
+    } else if (preset === 'saving') {
+      state.draft = state.note || '张家备份联系人';
+      state.saving = true;
+    } else {
+      state.draft = state.note || '张家备份联系人';
+      state.saving = false;
+    }
+    syncPreset();
+    render();
+  });
+
+  // Toolbar
+  function segSetup(id, attr, apply) {
+    const seg = document.getElementById(id);
+    seg.addEventListener('click', (event) => {
+      const btn = event.target.closest('button');
+      if (!btn) return;
+      const value = btn.getAttribute(attr);
+      seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.getAttribute(attr) === value ? 'true' : 'false'));
+      apply(value);
+    });
+  }
+  segSetup('themeSeg', 'data-theme', (v) => html.setAttribute('data-theme', v));
+  segSetup('langSeg', 'data-lang', (v) => { html.setAttribute('data-lang', v); render(); });
+  segSetup('platformSeg', 'data-platform', (v) => html.setAttribute('data-platform', v));
+
+  render();
+})();
+</script>
+</body>
+</html>
