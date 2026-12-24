@@ -11,11 +11,13 @@ import {
   applyConversationOptimism,
   applyConversationPreferences,
   chatsPhaseForCount,
+  conversationAddressKey,
   conversationGroup,
   conversationRequestState,
   conversationRowState,
   conversationRowSubtitle,
   conversationUnread,
+  dedupeConversationsByAddress,
   displayAddress,
   foldConversation,
   foldedUnreadCount,
@@ -101,7 +103,7 @@ type VaultTerminalState = "uninitialized" | "locked";
 
 const VAULT_STATUS_RECOVERY_TIMEOUT_MS = 5000;
 
-const addressKey = (address: string): string => address.toLowerCase();
+const addressKey = conversationAddressKey;
 
 // The RATE_LIMITED wait outlives a remount (locking and unlocking the vault
 // mounts a fresh screen), so a remount cannot sneak in another login before
@@ -602,10 +604,11 @@ export function ChatsScreen({
         return;
       }
       // Demo rows are appended, never sent to the kernel (demo package only).
-      const kernelRows =
+      const kernelRows = dedupeConversationsByAddress(
         __KEEL_DEMO__ === true
           ? [...list.conversations, ...demoConversations()]
-          : list.conversations;
+          : list.conversations,
+      );
       const shown = applyConversationOptimism(
         kernelRows,
         optimisticRef.current,
@@ -1913,7 +1916,7 @@ export function ChatsScreen({
     const key = addressKey(conversation.address);
     return (
       <ConversationSwipeRow
-        key={conversation.address}
+        key={addressKey(conversation.address)}
         conversation={conversation}
         t={t}
         open={

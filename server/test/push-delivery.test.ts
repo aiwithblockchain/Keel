@@ -323,7 +323,7 @@ describe("deliverGenericPush — APNs", () => {
     expect(calls[0]?.init.body).toBe(APNS_PAYLOAD);
   });
 
-  it("adds only top-level mid for a canonical message id with an exact payload snapshot", async () => {
+  it("adds aps.mutable-content and top-level mid for a canonical message id with an exact payload snapshot", async () => {
     expect(EXAMPLE_MID).toMatch(/^[A-Za-z0-9_-]{22}$/);
     await seedToken(RECIPIENT, "ios", IOS_TOKEN);
     const { fn, calls } = mockFetch(() => new Response(null, { status: 200 }));
@@ -337,13 +337,14 @@ describe("deliverGenericPush — APNs", () => {
     const body = String(calls[0]!.init.body);
     expect(body).toBe(apnsPayload(EXAMPLE_MID));
     expect(body).toBe(
-      `{"aps":{"alert":{"loc-key":"KEEL_GENERIC_MSG"},"content-available":1,"sound":"default"},"mid":"${EXAMPLE_MID}"}`,
+      `{"aps":{"alert":{"loc-key":"KEEL_GENERIC_MSG"},"content-available":1,"mutable-content":1,"sound":"default"},"mid":"${EXAMPLE_MID}"}`,
     );
     const parsed = JSON.parse(body) as Record<string, unknown>;
     expect(parsed).toEqual({
       aps: {
         alert: { "loc-key": "KEEL_GENERIC_MSG" },
         "content-available": 1,
+        "mutable-content": 1,
         sound: "default",
       },
       mid: EXAMPLE_MID,
@@ -352,11 +353,12 @@ describe("deliverGenericPush — APNs", () => {
     expect(Object.keys(parsed.aps as Record<string, unknown>)).toEqual([
       "alert",
       "content-available",
+      "mutable-content",
       "sound",
     ]);
+    expect((parsed.aps as Record<string, unknown>)["mutable-content"]).toBe(1);
     for (const forbidden of [
       "badge",
-      "mutable-content",
       "thread-id",
       "collapse-id",
       "sender",
@@ -365,6 +367,8 @@ describe("deliverGenericPush — APNs", () => {
       '"content"',
       "count",
       "peer",
+      "aps-priority",
+      "apns-collapse-id",
     ]) {
       expect(body).not.toContain(forbidden);
     }
@@ -374,6 +378,7 @@ describe("deliverGenericPush — APNs", () => {
     expect(APNS_PAYLOAD).toBe(
       '{"aps":{"alert":{"loc-key":"KEEL_GENERIC_MSG"},"content-available":1,"sound":"default"}}',
     );
+    expect(APNS_PAYLOAD).not.toContain("mutable-content");
     expect(apnsPayload()).toBe(APNS_PAYLOAD);
     expect(apnsPayload(null)).toBe(APNS_PAYLOAD);
     await seedToken(RECIPIENT, "ios", IOS_TOKEN);
@@ -391,6 +396,11 @@ describe("deliverGenericPush — APNs", () => {
       expect(body, String(invalid)).toBe(apnsPayload(invalid));
       const parsed = JSON.parse(body) as Record<string, unknown>;
       expect("mid" in parsed, String(invalid)).toBe(false);
+      expect(
+        Object.keys(parsed.aps as Record<string, unknown>),
+        String(invalid),
+      ).toEqual(["alert", "content-available", "sound"]);
+      expect(parsed.aps, String(invalid)).not.toHaveProperty("mutable-content");
     }
   });
 

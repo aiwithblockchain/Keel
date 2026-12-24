@@ -37,8 +37,10 @@ import {
   textByteLength,
 } from "./chatText.ts";
 import {
+  applyReceiptOverlay,
   chatNoticeState,
   composerLocked,
+  forgetReceiptStatus,
   formatMessageTime,
   isMessageMenuKey,
   mergeMessages,
@@ -47,7 +49,9 @@ import {
   outgoingRequestExpired,
   peerDisplayTitle,
   peerTitle,
+  recordReceiptStatus,
   shortAddress,
+  type ReceiptOverlay,
 } from "./chats.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
 import { BackIcon, MoreIcon } from "./NavIcons.tsx";
@@ -149,6 +153,8 @@ import {
 
 /** Newest page size; older history paging is not exposed by the contract yet. */
 const MESSAGE_PAGE_SIZE = 50;
+/** Coalesces receipts for rows not yet on screen into one list read. */
+const RECEIPT_REFRESH_DEBOUNCE_MS = 200;
 /** Thumbnail downloads in flight at once; the rest wait in order. */
 const MAX_PARALLEL_DOWNLOADS = 2;
 /** Hold before a message opens its Copy/Report menu. */
@@ -384,6 +390,10 @@ export function ChatScreen({
   const membershipCanPurchase = canPurchaseMembership(platform, core);
   const mounted = useRef(true);
   const messagesRef = useRef<Message[]>([]);
+  const receiptOverlayRef = useRef<ReceiptOverlay>(new Map());
+  const receiptRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const addressRef = useRef(address);
   addressRef.current = address;
   const textInFlight = useRef(false);
@@ -523,6 +533,7 @@ export function ChatScreen({
   const downloadQueue = useRef<string[]>([]);
   const activeDownloads = useRef(0);
   const refreshMessagesRef = useRef<() => void>(() => undefined);
+  const refreshSeqRef = useRef(0);
   const sessionRef = useRef<MediaSession | null>(null);
   const mediaFlowRef = useRef<MediaFlow>({ phase: "idle" });
   mediaFlowRef.current = mediaFlow;
@@ -2237,6 +2248,11 @@ export function ChatScreen({
     return () => {
       mounted.current = false;
       clearPendingSend();
+      if (receiptRefreshTimerRef.current !== null) {
+        clearTimeout(receiptRefreshTimerRef.current);
+        receiptRefreshTimerRef.current = null;
+      }
+      receiptOverlayRef.current = new Map();
       document.removeEventListener("pointerdown", cancelFocusRestore, true);
       document.removeEventListener("touchmove", cancelFocusRestore, true);
       document.removeEventListener("wheel", cancelFocusRestore, true);
@@ -2485,7 +2501,8 @@ export function ChatScreen({
    * mounted across a prop change never syncs the old conversation.
    */
   const applyMessages = useCallback(
-    (next: Message[]) => {
+    (incoming: Message[]) => {
+      const next = applyReceiptOverlay(incoming, receiptOverlayRef.current);
       messagesRef.current = next;
       setMessages(next);
       outboxQueue.syncMessages(addressRef.current, next);
@@ -2500,15 +2517,23 @@ export function ChatScreen({
         return null;
       }
       const lockEpoch = lockEpochRef.current;
+      const refreshSeq = (refreshSeqRef.current += 1);
+      const runAddress = address;
       try {
         const page = await core.messageList({
-          address,
+          address: runAddress,
           limit: MESSAGE_PAGE_SIZE,
         });
         if (
           !mounted.current ||
           !vaultInteractiveRef.current ||
           lockEpochRef.current !== lockEpoch
+        ) {
+          return null;
+        }
+        if (
+          refreshSeq !== refreshSeqRef.current ||
+          addressRef.current !== runAddress
         ) {
           return null;
         }
@@ -2524,6 +2549,9 @@ export function ChatScreen({
               expiredIds,
             });
         applyMessages(next);
+        if (initial || phaseRef.current === "loading") {
+          setPhase("ready");
+        }
         setErrorCode("");
         // The first page settles whether older history exists, so a locate
         // for a missing id does not spend an extra IPC on an empty read; a
@@ -2589,6 +2617,27 @@ export function ChatScreen({
     void refreshMessages();
   };
 
+  const clearReceiptOverlay = useCallback(() => {
+    receiptOverlayRef.current = new Map();
+    if (receiptRefreshTimerRef.current !== null) {
+      clearTimeout(receiptRefreshTimerRef.current);
+      receiptRefreshTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleReceiptRefresh = useCallback(() => {
+    if (receiptRefreshTimerRef.current !== null) {
+      return;
+    }
+    receiptRefreshTimerRef.current = setTimeout(() => {
+      receiptRefreshTimerRef.current = null;
+      if (!mounted.current || !vaultInteractiveRef.current) {
+        return;
+      }
+      void refreshMessages();
+    }, RECEIPT_REFRESH_DEBOUNCE_MS);
+  }, [refreshMessages]);
+
   const loadInitial = useCallback(async () => {
     // A same-instance unlock recovery starts clean; an earlier failure notice
     // or busy flag from before the lock must not survive into the retry.
@@ -2600,6 +2649,12 @@ export function ChatScreen({
       setPhase("ready");
     }
   }, [refreshMessages]);
+
+  // Receipts carry no address, so pending entries belong only to the current
+  // conversation and unlock session; both clear them.
+  useEffect(() => {
+    clearReceiptOverlay();
+  }, [address, vaultInteractive, clearReceiptOverlay]);
 
   // A lock freezes every in-flight read; once the shell is interactive again,
   // load once from scratch so the chat catches up and leaves the lock's
@@ -2852,13 +2907,24 @@ export function ChatScreen({
         const status: MessageStatus = deliveryStatusToMessageStatus(
           payload.status,
         );
-        applyMessages(
-          messagesRef.current.map((message) =>
-            message.id === payload.messageId
-              ? { ...message, status }
-              : message,
-          ),
+        const previous = receiptOverlayRef.current;
+        const overlay = recordReceiptStatus(
+          previous,
+          payload.messageId,
+          status,
         );
+        receiptOverlayRef.current = overlay;
+        const current = messagesRef.current;
+        const next = applyReceiptOverlay(current, overlay);
+        if (next !== current) {
+          applyMessages(next);
+        }
+        if (
+          overlay !== previous &&
+          !next.some((message) => message.id === payload.messageId)
+        ) {
+          scheduleReceiptRefresh();
+        }
       }),
       core.subscribeUiEvent("relation-updated", () => {
         if (!vaultInteractiveRef.current) {
@@ -2914,10 +2980,12 @@ export function ChatScreen({
       core.subscribeUiEvent("app-locked", () => {
         stopActiveVoiceRef.current();
         lockEpochRef.current += 1;
+        clearReceiptOverlay();
       }),
       core.subscribeUiEvent("soft-locked", () => {
         stopActiveVoiceRef.current();
         lockEpochRef.current += 1;
+        clearReceiptOverlay();
       }),
     ];
     return () => {
@@ -2925,7 +2993,15 @@ export function ChatScreen({
         stop();
       }
     };
-  }, [address, applyMessages, core, refreshMessages, refreshPeerProfile]);
+  }, [
+    address,
+    applyMessages,
+    clearReceiptOverlay,
+    core,
+    refreshMessages,
+    refreshPeerProfile,
+    scheduleReceiptRefresh,
+  ]);
 
   // `messages-expired` is a local tombstone notice, not a new-message signal:
   // remove bubbles and media at once, drop late reads, and only refetch this
@@ -3449,6 +3525,7 @@ export function ChatScreen({
     setRetrying(new Set(retryingRef.current));
     clearBlockedAlertSuppression();
     setSendError("");
+    receiptOverlayRef.current = forgetReceiptStatus(receiptOverlayRef.current, id);
     let failed = false;
     let blockedFailure = false;
     try {
@@ -3491,6 +3568,18 @@ export function ChatScreen({
     setOutboxRetrying(new Set(outboxRetryingRef.current));
     clearBlockedAlertSuppression();
     setSendError("");
+    const retryingItem = outboxQueue
+      .itemsFor(addressRef.current)
+      .find((entry) => entry.id === itemId);
+    if (retryingItem) {
+      receiptOverlayRef.current = forgetReceiptStatus(
+        forgetReceiptStatus(
+          receiptOverlayRef.current,
+          retryingItem.messageId ?? "",
+        ),
+        retryingItem.rowId ?? "",
+      );
+    }
     let result: RetryResult = {
       ok: false,
       errorCode: "INTERNAL",

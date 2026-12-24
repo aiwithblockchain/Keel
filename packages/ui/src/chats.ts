@@ -3,6 +3,7 @@ import {
   type ConversationPreferenceResponse,
   type ConversationSummary,
   type Message,
+  type MessageStatus,
   type Relation,
 } from "@keel/contracts";
 
@@ -469,6 +470,31 @@ export interface ConversationOptimism {
   removed?: boolean;
 }
 
+/** Canonical conversation key: trim surrounding whitespace, then lowercase. */
+export function conversationAddressKey(address: string): string {
+  return address.trim().toLowerCase();
+}
+
+/**
+ * Drops duplicate conversations by canonical address, keeping the first row
+ * and the original order. Input rows are not mutated.
+ */
+export function dedupeConversationsByAddress(
+  conversations: readonly ConversationSummary[],
+): ConversationSummary[] {
+  const seen = new Set<string>();
+  const next: ConversationSummary[] = [];
+  for (const conversation of conversations) {
+    const key = conversationAddressKey(conversation.address);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    next.push(conversation);
+  }
+  return next;
+}
+
 /**
  * Re-applies in-flight optimistic mutations over a fresh kernel list so a
  * background refresh cannot flash the old row state before the command lands.
@@ -482,7 +508,7 @@ export function applyConversationOptimism(
   }
   const next: ConversationSummary[] = [];
   for (const conversation of conversations) {
-    const entry = optimism.get(conversation.address.toLowerCase());
+    const entry = optimism.get(conversationAddressKey(conversation.address));
     if (entry?.removed) {
       continue;
     }
@@ -541,6 +567,92 @@ export interface MergeMessagesOptions {
   expiredIds?: ReadonlySet<string>;
   /** Whether an older page exists; an empty final page clears persisted rows. */
   hasMore?: boolean;
+}
+
+/** Receipt statuses kept until the conversation or unlock session changes. */
+export type ReceiptOverlay = ReadonlyMap<string, MessageStatus>;
+
+function isTerminalReceiptStatus(status: MessageStatus): boolean {
+  return status === "delivered" || status === "expired";
+}
+
+/**
+ * Applies one status without downgrading a terminal `delivered`/`expired`
+ * state; every other state can move forward (for example `sent` → `delivered`
+ * or `sent` → `failed`).
+ */
+export function mergeReceiptStatus(
+  current: MessageStatus | undefined,
+  incoming: MessageStatus,
+): MessageStatus {
+  if (current !== undefined && isTerminalReceiptStatus(current)) {
+    return current;
+  }
+  return incoming;
+}
+
+/**
+ * Records a receipt in the minimal id→status overlay. Terminal states are
+ * first-wins so concurrent or repeated receipts cannot downgrade the row, and
+ * an unchanged update keeps the same map instance.
+ */
+export function recordReceiptStatus(
+  overlay: ReceiptOverlay,
+  messageId: string,
+  status: MessageStatus,
+): ReceiptOverlay {
+  if (!messageId) {
+    return overlay;
+  }
+  const current = overlay.get(messageId);
+  const nextStatus = mergeReceiptStatus(current, status);
+  if (current === nextStatus) {
+    return overlay;
+  }
+  const next = new Map(overlay);
+  next.set(messageId, nextStatus);
+  return next;
+}
+
+/** Drops one id from the overlay; an absent id keeps the same map instance. */
+export function forgetReceiptStatus(
+  overlay: ReceiptOverlay,
+  messageId: string,
+): ReceiptOverlay {
+  if (!messageId || !overlay.has(messageId)) {
+    return overlay;
+  }
+  const next = new Map(overlay);
+  next.delete(messageId);
+  return next;
+}
+
+/**
+ * Paints receipt statuses over a message list without mutating rows. Rows
+ * absent from the overlay, or whose status is already terminal, are kept;
+ * an unchanged result keeps the original array instance.
+ */
+export function applyReceiptOverlay(
+  messages: Message[],
+  overlay: ReceiptOverlay,
+): Message[] {
+  if (overlay.size === 0) {
+    return messages;
+  }
+  let changed = false;
+  const next = messages.map((message) => {
+    const overlayStatus = overlay.get(message.id);
+    if (overlayStatus === undefined) {
+      return message;
+    }
+    const status = mergeReceiptStatus(message.status, overlayStatus);
+    if (status === message.status) {
+      return message;
+    }
+    changed = true;
+    return { ...message, status };
+  });
+  return changed ? next : messages;
 }
 
 /**

@@ -2,8 +2,10 @@
  * D31 推送投递（P2）：APNs / FCM 通用 payload 投递与失效清理（push-v1 草案 §3）。
  *
  * - payload 完全通用：无消息内容/发件人/类型/条数/会话 ID；仅可带随机消息 ID `mid`
- *   （22 字符规范 base64url；缺失/非法省略，仍投递通用通知）；无 badge、无 mutable-content、
- *   无按会话 collapse-id。
+ *   （22 字符规范 base64url；缺失/非法省略，仍投递通用通知）。仅当携带规范 22 字符 `mid`
+ *   时，APNs 通用 alert 在 `aps` 内增加 `mutable-content: 1` 以唤醒 iOS NSE；无/非法 `mid`
+ *   保持旧 payload 不含 mutable-content。无 badge、无 thread-id、无按会话 collapse-id；
+ *   FCM/Android payload 完全不变（仍禁止 mutable-content）。
  * - APNs：ES256 JWT（≤55 分钟进程内缓存）+ HTTP/2 `fetch()`；FCM HTTP v1：服务账号
  *   RS256 断言换 OAuth2 access token（≤55 分钟缓存）。
  * - 失效清理仅限本投递路径、限定查询到的 address：APNs 410 或 400 的
@@ -45,6 +47,7 @@ export function apnsPayload(messageId?: string | null): string {
     aps: {
       alert: { "loc-key": "KEEL_GENERIC_MSG" },
       "content-available": 1,
+      ...(mid === null ? {} : { "mutable-content": 1 }),
       sound: "default",
     },
     ...(mid === null ? {} : { mid }),
@@ -86,7 +89,7 @@ export interface PushDeliveryOptions {
   now?: number;
   clock?: () => number;
   sleep?: (ms: number) => Promise<void>;
-  /** Optional canonical 22-char message id; invalid/absent omits `mid`. */
+  /** Optional canonical 22-char message id; invalid/absent omits `mid` and `mutable-content`. */
   messageId?: string | null;
 }
 
