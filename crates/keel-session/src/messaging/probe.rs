@@ -14,8 +14,10 @@ use keel_contracts::messaging::NetworkProbeResponse;
 use super::http::url_join;
 use super::transport::{HttpMethod, HttpRequest, HttpTransport, RequestClass, ReqwestTransport};
 
-/// Whole-request deadline; the UX treats a timeout as unreachable.
-pub const PROBE_DEADLINE: Duration = Duration::from_secs(5);
+/// Whole-request deadline; the UX treats a timeout as unreachable. Cold
+/// cellular handshakes to the relay can take several seconds, so leave headroom
+/// instead of misreading a slow network as offline.
+pub const PROBE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Public read-only server probe. Kept outside `MessagingService` on purpose:
 /// the caller may be locked or between logins, and the probe must not open a
@@ -73,6 +75,14 @@ fn latency_ms(_started: Instant) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::messaging::error::{NotSentStage, TransportError, UnansweredKind};
+
+    #[test]
+    fn deadline_leaves_room_for_slow_cellular_cold_handshakes() {
+        assert!(
+            PROBE_DEADLINE >= Duration::from_secs(10),
+            "a 5s deadline misreads slow cellular cold handshakes as unreachable"
+        );
+    }
 
     #[tokio::test]
     async fn any_http_status_counts_as_reachable() {

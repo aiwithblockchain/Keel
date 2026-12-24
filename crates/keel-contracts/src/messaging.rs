@@ -428,6 +428,10 @@ pub struct Message {
     /// a system row instead of content. IPC only; absent everywhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undecodable: Option<bool>,
+    /// Outgoing rows carry their send idempotency key so the UI can match a
+    /// persisted row to its optimistic bubble. IPC only; absent inbound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 impl fmt::Debug for Message {
@@ -444,6 +448,7 @@ impl fmt::Debug for Message {
             .field("text", &self.text.as_ref().map(|_| "<redacted>"))
             .field("attachments", &self.attachments.as_ref().map(Vec::len))
             .field("undecodable", &self.undecodable)
+            .field("client_id", &self.client_id.is_some())
             .finish()
     }
 }
@@ -1139,6 +1144,7 @@ mod tests {
             text: Some("secret text".to_string()),
             attachments: None,
             undecodable: None,
+            client_id: None,
         };
         let debug = format!("{message:?}");
         assert!(!debug.contains("secret text"));
@@ -1649,6 +1655,7 @@ mod tests {
             text: None,
             attachments: None,
             undecodable: None,
+            client_id: None,
         };
         let value = serde_json::to_value(&message).expect("serialize");
         assert_eq!(value["kind"], json!({ "kind": "unknown", "innerKind": 99 }));
@@ -1686,6 +1693,7 @@ mod tests {
             text: None,
             attachments: None,
             undecodable: None,
+            client_id: None,
         };
         let plain = serde_json::to_value(&base).expect("serialize");
         assert!(plain.get("undecodable").is_none(), "{plain}");

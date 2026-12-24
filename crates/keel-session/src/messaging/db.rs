@@ -641,7 +641,7 @@ CREATE TABLE IF NOT EXISTS inbound_quarantine (
 "#;
 
 /// Column list matching [`StoredMessage::read`], in order.
-pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder, exp_secs, read_at, expire_at, deleted_at, exp_checked";
+pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder, exp_secs, read_at, expire_at, deleted_at, exp_checked, client_id";
 
 /// One row of `messages` as the messaging layer reads it.
 #[derive(Clone)]
@@ -667,6 +667,8 @@ pub(crate) struct StoredMessage {
     pub deleted_at: Option<u64>,
     #[allow(dead_code)]
     pub exp_checked: bool,
+    /// Send idempotency key on outgoing rows; `None` for inbound rows.
+    pub client_id: Option<String>,
 }
 
 impl fmt::Debug for StoredMessage {
@@ -687,6 +689,7 @@ impl fmt::Debug for StoredMessage {
             .field("exp_secs", &self.exp_secs)
             .field("expire_at", &self.expire_at)
             .field("deleted_at", &self.deleted_at)
+            .field("client_id", &self.client_id.as_ref().map(|_| "<id>"))
             .finish()
     }
 }
@@ -725,6 +728,7 @@ impl StoredMessage {
                 .get::<_, Option<i64>>(15)?
                 .and_then(|value| u64::try_from(value).ok()),
             exp_checked: row.get::<_, i64>(16)? != 0,
+            client_id: row.get(17)?,
         })
     }
 }

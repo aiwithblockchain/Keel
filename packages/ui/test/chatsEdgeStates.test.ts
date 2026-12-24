@@ -475,7 +475,7 @@ test("skeleton and refresh dot stop animating under reduced motion", () => {
 test("the offline banner keeps the existing global connection-banner spec", () => {
   const banner = styles.match(/\.connection-banner \{[^}]*\}/)?.[0] ?? "";
   assert.match(banner, /min-height: 52px;/);
-  assert.match(banner, /font-size: 14\.5px;/);
+  assert.match(banner, /font-size: 17px;/);
   assert.match(banner, /font-weight: 600;/);
   assert.match(keelApp, /const bannerClass = `connection-banner/);
   assert.equal(

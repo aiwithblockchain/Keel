@@ -367,9 +367,9 @@ test("OutboxBubble renders the shared icon, label and wrap tiers from status", (
   assert.ok(320 * 0.78 - 24 - 32 >= 190);
   assert.match(
     styles,
-    /^\.outbox-bubble \.msg-status:not\(\.wrap\) \{\s*white-space: nowrap;\s*\}/m,
+    /^\.outbox-row \.msg-status:not\(\.wrap\) \{\s*white-space: nowrap;\s*\}/m,
   );
-  assert.doesNotMatch(styles, /^\.outbox-bubble \.msg-status \{\s*white-space: nowrap;/m);
+  assert.doesNotMatch(styles, /^\.outbox-row \.msg-status \{\s*white-space: nowrap;/m);
 });
 
 function parseColor(hex: string, alpha = 1) {

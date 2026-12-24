@@ -4622,6 +4622,7 @@ impl CoreInner {
             }
         }
         if decision_ok {
+            self.reset_cached_messaging_connections();
             after_decision();
         }
         self.settle_foreground_hold(hold_id, decision_ok);
@@ -5238,6 +5239,19 @@ impl CoreInner {
         // messaging() already logged the cause of a failure; stay closed.
         if let Ok(service) = self.messaging() {
             self.start_messaging_ws(service);
+        }
+    }
+
+    /// Drops cached idle HTTP pools before the WebView learns the app is
+    /// active. iOS may close sockets while suspended, and reusing one makes
+    /// the first foreground request hang until its read timeout.
+    fn reset_cached_messaging_connections(&self) {
+        let service = {
+            let slot = lock(&self.messaging);
+            slot.as_ref().cloned()
+        };
+        if let Some(service) = service {
+            service.transport().reset_connections();
         }
     }
 
@@ -10062,6 +10076,81 @@ mod tests {
         );
         assert_eq!(events.order(), vec!["soft-locked", "app-active"]);
         assert!(events.app_locked().is_empty());
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct ResetCountingHttp {
+        inner: Arc<MockHttp>,
+        resets: Arc<AtomicUsize>,
+    }
+
+    impl HttpTransport for ResetCountingHttp {
+        fn send<'a>(
+            &'a self,
+            request: keel_session::messaging::transport::HttpRequest,
+        ) -> keel_session::messaging::transport::HttpFuture<'a> {
+            self.inner.send(request)
+        }
+
+        fn reset_connections(&self) {
+            self.resets.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn foreground_resets_cached_http_pools_before_reporting_active() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, inner, _clock, _events) = imported_core("foreground-http-reset");
+        let inner = Arc::new(inner);
+        let vault = inner.session_arc().expect("session");
+        assert!(vault.network_enable().expect("network").enabled);
+        *lock(&inner.messaging) = None;
+        let resets = Arc::new(AtomicUsize::new(0));
+        let http: Arc<dyn HttpTransport> = Arc::new(ResetCountingHttp {
+            inner: Arc::new(MockHttp::new()),
+            resets: Arc::clone(&resets),
+        });
+        let sink: Arc<dyn MessagingEventSink> = Arc::clone(&inner.messaging_events) as _;
+        let service = Arc::new(
+            MessagingService::open_ready(
+                Arc::clone(&vault),
+                inner.messaging_db_path().expect("db path"),
+                "http://127.0.0.1:8787",
+                http,
+                Arc::new(MemoryTokenStore::new()),
+                Arc::new(SystemClock::new()),
+                Arc::clone(&inner.gate),
+                ReadyOrigin::CommitOrImport,
+                LoginBoundary::Resume,
+                inner.settings_store().expect("settings store"),
+                sink,
+            )
+            .expect("service"),
+        );
+        *lock(&inner.messaging) = Some(service);
+
+        let resets_when_active = Arc::new(AtomicUsize::new(usize::MAX));
+        let seen = Arc::clone(&resets_when_active);
+        let observed = Arc::clone(&resets);
+        inner.complete_foreground(
+            ForegroundAction {
+                lock_elapsed: None,
+                resume_messaging: false,
+            },
+            None,
+            None,
+            move || {
+                seen.store(observed.load(Ordering::SeqCst), Ordering::SeqCst);
+            },
+        );
+        assert_eq!(
+            resets_when_active.load(Ordering::SeqCst),
+            1,
+            "foreground must reset stale idle pools before keel:app-active is emitted"
+        );
+        assert_eq!(resets.load(Ordering::SeqCst), 1);
+        *lock(&inner.messaging) = None;
         drop(inner);
         let _ = std::fs::remove_dir_all(&dir);
     }

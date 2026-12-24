@@ -910,10 +910,10 @@ test("revealed warning shows both lines once with page-bg top safe area", () => 
   assert.match(warningIcon, /width:\s*28px/);
   assert.match(warningIcon, /height:\s*28px/);
   const warningStrong = cssRule(".export-warning-copy strong");
-  assert.match(warningStrong, /font-size:\s*13\.5px/);
-  assert.match(warningStrong, /font-weight:\s*700/);
+  assert.match(warningStrong, /font-size:\s*17px/);
+  assert.match(warningStrong, /font-weight:\s*600/);
   const risk = cssRule(".export-warning-risk");
-  assert.match(risk, /font-size:\s*11\.5px/);
+  assert.match(risk, /font-size:\s*13px/);
   assert.match(risk, /color:\s*var\(--text-body\)/);
 });
 
@@ -1165,7 +1165,7 @@ test("word grid CSS keeps 12/24 columns responsive without splitting words", () 
   assert.doesNotMatch(wordRule, /white-space:\s*nowrap/);
 
   const indexRule = cssRule(".export-index");
-  assert.match(indexRule, /font-size:\s*10px/);
+  assert.match(indexRule, /font-size:\s*11px/);
   assert.match(indexRule, /text-align:\s*right/);
   assert.match(indexRule, /color:\s*var\(--text-faint\)/);
 
@@ -1246,7 +1246,7 @@ test("actions keep hints in both branches and toast feedback in a reserved slot"
   assert.match(dockSafeArea, /padding-bottom:\s*calc\(12px \+ var\(--keel-safe-bottom, 0px\)\)/);
   assert.doesNotMatch(actionsRule, /env\(safe-area-inset-bottom\)/);
   const hintRule = cssRule(".export-hint");
-  assert.match(hintRule, /font-size:\s*10\.5px/);
+  assert.match(hintRule, /font-size:\s*11px/);
   assert.match(hintRule, /line-height:\s*1\.5/);
   assert.doesNotMatch(PAGE, /leaveNotice/);
 });

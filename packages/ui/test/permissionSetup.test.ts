@@ -280,7 +280,7 @@ async function enterNetworkGuide(h: ReturnType<typeof createHarness>) {
 }
 
 test("constants match the frozen timing contract", () => {
-  assert.equal(PROBE_DEADLINE_MS, 5000);
+  assert.equal(PROBE_DEADLINE_MS, 10000);
   assert.equal(NOTIFY_REQUEST_DEADLINE_MS, 30000);
   assert.equal(NETWORK_RECHECK_DEBOUNCE_MS, 300);
 });

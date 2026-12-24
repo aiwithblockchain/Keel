@@ -29,24 +29,41 @@ test("lock screen centers the locked icon above the design-sized copy", () => {
   const icon = cssBlock(".lock-icon");
   assert.match(icon, /width:\s*55px;/);
   assert.match(icon, /height:\s*92px;/);
-  assert.match(cssBlock(".lock-head h1"), /font-size:\s*20px;/);
-  assert.match(cssBlock(".lock-head .lede"), /font-size:\s*14px;/);
+  assert.match(cssBlock(".lock-head h1"), /font-size:\s*22px;/);
+  assert.match(cssBlock(".lock-head .lede"), /font-size:\s*17px;/);
   assert.match(cssBlock(".lock-main"), /width:\s*min\(302px, 100%\);/);
 });
 
-test("lock screen form uses 48px controls with 6px corners and the focus ring", () => {
+test("lock screen builds on the global borderless 6px input and primary button", () => {
   const input = cssBlock(".lock-main input");
   assert.match(input, /height:\s*48px;/);
-  assert.match(input, /border:\s*0;/);
-  assert.match(input, /border-radius:\s*6px;/);
+  assert.match(input, /padding:\s*0 16px;/);
   assert.match(input, /text-align:\s*center;/);
-  const button = cssBlock(".lock-main .primary");
-  assert.match(button, /height:\s*48px;/);
-  assert.match(button, /border-radius:\s*6px;/);
+  assert.doesNotMatch(input, /border|border-radius|background/);
   assert.match(
     cssBlock(".lock-main input:focus"),
     /box-shadow:\s*0 0 0 1px var\(--lock-focus-ring\) inset;/,
   );
+  const globalInput = cssBlock("input,\ntextarea");
+  assert.match(globalInput, /border:\s*0;/);
+  assert.match(globalInput, /border-radius:\s*6px;/);
+  assert.match(globalInput, /background:\s*var\(--input-bg\);/);
+  assert.match(
+    cssBlock(':root[data-theme="light"]'),
+    /--input-bg:\s*#EDEEEF;/,
+  );
+  const mediaFallback = styles.match(
+    /:root\[data-appearance="on"\]:not\(\[data-theme\]\) \{([^}]*)\}/,
+  );
+  assert.ok(mediaFallback, "missing first-frame light fallback");
+  assert.match(mediaFallback[1], /--input-bg:\s*#EDEEEF;/);
+  assert.doesNotMatch(styles, /--lock-field-bg/);
+  assert.doesNotMatch(styles, /\.lock-main\s+\.primary/);
+  const button = cssBlock(".primary");
+  assert.match(button, /border-radius:\s*6px;/);
+  assert.match(button, /font-size:\s*17px;/);
+  assert.match(button, /font-weight:\s*600;/);
+  assert.match(button, /background:\s*var\(--accent\);/);
 });
 
 test("lock screen keeps its header visible when the keyboard shrinks the viewport", () => {

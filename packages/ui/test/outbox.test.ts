@@ -9,6 +9,7 @@ import {
   mediaFailureCopy,
   outboxBubbleModel,
   visibleOutboxItems,
+  visibleThreadMessages,
 } from "../src/outbox.ts";
 import type { OutboxItem } from "../src/sendQueue.ts";
 
@@ -114,6 +115,86 @@ test("a row that arrived before the response claims the item by mediaId", () => 
     }),
   ];
   assert.equal(visibleOutboxItems([image], messages).length, 0);
+});
+
+test("a persisted sending row yields to the in-flight outbox item", () => {
+  const text = outboxItem({
+    to: "kl1a",
+    kind: "text",
+    clientId: "client-9",
+    text: "hello",
+    state: "sending",
+  });
+  const messages = [
+    messageRow({
+      id: "m-9",
+      address: "kl1a",
+      clientId: "client-9",
+      status: "sending",
+      text: "hello",
+    }),
+  ];
+  assert.deepEqual(
+    visibleOutboxItems([text], messages).map((item) => item.id),
+    [text.id],
+  );
+  assert.equal(visibleThreadMessages([text], messages).length, 0);
+});
+
+test("an accepted item hands over to its persisted row without doubling", () => {
+  const text = outboxItem({
+    to: "kl1a",
+    kind: "text",
+    clientId: "client-9",
+    messageId: "m-9",
+    state: "sent",
+  });
+  const messages = [
+    messageRow({
+      id: "m-9",
+      address: "kl1a",
+      clientId: "client-9",
+      status: "sending",
+    }),
+  ];
+  assert.equal(visibleOutboxItems([text], messages).length, 0);
+  assert.deepEqual(
+    visibleThreadMessages([text], messages).map((row) => row.id),
+    ["m-9"],
+  );
+});
+
+test("a failed item owns a stale sending row and yields to a failed row", () => {
+  const failed = outboxItem({
+    to: "kl1a",
+    kind: "text",
+    clientId: "client-9",
+    state: "failed",
+    errorCode: "NETWORK",
+  });
+  const stale = [
+    messageRow({
+      id: "m-9",
+      address: "kl1a",
+      clientId: "client-9",
+      status: "sending",
+    }),
+  ];
+  assert.equal(visibleOutboxItems([failed], stale).length, 1);
+  assert.equal(visibleThreadMessages([failed], stale).length, 0);
+  const persisted = [
+    messageRow({
+      id: "m-9",
+      address: "kl1a",
+      clientId: "client-9",
+      status: "failed",
+    }),
+  ];
+  assert.equal(visibleOutboxItems([failed], persisted).length, 0);
+  assert.deepEqual(
+    visibleThreadMessages([failed], persisted).map((row) => row.id),
+    ["m-9"],
+  );
 });
 
 test("rows from another conversation never hide an item", () => {
@@ -374,9 +455,9 @@ test("wrap triggers only for media accepted-waiting and every failed state", () 
   // The later outbox rule must not cancel wrap: only non-wrap stays nowrap.
   assert.match(
     styles,
-    /^\.outbox-bubble \.msg-status:not\(\.wrap\) \{\s*white-space: nowrap;\s*\}/m,
+    /^\.outbox-row \.msg-status:not\(\.wrap\) \{\s*white-space: nowrap;\s*\}/m,
   );
-  assert.doesNotMatch(styles, /^\.outbox-bubble \.msg-status \{\s*white-space: nowrap;/m);
+  assert.doesNotMatch(styles, /^\.outbox-row \.msg-status \{\s*white-space: nowrap;/m);
   assert.match(bubbleSource, /item\.kind !== "text"/);
   assert.match(bubbleSource, /item\.state === "sent"/);
   assert.match(bubbleSource, /model\.status === "failed"/);

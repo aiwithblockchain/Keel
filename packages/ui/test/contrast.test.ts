@@ -101,6 +101,8 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--accent-ink": "#0B6E66",
   "--on-accent": "#0B1220",
   "--accent-dim": "#E3F3F0",
+  "--msg-them-bg": "#EDEEEF",
+  "--msg-me-bg": "#54EFD1",
   "--accent-border": "rgba(11, 110, 102, 0.35)",
   "--accent-border-strong": "rgba(11, 110, 102, 0.5)",
   "--focus-ring": "#0B6E66",
@@ -121,11 +123,12 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--scrim-strong": "rgba(11, 18, 32, 0.55)",
   "--sheet-bg": "#FFFFFF",
   "--dialog-bg": "#FFFFFF",
-  "--input-bg": "#FFFFFF",
-  "--input-bg-strong": "#FFFFFF",
+  "--input-bg": "#EDEEEF",
+  "--input-bg-strong": "#EDEEEF",
   "--notice-bg": "rgba(11, 18, 32, 0.06)",
   "--doc-text": "#1F2A33",
   "--text-body": "#1F2A33",
+  "--convo-separator": "#F1F1F2",
   "--shadow": "rgba(11, 18, 32, 0.12)",
 };
 
@@ -298,6 +301,8 @@ test("legacy dark tokens keep their original values and dark semantics match the
   const expectedDarkSemantics: Record<string, string> = {
     "--border-control": "var(--line-strong)",
     "--control-border": "var(--line)",
+    "--convo-separator": "var(--line)",
+    "--msg-me-bg": "#54EFD1",
     "--accent-border": "rgba(94, 234, 212, 0.28)",
     "--accent-border-strong": "rgba(94, 234, 212, 0.42)",
     "--danger-soft": "#f4a3a3",
@@ -324,6 +329,7 @@ test("legacy dark tokens keep their original values and dark semantics match the
   // Dark body text and muted copy stay at their shipped contrast.
   assert.equal(rounded(contrastIn(darkBlock, "--text", "--bg")), 16.66);
   assert.equal(rounded(contrastIn(darkBlock, "--text-muted", "--bg")), 6.13);
+  assert.equal(rounded(contrastIn(darkBlock, "--on-accent", "--msg-me-bg")), 13.06);
 });
 
 test("light tokens match the approved palette and meet WCAG AA", () => {
@@ -350,6 +356,10 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
     ["--accent-ink", "--surface", 4.5],
     ["--accent-ink", "--surface-2", 4.5],
     ["--accent-ink", "--accent-dim", 4.5],
+    ["--text", "--msg-them-bg", 4.5],
+    ["--text-muted", "--msg-them-bg", 4.5],
+    ["--text", "--msg-me-bg", 4.5],
+    ["--on-accent", "--msg-me-bg", 4.5],
     ["--on-accent", "--accent", 4.5],
     ["--on-accent", "--warn", 4.5],
     ["--warn-ink", "--bg", 4.5],
@@ -368,6 +378,10 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
     ["--text-body", "--bg", 4.5],
     ["--text-body", "--surface", 4.5],
     ["--text-body", "--warn-dim", 4.5],
+    ["--text", "--input-bg", 4.5],
+    ["--text-muted", "--input-bg", 4.5],
+    ["--text-faint", "--input-bg", 4.5],
+    ["--accent-ink", "--input-bg", 4.5],
     ["--doc-text", "--bg", 4.5],
     ["--border-control", "--surface", 3],
     ["--focus-ring", "--surface", 3],
@@ -604,7 +618,6 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
     ".membership-link",
     ".membership-voice-draft",
     // Light-only component overrides (semantic tokens only).
-    ':root[data-theme="light"] .msg.me',
     ':root[data-theme="light"] .tab[aria-selected="true"]',
   ]) {
     assert.ok(
@@ -779,15 +792,7 @@ test("export intro follows the shared dialog surface after core migration", () =
   assert.match(dialog.body, /background:\s*var\(--dialog-bg\)/);
 });
 
-test("light-only selected tab and own-bubble cues leave dark values unchanged", () => {
-  const baseMe = leafRules(css).find((entry) => entry.selector === ".msg.me");
-  assert.ok(baseMe, "missing .msg.me");
-  assert.match(baseMe.body, /border:\s*1px solid var\(--accent-border\)/);
-  const lightMe = leafRules(css).find(
-    (entry) => entry.selector === ':root[data-theme="light"] .msg.me',
-  );
-  assert.ok(lightMe, "missing light-only .msg.me override");
-  assert.match(lightMe.body, /border-color:\s*var\(--accent-border-strong\)/);
+test("light-only selected tab cue leaves dark values unchanged", () => {
   const lightTab = leafRules(css).find(
     (entry) =>
       entry.selector === ':root[data-theme="light"] .tab[aria-selected="true"]',
@@ -821,9 +826,10 @@ test("phase B1b surfaces keep their semantic mappings and fixed QR graphic", () 
     [".storage-clear", /border-color:\s*var\(--danger-border-soft\)/],
     [".lock-block", /background:\s*var\(--scrim-strong\)/],
     [".lock-block-card", /background:\s*var\(--dialog-bg\)/],
-    [".profile-input", /border:\s*1px solid var\(--border-control\)/],
+    [".profile-input", /border:\s*0;/],
+    [".profile-input", /border-radius:\s*6px;/],
     [".profile-input", /background:\s*var\(--input-bg-strong\)/],
-    [".profile-input:focus", /border-color:\s*var\(--focus-ring\)/],
+    [".profile-input:focus", /box-shadow:\s*0 0 0 1px var\(--focus-ring\) inset;/],
     [".avatar-cell:focus-within", /border-color:\s*var\(--focus-ring\)/],
     [".export-screen", /background:\s*var\(--scrim-dialog\)/],
     [".export-screen.revealed", /background:\s*var\(--bg\)/],
@@ -872,12 +878,12 @@ test("membership styles use semantic tokens and keep light contrast", () => {
     [".membership-badge.plus", /color:\s*var\(--warn-ink\)/],
     [".membership-renew", /color:\s*var\(--warn-ink\)/],
     [".membership-renew.neutral", /color:\s*var\(--text-muted\)/],
-    [".membership-renew.neutral", /font-size:\s*12px/],
+    [".membership-renew.neutral", /font-size:\s*13px/],
     [".membership-title", /color:\s*var\(--text\)/],
     [".membership-card.plus .membership-title", /color:\s*var\(--warn-ink\)/],
     [".membership-upgrade-heading", /color:\s*var\(--text\)/],
-    [".membership-upgrade-heading", /font-size:\s*13px/],
-    [".membership-upgrade-heading", /font-weight:\s*650/],
+    [".membership-upgrade-heading", /font-size:\s*15px/],
+    [".membership-upgrade-heading", /font-weight:\s*600/],
     [".membership-lede", /color:\s*var\(--text-body\)/],
     [".membership-checking", /color:\s*var\(--text-muted\)/],
     [".membership-manage-plan", /color:\s*var\(--text\)/],

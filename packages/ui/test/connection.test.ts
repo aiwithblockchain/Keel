@@ -1845,3 +1845,45 @@ test("the page wires a pull without stealing taps or scrolling", () => {
     "the banner no longer owns vertical drags",
   );
 });
+
+test("web page headers sit above the offline banner", () => {
+  const styles = readFileSync(
+    new URL("../src/styles.css", import.meta.url),
+    "utf8",
+  );
+  // Web-header platforms pin the banner below the header instead of above it.
+  assert.match(
+    styles,
+    /html:not\(\.keel-native-nav-visible\) \.keel-app > \.connection-banner,\s*html:not\(\.keel-native-nav-visible\) \.keel-app > \.network-notice \{[^}]*position: absolute;[^}]*top: calc\(env\(safe-area-inset-top, 0px\) \+ 57px\);[^}]*left: 0;[^}]*right: 0;[^}]*z-index: 6;/s,
+  );
+  assert.match(
+    styles,
+    /html:not\(\.keel-native-nav-visible\)\s*\.keel-app:has\(\.chat-head\)\s*>\s*\.connection-banner,[\s\S]*?top: calc\(env\(safe-area-inset-top, 0px\) \+ 53px\);/,
+  );
+  assert.match(
+    styles,
+    /html:not\(\.keel-native-nav-visible\)\s*\.keel-app:has\(\.content > \.chats-head\)\s*>\s*\.connection-banner,[\s\S]*?top: calc\(env\(safe-area-inset-top, 0px\) \+ 73px\);/,
+  );
+  // The header reserves the banner height so content starts below the banner.
+  assert.match(
+    styles,
+    /\.keel-app:has\(> \.connection-banner\)\s*\.chats-head,[\s\S]*?\.settings-head \{[^}]*padding-bottom: calc\(12px \+ 52px\);/,
+  );
+  assert.match(
+    styles,
+    /\.keel-app:has\(> \.connection-banner\)\s*\.chat-head \{[^}]*padding-bottom: calc\(7px \+ 52px\);/,
+  );
+  assert.match(
+    styles,
+    /\.keel-app:has\(> \.network-notice\)\s*\.chats-head,[\s\S]*?\.settings-head \{[^}]*padding-bottom: calc\(12px \+ 61px\);/,
+  );
+  assert.match(
+    styles,
+    /\.keel-app:has\(> \.network-notice\)\s*\.chat-head \{[^}]*padding-bottom: calc\(7px \+ 61px\);/,
+  );
+  // iOS native nav keeps its own below-bar layout.
+  assert.match(
+    styles,
+    /html\.keel-native-nav-visible \.keel-app:has\(\.app-tabs\):has\(> \.connection-banner\)[\s\S]*?padding-top: var\(--keel-native-nav-h, 0px\);/,
+  );
+});

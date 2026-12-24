@@ -50,49 +50,53 @@ export function OutboxBubble({
   const height = item.source?.height ?? 0;
   return (
     <div
-      className={`msg me outbox-bubble outbox-${item.kind}`}
+      className={`msg-row me outbox-row outbox-${item.kind}`}
       data-outbox-state={item.state}
     >
-      {item.kind === "text" ? (
-        <div className="body">{item.text ?? ""}</div>
-      ) : item.kind === "image" ? (
-        <div className="msg-media">
-          {imageUrl ? (
-            <img
-              className="media-bubble-image"
-              src={imageUrl}
-              alt={t.chat.photo}
-              style={{
-                aspectRatio:
-                  width > 0 && height > 0 ? `${width} / ${height}` : undefined,
-                // Same natural-size cap as the sent bubble: small shots keep
-                // their own width, large ones stop at 68vw / 260px.
-                width:
-                  width > 0 ? `min(${width}px, 68vw, 260px)` : undefined,
-              }}
-              onClick={() => {
-                onOpenImage?.(item);
-              }}
-            />
-          ) : (
-            <div className="msg-media-skeleton" aria-busy="true" />
-          )}
-        </div>
-      ) : (
-        <div className="msg-voice">
-          <span className="msg-voice-play" aria-hidden="true">
-            ▶
-          </span>
-          <span className="msg-voice-time mono">
-            {formatVoiceDuration(item.source?.durationMs ?? 0)}
-          </span>
-        </div>
-      )}
-      {item.kind === "image" && item.text ? (
-        <div className="body msg-caption">{item.text}</div>
-      ) : null}
-      <div className="foot">
-        <span>{formatMessageTime(item.createdAt, locale)}</span>
+      <div className={`msg me outbox-bubble outbox-${item.kind}`}>
+        {item.kind === "text" ? (
+          <div className="body">{item.text ?? ""}</div>
+        ) : item.kind === "image" ? (
+          <div className="msg-media">
+            {imageUrl ? (
+              <img
+                className="media-bubble-image"
+                src={imageUrl}
+                alt={t.chat.photo}
+                style={{
+                  aspectRatio:
+                    width > 0 && height > 0 ? `${width} / ${height}` : undefined,
+                  // Same natural-size cap as the sent bubble: small shots keep
+                  // their own width, large ones stop at 68vw / 260px.
+                  width:
+                    width > 0 ? `min(${width}px, 68vw, 260px)` : undefined,
+                }}
+                onClick={() => {
+                  onOpenImage?.(item);
+                }}
+              />
+            ) : (
+              <div className="msg-media-skeleton" aria-busy="true" />
+            )}
+          </div>
+        ) : (
+          <div className="msg-voice">
+            <span className="msg-voice-play" aria-hidden="true">
+              ▶
+            </span>
+            <span className="msg-voice-time mono">
+              {formatVoiceDuration(item.source?.durationMs ?? 0)}
+            </span>
+          </div>
+        )}
+        {item.kind === "image" && item.text ? (
+          <div className="body msg-caption">{item.text}</div>
+        ) : null}
+      </div>
+      <div className="msg-meta">
+        <span className="msg-time">
+          {formatMessageTime(item.createdAt, locale)}
+        </span>
         {model.status ? (
           <span
             className={statusClass}

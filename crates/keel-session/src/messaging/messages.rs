@@ -650,6 +650,7 @@ impl MessagingService {
                     text,
                     attachments,
                     undecodable: row.inbound_placeholder.is_some().then_some(true),
+                    client_id: row.client_id.clone(),
                 })
             })
             .collect::<Result<Vec<_>, CommandError>>()?;

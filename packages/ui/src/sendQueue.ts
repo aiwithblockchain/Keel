@@ -1140,10 +1140,23 @@ export class SendQueue {
         (row.status === "failed" || row.status === "expired") &&
         !claimed.has(row.id),
     );
+    if (item.clientId) {
+      const exact = candidates.find(
+        (row) => row.clientId === item.clientId,
+      );
+      if (exact) {
+        return exact;
+      }
+    }
+    // A row carrying another send's client id can never be ours; older rows
+    // without one fall through to the content heuristics.
+    const unclaimed = candidates.filter(
+      (row) => !item.clientId || !row.clientId,
+    );
     if (item.kind === "text") {
       const text = item.text ?? "";
       return (
-        candidates.find(
+        unclaimed.find(
           (row) =>
             (row.text ?? "") === text &&
             Math.abs((row.sentAt ?? 0) - item.createdAt) <=
@@ -1153,7 +1166,7 @@ export class SendQueue {
     }
     if (item.mediaId) {
       return (
-        candidates.find((row) =>
+        unclaimed.find((row) =>
           (row.attachments ?? []).some(
             (attachment) => attachment.mediaId === item.mediaId,
           ),

@@ -1711,6 +1711,7 @@ export function createDevCoreClient(): DevCoreClient {
         status,
         sentAt,
         text: request.text,
+        clientId: request.clientId,
       });
       messageStore.set(request.to, list);
       // Mirror the kernel: a first message to a new peer creates the

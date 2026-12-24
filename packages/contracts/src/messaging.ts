@@ -202,6 +202,11 @@ export interface Message {
    * decoded; the UI renders a system row and never exposes content.
    */
   undecodable?: boolean;
+  /**
+   * Outgoing rows carry the send idempotency key so the UI can match a
+   * persisted row to its optimistic bubble. IPC only; absent inbound.
+   */
+  clientId?: string;
 }
 
 export interface MessageListResponse {

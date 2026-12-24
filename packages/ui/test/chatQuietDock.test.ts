@@ -118,7 +118,7 @@ test("chat header carries the compact title row and always shows the short addre
   assert.match(header, /className="icon-btn"/);
   assert.match(header, /aria-label=\{t\.report\.headerMenuTitle\}/);
   assert.match(cssRule(".chat-title-row"), /display: flex/);
-  assert.match(cssRule(".chat-title .sub"), /font-size: 11px/);
+  assert.match(cssRule(".chat-title .sub"), /font-size: 13px/);
 });
 
 test("message bubbles group same-sender rows and mark the group tail", () => {
@@ -155,20 +155,28 @@ test("message bubbles group same-sender rows and mark the group tail", () => {
   assert.match(msg, /border-radius: 16px/);
   assert.match(msg, /padding: 10px 12px 8px/);
   assert.match(msg, /line-height: 1\.45/);
-  assert.match(cssRule(".msg.them"), /background: var\(--surface-2\)/);
-  assert.match(cssRule(".msg.them"), /border: 1px solid var\(--line\)/);
+  assert.match(cssRule(".msg.them"), /background: var\(--msg-them-bg\)/);
+  assert.doesNotMatch(cssRule(".msg.them"), /border:/);
   assert.match(
     cssRule(".msg.me"),
-    /background: var\(--accent-dim\)/,
+    /background: var\(--msg-me-bg\)/,
+  );
+  assert.doesNotMatch(cssRule(".msg.me"), /border:/);
+  assert.doesNotMatch(
+    styles,
+    /^:root\[data-theme="light"\] \.msg\.me \{/m,
   );
   assert.match(cssRule(".msg.them.tail"), /border-bottom-left-radius: 6px/);
   assert.match(cssRule(".msg.me.tail"), /border-bottom-right-radius: 6px/);
-  assert.match(cssRule(".msg.grouped"), /margin-top: -8px/);
-  const foot = cssRule(".msg .foot");
-  assert.match(foot, /font-size: 10\.5px/);
-  assert.match(foot, /color: var\(--text-muted\)/);
-  assert.match(foot, /margin-top: 4px/);
-  assert.match(foot, /gap: 4px/);
+  assert.match(cssRule(".msg-row.grouped"), /margin-top: -8px/);
+  assert.match(cssRule(".msg-row.them .msg-meta"), /justify-content: flex-start/);
+  assert.match(cssRule(".msg-row.me"), /align-self: flex-end/);
+  const meta = cssRule(".msg-meta");
+  assert.match(meta, /font-size: 11px/);
+  assert.match(meta, /color: var\(--text-muted\)/);
+  assert.match(meta, /margin-top: 4px/);
+  assert.match(meta, /gap: 4px/);
+  assert.match(meta, /justify-content: flex-end/);
   const status = cssRule(".msg-status");
   assert.match(status, /display: inline-flex/);
   assert.match(status, /align-items: center/);

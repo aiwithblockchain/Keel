@@ -497,6 +497,7 @@ async fn sending_encrypts_the_wire_and_keeps_a_retryable_encrypted_copy() {
     assert_eq!(listed.messages[0].status, MessageStatus::Sent);
     assert_eq!(listed.messages[0].text.as_deref(), Some("hello peer"));
     assert_eq!(listed.messages[0].server_seq, Some(5));
+    assert_eq!(listed.messages[0].client_id.as_deref(), Some("client-1"));
 
     // The local blob is LSK ciphertext, not the plaintext.
     let blob: Vec<u8> = harness
