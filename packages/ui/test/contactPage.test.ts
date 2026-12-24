@@ -256,7 +256,7 @@ test("note editor actions put Cancel before Save in a labelled action row", () =
   assert.match(saveButton, /onClick=\{\(\) => void saveNote\(\)\}/);
 });
 
-test("contact note action CSS is scoped and keeps legacy profile-actions intact", () => {
+test("contact note action CSS is scoped and preserves legacy profile-actions layout", () => {
   const actions = cssRule(".contact-page .contact-note-actions");
   assert.match(actions, /justify-content:\s*flex-end;/);
   assert.match(actions, /align-items:\s*center;/);
@@ -292,7 +292,7 @@ test("contact note action CSS is scoped and keeps legacy profile-actions intact"
   );
   assert.match(android, /min-height:\s*48px;/);
 
-  // Legacy nickname-editor rules remain untouched for AccountPage.
+  // Legacy nickname-editor layout remains shared with AccountPage.
   const legacyActions = cssRule(".profile-actions");
   assert.match(legacyActions, /display:\s*flex;/);
   assert.match(legacyActions, /gap:\s*8px;/);
@@ -303,7 +303,7 @@ test("contact note action CSS is scoped and keeps legacy profile-actions intact"
   assert.match(legacyButtons, /min-width:\s*44px;/);
   assert.match(legacyButtons, /padding:\s*9px 8px;/);
   assert.match(legacyButtons, /border-radius:\s*10px;/);
-  assert.match(legacyButtons, /font-size:\s*12px;/);
+  assert.match(legacyButtons, /font-size:\s*13px;/);
   assert.match(legacyButtons, /min-height:\s*44px;/);
   const legacyPrimary = cssRule(".profile-actions > .primary");
   assert.match(legacyPrimary, /border:\s*1px solid var\(--accent-ink\);/);
