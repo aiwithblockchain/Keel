@@ -1157,6 +1157,114 @@ test("the connection banner never shares the screen with another network prompt"
   );
 });
 
+function readKeelAppSource(): string {
+  return readFileSync(
+    new URL("../src/KeelApp.tsx", import.meta.url),
+    "utf8",
+  );
+}
+
+function bannerVisibleCondition(source: string): string {
+  const start = source.indexOf("const bannerVisible =");
+  assert.ok(start >= 0, "bannerVisible declaration exists");
+  return source.slice(start, source.indexOf("const [pullTier", start));
+}
+
+test("an inactive app suppresses the connection banner even while the page stays visible", () => {
+  const source = readKeelAppSource();
+  const condition = bannerVisibleCondition(source);
+  assert.match(
+    condition,
+    /appActiveState &&\s*pageVisible/,
+    "inactive covers keep visibilityState visible; appActiveState must gate the banner",
+  );
+  // The connection state alone would show the banner; only the app-active gate
+  // hides it while the StoreKit/system cover is up.
+  assert.equal(
+    connectionBanner({ state: "offline", settled: true }),
+    true,
+  );
+  assert.equal(
+    connectionBanner({ state: "offline", settled: true, closeCode: 1000 }),
+    true,
+  );
+  const gateAt = source.indexOf("if (!bannerVisible)");
+  assert.ok(gateAt >= 0, "banner render gate exists");
+  const renderGate = source.slice(gateAt, gateAt + 120);
+  assert.match(renderGate, /return null;/);
+  const bannerBlock = source.slice(
+    source.indexOf("const probing = connectionView.probing"),
+    source.indexOf("})()}", source.indexOf("const probing = connectionView.probing")),
+  );
+  assert.match(bannerBlock, /connection-banner/);
+  assert.match(bannerBlock, /role="status"/);
+});
+
+test("an active app shows the connection banner from the real connection state", () => {
+  const source = readKeelAppSource();
+  assert.match(
+    source,
+    /const \[appActiveState, setAppActiveState\] = useState\(\s*\(\) => platform\.getAppState\(\) === "active",?\s*\);/,
+    "appActiveState initializes from the authoritative platform AppState",
+  );
+  const setActiveAt = source.indexOf('setAppActiveState(state === "active")');
+  assert.ok(setActiveAt >= 0, "appActiveState follows native AppState changes");
+  const subscribeAt = source.lastIndexOf(
+    "const stop = platform.subscribeAppState",
+    setActiveAt,
+  );
+  assert.ok(subscribeAt >= 0, "appActiveState subscription exists");
+  const appStateBlock = source.slice(
+    subscribeAt,
+    source.indexOf("});", setActiveAt) + 3,
+  );
+  assert.match(appStateBlock, /setAppActiveState\(state === "active"\)/);
+  assert.match(
+    source,
+    /networkPermission\.onAppActive\(\);[\s\S]{0,80}void connectionMonitor\.noteForeground\(\);/,
+    "active return also opens the foreground reconnect grace",
+  );
+  // With appActiveState true the existing state rules still decide: a real
+  // offline stream shows the banner, while connected/cold-start does not.
+  assert.equal(
+    connectionBanner({ state: "offline", settled: true }),
+    true,
+  );
+  assert.equal(
+    connectionBanner({ state: "connected", settled: true }),
+    false,
+  );
+  assert.equal(connectionBanner({ state: "initial" }), false);
+});
+
+test("the app-active banner gate preserves cold start and background recovery", () => {
+  const source = readKeelAppSource();
+  const condition = bannerVisibleCondition(source);
+  const activeGate = condition.indexOf("appActiveState");
+  const visibleGate = condition.indexOf("pageVisible");
+  assert.ok(
+    activeGate >= 0 && visibleGate > activeGate,
+    "appActiveState is part of the foreground gate before pageVisible",
+  );
+  assert.match(condition, /connectionView\.settled === true/);
+  assert.match(condition, /sessionView\.loggedIn/);
+  // Cold-start seed and foreground return still hide the banner while the
+  // reconnect window is open; no probe is added to the foreground path.
+  assert.match(
+    source,
+    /void connectionMonitor\.noteForeground\(\{ grace: false \}\);/,
+  );
+  assert.match(source, /void connectionMonitor\.noteForeground\(\);/);
+  assert.ok(
+    !source.includes("connectionMonitor.noteVisible"),
+    "no visibility-only foreground signal was introduced",
+  );
+  assert.ok(
+    !source.includes("connectionMonitor.noteHidden"),
+    "no visibility-only background signal was introduced",
+  );
+});
+
 test("the connection module schedules no probe of its own", () => {
   const source = readFileSync(
     new URL("../src/connection.ts", import.meta.url),

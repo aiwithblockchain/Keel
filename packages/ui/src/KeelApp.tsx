@@ -1855,6 +1855,7 @@ export function KeelApp({
     !locked &&
     vault === "unlocked" &&
     sessionView.loggedIn &&
+    appActiveState &&
     pageVisible &&
     !networkPermissionView.dialogOpen &&
     !permissionSetupActive &&
