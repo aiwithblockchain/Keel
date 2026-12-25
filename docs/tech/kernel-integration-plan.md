@@ -154,7 +154,7 @@
 | A3 | iOS 锁定时序与事件：Clock、EventSink、`LifecycleBridge`、`evaluate_lock` + `lock_with_transition` 接线；可并入全 App 后台快照遮罩 | `client/ios/src-tauri` | 1–1.5d |
 | A4 | 前端切真实 IPC：仿 `client/android/src/core.ts` 新建 `client/ios/src/core.ts` 并注入，构建门禁同步 | `client/ios/src` | 1d |
 | B1 | 预览期录屏阻断（`keel-platform-ios`）＋全 App 后台/切换器快照遮罩（壳）；不做截图事后提示 | `crates/keel-platform-ios`、`client/ios/src-tauri` | 1d |
-| B2 | 设置/备份命令：`change_password`、`enable_duress`、`export_mnemonic`、`export_wallet_key`（先确认前端入口） | `client/ios/src-tauri`、`client/ios/src` | 1d |
+| B2 | 设置/备份命令：`change_password`、`enable_duress`、`export_mnemonic`（恢复短语导出；`export_wallet_key` 已于 2026-12-25 v14 彻底删除，不再接线） | `client/ios/src-tauri`、`client/ios/src` | 1d |
 | B3 | 推送（APNs）与 `settings` 命令，视产品范围 | 同上 | 1d |
 | B4 | 真机验收：锁定时序、生物识别、后台遮罩/录屏阻断、duress（长命令由用户执行） | 脚本与证据 | 1d |
 

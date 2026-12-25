@@ -52,9 +52,9 @@ test("reset keeps native-app touch basics and adds viewport/overscroll locks", (
   );
 });
 
-test("addresses, URLs, and export keys keep native selection and callout", () => {
+test("addresses and URLs keep native selection and callout", () => {
   const exceptions = styles.match(
-    /\.settings-address-value,\s*\.settings-url,\s*\.qr-address,\s*\.export-key\s*\{([^}]*)\}/,
+    /\.settings-address-value,\s*\.settings-url,\s*\.qr-address\s*\{([^}]*)\}/,
   )?.[1];
   assert.ok(exceptions, "missing selection exception rule");
   assert.match(exceptions, /-webkit-user-select:\s*text;/);
@@ -178,7 +178,7 @@ test("document suppresses WebKit context menu and drag outside editable fields",
   // is allowed only in editable fields.
   assert.match(
     effect,
-    /const isSelectableText = \(target: EventTarget \| null\) =>\s*target instanceof Element &&\s*target\.closest\(\s*"\.settings-address-value,\.settings-url,\.qr-address,\.export-key",?\s*\) !== null;/,
+    /const isSelectableText = \(target: EventTarget \| null\) =>\s*target instanceof Element &&\s*target\.closest\(\s*"\.settings-address-value,\.settings-url,\.qr-address",?\s*\) !== null;/,
   );
   assert.match(
     effect,

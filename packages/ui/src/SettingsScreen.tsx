@@ -22,7 +22,6 @@ import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { mergeBlockedRows } from "./blockedAccounts.ts";
 import { shortAddress } from "./chats.ts";
 import { ExportSecretPage } from "./ExportSecretPage.tsx";
-import type { ExportKind } from "./exportSecret.ts";
 import { useMembership, useMembershipController } from "./CoreProvider.tsx";
 import { DemoModePage } from "./demo/DemoModePage.tsx";
 import { demoSettingsEntry } from "./demo/demoSection.ts";
@@ -270,9 +269,9 @@ export function SettingsScreen({
   );
   const [themePreference, setThemePreferenceState] =
     useState<ThemePreference>(() => readThemePreference());
-  const [exportKind, setExportKind] = useState<ExportKind | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const exportOpenRef = useRef(false);
-  exportOpenRef.current = exportKind !== null;
+  exportOpenRef.current = exportOpen;
   const [current, setCurrent] = useState<VaultStatus | null>(status);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -940,7 +939,7 @@ export function SettingsScreen({
           }
           // The export flow covers Settings and owns the back press.
           if (exportOpenRef.current) {
-            setExportKind(null);
+            setExportOpen(false);
             return true;
           }
           // An open storage confirmation closes first.
@@ -2203,7 +2202,7 @@ export function SettingsScreen({
             onSaveAvatar={saveProfileAvatar}
             onDeleted={onAccountDeleted}
             onLocked={onLocked}
-            onExport={(kind) => setExportKind(kind)}
+            onExport={() => setExportOpen(true)}
             onDeletingChange={setAccountDeleting}
             membershipT={accountMembershipT}
             membershipPhase={membershipAccountPhase}
@@ -2889,12 +2888,11 @@ export function SettingsScreen({
           </div>
         </div>
       ) : null}
-      {exportKind ? (
+      {exportOpen ? (
         <ExportSecretPage
           core={core}
           t={t}
-          kind={exportKind}
-          onClose={() => setExportKind(null)}
+          onClose={() => setExportOpen(false)}
         />
       ) : null}
     </div>

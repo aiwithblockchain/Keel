@@ -212,20 +212,6 @@ impl fmt::Debug for VaultExportMnemonicResponse {
     }
 }
 
-#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-#[serde(rename_all = "camelCase")]
-pub struct VaultExportWalletKeyResponse {
-    pub private_key: String,
-}
-
-impl fmt::Debug for VaultExportWalletKeyResponse {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VaultExportWalletKeyResponse")
-            .field("private_key", &"<redacted>")
-            .finish()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -277,7 +263,6 @@ mod tests {
         assert_zeroize_on_drop::<VaultChangePasswordRequest>();
         assert_zeroize_on_drop::<VaultEnableDuressRequest>();
         assert_zeroize_on_drop::<VaultExportMnemonicResponse>();
-        assert_zeroize_on_drop::<VaultExportWalletKeyResponse>();
     }
 
     #[test]
@@ -345,24 +330,11 @@ mod tests {
                     words: vec!["abandon".into(), "ability".into()],
                 }
             ),
-            format!(
-                "{:?}",
-                VaultExportWalletKeyResponse {
-                    private_key: "0xdeadbeef".into(),
-                }
-            ),
         ];
 
         for output in cases {
             assert!(output.contains("<redacted"));
-            for secret in [
-                "hunter2",
-                "hunter3",
-                "duress9",
-                "abandon",
-                "ability",
-                "0xdeadbeef",
-            ] {
+            for secret in ["hunter2", "hunter3", "duress9", "abandon", "ability"] {
                 assert!(!output.contains(secret), "leaked {secret}: {output}");
             }
         }

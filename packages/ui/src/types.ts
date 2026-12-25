@@ -67,7 +67,6 @@ import type {
   VaultCommitRequest,
   VaultEnableDuressRequest,
   VaultExportMnemonicResponse,
-  VaultExportWalletKeyResponse,
   VaultImportRequest,
   VaultLockReason,
   VaultStatus,
@@ -97,7 +96,6 @@ export interface VaultCoreClient extends CoreClient {
   vaultEnableDuress(request: VaultEnableDuressRequest): Promise<VaultStatus>;
   vaultDisableDuress(request: PasswordRequest): Promise<VaultStatus>;
   vaultExportMnemonic(password: string): Promise<VaultExportMnemonicResponse>;
-  vaultExportWalletKey(password: string): Promise<VaultExportWalletKeyResponse>;
   /**
    * Export screen protection. `begin` runs before the password sheet opens,
    * so the password input is covered too; `end` clears only the export

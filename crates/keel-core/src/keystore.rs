@@ -576,14 +576,6 @@ impl Vault {
         Ok(self.mnemonic_for_password(password)?.phrase()?)
     }
 
-    /// Exports the wallet private key as lowercase hex after verifying
-    /// `password`.
-    pub fn export_wallet_key(&self, password: &str) -> Result<Zeroizing<String>, KeystoreError> {
-        let mnemonic = self.mnemonic_for_password(password)?;
-        let key = keys::wallet_key(&mnemonic)?;
-        Ok(hex_encode(key.secret_bytes()))
-    }
-
     fn mnemonic_for_password(&self, password: &str) -> Result<Mnemonic, KeystoreError> {
         if self.destroyed {
             return Err(KeystoreError::Destroyed);
@@ -1073,16 +1065,6 @@ fn validate_biometric_wrap(blob_ref: &str, blob: &[u8]) -> Result<(), KeystoreEr
         return Err(KeystoreError::InvalidInput);
     }
     Ok(())
-}
-
-fn hex_encode(bytes: &[u8]) -> Zeroizing<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 2));
-    for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
 }
 
 fn validate_structure(keystore: &KeystoreFile) -> Result<(), KeystoreError> {
@@ -2597,7 +2579,7 @@ mod tests {
     }
 
     #[test]
-    fn exports_the_mnemonic_and_wallet_key() {
+    fn exports_the_mnemonic_with_password() {
         let vault =
             Vault::create_with_material(&test_mnemonic(), PASSWORD, &material()).expect("create");
 
@@ -2607,19 +2589,8 @@ mod tests {
             test_mnemonic().phrase().expect("phrase").as_str()
         );
 
-        let expected = keys::wallet_key(&test_mnemonic()).expect("wallet");
-        let exported = vault.export_wallet_key(PASSWORD).expect("wallet key");
-        assert_eq!(
-            exported.as_str(),
-            hex_encode(expected.secret_bytes()).as_str()
-        );
-
         assert_eq!(
             vault.export_mnemonic("wrong password value").unwrap_err(),
-            KeystoreError::WrongPassword
-        );
-        assert_eq!(
-            vault.export_wallet_key("wrong password value").unwrap_err(),
             KeystoreError::WrongPassword
         );
     }

@@ -18,7 +18,7 @@ Keel 的身份来自一个 BIP-39 助记词，两条 secp256k1 密钥路径从�
 
 路径常量见 `crates/keel-core/src/keys.rs:11-13`，派生实现见同文件 `:82-100`。
 
-**现状（方案 A）**：keystore 的加密载荷保存的是 BIP-39 entropy（16–32 字节），不是助记词字符串。解锁时用 entropy 重建助记词与 seed，再派生通信私钥；解锁完成后只保留通信私钥与 LSK，entropy 清零。钱包私钥默认不在解锁时派生，只在导出等操作中要求再次输入密码（`requirements.md:85`；`keystore.rs:404-419`）。
+**现状（方案 A）**：keystore 的加密载荷保存的是 BIP-39 entropy（16–32 字节），不是助记词字符串。解锁时用 entropy 重建助记词与 seed，再派生通信私钥；解锁完成后只保留通信私钥与 LSK，entropy 清零。钱包私钥默认不在解锁时派生；2026-12-25 起已彻底删除导出钱包私钥（`vault_export_wallet_key` / `export_wallet_key` 不保留），不再存在导出路径派生钱包钥（历史：仅导出等操作要求再次输入密码，`requirements.md:85`；`keystore.rs:404-419`）。
 
 本次讨论的问题是：**设备上有必要保存种子吗？还是只保存派生后的私钥更安全？**
 
@@ -81,7 +81,7 @@ password
 | keystore 文件 + 密码同时泄露 | 可重建**全部**身份，含钱包钥 | 只泄露当前通信身份 |
 | 解锁瞬间的内存/崩溃转储 | entropy、助记词、seed、XPrv 均短暂出现 | 只有 32 字节私钥 |
 | 解锁完成后的运行态 | 通信私钥 + LSK | 相同 |
-| WebView 被攻破后调用导出命令 | 可导出助记词，进而得到一切 | 只能导出/使用通信私钥 |
+| WebView 被攻破后调用导出命令 | 可导出助记词，进而得到一切 | 只能使用通信私钥（不提供导出） |
 | 设备丢失且纸质备份丢失 | 身份永久丢失 | 相同 |
 | 胁迫解锁（duress） | 可销毁全部；种子在设备上 | 相同，但设备上本就没有种子 |
 | 未来链上资产 | 种子泄露 = 资产泄露 | 通信私钥泄露不触及钱包钥 |
@@ -108,7 +108,7 @@ Keel 的容器在 KDF 强度、AEAD 完整性、域分离上都强于典型 V3 �
 
 如果未来切换到 B，需要同时处理：
 
-1. **应用内助记词导出失效**。契约中 `vault_export_mnemonic`、`vault_export_wallet_key`（`crates/keel-contracts/src/commands.rs:15-16`）将无法实现，需删除或改为返回不支持；属于破坏性变更，需要升 `CONTRACT_VERSION`。
+1. **应用内恢复短语导出失效**。契约中 `vault_export_mnemonic`（`vault_export_wallet_key` 已于 2026-12-25 v14 彻底删除，仅保留恢复短语导出）将无法实现，需删除或改为返回不支持；属于破坏性变更，需要升 `CONTRACT_VERSION`。
 2. **恢复只能靠纸质助记词**。新设备重新输入助记词即可重建同一通信私钥；LSK 是随机本地密钥，不需要恢复。
 3. **设备上不再能派生新密钥**。钱包钥、身份轮换、多设备子钥都需要用户重新输入一次助记词。对资金功能而言这可以视为安全门槛，对 UX 是成本。
 4. **载荷迁移**。现有安装需要一次"解锁 → 派生 → 重写载荷 → 清零 entropy"的迁移，keystore 版本号要升。
@@ -140,14 +140,14 @@ Keel 的容器在 KDF 强度、AEAD 完整性、域分离上都强于典型 V3 �
 
 - 安全上，**只存派生私钥优于存种子**，优势集中在 keystore 被解密与解锁瞬间；运行态相同。
 - 但方案切换与"是否做资金""是否保留导出""是否接受一次性备份"强绑定，**当前不具备切换条件**。
-- 2026-12-07 决定维持方案 A：`entropy + LSK + duressEnabled` 载荷、解锁派生通信私钥、钱包钥需密码二次校验，全部不变。
+- 2026-12-07 决定维持方案 A：`entropy + LSK + duressEnabled` 载荷、解锁派生通信私钥全部不变；2026-12-25 已彻底删除导出钱包私钥，钱包私钥不再有导出路径（未来钱包功能若引入再按二次校验评审）。
 - 触发条件：数字货币功能立项、牌照范围明确、或产品决定永久取消应用内助记词导出。届时按第 9 节逐项评审。
 
 ## 11. 参考
 
 - 密钥路径与派生：`crates/keel-core/src/keys.rs:11-13`、`:82-100`
-- keystore 解锁与导出：`crates/keel-core/src/keystore.rs:249-318`、`:398-419`
+- keystore 解锁与导出：`crates/keel-core/src/keystore.rs:249-318`、`:398-419`（钱包私钥导出路径已随 2026-12-25 v14 删除）
 - keystore 密码学参数：`crates/keel-core/src/keystore.rs:39-44`、`:987`、`:1021`
-- 契约导出命令：`crates/keel-contracts/src/commands.rs:15-16`
+- 契约导出命令：`crates/keel-contracts/src/commands.rs`（仅 `vault_export_mnemonic`；`vault_export_wallet_key` 已于 2026-12-25 v14 删除）
 - 密钥边界与威胁模型：`docs/tech/requirements.md:78`、`:83-88`、`:189`
 - 产品边界（不做链上交易）：`docs/tech/architecture.md:33`

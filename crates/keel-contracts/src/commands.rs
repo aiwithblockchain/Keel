@@ -19,7 +19,6 @@ pub const VAULT_CHANGE_PASSWORD: &str = "vault_change_password";
 pub const VAULT_ENABLE_DURESS: &str = "vault_enable_duress";
 pub const VAULT_DISABLE_DURESS: &str = "vault_disable_duress";
 pub const VAULT_EXPORT_MNEMONIC: &str = "vault_export_mnemonic";
-pub const VAULT_EXPORT_WALLET_KEY: &str = "vault_export_wallet_key";
 
 pub const PUSH_STATUS: &str = "push_status";
 pub const PUSH_SET_ENABLED: &str = "push_set_enabled";
@@ -84,7 +83,7 @@ pub const ACCOUNT_DELETE: &str = "account_delete";
 pub const ACCOUNT_DELETE_STATUS: &str = "account_delete_status";
 pub const ACCOUNT_DELETE_UNLOCK: &str = "account_delete_unlock";
 
-pub const COMMANDS: [&str; 67] = [
+pub const COMMANDS: [&str; 66] = [
     CORE_INIT,
     ADDRESS_VALIDATE,
     VAULT_STATUS,
@@ -104,7 +103,6 @@ pub const COMMANDS: [&str; 67] = [
     VAULT_ENABLE_DURESS,
     VAULT_DISABLE_DURESS,
     VAULT_EXPORT_MNEMONIC,
-    VAULT_EXPORT_WALLET_KEY,
     PUSH_STATUS,
     PUSH_SET_ENABLED,
     NETWORK_ENABLE,

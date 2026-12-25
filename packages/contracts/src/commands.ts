@@ -19,7 +19,6 @@ export const COMMANDS = {
   vaultEnableDuress: "vault_enable_duress",
   vaultDisableDuress: "vault_disable_duress",
   vaultExportMnemonic: "vault_export_mnemonic",
-  vaultExportWalletKey: "vault_export_wallet_key",
 
   pushStatus: "push_status",
   pushSetEnabled: "push_set_enabled",

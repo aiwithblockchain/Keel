@@ -283,22 +283,38 @@ test("the account page keeps address and danger rows; recovery needs onExport", 
   assert.match(account, /t\.account\.changeNickname/);
   assert.match(account, /t\.account\.changeAvatar/);
 
-  // Recovery renders only when the E2 export callback is wired; both rows say
-  // "Requires password" and the value never changes.
-  const exportStart = account.indexOf("{onExport ? (");
-  assert.ok(exportStart > 0, "the recovery group is conditional on onExport");
-  const exportEnd = account.indexOf(") : null}", exportStart);
-  assert.ok(exportEnd > exportStart, "the conditional group closes");
-  const recovery = account.slice(exportStart, exportEnd);
-  assert.match(recovery, /t\.account\.exportTitle/);
-  assert.equal(recovery.match(/t\.account\.requiresPassword/g)?.length, 2);
-  assert.match(recovery, /onExport\("mnemonic"\)/);
-  assert.match(recovery, /onExport\("walletKey"\)/);
-
-  // Delete is a danger row; logout keeps its muted value.
-  assert.match(account, /className="settings-row danger"/);
-  assert.match(account, /t\.account\.logoutKeeps/);
-  assert.match(account, /t\.account\.deleteEntry/);
+  // The old EXPORT group is gone; recovery phrase export sits at the top of
+  // DANGER ZONE, above log out (signed in only) and delete (always last), and
+  // renders whenever onExport is wired even while signed out.
+  const dangerHead = account.indexOf("t.account.dangerZone");
+  assert.ok(dangerHead > 0, "missing danger zone heading");
+  const cardStart = account.indexOf('<div className="settings-card">', dangerHead);
+  assert.ok(cardStart > dangerHead, "missing danger zone card");
+  const cardEnd = account.indexOf("</div>", cardStart);
+  assert.ok(cardEnd > cardStart, "danger zone card closes");
+  const danger = account.slice(cardStart, cardEnd);
+  assert.match(danger, /\{onExport \? \(/);
+  assert.match(danger, /onClick=\{onExport\}/);
+  assert.equal(danger.match(/t\.account\.requiresPassword/g)?.length, 1);
+  const exportRow = danger.indexOf("t.account.exportMnemonic");
+  const logoutRow = danger.indexOf("t.settings.logout");
+  const deleteRow = danger.indexOf("t.account.deleteEntry");
+  assert.ok(exportRow >= 0, "recovery phrase row is in the danger zone");
+  assert.ok(
+    logoutRow > exportRow && deleteRow > logoutRow,
+    "danger zone order is recovery phrase, log out, delete",
+  );
+  assert.ok(
+    danger.indexOf("{onExport ? (") < danger.indexOf("{loggedIn ? ("),
+    "the export row is not nested inside the signed-in log out condition",
+  );
+  assert.match(danger, /\{loggedIn \? \(/);
+  assert.match(danger, /t\.account\.logoutKeeps/);
+  assert.match(
+    danger,
+    /className="settings-row danger"[\s\S]*?t\.account\.deleteEntry/,
+    "delete stays the last danger row",
+  );
 
   // The merged profile page is gone: the root card opens the account.
   assert.ok(!settings.includes('page === "profile"'));

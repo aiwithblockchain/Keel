@@ -50,7 +50,7 @@ use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
-    VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
+    VaultExportMnemonicResponse, VaultImportRequest, VaultLockReason,
     VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_platform::{
@@ -3431,28 +3431,6 @@ impl CoreState {
             }
             let result = inner.session()?.export_mnemonic(&password);
             inner.finish_export_preview(guard, result, wipe_export_mnemonic)
-        })
-        .await
-        .map_err(|_| error::internal())?
-    }
-
-    /// Exports the wallet private key as lowercase hex after the session
-    /// verifies `password`. Like the mnemonic export, it does not need the
-    /// session to be unlocked.
-    pub async fn export_wallet_key(
-        &self,
-        password: String,
-    ) -> Result<VaultExportWalletKeyResponse, CommandError> {
-        let inner = self.inner.clone();
-        let password = Zeroizing::new(password);
-        tauri::async_runtime::spawn_blocking(move || {
-            let guard = inner.export_preview_start()?;
-            #[cfg(test)]
-            if let Some(hook) = lock(&inner.export_test_hook).take() {
-                hook(&inner);
-            }
-            let result = inner.session()?.export_wallet_key(&password);
-            inner.finish_export_preview(guard, result, wipe_export_wallet_key)
         })
         .await
         .map_err(|_| error::internal())?
@@ -8468,10 +8446,6 @@ fn wipe_export_mnemonic(mut response: VaultExportMnemonicResponse) {
     response.zeroize();
 }
 
-fn wipe_export_wallet_key(mut response: VaultExportWalletKeyResponse) {
-    response.zeroize();
-}
-
 /// FLAG_SECURE reasons implied by a vault state: `(locked, onboarding)`.
 /// Used by `init` and by unlock so both transitions agree: a locked vault keeps
 /// the lock screen protected, and an uninitialized vault keeps onboarding
@@ -12281,12 +12255,6 @@ mod tests {
             ErrorCode::Forbidden
         );
         assert_eq!(
-            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
             state.inner.vault_status().expect("status").state,
             VaultState::Unlocked,
             "a rejected export must not change the vault state"
@@ -12305,12 +12273,6 @@ mod tests {
 
         assert_eq!(
             tauri::async_runtime::block_on(state.export_mnemonic(PASSWORD.to_string()))
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
-            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
                 .unwrap_err()
                 .code,
             ErrorCode::Forbidden
@@ -12358,12 +12320,6 @@ mod tests {
         assert_eq!(*lock(&state.inner.secure_calls), vec![true]);
         assert_eq!(
             tauri::async_runtime::block_on(state.export_mnemonic(PASSWORD.to_string()))
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
-            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
                 .unwrap_err()
                 .code,
             ErrorCode::Forbidden
@@ -12427,23 +12383,6 @@ mod tests {
                 "{name}"
             );
             assert!(wiped.load(Ordering::SeqCst), "{name}: result zeroized");
-
-            // Wallet key follows the same gate.
-            inner.engage_export_preview().expect("export preview again");
-            let guard = inner.export_preview_start().expect("export guard again");
-            inner.release_export_preview();
-            let wiped = AtomicBool::new(false);
-            let response = VaultExportWalletKeyResponse {
-                private_key: "deadbeef".to_string(),
-            };
-            let error = inner
-                .finish_export_preview(guard, Ok(response), |response| {
-                    wipe_export_wallet_key(response);
-                    wiped.store(true, Ordering::SeqCst);
-                })
-                .expect_err("invalidated preview must reject wallet key");
-            assert_eq!(error.code, ErrorCode::Forbidden);
-            assert!(wiped.load(Ordering::SeqCst), "{name}: wallet key zeroized");
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -12453,11 +12392,6 @@ mod tests {
         };
         zeroize::Zeroize::zeroize(&mut mnemonic);
         assert!(mnemonic.words.iter().all(|word| word.is_empty()));
-        let mut wallet = VaultExportWalletKeyResponse {
-            private_key: "deadbeef".to_string(),
-        };
-        zeroize::Zeroize::zeroize(&mut wallet);
-        assert!(wallet.private_key.is_empty());
     }
 
     #[test]
@@ -12473,51 +12407,39 @@ mod tests {
             ("clear-all", Invalidation::ClearAll),
             ("lock", Invalidation::Lock),
         ] {
-            for wallet in [false, true] {
-                let (dir, inner, _clock, _events) = imported_core(&format!(
-                    "export-mid-{name}-{}",
-                    if wallet { "wallet" } else { "mnemonic" }
-                ));
-                let state = CoreState {
-                    inner: Arc::new(inner),
-                };
-                state.secret_preview_begin().expect("export preview");
-                *lock(&state.inner.export_test_hook) = Some(Box::new(move |inner| match invalidation {
-                    Invalidation::PreviewEnd => inner.release_export_preview(),
-                    Invalidation::ClearAll => inner.clear_all_previews(),
-                    Invalidation::Lock => {
-                        inner
-                            .lock_with_reason(VaultLockReason::Manual)
-                            .expect("lock");
-                    }
-                }));
-                let error = if wallet {
-                    tauri::async_runtime::block_on(
-                        state.export_wallet_key(PASSWORD.to_string()),
-                    )
-                    .expect_err("invalidated preview must reject wallet key")
+            let (dir, inner, _clock, _events) =
+                imported_core(&format!("export-mid-{name}"));
+            let state = CoreState {
+                inner: Arc::new(inner),
+            };
+            state.secret_preview_begin().expect("export preview");
+            *lock(&state.inner.export_test_hook) = Some(Box::new(move |inner| match invalidation {
+                Invalidation::PreviewEnd => inner.release_export_preview(),
+                Invalidation::ClearAll => inner.clear_all_previews(),
+                Invalidation::Lock => {
+                    inner
+                        .lock_with_reason(VaultLockReason::Manual)
+                        .expect("lock");
+                }
+            }));
+            let error = tauri::async_runtime::block_on(
+                state.export_mnemonic(PASSWORD.to_string()),
+            )
+            .expect_err("invalidated preview must reject mnemonic");
+            assert_eq!(
+                error.code,
+                if matches!(invalidation, Invalidation::Lock) {
+                    ErrorCode::VaultLocked
                 } else {
-                    tauri::async_runtime::block_on(
-                        state.export_mnemonic(PASSWORD.to_string()),
-                    )
-                    .expect_err("invalidated preview must reject mnemonic")
-                };
-                assert_eq!(
-                    error.code,
-                    if matches!(invalidation, Invalidation::Lock) {
-                        ErrorCode::VaultLocked
-                    } else {
-                        ErrorCode::Forbidden
-                    },
-                    "{name}/{}",
-                    if wallet { "wallet" } else { "mnemonic" }
-                );
-                assert_eq!(
-                    state.inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
-                    0
-                );
-                let _ = std::fs::remove_dir_all(&dir);
-            }
+                    ErrorCode::Forbidden
+                },
+                "{name}"
+            );
+            assert_eq!(
+                state.inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
+                0
+            );
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 

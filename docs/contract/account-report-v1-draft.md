@@ -1,6 +1,6 @@
 # 举报与账号删除契约增量（2026-12-12）
 
-> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照），`CONTRACT_VERSION` 9 → 10；2026-12-23 v11 增 `message_peer_get`（66）、v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁），命令账本 66 → 67、`CONTRACT_VERSION` 11 → 12，事件与错误码数量不变（14 / 23），当前基线 v12 / 67。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
+> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照），`CONTRACT_VERSION` 9 → 10；2026-12-23 v11 增 `message_peer_get`（66）、v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁），命令账本 66 → 67、`CONTRACT_VERSION` 11 → 12，事件与错误码数量不变（14 / 23）；2026-12-24 v13 增 `blocked`/`BLOCKED`（错误码 23→24，命令仍 67）；2026-12-25 v14 删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（命令 67→66），事件 14、错误码 24 不变；当前基线 v14 / 66 / 24。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
 >
 > 依据：[产品需求 10.2 / 10.8 / 10.14](../product/requirements.md)、[技术要求 2.5.3–2.5.6](../tech/requirements.md)、[技术要求 2.11.3](../tech/requirements.md)（G3 删除签名）、[IPC 矩阵](ipc-matrix.md) CH-01/CH-04/CH-07/CH-08 与 ST-01–ST-02。
 
@@ -163,7 +163,7 @@ interface AccountDeleteStatusResponse {
 | `INVALID_INPUT` | 请求/响应形状非法（如状态端点 400） |
 | `INTERNAL` | 擦除、存储或其它内部故障 |
 
-- **无新增 IPC 错误码**（维持 23 个，全部复用现有码表）；本次新增命令计入命令数 60→65（旧表 61 为未同步快照）；v11 `message_peer_get` 后为 66，v12 `account_delete_unlock` 后为 67（当前基线 v12 / 67）。
+- **无新增 IPC 错误码**（维持 23 个，全部复用现有码表；v13 新增 `BLOCKED` 后为 24，v14 仍 24）；本次新增命令计入命令数 60→65（旧表 61 为未同步快照）；v11 `message_peer_get` 后为 66，v12 `account_delete_unlock` 后为 67；v13 不增命令，v14 删除 `vault_export_wallet_key` 后为 66（当前基线 v14 / 66 / 24）。
 - 状态查询 HTTP 映射（内核）：200 → 按 `status` 映射 `phase`；404（未知/不匹配）→ `phase="unconfirmed"`；429 → `RATE_LIMITED`；400 → `INVALID_INPUT`；网络失败 → `NETWORK`。
 - 服务端 pending/running 期间拦截（HTTP 层，复用现有错误码）：`/v1/auth/challenge`、`/v1/auth/verify`、`/v1/auth/refresh` 返回 403 `forbidden`；access token 路由返回 401 `unauthorized`；WS 新握手 4401、已建旧连接 4409；`/v1/membership/appstore` 与 `/v1/devices/push` 返回 409 `conflict`；ASSN 通知按 `orphaned` 处理不写数据。`done` 后不再拦截。
 
@@ -206,13 +206,13 @@ interface AccountDeleteStatusResponse {
 
 | 项 | 旧 | 新 |
 |---|---|---|
-| `CONTRACT_VERSION` | 9 | 12（10：`account_delete_status` 等；11：`message_peer_get`；12：`account_delete_unlock`） |
-| `COMMANDS` | 60 | 67（+`account_delete_status`、`message_peer_get`、`account_delete_unlock`；旧表 61 为未同步快照；当前 v12 = 67） |
+| `CONTRACT_VERSION` | 9 | 14（10：`account_delete_status` 等；11：`message_peer_get`；12：`account_delete_unlock`；13：`blocked`/`BLOCKED`；14：删除 `vault_export_wallet_key`） |
+| `COMMANDS` | 60 | 66（+`account_delete_status`、`message_peer_get`、`account_delete_unlock`；旧表 61 为未同步快照；v12 = 67，v13 仍 67，v14 删除 `vault_export_wallet_key` 后 = 66） |
 | UI 事件 | 14 | 14（不变） |
-| 错误码 | 23 | 23（全部复用，无新增） |
+| 错误码 | 23 | 24（v13 新增 `BLOCKED`，v14 不变） |
 | WS close codes | 10 | 10（不变） |
 
-说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线；v10 增 `account_delete_status`（65）、v11 增 `message_peer_get`（66）、v12 增 `account_delete_unlock`（67）；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
+说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线；v10 增 `account_delete_status`（65）、v11 增 `message_peer_get`（66）、v12 增 `account_delete_unlock`（67）、v13 增 `blocked`/`BLOCKED`（错误码 24，命令仍 67）、v14 删除 `vault_export_wallet_key`（67→66）；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
 
 ## 5. 测试与契约向量
 
@@ -220,7 +220,7 @@ interface AccountDeleteStatusResponse {
 - `AccountDeletePhase`：六个值逐一序列化为精确小写字面量 `"none"|"pending"|"running"|"done"|"failed"|"unconfirmed"` 并可反序列化回来；未知 phase 反序列化报错。
 - `AccountDeleteStatusResponse`：完整字段 camelCase（`taskId`/`acceptedAt`/`updatedAt`/`completedAt`）round-trip；仅 `{"phase":"pending"}` 时可选字段缺省省略；缺 `phase` 反序列化报错。
 - G3 固定向量：`docs/contract/vectors/account-delete-g3.json`（固定私钥/challenge/nonce、canonical CBOR、签名 hex/base64url，以及 high-S、DER 70B、r=0、s=0、r≥n、s≥n 拒绝样例）；内核与服务端测试共用该路径，本次不变。
-- `check:contracts`：当前校验 version 12、commands 67、events 14、error codes 23、ws close codes 10；v10 当时快照为 version 10 / commands 65（旧记 61 为未同步快照），v11 为 version 11 / 66，v12 增 `account_delete_unlock` 后为 version 12 / 67；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
+- `check:contracts`：当前校验 version 14、commands 66、events 14、error codes 24、ws close codes 10；v10 当时快照为 version 10 / commands 65（旧记 61 为未同步快照），v11 为 version 11 / 66，v12 增 `account_delete_unlock` 后为 version 12 / 67，v13 增 `blocked`/`BLOCKED` 后为 version 13 / 67 / error codes 24，v14 删除 `vault_export_wallet_key` 后为 version 14 / 66 / error codes 24；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
 - `account_delete_unlock` 用例：内核仅正常密码槽位（duress/错密码 `AUTH_FAILED`、无擦除/无锁/无 marker/无 push 变更，已解锁态 duress 不打断解锁）；双壳 guard（Valid 必需、Missing `FORBIDDEN`、Suspicious `INTERNAL`+latch、4409 gate 与无 gate 两路径、并发锁/重复尝试）、命令注册与 UI `AccountDeletionPage` 锁定恢复重试（含无 4409 解锁后 `networkEnable` 再重试 `account_delete`）。
 - 删除 marker guard 用例（双壳单测）：`Valid`/`Suspicious` marker 且无 4409 时 `network_enable` 返回 `enabled:true` 但仍无 messaging service、WS open、push HTTP 与 iOS replay（`replay_block_reason = "account_delete"`，pending entry 保留）；普通 `messaging()` 返回 `FORBIDDEN`（`resume_messaging` 因 `messaging()` 返回 `FORBIDDEN` 不启动 WS）；remediation 旁路（`account_delete` 在线提交/本地擦除）仍可用；marker 清除后下一次触发点恢复同步。
 - 服务端新增/更新用例（Stage 1 落地）：状态端点凭据/404/400/429/no-store、alreadyAccepted 返回 nonce、租约并发/条件终态、R2 批量失败重试、取消 7 天按龄转 failed（超 7 天仍 active）、补扫/残留校验、pending 期间登录/刷新/鉴权/WS/会员/ASSN/push 拦截，以及 `done` 后同助记词重建账号。

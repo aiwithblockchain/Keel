@@ -22,7 +22,7 @@ import { lockVault } from "./vaultLock.ts";
 
 /**
  * Account page (design §6.1): identity (avatar + nickname), the only address
- * block in the app, the two export entries, and the danger zone (log out,
+ * block in the app, and the danger zone (export recovery phrase, log out,
  * delete). The profile page merged in here, so the root card opens this page
  * in one tap and delete stays three levels deep.
  */
@@ -60,8 +60,8 @@ export function AccountPage({
   onDeleted: () => void;
   /** Logging out locked the vault; show the lock screen now. */
   onLocked?: () => void;
-  /** E2 export flow entry; absent when the shell has no export flow. */
-  onExport?: (kind: "mnemonic" | "walletKey") => void;
+  /** Recovery phrase export entry; absent when the shell has no export flow. */
+  onExport?: () => void;
   /** The page bar outside the scroll area needs the delete title. */
   onDeletingChange?: (deleting: boolean) => void;
   /** Membership tier/expiry block; settings supplies the localized strings. */
@@ -532,38 +532,21 @@ export function AccountPage({
             </>
           ) : null}
 
-          {onExport ? (
-            <>
-              <h2 className="settings-group-head">{t.account.exportTitle}</h2>
-              <div className="settings-card">
-                <button
-                  className="settings-row"
-                  type="button"
-                  onClick={() => onExport("mnemonic")}
-                >
-                  <span>{t.account.exportMnemonic}</span>
-                  <span className="settings-value">
-                    {t.account.requiresPassword}
-                  </span>
-                  <span className="settings-chevron">›</span>
-                </button>
-                <button
-                  className="settings-row"
-                  type="button"
-                  onClick={() => onExport("walletKey")}
-                >
-                  <span>{t.account.exportWalletKey}</span>
-                  <span className="settings-value">
-                    {t.account.requiresPassword}
-                  </span>
-                  <span className="settings-chevron">›</span>
-                </button>
-              </div>
-            </>
-          ) : null}
-
           <h2 className="settings-group-head">{t.account.dangerZone}</h2>
           <div className="settings-card">
+            {onExport ? (
+              <button
+                className="settings-row"
+                type="button"
+                onClick={onExport}
+              >
+                <span>{t.account.exportMnemonic}</span>
+                <span className="settings-value">
+                  {t.account.requiresPassword}
+                </span>
+                <span className="settings-chevron">›</span>
+              </button>
+            ) : null}
             {loggedIn ? (
               <button
                 className="settings-row"

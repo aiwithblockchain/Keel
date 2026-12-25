@@ -242,13 +242,36 @@
   .copy-table code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
   .open-list { margin: 10px 0 0; padding-left: 18px; }
   .open-list li { font-size: 12px; color: var(--text-body); line-height: 1.65; }
+
+  /* 2026-12-25 Account page entry (DANGER ZONE) */
+  .entry-block { margin-top: 22px; }
+  .entry-block h3 { margin: 0 0 10px; font-size: 15px; }
+  .account-screen { overflow-y: auto; }
+  .account-top { flex: none; display: flex; align-items: center; gap: 4px; padding: 2px 10px 4px 4px; }
+  .account-top h1 { margin: 0; font-size: 17px; font-weight: 650; }
+  .account-identity { flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 16px 4px; }
+  .account-avatar { width: 52px; height: 52px; border-radius: 999px; display: grid; place-items: center; background: var(--signal-soft); color: var(--signal); border: 1px solid var(--line); font-weight: 700; font-size: 18px; }
+  .account-name { font-size: 15px; font-weight: 650; color: var(--text); }
+  .settings-group-head { flex: none; margin: 0; padding: 16px 16px 7px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: var(--text-muted); }
+  .settings-card { flex: none; margin: 0 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+  .settings-row { width: 100%; min-height: 50px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: default; }
+  .settings-row:last-child { border-bottom: 0; }
+  .settings-row .settings-value { margin-left: auto; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
+  .settings-row .settings-chevron { color: var(--text-faint); font-size: 16px; line-height: 1; }
+  .settings-row.danger { color: var(--danger); }
+  .settings-row.danger .settings-chevron { color: var(--danger); }
+  .account-address { padding: 14px; }
+  .account-address .settings-address-value { margin: 0 0 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+  .account-address-actions { display: flex; gap: 8px; }
+  .account-address-actions .secondary { min-height: 38px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; }
+  .entry-note { flex: none; margin: 14px 16px 0; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: 12px; font-size: 11.5px; line-height: 1.55; color: var(--text-body); }
   footer { margin-top: 30px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-muted); line-height: 1.6; }
 </style>
 </head>
 <body>
 <header>
   <strong><span class="zh">Keel · 导出恢复短语界面优化</span><span class="en">Keel · Export recovery phrase redesign</span></strong>
-  <span class="meta">2026-12-21 · <span class="zh">已拍板通过 · 总架构师只读复核 PASS</span><span class="en">Approved · architect read-only review PASS</span> · 2026-12-22 <span class="zh">Bug 2 剪贴板 60 秒口径同步</span><span class="en">Bug 2 60s clipboard policy synced</span></span>
+  <span class="meta">2026-12-21 · <span class="zh">已拍板通过 · 总架构师只读复核 PASS</span><span class="en">Approved · architect read-only review PASS</span> · 2026-12-22 <span class="zh">Bug 2 剪贴板 60 秒口径同步</span><span class="en">Bug 2 60s clipboard policy synced</span> · 2026-12-25 <span class="zh">删除钱包私钥、入口移入 Account 页 DANGER ZONE</span><span class="en">Wallet key removed; entry moved to Account DANGER ZONE</span></span>
   <div class="toolbar">
     <div class="group"><span>THEME</span>
       <button id="themeDark" type="button" aria-pressed="true">Dark</button>
@@ -271,7 +294,9 @@
       <span class="pill"><span class="zh">≤389px 两栏 / 390px 三栏</span><span class="en">≤389px 2 cols / 390px 3 cols</span></span>
       <span class="pill"><span class="zh">复制主按钮 · 完成并清除次按钮</span><span class="en">Copy primary · Done &amp; clear secondary</span></span>
       <span class="pill"><span class="zh">状态栏与底部安全区适配</span><span class="en">Status &amp; bottom safe areas</span></span>
+      <span class="pill signal"><span class="zh">入口在 Account 页 DANGER ZONE</span><span class="en">Entry lives in Account DANGER ZONE</span></span>
     </div>
+    <p><span class="zh"><strong>2026-12-25 用户确认：</strong>彻底删除「导出钱包私钥」；「导出恢复短语」移入 Account 页 DANGER ZONE 分组，顺序固定为导出恢复短语 → 退出登录 → 删除账号（未登录时隐藏退出登录行）。EXPORT 分组取消；恢复短语展示页与本页其余流程/安全约束保持不变。</span><span class="en"><strong>2026-12-25 user decision:</strong> “Export wallet private key” is removed entirely; “Export recovery phrase” moves into the Account page DANGER ZONE group in the fixed order export recovery phrase → log out → delete account (log out is omitted when logged out). The EXPORT group is removed; the revealed page and all other flow/security rules stay unchanged.</span></p>
   </section>
 
   <h2 class="section-title"><span class="zh">界面状态</span><span class="en">Screen states</span></h2>
@@ -623,6 +648,122 @@
     </div>
   </div>
 
+  <h2 class="section-title"><span class="zh">Account 页入口（2026-12-25）</span><span class="en">Account page entry (2026-12-25)</span></h2>
+  <p class="section-lede"><span class="zh">「导出恢复短语」移入 Account 页 DANGER ZONE 分组（复用既有 <code>account.dangerZone</code> 标题）。顺序固定为导出恢复短语（上）→ 退出登录（中）→ 删除账号（最后）；EXPORT 分组与导出钱包私钥已彻底删除。下方手机框聚焦入口分组，其余账号资料沿用现有账号页。</span><span class="en">“Export recovery phrase” moves into the Account page DANGER ZONE group (reusing the existing <code>account.dangerZone</code> heading). Fixed order: export recovery phrase (top) → log out (middle) → delete account (bottom); the EXPORT group and wallet private key export are removed. The phone frames focus on the entry group; other account content stays as-is.</span></p>
+
+  <div class="entry-block">
+    <h3><span class="zh">已登录（<code>loggedIn=true</code>）</span><span class="en">Signed in (<code>loggedIn=true</code>)</span></h3>
+    <div class="layout">
+      <div class="phone-wrap">
+        <span class="mock-badge"><span class="zh">入口状态示意 · 占位地址</span><span class="en">Entry state mock · placeholder address</span></span>
+        <div class="phone"><div class="screen account-screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+          <div class="account-top">
+            <button class="back-btn" type="button" aria-label="Back / 返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <h1><span class="zh">账号</span><span class="en">Account</span></h1>
+          </div>
+          <div class="account-identity">
+            <span class="account-avatar" aria-hidden="true">K</span>
+            <span class="account-name"><span class="zh">昵称</span><span class="en">Nickname</span></span>
+          </div>
+          <h2 class="settings-group-head"><span class="zh">地址</span><span class="en">Address</span></h2>
+          <div class="settings-card account-address">
+            <p class="settings-address-value mono">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYV</p>
+            <div class="account-address-actions">
+              <button class="secondary" type="button"><span class="zh">复制</span><span class="en">Copy</span></button>
+              <button class="secondary" type="button"><span class="zh">显示二维码</span><span class="en">Show QR</span></button>
+            </div>
+          </div>
+          <h2 class="settings-group-head"><span class="zh">危险操作</span><span class="en">Danger zone</span></h2>
+          <div class="settings-card">
+            <button class="settings-row" type="button">
+              <span><span class="zh">导出恢复短语</span><span class="en">Export recovery phrase</span></span>
+              <span class="settings-value"><span class="zh">需要密码</span><span class="en">Requires password</span></span>
+              <span class="settings-chevron" aria-hidden="true">›</span>
+            </button>
+            <button class="settings-row" type="button">
+              <span><span class="zh">退出登录</span><span class="en">Log out</span></span>
+              <span class="settings-value"><span class="zh">聊天保留</span><span class="en">Keeps chats</span></span>
+              <span class="settings-chevron" aria-hidden="true">›</span>
+            </button>
+            <button class="settings-row danger" type="button">
+              <span><span class="zh">删除账号</span><span class="en">Delete account</span></span>
+              <span class="settings-chevron" aria-hidden="true">›</span>
+            </button>
+          </div>
+          <div class="entry-note">
+            <span class="zh">导出恢复短语为正常 <code>.settings-row</code>（非红），右侧「需要密码」+ chevron；无独立 EXPORT 分组，无「导出钱包私钥」行。</span>
+            <span class="en">Export recovery phrase is a normal <code>.settings-row</code> (not red) with “Requires password” + chevron; no EXPORT group and no “Export wallet private key” row.</span>
+          </div>
+        </div></div>
+      </div>
+      <div class="specimen">
+        <span class="tag signal"><span class="zh">DANGER ZONE · 顺序与样式</span><span class="en">DANGER ZONE · order &amp; styling</span></span>
+        <h3><span class="zh">同组三行，导出恢复短语在上、退出登录居中、删除账号最后</span><span class="en">Three rows in one group: export phrase top, log out middle, delete account last</span></h3>
+        <ul>
+          <li><span class="zh"><strong>导出恢复短语（上）：</strong>正常 <code>.settings-row</code>（非红），右侧 <code>Requires password</code> /「需要密码」+ chevron；点击进入现有密码验证 → <code>vault_secret_preview_begin/end</code> + <code>FLAG_SECURE</code> 预览 → 恢复短语倒计时页。</span><span class="en"><strong>Export recovery phrase (top):</strong> normal <code>.settings-row</code> (not red), right side <code>Requires password</code> + chevron; tap opens the existing password verification → <code>vault_secret_preview_begin/end</code> + <code>FLAG_SECURE</code> preview → recovery phrase countdown page.</span></li>
+          <li><span class="zh"><strong>退出登录（中）：</strong>仅 <code>loggedIn=true</code> 时渲染；确认框后锁保险库并回锁屏，保持中性样式，右侧既有「聊天保留 / Keeps chats」值。</span><span class="en"><strong>Log out (middle):</strong> rendered only when <code>loggedIn=true</code>; after confirmation locks the vault and returns to lock screen, neutral styling, keeping the existing “Keeps chats” value.</span></li>
+          <li><span class="zh"><strong>删除账号（最后）：</strong>始终最后，保留 <code>.settings-row danger</code> 与 danger 红标签/箭头；进入现有删除流程。</span><span class="en"><strong>Delete account (last):</strong> always last, keeps <code>.settings-row danger</code> with danger-red label/chevron; opens the existing delete flow.</span></li>
+          <li><span class="zh"><strong>已彻底删除：</strong>EXPORT 分组、<code>account.exportTitle</code>、「导出钱包私钥」入口与 <code>ExportSecretPage</code> 私钥分支、<code>account.exportWalletKey</code> / <code>exportSecret.passwordWalletKey</code> / <code>exportSecret.manualCopyHint</code> / <code>exportSecret.noPasteHint</code>、<code>.export-key</code> 样式、命令 <code>vault_export_wallet_key</code> / <code>VaultExportWalletKeyResponse</code>、内核 <code>export_wallet_key</code> / 仅导出使用的 <code>wallet_key</code> / <code>WALLET_PATH</code>、双端壳与验收脚本；不保留隐藏入口或死代码。</span><span class="en"><strong>Fully removed:</strong> EXPORT group, <code>account.exportTitle</code>, “Export wallet private key” entry and the <code>ExportSecretPage</code> wallet branch, <code>account.exportWalletKey</code> / <code>exportSecret.passwordWalletKey</code> / <code>exportSecret.manualCopyHint</code> / <code>exportSecret.noPasteHint</code>, <code>.export-key</code> styles, command <code>vault_export_wallet_key</code> / <code>VaultExportWalletKeyResponse</code>, kernel <code>export_wallet_key</code> / export-only <code>wallet_key</code> / <code>WALLET_PATH</code>, both shells and acceptance scripts; no hidden entry or dead code.</span></li>
+          <li><span class="zh"><strong>安全约束不变：</strong>再次验证密码、<code>FLAG_SECURE</code>/预览保护、60 秒自动隐藏、显式/敏感退出清理与剪贴板 60 秒口径、禁截图/日志/崩溃报告/错误上报输出助记词、私钥、密码、token、不整句输出助记词。</span><span class="en"><strong>Security unchanged:</strong> password re-verification, <code>FLAG_SECURE</code>/preview protection, 60s auto-hide, explicit/sensitive exit cleanup and 60s clipboard policy, no mnemonic/private key/password/token in screenshots/logs/crash reports/error reporting, never output the phrase as a single sentence.</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="entry-block">
+    <h3><span class="zh">未登录（<code>loggedIn=false</code>）</span><span class="en">Signed out (<code>loggedIn=false</code>)</span></h3>
+    <div class="layout">
+      <div class="phone-wrap">
+        <span class="mock-badge"><span class="zh">未登录态 · 隐藏退出登录行</span><span class="en">Signed-out state · log out omitted</span></span>
+        <div class="phone"><div class="screen account-screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span>Keel</span></div>
+          <div class="account-top">
+            <button class="back-btn" type="button" aria-label="Back / 返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+            <h1><span class="zh">账号</span><span class="en">Account</span></h1>
+          </div>
+          <div class="account-identity">
+            <span class="account-avatar" aria-hidden="true">K</span>
+            <span class="account-name"><span class="zh">昵称</span><span class="en">Nickname</span></span>
+          </div>
+          <h2 class="settings-group-head"><span class="zh">地址</span><span class="en">Address</span></h2>
+          <div class="settings-card account-address">
+            <p class="settings-address-value mono">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYV</p>
+            <div class="account-address-actions">
+              <button class="secondary" type="button"><span class="zh">复制</span><span class="en">Copy</span></button>
+              <button class="secondary" type="button"><span class="zh">显示二维码</span><span class="en">Show QR</span></button>
+            </div>
+          </div>
+          <h2 class="settings-group-head"><span class="zh">危险操作</span><span class="en">Danger zone</span></h2>
+          <div class="settings-card">
+            <button class="settings-row" type="button">
+              <span><span class="zh">导出恢复短语</span><span class="en">Export recovery phrase</span></span>
+              <span class="settings-value"><span class="zh">需要密码</span><span class="en">Requires password</span></span>
+              <span class="settings-chevron" aria-hidden="true">›</span>
+            </button>
+            <button class="settings-row danger" type="button">
+              <span><span class="zh">删除账号</span><span class="en">Delete account</span></span>
+              <span class="settings-chevron" aria-hidden="true">›</span>
+            </button>
+          </div>
+          <div class="entry-note">
+            <span class="zh">未登录不渲染退出登录行：DANGER ZONE 为 导出恢复短语（<code>onExport</code> 存在时）→ 删除账号。</span>
+            <span class="en">Log out is omitted when signed out: DANGER ZONE shows export recovery phrase (when <code>onExport</code> exists) → delete account.</span>
+          </div>
+        </div></div>
+      </div>
+      <div class="specimen">
+        <span class="tag"><span class="zh">未登录态 · 条件渲染</span><span class="en">Signed-out · conditional rendering</span></span>
+        <h3><span class="zh">不渲染退出登录行，两行顺序不变</span><span class="en">Log out row omitted; the remaining order stays fixed</span></h3>
+        <ul>
+          <li><span class="zh"><code>loggedIn=false</code> 时不渲染「退出登录」行，不留空占位；DANGER ZONE 显示「导出恢复短语」（仅当 <code>onExport</code> 存在）→「删除账号」。</span><span class="en">When <code>loggedIn=false</code>, the “Log out” row is not rendered and leaves no placeholder; DANGER ZONE shows “Export recovery phrase” (only when <code>onExport</code> exists) → “Delete account”.</span></li>
+          <li><span class="zh">导出恢复短语仍为正常 <code>.settings-row</code> + <code>Requires password</code> /「需要密码」+ chevron，点击仍走现有密码验证 → <code>vault_secret_preview_begin/end</code> + <code>FLAG_SECURE</code> 预览 → 恢复短语倒计时页。</span><span class="en">Export recovery phrase remains a normal <code>.settings-row</code> + <code>Requires password</code> + chevron; tapping still runs existing password verification → <code>vault_secret_preview_begin/end</code> + <code>FLAG_SECURE</code> preview → recovery phrase countdown page.</span></li>
+          <li><span class="zh">删除账号保持最后且使用 <code>.settings-row danger</code>（danger 红）；不因未登录改变顺序或样式。</span><span class="en">Delete account stays last with <code>.settings-row danger</code> (danger red); order and styling do not change when signed out.</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
   <h2 class="section-title"><span class="zh">布局与交互规格</span><span class="en">Layout &amp; interaction spec</span></h2>
   <div class="rules">
     <div class="rule-card">
@@ -659,7 +800,7 @@
       <ul>
         <li><span class="zh">「复制」实心主按钮（48dp 高，含图标）在首；「完成并清除」描边次按钮（46dp）；返回键热区 44×44。</span><span class="en">Copy filled primary first (48dp, icon); Done &amp; clear outlined secondary (46dp); back target 44×44.</span></li>
         <li><span class="zh">提示槽位固定 28px，成功 <code>role="status"</code> / 失败 <code>role="alert"</code>，不顶动按钮。</span><span class="en">Reserved 28px status slot; success status / failure alert; no button shift.</span></li>
-        <li><span class="zh">辅助说明紧邻按钮正下方、两分支始终可见：恢复短语为「仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。」；私钥分支为「请用 Copy，不要手动抄写。」+「不要粘贴到聊天、邮件或笔记。」（不显示“仅复制单词”）。复制仅显式点击、不自动复制、不重置计时；不承诺“剪贴板已自动清除”。</span><span class="en">Helper sits directly below actions, always visible in both branches: phrase branch uses “Copies words only, without numbers. Don’t paste into chats, email, or notes.”; wallet-key branch uses its manual-copy hint plus “Don’t paste into chats, email, or notes.” (never “words only”). Copy is explicit-tap only, never auto-copies or resets the timer; never promise “clipboard cleared automatically”.</span></li>
+        <li><span class="zh">辅助说明紧邻按钮正下方、始终可见：仅恢复短语单分支，显示「仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。」（<code>copyHintMnemonic</code>）；私钥分支、<code>manualCopyHint</code> 与 <code>noPasteHint</code> 已于 2026-12-25 随导出钱包私钥彻底删除。复制仅显式点击、不自动复制、不重置计时；不承诺“剪贴板已自动清除”。</span><span class="en">Helper sits directly below actions, always visible in the single recovery-phrase branch: “Copies words only, without numbers. Don’t paste into chats, email, or notes.” (<code>copyHintMnemonic</code>); the wallet-key branch, <code>manualCopyHint</code>, and <code>noPasteHint</code> were removed on 2026-12-25 with wallet private key export. Copy is explicit-tap only, never auto-copies or resets the timer; never promise “clipboard cleared automatically”.</span></li>
       </ul>
     </div>
   </div>
@@ -674,12 +815,17 @@
         <tr><td><code>exportSecret.autoHideIn</code><br><span class="zh">新增</span><span class="en">new</span></td><td>{{seconds}} 秒后自动隐藏</td><td>Hides in {{seconds}}s</td></tr>
         <tr><td><code>exportSecret.autoHideImmediate</code><br><span class="zh">修改（2026-12-22 文案澄清）</span><span class="en">modified (2026-12-22 wording)</span></td><td>返回、离开、锁屏或切到后台会立即清除本页内容</td><td>Going back, leaving, locking, or switching apps clears this page immediately</td></tr>
         <tr><td><code>exportSecret.copyHintMnemonic</code><br><span class="zh">新增</span><span class="en">new</span></td><td>仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。</td><td>Copies words only, without numbers. Don’t paste into chats, email, or notes.</td></tr>
-        <tr><td><code>exportSecret.noPasteHint</code><br><span class="zh">新增·私钥分支共用</span><span class="en">new · shared wallet-key hint</span></td><td>不要粘贴到聊天、邮件或笔记。</td><td>Don’t paste into chats, email, or notes.</td></tr>
         <tr><td><code>exportSecret.done</code><br><span class="zh">修改</span><span class="en">changed</span></td><td>完成并清除</td><td>Done &amp; clear</td></tr>
         <tr><td><code>exportSecret.backAndClear</code><br><span class="zh">新增·无障碍名</span><span class="en">new · a11y label</span></td><td>返回并清除</td><td>Back and clear</td></tr>
         <tr><td><code>exportSecret.leaveNotice</code><br><span class="zh">替换/退役</span><span class="en">replaced</span></td><td>（由倒计时条两行替代）</td><td>(Replaced by the two timer-strip lines)</td></tr>
         <tr><td><code>exportSecret.copiedWarning</code><br><span class="zh">保留</span><span class="en">keep</span></td><td>已复制。不要粘贴到聊天、邮件或笔记。</td><td>Copied. Don’t paste into chats, email, or notes.</td></tr>
         <tr><td><code>exportSecret.copyFailed</code><br><span class="zh">保留</span><span class="en">keep</span></td><td>复制失败，请再试一次。</td><td>Couldn’t copy. Use Copy again.</td></tr>
+        <tr><td><code>account.exportMnemonic</code><br><span class="zh">复用·DANGER ZONE 首行</span><span class="en">reused · first DANGER ZONE row</span></td><td>导出恢复短语</td><td>Export recovery phrase</td></tr>
+        <tr><td><code>account.requiresPassword</code><br><span class="zh">复用·行右侧值</span><span class="en">reused · trailing value</span></td><td>需要密码</td><td>Requires password</td></tr>
+        <tr><td><code>account.dangerZone</code><br><span class="zh">复用·分组标题（设计名 DANGER ZONE）</span><span class="en">reused · group heading (design: DANGER ZONE)</span></td><td>危险操作</td><td>Danger zone</td></tr>
+        <tr><td><code>settings.logout</code> / <code>account.logoutKeeps</code><br><span class="zh">复用·仅 loggedIn</span><span class="en">reused · loggedIn only</span></td><td>退出登录 / 聊天保留</td><td>Log out / Keeps chats</td></tr>
+        <tr><td><code>account.deleteEntry</code><br><span class="zh">复用·组末 danger 行</span><span class="en">reused · last danger row</span></td><td>删除账号</td><td>Delete account</td></tr>
+        <tr><td><code>account.exportTitle</code> / <code>account.exportWalletKey</code> / <code>exportSecret.passwordWalletKey</code> / <code>exportSecret.manualCopyHint</code> / <code>exportSecret.noPasteHint</code><br><span class="zh">删除（2026-12-25）</span><span class="en">removed (2026-12-25)</span></td><td>—</td><td>—</td></tr>
       </tbody>
     </table>
   </div>
@@ -692,14 +838,14 @@
       <li><span class="zh"><strong>窄屏断点 · 已确认：</strong>12 词 &lt;390px 两栏、≥390px 三栏；24 词 ≥600px 才四栏（手机基线 3 栏；320/360/375/390 硬验收不拆词/不截断/不水平溢出，实测贴边可按预留 &lt;375px 两栏且不压字号）。</span><span class="en"><strong>Breakpoints · confirmed:</strong> 12 words 2 cols below 390px / 3 cols at 390px+; 24 words 4 cols only at 600px+ (3 cols baseline on phones; hard acceptance at 320/360/375/390 forbids splits/truncation/overflow; &lt;375px two-column fallback allowed if tight, without shrinking the font).</span></li>
       <li><span class="zh"><strong>剪贴板说明 · 已确认：</strong>不承诺剪贴板自动清除，文案严格按实际行为，保留「不要粘贴到聊天、邮件或笔记」。</span><span class="en"><strong>Clipboard copy · confirmed:</strong> never promise auto-clear; keep the don’t-paste warning.</span></li>
       <li><span class="zh"><strong>2026-12-22 剪贴板保留 60 秒新口径（Bug 2）：</strong>显式退出立即 fire-and-forget 清理标记剪贴板；敏感退出立即清页面明文并结束预览、不清剪贴板，由模块级 <code>exportClipboardCleanup</code> 保留可信标记与 60 秒 deadline，后台 suspend、active+visible resume/flush；仅剪贴板未变时清理，不存明文，不承诺自动清除。高保真与方案文档 §4.2/§4.4/§5/§8 已同步，历史口径保留。</span><span class="en"><strong>2026-12-22 60s clipboard retention (Bug 2):</strong> explicit exits immediately fire-and-forget clear the marked clipboard; sensitive exits clear page plaintext and end preview immediately without clearing the clipboard, retained by module-level <code>exportClipboardCleanup</code> with trusted mark + 60s deadline, suspended in background and resumed/flushed on active+visible; clears only if unchanged, stores no plaintext, never promises auto-clear. Hi-fi and spec §4.2/§4.4/§5/§8 updated; historical policy kept.</span></li>
-      <li><span class="zh"><strong>私钥分支 · 已确认：</strong>保持既有等宽可滚动私钥块与「请用 Copy，不要手动抄写」提示，并在按钮下方共用「不要粘贴到聊天、邮件或笔记。」警示，不在本轮重排。</span><span class="en"><strong>Wallet-key branch · confirmed:</strong> keep the existing scrollable mono key block and manual-copy hint, plus the shared “Don’t paste into chats, email, or notes.” warning below actions; no re-layout in this round.</span></li>
-      <li><span class="zh"><strong>总架构师复核 · PASS（钉死要求；2026-12-21，②按 2026-12-22 Bug 2 口径更新）：</strong>①复制仅显式点击、不自动复制、不重置计时，提示紧邻按钮两分支可见、不承诺剪贴板自动清除；②「立即清除」按 2026-12-22 新口径：显式退出 <code>finish(true)</code> 同步清页面明文 + 立即 fire-and-forget 清理标记剪贴板 + <code>vaultSecretPreviewEnd</code>；敏感退出 <code>finish(false)</code> 立即清页面明文 + <code>vaultSecretPreviewEnd</code>、不清剪贴板（模块级 <code>exportClipboardCleanup</code> 按 60 秒 deadline，后台 suspend / active+visible resume），finish 不 await 剪贴板，后台 finish 为 UI 显式 end，内核不自动清 export bit，FLAG_SECURE 保持；<em>历史（2026-12-21）：页面明文 + preview_end，剪贴板仅标记 best-effort。</em>③<code>role="timer"</code> 隐式 aria-live=off，单独 polite live 节点仅开始/≤10s 更新，显示 interval 纳入 finish/unmount 清理；④320/360/375/390 不拆词/不截断/不水平溢出为硬验收，24 词 360–389px 贴边可按预留 &lt;375px 两栏、不压字号；极端字体缩放换行时卡片高度自适应不裁切；Android FLAG_SECURE 强制检查独立安全项保留在同批/同版本排期。</span><span class="en"><strong>Architect review · PASS (four pinned points; 2026-12-21, item 2 updated per 2026-12-22 Bug 2 policy):</strong> (1) copy is explicit-tap only, never auto-copies or resets the timer; helper sits next to actions in both branches; no auto-clear clipboard promise; (2) “clear immediately” per the 2026-12-22 policy: explicit exits <code>finish(true)</code> clear page plaintext synchronously + immediately fire-and-forget clear the marked clipboard + <code>vaultSecretPreviewEnd</code>; sensitive exits <code>finish(false)</code> clear page plaintext + <code>vaultSecretPreviewEnd</code> immediately without clearing the clipboard (module-level <code>exportClipboardCleanup</code> uses the 60s deadline, suspended in background and resumed on active+visible); finish never awaits clipboard cleanup; background finish is a UI explicit end, kernel does not auto-clear export bit, FLAG_SECURE stays on; <em>Historical (2026-12-21): plaintext + preview_end, clipboard marker best-effort only.</em> (3) <code>role="timer"</code> is implicitly aria-live=off; a separate polite live node updates only at start/≤10s; display interval is cleaned up in finish/unmount; (4) no split/truncation/overflow at 320/360/375/390 is hard acceptance; 24 words at 360–389px may fall back to two columns below 375px without shrinking the font; wrapped cards under extreme font scaling must grow (no fixed 42px clipping); keep Android forced FLAG_SECURE check as a separate security item in the same batch/release.</span></li>
+      <li><span class="zh"><strong>私钥分支 · 已删除（2026-12-25 覆盖原决定）：</strong>用户确认彻底删除「导出钱包私钥」与 <code>ExportSecretPage</code> 私钥分支、<code>.export-key</code>、<code>manualCopyHint</code>、<code>noPasteHint</code>、相关命令/DTO/内核与壳代码；原「保留私钥块」决定作废。导出恢复短语移入 Account 页 DANGER ZONE（导出恢复短语在上 → 退出登录居中 → 删除账号最后；未登录隐藏退出登录行）；EXPORT 分组取消。</span><span class="en"><strong>Wallet-key branch · removed (2026-12-25 supersedes):</strong> the user decided to remove “Export wallet private key” entirely, along with the <code>ExportSecretPage</code> wallet branch, <code>.export-key</code>, <code>manualCopyHint</code>, <code>noPasteHint</code>, related command/DTO/kernel/shell code; the earlier “keep key block” decision is void. Export recovery phrase moves into the Account page DANGER ZONE (export phrase top → log out middle → delete account last; log out omitted when signed out); the EXPORT group is removed.</span></li>
+      <li><span class="zh"><strong>总架构师复核 · PASS（钉死要求；2026-12-21，②按 2026-12-22 Bug 2 口径更新）：</strong>①复制仅显式点击、不自动复制、不重置计时，提示紧邻按钮始终可见（2026-12-25 起仅恢复短语单分支）、不承诺剪贴板自动清除；②「立即清除」按 2026-12-22 新口径：显式退出 <code>finish(true)</code> 同步清页面明文 + 立即 fire-and-forget 清理标记剪贴板 + <code>vaultSecretPreviewEnd</code>；敏感退出 <code>finish(false)</code> 立即清页面明文 + <code>vaultSecretPreviewEnd</code>、不清剪贴板（模块级 <code>exportClipboardCleanup</code> 按 60 秒 deadline，后台 suspend / active+visible resume），finish 不 await 剪贴板，后台 finish 为 UI 显式 end，内核不自动清 export bit，FLAG_SECURE 保持；<em>历史（2026-12-21）：页面明文 + preview_end，剪贴板仅标记 best-effort。</em>③<code>role="timer"</code> 隐式 aria-live=off，单独 polite live 节点仅开始/≤10s 更新，显示 interval 纳入 finish/unmount 清理；④320/360/375/390 不拆词/不截断/不水平溢出为硬验收，24 词 360–389px 贴边可按预留 &lt;375px 两栏、不压字号；极端字体缩放换行时卡片高度自适应不裁切；Android FLAG_SECURE 强制检查独立安全项保留在同批/同版本排期。</span><span class="en"><strong>Architect review · PASS (four pinned points; 2026-12-21, item 2 updated per 2026-12-22 Bug 2 policy):</strong> (1) copy is explicit-tap only, never auto-copies or resets the timer; helper sits next to actions and stays visible (single recovery-phrase branch since 2026-12-25); no auto-clear clipboard promise; (2) “clear immediately” per the 2026-12-22 policy: explicit exits <code>finish(true)</code> clear page plaintext synchronously + immediately fire-and-forget clear the marked clipboard + <code>vaultSecretPreviewEnd</code>; sensitive exits <code>finish(false)</code> clear page plaintext + <code>vaultSecretPreviewEnd</code> immediately without clearing the clipboard (module-level <code>exportClipboardCleanup</code> uses the 60s deadline, suspended in background and resumed on active+visible); finish never awaits clipboard cleanup; background finish is a UI explicit end, kernel does not auto-clear export bit, FLAG_SECURE stays on; <em>Historical (2026-12-21): plaintext + preview_end, clipboard marker best-effort only.</em> (3) <code>role="timer"</code> is implicitly aria-live=off; a separate polite live node updates only at start/≤10s; display interval is cleaned up in finish/unmount; (4) no split/truncation/overflow at 320/360/375/390 is hard acceptance; 24 words at 360–389px may fall back to two columns below 375px without shrinking the font; wrapped cards under extreme font scaling must grow (no fixed 42px clipping); keep Android forced FLAG_SECURE check as a separate security item in the same batch/release.</span></li>
     </ul>
   </div>
 
   <footer>
-    <span class="zh">配套方案：<code>docs/design/export-recovery-phrase-ux-20261221.md</code> · 主 PM 代表用户拍板通过 · 总架构师只读复核 PASS · 2026-12-22 同步 Bug 2 剪贴板 60 秒新口径；高保真中所有单词均为占位示例，非真实助记词。</span>
-    <span class="en">Companion proposal: <code>docs/design/export-recovery-phrase-ux-20261221.md</code> · Approved by PM for the user · architect read-only review PASS · 2026-12-22 synced to Bug 2 60s clipboard policy. Every word shown is a placeholder, not a real recovery phrase.</span>
+    <span class="zh">配套方案：<code>docs/design/export-recovery-phrase-ux-20261221.md</code> · 主 PM 代表用户拍板通过 · 总架构师只读复核 PASS · 2026-12-22 同步 Bug 2 剪贴板 60 秒新口径 · 2026-12-25 同步删除导出钱包私钥与 Account 页 DANGER ZONE 入口；高保真中所有单词均为占位示例，非真实助记词。</span>
+    <span class="en">Companion proposal: <code>docs/design/export-recovery-phrase-ux-20261221.md</code> · Approved by PM for the user · architect read-only review PASS · 2026-12-22 synced to Bug 2 60s clipboard policy · 2026-12-25 synced wallet-key removal and Account DANGER ZONE entry. Every word shown is a placeholder, not a real recovery phrase.</span>
   </footer>
 </main>
 

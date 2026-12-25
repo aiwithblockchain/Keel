@@ -293,12 +293,12 @@ test("page bar titles center; the chat header title follows Back on the left", (
   const exportHead = styles.match(/\.export-head \{[^}]*\}/);
   assert.ok(exportHead);
   assert.match(exportHead![0], /position: relative/);
-  const exportTitle = styles.match(/\.export-head h1 \{[^}]*\}/);
-  assert.ok(exportTitle);
-  assert.match(exportTitle![0], /position: absolute/);
-  assert.match(exportTitle![0], /left: 50%/);
-  assert.match(exportTitle![0], /transform: translate\(-50%, -50%\)/);
-  assert.match(exportTitle![0], /text-align: center/);
+  const exportHeading = styles.match(/\.export-head h1 \{[^}]*\}/);
+  assert.ok(exportHeading);
+  assert.match(exportHeading![0], /position: absolute/);
+  assert.match(exportHeading![0], /left: 50%/);
+  assert.match(exportHeading![0], /transform: translate\(-50%, -50%\)/);
+  assert.match(exportHeading![0], /text-align: center/);
 
   // The scanner bar keeps its existing viewport-centered title.
   assert.match(styles, /\.scan-top h1 \{[^}]*left: 50%;[^}]*text-align: center/);

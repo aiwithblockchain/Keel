@@ -10,8 +10,6 @@ import {
  * when a delayed wipe may touch it.
  */
 
-export type ExportKind = "mnemonic" | "walletKey";
-
 /** The display page hides itself after this long without interaction. */
 export const EXPORT_AUTO_HIDE_MS = 60_000;
 

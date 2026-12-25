@@ -35,9 +35,8 @@ use keel_contracts::messaging::NetworkEnableResponse;
 use keel_contracts::push::PushState;
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicConfirmation, MnemonicPreviewResponse, VaultAddressResponse,
-    VaultCommitRequest, VaultExportMnemonicResponse, VaultExportWalletKeyResponse,
-    VaultImportRequest, VaultState, VaultStatus, VaultValidateMnemonicRequest,
-    VaultValidateMnemonicResponse,
+    VaultCommitRequest, VaultExportMnemonicResponse, VaultImportRequest, VaultState, VaultStatus,
+    VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_core::{BiometricUnlockOutcome, KeystoreError, Mnemonic, UnlockOutcome, Vault};
 use serde::{Deserialize, Serialize};
@@ -1660,24 +1659,6 @@ impl VaultSession {
         }
     }
 
-    pub fn export_wallet_key(
-        &self,
-        password: &str,
-    ) -> Result<VaultExportWalletKeyResponse, CommandError> {
-        let mut slot = self.lock_vault();
-        self.ensure_loaded(&mut slot)?;
-        match &*slot {
-            Loaded::Absent => Err(CommandError::new(ErrorCode::VaultUninitialized)),
-            Loaded::Unloaded => unreachable!("ensure_loaded sets a state"),
-            Loaded::Ready(vault) => {
-                let private_key = vault.export_wallet_key(password).map_err(map_keystore)?;
-                Ok(VaultExportWalletKeyResponse {
-                    private_key: private_key.to_string(),
-                })
-            }
-        }
-    }
-
     fn create_and_persist(
         &self,
         mnemonic: &Mnemonic,
@@ -3231,16 +3212,13 @@ mod tests {
     }
 
     #[test]
-    fn change_password_and_exports_use_the_password() {
+    fn change_password_and_mnemonic_export_use_the_password() {
         let dir = TestDir::new("change");
         let session = open_session(&dir);
         import_words(&session, PASSWORD);
 
         let exported = session.export_mnemonic(PASSWORD).expect("mnemonic");
         assert_eq!(exported.words, words());
-        let key = session.export_wallet_key(PASSWORD).expect("wallet key");
-        assert_eq!(key.private_key.len(), 64);
-        assert!(key.private_key.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(
             session
                 .export_mnemonic("wrong password value")

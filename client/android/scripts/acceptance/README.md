@@ -149,7 +149,7 @@ KEEL_RELEASE_APK=/path/app-universal-release.apk ./run.sh release-check
 | 13 | 生物识别清理 | `change_password`/`disable` 后 `biometricEnabled=false` 且 `vault_unlock_biometric`=`BIOMETRIC_UNAVAILABLE`；`KEEL_BIOMETRIC_INVALIDATE=1` 额外验 `BIOMETRIC_KEY_INVALIDATED` + `bio-invalidated` | B1 |
 | 14 | 引导跨后台 | 未初始化态：import 页持 FLAG_SECURE 且后台往返后明文仍在；create 预览复制后后台 ≥30s 返回，同一组词可继续完成创建（仅显式 `KEEL_CREATE_DEVICE_ACCOUNT=1` 且未设 `KEEL_DEVICE_MNEMONIC`，不覆盖已记录账号种子） | 引导跨后台 |
 | 15 | duress 擦除 | 经 APP UI 恢复本设备记录种子（`KEEL_DEVICE_MNEMONIC`）或显式 `KEEL_CREATE_DEVICE_ACCOUNT=1` 新建当次设备专属 vault（无固定向量）并确认引导页 FLAG_SECURE；启用 duress 后锁定，duress 口令解锁按设计失败（`AUTH_FAILED`）、keystore 消失、`vault_status=uninitialized`、主密码失效、`biometricEnabled=false`；同进程回引导页后仍持 FLAG_SECURE；经 APP UI 用同一记录种子（或显式新建）重建后引导完成、FLAG_SECURE 释放、Home 可进；logcat 不含口令/助记词原文 | duress |
-| 16 | 导出命令 | 无活跃 preview 时两导出命令 `FORBIDDEN`；`vault_secret_preview_begin` 成功且 `dumpsys window` Keel 窗口含 `SECURE`，`screencap` 为黑屏/被拒；后台/最近任务/回前台后 flag 保持；解锁态与锁定态、正确密码：mnemonic 返回 12 词且两次调用一致，wallet key 为 64 位小写 hex 且两次调用一致；锁定态导出成功且 vault 仍为 locked；错误密码两命令均 `AUTH_FAILED` 且错误体不含导出内容；显式 `vault_secret_preview_end` 无其他原因时清 flag，锁库清 preview 但 `locked_secure` 保持 flag，解锁后清 flag；logcat 不含口令、任一助记词、私钥原文；证据不落助记词/私钥及其哈希；结束保持 unlocked 并在 Home | 导出 |
+| 16 | 导出命令 | 无活跃 preview 时导出命令 `FORBIDDEN`；`vault_secret_preview_begin` 成功且 `dumpsys window` Keel 窗口含 `SECURE`，`screencap` 为黑屏/被拒；后台/最近任务/回前台后 flag 保持；解锁态与锁定态、正确密码：mnemonic 返回 12 词且两次调用一致；锁定态导出成功且 vault 仍为 locked；错误密码 `AUTH_FAILED` 且错误体不含导出内容；显式 `vault_secret_preview_end` 无其他原因时清 flag，锁库清 preview 但 `locked_secure` 保持 flag，解锁后清 flag；logcat 不含口令、任一助记词；证据不落助记词及其哈希；结束保持 unlocked 并在 Home | 导出 |
 | 18 | HTTPS 验证器探针 | 重启进程后 `network_enable` 10s 内 settle；`request_list` 必须返回成功或 `AUTH_FAILED`（NETWORK/挂起即失败）；https 走平台验证器（rustls-platform-verifier），logcat 无 `Expect rustls-platform-verifier to be initialized` 与 `rustls-platform-verifier-0.7.1/src/android.rs:90`；已登录时另验 WSS（tungstenite/webpki-roots，不经平台验证器）在 25s 内出现 `keel-messaging: auth_ok`；未登录（AUTH_FAILED）时 WS 步骤记为 skipped | TLS 初始化 / WSS |
 
 18 号探针验收口径：
@@ -186,7 +186,7 @@ KEEL_SERIAL=R3CRB0JSJPZ KEEL_ALLOW_CLEAR=1 KEEL_CREATE_DEVICE_ACCOUNT=1 ./run.sh
 
 脚本通过 APP 引导页（`KEEL_DEVICE_MNEMONIC` 导入恢复，或显式 `KEEL_CREATE_DEVICE_ACCOUNT=1` 创建预览随机助记词→确认 3 词）并用注入的 `KEEL_TEST_PASSWORD` 与设备昵称建立本设备 vault；duress 暂无产品 UI，直接经 Tauri 命令 `vault_enable_duress` 开启。duress 解锁走真实锁屏输入，并通过 Tauri 回调记录断言 `AUTH_FAILED`。结尾再经 APP 引导页用同一记录种子（或显式新建）重建 vault、验证主密码可解锁并停 Home，设备保持可用；退出时恢复 `screen_off_timeout`。助记词只保留在内存中用于 logcat 泄漏检查，不落盘、不打印、不进证据。
 
-16 导出命令同样是 standalone，不进 `run.sh all`。它要求设备上已有本设备独立 vault（`00-setup`/15/23 留下；卸载重装后用该设备 `KEEL_DEVICE_MNEMONIC` 经 `./run.sh setup` 恢复），**不建库、不改密、不清库**，结束时保持 unlocked 并停 Home。锁定态语义以共享内核代码为准：`export_mnemonic`/`export_wallet_key` 用调用方密码自行派生并校验，不读取会话 unlocked 状态，所以锁定态正确密码导出成功、vault 保持 locked。证据只落词数、格式、错误码与耗时，不落助记词/私钥原文，也不落其哈希；导出结果只在内存中比较两次一致。logcat 检查对全缓冲区断言口令、完整助记词与私钥；助记词的逐词检查限定在应用进程，因为系统日志会自然出现普通英文词：
+16 导出命令同样是 standalone，不进 `run.sh all`。它要求设备上已有本设备独立 vault（`00-setup`/15/23 留下；卸载重装后用该设备 `KEEL_DEVICE_MNEMONIC` 经 `./run.sh setup` 恢复），**不建库、不改密、不清库**，结束时保持 unlocked 并停 Home。锁定态语义以共享内核代码为准：`export_mnemonic` 用调用方密码自行派生并校验，不读取会话 unlocked 状态，所以锁定态正确密码导出成功、vault 保持 locked。证据只落词数、错误码与耗时，不落助记词原文，也不落其哈希；导出结果只在内存中比较两次一致。logcat 检查对全缓冲区断言口令、完整助记词；助记词的逐词检查限定在应用进程，因为系统日志会自然出现普通英文词：
 
 ```bash
 KEEL_SERIAL=R3CRB0JSJPZ ./run.sh 16

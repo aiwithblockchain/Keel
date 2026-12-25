@@ -29,8 +29,8 @@ use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     MnemonicConfirmation, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
-    VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
-    VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
+    VaultExportMnemonicResponse, VaultImportRequest, VaultLockReason, VaultState, VaultStatus,
+    VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_session::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 use tauri::State;
@@ -897,15 +897,6 @@ pub async fn vault_export_mnemonic(
 ) -> Result<VaultExportMnemonicResponse, CommandError> {
     guard_not_invalidated(&state)?;
     state.export_mnemonic(password).await
-}
-
-#[tauri::command]
-pub async fn vault_export_wallet_key(
-    state: State<'_, CoreState>,
-    password: String,
-) -> Result<VaultExportWalletKeyResponse, CommandError> {
-    guard_not_invalidated(&state)?;
-    state.export_wallet_key(password).await
 }
 
 #[tauri::command]

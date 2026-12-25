@@ -819,8 +819,6 @@ test("export revealed copy lands in both locales and retires leaveNotice", () =>
     zh.copyHintMnemonic,
     "仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。",
   );
-  assert.equal(en.noPasteHint, "Don’t paste into chats, email, or notes.");
-  assert.equal(zh.noPasteHint, "不要粘贴到聊天、邮件或笔记。");
   assert.equal(en.done, "Done & clear");
   assert.equal(zh.done, "完成并清除");
   assert.equal(en.backAndClear, "Back and clear");
@@ -830,10 +828,8 @@ test("export revealed copy lands in both locales and retires leaveNotice", () =>
   for (const text of [
     en.copiedWarning,
     en.copyHintMnemonic,
-    en.noPasteHint,
     zh.copiedWarning,
     zh.copyHintMnemonic,
-    zh.noPasteHint,
   ]) {
     assert.doesNotMatch(text, /自动清除|auto-clear|cleared automatically/i);
   }
@@ -1055,9 +1051,9 @@ test("system and iOS edge back consume the export press first and clear explicit
   );
   assert.match(
     settings,
-    /platform\.subscribeBackButton\(\(\) => \{[\s\S]*?if \(exportOpenRef\.current\) \{\s*setExportKind\(null\);\s*return true;\s*\}/,
+    /platform\.subscribeBackButton\(\(\) => \{[\s\S]*?if \(exportOpenRef\.current\) \{\s*setExportOpen\(false\);\s*return true;\s*\}/,
   );
-  assert.match(settings, /\{exportKind \? \(\s*<ExportSecretPage/);
+  assert.match(settings, /\{exportOpen \? \(\s*<ExportSecretPage/);
   assert.match(
     APP,
     /createEdgeSwipeBackController\(\{[\s\S]*?onBack: \(\) => \{\s*runtime\.router\?\.tryDispatch\(\);\s*\},/,
@@ -1211,7 +1207,7 @@ test("responsive geometry fits 8-letter synthetic words at 320/360/375/390", () 
   }
 });
 
-test("actions keep hints in both branches and toast feedback in a reserved slot", () => {
+test("actions keep the mnemonic hint and toast feedback in a reserved slot", () => {
   const actions = sourceBetween('className="export-actions action-dock"', "</div>\n        </>");
   const copyIndex = actions.indexOf("export-copy");
   const doneIndex = actions.indexOf("export-done");
@@ -1220,8 +1216,9 @@ test("actions keep hints in both branches and toast feedback in a reserved slot"
   assert.match(actions, /className="secondary export-done"[\s\S]*?copy\.done/);
   assert.match(
     actions,
-    /kind === "mnemonic" \? \([\s\S]*?copy\.copyHintMnemonic[\s\S]*?\) : \([\s\S]*?copy\.manualCopyHint[\s\S]*?copy\.noPasteHint/,
+    /className="export-hints"[\s\S]*?copy\.copyHintMnemonic/,
   );
+  assert.equal((actions.match(/export-hint\b/g) ?? []).length, 1);
   assert.match(actions, /className="toast-slot"/);
   assert.match(actions, /className="export-toast failed" role="alert"/);
   assert.match(actions, /className="export-toast"[\s\S]*?role="status"[\s\S]*?aria-live="polite"/);

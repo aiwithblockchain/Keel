@@ -747,7 +747,7 @@
 
 全 App 不得残留浏览器/WebView 默认交互；逐项清单与验证点见 `docs/design/web-interaction-audit-2026-12-16.md`，实现以共享 UI 顶部的原生 reset 为基线：
 
-- **不可选/无 callout**：全局 `user-select:none`、`-webkit-touch-callout:none`、`-webkit-tap-highlight-color:transparent`、`img,a{-webkit-user-drag:none}`；`input/textarea/[contenteditable]` 例外保留系统选词、光标与粘贴菜单；地址（`.settings-address-value`、`.qr-address`）、链接兜底（`.settings-url`）与导出 key（`.export-key`）保留可手工选中核对——导出 key 口径为 **Copy 优先、手选兜底**（`manualCopyHint` 仍提示请用 Copy，手动选择仅在复制失败时兜底，2026-12-16 主 PM 裁定）。共享 UI 的 `contextmenu` 白名单（`isSelectableText`）放行输入区与上述可选中例外，`dragstart` 仅放行输入区（`editable`）；原型 `contextmenu` 与 `dragstart` 共用同一张白名单表（放行输入区与例外）。消息气泡保持不可选，长按走 Copy/Report 菜单。
+- **不可选/无 callout**：全局 `user-select:none`、`-webkit-touch-callout:none`、`-webkit-tap-highlight-color:transparent`、`img,a{-webkit-user-drag:none}`；`input/textarea/[contenteditable]` 例外保留系统选词、光标与粘贴菜单；地址（`.settings-address-value`、`.qr-address`）与链接兜底（`.settings-url`）保留可手工选中核对。共享 UI 的 `contextmenu` 白名单（`isSelectableText`）放行输入区与上述可选中例外，`dragstart` 仅放行输入区（`editable`）；原型 `contextmenu` 与 `dragstart` 共用同一张白名单表（放行输入区与例外）。消息气泡保持不可选，长按走 Copy/Report 菜单。
 - **上下文与拖拽**：document 级 `contextmenu` / `dragstart` 在可编辑区外一律阻止（不拦截消息/录音自身 handler）；App 内不出现可长按的 `<a href>`，文档链接由按钮经壳层打开。
 - **点击反馈**：按压反馈用 `:active` 的 `brightness(.92)`（禁用态无反馈）替代 tap highlight；`:hover` 一律包在 `@media (hover:hover) and (pointer:fine)`，触屏不粘 hover；焦点环只给 `:focus-visible`（键盘/外接键盘）。
 - **缩放与滚动**：viewport 禁用户缩放；控件 `touch-action:manipulation` 去双击缩放延迟；`html,body` `overscroll-behavior:none` + 内部滚动容器 `contain`，不出现整页回弹/下拉刷新/滚动链；`text-size-adjust:100%`；`textarea` 全局 `resize:none`；滚动条沿用 WebView 叠加式，不常驻。
@@ -774,13 +774,13 @@
 
 ## 6. 设置的信息架构
 
-设置根页 = **顶部账号卡 + 4 个分组（2026-12-16 用户确认；2026-12-20 收敛）**：Membership、General（Appearance、Storage & data、App permissions）、Security（Lock & password、Blocked accounts）、Help & legal（Support、Report abuse、Community guidelines & reporting、Terms of Service、Privacy Policy、About Keel）。General 不再有 Notifications 独立行；App permissions 是唯一完整权限中心入口。账号卡不属于分组，固定在顶部，保证资料与锁定稳定可达；会员等级以昵称旁小徽标展示，会员操作统一从 Membership 行进入；地址、Copy/Show QR、导出与删除只在账号二级页。
+设置根页 = **顶部账号卡 + 4 个分组（2026-12-16 用户确认；2026-12-20 收敛）**：Membership、General（Appearance、Storage & data、App permissions）、Security（Lock & password、Blocked accounts）、Help & legal（Support、Report abuse、Community guidelines & reporting、Terms of Service、Privacy Policy、About Keel）。General 不再有 Notifications 独立行；App permissions 是唯一完整权限中心入口。账号卡不属于分组，固定在顶部，保证资料与锁定稳定可达；会员等级以昵称旁小徽标展示，会员操作统一从 Membership 行进入；地址、Copy/Show QR、恢复短语导出与删除只在账号二级页。
 
 > **用户确认口径（2026-12-16）**：4 个分组、将 `System permissions` 改名为 `App permissions` 并归入 General、把 Terms of Service / Privacy Policy 从 About 移到 Help & legal、以及会员行非会员只显示 `Free`（不显示 `From $105.99`，价格只在会员页）已按用户拍板写为本版正式设计口径。共享 UI 当前仍为五组实现；高保真原型待主 PM 转用户确认后，由 Nova 单写者在语音路由共享 UI 之后串行实现并入 0.3.10。
 
 ### 6.1 顶部账号卡
 
-账号卡整卡可点，进入账号二级页；会员等级只作为昵称旁的 Free / Plus 小徽标，不单独可点；设置根页只在 Membership 行显示会员状态（非会员 `Free`，会员 `Member until YYYY-MM-DD HH:mm`，FREE 层 PROCESSING `处理中…`），不显示价格；会员操作统一从该行进入；根页不展开地址、Copy/Show QR、导出或删除。
+账号卡整卡可点，进入账号二级页；会员等级只作为昵称旁的 Free / Plus 小徽标，不单独可点；设置根页只在 Membership 行显示会员状态（非会员 `Free`，会员 `Member until YYYY-MM-DD HH:mm`，FREE 层 PROCESSING `处理中…`），不显示价格；会员操作统一从该行进入；根页不展开地址、Copy/Show QR、恢复短语导出或删除。
 
 | 区域 | 行为 | 默认/说明 |
 |---|---|---|
@@ -799,8 +799,8 @@
 | 头像 | 点击打开预置头像选择器（Emoji / Scenery 两栏、4 列网格、Shuffle、Done）；池为 96 个表情 + 48 张风景（id 0–143），**不提供相册、拍照、上传或恢复默认**；点选只改草稿，点 Done 才保存 | 当前项描边；缺图显示中性占位；未设置时使用地址派生的默认头像（见 2.12）；选中派生那一项等于把来源从 derived 变为 set（同 id） |
 | 昵称 | 点名字或 Change nickname 行内编辑；trim 后 1–24 个字符，显示 n/24 计数；已有昵称时清空并保存等于清除，从未设置时禁用保存 | 允许为空（新用户首启必填，正常不会为空）；为空时显示短地址；本地即时生效，随下一条消息让联系人看到；纯空白/超长/禁字符时禁用保存并提示 |
 | 地址 | 展示完整地址（canonical `kl1…`，界面大写、连续等宽不分组）；**Copy**；**Show QR** | Copy 与二维码使用同一 `kl1…` 地址；全应用只有此一处展示完整地址 |
-| 导出 | 导出恢复短语 / 导出钱包私钥，需再次验证密码 | 设计必备项（见 12）；实现未就绪时整组不渲染，不显示死按钮（2026-12-15 P2-2） |
-| 危险操作 | 退出登录（确认框；成功后锁保险库并回锁屏，保持中性样式）；删除账号（进入 2.5 删除流程，标签与箭头用 danger 红） | Log out 只在账号页；删除账号 6 次点击 + 密码；默认只清本地，联网可选删服务端 |
+| 恢复短语导出（DANGER ZONE） | 导出恢复短语，需再次验证密码（完整规格见 [导出恢复短语 UX](export-recovery-phrase-ux-20261221.md)）；该行保持正常 `.settings-row`（非红），右侧显示 `Requires password` / `需要密码` + chevron | 位于 DANGER ZONE 分组首行，与退出登录、删除账号同组；`loggedIn=false` 时仍显示本行（`onExport` 存在时）。旧 EXPORT 分组及「导出钱包私钥」入口已彻底删除（2026-12-25 用户确认），不保留隐藏入口或死代码；`account.exportTitle`、`account.exportWalletKey`、`exportSecret.passwordWalletKey`、钱包分支专用 `exportSecret.manualCopyHint`/`noPasteHint` 与 `.export-key` 样式一并退役 |
+| 危险操作（DANGER ZONE） | 组内顺序固定：导出恢复短语（上）→ 退出登录（中，确认框；成功后锁保险库并回锁屏，保持中性样式）→ 删除账号（最后，进入 2.5 删除流程，标签与箭头用 danger 红，保留 `.settings-row danger`） | Log out 只在账号页，且仅在 `loggedIn=true` 时渲染（未登录时不渲染退出登录行，DANGER ZONE 为 导出恢复短语 → 删除账号）；删除账号 6 次点击 + 密码；默认只清本地，联网可选删服务端 |
 
 **预置头像选择器：**
 
@@ -821,6 +821,7 @@
 | 复制地址 | Settings（1）→ 账号卡（1）→ Copy（1） | 3 |
 | 展示二维码 | Settings（1）→ 账号卡（1）→ Show QR（1） | 3 |
 | 删除账号 | Settings（1）→ 账号卡（1）→ Delete（1）→ 勾选（1）→ Delete（1）→ 确认（1） | 6 + 密码 |
+| 导出恢复短语 | Settings（1）→ 账号卡（1）→ 导出恢复短语（1）→ 验证密码（1） | 4 + 输入 |
 
 ### 6.1.2 账号页状态
 
@@ -831,7 +832,8 @@
 | 选择器打开 | 点头像 | 网格 + 两栏 + Shuffle / Done | 选择、换一个、完成、关闭 | 直接写入库（Done 才保存） |
 | 保存中 | 点 Done | 弹层内进度、Done 禁用 | 等待 | 重复提交 |
 | 保存失败 | IPC 失败 | 弹层内 `role="alert"` 错误 + 重试 | 重试、关闭 | 伪装成功 |
-| 离线 | 无网络 | 昵称与头像选择均可编辑（本地写库）；随下一条消息同步给对方 | 修改、Copy、Show QR、删除账号 | — |
+| 离线 | 无网络 | 昵称与头像选择均可编辑（本地写库）；随下一条消息同步给对方 | 修改、Copy、Show QR、导出恢复短语、删除账号 | — |
+| 未登录（`loggedIn=false`） | 无有效会话 | DANGER ZONE 不渲染退出登录行，只显示 导出恢复短语（`onExport` 存在时）→ 删除账号；导出恢复短语仍为正常 `.settings-row` + `Requires password` / `需要密码` + chevron | 导出恢复短语、删除账号 | 显示退出登录 |
 
 > 头像不提供上传、相册、拍照与恢复默认；未设置时始终显示派生默认，不存在“无头像”空态。
 
@@ -850,7 +852,7 @@
 - 根页每组不超过 6 项（Help & legal 恰为 6 项）；不做折叠面板、不做设置搜索；二级页（如 Lock & password）可用分组标题。
 - 开关即时生效，不设 Save 按钮；需要确认的只有删除账号、拉黑等不可逆操作；需要密码的确认统一走弹层。
 - 条件项（Restore/购买、Self-destruct、系统权限行内容）按平台/构建/状态显示或隐藏，但同一状态下不重复出现；未实现的能力不占位。
-- 危险操作放在组末或账号卡末，不用独立“红区”。
+- 危险操作放在组末或账号卡末，不用独立“红区”；账号页 DANGER ZONE 为组末分组，组内仅删除账号保持 danger 红，导出恢复短语与退出登录保持中性。
 
 **Change password 状态（三级整页 / `vault_change_password`）：**
 
@@ -984,7 +986,7 @@
 - 导入：粘贴/输入自动按空白分词，兼容 12/15/18/21/24 词；不做 OCR 拍照导入；错误词通过错误行列出位置（如「有词不在恢复短语词表中（第 3、7 个词），请检查拼写。」），不自动纠错。
 - 导入页（2026-12-16 定稿）：lede 只写 “Paste or type your recovery phrase.”，词数要求放在字段下常驻 helper：空为 “12, 15, 18, 21 or 24 words”；非法计数显示 “13 words · 12, 15, 18, 21 or 24”；合法显示 “12 words ✓” 并用 signal 色；textarea 高度容纳 24 词。空提交报 “Enter your recovery phrase.”，词数不符报 “You entered 13 words. Use 12, 15, 18, 21 or 24.”（1 词用单数），输入时清除旧错误。错误行 `role="alert"`，字段带 `aria-invalid`/`aria-describedby`，报错后焦点回字段。导入页保持系统粘贴，不另设 Paste 按钮。
 - 导入页隐私：字段下注明短语只保存在本机；离开导入分支（回第 1 步或改选创建）清空内存中的短语，经第 3 步 Back 回来仍保留已输入内容。
-- 助记词、密码、私钥不进入日志；预览期保留现有 FLAG_SECURE（不额外新增截图限制；复制已提供主动备份通道，系统截图会进入相册/云同步/最近任务缩略图；2026-12-08 用户确认）。iOS 等价保护在阶段 2/3 补齐。
+- 助记词、密码、私钥、token 不进入日志；预览期保留现有 FLAG_SECURE（不额外新增截图限制；复制已提供主动备份通道，系统截图会进入相册/云同步/最近任务缩略图；2026-12-08 用户确认）。iOS 等价保护在阶段 2/3 补齐。
 
 ### 7.3 审核演示模式的进入方式
 
@@ -1096,7 +1098,7 @@
 - 推送通用：无内容、无发件人、无类型、无条数、无会话 id；UI 不展示推送内容预览（首期）。
 - 会员绑定地址；商品为自动续订订阅：3 个月 US$105.99 / 12 个月 US$359.99，到期自动续订，可随时在商店订阅管理中取消，取消后当前周期内权益保留至到期。iOS 走 StoreKit、Android 走 Play Billing 订阅商品；Web/桌面不提供购买入口；Restore 与 Manage subscription 仅在 App Store / Google Play 可用；entitlement 以服务端为准；不在任何平台引导站外购买。
 - 首期单设备；新设备导入助记词接管身份，旧设备被登出；不做历史同步。
-- 导出只含助记词与主私钥，不单独导出通信私钥；导出需再次验证密码。
+- 导出只提供恢复短语（助记词），位于账号页 DANGER ZONE 首行；导出钱包私钥（主私钥）已彻底删除，不单独导出通信私钥；导出需再次验证密码，保持 `FLAG_SECURE`/预览保护、60 秒自动隐藏与显式/敏感退出及剪贴板 60 秒清理口径（详见 [导出恢复短语 UX](export-recovery-phrase-ux-20261221.md)）；禁截图/日志/崩溃报告/错误上报输出助记词、私钥、密码、token。
 - 事件 payload 与错误文案不得包含密钥、助记词、token、完整地址。
 - 未读出现在 Chats tab、行内数字与（2026-12-24 起）iOS 应用图标数字角标（Android 不写角标；iOS 前台权威 + 后台 NSE 本地账本，推送 payload 仍不含内容、发件人或会话 ID，仅通用唤醒 + 可选 `mid` 与条件 `aps.mutable-content`）。
 - 未接受请求不进入主会话列表；只有接受后才出现在 Chats；首条请求不可取消。
@@ -1150,7 +1152,7 @@
 | Storage（存储与数据） | 已实现 | 设置 → 通用 → 存储与数据；缓存统计与清理已实现；页面标题与根页行名一致 |
 | 签名登录入口 | 已实现 | CH-00 的 session/signedOut 态调用 `session_status` / `session_login`；UI 不接触 token 与签名 |
 | 无障碍交互审计 | 未开始 | 键盘、屏幕阅读器、动态字号 |
-| 原生触感基线（Web 交互 reset） | 已实现，待 0.3.7 真机验证 | 2026-12-16 全量排查见 `docs/design/web-interaction-audit-2026-12-16.md`，基线见 §4.6：全局禁选中/callout/tap highlight + 输入/地址/导出 key 例外；contextmenu/dragstart 兜底；hover 媒体查询 + `:active` 反馈 + `:focus-visible`；overscroll/text-size-adjust/resize none；输入 16px/自动纠错/拼写/自动填充/键盘属性；共享 UI 单测 780/780、typecheck exit 0；真机验证项（捏合缩放、聚焦不放大、长按菜单、过拉）随 0.3.7 |
+| 原生触感基线（Web 交互 reset） | 已实现，待 0.3.7 真机验证 | 2026-12-16 全量排查见 `docs/design/web-interaction-audit-2026-12-16.md`，基线见 §4.6：全局禁选中/callout/tap highlight + 输入/地址例外；contextmenu/dragstart 兜底；hover 媒体查询 + `:active` 反馈 + `:focus-visible`；overscroll/text-size-adjust/resize none；输入 16px/自动纠错/拼写/自动填充/键盘属性；共享 UI 单测 780/780、typecheck exit 0；真机验证项（捏合缩放、聚焦不放大、长按菜单、过拉）随 0.3.7 |
 | 英文/简体中文文案 | 部分 | en / zh-Hans 文案已齐全；130% 文案膨胀/布局验收以溢出不截断、操作位置不位移为准；系统字胀缩放（Dynamic Type/accessibility-large）未覆盖（固定 px + `text-size-adjust:100%` 为既有实现，记为 iOS 已知可访问性债务，不在本批修）；无障碍审计未做 |
 | 审核演示模式 | 已实现（仅演示包） | `KEEL_DEMO=1` 演示包可见与可重置；正式包隐藏 |
 | 商店截图 | 未开始 | 依赖 UI 完成 |

@@ -291,12 +291,11 @@ textarea,
   -webkit-touch-callout: default;
 }
 
-/* Addresses, URLs and export keys stay selectable by hand: when copying
-   fails the hints ask the user to select the text manually. */
+/* Addresses and URLs stay selectable by hand: when copying fails the hints
+   ask the user to select the text manually. */
 .settings-address-value,
 .settings-url,
-.qr-address,
-.export-key {
+.qr-address {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;
@@ -5722,17 +5721,6 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   font-feature-settings: "zero" 1;
   overflow-wrap: anywhere;
   word-break: normal;
-}
-
-.export-key {
-  margin: 0;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 15px;
-  line-height: 1.6;
-  word-break: break-all;
 }
 
 .export-actions {
