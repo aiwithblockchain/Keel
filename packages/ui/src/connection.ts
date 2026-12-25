@@ -275,22 +275,49 @@ function withoutSettled(view: ConnectionView): ConnectionView {
 }
 
 /**
+ * Routine callers reuse a probe younger than this so a banner click, an
+ * automatic probe and an outbox Retry never stack requests. An older attempt
+ * may be stuck on a cold handshake or a socket the OS suspended, so a new
+ * caller starts its own attempt instead of inheriting it (and a user-visible
+ * retry can opt out immediately with `fresh`).
+ */
+export const NETWORK_PROBE_REUSE_MS = 1500;
+
+export interface NetworkProbeOptions {
+  /** Start a new request instead of joining a recent in-flight one. */
+  fresh?: boolean;
+}
+
+export type NetworkProbe = (
+  options?: NetworkProbeOptions,
+) => Promise<boolean | null>;
+
+/**
  * One reachability probe per client: `networkEnable` opens the gate first
  * (the gate is closed after lock), then `networkProbe` answers. Concurrent
- * callers share the in-flight promise, so a banner click, an automatic probe
- * and an outbox Retry never stack requests.
+ * callers normally share the in-flight promise; a stale probe or a `fresh`
+ * caller starts a new attempt, and its result supersedes the older one.
  *
  * `true` = reachable, `false` = clearly not, `null` = no conclusion (command
  * missing or errored).
  */
 export function createNetworkProbe(
   core: Pick<VaultCoreClient, "networkEnable" | "networkProbe">,
-): () => Promise<boolean | null> {
-  let inFlight: Promise<boolean | null> | null = null;
-  return () => {
-    if (inFlight) {
-      return inFlight;
+  now: () => number = Date.now,
+): NetworkProbe {
+  let inFlight: {
+    promise: Promise<boolean | null>;
+    startedAt: number;
+  } | null = null;
+  return (options) => {
+    if (
+      inFlight &&
+      !options?.fresh &&
+      now() - inFlight.startedAt < NETWORK_PROBE_REUSE_MS
+    ) {
+      return inFlight.promise;
     }
+    const startedAt = now();
     const attempt = (async (): Promise<boolean | null> => {
       const enable = core.networkEnable;
       if (typeof enable === "function") {
@@ -310,24 +337,21 @@ export function createNetworkProbe(
         return null;
       }
     })().finally(() => {
-      if (inFlight === attempt) {
+      if (inFlight?.promise === attempt) {
         inFlight = null;
       }
     });
-    inFlight = attempt;
+    inFlight = { promise: attempt, startedAt };
     return attempt;
   };
 }
 
-const probes = new WeakMap<
-  object,
-  () => Promise<boolean | null>
->();
+const probes = new WeakMap<object, NetworkProbe>();
 
 /** The per-client probe shared by every caller (banner, outbox, KeelApp). */
 export function networkProbeFor(
   core: Pick<VaultCoreClient, "networkEnable" | "networkProbe">,
-): () => Promise<boolean | null> {
+): NetworkProbe {
   const existing = probes.get(core);
   if (existing) {
     return existing;

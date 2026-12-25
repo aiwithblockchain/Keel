@@ -197,6 +197,29 @@ test("a failed item owns a stale sending row and yields to a failed row", () => 
   );
 });
 
+test("a self-healed delivered row takes over from a failed item", () => {
+  const failed = outboxItem({
+    to: "kl1a",
+    kind: "text",
+    clientId: "client-9",
+    state: "failed",
+    errorCode: "NETWORK",
+  });
+  const healed = [
+    messageRow({
+      id: "m-9",
+      address: "kl1a",
+      clientId: "client-9",
+      status: "delivered",
+    }),
+  ];
+  assert.equal(visibleOutboxItems([failed], healed).length, 0);
+  assert.deepEqual(
+    visibleThreadMessages([failed], healed).map((row) => row.id),
+    ["m-9"],
+  );
+});
+
 test("rows from another conversation never hide an item", () => {
   const text = outboxItem({
     to: "kl1a",

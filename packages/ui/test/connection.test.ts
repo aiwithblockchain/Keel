@@ -6,6 +6,7 @@ import type { WsStatusPayload } from "@keel/contracts";
 
 import {
   CONNECTING_DEBOUNCE_MS,
+  NETWORK_PROBE_REUSE_MS,
   PROBE_UI_TIMEOUT_MS,
   PULL_MAX_PX,
   PULL_START_PX,
@@ -944,6 +945,77 @@ test("concurrent probes share one request", async () => {
   assert.equal(probeCalls, 2);
   resolveProbe({ reachable: false });
   assert.equal(await third, false);
+});
+
+test("a fresh probe does not wait behind an older probe that has not settled", async () => {
+  let probeCalls = 0;
+  const resolvers: Array<(value: { reachable: boolean }) => void> = [];
+  const probe = createNetworkProbe({
+    networkEnable: async () => {},
+    networkProbe: () => {
+      probeCalls += 1;
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    },
+  });
+
+  const old = probe();
+  await flush();
+  assert.equal(probeCalls, 1);
+
+  // Typing into the composer asks for a fresh answer immediately; it must not
+  // inherit an older probe that may be stuck on a cold or suspended socket.
+  const fresh = probe({ fresh: true });
+  await flush();
+  assert.equal(probeCalls, 2);
+  assert.notEqual(fresh, old);
+
+  // The older attempt settling late must not clear the newer in-flight probe.
+  resolvers[0]({ reachable: false });
+  assert.equal(await old, false);
+  const joined = probe();
+  await flush();
+  assert.equal(probeCalls, 2, "the fresh probe is still the shared in-flight");
+  resolvers[1]({ reachable: true });
+  assert.equal(await fresh, true);
+  assert.equal(await joined, true);
+});
+
+test("a hung probe older than the reuse window is superseded", async () => {
+  let now = 0;
+  let probeCalls = 0;
+  const resolvers: Array<(value: { reachable: boolean }) => void> = [];
+  const probe = createNetworkProbe(
+    {
+      networkEnable: async () => {},
+      networkProbe: () => {
+        probeCalls += 1;
+        return new Promise((resolve) => {
+          resolvers.push(resolve);
+        });
+      },
+    },
+    () => now,
+  );
+
+  const first = probe();
+  await flush();
+  now = NETWORK_PROBE_REUSE_MS - 1;
+  const second = probe();
+  await flush();
+  assert.equal(probeCalls, 1, "a recent probe is still shared");
+  assert.equal(second, first);
+
+  // Once the old attempt is past the reuse window it is treated as stuck.
+  now = NETWORK_PROBE_REUSE_MS;
+  const third = probe();
+  await flush();
+  assert.equal(probeCalls, 2);
+  resolvers[1]({ reachable: true });
+  assert.equal(await third, true);
+  resolvers[0]({ reachable: false });
+  assert.equal(await first, false);
 });
 
 test("an unanswered probe keeps the current view", async () => {

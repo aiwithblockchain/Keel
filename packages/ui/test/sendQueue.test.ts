@@ -617,6 +617,25 @@ test("failed-row handover trusts the send client id over content heuristics", as
   );
 });
 
+test("a failed item yields to a self-healed delivered row by client id", async () => {
+  const h = harness();
+  const text = h.queue.enqueueText({ to: "x", text: "hi" });
+  h.textSends[0].reject("NETWORK");
+  await flush();
+  assert.equal(text.state, "failed");
+  const healed: Message = {
+    ...failedRow("x", "row-1", "hi", text.createdAt + 60_000),
+    status: "delivered",
+    clientId: text.clientId,
+  };
+  h.queue.syncMessages("x", [healed]);
+  assert.equal(
+    h.queue.itemsFor("x").length,
+    0,
+    "the delivered row owns rendering once the receipt heals the failure",
+  );
+});
+
 test("accepted bubbles stay on screen until their row appears", async () => {
   const h = harness();
   const text = h.queue.enqueueText({ to: "x", text: "yo" });

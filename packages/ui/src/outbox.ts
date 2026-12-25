@@ -130,10 +130,11 @@ function rowClaimsItem(row: Message, item: OutboxItem): boolean {
 }
 
 /**
- * While a send is still live (or failed locally), the outbox bubble carries
- * the freshest status and retry path, so a persisted row for the same send
- * must not render beside it. Once the item is accepted (`sent`) the row takes
- * over; a persisted failed/expired row also takes over from a failed item.
+ * While a send is still live, the outbox bubble carries the freshest status
+ * and retry path, so a persisted row for the same send must not render beside
+ * it. Once the item is accepted (`sent`) the row takes over; a completed
+ * receipt can also heal a failed item to sent/delivered, and then the row
+ * owns rendering too. Only a stale `sending` row yields to a failed item.
  */
 function rowOwnsItem(item: OutboxItem, row: Message): boolean {
   if (item.state === "sent") {
@@ -141,7 +142,7 @@ function rowOwnsItem(item: OutboxItem, row: Message): boolean {
   }
   return (
     (item.state === "failed" || item.state === "expired") &&
-    (row.status === "failed" || row.status === "expired")
+    row.status !== "sending"
   );
 }
 

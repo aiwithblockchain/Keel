@@ -141,6 +141,7 @@ import {
 import type { OutboxItem, RetryResult } from "./sendQueue.ts";
 import { submitTextToQueue } from "./sendQueue.ts";
 import { networkProbeFor } from "./connection.ts";
+import { subscribeNetworkReady } from "./networkPermission.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { isVoicePlayed, markVoicePlayed } from "./voicePlayed.ts";
 import { isSessionInvalidated } from "./sessionState.ts";
@@ -163,6 +164,8 @@ const MESSAGE_LONG_PRESS_MS = 450;
 const PRESS_MOVE_CANCEL_PX = 10;
 /** The composer grows to about six lines, then scrolls inside. */
 const COMPOSER_MAX_HEIGHT_PX = 132;
+/** While text waits to send offline, re-check the relay at this cadence. */
+const OFFLINE_DRAFT_PROBE_INTERVAL_MS = 3000;
 
 type AttachPermissionHint = "denied" | "restricted" | null;
 
@@ -404,6 +407,14 @@ export function ChatScreen({
   const pendingCompositionValue = useRef("");
   const committedSendText = useRef<string | null>(null);
   const restoreComposerFocusRef = useRef(false);
+  // iOS tap on Send while composing: pointerdown blurs to commit the IME and
+  // pointerup refocuses inside the same tap gesture to bring the keyboard back.
+  // Touch only: mouse/pointer clicks have no touchend to restore the keyboard.
+  const iosSendCommitRef = useRef<{
+    marked: string;
+    committed: string | null;
+  } | null>(null);
+  const iosRefocusPending = useRef(false);
   const acked = useRef(new Set<string>());
   // The list and its tab badge keep their own mount-only reads; one
   // notification per mount is enough to make them refetch after this thread
@@ -480,6 +491,38 @@ export function ChatScreen({
   const [online, setOnline] = useState(false);
   const onlineRef = useRef(false);
   onlineRef.current = online;
+  const wsConnectedRef = useRef(false);
+  const onlineEpoch = useRef(0);
+  // Each probe invocation owns a sequence: a late answer from an older probe
+  // (e.g. one started before the OS suspended a socket) must never overwrite
+  // a newer probe or a live `ws-status` event.
+  const probeSeq = useRef(0);
+  // A dead stream alone does not prove the relay is unreachable: the outbox
+  // sends over HTTP, so confirm with the shared probe before locking the
+  // composer. A successful probe also releases the outbox's network pause.
+  // `fresh` marks user-visible intent (typing, foreground, opening the chat):
+  // it starts a new request instead of joining a probe that may be stuck.
+  const probeReachability = useCallback((fresh = false) => {
+    if (!vaultInteractiveRef.current || isSessionInvalidated()) {
+      return;
+    }
+    const seq = (probeSeq.current += 1);
+    void networkProbeFor(core)({ fresh })
+      .then((reachable) => {
+        if (!mounted.current || probeSeq.current !== seq) {
+          return;
+        }
+        if (reachable === true) {
+          onlineEpoch.current += 1;
+          setOnline(true);
+          resumeOutbox("network");
+        } else if (!wsConnectedRef.current) {
+          onlineEpoch.current += 1;
+          setOnline(false);
+        }
+      })
+      .catch(() => undefined);
+  }, [core]);
   const [addressToast, setAddressToast] = useState("");
   const [messageToast, setMessageToast] = useState("");
   const [limitToast, setLimitToast] = useState("");
@@ -912,36 +955,70 @@ export function ChatScreen({
   // down. Pausing never cancels an in-flight send; resuming only hands out
   // new work and a probe still decides whether the relay answers.
   useEffect(() => {
+    const epoch = onlineEpoch.current;
     void core
       .sessionStatus()
       .then((status) => {
+        if (!mounted.current || onlineEpoch.current !== epoch) {
+          return;
+        }
         if (status.connection) {
           const connected = status.connection.state === "connected";
+          wsConnectedRef.current = connected;
+          onlineEpoch.current += 1;
+          probeSeq.current += 1;
           if (mounted.current) {
             setOnline(connected);
           }
-          if (!connected) {
+          if (connected) {
+            resumeOutbox("network");
+          } else {
             pauseOutbox("network");
+            probeReachability(true);
           }
         } else if (status.loggedIn && !status.connectionError) {
           // Older shell snapshots omit the live state; ws-status stays authoritative.
+          wsConnectedRef.current = true;
+          onlineEpoch.current += 1;
+          probeSeq.current += 1;
           if (mounted.current) {
             setOnline(true);
           }
         }
       })
       .catch(() => undefined);
-    return core.subscribeUiEvent("ws-status", (payload) => {
-      if (mounted.current) {
-        setOnline(payload.state === "connected");
-      }
-      if (payload.state === "connected") {
-        resumeOutbox("network");
-      } else {
+    const stops = [
+      core.subscribeUiEvent("ws-status", (payload) => {
+        const connected = payload.state === "connected";
+        wsConnectedRef.current = connected;
+        onlineEpoch.current += 1;
+        probeSeq.current += 1;
+        if (connected) {
+          if (mounted.current) {
+            setOnline(true);
+          }
+          resumeOutbox("network");
+          return;
+        }
         pauseOutbox("network");
+        probeReachability(true);
+      }),
+      subscribeNetworkReady(() => {
+        if (!mounted.current) {
+          return;
+        }
+        onlineEpoch.current += 1;
+        probeSeq.current += 1;
+        setOnline(true);
+        resumeOutbox("network");
+      }),
+    ];
+    return () => {
+      for (const stop of stops) {
+        stop();
       }
-    });
-  }, [core]);
+    };
+  }, [core, probeReachability]);
 
   useEffect(() => {
     recordingRef.current = recording;
@@ -2227,7 +2304,7 @@ export function ChatScreen({
     mounted.current = true;
     const cancelFocusRestore = (event: Event) => {
       if (
-        event.type === "pointerdown" &&
+        (event.type === "pointerdown" || event.type === "focusin") &&
         event.target instanceof Element &&
         event.target.closest(".send")
       ) {
@@ -2245,6 +2322,30 @@ export function ChatScreen({
       passive: true,
     });
     document.addEventListener("focusin", cancelFocusRestore, true);
+    // The send button disables as soon as the draft clears, so its own
+    // touchend can be lost; restore focus from the document capture phase.
+    const restoreIosComposerFocus = () => {
+      if (!iosRefocusPending.current) {
+        return;
+      }
+      iosRefocusPending.current = false;
+      draftRef.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener("touchend", restoreIosComposerFocus, true);
+    document.addEventListener("touchcancel", restoreIosComposerFocus, true);
+    // After a composing send blurs the composer the keyboard collapses and
+    // moves the button; WebKit then dispatches compatibility mouse events at
+    // the lift point, which may hit the body and blur the refocused composer.
+    // Cancelling touchstart on the send button suppresses those mouse events.
+    const preventSendCompatMouse = (event: TouchEvent) => {
+      if (event.target instanceof Element && event.target.closest(".send")) {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("touchstart", preventSendCompatMouse, {
+      capture: true,
+      passive: false,
+    });
     return () => {
       mounted.current = false;
       clearPendingSend();
@@ -2257,6 +2358,9 @@ export function ChatScreen({
       document.removeEventListener("touchmove", cancelFocusRestore, true);
       document.removeEventListener("wheel", cancelFocusRestore, true);
       document.removeEventListener("focusin", cancelFocusRestore, true);
+      document.removeEventListener("touchend", restoreIosComposerFocus, true);
+      document.removeEventListener("touchcancel", restoreIosComposerFocus, true);
+      document.removeEventListener("touchstart", preventSendCompatMouse, true);
     };
   }, []);
 
@@ -2873,6 +2977,9 @@ export function ChatScreen({
         // read) now that the user is back.
         void refreshMessages();
         void refreshPeerProfile();
+        if (!onlineRef.current) {
+          probeReachability(true);
+        }
       } else {
         appActive.current = false;
         // Background/lock immediately stop playback; returning foreground
@@ -2880,7 +2987,7 @@ export function ChatScreen({
         stopActiveVoiceRef.current();
       }
     });
-  }, [platform, refreshMessages, refreshPeerProfile]);
+  }, [platform, refreshMessages, refreshPeerProfile, probeReachability]);
 
   useEffect(() => {
     const stops = [
@@ -3335,8 +3442,34 @@ export function ChatScreen({
     membershipEnforced(membership) &&
     membership.phase() === "expired";
   const memberSuffix = memberLocked ? ` — ${t.chat.membersOnlyShort}` : "";
+  const hasDraft = draft.trim().length > 0;
   const canSend =
     draft.trim().length > 0 && !locked && !overLimit && online;
+  // A dead stream can outlast the outage that broke it: while the user has
+  // text ready to send but the composer still believes it is offline, probe
+  // now and keep retrying until the relay answers. The first probe bypasses
+  // any older in-flight attempt; routine retries still share recent probes.
+  useEffect(() => {
+    if (online || locked || !hasDraft) {
+      return;
+    }
+    const probeIfVisible = (fresh: boolean) => {
+      if (!appActive.current || !surfaceActiveRef.current) {
+        return;
+      }
+      probeReachability(fresh);
+    };
+    // A newly typed draft is user-visible intent: do not wait behind an old
+    // probe that may be stuck on a cold or suspended socket.
+    probeIfVisible(true);
+    const timer = window.setInterval(
+      () => probeIfVisible(false),
+      OFFLINE_DRAFT_PROBE_INTERVAL_MS,
+    );
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [online, locked, hasDraft, surfaceActive, probeReachability]);
   function clearPendingSend() {
     pendingSend.current = false;
     pendingCompositionValue.current = "";
@@ -3366,7 +3499,12 @@ export function ChatScreen({
       return;
     }
     const active = document.activeElement;
-    if (active && active !== document.body && active !== element) {
+    if (
+      active &&
+      active !== document.body &&
+      active !== element &&
+      !(active instanceof Element && active.closest(".send"))
+    ) {
       return;
     }
     element.focus({ preventScroll: true });
@@ -3471,10 +3609,29 @@ export function ChatScreen({
   // 1703832), so a valid pointerup inside the press rect sends; click stays as
   // the keyboard/assistive fallback and a trailing click is suppressed.
   function onSendPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+    // Keep the composer focused even when the button is logically disabled:
+    // a tap on an empty draft must not blur the textarea and drop the keyboard.
+    event.preventDefault();
     if (!canSend) {
+      sendGesture.current = null;
       return;
     }
-    event.preventDefault();
+    if (
+      platform.kind === "ios" &&
+      event.pointerType === "touch" &&
+      composingRef.current
+    ) {
+      const element = draftRef.current;
+      if (element) {
+        iosSendCommitRef.current = {
+          marked: element.value,
+          committed: null,
+        };
+        iosRefocusPending.current = true;
+        composingRef.current = false;
+        element.blur();
+      }
+    }
     sendGesture.current = startPressGesture(
       event.pointerId,
       event.currentTarget.getBoundingClientRect(),
@@ -3483,13 +3640,29 @@ export function ChatScreen({
 
   function onSendPointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
     if (!canSend) {
-      sendGesture.current = null;
+      clearSendGesture();
       return;
     }
     const gesture = sendGesture.current;
     sendGesture.current = null;
+    const iosCommit = iosSendCommitRef.current;
+    if (iosCommit) {
+      iosSendCommitRef.current = null;
+      // Focus is restored by the document touchend/touchcancel capture
+      // handler: focusing here first would turn that focus() into a no-op and
+      // iOS only raises the keyboard for a fresh focus inside the gesture.
+      // The press rect cannot be used here: collapsing the keyboard scrolls
+      // the page, so pointerup clientY shifts by the keyboard height even for
+      // a stationary finger. Drag-away is cancelled via pointercancel.
+      if (!gesture || gesture.pointerId !== event.pointerId) {
+        return;
+      }
+      lastSendPointerUp.current = performance.now();
+      committedSendText.current = iosCommit.committed ?? iosCommit.marked;
+      send();
+      return;
+    }
     if (
-      !gesture ||
       !shouldActivateOnPointerUp(
         gesture,
         event.pointerId,
@@ -3505,6 +3678,11 @@ export function ChatScreen({
 
   function clearSendGesture() {
     sendGesture.current = null;
+    if (iosSendCommitRef.current || iosRefocusPending.current) {
+      iosSendCommitRef.current = null;
+      iosRefocusPending.current = false;
+      draftRef.current?.focus({ preventScroll: true });
+    }
   }
 
   function onSendClick() {
@@ -4475,9 +4653,7 @@ export function ChatScreen({
                   setAttachMenu((open) => !open);
                 }}
               >
-                <span className="icon-glyph" aria-hidden="true">
-                  +
-                </span>
+                <PlusIcon />
                 {memberLocked ? (
                   <span className="member-dot" aria-hidden="true" />
                 ) : null}
@@ -4509,6 +4685,10 @@ export function ChatScreen({
                 }}
                 onCompositionEnd={(event) => {
                   composingRef.current = false;
+                  if (iosSendCommitRef.current) {
+                    iosSendCommitRef.current.committed =
+                      event.currentTarget.value;
+                  }
                   const restoreFocus = restoreComposerFocusRef.current;
                   if (!takePendingSend()) {
                     return;
@@ -4642,13 +4822,17 @@ export function ChatScreen({
               type="button"
               aria-label={t.chat.send}
               aria-disabled={!canSend ? "true" : undefined}
-              disabled={!canSend}
               onPointerDown={onSendPointerDown}
               onPointerUp={onSendPointerUp}
               onPointerCancel={clearSendGesture}
+              onTouchCancel={clearSendGesture}
+              // WebKit still dispatches compatibility mouse events after
+              // touchend; without this the button's mousedown blurs the
+              // composer and drops the keyboard right after a normal send.
+              onMouseDown={(event) => event.preventDefault()}
               onClick={onSendClick}
             >
-              ↑
+              <SendIcon />
             </button>
           </div>
         )}
@@ -5093,6 +5277,35 @@ function CopyIcon() {
     >
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </svg>
+  );
+}
+
+function SendIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+      <path
+        d="M12 20V4M6.5 9.5 12 4l5.5 5.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+      <path
+        d="M12 4.5v15M4.5 12h15"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

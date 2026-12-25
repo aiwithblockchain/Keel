@@ -364,14 +364,85 @@ test("ChatScreen send keeps the first-tap pointer gesture unchanged", () => {
   const handlers = chatScreen.slice(downAt, clickAt);
   assert.ok(downAt > 0 && upAt > downAt && clickAt > upAt);
   assert.doesNotMatch(handlers, /composerEnterAction/);
-  // Disabled and ARIA state stay on the button.
-  assert.match(chatScreen, /disabled=\{!canSend\}/);
+  // Logically disabled only: the button stays pointer-interactive so a tap on
+  // an empty draft still preventDefaults and keeps the composer focused.
+  assert.doesNotMatch(chatScreen, /disabled=\{!canSend\}/);
+  assert.match(
+    chatScreen,
+    /function onSendPointerDown\(event:[\s\S]*?\) \{\s*(?:\/\/[^\n]*\n\s*)*event\.preventDefault\(\);\s*if \(!canSend\) \{/,
+  );
   assert.match(chatScreen, /aria-disabled=\{!canSend \? "true" : undefined\}/);
+  const sendDisabledCss =
+    css.match(/\.send\.disabled,\s*\.composer \.send\.disabled \{[^}]*\}/)?.[0] ??
+    "";
+  assert.ok(sendDisabledCss.length > 0);
+  assert.doesNotMatch(sendDisabledCss, /pointer-events:\s*none/);
   // One gesture, one send: send() still has its synchronous ref guard.
   assert.match(
     chatScreen,
     /if \(textInFlight\.current \|\| locked \|\| overLimit\) \{\s*return;/,
   );
+  // WebKit still dispatches compatibility mouse events after touchend; the
+  // button's mousedown must be cancelled or it blurs the composer and drops
+  // the keyboard right after a normal (non-composing) send.
+  assert.match(
+    chatScreen,
+    /onMouseDown=\{\(event\) => event\.preventDefault\(\)\}/,
+  );
+});
+
+test("ChatScreen iOS composing send commits on pointerdown and restores focus in the tap", () => {
+  // iOS touch only: blur on pointerdown commits marked text; pointerup checks
+  // the pointer id and sends; the document capture touchend/touchcancel
+  // handler restores focus because the button turns logically disabled before
+  // touchend. Mouse/pointer clicks stay on the generic commit path so no
+  // touchend-only flag can be left behind.
+  assert.match(
+    chatScreen,
+    /if \(\s*platform\.kind === "ios" &&\s*event\.pointerType === "touch" &&\s*composingRef\.current\s*\) \{\s*const element = draftRef\.current;\s*if \(element\) \{\s*iosSendCommitRef\.current = \{\s*marked: element\.value,\s*committed: null,\s*\};\s*iosRefocusPending\.current = true;\s*composingRef\.current = false;\s*element\.blur\(\);\s*\}\s*\}/,
+  );
+  assert.match(
+    chatScreen,
+    /document\.addEventListener\("touchend", restoreIosComposerFocus, true\);\s*document\.addEventListener\("touchcancel", restoreIosComposerFocus, true\);/,
+  );
+  assert.match(
+    chatScreen,
+    /document\.removeEventListener\("touchend", restoreIosComposerFocus, true\);\s*document\.removeEventListener\("touchcancel", restoreIosComposerFocus, true\);/,
+  );
+  // Collapsing the keyboard scrolls the page, so pointerup clientY shifts by
+  // the keyboard height even for a stationary finger: the composing branch
+  // must not apply the press-rect check; pointercancel handles drag-away.
+  assert.match(
+    chatScreen,
+    /const iosCommit = iosSendCommitRef\.current;\s*if \(iosCommit\) \{\s*iosSendCommitRef\.current = null;[\s\S]*?if \(!gesture \|\| gesture\.pointerId !== event\.pointerId\) \{\s*return;\s*\}/,
+  );
+  const iosCommitAt = chatScreen.indexOf("const iosCommit = iosSendCommitRef.current;");
+  const iosCommitBlock = chatScreen.slice(
+    iosCommitAt,
+    chatScreen.indexOf("lastSendPointerUp.current = performance.now();", iosCommitAt),
+  );
+  assert.doesNotMatch(
+    iosCommitBlock,
+    /shouldActivateOnPointerUp|\.focus\(/,
+    "composing pointerup relies on pointercancel for drag-away and leaves focus to touchend",
+  );
+  // WebKit compatibility mouse events at the lift point can hit the body once
+  // the keyboard collapse moved the button; cancel touchstart on the send
+  // button so no mousedown blurs the refocused composer.
+  assert.match(
+    chatScreen,
+    /const preventSendCompatMouse = \(event: TouchEvent\) => \{\s*if \(event\.target instanceof Element && event\.target\.closest\("\.send"\)\) \{\s*event\.preventDefault\(\);\s*\}\s*\};\s*document\.addEventListener\("touchstart", preventSendCompatMouse, \{\s*capture: true,\s*passive: false,\s*\}\);/,
+  );
+  assert.match(
+    chatScreen,
+    /document\.removeEventListener\("touchstart", preventSendCompatMouse, true\);/,
+  );
+  assert.match(
+    chatScreen,
+    /function onSendPointerUp\(event:[\s\S]*?\) \{\s*if \(!canSend\) \{\s*clearSendGesture\(\);\s*return;\s*\}/,
+  );
+  assert.doesNotMatch(chatScreen, /onTouchEnd=\{onSendTouchEnd\}/);
+  assert.doesNotMatch(chatScreen, /function onSendTouchEnd\(/);
 });
 
 test("NewChatScreen send uses the same first-tap pointerup activation", () => {
@@ -471,7 +542,7 @@ test("a composing send commits marked text before sending once", () => {
     // value, and only then sends.
     assert.match(
       screen,
-      /onCompositionEnd=\{\(event\) => \{\s*composingRef\.current = false;\s*const restoreFocus = restoreComposerFocusRef\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*if \(restoreFocus\) \{\s*restoreComposerFocusRef\.current = true;\s*\}\s*const committed = event\.currentTarget\.value;/,
+      /onCompositionEnd=\{\(event\) => \{\s*composingRef\.current = false;\s*(?:if \(iosSendCommitRef\.current\) \{[\s\S]*?\}\s*)?const restoreFocus = restoreComposerFocusRef\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*if \(restoreFocus\) \{\s*restoreComposerFocusRef\.current = true;\s*\}\s*const committed = event\.currentTarget\.value;/,
     );
     // Both completion paths consume the same pending bit: compositionend and
     // the timeout fallback are mutually exclusive, so at most one send happens.
@@ -593,7 +664,7 @@ test("composing send restores composer focus only after the commit blur", () => 
   );
   assert.match(
     chatRestore,
-    /const active = document\.activeElement;\s*if \(active && active !== document\.body && active !== element\) \{\s*return;\s*\}/,
+    /const active = document\.activeElement;\s*if \(\s*active &&\s*active !== document\.body &&\s*active !== element &&\s*!\(\s*active instanceof Element &&\s*active\.closest\("\.send"\)\s*\)\s*\) \{\s*return;\s*\}/,
   );
   assert.match(chatRestore, /element\.focus\(\{ preventScroll: true \}\);/);
 
@@ -628,9 +699,11 @@ test("composing send restores composer focus only after the commit blur", () => 
   assert.match(newRestore, /element\.focus\(\{ preventScroll: true \}\);/);
 
   // A user tap, scroll, focus move or tab/page switch cancels the restore.
-  for (const [screen, sendButton] of [
-    [chatScreen, ".send"],
-    [newChatScreen, ".new-chat-send"],
+  // Only the chat send button also exempts focusin: it taking focus is part of
+  // the send tap that asked for the restore, not a move away from the editor.
+  for (const [screen, sendButton, sendFocusExempt] of [
+    [chatScreen, ".send", true],
+    [newChatScreen, ".new-chat-send", false],
   ] as const) {
     const cancelAt = screen.indexOf("const cancelFocusRestore");
     assert.ok(cancelAt > 0);
@@ -640,12 +713,23 @@ test("composing send restores composer focus only after the commit blur", () => 
     );
     assert.match(cancel, /event\.type === "pointerdown"/);
     assert.ok(cancel.includes(`event.target.closest("${sendButton}")`));
-    assert.match(
-      cancel,
-      new RegExp(
-        `if \\(\\s*event\\.type === "pointerdown" &&[\\s\\S]*?event\\.target\\.closest\\("${sendButton.replace(".", "\\.")}"\\)[\\s\\S]*?\\) \\{\\s*return;\\s*\\}`,
-      ),
-    );
+    if (sendFocusExempt) {
+      assert.match(cancel, /event\.type === "focusin"/);
+      assert.match(
+        cancel,
+        new RegExp(
+          `if \\(\\s*\\(event\\.type === "pointerdown" \\|\\| event\\.type === "focusin"\\) &&[\\s\\S]*?event\\.target\\.closest\\("${sendButton.replace(".", "\\.")}"\\)[\\s\\S]*?\\) \\{\\s*return;\\s*\\}`,
+        ),
+      );
+    } else {
+      assert.doesNotMatch(cancel, /event\.type === "focusin"/);
+      assert.match(
+        cancel,
+        new RegExp(
+          `if \\(\\s*event\\.type === "pointerdown" &&[\\s\\S]*?event\\.target\\.closest\\("${sendButton.replace(".", "\\.")}"\\)[\\s\\S]*?\\) \\{\\s*return;\\s*\\}`,
+        ),
+      );
+    }
     assert.match(cancel, /restoreComposerFocusRef\.current = false;/);
     for (const type of ["pointerdown", "touchmove", "wheel", "focusin"]) {
       assert.ok(
@@ -746,7 +830,7 @@ test("NewChatScreen restores focus only when the first request stays on the page
   );
   assert.match(
     newChatScreen,
-    /onCompositionEnd=\{\(event\) => \{\s*composingRef\.current = false;\s*const restoreFocus = restoreComposerFocusRef\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*if \(restoreFocus\) \{\s*restoreComposerFocusRef\.current = true;\s*\}\s*const committed = event\.currentTarget\.value;/,
+    /onCompositionEnd=\{\(event\) => \{\s*composingRef\.current = false;\s*(?:if \(iosSendCommitRef\.current\) \{[\s\S]*?\}\s*)?const restoreFocus = restoreComposerFocusRef\.current;\s*if \(!takePendingSend\(\)\) \{\s*return;\s*\}\s*if \(restoreFocus\) \{\s*restoreComposerFocusRef\.current = true;\s*\}\s*const committed = event\.currentTarget\.value;/,
   );
 });
 
@@ -757,7 +841,7 @@ test("over the limit the send button is disabled and a hint shows", () => {
     chatScreen,
     /const canSend =\s*\n\s*draft\.trim\(\)\.length > 0 && !locked && !overLimit && online;/,
   );
-  assert.match(chatScreen, /disabled=\{!canSend\}/);
+  assert.doesNotMatch(chatScreen, /disabled=\{!canSend\}/);
   assert.match(
     chatScreen,
     /aria-disabled=\{!canSend \? "true" : undefined\}/,

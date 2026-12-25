@@ -57,7 +57,7 @@ test("background, locks and recording stop playback without auto-resume", () => 
   const appState = slice(
     chatScreenComponent,
     "platform.subscribeAppState((state) => {",
-    "}, [platform, refreshMessages, refreshPeerProfile]);",
+    "}, [platform, refreshMessages, refreshPeerProfile, probeReachability]);",
   );
   const activeBranch = slice(appState, 'if (state === "active") {', "} else {");
   assert.doesNotMatch(activeBranch, /beginAttempt|startPlayback|resumePlayback/);
@@ -375,6 +375,8 @@ test("VoicePlayer renders the 32px toggle, status priority and inline SVG icons"
     voice,
     /\{toggleVisible \? \(\s*<button\s+className="voice-route"[\s\S]*?aria-pressed=\{speakerActive\}[\s\S]*?aria-label=\{routeLabel\}[\s\S]*?title=\{routeLabel\}/,
   );
+  assert.match(styles, /\.voice-route \{[^}]*border: none;[^}]*background: transparent;/);
+  assert.match(styles, /\.voice-route svg \{[^}]*width: 22px;[^}]*height: 22px;/);
   assert.match(voice, /const toggleVisible = activeLocal && !blocked && voice\.snapshot\.toggleVisible;/);
   assert.match(voice, /\{speakerActive \? <SpeakerIcon \/> : <EarpieceIcon \/>\}/);
   assert.match(chatScreen, /function EarpieceIcon\(\)[\s\S]*?fill="currentColor"/);

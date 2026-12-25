@@ -224,22 +224,41 @@ test("composer uses the Quiet Dock pill with left plus, embedded mic and 44px se
   assert.match(chat, /const memberLocked =/);
   assert.match(chat, /const canSend =\s*\n\s*draft\.trim\(\)\.length > 0 && !locked && !overLimit && online;/);
   assert.match(chat, /aria-disabled=\{!canSend \? "true" : undefined\}/);
-  assert.match(chat, /disabled=\{!canSend\}/);
+  assert.doesNotMatch(chat, /disabled=\{!canSend\}/);
+  assert.match(chat, /className=\{`send\$\{!canSend \? " disabled" : ""\}`\}/);
   assert.match(chat, /if \(!online\) \{\s*return;\s*\}/);
-  assert.match(chat, /setOnline\(payload\.state === "connected"\)/);
+  assert.match(chat, /wsConnectedRef\.current = connected;/);
   assert.match(normal, /aria-label=\{`\$\{t\.chat\.attach\}\$\{memberSuffix\}`\}/);
   assert.match(normal, /title=\{`\$\{t\.chat\.attach\}\$\{memberSuffix\}`\}/);
   assert.match(normal, /aria-label=\{`\$\{t\.chat\.recordVoice\}\$\{memberSuffix\}`\}/);
   assert.match(chat, /showMemberGate/);
-  assert.match(cssRule(".composer-plus"), /width: 38px/);
-  assert.match(cssRule(".composer-plus"), /height: 38px/);
+  assert.match(cssRule(".composer-plus"), /width: 36px/);
+  assert.match(cssRule(".composer-plus"), /height: 36px/);
+  assert.match(cssRule(".composer-plus"), /border-width: 2px/);
+  assert.match(chat, /<PlusIcon \/>/);
+  assert.match(chat, /function PlusIcon\(\)[\s\S]*?strokeLinecap="round"/);
+  assert.ok(!chat.includes('className="icon-glyph"'));
   assert.match(cssRule(".composer-plus::after"), /inset: -4px/);
   assert.match(cssRule(".composer-pill .composer-mic"), /width: 44px/);
   assert.match(cssRule(".composer-pill .composer-mic"), /height: 44px/);
-  assert.match(cssRule(".composer .send"), /width: 44px/);
-  assert.match(cssRule(".composer .send"), /height: 44px/);
-  assert.match(cssRule(".composer-plus.members-only"), /border-style: dashed/);
-  assert.match(cssRule(".composer-pill .composer-mic.members-only"), /outline: 1px dashed/);
+  assert.match(cssRule(".composer .send"), /width: 42px/);
+  assert.match(cssRule(".composer .send"), /height: 42px/);
+  assert.match(cssRule(".send::after"), /inset: -1px/);
+  assert.match(chat, /<SendIcon \/>/);
+  assert.match(chat, /function SendIcon\(\)[\s\S]*?d="M12 20V4M6\.5 9\.5 12 4l5\.5 5\.5"/);
+  assert.match(chat, /function SendIcon\(\)[\s\S]*?strokeLinecap="round"/);
+  assert.ok(!chat.includes(">\n              ↑\n"));
+  assert.match(cssRule(".composer-plus.members-only"), /border-style: solid/);
+  assert.doesNotMatch(cssRule(".composer-plus.members-only"), /border-style: dashed/);
+  assert.doesNotMatch(cssRule(".composer-plus.members-only"), /opacity/);
+  assert.doesNotMatch(
+    styles,
+    /\.composer-pill \.composer-mic\.members-only \{[^}]*outline: 1px dashed/,
+  );
+  assert.doesNotMatch(
+    styles,
+    /\.composer-mic\.members-only \{[^}]*border-style: dashed/,
+  );
   assert.match(cssRule(".member-dot"), /background: var\(--warn-ink\)/);
   assert.match(cssRule(".member-dot"), /box-shadow: 0 0 0 2px var\(--surface\)/);
   assert.ok(!chat.includes("composer-icon"));
@@ -473,6 +492,36 @@ test("message menu is a Quiet Dock sheet with Copy disabled when empty and Repor
 test("offline disables media/voice entry points and guards every enqueue", () => {
   assert.match(chat, /const \[online, setOnline\] = useState\(false\);/);
   assert.match(chat, /const onlineRef = useRef\(false\);\s*onlineRef\.current = online;/);
+  assert.match(
+    chat,
+    /const probeReachability = useCallback\(\(fresh = false\) => \{[\s\S]*?const seq = \(probeSeq\.current \+= 1\);[\s\S]*?networkProbeFor\(core\)\(\{ fresh \}\)[\s\S]*?if \(!mounted\.current \|\| probeSeq\.current !== seq\) \{[\s\S]*?setOnline\(true\);[\s\S]*?resumeOutbox\("network"\);[\s\S]*?setOnline\(false\);/,
+  );
+  assert.match(
+    chat,
+    /wsConnectedRef\.current = connected;\s*onlineEpoch\.current \+= 1;\s*probeSeq\.current \+= 1;/,
+  );
+  assert.match(
+    chat,
+    /if \(status\.loggedIn && !status\.connectionError\) \{[\s\S]*?onlineEpoch\.current \+= 1;\s*probeSeq\.current \+= 1;/,
+  );
+  assert.match(
+    chat,
+    /pauseOutbox\("network"\);\s*probeReachability\(true\);/,
+  );
+  assert.match(chat, /subscribeNetworkReady\(\(\) => \{/);
+  assert.match(
+    chat,
+    /if \(state === "active"\) \{\s*appActive\.current = true;[\s\S]*?if \(!onlineRef\.current\) \{\s*probeReachability\(true\);\s*\}/,
+  );
+  // Text pasted while the stream is still marked down must re-check the
+  // relay at once and keep retrying until it answers, so the send button
+  // cannot stay disabled on a stale offline state. The first probe is fresh
+  // so an older stuck probe cannot hold the send button down.
+  assert.match(chat, /const OFFLINE_DRAFT_PROBE_INTERVAL_MS = 3000;/);
+  assert.match(
+    chat,
+    /useEffect\(\(\) => \{\s*if \(online \|\| locked \|\| !hasDraft\) \{\s*return;\s*\}\s*const probeIfVisible = \(fresh: boolean\) => \{\s*if \(!appActive\.current \|\| !surfaceActiveRef\.current\) \{\s*return;\s*\}\s*probeReachability\(fresh\);\s*\};\s*(?:\/\/[^\n]*\n\s*)*probeIfVisible\(true\);\s*const timer = window\.setInterval\(\s*\(\) => probeIfVisible\(false\),\s*OFFLINE_DRAFT_PROBE_INTERVAL_MS,\s*\);\s*return \(\) => \{\s*window\.clearInterval\(timer\);\s*\};\s*\}, \[online, locked, hasDraft, surfaceActive, probeReachability\]\);/,
+  );
   const normal = slice(
     chat,
     '<div className="composer">',

@@ -1618,7 +1618,7 @@ html.keel-keyboard-open .lock-top {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .settings-value {
@@ -3298,8 +3298,14 @@ button.perm-row:focus-visible {
 }
 
 .msg.me .msg-voice-play,
-.msg.me .msg-voice-time {
+.msg.me .msg-voice-time,
+.msg.me .voice-route {
   color: var(--on-accent);
+}
+
+.msg.me .voice-route[aria-pressed="true"] {
+  color: var(--msg-me-bg);
+  background: var(--on-accent);
 }
 
 .msg.me .msg-voice-bar > span {
@@ -3484,14 +3490,9 @@ html.keel-keyboard-open .composer {
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  border: 1px solid var(--control-border);
+  border: none;
   border-radius: 24px;
   background: var(--input-bg);
-  transition: border-color 0.15s;
-}
-
-.composer-pill:focus-within {
-  border-color: var(--focus-ring);
 }
 
 .composer-pill.disabled {
@@ -3528,8 +3529,8 @@ html.keel-keyboard-open .composer {
 .composer-mic {
   position: relative;
   flex: 0 0 auto;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border: 1px solid var(--control-border);
   border-radius: 999px;
   background: var(--surface);
@@ -3541,6 +3542,8 @@ html.keel-keyboard-open .composer {
 
 .composer-plus {
   margin-bottom: 3px;
+  border-width: 2px;
+  color: var(--text);
 }
 
 .composer-plus::after,
@@ -3554,16 +3557,15 @@ html.keel-keyboard-open .composer {
   inset: 0;
 }
 
-.composer-plus .icon-glyph {
-  font-size: 21px;
-  line-height: 1;
-  font-weight: 400;
-  color: var(--text);
+.composer-plus svg {
+  width: 24px;
+  height: 24px;
+  display: block;
 }
 
 .composer-mic svg {
-  width: 16px;
-  height: 16px;
+  width: 22px;
+  height: 22px;
   display: block;
 }
 
@@ -3583,16 +3585,12 @@ html.keel-keyboard-open .composer {
   pointer-events: none;
 }
 
-.composer-plus.members-only,
-.composer-mic.members-only {
-  opacity: 0.55;
-  border-style: dashed;
+.composer-plus.members-only {
+  border-style: solid;
 }
 
-.composer-pill .composer-mic.members-only {
-  border-radius: 999px;
-  outline: 1px dashed var(--border-control);
-  outline-offset: -4px;
+.composer-mic.members-only {
+  opacity: 0.55;
 }
 
 .composer-plus.disabled.members-only,
@@ -3615,37 +3613,45 @@ html.keel-keyboard-open .composer {
 
 .composer .send {
   flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 20px;
-  font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .send {
+  position: relative;
   flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 20px;
-  font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.send::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+}
+
+.send svg {
+  width: 26px;
+  height: 26px;
+  display: block;
 }
 
 .send.disabled,
 .composer .send.disabled {
   background: var(--surface-2);
   color: var(--text-muted);
-  pointer-events: none;
 }
 
 .composer.recording {
@@ -6284,9 +6290,9 @@ html.scanning .tabbar {
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid var(--border-control);
+  border: none;
   border-radius: 50%;
-  background: var(--surface);
+  background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   touch-action: manipulation;
@@ -6305,8 +6311,8 @@ html.scanning .tabbar {
 }
 
 .voice-route svg {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   display: block;
 }
 
