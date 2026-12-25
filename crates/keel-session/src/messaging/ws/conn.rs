@@ -2,10 +2,15 @@
 //! scripted mock used by the supervisor tests.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
+use std::time::{Duration, Instant};
 
+use futures_util::stream::FuturesUnordered;
+use futures_util::StreamExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Utf8Bytes;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -13,6 +18,12 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use super::super::error::TransportError;
 
 pub type WsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Whole-connect budget (DNS + TCP + TLS + upgrade). Keeps a stalled cellular
+/// path from hanging the supervisor for tens of seconds before it can retry.
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// DNS must not consume the whole budget and starve the TCP attempts.
+const WS_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WsEvent {
@@ -55,13 +66,89 @@ impl WsConnector for TungsteniteConnector {
         url: String,
     ) -> WsFuture<'a, Result<Box<dyn WsConnection>, TransportError>> {
         Box::pin(async move {
-            let (stream, _response) = tokio_tungstenite::connect_async(url)
-                .await
-                .map_err(|_| TransportError::Offline)?;
-            Ok(Box::new(TungsteniteConnection { stream }) as Box<dyn WsConnection>)
+            let started = Instant::now();
+            match tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_ws(url)).await {
+                Ok(Ok(stream)) => {
+                    log_ws_connect("ok", started);
+                    Ok(Box::new(TungsteniteConnection { stream }) as Box<dyn WsConnection>)
+                }
+                Ok(Err(stage)) => {
+                    log_ws_connect(stage, started);
+                    Err(TransportError::Offline)
+                }
+                Err(_) => {
+                    log_ws_connect("timeout", started);
+                    Err(TransportError::Offline)
+                }
+            }
         })
     }
 }
+
+/// Resolves and connects with a bounded budget: the platform resolver may
+/// stall during a network-path change, and racing every resolved address
+/// avoids waiting out a dead family's SYN retries before trying a live one.
+async fn connect_ws(
+    url: String,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, &'static str> {
+    let request = url.into_client_request().map_err(|_| "url")?;
+    let uri = request.uri();
+    let host = uri.host().ok_or("url")?.to_owned();
+    let port = uri
+        .port_u16()
+        .or_else(|| match uri.scheme_str() {
+            Some("wss") => Some(443),
+            Some("ws") => Some(80),
+            _ => None,
+        })
+        .ok_or("url")?;
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(
+        WS_DNS_TIMEOUT,
+        tokio::net::lookup_host((host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| "dns_timeout")?
+    .map_err(|_| "dns")?
+    .collect();
+    if addrs.is_empty() {
+        return Err("dns_empty");
+    }
+    let stream = connect_tcp_any(addrs).await.map_err(|_| "tcp")?;
+    let _ = stream.set_nodelay(true);
+    let (stream, _response) =
+        tokio_tungstenite::client_async_tls_with_config(request, stream, None, None)
+            .await
+            .map_err(|_| "handshake")?;
+    Ok(stream)
+}
+
+async fn connect_tcp_any(addrs: Vec<SocketAddr>) -> std::io::Result<TcpStream> {
+    let mut attempts = FuturesUnordered::new();
+    for addr in addrs {
+        attempts.push(async move { TcpStream::connect(addr).await });
+    }
+    let mut last_error = None;
+    while let Some(result) = attempts.next().await {
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no resolved addresses")
+    }))
+}
+
+#[cfg(debug_assertions)]
+fn log_ws_connect(stage: &str, started: Instant) {
+    keel_core::log::write(format_args!(
+        "[keel-net-diag] ws connect: stage={stage} elapsed_ms={}",
+        started.elapsed().as_millis()
+    ));
+}
+
+#[cfg(not(debug_assertions))]
+fn log_ws_connect(_stage: &str, _started: Instant) {}
 
 struct TungsteniteConnection {
     stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
@@ -306,5 +393,32 @@ mod mock {
                     .ok_or(TransportError::Offline)
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn connect_tcp_any_uses_whichever_address_answers_first() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let good = listener.local_addr().expect("addr");
+        let dead: SocketAddr = "203.0.113.1:9".parse().expect("test-net addr");
+        let stream = tokio::time::timeout(
+            Duration::from_secs(2),
+            connect_tcp_any(vec![dead, good]),
+        )
+        .await
+        .expect("the live address must win without waiting on the dead one")
+        .expect("connect");
+        assert_eq!(stream.peer_addr().expect("peer"), good);
+    }
+
+    #[tokio::test]
+    async fn connect_tcp_any_fails_when_no_address_resolved() {
+        assert!(connect_tcp_any(Vec::new()).await.is_err());
     }
 }

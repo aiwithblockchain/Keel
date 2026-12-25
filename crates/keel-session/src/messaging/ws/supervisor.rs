@@ -341,7 +341,19 @@ impl MessagingService {
             // cannot fix it.
             Err(_) => return (SessionEnd::Stop(WS_CLOSE_INTERNAL), false),
         };
-        let mut connection = match connector.connect(url).await {
+        let connect = connector.connect(url);
+        tokio::pin!(connect);
+        let connected = tokio::select! {
+            biased;
+            _ = shutdown.changed() => {
+                keel_core::log::write(format_args!(
+                    "keel-messaging: ws connect cancelled by stop"
+                ));
+                return (SessionEnd::Stop(WS_CLOSE_NORMAL), false);
+            }
+            result = &mut connect => result,
+        };
+        let mut connection = match connected {
             Ok(connection) => connection,
             Err(error) => {
                 keel_core::log::write(format_args!(
@@ -1239,6 +1251,14 @@ mod tests {
     }
 
     fn harness(name: &str, network: bool) -> Harness {
+        harness_with_connector(name, network, None)
+    }
+
+    fn harness_with_connector(
+        name: &str,
+        network: bool,
+        connector: Option<Arc<dyn super::super::conn::WsConnector>>,
+    ) -> Harness {
         let dir = TestDir::new(name);
         let vault = Arc::new(VaultSession::new(
             FileStore::new(dir.path().join("keystore.v1")),
@@ -1281,7 +1301,9 @@ mod tests {
             Arc::clone(&events) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service")
-        .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>);
+        .with_ws_connector(connector.unwrap_or_else(|| {
+            Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>
+        }));
         Harness {
             vault,
             service,
@@ -4386,5 +4408,38 @@ mod tests {
             let _ = shutdown.send(true);
         };
         tokio::join!(run, driver);
+    }
+
+    struct HangingConnector;
+
+    impl super::super::conn::WsConnector for HangingConnector {
+        fn connect<'a>(
+            &'a self,
+            _url: String,
+        ) -> super::super::conn::WsFuture<
+            'a,
+            Result<Box<dyn super::super::conn::WsConnection>, TransportError>,
+        > {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_an_in_flight_ws_connect() {
+        let harness =
+            harness_with_connector("connect-cancel", true, Some(Arc::new(HangingConnector)));
+        login(&harness).await;
+
+        let (stop, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        tokio::pin!(run);
+        tokio::select! {
+            _ = &mut run => panic!("supervisor should still be waiting on connect"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), &mut run)
+            .await
+            .expect("stop must interrupt an in-flight connect");
     }
 }

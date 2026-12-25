@@ -950,6 +950,7 @@ impl MessagingEventSink for TauriMessagingSink {
 /// The running WS supervisor for the current messaging generation.
 struct MessagingWs {
     shutdown: watch::Sender<bool>,
+    wake: watch::Sender<u64>,
     /// Detached on stop; the task exits once it observes `shutdown == true`.
     _task: tauri::async_runtime::JoinHandle<()>,
 }
@@ -4598,6 +4599,7 @@ impl CoreInner {
                 Ok(_) => {
                     self.set_app_active(true);
                     emit_active();
+                    self.wake_messaging_ws();
                     self.settle_foreground_hold(Some(hold_id), true);
                 }
                 Err(error) => {
@@ -4739,6 +4741,9 @@ impl CoreInner {
                     // A hard lock already stopped the supervisor and closed the
                     // gate; only an unlocked vault reconnects.
                     self.resume_messaging_if_unlocked();
+                    // If a supervisor survived in its reconnect backoff, cut
+                    // the wait short now that the app is in front again.
+                    self.wake_messaging_ws();
                 }
                 // Periodic cache cleanup keeps its main path on resume; the
                 // startup pass already ran once for this process.
@@ -5313,10 +5318,13 @@ impl CoreInner {
             return;
         }
         let (shutdown, receiver) = watch::channel(false);
+        let (wake, wake_receiver) = watch::channel(0u64);
         let mine = shutdown.clone();
         let inner = Arc::downgrade(self);
         let task = tauri::async_runtime::spawn(async move {
-            service.run_websocket(receiver).await;
+            service
+                .run_websocket_with_wake(receiver, wake_receiver)
+                .await;
             // Terminal close codes end the loop on their own; release the
             // slot so the next Home visit can reconnect.
             if let Some(inner) = inner.upgrade() {
@@ -5331,8 +5339,28 @@ impl CoreInner {
         });
         *slot = Some(MessagingWs {
             shutdown,
+            wake,
             _task: task,
         });
+    }
+
+    /// Interrupts the supervisor's reconnect backoff after a foreground edge.
+    /// Guarded so a lock, closed network gate or terminal invalidation never
+    /// wakes a dead session.
+    fn wake_messaging_ws(&self) {
+        if self.session_invalidation_active() || !self.is_unlocked() {
+            return;
+        }
+        let Ok(session) = self.session() else {
+            return;
+        };
+        if !session.network_enabled() {
+            return;
+        }
+        self.reset_cached_messaging_connections();
+        if let Some(ws) = lock(&self.ws).as_ref() {
+            ws.wake.send_modify(|value| *value = value.wrapping_add(1));
+        }
     }
 
     /// Signals the supervisor to stop and lets it exit on its own; never blocks
@@ -8410,8 +8438,10 @@ mod tests {
     #[tokio::test]
     async fn a_running_supervisor_slot_blocks_a_restart_and_a_finished_one_does_not() {
         let (shutdown, _receiver) = watch::channel(false);
+        let (wake, _wake_receiver) = watch::channel(0u64);
         let live = MessagingWs {
             shutdown,
+            wake,
             _task: tauri::async_runtime::spawn(std::future::pending::<()>()),
         };
         assert!(
@@ -8422,8 +8452,10 @@ mod tests {
         live._task.abort();
 
         let (shutdown, _receiver) = watch::channel(false);
+        let (wake, _wake_receiver) = watch::channel(0u64);
         let done = MessagingWs {
             shutdown,
+            wake,
             _task: tauri::async_runtime::spawn(async {}),
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
