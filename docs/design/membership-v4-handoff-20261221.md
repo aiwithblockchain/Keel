@@ -9,6 +9,8 @@
 > - 评审记录（已定稿）：[membership-free-review-20261221.md](membership-free-review-20261221.md)
 >
 > **实现状态提示**：主 PM 已协调共享 UI 同批实现；如在实现仓库看到工作区已有未提交的对应改动，请按本清单逐项核对、补测试并交评审，不改变本清单的验收口径。
+>
+> **2026-12-25 后续修订（待生效卡底部提示行）**：年度→季度降级待生效卡底部原禁用按钮「切换待生效 / Change pending」改为纯提示行 `<p className="change-hint">{t.pendingPlanChangeHint}</p>`（zh-Hans：`无需再次操作，到期后自动生效。`；en：`No further action needed — applies automatically when the current term ends.`；12px/1.5/500 `--text-muted`，无边框/底色/最小高度/图标，不可聚焦、不设 `disabled`/`role`/`tabIndex`/`aria-live`）；保留「已请求变更方案 / Plan change requested」标题、「待生效 / Pending」徽标与 `pendingPlanChangeText` 正文结构；退役 `pendingPlanChangeButton`。**同批伴随 Nova 修复**：UI 本地 `pendingPlanChange` fallback marker 退役（旧 `keel.membership.pendingPlanChange:*` 键仅清理不读取、不阻断购买），待生效仅由服务端 `pendingProductId` 驱动；不改订阅状态机/服务端/IPC/契约。完整规格见 [membership-hifi-20261220.md](membership-hifi-20261220.md) §3.6.2 与 §9.3。
 
 ---
 

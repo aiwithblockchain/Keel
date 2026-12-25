@@ -17,15 +17,14 @@ import {
 import {
   MEMBERSHIP_CONFIRM_POLL_DELAYS_MS,
   MEMBERSHIP_PRE_GATE_REFRESH_TIMEOUT_MS,
+  MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS,
+  clearPendingPlanChange,
   createMembershipStore,
   pollMembershipStatus,
   readAwaitingApproval,
   readLastErrorAck,
-  readPendingPlanChange,
-  reconcilePendingPlanChange,
   refreshMembership,
   writeAwaitingApproval,
-  writePendingPlanChange,
   type MembershipStorage,
 } from "../src/membershipState.ts";
 import {
@@ -113,8 +112,10 @@ function makeHarness(input: {
   pending?: () => Promise<PendingMembershipSummary>;
   storage?: MembershipStorage;
   clock?: number;
+  now?: () => number;
 }) {
   const clock = { value: input.clock ?? now };
+  const nowFn = input.now ?? (() => clock.value);
   const storage = input.storage ?? memoryStorage();
   const calls = {
     token: 0,
@@ -186,7 +187,7 @@ function makeHarness(input: {
     core,
     platform,
     storage,
-    now: () => clock.value,
+    now: nowFn,
   });
   controller.start();
   controller.syncSession({ loggedIn: true, address: "kl1accounta" });
@@ -196,6 +197,7 @@ function makeHarness(input: {
     storage,
     calls,
     clock,
+    now: nowFn,
     core,
     platform,
     appState,
@@ -622,7 +624,7 @@ test("same-plan, pending-target, unmanaged source and double-click guards never 
   t.mock.timers.reset();
 });
 
-test("switch POST success with old active creates local pendingPlanChange; target tier clears it", async (t) => {
+test("switch POST success with old active stays CONFIRMING without local pending; target clears it", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   let current = activeStatus({ tier: "annual" });
   const harness = makeHarness({
@@ -633,24 +635,538 @@ test("switch POST success with old active creates local pendingPlanChange; targe
   await flush();
   const outcome = await harness.controller.purchase("quarterly");
   assert.equal(outcome?.result, "purchased");
-  assert.equal(harness.store.operation, null);
-  assert.equal(harness.store.pendingPlanChange?.targetTier, "quarterly");
-  assert.equal(harness.store.pendingPlanChange?.targetProductId, MEMBERSHIP_PRODUCT_IDS.quarterly);
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  assert.equal(harness.store.operation?.kind, "switch");
+  assert.equal(harness.store.operation?.targetPlan, "quarterly");
+  assert.equal(harness.store.operation?.confirmingAt, now);
+  assert.equal(harness.controller.isPolling(), true);
   assert.equal(harness.store.banner, null, "no success banner for plan change");
-  const stored = readPendingPlanChange(
-    harness.storage as MembershipStorage,
-    "kl1accounta",
-    now,
+  assert.equal(
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
+    null,
+    "no local pendingPlanChange marker is written",
   );
-  assert.equal(stored?.targetTier, "quarterly");
   current = activeStatus({ tier: "quarterly", productId: MEMBERSHIP_PRODUCT_IDS.quarterly });
   harness.store.apply(current, harness.clock.value);
   await flush();
-  assert.equal(harness.store.pendingPlanChange, null);
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.banner, null);
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("unconfirmed switch times out on a real 60s timer, settles to authoritative PLUS and allows retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.timers.setTime(now);
+  const current = activeStatus({ tier: "annual" });
+  const harness = makeHarness({
+    status: async () => current,
+    submit: async () => activeStatus({ tier: "annual" }),
+    now: () => Date.now(),
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  const outcome = await harness.controller.purchase("quarterly");
+  assert.equal(outcome?.result, "purchased");
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  assert.equal(harness.store.operation?.confirmingAt, now);
+
+  t.mock.timers.tick(MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS - 1);
+  await flush();
+  await flush();
   assert.equal(
-    readPendingPlanChange(harness.storage as MembershipStorage, "kl1accounta", now),
-    null,
+    harness.store.operation?.phase,
+    "CONFIRMING",
+    "old PLUS remains confirming until the real 60s deadline",
   );
+  assert.equal(
+    harness.store.operation?.confirmingAt,
+    now,
+    "quick polls never reset the first confirmingAt",
+  );
+  assert.equal(harness.controller.isPolling(), true);
+
+  t.mock.timers.tick(1);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.getSnapshot()?.status.tier, "annual");
+  assert.equal(membershipTopState(harness.store, Date.now()), "PLUS");
+  assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+  assert.equal(harness.store.error?.scope, "purchase");
+  assert.equal(
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
+    null,
+    "timeout never fabricates a local pending marker",
+  );
+
+  const retry = await harness.controller.purchase("quarterly");
+  assert.equal(retry?.result, "purchased");
+  assert.equal(harness.calls.purchase.length, 2);
+  assert.notEqual(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), true);
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("Ask-to-Buy switch approval starts the 60s timeout from confirmingAt, not old startedAt", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.timers.setTime(now);
+  const harness = makeHarness({
+    status: async () => activeStatus({ tier: "annual" }),
+    adapter: {
+      purchase: async () => ({ result: "pending" }),
+    },
+    now: () => Date.now(),
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  await harness.controller.purchase("quarterly");
+  assert.equal(harness.store.operation?.phase, "AWAITING_APPROVAL");
+  assert.equal(harness.store.operation?.kind, "switch");
+  assert.equal(harness.store.operation?.startedAt, now);
+  // Ask-to-Buy waits longer than the confirmation timeout before approval.
+  t.mock.timers.tick(120_000);
+  await flush();
+  assert.equal(harness.store.operation?.phase, "AWAITING_APPROVAL");
+
+  harness.controller.handleDrainOutcome({
+    submitted: 1,
+    pendingConfirmation: true,
+    status: null,
+  });
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  assert.equal(
+    harness.store.operation?.confirmingAt,
+    now + 120_000,
+    "approval enters CONFIRMING at the approval time",
+  );
+  assert.equal(
+    harness.store.error?.code,
+    undefined,
+    "old startedAt must not settle immediately",
+  );
+  assert.equal(
+    harness.store.operation?.confirmingAt,
+    now + 120_000,
+    "post-approval reconcile does not reset confirmingAt",
+  );
+
+  t.mock.timers.tick(MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS - 1);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  t.mock.timers.tick(1);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("Ask-to-Buy approval with submitted old PLUS starts timeout from confirmingAt", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.timers.setTime(now);
+  const harness = makeHarness({
+    status: async () => activeStatus({ tier: "annual" }),
+    adapter: {
+      purchase: async () => ({ result: "pending" }),
+    },
+    now: () => Date.now(),
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  await harness.controller.purchase("quarterly");
+  assert.equal(harness.store.operation?.phase, "AWAITING_APPROVAL");
+  t.mock.timers.tick(120_000);
+  await flush();
+
+  harness.controller.handleDrainOutcome({
+    submitted: 1,
+    pendingConfirmation: false,
+    status: activeStatus({ tier: "annual" }),
+  });
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  assert.equal(harness.store.operation?.confirmingAt, now + 120_000);
+  assert.equal(
+    harness.store.error?.code,
+    undefined,
+    "old PLUS submitted after approval does not settle immediately",
+  );
+  t.mock.timers.tick(MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS - 1);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  t.mock.timers.tick(1);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("shell switch hydrated on a non-active snapshot records confirmingAt and times out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.timers.setTime(now);
+  const summary: PendingMembershipSummary = {
+    pending: true,
+    count: 1,
+    kind: "switch",
+    productId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+    fromEntitlement: "plus",
+    startedAt: now - 120_000,
+  };
+  const harness = makeHarness({
+    status: async () => freeStatus(),
+    pending: async () => summary,
+    now: () => Date.now(),
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  assert.equal(harness.store.operation?.kind, "switch");
+  assert.equal(
+    harness.store.operation?.confirmingAt,
+    now,
+    "non-active shell hydration starts a fresh confirmingAt window",
+  );
+  t.mock.timers.tick(MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS - 1);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  t.mock.timers.tick(1);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+  assert.equal(membershipTopState(harness.store, Date.now()), "FREE");
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("switch confirming still times out on the 60s timer when PLUS becomes inactive", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.timers.setTime(now);
+  let current = activeStatus({ tier: "annual" });
+  const harness = makeHarness({
+    status: async () => current,
+    submit: async () => activeStatus({ tier: "annual" }),
+    now: () => Date.now(),
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  await harness.controller.purchase("quarterly");
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+
+  current = freeStatus();
+  harness.store.apply(current, Date.now());
+  await flush();
+  assert.equal(membershipTopState(harness.store, Date.now()), "PROCESSING");
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+
+  t.mock.timers.tick(MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS - 1);
+  await flush();
+  await flush();
+  assert.equal(
+    harness.store.operation?.phase,
+    "CONFIRMING",
+    "non-active snapshot does not skip or prematurely settle the timeout",
+  );
+  t.mock.timers.tick(1);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+  assert.equal(harness.store.error?.scope, "purchase");
+  assert.equal(membershipTopState(harness.store, Date.now()), "FREE");
+  const retry = await harness.controller.purchase("quarterly");
+  assert.equal(retry?.result, "purchased");
+  assert.equal(harness.calls.purchase.length, 2, "retry is not blocked after timeout");
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("timed-out shell pending summary stays settled until summary changes or retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.timers.setTime(now);
+  let summary: PendingMembershipSummary = {
+    pending: true,
+    count: 1,
+    kind: "switch",
+    productId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+    fromEntitlement: "plus",
+    startedAt: now - 1_000,
+  };
+  const harness = makeHarness({
+    status: async () => activeStatus({ tier: "annual" }),
+    pending: async () => summary,
+    now: () => Date.now(),
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  assert.equal(harness.store.operation?.origin, "shell");
+
+  t.mock.timers.tick(MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+  // Subsequent refresh/reconcile with the same pending summary stays settled.
+  await harness.controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+
+  // Same summary via handlePendingEvent also stays settled (no new 60s window).
+  harness.controller.handlePendingEvent();
+  await flush();
+  await flush();
+  await flush();
+  const afterSameEvent = (
+    harness.store as unknown as {
+      operation: { phase?: string; origin?: string } | null;
+    }
+  ).operation;
+  assert.equal(afterSameEvent, null);
+  assert.equal(harness.controller.isPolling(), false);
+  assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+
+  // A changed summary key can hydrate a fresh confirmation window.
+  summary = { ...summary, startedAt: now + 1 };
+  harness.controller.handlePendingEvent();
+  await flush();
+  await flush();
+  await flush();
+  const rehydrated = (
+    harness.store as unknown as {
+      operation: { phase?: string; origin?: string } | null;
+    }
+  ).operation;
+  assert.equal(rehydrated?.phase, "CONFIRMING");
+  assert.equal(rehydrated?.origin, "shell");
+  assert.equal(harness.controller.isPolling(), true);
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("switch confirming at 59_999/60_000/60_001ms completes on target tier without timeout error", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const offsets = [
+    MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS - 1,
+    MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS,
+    MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS + 1,
+  ];
+  for (const [index, offset] of offsets.entries()) {
+    const base = now + index * 200_000;
+    t.mock.timers.setTime(base);
+    let current = activeStatus({ tier: "annual" });
+    const harness = makeHarness({
+      status: async () => current,
+      submit: async () => activeStatus({ tier: "annual" }),
+      now: () => Date.now(),
+    });
+    await harness.controller.refreshNow();
+    await flush();
+    await harness.controller.purchase("quarterly");
+    assert.equal(harness.store.operation?.phase, "CONFIRMING");
+    t.mock.timers.setTime(base + offset);
+    current = activeStatus({
+      tier: "quarterly",
+      productId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+    });
+    harness.store.apply(current, Date.now());
+    await flush();
+    await flush();
+    assert.equal(harness.store.operation, null, `offset ${offset}`);
+    assert.equal(harness.controller.isPolling(), false, `offset ${offset}`);
+    assert.equal(harness.store.error?.code, undefined, `offset ${offset}`);
+    assert.equal(harness.store.getSnapshot()?.status.tier, "quarterly");
+    assert.equal(membershipTopState(harness.store, Date.now()), "PLUS");
+    t.mock.timers.tick(0);
+    await flush();
+    await flush();
+    assert.equal(
+      harness.store.error?.code,
+      undefined,
+      `offset ${offset} stale timer must not set failure`,
+    );
+    harness.controller.stop();
+  }
+  t.mock.timers.reset();
+});
+
+test("switch confirming at 59_999/60_000/60_001ms completes on server pending without error", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const offsets = [
+    MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS - 1,
+    MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS,
+    MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS + 1,
+  ];
+  for (const [index, offset] of offsets.entries()) {
+    const base = now + index * 200_000;
+    t.mock.timers.setTime(base);
+    let current = activeStatus({ tier: "annual" });
+    const harness = makeHarness({
+      status: async () => current,
+      submit: async () => activeStatus({ tier: "annual" }),
+      now: () => Date.now(),
+    });
+    await harness.controller.refreshNow();
+    await flush();
+    await harness.controller.purchase("quarterly");
+    assert.equal(harness.store.operation?.phase, "CONFIRMING");
+    t.mock.timers.setTime(base + offset);
+    current = activeStatus({
+      tier: "annual",
+      pendingProductId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+    });
+    harness.store.apply(current, Date.now());
+    await flush();
+    await flush();
+    assert.equal(harness.store.operation, null, `offset ${offset}`);
+    assert.equal(harness.controller.isPolling(), false, `offset ${offset}`);
+    assert.equal(harness.store.error?.code, undefined, `offset ${offset}`);
+    assert.equal(
+      harness.store.getSnapshot()?.status.pendingProductId,
+      MEMBERSHIP_PRODUCT_IDS.quarterly,
+    );
+    assert.equal(membershipTopState(harness.store, Date.now()), "PLUS");
+    t.mock.timers.tick(0);
+    await flush();
+    await flush();
+    assert.equal(
+      harness.store.error?.code,
+      undefined,
+      `offset ${offset} stale timer must not set failure`,
+    );
+    harness.controller.stop();
+  }
+  t.mock.timers.reset();
+});
+
+test("refresh started at 47s resolving after 60s with target or pending clears timeout error", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  for (const [index, outcomeKind] of (["target", "pending"] as const).entries()) {
+    const base = now + index * 300_000;
+    t.mock.timers.setTime(base);
+    let deferredEnabled = false;
+    let resolveDeferred: ((status: MembershipStatus) => void) | undefined;
+    const deferred = new Promise<MembershipStatus>((resolve) => {
+      resolveDeferred = resolve;
+    });
+    const harness = makeHarness({
+      status: async () =>
+        deferredEnabled ? deferred : activeStatus({ tier: "annual" }),
+      submit: async () => activeStatus({ tier: "annual" }),
+      now: () => Date.now(),
+    });
+    await harness.controller.refreshNow();
+    await flush();
+    await harness.controller.purchase("quarterly");
+    assert.equal(harness.store.operation?.phase, "CONFIRMING");
+    t.mock.timers.tick(47_000);
+    await flush();
+    await flush();
+    deferredEnabled = true;
+    const refresh = harness.controller.refreshNow();
+    t.mock.timers.tick(13_000);
+    await flush();
+    await flush();
+    assert.equal(harness.store.operation, null);
+    assert.equal(harness.store.error?.code, "PURCHASE_FAILED");
+
+    t.mock.timers.setTime(base + MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS + 1);
+    resolveDeferred?.(
+      outcomeKind === "target"
+        ? activeStatus({
+            tier: "quarterly",
+            productId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+          })
+        : activeStatus({
+            tier: "annual",
+            pendingProductId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+          }),
+    );
+    await refresh;
+    await flush();
+    await flush();
+    assert.equal(harness.store.error?.code, undefined, outcomeKind);
+    assert.equal(harness.store.operation, null, outcomeKind);
+    assert.equal(harness.controller.isPolling(), false, outcomeKind);
+    assert.equal(membershipTopState(harness.store, Date.now()), "PLUS");
+    if (outcomeKind === "pending") {
+      assert.equal(
+        harness.store.getSnapshot()?.status.pendingProductId,
+        MEMBERSHIP_PRODUCT_IDS.quarterly,
+      );
+    } else {
+      assert.equal(harness.store.getSnapshot()?.status.tier, "quarterly");
+    }
+    harness.controller.stop();
+  }
+  t.mock.timers.reset();
+});
+
+test("user retry after shell pending timeout starts a local switch despite same summary", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.timers.setTime(now);
+  const summary: PendingMembershipSummary = {
+    pending: true,
+    count: 1,
+    kind: "switch",
+    productId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+    fromEntitlement: "plus",
+    startedAt: now - 1_000,
+  };
+  const harness = makeHarness({
+    status: async () => activeStatus({ tier: "annual" }),
+    submit: async () => activeStatus({ tier: "annual" }),
+    pending: async () => summary,
+    now: () => Date.now(),
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation?.phase, "CONFIRMING");
+  t.mock.timers.tick(MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS);
+  await flush();
+  await flush();
+  assert.equal(harness.store.operation, null);
+
+  const retry = await harness.controller.purchase("quarterly");
+  assert.equal(retry?.result, "purchased");
+  assert.equal(harness.calls.purchase.length, 1);
+  const retried = (
+    harness.store as unknown as {
+      operation: {
+        origin?: string;
+        phase?: string;
+        confirmingAt?: number;
+      } | null;
+    }
+  ).operation;
+  assert.equal(retried?.origin, "local");
+  assert.equal(retried?.phase, "CONFIRMING");
+  assert.equal(retried?.confirmingAt, now + 60_000);
+  assert.equal(harness.controller.isPolling(), true);
   harness.controller.stop();
   t.mock.timers.reset();
 });
@@ -671,7 +1187,6 @@ test("switch POST success with server pendingProductId completes without local m
   const outcome = await harness.controller.purchase("quarterly");
   assert.equal(outcome?.result, "purchased");
   assert.equal(harness.store.operation, null);
-  assert.equal(harness.store.pendingPlanChange, null);
   assert.equal(harness.store.banner, null);
   harness.controller.stop();
   t.mock.timers.reset();
@@ -807,10 +1322,10 @@ test("switching account clears store operation and old address markers, not stor
   });
   await harness.controller.refreshNow();
   await flush();
-  writePendingPlanChange(harness.storage, "kl1accounta", {
-    targetTier: "quarterly",
-    requestedAt: now,
-  });
+  harness.storage.setItem(
+    "keel.membership.pendingPlanChange:kl1accounta",
+    JSON.stringify({ targetTier: "quarterly", requestedAt: now }),
+  );
   writeAwaitingApproval(harness.storage, "kl1accounta", {
     fromEntitlement: "free",
     startedAt: now,
@@ -818,10 +1333,9 @@ test("switching account clears store operation and old address markers, not stor
   harness.controller.syncSession({ loggedIn: true, address: "kl1accountb" });
   await flush();
   assert.equal(harness.store.address, "kl1accountb");
-  assert.equal(harness.store.pendingPlanChange, null);
   assert.equal(harness.store.getSnapshot(), null);
   assert.equal(
-    readPendingPlanChange(harness.storage, "kl1accounta", now),
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
     null,
   );
   assert.equal(readAwaitingApproval(harness.storage, "kl1accounta", now), null);
@@ -829,105 +1343,73 @@ test("switching account clears store operation and old address markers, not stor
   t.mock.timers.reset();
 });
 
-test("pendingPlanChange storage is address-isolated, TTL-bound and reconciled by server state", () => {
+test("legacy pendingPlanChange storage is cleared, address-scoped and never blocks purchases", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const storage = memoryStorage();
-  writePendingPlanChange(storage, "kl1a", {
-    targetTier: "quarterly",
-    targetProductId: MEMBERSHIP_PRODUCT_IDS.quarterly,
-    requestedAt: now,
-  });
-  writePendingPlanChange(storage, "kl1b", {
-    targetTier: "annual",
-    requestedAt: now,
-  });
-  assert.equal(
-    readPendingPlanChange(storage, "kl1a", now + DAY)?.targetTier,
-    "quarterly",
+  storage.setItem(
+    "keel.membership.pendingPlanChange:kl1a",
+    JSON.stringify({ targetTier: "quarterly", requestedAt: now }),
   );
-  assert.equal(
-    readPendingPlanChange(storage, "kl1b", now + DAY)?.targetTier,
-    "annual",
+  storage.setItem(
+    "keel.membership.pendingPlanChange:kl1b",
+    JSON.stringify({ targetTier: "annual", requestedAt: now }),
   );
-  const future = { current: true };
-  void future;
-  assert.equal(
-    readPendingPlanChange(storage, "kl1a", now + 24 * HOUR + 1),
-    null,
-    "24h TTL removes expired markers",
-  );
-  assert.equal(
-    storage.getItem("keel.membership.pendingPlanChange:kl1a"),
-    null,
-  );
+  clearPendingPlanChange(storage, "kl1a");
+  assert.equal(storage.getItem("keel.membership.pendingPlanChange:kl1a"), null);
+  assert.notEqual(storage.getItem("keel.membership.pendingPlanChange:kl1b"), null);
 
-  const marker = {
-    targetTier: "quarterly" as const,
-    targetProductId: MEMBERSHIP_PRODUCT_IDS.quarterly,
-    requestedAt: now,
-  };
-  const base = activeStatus({ tier: "annual" });
-  assert.ok(reconcilePendingPlanChange(marker, base, now + HOUR));
+  storage.setItem(
+    "keel.membership.pendingPlanChange:kl1accounta",
+    JSON.stringify({
+      targetTier: "quarterly",
+      targetProductId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+      requestedAt: now - HOUR,
+    }),
+  );
+  const harness = makeHarness({
+    status: async () => activeStatus({ tier: "annual" }),
+    submit: async () => activeStatus({ tier: "annual" }),
+    storage,
+  });
+  await harness.controller.refreshNow();
+  await flush();
   assert.equal(
-    reconcilePendingPlanChange(
-      marker,
-      activeStatus({ tier: "quarterly", productId: MEMBERSHIP_PRODUCT_IDS.quarterly }),
-      now + HOUR,
-    ),
+    storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
     null,
+    "legacy marker is cleared on session/reconcile",
   );
-  assert.equal(
-    reconcilePendingPlanChange(
-      marker,
-      activeStatus({ pendingProductId: MEMBERSHIP_PRODUCT_IDS.quarterly }),
-      now + HOUR,
-    ),
-    null,
-  );
-  assert.equal(
-    reconcilePendingPlanChange(
-      marker,
-      activeStatus({ autoRenew: false }),
-      now + HOUR,
-    ),
-    null,
-  );
-  assert.equal(
-    reconcilePendingPlanChange(marker, freeStatus(), now + HOUR),
-    null,
-  );
-  assert.equal(
-    reconcilePendingPlanChange(
-      marker,
-      activeStatus({ tier: "mystery", productId: MEMBERSHIP_PRODUCT_IDS.annual }),
-      now + HOUR,
-    ),
-    null,
-  );
-  assert.equal(
-    reconcilePendingPlanChange(marker, base, now + 24 * HOUR + 1),
-    null,
-  );
-
-  // Reverse direction uses the same marker shape/TTL.
-  const reverse = {
-    targetTier: "annual" as const,
-    targetProductId: MEMBERSHIP_PRODUCT_IDS.annual,
-    requestedAt: now,
-  };
-  assert.ok(
-    reconcilePendingPlanChange(
-      reverse,
-      activeStatus({ tier: "quarterly", productId: MEMBERSHIP_PRODUCT_IDS.quarterly }),
-      now + HOUR,
-    ),
-  );
+  assert.equal(membershipTopState(harness.store, harness.clock.value), "PLUS");
+  assert.equal(harness.store.operation, null);
+  const outcome = await harness.controller.purchase("quarterly");
+  assert.equal(outcome?.result, "purchased");
+  assert.equal(harness.calls.purchase.length, 1, "legacy marker never blocks retry");
+  harness.controller.stop();
+  t.mock.timers.reset();
 });
 
-test("pending plan change text template covers both directions in en and zh", () => {
+test("pending plan change copy and hint cover both directions in en and zh", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   const dateEn = formatMembershipDateWithZone(now, en, "Asia/Shanghai");
   const dateZh = formatMembershipDateWithZone(now, zh, "Asia/Shanghai");
+  assert.equal(
+    en.pendingPlanChangeHint,
+    "No further action needed — applies automatically when the current term ends.",
+  );
+  assert.equal(
+    zh.pendingPlanChangeHint,
+    "无需再次操作，到期后自动生效。",
+  );
+  assert.equal(
+    "pendingPlanChangeButton" in en,
+    false,
+    "retired pending button copy is removed",
+  );
+  assert.equal(
+    "pendingPlanChangeButton" in zh,
+    false,
+    "retired pending button copy is removed",
+  );
   assert.equal(
     en.pendingPlanChangeText("Annual", dateEn, "Quarterly"),
     `After the current Annual term ends (${dateEn}), your plan switches to Quarterly. Annual access stays active until then; manage or cancel in the App Store.`,
@@ -1484,22 +1966,29 @@ test("confirmation polling follows 0/2/5s delays and pauses on background and lo
   t.mock.timers.reset();
 });
 
-test("cold-start local markers hydrate pendingPlanChange and awaiting approval per address", async (t) => {
+test("cold-start ignores legacy pendingPlanChange markers and hydrates awaiting approval per address", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const storage = memoryStorage();
-  writePendingPlanChange(storage, "kl1accounta", {
-    targetTier: "quarterly",
-    targetProductId: MEMBERSHIP_PRODUCT_IDS.quarterly,
-    requestedAt: now - 1_000,
-  });
+  storage.setItem(
+    "keel.membership.pendingPlanChange:kl1accounta",
+    JSON.stringify({
+      targetTier: "quarterly",
+      targetProductId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+      requestedAt: now - 1_000,
+    }),
+  );
   const plan = makeHarness({
     status: async () => activeStatus({ tier: "annual" }),
     storage,
   });
   await plan.controller.refreshNow();
   await flush();
-  assert.equal(plan.store.pendingPlanChange?.targetTier, "quarterly");
+  assert.equal(plan.store.operation, null);
   assert.equal(membershipTopState(plan.store, plan.clock.value), "PLUS");
+  assert.equal(
+    storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
+    null,
+  );
   plan.controller.stop();
 
   const awaitingStorage = memoryStorage();
@@ -1726,7 +2215,6 @@ test("switch POST completion wins over a quick-poll GET that started after it wi
     "POST target status is not dropped behind the stale quick-poll GET",
   );
   assert.equal(harness.store.operation, null);
-  assert.equal(harness.store.pendingPlanChange, null);
   assert.equal(harness.store.banner, null);
   harness.controller.stop();
   t.mock.timers.reset();
@@ -2271,7 +2759,10 @@ test("switch CONFIRMING with server pendingProductId target completes without ba
   assert.equal(harness.store.operation, null);
   assert.equal(harness.controller.isPolling(), false);
   assert.equal(harness.store.banner, null);
-  assert.equal(harness.store.pendingPlanChange, null);
+  assert.equal(
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
+    null,
+  );
   harness.controller.stop();
   t.mock.timers.reset();
 });
@@ -2421,7 +2912,10 @@ test("handleDrainOutcome keeps automatic 400/409 errors silent and preserves suc
   assert.equal(membershipTopState(plus.store, plus.clock.value), "PLUS");
   assert.equal(plus.store.getSnapshot()?.status.tier, "annual");
   assert.equal(plus.store.banner, null);
-  assert.equal(plus.store.pendingPlanChange, null);
+  assert.equal(
+    plus.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
+    null,
+  );
   assert.equal(
     readLastErrorAck(plus.storage as MembershipStorage, "kl1accounta"),
     null,
@@ -2430,7 +2924,7 @@ test("handleDrainOutcome keeps automatic 400/409 errors silent and preserves suc
   t.mock.timers.reset();
 });
 
-test("shell replay permanent failure clears pending without fabricating a pendingPlanChange marker (FREE)", async (t) => {
+test("shell replay permanent failure clears pending without fabricating a local marker (FREE)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   let summary: PendingMembershipSummary = {
     pending: true,
@@ -2465,7 +2959,10 @@ test("shell replay permanent failure clears pending without fabricating a pendin
     membershipErrorStrings(harness.store.error?.code, "en"),
     MEMBERSHIP_STRINGS.en.errorValidation,
   );
-  assert.equal(harness.store.pendingPlanChange, null);
+  assert.equal(
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
+    null,
+  );
   assert.equal(
     readLastErrorAck(harness.storage as MembershipStorage, "kl1accounta"),
     "INVALID_INPUT",
@@ -2509,11 +3006,10 @@ test("shell replay permanent failure on PLUS switch keeps old PLUS, shows 409 an
   assert.equal(harness.store.getSnapshot()?.status.tier, "annual");
   assert.equal(harness.store.error?.code, "MEMBERSHIP_CONFLICT");
   assert.equal(harness.store.error?.scope, "purchase");
-  assert.equal(harness.store.pendingPlanChange, null);
   assert.equal(
-    readPendingPlanChange(harness.storage as MembershipStorage, "kl1accounta", now),
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
     null,
-    "no fake local pendingPlanChange marker after cleared shell pending",
+    "no fake local pending marker after cleared shell pending",
   );
   assert.equal(
     readLastErrorAck(harness.storage as MembershipStorage, "kl1accounta"),
@@ -2548,9 +3044,8 @@ test("shell replay permanent failure on PLUS switch keeps old PLUS, shows 409 an
   assert.equal(membershipTopState(clean.store, clean.clock.value), "PLUS");
   assert.equal(clean.store.getSnapshot()?.status.tier, "annual");
   assert.equal(clean.store.error, null);
-  assert.equal(clean.store.pendingPlanChange, null);
   assert.equal(
-    readPendingPlanChange(clean.storage as MembershipStorage, "kl1accounta", now),
+    clean.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
     null,
   );
   clean.controller.stop();
@@ -2601,8 +3096,10 @@ test("pending=false+lastError cold start prompts once, reconciles GET before/aft
     readLastErrorAck(first.storage as MembershipStorage, "kl1accounta"),
     "INVALID_INPUT",
   );
-  assert.equal(first.store.pendingPlanChange, null);
-  assert.equal(readPendingPlanChange(storage, "kl1accounta", now), null);
+  assert.equal(
+    first.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
+    null,
+  );
   assert.equal(first.store.notice, null);
   assert.equal(first.store.banner, null);
   // Same (epoch, account, lastError) is not consumed again by refresh events.
@@ -2783,9 +3280,8 @@ test("cleared pending: first GET failure then quick poll free clears operation, 
   assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
   assert.equal(harness.store.error?.code, "INVALID_INPUT");
   assert.equal(harness.store.error?.scope, "purchase");
-  assert.equal(harness.store.pendingPlanChange, null);
   assert.equal(
-    readPendingPlanChange(harness.storage as MembershipStorage, "kl1accounta", now),
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
     null,
   );
   harness.controller.stop();
@@ -2840,9 +3336,8 @@ test("cleared pending: first GET failure then quick poll old PLUS clears operati
   assert.equal(harness.store.getSnapshot()?.status.tier, "annual");
   assert.equal(harness.store.error?.code, "MEMBERSHIP_CONFLICT");
   assert.equal(harness.store.error?.scope, "purchase");
-  assert.equal(harness.store.pendingPlanChange, null);
   assert.equal(
-    readPendingPlanChange(harness.storage as MembershipStorage, "kl1accounta", now),
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
     null,
   );
   harness.controller.stop();
@@ -2888,7 +3383,10 @@ test("cleared pending without lastError also settles on quick poll recovery and 
   assert.equal(harness.controller.isPolling(), false);
   assert.equal(membershipTopState(harness.store, harness.clock.value), "PLUS");
   assert.equal(harness.store.error, null);
-  assert.equal(harness.store.pendingPlanChange, null);
+  assert.equal(
+    harness.storage.getItem("keel.membership.pendingPlanChange:kl1accounta"),
+    null,
+  );
   harness.controller.stop();
   t.mock.timers.reset();
 });

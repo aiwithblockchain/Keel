@@ -1566,6 +1566,12 @@ test("membership styles keep warn tokens for values and 44/48 doc link targets",
     "the selected plan takes the warn border",
   );
   assert.match(css, /\.change-card\s*\{/);
+  assert.match(
+    css,
+    /\.change-hint\s*\{\s*margin:\s*0;\s*font-size:\s*12px;\s*line-height:\s*1\.5;\s*font-weight:\s*500;\s*color:\s*var\(--text-muted\);\s*\}/,
+    "the pending hint uses the muted 12px inline hint style",
+  );
+  assert.doesNotMatch(css, /\.change-card\s*>\s*button/);
   assert.match(css, /\.membership-current-card\s*\{/);
   assert.match(css, /\.membership-sync-card\s*\{/);
   assert.match(

@@ -367,10 +367,11 @@
   .expiry-aux { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
   .current-card .btn-secondary { border-color: color-mix(in srgb, var(--warn-ink) 55%, transparent); background: color-mix(in srgb, var(--bg) 40%, transparent); color: var(--warn-ink); }
 
-  .change-card { display: flex; flex-direction: column; gap: 9px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px; }
+  .change-card { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 15px; }
   .change-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .change-title { font-size: 12px; font-weight: 650; color: var(--text); }
   .change-tag { font-size: 10px; font-weight: 650; color: var(--accent-ink); background: var(--accent-dim); border: 1px solid var(--accent-border); border-radius: 999px; padding: 1px 7px; }
+  .change-hint { margin: 0; font-size: 12px; line-height: 1.5; font-weight: 500; color: var(--text-muted); }
   .rule-note { margin: 0; font-size: 10.5px; line-height: 1.55; color: var(--text-muted); }
   .rule-note strong { color: var(--text-body); font-weight: 600; }
 
@@ -892,7 +893,8 @@
               <div class="change-head"><span class="change-title"><span class="zh">已请求变更方案</span><span class="en">Plan change requested</span></span><span class="change-tag"><span class="zh">待生效</span><span class="en">Pending</span></span></div>
               <p class="rule-note zh" style="font-size:11.5px;color:var(--text-body)">当前年度订阅到期后（<strong>2027-12-20 10:03（UTC+8）</strong>）将切换为季度订阅。期间保持年度权益；如需更改或取消，请在 App Store 中管理。</p>
               <p class="rule-note en" style="font-size:11.5px;color:var(--text-body)">After the current Annual term ends (<strong>2027-12-20 10:03 (UTC+8)</strong>), your plan switches to Quarterly. Annual access stays active until then; manage or cancel in the App Store.</p>
-              <button class="btn-secondary" type="button" disabled><span class="zh">切换待生效</span><span class="en">Change pending</span></button>
+              <p class="change-hint zh">无需再次操作，到期后自动生效。</p>
+              <p class="change-hint en">No further action needed — applies automatically when the current term ends.</p>
             </div>
             <div>
               <p class="membership-note zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</p>
@@ -901,8 +903,8 @@
             </div>
           </div>
         </div></div>
-        <p class="specimen-note zh">降级按 Apple 订阅组规则在当前周期结束后生效时：当前仍显示年度方案与权益，变更卡改为「已请求变更方案 · 待生效」，写明具体生效日期时间并禁用再次切换；到期续订后服务端 <code>tier</code> 变为季度，当前订阅卡自动更新。待生效标记按地址持久化并在方案变化/失效/取消或改为其他方案/TTL 到期/切号时清除；实际生效方向与时间以 ASC 与 Apple 返回为准。</p>
-        <p class="specimen-note en">When a downgrade applies after the current period per Apple group rules, the page keeps Annual and its benefits, shows a “Plan change requested · Pending” card with the exact effective date/time, and disables another switch; at renewal the server <code>tier</code> turns Quarterly and the current card updates. The pending marker is address-scoped and cleared when the plan changes/ends/is cancelled or redirected, on TTL expiry, or on account switch; Apple/ASC remains authoritative for timing.</p>
+        <p class="specimen-note zh">降级按 Apple 订阅组规则在当前周期结束后生效时：当前仍显示年度方案与权益，变更卡改为「已请求变更方案 · 待生效」，写明具体生效日期时间，底部为纯提示行「无需再次操作，到期后自动生效。」（不是按钮，无按钮边框/底色/触控高度、不可聚焦）；到期续订后服务端 <code>tier</code> 变为季度，当前订阅卡自动更新。待生效由服务端只读 <code>pendingProductId</code> 驱动（无本地 marker/TTL）：服务端不再返回或 <code>tier</code> 达目标/取消续订/切号重查后卡片自动消失或更新；旧本地 <code>pendingPlanChange</code> 键仅清理不读取、不阻断购买。实际生效方向与时间以 ASC 与 Apple 返回为准。</p>
+        <p class="specimen-note en">When a downgrade applies after the current period per Apple group rules, the page keeps Annual and its benefits, shows a “Plan change requested · Pending” card with the exact effective date/time and a plain hint line (“No further action needed — applies automatically when the current term ends.”) instead of a button; at renewal the server <code>tier</code> turns Quarterly and the current card updates. Pending state is driven solely by server read-only <code>pendingProductId</code> (no local marker/TTL): the card updates or disappears when the server stops returning it (target tier reached, renewal cancelled, or after account-switch refresh); legacy local <code>pendingPlanChange</code> keys are only cleaned up and never read or trusted. Apple/ASC remains authoritative for timing.</p>
       </article>
     </div>
   </section>

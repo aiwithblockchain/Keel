@@ -292,15 +292,11 @@ export function MembershipPage({
     status?.pendingProductId,
     controller.products,
   );
-  const localPending = store.pendingPlanChange;
   const pendingTarget = !currentPlan
     ? null
-    : ((serverPendingPlan && serverPendingPlan !== currentPlan
-        ? serverPendingPlan
-        : null) ??
-      (localPending && localPending.targetTier !== currentPlan
-        ? localPending.targetTier
-        : null));
+    : serverPendingPlan && serverPendingPlan !== currentPlan
+      ? serverPendingPlan
+      : null;
   const planPrice = (id: MembershipPlanName): string | null =>
     products?.[id]?.displayPrice ?? null;
   const price = planPrice(plan);
@@ -772,19 +768,12 @@ export function MembershipPage({
                   planName(t, pendingTarget),
                 )}
               </p>
-              <button
-                className="secondary"
-                type="button"
-                disabled
-              >
-                {t.pendingPlanChangeButton}
-              </button>
+              <p className="change-hint">{t.pendingPlanChangeHint}</p>
             </div>
           ) : currentPlan &&
             otherPlan &&
             planPrice(otherPlan) &&
             !serverHasPending &&
-            !localPending &&
             !operation &&
             !crossChannelReadOnly ? (
             <div className="change-card">

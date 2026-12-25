@@ -2,6 +2,8 @@
 
 > 状态：**v4 高保真定稿（2026-12-21）：在 v3（2026-12-20）基础上按用户确认的 FREE 态方案 A 修订**。本轮只写 `docs/design/**`，不改代码、不动 `packages/ui` / `client/**` / `crates/**`；实现由主 PM 协调共享 UI 按 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md) 同批落地。文件名沿用 `membership-hifi-20261220.md` 以保留既有引用，内容版本为 v4。
 >
+> **2026-12-25 用户确认（待生效卡底部提示行）**：年度→季度降级待生效时，变更卡底部原禁用按钮「切换待生效 / Change pending」改为**纯提示行**（非按钮、不可点、无按钮边框/底色/最小高度）；保留「已请求变更方案 / Plan change requested」标题、「待生效 / Pending」徽标与 `pendingPlanChangeText` 正文结构不变；不改状态机/服务端/IPC/契约。**同批伴随 Nova 修复**：UI 本地 `pendingPlanChange` fallback marker 已退役（旧 `keel.membership.pendingPlanChange:*` 键仅清理、不读取、不阻断购买），待生效仅由服务端 `MembershipStatus.pendingProductId` 驱动（见 §3.6.2）；服务端/IPC/契约未变。规格见 §3.6.2、文案表 §4、验收 HF-11；高保真见 `membership-hifi-20261220.html`「PLUS · 变更待生效」帧。
+>
 > **2026-12-21 用户确认（FREE 态方案 A）**：Q1 采用方案 A（状态卡 + 升级区分离）；Q2 采用 FREE 文案「尚未订阅 Plus / 免费版 / 接收消息永远免费。订阅 Plus 后可发送图片和语音消息。」并移除 FREE 卡内「会员跟随此地址」；Q3 新增语义键 `upgradeHeading`。FREE 不再使用金色「Plus 会员」标题；CHECKING / CHECK_FAILED / PROCESSING 使用中性标题「会员状态」；PLUS 与跨端只读保持金色 PLUS 活跃态。详见 §9.0 修订记录与 [membership-free-review-20261221.md](membership-free-review-20261221.md)。
 >
 > **口径确认（2026-12-20）**：主 PM 最新紧急派工与磁盘上的流程稿正文均明确 **季度 ↔ 年度双向切换**（年度页唯一「切换到季度订阅 — US$105.99」），此前「年度无降级入口」口径已作废；基线文件标题仍写 v2，但正文 §15 已更新为 v3 双向口径，本文统一称 v3。若后续口径再变，以主 PM 明确消息为准并同步冻结本稿。
@@ -127,7 +129,7 @@
 | `PLUS · annual` | `PLUS`，无操作，`tier=annual` | `PLUS` + 当前订阅卡（年度）+ 成功/无横幅 | 当前方案、自动续订状态、具体到期时间（+ 辅助剩余）、管理订阅、唯一变更卡「切换到季度订阅 — US$105.99」+ 规则说明 | 管理订阅、切换到季度 | 订阅按钮、同档切换、恢复到年度、第二个变更入口、恢复购买 |
 | `PLUS · quarterly` | `PLUS`，无操作，`tier=quarterly` | `PLUS` + 当前订阅卡（季度） | 同上 + 唯一变更卡「切换到年度订阅 — US$359.99」+ 规则说明 | 管理订阅、切换到年度 | 订阅按钮、同档切换、恢复到季度、恢复购买 |
 | `PLUS · 操作中`（switch purchase/confirming/approval） | `PLUS` + switch 操作 | `PLUS` 徽标 + 当前订阅卡保留 + 「正在变更方案」提示 | 当前方案/到期仍可见；同步卡/待批准卡叠加；管理订阅保留；方案变更卡隐藏或禁用 | 管理订阅；可离开页面 | 新订阅/新切换/恢复；不得变成 FREE 或 PROCESSING 顶层 |
-| `PLUS · 变更待生效` | `PLUS` + `pendingPlanChange`（降级延后） | `PLUS` + 当前订阅卡（旧方案） | 变更卡改为「已请求变更方案 · 待生效」+ 具体生效日期时间；禁止再次切换；管理订阅可用 | 管理订阅 | 再次切换同目标；订阅按钮；提前显示新方案为当前方案 |
+| `PLUS · 变更待生效` | `PLUS` + 服务端 `pendingProductId`（降级延后；无本地 marker） | `PLUS` + 当前订阅卡（旧方案） | 变更卡改为「已请求变更方案 · 待生效」+ 具体生效日期时间；底部为纯提示行（`.change-hint`，非按钮），不提供再次切换；管理订阅可用 | 管理订阅 | 再次切换同目标/切换按钮；订阅按钮；提前显示新方案为当前方案 |
 | `PLUS · autoRenew=false` | `PLUS`，服务端 `autoRenew:false` | `PLUS` + 状态「已取消自动续订」 | 当前方案、有效期至具体时间、管理订阅、唯一变更卡（仍可发起异档变更） | 管理订阅、异档变更 | 站内重新开启/订阅按钮；到期后回 FREE 再订阅 |
 | `PLUS · tier 未知` | `PLUS`，`tier` 空/未知 | `PLUS` + 当前订阅卡（`Keel Plus`） | 具体到期时间、管理订阅；说明在 App Store 管理当前方案 | 管理订阅 | 任何猜测性的当前方案/切换/订阅按钮；恢复购买 |
 | `PLUS · 跨端只读` | `PLUS` 生效，来源非本机可管理（Google Play / App Store / 未知或人工） | `PLUS`（Brass）+「会员已生效」+ 金色「Plus 会员」+ 既有 `lede` | 当前订阅卡（方案/到期按服务端返回；`tier` 未知显示 `Keel Plus` 与说明）+ 渠道说明（`appStoreChannelNote` / `googlePlayChannelNote` / `managedChannelNote`） | 只读 | 免费版/尚未订阅 Plus、升级标题、方案卡、订阅/恢复、管理/切换 |
@@ -160,7 +162,7 @@
 - 规则说明固定写明：「按 Apple 订阅组规则：升级即时生效并按比例结算；降级在当前周期结束后生效；立即或到期后生效以 ASC 订阅组等级与 App Store 确认页为准。」
 - 点击 → StoreKit `purchase(目标档产品)`（同一 App Store 订阅组变更）→ 系统订阅页 → 返回 `purchased`：**保留 PLUS 当前方案卡**，叠加「正在切换到 X，正在同步权益…」；禁用新购买/切换/恢复，管理订阅保留。
 - 立即生效：服务端 `tier` 变为目标档、`until` 更新 → 当前订阅卡更新为新方案 + 新到期时间。
-- 延后生效（通常为降级，按 ASC/Apple 实际返回）：服务端仍为旧 `tier` → 当前卡保持旧方案，变更卡改为「已请求变更方案 · 待生效」，写明「当前<旧方案>到期后（<具体日期时间>）将切换为<新方案>」，禁用再次切换；到期续订后服务端 `tier` 变目标档，自动显示新方案。方向以 ASC 配置与 Apple 返回为准，UI 不预设哪边是升级/降级。
+- 延后生效（通常为降级，按 ASC/Apple 实际返回）：服务端仍为旧 `tier` 但只读 `MembershipStatus.pendingProductId` 指向另一档（无本地 fallback marker）→ 当前卡保持旧方案，变更卡改为「已请求变更方案 · 待生效」，写明「当前<旧方案>到期后（<具体日期时间>）将切换为<新方案>」，底部显示纯提示行（`pendingPlanChangeHint`，非按钮，不再渲染切换按钮）；管理订阅仍可用。到期续订后服务端 `tier` 变目标档、`pendingProductId` 消失，自动显示新方案。方向以 ASC 配置与 Apple 返回为准，UI 不预设哪边是升级/降级。
 - 取消系统页 / 支付失败 / 最终校验失败：回到**原方案 PLUS**（不得变 FREE），无重复订阅、无同档按钮。
 
 **④ 恢复购买**
@@ -346,7 +348,7 @@
 - 取消系统页 / 支付失败 / 最终校验失败：回到原方案 PLUS + 错误（如有），不得降为 FREE。
 - 立即生效：服务端 `tier` 变目标档后自动显示新方案/新到期时间；若在返回前服务端已 active 为新档，直接显示新卡。
 
-#### 3.6.2 降级/延后生效（`pendingPlanChange`）
+#### 3.6.2 降级/延后生效（服务端 `pendingProductId`）
 
 ```text
 当前订阅卡（年度订阅 · 到期 2027-12-20 10:03（UTC+8））
@@ -356,18 +358,22 @@
 │ （UTC+8））将切换为季度订阅。      │
 │ 期间保持年度权益；如需更改或取消，  │
 │ 请在 App Store 中管理。          │
-│ [       切换待生效（禁用）       ] │
+│ 无需再次操作，到期后自动生效。     │
 └────────────────────────────────┘
 ```
 
-- 触发：StoreKit 切换交易完成，但 Apple 按订阅组规则延后到当前周期结束生效，服务端 `tier` 仍未变化（或服务端返回 `pendingTier`）。
-- 展示：当前订阅卡保持旧方案（权益不变、管理订阅可用）；变更卡改为「已请求变更方案 / Plan change requested」+「待生效 / Pending」：
+- 触发：StoreKit 切换交易完成，但 Apple 按订阅组规则延后到当前周期结束生效，服务端 `tier` 仍未变化；服务端 `MembershipStatus.pendingProductId` 返回目标商品（只读，映射到目标方案且与当前方案不同才显示；`autoRenew=false` 时服务端省略该字段）。
+- 展示：当前订阅卡保持旧方案（权益不变、管理订阅可用）；变更卡结构保留「已请求变更方案 / Plan change requested」标题 +「待生效 / Pending」徽标 + 正文：
   - 模板（支持双向，响应 Vera P2-4）：`当前{oldPlan}到期后（<具体到期日期时间>）将切换为{newPlan}。期间保持{oldPlan}权益；如需更改或取消，请在 App Store 中管理。` / `After the current {oldPlan} term ends (<datetime>), your plan switches to {newPlan}. {oldPlan} access stays active until then; manage or cancel in the App Store.`
   - 年度→季度示例：`当前年度订阅到期后（2027-12-20 10:03（UTC+8））将切换为季度订阅。…` / `After the current Annual term ends (2027-12-20 10:03 (UTC+8)), your plan switches to Quarterly. …`
   - 季度→年度示例（若 ASC 延后生效）：`当前季度订阅到期后（2027-03-20 10:03（UTC+8））将切换为年度订阅。…` / `After the current Quarterly term ends (2027-03-20 10:03 (UTC+8)), your plan switches to Annual. …`
-  - 按钮禁用「切换待生效 / Change pending」，防止重复切换。
-- 生效：到期续订后服务端 `tier` 变目标档，当前订阅卡自动更新为新方案与新到期时间；清除 pending marker。
-- 标记生命周期（响应 Vera P2-3）：`pendingPlanChange { targetTier, effectiveAt?, requestedAt }` 按地址持久化；清除条件：服务端 `tier` 变为目标档、会员失效/到期、用户改为其他方案或取消自动续订（在 App Store 管理后重查）、账号切换/擦除、TTL 到期（建议 24h 后重查权威状态，最长不超过一个续订周期）或重新进入页面/回前台时服务端结果已不再支持该待生效。仅作 UI 提示，不是权益来源；文案须写「以 App Store 为准」。理想由服务端后续提供只读 `pendingTier`/`effectiveAt` 替换本地 marker。
+  - **底部改为纯提示行（2026-12-25 用户确认，取代原禁用按钮「切换待生效 / Change pending」）**：`<p className="change-hint">{t.pendingPlanChangeHint}</p>`，文案 `无需再次操作，到期后自动生效。` / `No further action needed — applies automatically when the current term ends.`；不是按钮、不进入 tab 序、无 `type="button"`/`disabled`/`role="button"`/`aria-disabled`/`tabIndex`/`onClick`。
+    - DOM/语义：保留 `.change-card`、`.change-card-head`（标题 `planChangeRequested` + `.change-tag.pending` `pendingLabel`）与 `p.change-text`（`pendingPlanChangeText`）不变，仅末尾底栏由 `<button className="secondary" type="button" disabled>` 替换为 `<p className="change-hint">`。普通静态段落，**不使用** `role="status"` / `aria-live`（提示常驻且不动态更新，随卡片 DOM 顺序被读屏自然朗读；避免进入页面重复播报或暗示动态状态）。无图标（避免被读成 Toast/徽标/按钮；状态已由标题与 Pending 徽标承担）。
+    - 样式：`.change-hint { margin: 0; font-size: 12px; line-height: 1.5; font-weight: 500; color: var(--text-muted); }`；无 border / background / border-radius / padding / min-height，不设 44–48px 触控高度，无 hover/active/focus-visible 反馈与 `cursor: pointer`。`.change-card` 既有 `gap: 8px` 即提供垂直间距；不新增 margin。`--text-muted` 对比度：深色 `rgba(233,244,242,.58)` on `--surface` ≈ 5.87:1，浅色 `#52616b` on `#ffffff` ≈ 6.40:1（均 ≥ 4.5:1 AA）。
+    - 实现注意（供共享 UI 同步，不改本稿范围）：移除 `.change-card > button` 的 `min-height: 44px` 与 Android 48px override 中该选择器（普通变更卡主按钮自身 padding 高度已 ≥50px，不受影响）；新增 `.change-hint`；i18n 退役 `pendingPlanChangeButton`、新增 `pendingPlanChangeHint`（en + zh-Hans）；同步 `membershipPresentation` / `membershipState` / `membershipFlows` 相关断言。
+    - 文案理由：原「切换待生效 / Change pending」带动作/命令语气（英文为祈使短语），即使去掉按钮样式仍易被读成可点操作；新句明确「无需操作 + 到期自动生效」，与正文（具体日期、App Store 管理）互补且不重复，符合用户「以不同颜色字体表示这是提示，不是按钮」的要求。
+- 生效：到期续订后服务端 `tier` 变目标档、`pendingProductId` 消失，当前订阅卡自动更新为新方案与新到期时间。
+- 数据源与生命周期（2026-12-25 实现同步）：待生效仅由服务端只读 `MembershipStatus.pendingProductId` 驱动（源自 App Store 续订元数据，映射到目标方案且与当前方案不同才显示；**不写本地 fallback marker、无本地 TTL、不依赖重启保留**）。服务端不再返回 `pendingProductId`（到期续订后 `tier` 达目标、会员失效/到期、`autoRenew=false`、切回当前方案或账号切换后重查）或 `tier` 已变目标档时，卡片自动消失/更新为当前方案卡；冷启动/回前台以 GET 权威状态为准。旧版本遗留的 `keel.membership.pendingPlanChange:*` 本地键不再被读取或信任，仅按地址尽力清理，不阻断购买/切换；实际生效方向与时间以服务端/App Store 为准。
 - 若 Apple 实际对季度→年度也延后生效，则季度页同样进入此待生效态（当前季度，待生效年度）；若年度→季度立即生效，则直接更新为季度当前方案。两种方向一视同仁。
 
 ### 3.7 管理订阅弹层
@@ -516,7 +522,7 @@
 | 变更待生效说明（模板） | After the current {oldPlan} term ends ({datetime}), your plan switches to {newPlan}. {oldPlan} access stays active until then; manage or cancel in the App Store. | 当前{oldPlan}到期后（{datetime}）将切换为{newPlan}。期间保持{oldPlan}权益；如需更改或取消，请在 App Store 中管理。 |
 | 变更待生效示例（年度→季度） | After the current Annual term ends (2027-12-20 10:03 (UTC+8)), your plan switches to Quarterly. Annual access stays active until then; manage or cancel in the App Store. | 当前年度订阅到期后（2027-12-20 10:03（UTC+8））将切换为季度订阅。期间保持年度权益；如需更改或取消，请在 App Store 中管理。 |
 | 变更待生效示例（季度→年度） | After the current Quarterly term ends (2027-03-20 10:03 (UTC+8)), your plan switches to Annual. Quarterly access stays active until then; manage or cancel in the App Store. | 当前季度订阅到期后（2027-03-20 10:03（UTC+8））将切换为年度订阅。期间保持季度权益；如需更改或取消，请在 App Store 中管理。 |
-| 变更待生效按钮（禁用） | Change pending | 切换待生效 |
+| 变更待生效提示行（非按钮，`pendingPlanChangeHint`） | No further action needed — applies automatically when the current term ends. | 无需再次操作，到期后自动生效。 |
 | 自动续订底部说明 | Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period. | 除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。 |
 | 条款 / 隐私 | Terms of Service / Privacy Policy | 服务条款 / 隐私政策 |
 | 检查中 | Checking membership status… | 正在检查会员状态… |
@@ -545,7 +551,7 @@
 
 - **单飞与防重**：点击订阅/切换/恢复立即进入禁用态并用同步 ref 锁；`PURCHASING`/`RESTORING`/`CONFIRMING`/`AWAITING_APPROVAL` 期间冲突操作禁用；待确认状态无任何下单入口。PLUS 切换期间保留管理订阅，但禁止新的购买/切换/恢复。
 - **同档防重**：PLUS 页不渲染订阅按钮与方案选择；每个已订阅状态至多一个指向异档的变更卡；当前档永无可点购买/切换；`tier` 未知不显示变更卡。
-- **可访问性**：状态/进度/提示使用 `role="status"`（非打断）与 `role="alert"`（仅错误）；替换控件时保留/播报状态；方案列表方向键切换（选中项可聚焦，禁用项不进 tab 序）；触控目标 ≥44×44；焦点环 `--focus-ring`；弹层焦点圈闭并归还触发元素；同步动画遵守 `prefers-reduced-motion`；不依赖颜色单独传达状态（文字 + 圆点/形状）。
+- **可访问性**：状态/进度/提示使用 `role="status"`（非打断）与 `role="alert"`（仅错误）；替换控件时保留/播报状态；方案列表方向键切换（选中项可聚焦，禁用项不进 tab 序）；触控目标 ≥44×44；焦点环 `--focus-ring`；弹层焦点圈闭并归还触发元素；同步动画遵守 `prefers-reduced-motion`；不依赖颜色单独传达状态（文字 + 圆点/形状）。待生效卡底部 `.change-hint` 为静态提示段落，不设 `role="status"`/`aria-live`、不可聚焦、不进入 tab 序；其字号/颜色与正文区分（12px/500 `--text-muted`），对比度 ≥4.5:1。
 - **对比度**：浅色 `--warn-ink #8A5A0B` on `#F7EBD6`、`--accent-ink #0B6E66` on `#F4F8F7/#E3F3F0`、`--danger-ink #B42318` on `#FDECEA` 均满足正文/控件对比；主按钮 Signal 底 + Navy 字；深色 Brass/Ice 沿用既有通过值。原型按相同 token 编写，可直接切换核验。
 - **i18n**：英文文案较长时允许两行；按钮不换行挤压（必要时 13px/600）但不可截断价格；日期保持数字格式不随语言变长；`—` 使用 em dash；统一全角/半角标点与弯引号风格，原型与文案表逐字一致。
 - **日期格式化**：共用一个 helper（按设备本地时区输出 `YYYY-MM-DD HH:mm` + 时区偏移标注），会员页/根页/账号块/管理弹层共用；测试覆盖 en/zh、固定时区、跨年/闰年与 24h 边界；具体日期时间不可省略年份或被截断。
@@ -589,7 +595,7 @@
 | HF-08 | P0 | PLUS 季度页（D50） | 当前方案「季度订阅」；仅「管理订阅」+ 唯一「切换到年度订阅 — US$359.99」；无订阅/切换到季度/恢复购买 |
 | HF-09 | P0 | 季度 → 年度切换（升级即时路径） | 点击切换 → 系统页 → PLUS 当前卡保留 +「正在切换到年度订阅，正在同步权益…」（无购买/切换/恢复 CTA，管理可用）→ 服务端 `tier=annual` 后当前卡更新年度 + 新到期；取消/支付失败/最终失败回季度 PLUS，非 FREE |
 | HF-10 | P0 | 年度 → 季度切换（立即生效） | 年度页点击「切换到季度订阅 — US$105.99」→ 系统页 → PLUS 保留 + 同步说明 → 服务端 `tier=quarterly` 后显示季度当前卡 + 新到期 |
-| HF-11 | P0 | 年度 → 季度切换（延后生效） | 服务端 `tier` 暂未变时显示「已请求变更方案 · 待生效」+ 模板文案「当前年度订阅到期后（datetime）将切换为季度订阅」；禁再次切换；管理订阅可用；到期续订后自动变季度卡；重启后 marker 保留、过期/取消/切号后清除 |
+| HF-11 | P0 | 年度 → 季度切换（延后生效） | 服务端 `tier` 暂未变且返回 `pendingProductId` 时显示「已请求变更方案 · 待生效」+ 模板文案「当前年度订阅到期后（datetime）将切换为季度订阅」+ 底部纯提示行「无需再次操作，到期后自动生效。」（`.change-hint`，非按钮、无禁用按钮/无再次切换入口）；管理订阅可用；到期续订后自动变季度卡；冷启动/重启后按服务端 `pendingProductId` 重新显示（不依赖本地 marker）；服务端不再返回（续订生效/失效/取消自动续订/切号重查）时卡片消失或更新，旧本地 marker 不被信任且被清理 |
 | HF-12 | P0 | D50 到期显示（沙盒 1 小时） | 夹具 `until=2026-12-20T11:03:05Z` 在 UTC+8 显示 `2026-12-20 19:03（UTC+8）` +「还剩 59 分钟」；不出现「还剩 1 天 / 会员将在 1 天后到期」；会员页/弹层含时区，根页/账号块输出同一日期+时分；跨时区/DST 断言通过 |
 | HF-13 | P1 | 到期时间边界 | 59m59s → 1 hr；整点不显示 0 min；1–24h 小时+分钟；1–2 天显示 1 天 H 小时；≥2 天整天；en/zh 固定时区一致；到期自动回 FREE |
 | HF-14 | P1 | 恢复入口与系统认证预期 | FREE 恢复文字入口 + 小字；点击后「正在恢复…」、方案禁用、Apple 账户认证说明；系统密码/认证框由 iOS 弹出（不仿绘）；重复点击无效 |
@@ -611,7 +617,7 @@
 | HF-30 | P1 | GET 确认轮询异常与并发 | 轮询失败不写入普通 60s/300s backoff；与普通刷新共享单飞；后台/锁屏/网络门关闭暂停，回前台/解锁/恢复立即补一次；账号切换/登出停止并丢弃旧响应 |
 | HF-31 | P1 | 浅色 / 深色 / en / zh | 全状态在两种主题与两种语言下无布局溢出、无截断价格/日期/新状态文字、对比度达标；语义 token 一致（D32）；FREE/CHECKING/PROCESSING hero 标题为 `--text`，仅 PLUS 为 `--warn-ink`；系统栏图标随主题；文案表与原型逐字一致 |
 | HF-32 | P1 | 根页 / 账号块 / 门槛弹窗同步 | PLUS 根页/账号块显示日期+时分；FREE 层 PROCESSING 显示处理中；**PLUS 切换/待批准期间根页/账号块保持 PLUS 当前到期**，不出现处理中或 FREE；会话内门槛弹窗无购买/恢复/价格入口，仅按方案 A 说明与跳转会员页 |
-| HF-33 | P1 | 季度 → 年度延后生效（pendingPlanChange 反向） | 若 ASC 判定季度→年度延后生效：季度当前卡保留 + 「当前季度订阅到期后（datetime）将切换为年度订阅」模板文案 + 禁再次切换；到期续订后自动变年度卡；与年度→季度共用同一模板/逻辑 |
+| HF-33 | P1 | 季度 → 年度延后生效（`pendingProductId` 反向） | 若 ASC 判定季度→年度延后生效：季度当前卡保留 + 「当前季度订阅到期后（datetime）将切换为年度订阅」模板文案 + 底部纯提示行「无需再次操作，到期后自动生效。」（`.change-hint`，非按钮、无再次切换入口）；到期续订后自动变年度卡；与年度→季度共用同一模板/逻辑 |
 | HF-34 | P1 | 季度 autoRenew=false 与 autoRenew=false 管理弹层 | 季度已取消自动续订仍显示唯一「切换到年度订阅 — US$359.99」入口；管理弹层文案为「自动续订已关闭；如需重新开启，请在 App Store 中管理。」；无重新开启按钮 |
 | HF-35 | P1 | autoRenew 字段未知 | 当前订阅卡不显示任何续订状态 pill，仅显示方案 + 具体到期时间；底部通用说明「续订与取消由 App Store 管理」；不出现「到期后自动续订 / Renews after expiry」 |
 | HF-36 | P1 | 价格不可用/商品加载失败 | 方案卡不显示错误/硬编码价格，主按钮显示「订阅 / Subscribe」；布局不塌陷；`canPurchase=false`/离线说明正确；支付失败可重试 |
@@ -634,7 +640,7 @@
   1. FREE（默认年度 / 选中季度）
   2. 购买中（系统页往返占位说明）与确认中（D49 修复态）
   3. PLUS 年度（当前订阅卡、到期时间、自动续订中 + 唯一「切换到季度订阅」变更卡；附自动续订状态未知 / 已取消变体）与 PLUS 季度（唯一「切换到年度订阅」变更卡）
-  4. 管理订阅弹层、季度 → 年度切换确认中（PLUS 当前卡保留 + 同步说明）、年度 → 季度到期后生效（待生效卡）
+  4. 管理订阅弹层、季度 → 年度切换确认中（PLUS 当前卡保留 + 同步说明）、年度 → 季度到期后生效（待生效卡；底部为纯提示行，非按钮）
   5. 恢复购买：恢复中（系统认证预期）、恢复成功、无可恢复、503 待确认
   6. 异常/边界：支付失败、校验失败/账号冲突、Ask to Buy 待批准（含关闭提示）、到期/撤销回 FREE、首次读取失败
 - 原型不包含：Apple 系统订阅确认页、Apple ID 密码/认证框、App Store 订阅管理页（均由系统呈现，按规范不仿绘、不截图）。
@@ -651,6 +657,14 @@
 4. **新增 i18n 键**：`freeStatus`、`freeTitle`、`freeLede`、`statusTitle`、`upgradeHeading`（en + zh-Hans）；`plusTitle` / `lede` 仅 PLUS 生效态/跨端只读使用；徽标保持英文大写，价格继续取 `displayPrice`。
 5. **颜色语义**：`.membership-title` 默认 `--text`，仅 `.membership-card.plus .membership-title` 使用 `--warn-ink`；Brass 只用于 PLUS 身份/当前方案/价格/选中态/推荐标签；FREE/CHECKING/PROCESSING hero 一律中性。
 6. **验收与原型**：新增 HF-39～HF-41，更新 HF-01/02/31；新增 `membership-free-hifi-20261221.html`，同步 `membership-hifi-20261220.html` 对应帧；实现交接见 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md)。
+
+### 9.3 v4 后续修订（2026-12-25）待生效卡底部提示行（用户确认）
+
+1. **底部元素改版**：年度→季度降级待生效卡底部原禁用次按钮「切换待生效 / Change pending」改为纯提示行 `<p className="change-hint">`，不使用 `button`/`disabled`/`type="button"`/`role="button"`/`aria-disabled`/`tabIndex`，无按钮边框/底色/圆角/最小高度/44–48px 触控高度，不设 hover/active/focus 反馈，不可聚焦、不进入 tab 序。
+2. **保留不变**：`.change-card` 的「已请求变更方案 / Plan change requested」标题、`待生效 / Pending` 徽标、`pendingPlanChangeText` 正文模板与订阅状态机/服务端/IPC/契约不变。**同批伴随 Nova 修复**：原 UI 本地 `pendingPlanChange` fallback marker（含 TTL/重启保留）退役，待生效仅由服务端 `pendingProductId` 唯一驱动；旧 `keel.membership.pendingPlanChange:*` 键仅清理不读取、不阻断购买（见 §3.6.2）。
+3. **样式 token**：`.change-hint { margin: 0; font-size: 12px; line-height: 1.5; font-weight: 500; color: var(--text-muted); }`；无图标；间距沿用 `.change-card` 的 `gap: 8px`；`--text-muted` 深色约 5.87:1、浅色约 6.40:1（≥ 4.5:1 AA）。实现时移除 `.change-card > button` 的 44px/Android 48px 规则并新增 `.change-hint`。
+4. **文案/i18n**：新增 `pendingPlanChangeHint`（zh-Hans：`无需再次操作，到期后自动生效。`；en：`No further action needed — applies automatically when the current term ends.`）；退役 `pendingPlanChangeButton`；测试旧断言同步更新。
+5. **同步文件**：`membership-hifi-20261220.html`（待生效帧与说明；`.change-card` gap/padding 同步实现为 `8px/15px`）、`ui.md` §6.3、`prototype.md` §4.6.6、`membership-v4-handoff-20261221.md`、`membership-free-hifi-20261221.html`（状态机说明注记）、`storekit-membership-architecture-20261220.md`（本地 fallback 退役注记）；本轮不改代码。
 
 ### 9.1 本轮相对首版高保真稿的修订（对齐 v3 + Vera 两轮意见）
 
@@ -675,7 +689,7 @@
 | **A（阻塞 HF-05）** | CONFIRMING 冷启动/杀进程可读持久数据源 | UI `MembershipStore` 仅内存；shell 有 `pending-membership.json` 但无查询；`network_enable` 仅 emit 未 replay | ① `PurchaseAdapter`/`packages/contracts` 增加只读 pending 查询（或 shell 命令 `list_pending_purchase_transactions`，含 `productId/startedAt/fromEntitlement/retryAfterMs`，不删除记录）；或 ② verified 时写按地址 UI 标记；首屏先 hydrate pending 再渲染；壳清理仅擦除/自毁（登出不清已扣款交易）；`network_enable` 调 `request_replay` | 总架构师（契约）+ iOS 壳开发 | HF-05、HF-25、HF-04 |
 | **B（阻塞 HF-15/21/23）** | 恢复取消、支付失败、429 错误分类与契约 | `StoreKitBridge.swift` purchase 异常统一 `purchase_failed`、restore 取消/失败同走 `restore_failed`；`purchases.rs` 未知码映射 `Internal`；429 `RATE_LIMITED` 未分类 | Swift 桥区分用户取消（静默）/支付失败/其他；`crates/keel-contracts/src/error.rs`（`ErrorCode`/`ALL_ERROR_CODES`）、`packages/contracts/src/errors.ts`、`map_bridge_error_code`、Rust `parse_restore`/TS adapter 同步；`RATE_LIMITED`（每地址 10 次/分）归可重试并传 `retryAfterMs` | 总架构师 + iOS 壳 + 共享 UI | HF-15、HF-21、HF-23、HF-18 |
 | **C（阻塞 HF-04/18）** | POST 重试节奏与 `Retry-After: 60` | 服务端 503 `appstore_unavailable` 返回 `Retry-After: 60`；kernel 转 `retryAfterMs=60000`；shell 重放忽略；pending store 未存 | 二选一：采纳（pending store 持久化 `retryAfterMs`、shell/UI 常量与单测同步 `max(策略, Retry-After)`）或服务端/架构师明确不采纳；GET 确认轮询在 StoreKit verified 时立即启动，不等 POST | 总架构师（决策）+ 服务端/壳 | HF-04、HF-18 |
-| **D（不阻塞 UI 稿）** | `autoRenew` 与 `pendingTier` 只读字段 | `MembershipStatus` 当前只有 `active/until/tier/source/enforced`；P-8 | 服务端可选扩展 `autoRenew`（只读）与 `pendingTier`/`effectiveAt`；未提供时 UI 按 §3.5 未知回退（无 pill）与本地 `pendingPlanChange` | 总架构师 + 服务端 | HF-11、HF-27、HF-33、HF-34、HF-35 |
+| **D（不阻塞 UI 稿）** | `autoRenew` 与 `pendingTier` 只读字段 | `MembershipStatus` 当前只有 `active/until/tier/source/enforced`；P-8 | 服务端已落地只读 `autoRenew`/`pendingProductId`；待生效仅由 `pendingProductId` 驱动（不新增 `pendingTier`/`effectiveAt`，本地 fallback 已退役）；`autoRenew` 缺失时 UI 按 §3.5 未知回退（无 pill） | 总架构师 + 服务端 | HF-11、HF-27、HF-33、HF-34、HF-35 |
 | **E** | ASC 订阅组等级与沙盒验证 | 季度/年度需同一订阅组；方向由 ASC 等级决定 | 发布前核对 ASC：两商品同组；真机沙盒双向切换记录实际生效时间/`tier`/`until`，并验证降级交易经 POST 后 `MAX(expires_date)`/`tier` 取数 | 主 PM/ASC 管理员 + 真机验收 | HF-09、HF-10、HF-11、HF-33 |
 | **F** | 旧 pending 数据迁移 | 旧 `pending-membership.json`（DAF 2 条旧键） | 按主 PM v3 §7.6 由架构师定清理/迁移口径，设计不依赖旧键 | 总架构师 | 真机升级安装验证 |
 

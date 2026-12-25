@@ -148,15 +148,29 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   assert.match(page, /remaining && showAutoRenewStatus/);
   assert.match(page, /\{managed && !crossChannelReadOnly \? \([\s\S]*?membership-manage-button/);
   assert.match(page, /disabled=\{!canPurchase\}[\s\S]*?openManage/);
-  // Pending server/local change: disabled change-pending card, no second CTA.
+  // Pending server change: pending card with hint line, no disabled button/CTA.
   assert.match(page, /const pendingTarget =/);
   assert.match(page, /serverPendingPlan\s*&&\s*serverPendingPlan !== currentPlan/);
-  assert.match(page, /localPending\.targetTier !== currentPlan/);
+  assert.doesNotMatch(page, /localPending/);
   assert.match(page, /pendingPlanChangeText\(/);
-  assert.match(page, /pendingPlanChangeButton/);
-  assert.match(page, /disabled\s*\n\s*>\s*\n\s*\{t\.pendingPlanChangeButton\}/);
+  const pendingBranch = page.slice(
+    page.indexOf(") : pendingTarget ? ("),
+    page.indexOf(") : currentPlan &&"),
+  );
+  assert.match(pendingBranch, /className="change-card"/);
+  assert.match(pendingBranch, /className="change-card-head"/);
+  assert.match(pendingBranch, /className="change-tag pending"/);
+  assert.match(pendingBranch, /className="change-text"/);
+  assert.match(
+    pendingBranch,
+    /<p className="change-hint">\{t\.pendingPlanChangeHint\}<\/p>/,
+  );
+  assert.doesNotMatch(
+    pendingBranch,
+    /<button|disabled|role=|aria-|tabIndex|onClick|pendingPlanChangeButton/,
+  );
   // Change card requires known current + other plan + price + no pending/op.
-  assert.match(page, /currentPlan &&\s*\n\s*otherPlan &&\s*\n\s*planPrice\(otherPlan\) &&\s*\n\s*!serverHasPending &&\s*\n\s*!localPending &&\s*\n\s*!operation/);
+  assert.match(page, /currentPlan &&\s*\n\s*otherPlan &&\s*\n\s*planPrice\(otherPlan\) &&\s*\n\s*!serverHasPending &&\s*\n\s*!operation/);
   assert.match(page, /store\.purchaseBlocked/);
   assert.match(page, /t\.switchToAnnualWithPrice/);
   assert.match(page, /t\.switchToQuarterlyWithPrice/);
@@ -802,7 +816,7 @@ test("cross-channel PLUS is read-only and uses source-aware channel notes", () =
   // read-only auto-renew pill; manage/change/sync cards stay gated on managed.
   assert.match(
     page,
-    /!serverHasPending &&\s*!localPending &&\s*!operation &&\s*!crossChannelReadOnly \? \(/,
+    /!serverHasPending &&\s*!operation &&\s*!crossChannelReadOnly \? \(/,
   );
   assert.match(page, /showAutoRenewStatus && status\.autoRenew === true \?/);
   assert.match(page, /showAutoRenewStatus && status\.autoRenew === false \?/);

@@ -63,7 +63,7 @@ export interface MembershipStrings {
   switchRules: string;
   planChangeRequested: string;
   pendingLabel: string;
-  pendingPlanChangeButton: string;
+  pendingPlanChangeHint: string;
   pendingPlanChangeText: (
     oldPlan: string,
     datetime: string,
@@ -208,7 +208,8 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
       "Per Apple subscription group rules: upgrades take effect immediately with proration; downgrades apply at the end of the current period. Immediate vs. end-of-period timing follows the ASC subscription group levels and App Store confirmation.",
     planChangeRequested: "Plan change requested",
     pendingLabel: "Pending",
-    pendingPlanChangeButton: "Change pending",
+    pendingPlanChangeHint:
+      "No further action needed — applies automatically when the current term ends.",
     pendingPlanChangeText: (oldPlan, datetime, newPlan) =>
       `After the current ${oldPlan} term ends (${datetime}), your plan switches to ${newPlan}. ${oldPlan} access stays active until then; manage or cancel in the App Store.`,
     purchasing: "Purchasing…",
@@ -370,7 +371,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
       "按 Apple 订阅组规则：升级即时生效并按比例结算；降级在当前周期结束后生效；立即或到期后生效以 ASC 订阅组等级与 App Store 确认页为准。",
     planChangeRequested: "已请求变更方案",
     pendingLabel: "待生效",
-    pendingPlanChangeButton: "切换待生效",
+    pendingPlanChangeHint: "无需再次操作，到期后自动生效。",
     pendingPlanChangeText: (oldPlan, datetime, newPlan) => {
       const access = oldPlan.endsWith("订阅")
         ? oldPlan.slice(0, -"订阅".length)

@@ -530,13 +530,8 @@ html.keel-platform-android .membership-manage .dialog-actions > button {
   color: var(--accent-ink);
 }
 
-.change-card > button {
-  min-height: 44px;
-}
-
 html.keel-platform-android .membership-dismiss,
-html.keel-platform-android .membership-manage-button,
-html.keel-platform-android .change-card > button {
+html.keel-platform-android .membership-manage-button {
   min-height: 48px;
 }
 
@@ -545,6 +540,14 @@ html.keel-platform-android .change-card > button {
   font-size: 13px;
   line-height: 1.55;
   color: var(--text-body);
+}
+
+.change-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .change-rules {

@@ -129,6 +129,19 @@ pub enum PurchasePeriodUnit {
     Year,
 }
 
+/// Best-effort renewal preference from verified StoreKit renewal info.
+/// Every field is optional: missing or invalid data stays unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseRenewalInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_product_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_renew_preference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub will_auto_renew: Option<bool>,
+}
+
 /// Result of a StoreKit purchase attempt, matching the shared
 /// `PurchaseResult` contract (`{result:"purchased"|"cancelled"|"pending"}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +152,26 @@ pub enum PurchaseResult {
         transaction_id: String,
         #[serde(rename = "originalTransactionId")]
         original_transaction_id: String,
+        #[serde(rename = "productId", default, skip_serializing_if = "Option::is_none")]
+        product_id: Option<String>,
+        #[serde(
+            rename = "isUpgraded",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        is_upgraded: Option<bool>,
+        #[serde(
+            rename = "expirationDate",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        expiration_date: Option<i64>,
+        #[serde(
+            rename = "renewalInfo",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        renewal_info: Option<PurchaseRenewalInfo>,
     },
     Cancelled,
     Pending,
@@ -2475,6 +2508,13 @@ fn parse_products(data: &serde_json::Value) -> Result<Vec<PurchaseProduct>, Comm
 }
 
 #[cfg(any(target_os = "ios", test))]
+fn parse_optional_product_id(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| validate_product_id_allowed(raw).ok())
+}
+
+#[cfg(any(target_os = "ios", test))]
 fn parse_purchase(data: &serde_json::Value) -> Result<PurchaseResult, CommandError> {
     let result = data
         .get("result")
@@ -2499,15 +2539,139 @@ fn parse_purchase(data: &serde_json::Value) -> Result<PurchaseResult, CommandErr
             {
                 return Err(internal());
             }
+            let product_id = parse_optional_product_id(data.get("productId"));
+            let is_upgraded = data.get("isUpgraded").and_then(serde_json::Value::as_bool);
+            let expiration_date = data
+                .get("expirationDate")
+                .and_then(serde_json::Value::as_i64)
+                .filter(|value| *value > 0);
+            let renewal_info = data.get("renewalInfo").and_then(|value| {
+                let object = value.as_object()?;
+                let info = PurchaseRenewalInfo {
+                    current_product_id: parse_optional_product_id(object.get("currentProductId")),
+                    auto_renew_preference: parse_optional_product_id(
+                        object.get("autoRenewPreference"),
+                    ),
+                    will_auto_renew: object
+                        .get("willAutoRenew")
+                        .and_then(serde_json::Value::as_bool),
+                };
+                (info.current_product_id.is_some()
+                    || info.auto_renew_preference.is_some()
+                    || info.will_auto_renew.is_some())
+                .then_some(info)
+            });
             Ok(PurchaseResult::Purchased {
                 transaction_id: transaction_id.to_owned(),
                 original_transaction_id: original_transaction_id.to_owned(),
+                product_id,
+                is_upgraded,
+                expiration_date,
+                renewal_info,
             })
         }
         "cancelled" => Ok(PurchaseResult::Cancelled),
         "pending" => Ok(PurchaseResult::Pending),
         _ => Err(internal()),
     }
+}
+
+#[cfg(any(target_os = "ios", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PurchaseVerificationFlags {
+    product_known: bool,
+    product_matches_target: bool,
+    is_upgraded: Option<bool>,
+    expiration_known: bool,
+    renewal_found: bool,
+    renewal_current_matches_target: bool,
+    renewal_preference_matches_target: bool,
+    will_auto_renew: Option<bool>,
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn purchase_verification_flags(
+    target_product_id: &str,
+    result: &PurchaseResult,
+) -> PurchaseVerificationFlags {
+    match result {
+        PurchaseResult::Purchased {
+            product_id,
+            is_upgraded,
+            expiration_date,
+            renewal_info,
+            ..
+        } => PurchaseVerificationFlags {
+            product_known: product_id.is_some(),
+            product_matches_target: product_id.as_deref() == Some(target_product_id),
+            is_upgraded: *is_upgraded,
+            expiration_known: expiration_date.is_some(),
+            renewal_found: renewal_info.is_some(),
+            renewal_current_matches_target: renewal_info
+                .as_ref()
+                .and_then(|info| info.current_product_id.as_deref())
+                == Some(target_product_id),
+            renewal_preference_matches_target: renewal_info
+                .as_ref()
+                .and_then(|info| info.auto_renew_preference.as_deref())
+                == Some(target_product_id),
+            will_auto_renew: renewal_info.as_ref().and_then(|info| info.will_auto_renew),
+        },
+        PurchaseResult::Cancelled | PurchaseResult::Pending => PurchaseVerificationFlags {
+            product_known: false,
+            product_matches_target: false,
+            is_upgraded: None,
+            expiration_known: false,
+            renewal_found: false,
+            renewal_current_matches_target: false,
+            renewal_preference_matches_target: false,
+            will_auto_renew: None,
+        },
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn bool_log_label(value: bool) -> &'static str {
+    if value {
+        "true"
+    } else {
+        "false"
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn optional_bool_log_label(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown",
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn purchase_result_label(result: &PurchaseResult) -> &'static str {
+    match result {
+        PurchaseResult::Purchased { .. } => "purchased",
+        PurchaseResult::Cancelled => "cancelled",
+        PurchaseResult::Pending => "pending",
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn purchase_verification_log_line(target_product_id: &str, result: &PurchaseResult) -> String {
+    let flags = purchase_verification_flags(target_product_id, result);
+    format!(
+        "keel-ios: iap stage=rust_purchase_verified result={} product_known={} product_matches_target={} is_upgraded={} expiration_known={} renewal_found={} renewal_current_is_target={} renewal_preference_is_target={} will_auto_renew={}",
+        purchase_result_label(result),
+        bool_log_label(flags.product_known),
+        bool_log_label(flags.product_matches_target),
+        optional_bool_log_label(flags.is_upgraded),
+        bool_log_label(flags.expiration_known),
+        bool_log_label(flags.renewal_found),
+        bool_log_label(flags.renewal_current_matches_target),
+        bool_log_label(flags.renewal_preference_matches_target),
+        optional_bool_log_label(flags.will_auto_renew),
+    )
 }
 
 #[cfg(any(target_os = "ios", test))]
@@ -2780,7 +2944,9 @@ mod imp {
             BRIDGE_INTERACTIVE_TIMEOUT,
         )
         .await?;
-        parse_purchase(&data)
+        let result = parse_purchase(&data)?;
+        crate::log::log_line(&purchase_verification_log_line(&args.product_id, &result));
+        Ok(result)
     }
 
     pub(super) async fn restore() -> Result<PurchaseRestoreResult, CommandError> {
@@ -3010,6 +3176,10 @@ mod tests {
             PurchaseResult::Purchased {
                 transaction_id: "2000000123".to_owned(),
                 original_transaction_id: "1000000123".to_owned(),
+                product_id: None,
+                is_upgraded: None,
+                expiration_date: None,
+                renewal_info: None,
             }
         );
         let value = serde_json::to_value(&purchased).unwrap();
@@ -3020,6 +3190,142 @@ mod tests {
                 "transactionId": "2000000123",
                 "originalTransactionId": "1000000123"
             })
+        );
+        let enriched = parse_purchase(&serde_json::json!({
+            "result": "purchased",
+            "transactionId": "2000000123",
+            "originalTransactionId": "1000000123",
+            "productId": "keel.membership.annual",
+            "isUpgraded": false,
+            "expirationDate": 1_700_000_000_000i64,
+            "renewalInfo": {
+                "currentProductId": "keel.membership.annual",
+                "autoRenewPreference": "keel.membership.quarterly",
+                "willAutoRenew": true
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            enriched,
+            PurchaseResult::Purchased {
+                transaction_id: "2000000123".to_owned(),
+                original_transaction_id: "1000000123".to_owned(),
+                product_id: Some("keel.membership.annual".to_owned()),
+                is_upgraded: Some(false),
+                expiration_date: Some(1_700_000_000_000i64),
+                renewal_info: Some(PurchaseRenewalInfo {
+                    current_product_id: Some("keel.membership.annual".to_owned()),
+                    auto_renew_preference: Some("keel.membership.quarterly".to_owned()),
+                    will_auto_renew: Some(true),
+                }),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&enriched).unwrap(),
+            serde_json::json!({
+                "result": "purchased",
+                "transactionId": "2000000123",
+                "originalTransactionId": "1000000123",
+                "productId": "keel.membership.annual",
+                "isUpgraded": false,
+                "expirationDate": 1_700_000_000_000i64,
+                "renewalInfo": {
+                    "currentProductId": "keel.membership.annual",
+                    "autoRenewPreference": "keel.membership.quarterly",
+                    "willAutoRenew": true
+                }
+            })
+        );
+        // Unknown product ids and malformed optional fields stay unknown.
+        let lenient = parse_purchase(&serde_json::json!({
+            "result": "purchased",
+            "transactionId": "2000000123",
+            "originalTransactionId": "1000000123",
+            "productId": "other.product",
+            "isUpgraded": "yes",
+            "expirationDate": 0,
+            "renewalInfo": {
+                "currentProductId": "other.product",
+                "autoRenewPreference": 42,
+                "willAutoRenew": "true"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            lenient,
+            PurchaseResult::Purchased {
+                transaction_id: "2000000123".to_owned(),
+                original_transaction_id: "1000000123".to_owned(),
+                product_id: None,
+                is_upgraded: None,
+                expiration_date: None,
+                renewal_info: None,
+            }
+        );
+        assert_eq!(
+            parse_purchase(&serde_json::json!({
+                "result": "purchased",
+                "transactionId": "2000000123",
+                "originalTransactionId": "1000000123",
+                "renewalInfo": "unverified"
+            }))
+            .unwrap(),
+            PurchaseResult::Purchased {
+                transaction_id: "2000000123".to_owned(),
+                original_transaction_id: "1000000123".to_owned(),
+                product_id: None,
+                is_upgraded: None,
+                expiration_date: None,
+                renewal_info: None,
+            }
+        );
+
+        let flags = purchase_verification_flags("keel.membership.quarterly", &enriched);
+        assert_eq!(
+            flags,
+            PurchaseVerificationFlags {
+                product_known: true,
+                product_matches_target: false,
+                is_upgraded: Some(false),
+                expiration_known: true,
+                renewal_found: true,
+                renewal_current_matches_target: false,
+                renewal_preference_matches_target: true,
+                will_auto_renew: Some(true),
+            }
+        );
+        let log_line = purchase_verification_log_line("keel.membership.quarterly", &enriched);
+        assert!(log_line.contains("stage=rust_purchase_verified result=purchased"));
+        assert!(log_line.contains("product_matches_target=false"));
+        assert!(log_line.contains("renewal_preference_is_target=true"));
+        assert!(!log_line.contains("2000000123"));
+        assert!(!log_line.contains("1000000123"));
+        assert!(!log_line.contains("keel.membership"));
+        assert_eq!(
+            purchase_verification_flags("keel.membership.annual", &purchased),
+            PurchaseVerificationFlags {
+                product_known: false,
+                product_matches_target: false,
+                is_upgraded: None,
+                expiration_known: false,
+                renewal_found: false,
+                renewal_current_matches_target: false,
+                renewal_preference_matches_target: false,
+                will_auto_renew: None,
+            }
+        );
+        assert_eq!(
+            purchase_verification_flags("keel.membership.annual", &PurchaseResult::Cancelled),
+            PurchaseVerificationFlags {
+                product_known: false,
+                product_matches_target: false,
+                is_upgraded: None,
+                expiration_known: false,
+                renewal_found: false,
+                renewal_current_matches_target: false,
+                renewal_preference_matches_target: false,
+                will_auto_renew: None,
+            }
         );
         assert_eq!(
             parse_purchase(&serde_json::json!({"result":"cancelled"})).unwrap(),
@@ -6195,6 +6501,25 @@ mod tests {
                 .any(|line| line.contains("stage=rust_paced"))
         );
         let cancel_line = replay_cancel_log_line("logout", 42);
+        let verified_log = purchase_verification_log_line(
+            DEFAULT_ANNUAL_PRODUCT_ID,
+            &PurchaseResult::Purchased {
+                transaction_id: "tx-verified-secret".to_owned(),
+                original_transaction_id: "orig-verified-secret".to_owned(),
+                product_id: Some(DEFAULT_ANNUAL_PRODUCT_ID.to_owned()),
+                is_upgraded: Some(false),
+                expiration_date: Some(1_000),
+                renewal_info: Some(PurchaseRenewalInfo {
+                    current_product_id: Some(DEFAULT_ANNUAL_PRODUCT_ID.to_owned()),
+                    auto_renew_preference: Some(DEFAULT_QUARTERLY_PRODUCT_ID.to_owned()),
+                    will_auto_renew: Some(true),
+                }),
+            },
+        );
+        assert!(verified_log.contains("stage=rust_purchase_verified"));
+        assert!(!verified_log.contains("tx-verified-secret"));
+        assert!(!verified_log.contains("orig-verified-secret"));
+        assert!(!verified_log.contains("keel.membership"));
 
         for line in lines
             .iter()
@@ -6203,6 +6528,7 @@ mod tests {
             .chain(request_lines.iter())
             .chain(paced_lines.iter())
             .chain(std::iter::once(&cancel_line))
+            .chain(std::iter::once(&verified_log))
         {
             for sensitive in [
                 tx,
@@ -6231,6 +6557,8 @@ mod tests {
             "transaction.id",
             "transaction.originalID",
             "originalTransactionId",
+            "originalTransactionID",
+            "\\(originalTransactionID",
             "transactionId",
             "tokenPointer",
             "\\(token",

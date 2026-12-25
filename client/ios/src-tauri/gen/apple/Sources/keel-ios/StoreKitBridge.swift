@@ -38,10 +38,38 @@ private struct BridgeProduct: Encodable {
     let periodUnit: String
 }
 
+private struct BridgeRenewalInfo: Encodable {
+    let currentProductId: String
+    let autoRenewPreference: String?
+    let willAutoRenew: Bool
+}
+
 private struct BridgePurchaseResult: Encodable {
     let result: String
     let transactionId: String?
     let originalTransactionId: String?
+    let productId: String?
+    let isUpgraded: Bool?
+    let expirationDate: Int64?
+    let renewalInfo: BridgeRenewalInfo?
+
+    init(
+        result: String,
+        transactionId: String?,
+        originalTransactionId: String?,
+        productId: String? = nil,
+        isUpgraded: Bool? = nil,
+        expirationDate: Int64? = nil,
+        renewalInfo: BridgeRenewalInfo? = nil
+    ) {
+        self.result = result
+        self.transactionId = transactionId
+        self.originalTransactionId = originalTransactionId
+        self.productId = productId
+        self.isUpgraded = isUpgraded
+        self.expirationDate = expirationDate
+        self.renewalInfo = renewalInfo
+    }
 }
 
 private struct BridgeRestoreResult: Encodable {
@@ -387,6 +415,36 @@ func keelStoreKitProducts(
     }
 }
 
+/// Best-effort read of the verified renewal preference for the purchased
+/// subscription. Failures or unmatched statuses return nil; callers must not
+/// fabricate renewal state from the purchase transaction alone.
+private func iapFetchRenewalInfo(
+    subscriptionGroupID: String,
+    originalTransactionID: UInt64
+) async -> BridgeRenewalInfo? {
+    do {
+        let statuses = try await Product.SubscriptionInfo.status(
+            for: subscriptionGroupID
+        )
+        for status in statuses {
+            guard case .verified(let renewalInfo) = status.renewalInfo,
+                  renewalInfo.originalTransactionID == originalTransactionID else {
+                continue
+            }
+            iapLog("stage=sk_renewal_info matched=true")
+            return BridgeRenewalInfo(
+                currentProductId: renewalInfo.currentProductID,
+                autoRenewPreference: renewalInfo.autoRenewPreference,
+                willAutoRenew: renewalInfo.willAutoRenew
+            )
+        }
+        iapLog("stage=sk_renewal_info matched=false")
+    } catch {
+        iapLog("stage=sk_renewal_info result=unavailable")
+    }
+    return nil
+}
+
 /// Purchases one configured product with the server-issued app account token.
 /// Handles verified (returns ids, left unfinished for `keel_storekit_finish`),
 /// unverified (failure, never success), user cancelled and pending (Ask to
@@ -422,7 +480,8 @@ func keelStoreKitPurchase(
                 sendFailure(callback, context, code: "product_not_found")
                 return
             }
-            guard product.type == .autoRenewable, product.subscription != nil else {
+            guard product.type == .autoRenewable,
+                  let subscription = product.subscription else {
                 iapLog("stage=sk_purchase_result result=failed elapsed_ms=\(iapElapsedMs(since: started))")
                 sendFailure(callback, context, code: "invalid_product")
                 return
@@ -444,17 +503,34 @@ func keelStoreKitPurchase(
                     } else {
                         environmentLabel = "Unknown"
                     }
+                    let renewalInfo = await iapFetchRenewalInfo(
+                        subscriptionGroupID: subscription.subscriptionGroupID,
+                        originalTransactionID: transaction.originalID
+                    )
+                    let willAutoRenewLabel: String = {
+                        guard let willAutoRenew = renewalInfo?.willAutoRenew else {
+                            return "unknown"
+                        }
+                        return willAutoRenew ? "true" : "false"
+                    }()
                     iapLog(
-                        "stage=sk_purchase_verified env=\(environmentLabel) revoked=\(transaction.revocationDate != nil) expired=\(expired)"
+                        "stage=sk_purchase_verified env=\(environmentLabel) revoked=\(transaction.revocationDate != nil) expired=\(expired) product_matches_target=\(transaction.productID == productId) is_upgraded=\(transaction.isUpgraded) renewal_found=\(renewalInfo != nil) renewal_current_is_target=\(renewalInfo?.currentProductId == productId) renewal_preference_is_target=\(renewalInfo?.autoRenewPreference == productId) will_auto_renew=\(willAutoRenewLabel)"
                     )
                     // Deliberately not finished here: Rust finishes only after
                     // the server outcome is recorded (or the id is durably
                     // staged), so a kill/cancel before that cannot lose a paid
                     // transaction.
+                    let expirationDate: Int64? = transaction.expirationDate.map {
+                        Int64(($0.timeIntervalSince1970 * 1000).rounded())
+                    }
                     let payload = BridgePurchaseResult(
                         result: "purchased",
                         transactionId: String(transaction.id),
-                        originalTransactionId: String(transaction.originalID)
+                        originalTransactionId: String(transaction.originalID),
+                        productId: transaction.productID,
+                        isUpgraded: transaction.isUpgraded,
+                        expirationDate: expirationDate,
+                        renewalInfo: renewalInfo
                     )
                     iapLog("stage=sk_purchase_result result=purchased elapsed_ms=\(iapElapsedMs(since: started))")
                     sendSuccess(callback, context, payload)

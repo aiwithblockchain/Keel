@@ -48,17 +48,12 @@ export interface MembershipOperation {
   targetPlan?: MembershipPlanName;
   targetProductId?: string;
   startedAt: number;
+  /** When the switch entered CONFIRMING; bounds unconfirmed switch waiting. */
+  confirmingAt?: number;
   /** Retry-After / 429 floor preserved for the UI layer. */
   retryAfterMs?: number;
   /** Whether the operation came from a local UI flow or shell pending hydrate. */
   origin?: "local" | "shell";
-}
-
-export interface PendingPlanChange {
-  targetTier: MembershipPlanName;
-  targetProductId?: string;
-  effectiveAt?: number;
-  requestedAt: number;
 }
 
 export interface AwaitingApprovalMarker {
@@ -117,13 +112,13 @@ export const MEMBERSHIP_CONFIRM_POLL_DELAYS_MS = [
   0, 2_000, 5_000, 10_000, 30_000, 60_000,
 ] as const;
 
+/** Max time an unconfirmed switch may stay CONFIRMING before settling. */
+export const MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS = 60_000;
+
 /** UI's short retry for StoreKit pending-transaction drain failures only. */
 export const PENDING_DRAIN_RETRY_DELAYS_MS = [
   5_000, 15_000, 30_000, 60_000, 120_000, 300_000,
 ] as const;
-
-/** Local fallback marker lifetime; server `pendingProductId` wins. */
-export const PENDING_PLAN_CHANGE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** Ask-to-Buy local marker lifetime. */
 export const AWAITING_APPROVAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -313,7 +308,6 @@ export class MembershipStore {
   #pendingSummary: PendingMembershipSummary | null = null;
   #pendingHydration: MembershipPendingHydration = "idle";
   #readSettled = false;
-  #pendingPlanChange: PendingPlanChange | null = null;
   #banner: MembershipBanner | null = null;
   #notice: MembershipNotice | null = null;
   #error: MembershipUiError | null = null;
@@ -358,10 +352,6 @@ export class MembershipStore {
 
   get readSettled(): boolean {
     return this.#readSettled;
-  }
-
-  get pendingPlanChange(): PendingPlanChange | null {
-    return this.#pendingPlanChange;
   }
 
   get banner(): MembershipBanner | null {
@@ -436,14 +426,6 @@ export class MembershipStore {
     if (wasBlocked && this.#error) {
       this.#error = null;
     }
-    if (this.#pendingPlanChange) {
-      const reconciled = reconcilePendingPlanChange(
-        this.#pendingPlanChange,
-        status,
-        now,
-      );
-      this.#pendingPlanChange = reconciled;
-    }
     if (
       !isActive &&
       (wasActive || (previous === null && hadMembership(status)))
@@ -509,7 +491,6 @@ export class MembershipStore {
     this.#pendingSummary = null;
     this.#pendingHydration = "idle";
     this.#readSettled = false;
-    this.#pendingPlanChange = null;
     this.#banner = null;
     this.#notice = null;
     this.#error = null;
@@ -610,11 +591,6 @@ export class MembershipStore {
       return;
     }
     this.#operation = null;
-    this.#emit();
-  }
-
-  setPendingPlanChange(marker: PendingPlanChange | null): void {
-    this.#pendingPlanChange = marker;
     this.#emit();
   }
 
@@ -1064,102 +1040,7 @@ function readJsonMarker<T>(
   }
 }
 
-/**
- * Reconciles a local pending-plan marker against the authoritative status.
- * Clears when target reached, membership inactive/expired, auto-renew off,
- * server pending metadata arrived, or the TTL elapsed.
- */
-export function reconcilePendingPlanChange(
-  marker: PendingPlanChange | null,
-  status: MembershipStatus,
-  now = Date.now(),
-): PendingPlanChange | null {
-  if (!marker) {
-    return null;
-  }
-  if (now - marker.requestedAt > PENDING_PLAN_CHANGE_TTL_MS) {
-    return null;
-  }
-  if (!status.active || status.until <= now) {
-    return null;
-  }
-  if (status.autoRenew === false) {
-    return null;
-  }
-  if (status.pendingProductId) {
-    return null;
-  }
-  if (status.tier === marker.targetTier) {
-    return null;
-  }
-  if (marker.targetProductId && status.productId === marker.targetProductId) {
-    return null;
-  }
-  if (!membershipTierPlan(status.tier)) {
-    return null;
-  }
-  return marker;
-}
-
-export function readPendingPlanChange(
-  storage: MembershipStorage | null | undefined,
-  address: string,
-  now = Date.now(),
-): PendingPlanChange | null {
-  if (!storage || !address) {
-    return null;
-  }
-  const key = `${PENDING_PLAN_CHANGE_PREFIX}${address}`;
-  const parsed = readJsonMarker<Partial<PendingPlanChange>>(storage, key);
-  if (!parsed) {
-    return null;
-  }
-  const targetTier = membershipTierPlan(parsed.targetTier);
-  if (
-    !targetTier ||
-    typeof parsed.requestedAt !== "number" ||
-    !Number.isFinite(parsed.requestedAt)
-  ) {
-    storage.removeItem(key);
-    return null;
-  }
-  const marker: PendingPlanChange = {
-    targetTier,
-    requestedAt: parsed.requestedAt,
-    ...(typeof parsed.targetProductId === "string" &&
-    parsed.targetProductId.length > 0
-      ? { targetProductId: parsed.targetProductId }
-      : {}),
-    ...(typeof parsed.effectiveAt === "number" &&
-    Number.isFinite(parsed.effectiveAt)
-      ? { effectiveAt: parsed.effectiveAt }
-      : {}),
-  };
-  if (now - marker.requestedAt > PENDING_PLAN_CHANGE_TTL_MS) {
-    storage.removeItem(key);
-    return null;
-  }
-  return marker;
-}
-
-export function writePendingPlanChange(
-  storage: MembershipStorage | null | undefined,
-  address: string,
-  marker: PendingPlanChange,
-): void {
-  if (!storage || !address) {
-    return;
-  }
-  try {
-    storage.setItem(
-      `${PENDING_PLAN_CHANGE_PREFIX}${address}`,
-      JSON.stringify(marker),
-    );
-  } catch {
-    // Storage failure only loses the local fallback hint.
-  }
-}
-
+/** Removes a legacy local pending-plan marker; never read or trusted. */
 export function clearPendingPlanChange(
   storage: MembershipStorage | null | undefined,
   address: string,

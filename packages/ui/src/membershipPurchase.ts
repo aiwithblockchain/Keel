@@ -16,6 +16,7 @@ import {
   AWAITING_APPROVAL_TTL_MS,
   MEMBERSHIP_CONFIRM_POLL_DELAYS_MS,
   MEMBERSHIP_PRE_GATE_REFRESH_TIMEOUT_MS,
+  MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS,
   PENDING_DRAIN_RETRY_DELAYS_MS,
   clearAwaitingApproval,
   clearLastErrorAck,
@@ -28,13 +29,10 @@ import {
   pollMembershipStatus,
   readAwaitingApproval,
   readLastErrorAck,
-  readPendingPlanChange,
-  reconcilePendingPlanChange,
   refreshMembership,
   syncMembershipSession,
   writeAwaitingApproval,
   writeLastErrorAck,
-  writePendingPlanChange,
   type AwaitingApprovalMarker,
   type MembershipCore,
   type MembershipOperation,
@@ -44,7 +42,6 @@ import {
   type MembershipProductPrices,
   type MembershipStorage,
   type MembershipStore,
-  type PendingPlanChange,
 } from "./membershipState.ts";
 
 export { PENDING_DRAIN_RETRY_DELAYS_MS } from "./membershipState.ts";
@@ -923,6 +920,26 @@ interface QuickPollState {
   stopped: boolean;
 }
 
+function isSwitchConfirmation(
+  operation: MembershipOperation | null,
+): operation is MembershipOperation {
+  return (
+    operation !== null &&
+    operation.phase === "CONFIRMING" &&
+    (operation.kind === "switch" || operation.fromEntitlement === "plus")
+  );
+}
+
+function pendingSummaryAttemptKey(summary: PendingMembershipSummary): string {
+  return [
+    summary.kind ?? "",
+    summary.productId ?? "",
+    summary.fromEntitlement ?? "",
+    summary.startedAt ?? "",
+    summary.count,
+  ].join("|");
+}
+
 export class MembershipController {
   #store: MembershipStore;
   #core: MembershipCore & MembershipServer;
@@ -942,6 +959,15 @@ export class MembershipController {
   #awaitingMarker: AwaitingApprovalMarker | null = null;
   #lastSummaryPending = false;
   #poll: QuickPollState | null = null;
+  #switchConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+  #switchConfirmDeadline: number | null = null;
+  #timedOutPendingSummaryKey: string | null = null;
+  #timedOutSwitchTarget: {
+    epoch: number;
+    generation: number;
+    targetPlan?: MembershipPlanName;
+    targetProductId?: string;
+  } | null = null;
   #locked = false;
   #appActive = true;
   #started = false;
@@ -1027,8 +1053,10 @@ export class MembershipController {
         this.handlePendingEvent();
       }) ?? null;
     this.#stopStore = this.#store.subscribe(() => {
+      this.#syncSwitchConfirmTimer();
       this.#scheduleReconcile();
     });
+    this.#syncSwitchConfirmTimer();
     return () => this.stop();
   }
 
@@ -1084,7 +1112,10 @@ export class MembershipController {
       this.#sessionAddress = "";
       this.#awaitingMarker = null;
       this.#lastSummaryPending = false;
+      this.#timedOutPendingSummaryKey = null;
+      this.#timedOutSwitchTarget = null;
       this.#pendingCleared = null;
+      this.#clearSwitchConfirmTimer();
       return;
     }
     if (this.#store.address !== view.address) {
@@ -1105,21 +1136,18 @@ export class MembershipController {
     this.#loggedIn = true;
     this.#sessionAddress = view.address;
     this.#lastSummaryPending = false;
+    this.#timedOutPendingSummaryKey = null;
+    this.#timedOutSwitchTarget = null;
     this.#clearingPending = false;
     this.#pendingCleared = null;
+    this.#clearSwitchConfirmTimer();
     this.#awaitingMarker = readAwaitingApproval(
       this.#storage,
       view.address,
       this.#now(),
     );
-    const marker = readPendingPlanChange(
-      this.#storage,
-      view.address,
-      this.#now(),
-    );
-    if (marker) {
-      this.#store.setPendingPlanChange(marker);
-    }
+    // Legacy local pending-plan markers are never trusted or hydrated.
+    clearPendingPlanChange(this.#storage, view.address);
     this.#store.beginPendingHydration();
     void this.loadPendingSummary("initial");
     void this.loadProducts();
@@ -1237,9 +1265,18 @@ export class MembershipController {
       const operation = this.#store.operation;
       if (operation && operation.phase === "AWAITING_APPROVAL") {
         this.#clearAwaitingMarker();
-        this.#store.updateOperation({ phase: "CONFIRMING" });
+        this.#store.updateOperation({
+          phase: "CONFIRMING",
+          confirmingAt: operation.confirmingAt ?? this.#now(),
+        });
         this.startQuickPolling();
       } else if (operation && operation.phase === "CONFIRMING") {
+        if (
+          isSwitchConfirmation(operation) &&
+          operation.confirmingAt === undefined
+        ) {
+          this.#store.updateOperation({ confirmingAt: this.#now() });
+        }
         this.startQuickPolling();
       } else if (!operation && outcome.submitted > 0) {
         void this.refreshNow();
@@ -1300,7 +1337,6 @@ export class MembershipController {
       }
       if (
         snapshot.status.pendingProductId ||
-        store.pendingPlanChange ||
         this.#awaitingMarker
       ) {
         return null;
@@ -1310,6 +1346,8 @@ export class MembershipController {
     const epoch = store.epoch;
     const generation = this.#sessionGeneration;
     const startedAt = now;
+    this.#timedOutPendingSummaryKey = null;
+    this.#timedOutSwitchTarget = null;
     this.#resetLastErrorAck();
     const initialProductId =
       this.#products?.[plan]?.id ?? MEMBERSHIP_PRODUCT_IDS[plan];
@@ -1351,7 +1389,6 @@ export class MembershipController {
           currentPlan === plan ||
           !membershipStoreKitManaged(latest.status, latestNow, this.#products) ||
           latest.status.pendingProductId ||
-          store.pendingPlanChange ||
           this.#awaitingMarker
         ) {
           store.clearOperation();
@@ -1411,6 +1448,9 @@ export class MembershipController {
               targetPlan: plan,
               targetProductId,
               origin: "local",
+              confirmingAt:
+                (store.operation as MembershipOperation | null)?.confirmingAt ??
+                this.#now(),
             });
             iapLog(
               `stage=js_operation_phase from=${fromPhase} to=CONFIRMING reason=verified`,
@@ -1464,6 +1504,9 @@ export class MembershipController {
         store.updateOperation({
           phase: "CONFIRMING",
           origin: "local",
+          confirmingAt:
+            (store.operation as MembershipOperation | null)?.confirmingAt ??
+            this.#now(),
           ...(outcome.retryAfterMs !== undefined
             ? { retryAfterMs: outcome.retryAfterMs }
             : {}),
@@ -1588,6 +1631,8 @@ export class MembershipController {
     const epoch = store.epoch;
     const generation = this.#sessionGeneration;
     const startedAt = now;
+    this.#timedOutPendingSummaryKey = null;
+    this.#timedOutSwitchTarget = null;
     this.#resetLastErrorAck();
     store.setError(null);
     store.setNotice(null);
@@ -1811,13 +1856,21 @@ export class MembershipController {
   startQuickPolling(): void {
     const operation = this.#store.operation;
     if (!operation || operation.phase !== "CONFIRMING") {
+      this.#clearSwitchConfirmTimer();
       return;
+    }
+    if (
+      isSwitchConfirmation(operation) &&
+      operation.confirmingAt === undefined
+    ) {
+      this.#store.updateOperation({ confirmingAt: this.#now() });
     }
     if (
       this.#poll &&
       this.#poll.epoch === this.#store.epoch &&
       this.#poll.generation === this.#sessionGeneration
     ) {
+      this.#syncSwitchConfirmTimer();
       this.#scheduleQuickPoll(0);
       return;
     }
@@ -1830,10 +1883,12 @@ export class MembershipController {
       stopped: false,
     };
     this.#poll = poll;
+    this.#syncSwitchConfirmTimer();
     this.#scheduleQuickPoll(0);
   }
 
   stopQuickPolling(): void {
+    this.#clearSwitchConfirmTimer();
     const poll = this.#poll;
     this.#poll = null;
     if (!poll) {
@@ -1843,6 +1898,142 @@ export class MembershipController {
     if (poll.timer !== undefined) {
       clearTimeout(poll.timer);
       poll.timer = undefined;
+    }
+  }
+
+  #syncSwitchConfirmTimer(): void {
+    const operation = this.#store.operation;
+    if (!isSwitchConfirmation(operation)) {
+      this.#clearSwitchConfirmTimer();
+      return;
+    }
+    const deadline =
+      (operation.confirmingAt ?? operation.startedAt) +
+      MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS;
+    if (
+      this.#switchConfirmTimer !== null &&
+      this.#switchConfirmDeadline === deadline
+    ) {
+      return;
+    }
+    this.#clearSwitchConfirmTimer();
+    this.#switchConfirmDeadline = deadline;
+    const delay = Math.max(0, deadline - this.#now());
+    this.#switchConfirmTimer = setTimeout(() => {
+      this.#switchConfirmTimer = null;
+      this.#switchConfirmDeadline = null;
+      this.#handleSwitchConfirmTimeout();
+    }, delay);
+  }
+
+  #clearSwitchConfirmTimer(): void {
+    if (this.#switchConfirmTimer !== null) {
+      clearTimeout(this.#switchConfirmTimer);
+      this.#switchConfirmTimer = null;
+    }
+    this.#switchConfirmDeadline = null;
+  }
+
+  #handleSwitchConfirmTimeout(): void {
+    const operation = this.#store.operation;
+    if (!isSwitchConfirmation(operation)) {
+      return;
+    }
+    const now = this.#now();
+    const confirmingAt = operation.confirmingAt ?? operation.startedAt;
+    const deadline = confirmingAt + MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS;
+    if (now < deadline) {
+      this.#syncSwitchConfirmTimer();
+      return;
+    }
+    const snapshot = this.#store.getSnapshot();
+    if (
+      snapshot &&
+      membershipPhase(snapshot, now) === "active" &&
+      this.#switchConfirmationOutcome(snapshot.status, operation) !== null
+    ) {
+      this.#completeSwitchConfirmation(operation);
+      return;
+    }
+    this.#settleUnconfirmedSwitch(operation);
+  }
+
+  #switchConfirmationOutcome(
+    status: MembershipStatus,
+    operation: Pick<MembershipOperation, "targetPlan" | "targetProductId">,
+  ): "reached" | "pending" | null {
+    if (status.active !== true) {
+      return null;
+    }
+    const target =
+      operation.targetPlan ??
+      membershipPlanForProductId(operation.targetProductId, this.#products);
+    const current = membershipTierPlan(status.tier);
+    if (
+      (target && current === target) ||
+      Boolean(
+        operation.targetProductId &&
+          status.productId === operation.targetProductId,
+      )
+    ) {
+      return "reached";
+    }
+    const pendingByServer = Boolean(
+      status.pendingProductId &&
+        (status.pendingProductId === operation.targetProductId ||
+          (target &&
+            membershipPlanForProductId(
+              status.pendingProductId,
+              this.#products,
+            ) === target)),
+    );
+    return pendingByServer ? "pending" : null;
+  }
+
+  #completeSwitchConfirmation(operation: MembershipOperation): void {
+    const store = this.#store;
+    if (store.operation !== operation) {
+      return;
+    }
+    store.clearOperation();
+    this.stopQuickPolling();
+    this.#clearAwaitingMarker();
+    this.#resetLastErrorAck();
+    this.#clearPurchaseFailureError();
+    this.#timedOutSwitchTarget = null;
+  }
+
+  #clearPurchaseFailureError(): void {
+    const error = this.#store.error;
+    if (error?.scope === "purchase" && error.code === "PURCHASE_FAILED") {
+      this.#store.setError(null);
+    }
+  }
+
+  #clearResolvedTimeoutError(status: MembershipStatus): void {
+    const timedOut = this.#timedOutSwitchTarget;
+    if (!timedOut) {
+      return;
+    }
+    if (
+      timedOut.epoch !== this.#store.epoch ||
+      timedOut.generation !== this.#sessionGeneration
+    ) {
+      this.#timedOutSwitchTarget = null;
+      return;
+    }
+    const outcome = this.#switchConfirmationOutcome(status, {
+      targetPlan: timedOut.targetPlan,
+      targetProductId: timedOut.targetProductId,
+    });
+    if (outcome !== null) {
+      this.#clearPurchaseFailureError();
+      this.#timedOutSwitchTarget = null;
+      return;
+    }
+    const error = this.#store.error;
+    if (error?.scope !== "purchase" || error.code !== "PURCHASE_FAILED") {
+      this.#timedOutSwitchTarget = null;
     }
   }
 
@@ -2067,27 +2258,26 @@ export class MembershipController {
         store.pendingHydration === "failed";
       const address = store.address;
 
-      if (snapshot && address && !store.pendingPlanChange) {
+      if (snapshot && address) {
         clearPendingPlanChange(this.#storage, address);
-      } else if (snapshot && address && store.pendingPlanChange) {
-        const reconciled = reconcilePendingPlanChange(
-          store.pendingPlanChange,
-          snapshot.status,
-          now,
-        );
-        if (!reconciled) {
-          store.setPendingPlanChange(null);
-          clearPendingPlanChange(this.#storage, address);
-        }
       }
 
       this.#reconcileAwaiting(snapshot, now);
 
       let operation = store.operation;
       const summary = store.pendingSummary;
+      const summaryKey =
+        summary?.pending === true ? pendingSummaryAttemptKey(summary) : null;
+      if (
+        this.#timedOutPendingSummaryKey !== null &&
+        this.#timedOutPendingSummaryKey !== summaryKey
+      ) {
+        this.#timedOutPendingSummaryKey = null;
+      }
       if (hydrated && summary?.pending) {
         this.#clearAwaitingMarker();
-        if (!operation && (snapshot !== null || store.readSettled)) {
+        const suppressed = this.#timedOutPendingSummaryKey === summaryKey;
+        if (!suppressed && !operation && (snapshot !== null || store.readSettled)) {
           const fromEntitlement =
             summary.fromEntitlement === "plus" ? "plus" : "free";
           const kind =
@@ -2128,6 +2318,7 @@ export class MembershipController {
                   targetPlan,
                   targetProductId: summary.productId,
                   startedAt: summary.startedAt ?? now,
+                  confirmingAt: now,
                   ...(summary.retryAfterMs !== undefined
                     ? { retryAfterMs: summary.retryAfterMs }
                     : {}),
@@ -2144,6 +2335,9 @@ export class MembershipController {
               targetPlan,
               targetProductId: summary.productId,
               startedAt: summary.startedAt ?? now,
+              ...(kind === "switch" || fromEntitlement === "plus"
+                ? { confirmingAt: now }
+                : {}),
               ...(summary.retryAfterMs !== undefined
                 ? { retryAfterMs: summary.retryAfterMs }
                 : {}),
@@ -2152,6 +2346,7 @@ export class MembershipController {
             this.startQuickPolling();
           }
         } else if (
+          !suppressed &&
           operation &&
           operation.phase === "CONFIRMING" &&
           summary.retryAfterMs !== undefined &&
@@ -2162,8 +2357,34 @@ export class MembershipController {
       }
 
       operation = store.operation;
+      if (operation && isSwitchConfirmation(operation)) {
+        if (operation.confirmingAt === undefined) {
+          store.updateOperation({ confirmingAt: now });
+          operation = store.operation;
+        }
+        if (
+          operation &&
+          snapshot &&
+          membershipPhase(snapshot, now) === "active" &&
+          this.#switchConfirmationOutcome(snapshot.status, operation) !== null
+        ) {
+          this.#completeSwitchConfirmation(operation);
+          operation = store.operation;
+        }
+        if (
+          operation &&
+          isSwitchConfirmation(operation) &&
+          now - (operation.confirmingAt ?? operation.startedAt) >=
+            MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS
+        ) {
+          this.#settleUnconfirmedSwitch(operation);
+          operation = store.operation;
+        }
+      }
+      this.#syncSwitchConfirmTimer();
       if (snapshot) {
         if (membershipPhase(snapshot, now) === "active") {
+          this.#clearResolvedTimeoutError(snapshot.status);
           this.#reconcileActiveOperation(snapshot.status, operation);
         }
       }
@@ -2235,9 +2456,6 @@ export class MembershipController {
         if (this.#store.operation?.phase === "AWAITING_APPROVAL") {
           this.#store.clearOperation();
         }
-        if (pendingByServer) {
-          this.#clearLocalPendingPlanChange();
-        }
         return;
       }
       if (
@@ -2305,9 +2523,6 @@ export class MembershipController {
         this.#clearAwaitingMarker();
         this.#store.clearOperation();
         this.stopQuickPolling();
-        if (pendingByServer) {
-          this.#clearLocalPendingPlanChange();
-        }
       }
       return;
     }
@@ -2319,34 +2534,8 @@ export class MembershipController {
         );
         return;
       }
-      const target =
-        operation.targetPlan ??
-        membershipPlanForProductId(operation.targetProductId, this.#products);
-      const current = membershipTierPlan(status.tier);
-      const reached =
-        status.active === true &&
-        ((target && current === target) ||
-          Boolean(
-            operation.targetProductId &&
-              status.productId === operation.targetProductId,
-          ));
-      const pendingByServer =
-        status.active === true &&
-        status.pendingProductId &&
-        (status.pendingProductId === operation.targetProductId ||
-          (target &&
-            membershipPlanForProductId(
-              status.pendingProductId,
-              this.#products,
-            ) === target));
-      if (reached || pendingByServer) {
-        this.#store.clearOperation();
-        this.stopQuickPolling();
-        this.#clearAwaitingMarker();
-        this.#resetLastErrorAck();
-        if (pendingByServer) {
-          this.#clearLocalPendingPlanChange();
-        }
+      if (this.#switchConfirmationOutcome(status, operation) !== null) {
+        this.#completeSwitchConfirmation(operation);
       }
       return;
     }
@@ -2411,35 +2600,78 @@ export class MembershipController {
       this.stopQuickPolling();
       this.#clearAwaitingMarker();
       this.#resetLastErrorAck();
-      if (serverPending) {
-        this.#clearLocalPendingPlanChange();
-      }
+      this.#clearPurchaseFailureError();
       return;
     }
     if (membershipPhase(store.getSnapshot(), now) === "active") {
-      // StoreKit verified switch but server tier is unchanged: local fallback
-      // marker keeps the pending card until renewal/status change. Skip when
-      // auto-renew is off, another pending target is known, or the tier is
-      // unknown (the marker would be immediately reconciled away).
-      if (
-        effective.autoRenew !== false &&
-        !effective.pendingProductId &&
-        membershipTierPlan(effective.tier) !== null
-      ) {
-        this.#setLocalPendingPlanChange({
-          targetTier: targetPlan,
+      // Verified switch with no authoritative target/pending yet: stay
+      // CONFIRMING and poll until server pendingProductId/target arrives or
+      // the confirmation timeout settles back to the current PLUS plan.
+      if (!store.operation) {
+        store.setOperation({
+          kind: "switch",
+          phase: "CONFIRMING",
+          fromEntitlement: "plus",
+          targetPlan,
           targetProductId,
-          effectiveAt: effective.until,
-          requestedAt: now,
+          startedAt: now,
+          confirmingAt: now,
+          origin: "local",
+        });
+      } else {
+        store.updateOperation({
+          kind: "switch",
+          phase: "CONFIRMING",
+          fromEntitlement: "plus",
+          targetPlan,
+          targetProductId,
+          confirmingAt:
+            (store.operation as MembershipOperation | null)?.confirmingAt ?? now,
         });
       }
-      store.clearOperation();
-      this.stopQuickPolling();
-      this.#clearAwaitingMarker();
-    } else {
-      store.clearOperation();
-      this.stopQuickPolling();
-      this.#clearAwaitingMarker();
+      if (!this.#poll) {
+        this.startQuickPolling();
+      } else {
+        this.#syncSwitchConfirmTimer();
+      }
+      return;
+    }
+    store.clearOperation();
+    this.stopQuickPolling();
+    this.#clearAwaitingMarker();
+  }
+
+  #settleUnconfirmedSwitch(operation: MembershipOperation): void {
+    const store = this.#store;
+    if (store.operation !== operation) {
+      return;
+    }
+    const summary = store.pendingSummary;
+    if (summary?.pending) {
+      this.#timedOutPendingSummaryKey = pendingSummaryAttemptKey(summary);
+    }
+    this.#timedOutSwitchTarget = {
+      epoch: store.epoch,
+      generation: this.#sessionGeneration,
+      ...(operation.targetPlan ? { targetPlan: operation.targetPlan } : {}),
+      ...(operation.targetProductId
+        ? { targetProductId: operation.targetProductId }
+        : {}),
+    };
+    const now = this.#now();
+    const fromPhase = operation.phase;
+    const beforeTop = membershipTopState(store, now);
+    store.clearOperation();
+    this.stopQuickPolling();
+    store.setError({ scope: "purchase", code: "PURCHASE_FAILED" });
+    iapLog(
+      `stage=js_operation_phase from=${fromPhase} to=none reason=confirm_timeout`,
+    );
+    const afterTop = membershipTopState(store, now);
+    if (beforeTop !== afterTop) {
+      iapLog(
+        `stage=ui_state old=${beforeTop} new=${afterTop} reason=confirm_timeout`,
+      );
     }
   }
 
@@ -2662,7 +2894,6 @@ export class MembershipController {
         // local pending-plan marker. A failure signal shows 400/409 copy.
         if (failureCode) {
           this.#showPendingFailure(failureCode, "purchase");
-          this.#clearLocalPendingPlanChange();
         }
         this.#store.clearOperation();
         this.stopQuickPolling();
@@ -2688,7 +2919,6 @@ export class MembershipController {
         failureCode,
         operation.kind === "restore" ? "restore" : "purchase",
       );
-      this.#clearLocalPendingPlanChange();
     }
     this.#store.clearOperation();
     this.stopQuickPolling();
@@ -2768,18 +2998,6 @@ export class MembershipController {
     } finally {
       this.#clearingPending = false;
     }
-  }
-
-  #setLocalPendingPlanChange(marker: PendingPlanChange): void {
-    this.#store.setPendingPlanChange(marker);
-    writePendingPlanChange(this.#storage, this.#store.address, marker);
-  }
-
-  #clearLocalPendingPlanChange(): void {
-    if (this.#store.pendingPlanChange) {
-      this.#store.setPendingPlanChange(null);
-    }
-    clearPendingPlanChange(this.#storage, this.#store.address);
   }
 
   #clearAwaitingMarker(): void {

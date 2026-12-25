@@ -2,6 +2,8 @@
 
 > 状态：设计稿（2026-12-20），**供 david 评审**；评审通过后再由主 PM 分配实现。**本轮只落设计文档，不改任何代码**。
 >
+> **2026-12-25 实现同步注记**：待生效固定由服务端只读 `pendingProductId` 驱动；原 §6.2/§11 的 UI 本地 fallback `pendingPlanChange` 已随共享 UI 修复退役（旧 `keel.membership.pendingPlanChange:*` 键仅按地址清理、不读取、不阻断购买，无本地 TTL/重启保留）。待生效卡底部已由禁用按钮改为纯提示行（`pendingPlanChangeHint` / `.change-hint`，见 [membership-hifi-20261220.md](membership-hifi-20261220.md) §3.6.2、§9.3）；其余架构决定不变。
+>
 > 写域：本文件仅写 `docs/design/storekit-membership-architecture-20261220.md`；不触碰并行 UI 设计稿 `docs/design/storekit-subscription-states.md`、`membership-hifi-20261220.html` 及其他文件。
 >
 > 输入：主 PM 流程设计 v3 `_meta/storekit/subscription-flow-20261220.md`（§0–§8）、0.3.29/0.3.30 真机实测 D49/D50/P-1–P-10、现有实现（`server/src/{membership,appstore-api,appstore-notifications}.ts`、`packages/ui/src/{membershipState,membershipPurchase,MembershipPage,MembershipPaywall,CoreProvider}.tsx/ts`、`client/ios/src-tauri/src/{purchases,commands,core}.rs`、`client/ios/src-tauri/gen/apple/Sources/keel-ios/StoreKitBridge.swift`）。
@@ -95,7 +97,7 @@
 | `PROCESSING` | 本地流程状态存在，或 shell/pending 有未确认交易且 GET 未 active | 徽标 `PROCESSING`/处理中；**隐藏/禁用方案选择、购买与同档 CTA、禁用恢复**；显示正向等待说明；`CONFIRMING` 可提供「查询状态」 | 仅等待、查询 GET；除系统取消外不可再次下单 |
 | `PLUS` | 缓存 `until > now` | 当前方案、具体到期日期时间、自动续订状态（若已知）、管理订阅；仅非当前且无 pending 时显示一个切换方案入口 | 管理订阅、切换方案（单飞）、恢复仅在 FREE/需要时 |
 | `EXPIRED`（归并 `FREE`） | 曾经 active，当前 `until <= now` 且刷新后仍 inactive | 同 `FREE`；可重新订阅/恢复 | 订阅、恢复 |
-| `PLUS + 计划待生效` | `PLUS` 且 `pendingProductId` 存在（或本机 fallback marker） | 当前方案 + 「将于 <具体到期时间> 切换到 <目标方案>」；禁止对同一目标再次切换 | 管理订阅；等待 Apple 下周期生效 |
+| `PLUS + 计划待生效` | `PLUS` 且 `pendingProductId` 存在 | 当前方案 + 「将于 <具体到期时间> 切换到 <目标方案>」；禁止对同一目标再次切换 | 管理订阅；等待 Apple 下周期生效 |
 
 `PROCESSING` 子状态：
 
@@ -364,7 +366,7 @@ export interface AppStoreSubscriptionSnapshot {
 | 到期/退款/撤销 | 到期或撤销后失去权益 | GET 返回 inactive → `FREE`；可重新订阅/恢复 | `EXPIRED`/`REFUND`/`REVOKE` 重算 `until`，可选字段省略 | 回 FREE 显示方案与订阅按钮（此时重新订阅是合法的，不违反「订阅成功后」） |
 
 - **字体/文案**：升级/降级说明由共享 i18n 提供，描述「由 App Store 处理；升级可能立即生效并按比例折算；降级在当前周期结束后生效；以 App Store 确认页为准」；实际生效时间以服务端 `tier`/`pendingProductId` 为准，绝不承诺精确折算金额。当前档未知（`tier` 为空）：不显示任何切换/订阅 CTA，仅显示管理订阅。
-- **fallback（服务端字段缺失）**：若旧服务端/事件延迟未返回 `pendingProductId`，UI 可保留按地址隔离的临时 `pendingPlanChange = { targetProductId, requestedAt }`（非权益来源），在 `tier`/`productId` 变化、过期、账号切换、收到 `pendingProductId`、续订周期切换后清除；窗内生效时间取当前 `until`；仅用于防重复点击与过渡提示；新服务端上线后以服务端字段为准。**契约命名以本设计 §4.1 为准：使用 `productId?`/`autoRenew?`/`pendingProductId?`，不新增 `pendingTier`/`effectiveAt` 字段**（高保真 §9.2-D 的 `pendingTier` 由 `pendingProductId` 映射，`effectiveAt` 由当前 `until` 推导；如需独立生效时刻，后续另行加性扩展）。
+- **fallback（服务端字段缺失，2026-12-25 已退役）**：共享 UI 不再保留本地 `pendingPlanChange` fallback；待生效只由服务端 `pendingProductId` 驱动（旧 `keel.membership.pendingPlanChange:*` 键仅按地址清理、不读取、不阻断购买；无本地 TTL 或重启保留）。**契约命名以本设计 §4.1 为准：使用 `productId?`/`autoRenew?`/`pendingProductId?`，不新增 `pendingTier`/`effectiveAt` 字段**（高保真 §9.2-D 的 `pendingTier` 由 `pendingProductId` 映射，`effectiveAt` 由当前 `until` 推导；如需独立生效时刻，后续另行加性扩展）。
 
 ---
 
@@ -705,7 +707,7 @@ export interface AppStoreSubscriptionSnapshot {
 
 ### D（`autoRenew`/pending 只读字段）— 命名以架构契约为准
 
-- **字段**：`MembershipStatus` 增加可选只读 `productId?: string`、`autoRenew?: boolean`、`pendingProductId?: string`（§4.1）；**不新增 `pendingTier`/`effectiveAt`**。`pendingProductId` 映射目标方案；当前周期结束/待生效时间使用当前 `until`；UI 本地 fallback `pendingPlanChange = { targetProductId, requestedAt }` 按地址隔离、非权益来源、按 §6.2 条件清除（服务端 `pendingProductId` 为主）。若后续确需独立 `effectiveAt`，另行加性扩展。
+- **字段**：`MembershipStatus` 增加可选只读 `productId?: string`、`autoRenew?: boolean`、`pendingProductId?: string`（§4.1）；**不新增 `pendingTier`/`effectiveAt`**。`pendingProductId` 映射目标方案；当前周期结束/待生效时间使用当前 `until`；待生效仅由服务端 `pendingProductId` 驱动，2026-12-25 起 UI 本地 fallback `pendingPlanChange` 已退役（旧键仅清理不读取）。若后续确需独立 `effectiveAt`，另行加性扩展。
 - **未知回退**：`autoRenew` 缺失/旧服务端时不显示任何续订状态 pill、**不显示「到期后自动续订」**，只显示方案 + 具体到期时间 + 管理订阅 + 通用说明「续订与取消由 App Store 管理」（对齐 HF-27/HF-35）。
 - **验收**：HF-11、HF-27、HF-33、HF-34、HF-35；owner：Task S（返回）/Task U（展示/fallback）。
 
