@@ -4,6 +4,7 @@ import type { CommandError, VaultStatus } from "@keel/contracts";
 
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
+import { PasswordInput } from "./PasswordInput.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
   getSessionInvalidationEpoch,
@@ -540,10 +541,10 @@ export function SessionEndedScreen({
                   <label htmlFor="keel-session-ended-password">
                     {t.lock.passwordLabel}
                   </label>
-                  <input
+                  <PasswordInput
+                    t={t}
                     ref={passwordInputRef}
                     id="keel-session-ended-password"
-                    type="password"
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}

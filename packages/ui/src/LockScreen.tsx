@@ -12,6 +12,7 @@ import lockedIcon2x from "../assets/locked-icon/locked-icon@2x.png";
 import lockedIcon3x from "../assets/locked-icon/locked-icon@3x.png";
 
 import type { Strings } from "./i18n.ts";
+import { PasswordInput } from "./PasswordInput.tsx";
 import { shouldActivateOnClick } from "./clickGuard.ts";
 import {
   shouldUnlockOnPointerUp,
@@ -325,9 +326,9 @@ export function LockScreen({
               <label className="sr-only" htmlFor="keel-lock-password">
                 {copy.passwordLabel}
               </label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-lock-password"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}

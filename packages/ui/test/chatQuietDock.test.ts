@@ -132,6 +132,9 @@ test("message bubbles group same-sender rows and mark the group tail", () => {
   );
   assert.match(chat, /grouped \? " grouped" : ""/);
   assert.match(chat, /tail \? " tail" : ""/);
+  assert.match(chat, /\{\(tail \|\| mine\) \? \(/);
+  assert.match(chat, /\{tail \? \(\s*<span className="msg-time">/);
+  assert.match(chat, /showTime=\{index === items\.length - 1\}/);
   assert.match(
     chat,
     /className=\{`msg-status\$\{\s*failed\s*\?\s*" failed"\s*:\s*message\.status === "expired"\s*\?\s*" expired"/,
@@ -144,7 +147,7 @@ test("message bubbles group same-sender rows and mark the group tail", () => {
   assert.match(chat, /<MessageStatusIcon status=\{message\.status\} \/>/);
   assert.match(
     chat,
-    /\{failed \|\| message\.status === "expired" \? \(\s*<span className="status-text">\s*\{statusLabel\(message\.status\)\}\s*<\/span>\s*\) : null\}/,
+    /\{failed \|\| message\.status === "expired" \? \(\s*<span className="status-text">\s*\{statusLabel\(message\.status\)\}\s*<\/span>\s*\) : null\}\s*<MessageStatusIcon status=\{message\.status\} \/>/,
   );
   assert.match(chat, /aria-label=\{t\.retry\}/);
   assert.match(
@@ -168,7 +171,7 @@ test("message bubbles group same-sender rows and mark the group tail", () => {
   );
   assert.match(cssRule(".msg.them.tail"), /border-bottom-left-radius: 6px/);
   assert.match(cssRule(".msg.me.tail"), /border-bottom-right-radius: 6px/);
-  assert.match(cssRule(".msg-row.grouped"), /margin-top: -8px/);
+  assert.match(cssRule(".msg-row.grouped"), /margin-top: -4px/);
   assert.match(cssRule(".msg-row.them .msg-meta"), /justify-content: flex-start/);
   assert.match(cssRule(".msg-row.me"), /align-self: flex-end/);
   const meta = cssRule(".msg-meta");
@@ -192,11 +195,20 @@ test("message bubbles group same-sender rows and mark the group tail", () => {
   assert.match(cssRule(".msg-status.expired"), /color: var\(--msg-status-expired-ink\)/);
   assert.match(cssRule(".msg-retry"), /min-height: 44px/);
   assert.match(cssRule(".msg-retry"), /min-width: 44px/);
+  assert.match(cssRule(".msg-retry"), /align-self: center/);
+  assert.match(cssRule(".msg-retry"), /margin: 0;/);
+  assert.match(cssRule(".msg-line"), /display: flex/);
+  assert.match(cssRule(".msg-line"), /align-items: center/);
+  assert.match(cssRule(".msg-line"), /gap: 8px/);
+  assert.match(
+    chat,
+    /<div className="msg-line">\s*\{failed \? \(\s*<button\s+className="ghost msg-retry"/,
+  );
   assert.match(
     styles,
     /@media \(prefers-reduced-motion: reduce\) \{\s*\.msg-status \.st-sending \{\s*animation: none;\s*\}\s*\}/,
   );
-  assert.match(cssRule(".messages"), /gap: 12px/);
+  assert.match(cssRule(".messages"), /gap: 16px/);
 });
 
 test("notices and report status use Signal/danger tokens, not Brass", () => {

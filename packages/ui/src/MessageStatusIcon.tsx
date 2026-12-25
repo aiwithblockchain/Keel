@@ -12,8 +12,8 @@ export function MessageStatusIcon({ status }: { status: MessageStatus }) {
     case "sending":
       glyph = (
         <>
-          <circle cx="8" cy="8" r="5.6" />
-          <path d="M8 5.1V8.2l2 1.2" />
+          <circle cx="8" cy="8" r="5.5" strokeOpacity="0.28" />
+          <path d="M13.5 8A5.5 5.5 0 1 1 8 2.5" />
         </>
       );
       break;
@@ -31,9 +31,8 @@ export function MessageStatusIcon({ status }: { status: MessageStatus }) {
     case "failed":
       glyph = (
         <>
-          <circle cx="8" cy="8" r="5.7" />
-          <path d="M8 4.9v4.2" />
-          <path d="M8 11.4h.01" />
+          <path d="M8 3.9v5.6" />
+          <path d="M8 12.4h.01" />
         </>
       );
       break;

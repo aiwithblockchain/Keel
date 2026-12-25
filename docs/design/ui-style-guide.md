@@ -244,7 +244,7 @@
 | 页头 `.chats-head` / `.settings-head` | `padding: 12px 16px`，`min-height: 56px`，`gap: 10px` |
 | 聊天页头 `.chat-head` | `padding: 7px 16px`，`gap: 10px` |
 | 设置卡 `.settings-card` | 外边距 `margin-bottom: 18px`；卡内行 `padding: 16px 16px`，`gap: 14px` |
-| 聊天气泡列表 | 容器 `padding: 14px 16px 8px`，消息间距 `gap: 12px` |
+| 聊天气泡列表 | 容器 `padding: 14px 16px 8px`，消息间距 `gap: 16px` |
 | composer | `padding: 10px 12px`，元素 `gap: 8px` |
 | 锁定页 | 左右 `padding: 0 24px`；表单宽 `min(302px, 100%)`，纵向 `gap: 14px` |
 | 会员页 `.membership-page` | `padding: 16px 16px 44px`，`gap: 14px` |
@@ -375,12 +375,12 @@
 
 ### 6.7 聊天页
 
-- **消息行与气泡**：外层 `.msg-row`（`max-width: 78%`、`display: flex; flex-direction: column`）负责左右对齐与连续消息间距 `.msg-row.grouped { margin-top: -8px }`；气泡 `.msg` 占满行宽上限、`padding: 10px 12px 8px`、16px 圆角、17px / 1.45、气泡内 `gap: 0`，尾部角 6px（自己的右下、对方左下）；文本/图片/语音与发件箱气泡共用。
+- **消息行与气泡**：外层 `.msg-row`（`max-width: 78%`、`display: flex; flex-direction: column`）负责左右对齐与连续消息间距 `.msg-row.grouped { margin-top: -4px }`（实际间距 12px，普通组间 16px）；气泡 `.msg` 占满行宽上限、`padding: 10px 12px 8px`、16px 圆角、17px / 1.45、气泡内 `gap: 0`，尾部角 6px（自己的右下、对方左下）；文本/图片/语音与发件箱气泡共用。
   - 对方 `.msg.them`：`--msg-them-bg` 底（深色 `--surface-2`、浅色 `#EDEEEF`），无边框。
   - 自己 `.msg.me`：`--msg-me-bg` 底（深色与浅色均为 `#54EFD1`），文字与语音控件用 `--on-accent`（深色海军蓝），无边框。
   - 系统行 `.msg.system`：居中、13px、`--text-faint`、透明无边框、不可交互，时间留在行内 `.foot`。
-- **气泡外时间 `.msg-meta`**：在气泡下方、气泡外部显示时间（自己的气泡后附带 `.msg-status` 送达/失败状态），11px、`--text-muted`、`gap: 4px`、`margin-top: 4px`、时间 `.msg-time` 不换行；对方行 `.msg-row.them .msg-meta` 左对齐（气泡左下角），自己行右对齐（气泡右下角）。失败消息的 Retry 按钮位于 `.msg-meta` 之后。
-- **消息状态 `.msg-status`**：14×14 图标（`MessageStatusIcon`，16 viewBox，stroke 1.75）+ 可选文字；`sending` 旋转、`sent` 单勾、`delivered` 双勾、`failed` 用 `--msg-status-failed-ink`（600）、`expired` 用 `--msg-status-expired-ink`；`wrap` 版最大宽度 `min(190px, calc(100% - 34px))`。
+- **气泡外时间 `.msg-meta`**：在气泡下方、气泡外部显示时间（自己的气泡后附带 `.msg-status` 送达/失败状态），11px、`--text-muted`、`gap: 4px`、`margin-top: 4px`、时间 `.msg-time` 不换行；仅连续同发件人一组的最后一条（`tail`）显示时间，前面的连续消息不显示时间（自己的状态图标仍逐条保留），无内容的 `.msg-meta` 不渲染；发件箱连续气泡同样仅在最后一条显示时间；对方行 `.msg-row.them .msg-meta` 左对齐（气泡左下角），自己行右对齐（气泡右下角）。失败消息的 Retry 按钮位于气泡左侧、与该气泡垂直居中（`.msg-line` 横向 flex、`align-items: center`、`gap: 8px`；重试按钮 44×44 命中区）。
+- **消息状态 `.msg-status`**：14×14 图标固定在最右侧位置（`MessageStatusIcon`，16 viewBox，stroke 1.75），状态文字放在图标之前；`sending` 为环形 loading（淡色轨道 + 弧线）旋转、`sent` 单勾、`delivered` 双勾、`failed` 为无圆圈的感叹号 `!` 并用 `--msg-status-failed-ink`（600）、`expired` 用 `--msg-status-expired-ink`；`wrap` 版最大宽度 `min(190px, calc(100% - 34px))`。
 - **系统提示条 `.notice`**：`margin: 8px 16px 0`、`padding: 8px 10px`、10px 圆角、`--surface` 底、13px muted；`.pending` 用 `--accent-dim` 底 + `--accent-ink`。
 - **连接横幅 `.connection-banner`**：固定红色一行，`min-height: 52px`、`padding: 10px 16px`、`--danger-bg` 底、`--danger-border` 下边、`--danger-ink` 字 17px 600；armed 态用 `--danger-bg-armed`；无按钮/倒计时/动画（spinner 除外）。
   - **位置**：iOS 原生导航栏可见时位于原生页头下方（`.keel-app` 预留 `--keel-native-nav-h`）；Android、桌面与 iOS 回退等 Web 页头平台由 `html:not(.keel-native-nav-visible)` 规则把横幅绝对定位在页头正下方——`.chats-head` / `.settings-head` 下 57px（56px + 1px 边），`.chat-head` 下 53px（52px + 1px 边），`.content > .chats-head` 下 73px（内容区内 16px 缩进），`z-index: 6` 高于 `.tab-overlay`（5）避免聊天/新建等覆盖层挡住横幅。页头同时增加横幅高度（52px）的底部内边距让位（`.chat-head` 为 `calc(7px + 52px)`），内容从横幅下方开始，不遮挡。
@@ -630,3 +630,7 @@ cd client/android/scripts/acceptance && KEEL_SERIAL=emulator-5554 ./run.sh 01
 | 2026-12-25 | 修订 22 | 加号按钮 38→36px、发送圆钮 44→42px（各缩 2px，发送用 `.send::after` 保持 44px 命中区，加号命中区 44/48px 不变）；同步 `chatQuietDock.test.ts` 与本文 §6.7 | `packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、本文 |
 | 2026-12-25 | 修订 23 | 加号按钮边框加粗到 2px；发送箭头改为更长竖线 + 更窄箭头（`M12 20V4M6.5 9.5 12 4l5.5 5.5`，竖线 16 单位）；同步 `chatQuietDock.test.ts` 与本文 §6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、本文 |
 | 2026-12-25 | 修订 24 | 加号 SVG 图标 26→24px（在现有基础上 -2px），发送图标保持 26px；同步 `globalControlsStyle.test.ts` 与本文 §4.2、§6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/globalControlsStyle.test.ts`、本文 |
+| 2026-12-25 | 修订 25 | 连续同发件人消息仅最后一条（`tail`）显示时间，前面连续消息隐藏时间并省略空 `.msg-meta`；发件箱连续气泡同样仅最后一条显示时间；同步 `chatQuietDock.test.ts`、`outbox.test.ts` 与本文 §6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/OutboxBubble.tsx`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/outbox.test.ts`、本文 |
+| 2026-12-25 | 修订 26 | 重试按钮移至气泡左侧并垂直居中：新增 `.msg-line` 横向 flex 容器包裹重试按钮与气泡（`align-items: center`、`gap: 8px`），`.msg-retry` 改为 `align-self: center; margin: 0`；同步 `chatQuietDock.test.ts`、`outbox.test.ts` 与本文 §6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/OutboxBubble.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/outbox.test.ts`、本文 |
+| 2026-12-25 | 修订 27 | 加大泡泡间距：`.messages` `gap: 12px→16px`，连续同发件人 `.msg-row.grouped` `margin-top: -8px→-4px`（连续气泡实际间距 4→12px，组间 12→16px）；同步 `chatQuietDock.test.ts` 与本文 §5、§6.7 | `packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、本文 |
+| 2026-12-25 | 修订 28 | 消息状态图标统一固定在最右侧：`sending` 改为环形 loading（淡轨道 + 弧线旋转），`failed` 改为感叹号 `!`（去圆圈），状态文字移到图标前；同步 `messageStatusIcon.test.ts`、`chatQuietDock.test.ts`、`outbox.test.ts` 与本文 §6.7 | `packages/ui/src/MessageStatusIcon.tsx`、`packages/ui/src/ChatScreen.tsx`、`packages/ui/src/OutboxBubble.tsx`、`packages/ui/test/messageStatusIcon.test.ts`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/outbox.test.ts`、本文 |

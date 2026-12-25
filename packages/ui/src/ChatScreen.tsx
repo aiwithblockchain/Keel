@@ -4174,6 +4174,21 @@ export function ChatScreen({
                   }`}
                   key={message.id}
                 >
+                  <div className="msg-line">
+                  {failed ? (
+                    <button
+                      className="ghost msg-retry"
+                      type="button"
+                      disabled={retrying.has(message.id)}
+                      aria-label={t.retry}
+                      aria-busy={
+                        retrying.has(message.id) ? true : undefined
+                      }
+                      onClick={() => void retry(message.id)}
+                    >
+                      {retrying.has(message.id) ? "…" : t.retry}
+                    </button>
+                  ) : null}
                   <div
                     className={`msg ${mine ? "me" : "them"}${
                       tail ? " tail" : ""
@@ -4296,52 +4311,44 @@ export function ChatScreen({
                     <div className="body msg-caption">{caption}</div>
                   ) : null}
                   </div>
-                  <div className="msg-meta">
-                    <span className="msg-time">
-                      {formatMessageTime(message.sentAt, locale)}
-                    </span>
-                    {mine ? (
-                      <span
-                        className={`msg-status${
-                          failed
-                            ? " failed"
-                            : message.status === "expired"
-                              ? " expired"
-                              : ""
-                        }`}
-                        role="img"
-                        aria-label={statusLabel(message.status)}
-                      >
-                        <MessageStatusIcon status={message.status} />
-                        {failed || message.status === "expired" ? (
-                          <span className="status-text">
-                            {statusLabel(message.status)}
-                          </span>
-                        ) : null}
-                      </span>
-                    ) : null}
                   </div>
-                  {failed ? (
-                    <button
-                      className="ghost msg-retry"
-                      type="button"
-                      disabled={retrying.has(message.id)}
-                      aria-label={t.retry}
-                      aria-busy={
-                        retrying.has(message.id) ? true : undefined
-                      }
-                      onClick={() => void retry(message.id)}
-                    >
-                      {retrying.has(message.id) ? "…" : t.retry}
-                    </button>
+                  {(tail || mine) ? (
+                    <div className="msg-meta">
+                      {tail ? (
+                        <span className="msg-time">
+                          {formatMessageTime(message.sentAt, locale)}
+                        </span>
+                      ) : null}
+                      {mine ? (
+                        <span
+                          className={`msg-status${
+                            failed
+                              ? " failed"
+                              : message.status === "expired"
+                                ? " expired"
+                                : ""
+                          }`}
+                          role="img"
+                          aria-label={statusLabel(message.status)}
+                        >
+                          {failed || message.status === "expired" ? (
+                            <span className="status-text">
+                              {statusLabel(message.status)}
+                            </span>
+                          ) : null}
+                          <MessageStatusIcon status={message.status} />
+                        </span>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               );
             })}
-            {visibleOutboxItems(outboxItems, messages).map((item) => (
+            {visibleOutboxItems(outboxItems, messages).map((item, index, items) => (
               <OutboxBubble
                 key={item.id}
                 item={item}
+                showTime={index === items.length - 1}
                 t={t}
                 locale={locale}
                 urlFor={(path) => media?.displayUrl(path) ?? path}

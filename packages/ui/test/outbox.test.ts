@@ -483,15 +483,22 @@ test("OutboxBubble wires status, retry and the image preview callback", () => {
   );
   assert.match(
     bubbleSource,
-    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<span className="status-text">\{model\.label\}<\/span>\s*<\/span>\s*\) : null\}/,
+    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*<span className="status-text">\{model\.label\}<\/span>\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<\/span>\s*\) : null\}/,
   );
   assert.match(bubbleSource, /model\.retryable && onRetry/);
+  assert.match(
+    bubbleSource,
+    /<div className="msg-line">\s*\{model\.retryable && onRetry \? \(\s*<button\s+className="ghost msg-retry"/,
+  );
   assert.match(bubbleSource, /onRetry\(item\.id\)/);
   assert.match(bubbleSource, /disabled=\{retrying\}/);
   assert.match(bubbleSource, /aria-busy=\{retrying \? true : undefined\}/);
   assert.match(bubbleSource, /\{retrying \? "…" : t\.retry\}/);
   assert.match(bubbleSource, /if \(!retrying\)/);
   assert.match(bubbleSource, /onOpenImage\?\.\(item\)/);
+  assert.match(bubbleSource, /showTime = true/);
+  assert.match(bubbleSource, /\{\(showTime \|\| model\.status\) \? \(/);
+  assert.match(bubbleSource, /\{showTime \? \(\s*<span className="msg-time">/);
   assert.match(bubbleSource, /formatMessageTime\(item\.createdAt, locale\)/);
   assert.doesNotMatch(bubbleSource, /model\.failed/);
 });

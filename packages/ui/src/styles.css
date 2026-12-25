@@ -835,6 +835,41 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--text-muted);
 }
 
+.password-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input > input {
+  padding-right: 46px;
+}
+
+.password-input-toggle {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  opacity: 0.5;
+}
+
+.password-input-toggle[aria-pressed="true"] {
+  color: var(--text);
+}
+
+.password-input-toggle svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
 .word-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1069,6 +1104,10 @@ html.keel-keyboard-open .content.new-chat {
   height: 48px;
   padding: 0 16px;
   text-align: center;
+}
+
+.lock-main .password-input > input {
+  padding: 0 46px;
 }
 
 .lock-main input::placeholder {
@@ -3225,7 +3264,7 @@ button.perm-row:focus-visible {
   padding: 14px 16px 8px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
 .chat-empty {
@@ -3250,7 +3289,26 @@ button.perm-row:focus-visible {
 }
 
 .msg-row.grouped {
-  margin-top: -8px;
+  margin-top: -4px;
+}
+
+.msg-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.msg-row.them .msg-line {
+  justify-content: flex-start;
+}
+
+.msg-row.me .msg-line {
+  justify-content: flex-end;
+}
+
+.msg-line > .msg {
+  min-width: 0;
 }
 
 .msg {
@@ -3442,11 +3500,12 @@ button.perm-row:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   min-height: 44px;
   min-width: 44px;
   padding: 0 8px;
-  margin: 0 0 0 auto;
-  align-self: flex-end;
+  margin: 0;
+  align-self: center;
   font-size: 13px;
   color: var(--accent-ink);
 }
@@ -4972,10 +5031,6 @@ button.msg-voice-play:disabled {
 
 .outbox-row .msg-status:not(.wrap) {
   white-space: nowrap;
-}
-
-.outbox-row .msg-retry {
-  margin-top: 2px;
 }
 
 .outbox-bubble .msg-media-skeleton {

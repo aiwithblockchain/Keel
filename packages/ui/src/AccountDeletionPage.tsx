@@ -29,6 +29,7 @@ import {
 } from "./accountDeletion.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
+import { PasswordInput } from "./PasswordInput.tsx";
 import { openMembershipManagement } from "./membershipPurchase.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { useSystemBarsSurface } from "./SystemBarsProvider.tsx";
@@ -743,9 +744,9 @@ export function AccountDeletionPage({
         <label htmlFor="keel-account-delete-password">
           {t.account.passwordLabel}
         </label>
-        <input
+        <PasswordInput
+          t={t}
           id="keel-account-delete-password"
-          type="password"
           autoCorrect="off"
           autoCapitalize="none"
           spellCheck={false}
@@ -1260,9 +1261,9 @@ export function AccountDeletionGate({
               <label htmlFor="keel-account-delete-recovery-password">
                 {t.account.passwordLabel}
               </label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-account-delete-recovery-password"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}

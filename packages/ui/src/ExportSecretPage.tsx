@@ -13,6 +13,7 @@ import {
   mnemonicClipboardText,
 } from "./exportSecret.ts";
 import type { Strings } from "./i18n.ts";
+import { PasswordInput } from "./PasswordInput.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -487,9 +488,9 @@ export function ExportSecretPage({
                 <label htmlFor="keel-export-password">
                   {t.account.passwordLabel}
                 </label>
-                <input
+                <PasswordInput
+                  t={t}
                   id="keel-export-password"
-                  type="password"
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="none"

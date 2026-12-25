@@ -15,13 +15,13 @@ function tsxFiles(): string[] {
     .map((name) => join(SRC_ROOT, name));
 }
 
-/** Self-closing input tags; the loose body is needed for multi-line JSX. */
+/** Self-closing password inputs; the loose body is needed for multi-line JSX. */
 function passwordInputs(text: string): string[] {
   // All three JSX spellings count, so a variant cannot bypass the scan.
   const typePassword =
     /\btype\s*=\s*(?:"password"|'password'|\{\s*["']password["']\s*\})/;
-  return (text.match(/<input\b[\s\S]*?\/>/g) ?? []).filter((tag) =>
-    typePassword.test(tag),
+  return (text.match(/<(?:input|PasswordInput)\b[\s\S]*?\/>/g) ?? []).filter(
+    (tag) => tag.startsWith("<PasswordInput") || typePassword.test(tag),
   );
 }
 
@@ -70,4 +70,12 @@ test("every password input disables IME smart features and autofill", () => {
   }
   // Inventory guard: a new password screen must be reviewed and added here.
   assert.deepEqual(seen, EXPECTED_COUNTS);
+});
+
+test("PasswordInput defaults to masked dots and toggles visibility", () => {
+  const source = readFileSync(join(SRC_ROOT, "PasswordInput.tsx"), "utf8");
+  assert.match(source, /useState\(false\)/);
+  assert.match(source, /type=\{visible \? "text" : "password"\}/);
+  assert.match(source, /aria-label=\{visible \? t\.hidePassword : t\.showPassword\}/);
+  assert.match(source, /aria-pressed=\{visible\}/);
 });
