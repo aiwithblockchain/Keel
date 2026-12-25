@@ -50,7 +50,7 @@ use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     BiometricAvailability, MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse,
     VaultChangePasswordRequest, VaultCommitRequest, VaultEnableDuressRequest,
-    VaultExportMnemonicResponse, VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason,
+    VaultExportMnemonicResponse, VaultImportRequest, VaultLockReason,
     VaultState, VaultStatus, VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
 };
 use keel_platform::{
@@ -1503,6 +1503,7 @@ fn deliver_messages_expired(
 /// The running WS supervisor for the current messaging generation.
 struct MessagingWs {
     shutdown: watch::Sender<bool>,
+    wake: watch::Sender<u64>,
     /// Detached on stop; the task exits once it observes `shutdown == true`.
     _task: tauri::async_runtime::JoinHandle<()>,
 }
@@ -3435,28 +3436,6 @@ impl CoreState {
         .map_err(|_| error::internal())?
     }
 
-    /// Exports the wallet private key as lowercase hex after the session
-    /// verifies `password`. Like the mnemonic export, it does not need the
-    /// session to be unlocked.
-    pub async fn export_wallet_key(
-        &self,
-        password: String,
-    ) -> Result<VaultExportWalletKeyResponse, CommandError> {
-        let inner = self.inner.clone();
-        let password = Zeroizing::new(password);
-        tauri::async_runtime::spawn_blocking(move || {
-            let guard = inner.export_preview_start()?;
-            #[cfg(test)]
-            if let Some(hook) = lock(&inner.export_test_hook).take() {
-                hook(&inner);
-            }
-            let result = inner.session()?.export_wallet_key(&password);
-            inner.finish_export_preview(guard, result, wipe_export_wallet_key)
-        })
-        .await
-        .map_err(|_| error::internal())?
-    }
-
     pub async fn enable_biometric(
         &self,
         request: PasswordRequest,
@@ -5278,12 +5257,15 @@ impl CoreInner {
             return;
         }
         let (shutdown, receiver) = watch::channel(false);
+        let (wake, wake_receiver) = watch::channel(0u64);
         let mine = shutdown.clone();
         // The task only needs the slot itself to clear its own entry after a
         // terminal close; the rest of the core stays out of its closure.
         let slot_shared = Arc::clone(&self.ws);
         let task = tauri::async_runtime::spawn(async move {
-            service.run_websocket(receiver).await;
+            service
+                .run_websocket_with_wake(receiver, wake_receiver)
+                .await;
             // Terminal close codes end the loop on their own; release the
             // slot so the next Home visit can reconnect.
             let mut slot = lock(&slot_shared);
@@ -5296,8 +5278,27 @@ impl CoreInner {
         });
         *slot = Some(MessagingWs {
             shutdown,
+            wake,
             _task: task,
         });
+    }
+
+    /// Interrupts the supervisor's reconnect backoff after a foreground edge.
+    /// Guarded so a lock, closed network gate or terminal invalidation never
+    /// wakes a dead session.
+    fn wake_messaging_ws(&self) {
+        if self.session_invalidation_active() || !self.vault_unlocked() {
+            return;
+        }
+        let Ok(session) = self.session() else {
+            return;
+        };
+        if !session.network_enabled() {
+            return;
+        }
+        if let Some(ws) = lock(&self.ws).as_ref() {
+            ws.wake.send_modify(|value| *value = value.wrapping_add(1));
+        }
     }
 
     /// Signals the supervisor to stop and lets it exit on its own; never blocks
@@ -7769,11 +7770,16 @@ impl CoreInner {
         if !force && state.last_emitted_active == Some(want_active) {
             return;
         }
+        let was_active = state.last_emitted_active == Some(true);
         state.last_emitted_active = Some(want_active);
         if want_active {
             self.events.emit_app_active();
         } else {
             self.events.emit_app_background();
+        }
+        drop(state);
+        if want_active && !was_active {
+            self.wake_messaging_ws();
         }
     }
 
@@ -8437,10 +8443,6 @@ fn map_biometric(status: BioStatus) -> (BiometricAvailability, bool) {
 }
 
 fn wipe_export_mnemonic(mut response: VaultExportMnemonicResponse) {
-    response.zeroize();
-}
-
-fn wipe_export_wallet_key(mut response: VaultExportWalletKeyResponse) {
     response.zeroize();
 }
 
@@ -12253,12 +12255,6 @@ mod tests {
             ErrorCode::Forbidden
         );
         assert_eq!(
-            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
             state.inner.vault_status().expect("status").state,
             VaultState::Unlocked,
             "a rejected export must not change the vault state"
@@ -12277,12 +12273,6 @@ mod tests {
 
         assert_eq!(
             tauri::async_runtime::block_on(state.export_mnemonic(PASSWORD.to_string()))
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
-            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
                 .unwrap_err()
                 .code,
             ErrorCode::Forbidden
@@ -12330,12 +12320,6 @@ mod tests {
         assert_eq!(*lock(&state.inner.secure_calls), vec![true]);
         assert_eq!(
             tauri::async_runtime::block_on(state.export_mnemonic(PASSWORD.to_string()))
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
-            tauri::async_runtime::block_on(state.export_wallet_key(PASSWORD.to_string()))
                 .unwrap_err()
                 .code,
             ErrorCode::Forbidden
@@ -12399,23 +12383,6 @@ mod tests {
                 "{name}"
             );
             assert!(wiped.load(Ordering::SeqCst), "{name}: result zeroized");
-
-            // Wallet key follows the same gate.
-            inner.engage_export_preview().expect("export preview again");
-            let guard = inner.export_preview_start().expect("export guard again");
-            inner.release_export_preview();
-            let wiped = AtomicBool::new(false);
-            let response = VaultExportWalletKeyResponse {
-                private_key: "deadbeef".to_string(),
-            };
-            let error = inner
-                .finish_export_preview(guard, Ok(response), |response| {
-                    wipe_export_wallet_key(response);
-                    wiped.store(true, Ordering::SeqCst);
-                })
-                .expect_err("invalidated preview must reject wallet key");
-            assert_eq!(error.code, ErrorCode::Forbidden);
-            assert!(wiped.load(Ordering::SeqCst), "{name}: wallet key zeroized");
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -12425,11 +12392,6 @@ mod tests {
         };
         zeroize::Zeroize::zeroize(&mut mnemonic);
         assert!(mnemonic.words.iter().all(|word| word.is_empty()));
-        let mut wallet = VaultExportWalletKeyResponse {
-            private_key: "deadbeef".to_string(),
-        };
-        zeroize::Zeroize::zeroize(&mut wallet);
-        assert!(wallet.private_key.is_empty());
     }
 
     #[test]
@@ -12445,51 +12407,39 @@ mod tests {
             ("clear-all", Invalidation::ClearAll),
             ("lock", Invalidation::Lock),
         ] {
-            for wallet in [false, true] {
-                let (dir, inner, _clock, _events) = imported_core(&format!(
-                    "export-mid-{name}-{}",
-                    if wallet { "wallet" } else { "mnemonic" }
-                ));
-                let state = CoreState {
-                    inner: Arc::new(inner),
-                };
-                state.secret_preview_begin().expect("export preview");
-                *lock(&state.inner.export_test_hook) = Some(Box::new(move |inner| match invalidation {
-                    Invalidation::PreviewEnd => inner.release_export_preview(),
-                    Invalidation::ClearAll => inner.clear_all_previews(),
-                    Invalidation::Lock => {
-                        inner
-                            .lock_with_reason(VaultLockReason::Manual)
-                            .expect("lock");
-                    }
-                }));
-                let error = if wallet {
-                    tauri::async_runtime::block_on(
-                        state.export_wallet_key(PASSWORD.to_string()),
-                    )
-                    .expect_err("invalidated preview must reject wallet key")
+            let (dir, inner, _clock, _events) =
+                imported_core(&format!("export-mid-{name}"));
+            let state = CoreState {
+                inner: Arc::new(inner),
+            };
+            state.secret_preview_begin().expect("export preview");
+            *lock(&state.inner.export_test_hook) = Some(Box::new(move |inner| match invalidation {
+                Invalidation::PreviewEnd => inner.release_export_preview(),
+                Invalidation::ClearAll => inner.clear_all_previews(),
+                Invalidation::Lock => {
+                    inner
+                        .lock_with_reason(VaultLockReason::Manual)
+                        .expect("lock");
+                }
+            }));
+            let error = tauri::async_runtime::block_on(
+                state.export_mnemonic(PASSWORD.to_string()),
+            )
+            .expect_err("invalidated preview must reject mnemonic");
+            assert_eq!(
+                error.code,
+                if matches!(invalidation, Invalidation::Lock) {
+                    ErrorCode::VaultLocked
                 } else {
-                    tauri::async_runtime::block_on(
-                        state.export_mnemonic(PASSWORD.to_string()),
-                    )
-                    .expect_err("invalidated preview must reject mnemonic")
-                };
-                assert_eq!(
-                    error.code,
-                    if matches!(invalidation, Invalidation::Lock) {
-                        ErrorCode::VaultLocked
-                    } else {
-                        ErrorCode::Forbidden
-                    },
-                    "{name}/{}",
-                    if wallet { "wallet" } else { "mnemonic" }
-                );
-                assert_eq!(
-                    state.inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
-                    0
-                );
-                let _ = std::fs::remove_dir_all(&dir);
-            }
+                    ErrorCode::Forbidden
+                },
+                "{name}"
+            );
+            assert_eq!(
+                state.inner.preview_reasons.load(Ordering::SeqCst) & PREVIEW_EXPORT,
+                0
+            );
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
@@ -18853,9 +18803,11 @@ mod tests {
             })
             .expect("marker");
         let (shutdown, receiver) = watch::channel(false);
+        let (wake, _wake_receiver) = watch::channel(0u64);
         let task = tauri::async_runtime::spawn(async {});
         *lock(&inner.ws) = Some(MessagingWs {
             shutdown,
+            wake,
             _task: task,
         });
         inner
@@ -21194,6 +21146,242 @@ mod tests {
             .set_clear_delivered_notifications_generation_hook_for_test(None);
         inner.maybe_clear_delivered_notifications("new_edge_after_shell_reset");
         assert_eq!(calls(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn install_dummy_ws(inner: &CoreInner) -> watch::Receiver<u64> {
+        let (shutdown, _shutdown_rx) = watch::channel(false);
+        let (wake, wake_rx) = watch::channel(0u64);
+        let task = tauri::async_runtime::spawn(async {});
+        *lock(&inner.ws) = Some(MessagingWs {
+            shutdown,
+            wake,
+            _task: task,
+        });
+        wake_rx
+    }
+
+    #[test]
+    fn foreground_edge_wakes_messaging_ws_only_when_eligible() {
+        let (dir, inner, _clock, _events) = imported_core("wake-foreground-edge");
+        let inner = Arc::new(inner);
+        // Cache the service generation so the foreground push reconcile cannot
+        // rebuild it (a rebuild stops the supervisor slot under test).
+        drop(inner.messaging().expect("cached service"));
+        let mut wake_rx = install_dummy_ws(&inner);
+
+        // Gate closed: becoming active and a direct wake both stay silent.
+        inner.on_native_app_lifecycle("resume");
+        assert_eq!(
+            lock(&inner.app_lifecycle).last_emitted_active,
+            Some(true)
+        );
+        assert!(!wake_rx.has_changed().expect("wake receiver alive"));
+        inner.wake_messaging_ws();
+        assert!(
+            !wake_rx.has_changed().expect("wake receiver alive"),
+            "a closed network gate must block the wake"
+        );
+
+        inner.network_enable().expect("network gate");
+        inner.on_native_app_lifecycle("background");
+        assert_eq!(
+            lock(&inner.app_lifecycle).last_emitted_active,
+            Some(false)
+        );
+        inner.on_native_app_lifecycle("resume");
+        assert!(
+            nl2_wait_until(Duration::from_secs(2), || {
+                wake_rx.has_changed().unwrap_or(false)
+            }),
+            "background to foreground with an unlocked vault and open gate wakes the supervisor"
+        );
+        assert_eq!(*wake_rx.borrow_and_update(), 1);
+
+        // Repeated active refreshes and repeated foreground signals do not
+        // wake again.
+        inner.refresh_app_state(false);
+        inner.on_native_app_lifecycle("resume");
+        assert!(
+            !wake_rx.has_changed().expect("wake receiver alive"),
+            "an already-active edge must not wake again"
+        );
+        assert_eq!(*wake_rx.borrow(), 1);
+
+        // A locked vault blocks the wake even if a stale slot were present.
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let locked_wake_rx = install_dummy_ws(&inner);
+        inner.wake_messaging_ws();
+        assert!(
+            !locked_wake_rx.has_changed().expect("wake receiver alive"),
+            "a locked vault must not wake the supervisor"
+        );
+
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreground_resume_without_background_interval_wakes_once() {
+        let (dir, inner, _clock, _events) = imported_core("wake-resume-no-interval");
+        let inner = Arc::new(inner);
+        drop(inner.messaging().expect("cached service"));
+        inner.network_enable().expect("network gate");
+        let mut wake_rx = install_dummy_ws(&inner);
+
+        inner.on_native_app_lifecycle("resume");
+        assert!(wake_rx.has_changed().expect("wake receiver alive"));
+        assert_eq!(*wake_rx.borrow_and_update(), 1);
+
+        inner.on_native_app_lifecycle("resume");
+        assert!(
+            !wake_rx.has_changed().expect("wake receiver alive"),
+            "a repeated resume without a background edge must not wake again"
+        );
+        assert_eq!(*wake_rx.borrow(), 1);
+
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminal_invalidation_blocks_messaging_ws_wake() {
+        let (dir, inner, _clock, _events) = imported_core("wake-invalidation");
+        let inner = Arc::new(inner);
+        inner.network_enable().expect("network gate");
+        let wake_rx = install_dummy_ws(&inner);
+        inner.begin_terminal_invalidation(4409);
+        inner.wake_messaging_ws();
+        assert!(
+            !wake_rx.has_changed().expect("wake receiver alive"),
+            "terminal invalidation must block the wake"
+        );
+
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct WakeWsConnector {
+        connects: AtomicUsize,
+    }
+
+    impl WakeWsConnector {
+        fn new() -> Self {
+            Self {
+                connects: AtomicUsize::new(0),
+            }
+        }
+
+        fn connects(&self) -> usize {
+            self.connects.load(Ordering::SeqCst)
+        }
+    }
+
+    struct WakeWsConnection {
+        index: usize,
+        recv_step: usize,
+    }
+
+    impl WsConnection for WakeWsConnection {
+        fn send_text<'a>(&'a mut self, _text: String) -> WsFuture<'a, Result<(), TransportError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn recv<'a>(&'a mut self) -> WsFuture<'a, Option<WsEvent>> {
+            let step = self.recv_step;
+            self.recv_step += 1;
+            let index = self.index;
+            Box::pin(async move {
+                match step {
+                    0 => Some(WsEvent::Text(
+                        r#"{"type":"auth_ok","v":1,"data":{"accessExpiresAt":4000000000000}}"#
+                            .to_owned(),
+                    )),
+                    1 => Some(WsEvent::Text(
+                        r#"{"type":"resume_done","v":1,"data":{"lastSeq":0,"hasMore":false}}"#
+                            .to_owned(),
+                    )),
+                    2 if index == 0 => Some(WsEvent::Closed {
+                        code: 1000,
+                        reason: String::new(),
+                    }),
+                    _ => std::future::pending::<Option<WsEvent>>().await,
+                }
+            })
+        }
+
+        fn close<'a>(&'a mut self, _code: u16) -> WsFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    impl WsConnector for WakeWsConnector {
+        fn connect<'a>(
+            &'a self,
+            _url: String,
+        ) -> WsFuture<'a, Result<Box<dyn WsConnection>, TransportError>> {
+            let index = self.connects.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(Box::new(WakeWsConnection {
+                    index,
+                    recv_step: 0,
+                }) as Box<dyn WsConnection>)
+            })
+        }
+    }
+
+    #[test]
+    fn start_messaging_ws_uses_wake_capable_supervisor() {
+        let (dir, state, http, _tokens, _default_ws) = nl2_state("wake-start-ws");
+        let inner = Arc::clone(&state.inner);
+        let wake_ws = Arc::new(WakeWsConnector::new());
+        *lock(&inner.test_ws) = Some(Arc::clone(&wake_ws) as Arc<dyn WsConnector>);
+        let vault = inner.session().expect("session");
+        vault
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("vault import");
+        let address = vault.chat_address().expect("address");
+        inner.network_enable().expect("network gate");
+        nl2_push_login(&http, &address);
+        let status = tauri::async_runtime::block_on(state.session_login()).expect("login");
+        assert!(status.logged_in);
+        assert!(nl2_wait_until(Duration::from_secs(2), || {
+            wake_ws.connects() >= 1
+        }));
+
+        let backoff = || {
+            inner
+                .messaging()
+                .ok()
+                .and_then(|service| service.session_status().ok())
+                .and_then(|status| status.connection)
+                .is_some_and(|connection| {
+                    connection.state == WsConnectionState::Disconnected
+                        && connection.attempt == Some(0)
+                        && connection.retry_in_ms.is_some()
+                })
+        };
+        assert!(
+            nl2_wait_until(Duration::from_secs(2), backoff),
+            "the scripted close 1000 enters backoff"
+        );
+
+        let before = wake_ws.connects();
+        inner.wake_messaging_ws();
+        assert!(
+            nl2_wait_until(Duration::from_millis(500), || {
+                wake_ws.connects() > before
+            }),
+            "foreground wake must reconnect before the roughly one second backoff"
+        );
+
+        let _ = tauri::async_runtime::block_on(state.session_logout());
+        nl2_shutdown(&inner);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

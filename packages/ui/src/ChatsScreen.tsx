@@ -12,6 +12,7 @@ import {
   applyConversationPreferences,
   chatsPhaseForCount,
   conversationAddressKey,
+  conversationCanonicalKeyCount,
   conversationGroup,
   conversationRequestState,
   conversationRowState,
@@ -39,6 +40,10 @@ import {
   type ConversationOptimism,
 } from "./chats.ts";
 import { AvatarImage } from "./AvatarImage.tsx";
+import {
+  conversationVisibility,
+  logConversationDiagnostic,
+} from "./conversationDiagnostics.ts";
 import type { Strings } from "./i18n.ts";
 import {
   markNetworkReady,
@@ -261,19 +266,43 @@ export function ChatsScreen({
   const mounted = useRef(true);
   const hasLoadedRef = useRef(false);
   const loadedPhaseRef = useRef<"ready" | "empty">("empty");
+  const diagnosticCountsRef = useRef({ rows: 0, uniqueKeys: 0 });
   useEffect(() => {
     mounted.current = true;
+    logConversationDiagnostic("mount", {
+      rowCount: diagnosticCountsRef.current.rows,
+      uniqueKeyCount: diagnosticCountsRef.current.uniqueKeys,
+      visibility: conversationVisibility(),
+    });
     return () => {
       mounted.current = false;
       retryingRef.current = false;
       pendingWakeRef.current = false;
+      logConversationDiagnostic("unmount", {
+        rowCount: diagnosticCountsRef.current.rows,
+        uniqueKeyCount: diagnosticCountsRef.current.uniqueKeys,
+        visibility: conversationVisibility(),
+      });
     };
   }, []);
 
   const groups = useMemo(
-    () => groupConversations(conversations),
+    () => groupConversations(dedupeConversationsByAddress(conversations)),
     [conversations],
   );
+
+  useEffect(() => {
+    const uniqueKeyCount = conversationCanonicalKeyCount(conversations);
+    diagnosticCountsRef.current = {
+      rows: conversations.length,
+      uniqueKeys: uniqueKeyCount,
+    };
+    logConversationDiagnostic("render", {
+      rowCount: conversations.length,
+      uniqueKeyCount,
+      visibility: conversationVisibility(),
+    });
+  }, [conversations]);
 
   const focusRowAddress = useCallback((address: string | null | undefined) => {
     if (typeof window === "undefined") {
@@ -458,9 +487,9 @@ export function ChatsScreen({
     if (!blockedAddress) {
       return;
     }
-    const target = blockedAddress.address.toLowerCase();
+    const target = addressKey(blockedAddress.address);
     setConversations((rows) =>
-      rows.filter((row) => row.address.toLowerCase() !== target),
+      rows.filter((row) => addressKey(row.address) !== target),
     );
   }, [blockedAddress]);
 
@@ -560,6 +589,9 @@ export function ChatsScreen({
       }
       return;
     }
+    logConversationDiagnostic("run_once_start", {
+      visibility: conversationVisibility(),
+    });
     if (mounted.current && !document.hidden) {
       setPhase((current) => {
         if (current === "ready" || current === "empty") {
@@ -604,15 +636,21 @@ export function ChatsScreen({
         return;
       }
       // Demo rows are appended, never sent to the kernel (demo package only).
-      const kernelRows = dedupeConversationsByAddress(
+      const rawRows =
         __KEEL_DEMO__ === true
           ? [...list.conversations, ...demoConversations()]
-          : list.conversations,
-      );
+          : list.conversations;
+      const kernelRows = dedupeConversationsByAddress(rawRows);
       const shown = applyConversationOptimism(
         kernelRows,
         optimisticRef.current,
       );
+      logConversationDiagnostic("run_once_done", {
+        rawCount: rawRows.length,
+        dedupedCount: kernelRows.length,
+        shownCount: shown.length,
+        visibility: conversationVisibility(),
+      });
       setConversations(shown);
       setErrorCode("");
       setRefreshErrorCode("");
@@ -661,18 +699,23 @@ export function ChatsScreen({
               return;
             }
             const blocked = new Set(
-              (blocks?.blocks ?? []).map((row) => row.address.toLowerCase()),
+              (blocks?.blocks ?? []).map((row) => addressKey(row.address)),
             );
             if (blocked.size === 0) {
               return;
             }
             setConversations((rows) =>
-              rows.filter((row) => !blocked.has(row.address.toLowerCase())),
+              rows.filter((row) => !blocked.has(addressKey(row.address))),
             );
           })
           .catch(() => null);
       }
     } catch (failure) {
+      logConversationDiagnostic("run_once_error", {
+        rowCount: diagnosticCountsRef.current.rows,
+        uniqueKeyCount: diagnosticCountsRef.current.uniqueKeys,
+        visibility: conversationVisibility(),
+      });
       if (
         !mounted.current ||
         document.hidden ||

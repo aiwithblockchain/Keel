@@ -69,7 +69,3 @@ export interface VaultEnableDuressRequest {
 export interface VaultExportMnemonicResponse {
   words: string[];
 }
-
-export interface VaultExportWalletKeyResponse {
-  privateKey: string;
-}

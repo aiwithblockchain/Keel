@@ -87,7 +87,7 @@ test("blockList forwards omitted, empty, false and true request shapes", async (
   }
 });
 
-test("block commands keep the v13 response shapes unchanged", async () => {
+test("block commands keep the v14 response shapes unchanged", async () => {
   const mock = installCoreMock(async (command) => {
     if (command === "block_list") {
       return {

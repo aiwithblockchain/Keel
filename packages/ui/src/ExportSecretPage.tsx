@@ -11,7 +11,6 @@ import {
   exportCopyAttempts,
   markCopiedClipboard,
   mnemonicClipboardText,
-  type ExportKind,
 } from "./exportSecret.ts";
 import type { Strings } from "./i18n.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
@@ -33,12 +32,10 @@ const COUNTDOWN_WARN_SECONDS = 10;
 export function ExportSecretPage({
   core,
   t,
-  kind,
   onClose,
 }: {
   core: VaultCoreClient;
   t: Strings;
-  kind: ExportKind;
   onClose: () => void;
 }) {
   const platform = usePlatform();
@@ -69,8 +66,7 @@ export function ExportSecretPage({
   const countdownDeadline = useRef<number | null>(null);
   const countdownWarned = useRef(false);
 
-  const title =
-    kind === "mnemonic" ? t.account.exportMnemonic : t.account.exportWalletKey;
+  const title = t.account.exportMnemonic;
 
   const finish = useCallback(
     (explicitExit: boolean) => {
@@ -217,16 +213,9 @@ export function ExportSecretPage({
     setError("");
     const attempt = password;
     try {
-      let nextWords: string[] | null = null;
-      let nextSecret: string;
-      if (kind === "mnemonic") {
-        const result = await core.vaultExportMnemonic(attempt);
-        nextWords = result.words;
-        nextSecret = mnemonicClipboardText(result.words);
-      } else {
-        const result = await core.vaultExportWalletKey(attempt);
-        nextSecret = result.privateKey;
-      }
+      const result = await core.vaultExportMnemonic(attempt);
+      const nextWords = result.words;
+      const nextSecret = mnemonicClipboardText(result.words);
       if (endedRef.current) {
         // The flow closed while the export IPC was in flight; drop the
         // plaintext instead of writing it into an unmounting component.
@@ -396,7 +385,7 @@ export function ExportSecretPage({
             </div>
           </div>
           <div className="export-body">
-            {kind === "mnemonic" && words ? (
+            {words ? (
               <ol className={`export-words${words.length > 12 ? " many" : ""}`}>
                 {words.map((word, index) => (
                   <li
@@ -410,9 +399,7 @@ export function ExportSecretPage({
                   </li>
                 ))}
               </ol>
-            ) : (
-              <p className="export-key mono">{secret}</p>
-            )}
+            ) : null}
           </div>
           <div className="export-actions action-dock">
             <div className="toast-slot">
@@ -461,18 +448,9 @@ export function ExportSecretPage({
               {copy.done}
             </button>
             <div className="export-hints">
-              {kind === "mnemonic" ? (
-                <p className="export-hint copy-hint">
-                  {copy.copyHintMnemonic}
-                </p>
-              ) : (
-                <>
-                  <p className="export-hint copy-hint">
-                    {copy.manualCopyHint}
-                  </p>
-                  <p className="export-hint copy-hint">{copy.noPasteHint}</p>
-                </>
-              )}
+              <p className="export-hint copy-hint">
+                {copy.copyHintMnemonic}
+              </p>
             </div>
           </div>
         </>
@@ -504,11 +482,7 @@ export function ExportSecretPage({
                 void submitPassword();
               }}
             >
-              <p className="hint">
-                {kind === "mnemonic"
-                  ? copy.passwordMnemonic
-                  : copy.passwordWalletKey}
-              </p>
+              <p className="hint">{copy.passwordMnemonic}</p>
               <div className="field">
                 <label htmlFor="keel-export-password">
                   {t.account.passwordLabel}

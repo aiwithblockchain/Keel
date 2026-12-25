@@ -1,4 +1,4 @@
-//! Key derivation for the wallet and communication identities.
+//! Key derivation for the communication identity.
 
 use std::fmt;
 
@@ -7,8 +7,6 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::mnemonic::Mnemonic;
 
-/// Wallet key path (MetaMask account 0).
-pub const WALLET_PATH: &str = "m/44'/60'/0'/0/0";
 /// Communication identity path, coin type `0x4B45454C` ("KEEL").
 pub const COMM_PATH: &str = "m/44'/1262830924'/0'/0/0";
 
@@ -82,11 +80,6 @@ impl KeyPair {
     }
 }
 
-/// Derives the wallet key at [`WALLET_PATH`].
-pub fn wallet_key(mnemonic: &Mnemonic) -> Result<KeyPair, DeriveError> {
-    derive_key(mnemonic, WALLET_PATH)
-}
-
 /// Derives the communication identity key at [`COMM_PATH`].
 pub fn comm_key(mnemonic: &Mnemonic) -> Result<KeyPair, DeriveError> {
     derive_key(mnemonic, COMM_PATH)
@@ -94,8 +87,8 @@ pub fn comm_key(mnemonic: &Mnemonic) -> Result<KeyPair, DeriveError> {
 
 /// Derives a secp256k1 key from the mnemonic seed at `path`.
 ///
-/// The wallet key should only be derived when the user is about to use it;
-/// unlocking the vault derives the communication key alone.
+/// Only [`comm_key`] is exposed; unlocking the vault derives the communication
+/// key alone.
 pub(crate) fn derive_key(mnemonic: &Mnemonic, path: &str) -> Result<KeyPair, DeriveError> {
     let path: DerivationPath = path.parse().map_err(|_| DeriveError::InvalidPath)?;
     let seed = mnemonic.to_seed().map_err(|_| DeriveError::Derivation)?;
@@ -125,18 +118,13 @@ mod tests {
     }
 
     #[test]
-    fn derives_stable_keys_for_the_zero_entropy_vector() {
+    fn derives_a_stable_comm_key_for_the_zero_entropy_vector() {
         let mnemonic = test_mnemonic();
-
-        let wallet = wallet_key(&mnemonic).expect("wallet");
         let comm = comm_key(&mnemonic).expect("comm");
 
-        assert!(matches!(wallet.public_key()[0], 0x02 | 0x03));
         assert!(matches!(comm.public_key()[0], 0x02 | 0x03));
-        assert_ne!(wallet.public_key(), comm.public_key());
-        assert_ne!(wallet.secret_bytes(), comm.secret_bytes());
-        assert_eq!(wallet.secret_bytes().len(), 32);
-        assert_eq!(wallet.public_key().len(), 33);
+        assert_eq!(comm.secret_bytes().len(), 32);
+        assert_eq!(comm.public_key().len(), 33);
     }
 
     #[test]
@@ -144,8 +132,11 @@ mod tests {
         let mnemonic = test_mnemonic();
         let first = comm_key(&mnemonic).expect("first");
         let second = comm_key(&mnemonic).expect("second");
+        let direct = derive_key(&mnemonic, COMM_PATH).expect("direct");
         assert_eq!(first.secret_bytes(), second.secret_bytes());
         assert_eq!(first.public_key(), second.public_key());
+        assert_eq!(direct.secret_bytes(), first.secret_bytes());
+        assert_eq!(direct.public_key(), first.public_key());
     }
 
     #[test]
@@ -157,18 +148,8 @@ mod tests {
     }
 
     #[test]
-    fn matches_independent_reference_vectors() {
+    fn matches_independent_comm_reference_vector() {
         let mnemonic = test_mnemonic();
-
-        let wallet = wallet_key(&mnemonic).expect("wallet");
-        assert_eq!(
-            hex::encode(wallet.secret_bytes()),
-            "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
-        );
-        assert_eq!(
-            hex::encode(wallet.public_key()),
-            "0237b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299"
-        );
 
         let comm = comm_key(&mnemonic).expect("comm");
         assert_eq!(
@@ -190,16 +171,6 @@ mod tests {
         let entropy = [0x22u8; 32];
         let mnemonic = Mnemonic::from_entropy(&entropy).expect("mnemonic");
         assert_eq!(mnemonic.word_count(), 24);
-
-        let wallet = wallet_key(&mnemonic).expect("wallet");
-        assert_eq!(
-            hex::encode(wallet.secret_bytes()),
-            "c0eb8673a7a7c4aa49b76acb6354f54d9cff349339aadd70e6776ce031d1c2c1"
-        );
-        assert_eq!(
-            hex::encode(wallet.public_key()),
-            "0309cdd36e95fb1ff13e56ea4723484a00aede5a4a8e165a054586c63028e384cd"
-        );
 
         let comm = comm_key(&mnemonic).expect("comm");
         assert_eq!(

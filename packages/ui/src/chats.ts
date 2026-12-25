@@ -495,6 +495,17 @@ export function dedupeConversationsByAddress(
   return next;
 }
 
+/** Counts distinct canonical conversation keys without exposing addresses. */
+export function conversationCanonicalKeyCount(
+  conversations: readonly ConversationSummary[],
+): number {
+  return new Set(
+    conversations.map((conversation) =>
+      conversationAddressKey(conversation.address),
+    ),
+  ).size;
+}
+
 /**
  * Re-applies in-flight optimistic mutations over a fresh kernel list so a
  * background refresh cannot flash the old row state before the command lands.

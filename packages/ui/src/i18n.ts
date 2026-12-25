@@ -646,9 +646,7 @@ export interface Strings {
     changeNickname: string;
     showQr: string;
     qrHint: string;
-    exportTitle: string;
     exportMnemonic: string;
-    exportWalletKey: string;
     requiresPassword: string;
     dangerZone: string;
     logoutKeeps: string;
@@ -719,7 +717,6 @@ export interface Strings {
     beginFailed: string;
     passwordTitle: string;
     passwordMnemonic: string;
-    passwordWalletKey: string;
     wrongPassword: string;
     failed: string;
     exportAction: string;
@@ -728,9 +725,7 @@ export interface Strings {
     autoHideIn: (seconds: number) => string;
     autoHideImmediate: string;
     copyHintMnemonic: string;
-    noPasteHint: string;
     wordLabel: (position: number, word: string) => string;
-    manualCopyHint: string;
     copy: string;
     copiedWarning: string;
     copyFailed: string;
@@ -1643,9 +1638,7 @@ const en: Strings = {
     changeNickname: "Change nickname",
     showQr: "Show QR",
     qrHint: "Let them scan this code, or copy the address",
-    exportTitle: "Export",
     exportMnemonic: "Export recovery phrase",
-    exportWalletKey: "Export wallet private key",
     requiresPassword: "Requires password",
     dangerZone: "Danger zone",
     logoutKeeps: "Keeps chats",
@@ -1749,7 +1742,6 @@ const en: Strings = {
     beginFailed: "Couldn’t start the protected export. Try again.",
     passwordTitle: "Enter password",
     passwordMnemonic: "Exporting your recovery phrase.",
-    passwordWalletKey: "Exporting your wallet private key.",
     wrongPassword: "Incorrect password.",
     failed: "Couldn’t export. Try again.",
     exportAction: "Export",
@@ -1760,9 +1752,7 @@ const en: Strings = {
       "Going back, leaving, locking, or switching apps clears this page immediately",
     copyHintMnemonic:
       "Copies words only, without numbers. Don’t paste into chats, email, or notes.",
-    noPasteHint: "Don’t paste into chats, email, or notes.",
     wordLabel: (position, word) => `Word ${position}: ${word}`,
-    manualCopyHint: "Use Copy instead of copying it by hand.",
     copy: "Copy",
     copiedWarning: "Copied. Don’t paste it into chats, email, or notes.",
     copyFailed: "Couldn’t copy. Use Copy again.",
@@ -2684,9 +2674,7 @@ const zhHans: Strings = {
     changeNickname: "修改昵称",
     showQr: "显示二维码",
     qrHint: "让对方扫描这个二维码，或复制地址发给他",
-    exportTitle: "导出",
     exportMnemonic: "导出恢复短语",
-    exportWalletKey: "导出钱包私钥",
     requiresPassword: "需要密码",
     dangerZone: "危险操作",
     logoutKeeps: "聊天保留",
@@ -2788,7 +2776,6 @@ const zhHans: Strings = {
     beginFailed: "无法开启受保护的导出，请重试。",
     passwordTitle: "输入密码",
     passwordMnemonic: "正在导出恢复短语。",
-    passwordWalletKey: "正在导出钱包私钥。",
     wrongPassword: "密码不正确。",
     failed: "导出失败，请重试。",
     exportAction: "导出",
@@ -2797,9 +2784,7 @@ const zhHans: Strings = {
     autoHideIn: (seconds) => `${seconds} 秒后自动隐藏`,
     autoHideImmediate: "返回、离开、锁屏或切到后台会立即清除本页内容",
     copyHintMnemonic: "仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。",
-    noPasteHint: "不要粘贴到聊天、邮件或笔记。",
     wordLabel: (position, word) => `第 ${position} 个词：${word}`,
-    manualCopyHint: "请用 Copy，不要手动抄写。",
     copy: "复制",
     copiedWarning: "已复制。不要粘贴到聊天、邮件或笔记。",
     copyFailed: "复制失败，请再试一次。",

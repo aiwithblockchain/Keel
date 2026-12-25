@@ -1,18 +1,19 @@
 # 消息 MVP 契约（S0a + S0b 冻结）
 
-> 状态：**S0a + S0b 冻结（2026-12-09）**。当前 `CONTRACT_VERSION = 13`（2026-12-24 v13 拉黑/解除设计 v4，新增 `blocked`/`BLOCKED` 并调整关系/block 语义，见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) §4）。
+> 状态：**S0a + S0b 冻结（2026-12-09）**。当前 `CONTRACT_VERSION = 14`（2026-12-25 v14 彻底删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`，命令 67→66，事件/错误码不变；2026-12-24 v13 拉黑/解除设计 v4，新增 `blocked`/`BLOCKED` 并调整关系/block 语义，见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) §4）。
 > 2026-12-09 按 Cloudflare 评审补齐：TTL 锚点、429 码集、状态权威、限流可观察面、幂等边界、challenge 生命周期、refresh 幂等窗、access 形态、requestId、`serverSeq` 上限、开发 TTL 拆分。
 > 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；当时版本为 4，关闭码不属于 21 个 IPC 错误码。2026-12-12 增补 `connection-error`（§9/§11），事件合计 12，当时版本不变。
 > 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（30 秒，见 §4），其余 token 仍只存 hash。
 > 2026-12-11 媒体消息增补（S6，当时 `CONTRACT_VERSION` 保持 4）：`message_send` 增加 `kind:"media"` 变体与附件引用；`Message` 增加 `kind` 与 `attachments`；`POST /v1/messages` 的 `kind=media` 外层仍只暴露 kind 与密文大小，附件对象经不透明 `mediaIds` 关联并重锚媒体 TTL。
 > 依据：[消息 MVP 计划](../tech/messaging-mvp-plan.md)、[技术要求 2.3/2.4/2.11](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
-> 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。当前 `CONTRACT_VERSION = 13`（初版冻结为 4；v12 增 `account_delete_unlock`；v13 拉黑/解除设计 v4）。
+> 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。当前 `CONTRACT_VERSION = 14`（初版冻结为 4；v12 增 `account_delete_unlock`；v13 拉黑/解除设计 v4；v14 删除 `vault_export_wallet_key`）。
 > 2026-12-17 B1-0 协议/契约增补（`CONTRACT_VERSION` 7→8）：内层可选 `exp`（仅文本/图像/语音，出站白名单 86400/604800，入站边界见 §8 与技术要求 2.3.3/2.6.5）、固定向量新增 `suite1-text-exp`/`suite1-media-exp`（既有 2 条逐字节不变）、新增 IPC 事件 `messages-expired`（§11，事件 13→14）。命令数 60、错误码 23、WS 关闭码 10 与服务端契约均不变。
 > 2026-12-17 v9 契约冻结（`CONTRACT_VERSION` 8→9，并入 B2 + C-17/C-18 + NL）：`MessageRequest` 增 `peerAvatarId`（B2）；内层 `atts[].fn` 可选文件名字段与 `MessageAttachment.filename`（C-17）；内层 `exp` 出站白名单扩为 `86400|259200|604800`（入站仍 `1..=604800`，`0` 永不写内层）；设置值白名单扩为 `null|0|86400|259200|604800`（`0` 为仅本机的「下次登录」sentinel）；固定向量追加第 5 条 `suite1-media-filename`（旧 4 条逐字节不变）。命令数 60、事件数 14、错误码 23、WS 关闭码 10 与服务端契约均不变。
 > 2026-12-21 v10：新增 `account_delete_status` 命令（命令数 60→65〔旧表 61 为未同步快照〕；事件仍 14、错误码 23、WS 关闭码 10 不变）。
 > 2026-12-23 v11 方案 A 推送点击直达（`CONTRACT_VERSION` 10→11）：新增只读 IPC 命令 `message_peer_get`（命令数 65→66，见 §6），按本地消息 ID 返回 `{ address?, relation? }`（不联网、不解密、不返回内容/时间/类型）；既有事件 `push-wake` payload 扩展为可选 `{ messageId?: string }`（无字段仍 `{}`，事件数仍 14）；服务端推送 payload 仅新增随机消息 ID `mid`（详见 [push-v1-draft.md](push-v1-draft.md) §1.1a/§3）。错误码 23、WS 关闭码 10 与既有 HTTP 契约不变。
 > 2026-12-23 v12 账号删除恢复解锁：新增 IPC 命令 `account_delete_unlock`（命令数 66→67，`CONTRACT_VERSION` 11→12；删除恢复锁定态专用正常密码解锁，只认正常密码槽位，duress/错密码返回 `AUTH_FAILED` 不擦除、不锁、不写 marker，语义见 [account-report-v1-draft.md](account-report-v1-draft.md) §2.5）。事件 14、错误码 23、WS 关闭码 10 与服务端契约不变。
 > 2026-12-24 v13 拉黑/解除设计 v4（`CONTRACT_VERSION` 12→13）：新增服务端稳定码 `blocked`（HTTP 403，错误体不携带方向/地址/时间戳）与客户端 `ErrorCode::Blocked` 序列化 `"BLOCKED"`（错误码 23→24）；命令仍 67（`block_list` 请求可选 `{localOnly?: boolean}`，响应含本地保护项）、事件仍 14、WS 关闭码 10/WS server error 6 不变。删除 `cooldownUntil` 与 24 小时冷却；保留早期 `(from,id)` dedup 并收窄为仅同 recipient 命中返回前补双向 active block 检查；新 id 的 block 检查位于收件人存在性后、收件人限流与请求配额前；`/v1/relations` 移除 active block 过滤，`toRelation` 优先级改为 `accepted > requestedIn > requestedOut > rejected`；`request_reject` 先查 accepted 再处理 active 幂等；block/unblock 不向被拉黑方推事件，pending 清理写中性 `undelivered` 并按实际插入行推送；媒体上传增加 active block 门禁。完整口径见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) §4。
+> 2026-12-25 v14 彻底删除导出钱包私钥（`CONTRACT_VERSION` 13→14）：删除 IPC 命令 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（命令数 67→66，见 §6），不保留旧命令兼容（当前未发布）；恢复短语导出命令 `vault_export_mnemonic` 保留，入口移入 Account 页 DANGER ZONE。UI 事件 14、错误码 24、WS 关闭码 10/WS server error 6 与服务端契约均不变。
 
 ## 1. HTTP API（MVP 子集）
 
@@ -197,11 +198,11 @@
 - 进程崩溃/重启后，`sending` 状态的行按 `clientId` 与服务端去重对齐：同 `clientId` 已有服务端记录则转为 `sent`，否则允许重试。
 - 202 只表示服务端已持久化并入队；送达以 D1 消息状态为准，WS 回执仅为 best-effort 提示（§9/§10）。
 
-## 6. IPC 命令表（初版冻结 60 条；当前 v13 共 67 条）
+## 6. IPC 命令表（初版冻结 60 条；当前 v14 共 66 条）
 
 两个安全预览命令 `vault_secret_preview_begin` / `vault_secret_preview_end` 见 [ipc-matrix §1.4](ipc-matrix.md)；地址校验命令 `address_validate` 见 [ipc-matrix §1.5](ipc-matrix.md)。
 
-vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14 补资料 4 条）；2026-12-21 v10 增 `account_delete_status`（v10 实际 65，旧表 61 为未同步快照）；2026-12-23 v11 增只读 `message_peer_get`（66）；v12 增 `account_delete_unlock`（67，删除恢复锁定态专用，见 [account-report-v1-draft.md](account-report-v1-draft.md) §2.5）；v13 不新增命令，`block_list` 入参增加可选 `{localOnly?: boolean}`：
+vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14 补资料 4 条）；2026-12-21 v10 增 `account_delete_status`（v10 实际 65，旧表 61 为未同步快照）；2026-12-23 v11 增只读 `message_peer_get`（66）；v12 增 `account_delete_unlock`（67，删除恢复锁定态专用，见 [account-report-v1-draft.md](account-report-v1-draft.md) §2.5）；v13 不新增命令，`block_list` 入参增加可选 `{localOnly?: boolean}`；v14 删除 `vault_export_wallet_key`（67→66，不保留旧命令兼容；`vault_export_mnemonic` 保留）：
 
 | 命令 | 入参 | 响应（S0a 约定） |
 |---|---|---|
@@ -230,7 +231,7 @@ vault/push/settings/media 维持既有 25 条；本批新增 29 条（2026-12-14
 | `directory_lookup` | `{ address }` | `{ address, exists, suites }` |
 | `message_peer_get` | `{ messageId }` | `{ address?: string, relation?: Relation }`（2026-12-23 v11 方案 A；需解锁/已登录，复用 `messaging()`/guard，只读本地 DB、不联网不解密；仅返回有效本地行 `deleted_at IS NULL AND (expire_at IS NULL OR expire_at > now)` 的 `address`+当前 `relation`，两字段同时存在或同时省略；无行/账号不匹配返回 `{}`；非法 id `INVALID_INPUT`；不返回内容/时间/类型） |
 
-- 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（67）同批更新。
+- 命令名与目录常量见 `crates/keel-contracts/src/commands.rs` 与 `packages/contracts/src/commands.ts`；`check-contracts.mjs` 与目录断言（66）同批更新。
 - **拉黑 DTO（v13）**：`BlockedAddress = { address: string; blockedAt: number }`；`BlockRemoveResponse = { unblockedAt?: number }`；删除 `cooldownUntil`。`block_add` 本地 `local_blocks.blocked_at` 必须取服务端 `POST /v1/block` 返回的 `blockedAt`（重复 active 为原值），不得用本地 now。`block_list({localOnly:true})` 不访问网络且不清理；联网校准失败/完整同步解析失败且有本地保护项时返回本地列表并可由 UI 以可重试提示展示（保护项可重试解除）。
 - DTO 已落 `crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts` 与 S0b 的 `ws.rs`/`ws.ts`；WS 帧、事件与 `sync_pull` 细节见 §9–§11。
 - **资料加性字段（2026-12-14）**：`ConversationSummary` 增必填 `peerAvatarId`（生效值）、`peerAvatarSource`（来源，`"set"|"derived"`），以及可选 `peerNickname?`、`peerNote?`；`MessageRequest` 增可选 `peerNickname?`。无新事件，当时 `CONTRACT_VERSION` 仍为 4；`AVATAR_POOL_SIZE = 144` 由 `contract_dump` 与 `check-contracts` 双端比对。
@@ -525,7 +526,7 @@ relations_sync { cursor?: string } → { updated: number, next?: string }
 
 - 2026-12-12 增补 `connection-error`：纯加法，关闭码仍不属于 IPC 错误码，当时 `CONTRACT_VERSION` 不变，事件总数 11 → 12。
 - 2026-12-14 增补 `ws-status`：纯加法，当时 `CONTRACT_VERSION` 仍为 4，事件总数 12 → 13；新增 `WsStatusPayload`/`WsConnectionState`（`crates/keel-contracts/src/events.rs`、`packages/contracts/src/events.ts`），`SessionStatus.connection` 为可选快照字段（additive）。锁屏/登出导致的主动停止按 `stopped{closeCode:1000}` 上报，UI 可抑制展示；`disconnected` 不含关闭码，`stopped` 不含重连字段。
-- 2026-12-17 增补 `messages-expired`（B1-0 冻结）：`CONTRACT_VERSION` 7→8，事件总数 13→14；Rust 常量 `MESSAGES_EXPIRED_EVENT = "messages-expired"` 位于 `UI_EVENTS` 末位，payload 类型 `MessagesExpiredPayload` 与 TS 侧 `messagesExpired`/`MessagesExpiredPayload`/`UiEventPayloads["messages-expired"]` 同名同形态。payload 仅含 `messageIds`（去重、非空、不截断）与 `mediaIds`（去重、可为空数组），camelCase；不含地址/peer、服务端序号、明文、密钥、nonce、路径或时间戳。仅本地清理事务提交成功且实际墓碑 ≥1 行后发：每个已提交批按其 tombstone 逻辑生成 1 个事件；若该批 `mediaIds` 超 600 上限则按 600 拆为多条事件（每条 payload 仍仅 `messageIds`/`mediaIds`，单条事件内 `messageIds` 不重复；无墓碑/未提交批不发）；发射在提交后、事务外，通道不可用则丢弃不阻塞。命令 60（当时快照；当前 v13 为 67）、错误码 23（当时；v13 为 24）、WS 关闭码 10 与服务端契约不变。
+- 2026-12-17 增补 `messages-expired`（B1-0 冻结）：`CONTRACT_VERSION` 7→8，事件总数 13→14；Rust 常量 `MESSAGES_EXPIRED_EVENT = "messages-expired"` 位于 `UI_EVENTS` 末位，payload 类型 `MessagesExpiredPayload` 与 TS 侧 `messagesExpired`/`MessagesExpiredPayload`/`UiEventPayloads["messages-expired"]` 同名同形态。payload 仅含 `messageIds`（去重、非空、不截断）与 `mediaIds`（去重、可为空数组），camelCase；不含地址/peer、服务端序号、明文、密钥、nonce、路径或时间戳。仅本地清理事务提交成功且实际墓碑 ≥1 行后发：每个已提交批按其 tombstone 逻辑生成 1 个事件；若该批 `mediaIds` 超 600 上限则按 600 拆为多条事件（每条 payload 仍仅 `messageIds`/`mediaIds`，单条事件内 `messageIds` 不重复；无墓碑/未提交批不发）；发射在提交后、事务外，通道不可用则丢弃不阻塞。命令 60（当时快照；当前 v14 为 66）、错误码 23（当时；v13 起为 24、v14 仍 24）、WS 关闭码 10 与服务端契约不变。
 - 事件只带 id、状态、计数、`serverSeq` 或过期时间，不含地址、明文、密文、token 或密钥；UI 收到事件后用命令重取数据。
 - `DeliveryStatus ∈ delivered | undelivered | expired`（`crates/keel-contracts/src/messaging.rs`、`packages/contracts/src/messaging.ts`）；本地消息行仍用 `MessageStatus`。
 - 事件是唤醒信号，不是权威数据源；错过事件不影响正确性。

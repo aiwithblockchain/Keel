@@ -46,9 +46,9 @@ use keel_contracts::settings::{DEFAULT_AUTO_LOCK_MINUTES, Settings, SettingsUpda
 use keel_contracts::terms::{TermsAcceptRequest, TermsStatus};
 use keel_contracts::vault::{
     MnemonicPreviewResponse, PasswordRequest, VaultAddressResponse, VaultChangePasswordRequest,
-    VaultCommitRequest, VaultEnableDuressRequest, VaultExportMnemonicResponse,
-    VaultExportWalletKeyResponse, VaultImportRequest, VaultLockReason, VaultState, VaultStatus,
-    VaultValidateMnemonicRequest, VaultValidateMnemonicResponse,
+    VaultCommitRequest, VaultEnableDuressRequest, VaultExportMnemonicResponse, VaultImportRequest,
+    VaultLockReason, VaultState, VaultStatus, VaultValidateMnemonicRequest,
+    VaultValidateMnemonicResponse,
 };
 // Only the production soft-lock gate compares the availability field.
 #[cfg(not(test))]
@@ -1174,10 +1174,6 @@ fn finish_session_logout(
 }
 
 fn wipe_export_mnemonic(mut response: VaultExportMnemonicResponse) {
-    zeroize::Zeroize::zeroize(&mut response);
-}
-
-fn wipe_export_wallet_key(mut response: VaultExportWalletKeyResponse) {
     zeroize::Zeroize::zeroize(&mut response);
 }
 
@@ -3370,24 +3366,6 @@ impl CoreState {
             return;
         }
         self.inner.reconcile_push_foreground().await;
-    }
-
-    /// Exports the wallet private key as lowercase hex after the session
-    /// verifies `password`. Like the mnemonic export, it does not need the
-    /// session to be unlocked.
-    pub async fn export_wallet_key(
-        &self,
-        password: String,
-    ) -> Result<VaultExportWalletKeyResponse, CommandError> {
-        let inner = self.inner.clone();
-        let password = Zeroizing::new(password);
-        tauri::async_runtime::spawn_blocking(move || {
-            let guard = inner.export_preview_start()?;
-            let result = inner.session()?.export_wallet_key(&password);
-            inner.finish_export_preview(guard, result, wipe_export_wallet_key)
-        })
-        .await
-        .map_err(|_| error::internal())?
     }
 }
 
@@ -7146,9 +7124,6 @@ mod tests {
     const PASSWORD: &str = "eight8888";
     const NEW_PASSWORD: &str = "nine9999";
     const DURESS: &str = "duress-pass-16";
-    /// `crates/keel-core/src/keys.rs` pins this key for the all-zero-entropy
-    /// BIP-39 vector above.
-    const WALLET_KEY: &str = "1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727";
 
     fn phrase_words() -> Vec<String> {
         PHRASE.split(' ').map(str::to_owned).collect()
@@ -8766,11 +8741,6 @@ mod tests {
         let mnemonic = session.export_mnemonic(PASSWORD).expect("export mnemonic");
         assert_eq!(mnemonic.words, phrase_words());
 
-        let wallet = session
-            .export_wallet_key(PASSWORD)
-            .expect("export wallet key");
-        assert_eq!(wallet.private_key, WALLET_KEY);
-
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8780,10 +8750,6 @@ mod tests {
         let session = inner.session().expect("session");
         assert_eq!(
             session.export_mnemonic("wrong-pass-16").unwrap_err().code,
-            ErrorCode::AuthFailed
-        );
-        assert_eq!(
-            session.export_wallet_key("wrong-pass-16").unwrap_err().code,
             ErrorCode::AuthFailed
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -8803,10 +8769,6 @@ mod tests {
 
         let mnemonic = session.export_mnemonic(PASSWORD).expect("export mnemonic");
         assert_eq!(mnemonic.words, phrase_words());
-        let wallet = session
-            .export_wallet_key(PASSWORD)
-            .expect("export wallet key");
-        assert_eq!(wallet.private_key, WALLET_KEY);
 
         assert_eq!(
             inner.vault_status().expect("status").state,
@@ -17305,14 +17267,6 @@ mod tests {
             ErrorCode::Forbidden
         );
         assert_eq!(
-            state
-                .export_wallet_key(PASSWORD.to_string())
-                .await
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
             state.inner.vault_status().expect("status").state,
             VaultState::Unlocked,
             "a rejected export must not change the vault state"
@@ -17332,14 +17286,6 @@ mod tests {
         assert_eq!(
             state
                 .export_mnemonic(PASSWORD.to_string())
-                .await
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
-            state
-                .export_wallet_key(PASSWORD.to_string())
                 .await
                 .unwrap_err()
                 .code,
@@ -17392,14 +17338,6 @@ mod tests {
         assert_eq!(
             state
                 .export_mnemonic(PASSWORD.to_string())
-                .await
-                .unwrap_err()
-                .code,
-            ErrorCode::Forbidden
-        );
-        assert_eq!(
-            state
-                .export_wallet_key(PASSWORD.to_string())
                 .await
                 .unwrap_err()
                 .code,
@@ -17514,22 +17452,6 @@ mod tests {
                 "{name}"
             );
             assert!(wiped.load(Ordering::SeqCst), "{name}: result zeroized");
-
-            inner.engage_export_preview().expect("export preview again");
-            let guard = inner.export_preview_start().expect("export guard again");
-            inner.release_export_preview();
-            let wiped = AtomicBool::new(false);
-            let response = VaultExportWalletKeyResponse {
-                private_key: "deadbeef".to_string(),
-            };
-            let error = inner
-                .finish_export_preview(guard, Ok(response), |response| {
-                    wipe_export_wallet_key(response);
-                    wiped.store(true, Ordering::SeqCst);
-                })
-                .expect_err("invalidated preview must reject wallet key");
-            assert_eq!(error.code, ErrorCode::Forbidden);
-            assert!(wiped.load(Ordering::SeqCst), "{name}: wallet key zeroized");
             let _ = std::fs::remove_dir_all(&dir);
         }
 

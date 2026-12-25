@@ -2,7 +2,12 @@
 
 > **状态**：主 PM 已代表用户拍板通过全部 5 个待确认点（2026-12-21）；总架构师只读复核 **PASS**，其钉死要求（含后续补充）已写入 §4.2/§4.3/§4.4/§6/§8。实现排期：等 union 的 4409 完成并评审后，由单一共享 UI 实现者落地本方案（不与 4409 并行写 `i18n.ts`/样式）。本轮只读核对现有共享 UI 实现，**不改代码、不改业务逻辑、不操作设备**；未读取、引用或传播任何真实助记词/真实截图，本方案与高保真中的全部单词均为按字母顺序排列的占位示例（非真实恢复短语）。
 >
-> **配套高保真**：`docs/design/export-recovery-phrase-hifi-20261221.html`（默认 12 词 / 倒计时 ≤10 秒 / 已复制提示 / 24 词 / 320px 窄屏；支持深色浅色、中英文）。
+> **配套高保真**：`docs/design/export-recovery-phrase-hifi-20261221.html`（默认 12 词 / 倒计时 ≤10 秒 / 已复制提示 / 24 词 / 320px 窄屏 / 2026-12-25 新增 Account 页 DANGER ZONE 入口态；支持深色浅色、中英文）。
+
+> **2026-12-25 覆盖说明（用户确认：彻底删除「导出钱包私钥」，入口移入 Account 页 DANGER ZONE）**：
+> 1. **彻底删除导出钱包私钥**：Account 页入口、EXPORT 分组、`ExportSecretPage` 的钱包私钥分支、i18n `account.exportWalletKey` / `exportSecret.passwordWalletKey` / 钱包分支专用 `exportSecret.manualCopyHint` / `exportSecret.noPasteHint`、`.export-key` 样式；命令 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`；内核 `export_wallet_key` 与仅导出使用的 `keys::wallet_key` / `WALLET_PATH`；双端壳与验收脚本。不保留隐藏入口或死代码；`comm_key` / 助记词派生 / 已有 vault 解锁不受影响。
+> 2. **恢复短语导出入口**：移入 Account 页 `DANGER ZONE` 分组，顺序固定为导出恢复短语（上）→ 退出登录（中）→ 删除账号（最后，destructive 保留 `.settings-row danger`）；取消 EXPORT 分组与 `account.exportTitle`。导出恢复短语行保持正常 `.settings-row`（非红），右侧保留 `Requires password` / `需要密码` + chevron；未登录（`loggedIn=false`）时不渲染退出登录行，DANGER ZONE 显示导出恢复短语（`onExport` 存在时）→ 删除账号。
+> 3. **流程与安全不变**：点击导出恢复短语仍进入现有密码验证 → `vault_secret_preview_begin/end` + `FLAG_SECURE` 预览 → 恢复短语倒计时页。再次验证密码、`FLAG_SECURE`/预览保护、60 秒自动隐藏、显式/敏感退出清理与剪贴板 60 秒口径、禁止截图/日志/崩溃报告/错误上报输出助记词/私钥/密码/token、不整句输出助记词、助记词导出功能完整等约束全部保留。下文原「私钥分支」正文、表格行与 `manualCopyHint`/`noPasteHint` 仅为历史记录并已退役，当前生效口径以本节与标注 2026-12-25 的正文为准；配套高保真已同步删除私钥分支文案并补 Account 页入口状态。
 
 > **2026-12-22 覆盖说明（Bug 2 · 剪贴板保留 60 秒新口径）**：本文 2026-12-21 冻结稿中「离开/锁屏/切后台立即清剪贴板、剪贴板清理只是既有 best-effort」的口径已收窄为：**显式退出（返回 / 完成并清除 / Esc）立即 fire-and-forget 清理标记剪贴板；敏感退出（锁屏、App 非 active、页面 hidden、60 秒自动隐藏归零、unmount）立即清页面明文并结束预览，但不清剪贴板，由模块级 `exportClipboardCleanup` 保留可信标记与 60 秒 wall-clock deadline，在后台/隐藏期间 suspend，回到 active+visible 时 resume（已过期立即 flush，否则重武装剩余时间）**。事件触发条件、60 秒自动隐藏、`FLAG_SECURE`、复制只写单词、不承诺「剪贴板已自动清除」等不变量不变；仍只在剪贴板等于原标记时清理（`clipboardClearIfUnchanged`），不可信/缺失标记不调度清理，管理器只保存不透明标记与截止时间、绝不保存助记词明文。历史口径保留在各节「历史口径（2026-12-21，已被 2026-12-22 覆盖）」引用块中，当前生效规则以标注「2026-12-22 生效」的正文为准；配套高保真同步更新。
 
@@ -39,7 +44,7 @@
    - 375/360/320px 下三栏每卡约 110/105/90px，扣掉内边距、编号、间距后，8 字母 BIP39 词（如 `abstract`/`acoustic`/`amazing`）放不下，会被 `overflow-wrap:anywhere` 拆行或贴近边缘。
    - >12 词直接套 `.wide` 变 4 栏；390px 下每卡约 80px，24 词在手机上明显过挤。
    - 编号仅 11px 淡色、未补零（`1` 与 `11` 视觉边界弱）；未启用等宽数字/斜线零等防误读特性。
-4. **复制与完成主次不清**：复制是 `.secondary`，完成是 `.ghost`，两个都不是明确的实心主按钮；复制是推荐动作（避免手抄出错），但视觉权重没有体现。恢复短语分支也没有「仅复制单词，不含编号」的提示（`manualCopyHint` 只在私钥分支出现）。「完成」字面未体现离开即清除。
+4. **复制与完成主次不清**：复制是 `.secondary`，完成是 `.ghost`，两个都不是明确的实心主按钮；复制是推荐动作（避免手抄出错），但视觉权重没有体现。恢复短语分支也没有「仅复制单词，不含编号」的提示（历史：`manualCopyHint` 当时只在已删除的私钥分支出现；2026-12-25 起仅保留恢复短语分支的 `copyHintMnemonic`）。「完成」字面未体现离开即清除。
 5. **离开清除提示位置弱**：与进度/倒计时信息混在网格下方小字里，且 toast 没有固定槽位，出现时可能顶动按钮。
 6. **安全区适配缺口**：顶部红色铺到状态栏；底部操作区缺少 `env(safe-area-inset-bottom)`，在带 Home Indicator/手势条的设备上可能压到系统区域。
 
@@ -120,10 +125,10 @@
 
 ### 4.4 复制、完成与反馈层级
 
-- **复制 = 主按钮**：实心 `--signal`、`--signal-ink` 文字，48px 高、圆角 14px，左侧复制图标 + 既有 `copy` 文案「复制 / Copy」。推荐复制是为了避免手抄错词（与现有私钥分支的 manualCopyHint 精神一致）。
+- **复制 = 主按钮**：实心 `--signal`、`--signal-ink` 文字，48px 高、圆角 14px，左侧复制图标 + 既有 `copy` 文案「复制 / Copy」。推荐复制是为了避免手抄错词。
 - **完成并清除 = 次按钮**：透明底 + `--line-strong` 描边、`--text` 文字，46px 高，置于复制下方；`exportSecret.done` 建议由「完成 / Done」改为「完成并清除 / Done & clear」，明确离开即清除（行为不变，仍调用 `finish()`）。
 - **提示槽位**：按钮上方固定 28px 高的 `.toast-slot`，出现/消失不顶动按钮。成功：信号色浅底 + 勾选图标 + `copiedWarning`「已复制。不要粘贴到聊天、邮件或笔记。」，`role="status"`；失败：危险色 + `copyFailed`「复制失败，请再试一次。」，`role="alert"`。现有 2.5 秒 toast 时长不变。
-- **辅助说明（紧邻按钮、两分支均可见）**：置于操作区按钮正下方（`.action-dock` 内，非滚动网格区，不依赖 toast、不只出现在复制成功后），10.5px/1.5 行高。恢复短语分支显示 `copyHintMnemonic`「仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。」；私钥分支沿用 `manualCopyHint`「请用 Copy，不要手动抄写。」并同样显示 `noPasteHint`「不要粘贴到聊天、邮件或笔记。」（不将「仅复制单词」误用于私钥）。两分支提示始终可见。
+- **辅助说明（紧邻按钮、始终可见，2026-12-25 生效）**：置于操作区按钮正下方（`.action-dock` 内，非滚动网格区，不依赖 toast、不只出现在复制成功后），10.5px/1.5 行高。仅保留恢复短语分支，显示 `copyHintMnemonic`「仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。」；私钥分支已彻底删除，`manualCopyHint` 与 `noPasteHint` 随之退役。
 - **复制仅显式点击**：揭示页面时不自动复制，也不因复制成功而重置/延长 60 秒倒计时。
 - **「立即清除」的准确含义与 `finish()` 顺序（2026-12-22 生效）**：
   - **显式退出**（返回 / 完成并清除 / Esc）：`finishExplicit` → `finish(true)`：同步 `setSecret(null)` / `setWords(null)` / `setPassword("")`，调用 `exportClipboardCleanup.clearNow(core)`（fire-and-forget 立即 best-effort 清理当前 pending 标记），调用 `core.vaultSecretPreviewEnd?.()`（不 await、失败只做脱敏 `console.warn`），再 `onClose()`。**不得 `await` 剪贴板清理后再 `vaultSecretPreviewEnd` / `onClose`**。
@@ -135,10 +140,10 @@
 - **不承诺未保证的清理**：因清理依赖可信标记且只在剪贴板仍等于该标记时执行，页面不写「剪贴板已自动清除」之类承诺；仅保留现有「不要粘贴到聊天、邮件或笔记。」。**敏感退出后剪贴板可能保留至 60 秒 deadline 或后台暂停期间**，文案不得暗示离开瞬间已清剪贴板。
 - 底部操作区保持 `flex:none`、顶部 1px 分隔线；`padding-bottom: calc(12px + env(safe-area-inset-bottom))`，适配 Home Indicator / Android 手势条；短屏时仅 `.export-body` 滚动。
 
-### 4.5 私钥分支（共页兼容）
+### 4.5 私钥分支（共页兼容；2026-12-25 已彻底删除，仅作历史）
 
-- 导出钱包私钥仍共用：安全警示条（`warningRisk` 使用通用表述「这些内容」）、倒计时条、操作按钮层级与 toast 槽位。
-- 正文保持既有可滚动等宽私钥块（`.export-key`，可手动选择以兜底）与 `manualCopyHint`；按钮下方与恢复短语分支一样紧邻显示 `noPasteHint`「不要粘贴到聊天、邮件或笔记。」（不显示「仅复制单词，不含编号」，该句不适用于私钥）；本轮不重排私钥块内容，不改变其可选中文本的既有能力。
+- **2026-12-25 用户确认：导出钱包私钥功能与 `ExportSecretPage` 私钥分支整体删除**——入口、`.export-key`、`manualCopyHint`、`noPasteHint`、`account.exportWalletKey`、`exportSecret.passwordWalletKey`、命令 `vault_export_wallet_key` / `VaultExportWalletKeyResponse`、内核 `export_wallet_key` 与仅导出使用的 `wallet_key` / `WALLET_PATH`、双端壳与验收脚本均移除，不保留隐藏入口或死代码。
+- 历史（2026-12-21～2026-12-24）：曾计划导出钱包私钥与恢复短语共用警示条、倒计时条、操作按钮层级与 toast 槽位，正文为可滚动等宽私钥块与 `manualCopyHint`；该口径已废止，不作为当前实现或验收依据。
 
 ## 5. 状态与交互规则（行为均沿用现有逻辑）
 
@@ -154,7 +159,7 @@
 | App 锁屏 / 切后台 / 页面 hidden（2026-12-22 生效） | 立即关闭并清除页面明文；剪贴板按 60 秒口径后台暂停/前台恢复 | 沿用 `app-locked`/`subscribeAppState`/`visibilitychange` 监听走 `finishSensitive`，无隐藏倒计时暂停；剪贴板由模块管理器 `suspend`（保持 pending + deadline），`KeelApp` 在 active+visible 时 `resume`（过期立即清，否则剩余时间重武装）；内核不因后台自动清 export preview bit，`FLAG_SECURE` 保持 |
 | 24 词 | 手机基线三栏 8 行（14.5px，≥375px），短屏中间网格可滚动；警示/标题/倒计时/按钮固定；实测贴边时 `<375px` 可降为两栏 | 硬验收 320/360/375/390 均不拆词、不截断、不水平溢出；不压字号；不出现四栏挤压 |
 | 320 / 360 / 375 / 390 窄屏 | 12 词按断点两栏/三栏；24 词按硬验收与预留；倒计时副文案自然换行 | 所有宽度无拆词/截断/水平滚动；按钮热区 ≥44pt/48dp；底部安全区保留 |
-| 导出钱包私钥 | 共用警示/倒计时/操作层级；正文为可滚动等宽私钥块与 `manualCopyHint`；按钮下方紧邻显示 `noPasteHint` | 既有选择/复制/清理行为不变；不显示「仅复制单词，不含编号」 |
+| Account 页 DANGER ZONE 入口（2026-12-25 生效） | 分组顺序固定：导出恢复短语（上）→ 退出登录（中）→ 删除账号（最后，danger 红）；导出恢复短语为正常 `.settings-row`（非红），右侧 `Requires password` / `需要密码` + chevron；未登录（`loggedIn=false`）不渲染退出登录行，显示导出恢复短语（`onExport` 存在时）→ 删除账号 | 点击 → 现有密码验证 → `vault_secret_preview_begin/end` + `FLAG_SECURE` 预览 → 恢复短语倒计时页；EXPORT 分组、导出钱包私钥及其分支/样式/文案键/命令全部删除（不保留隐藏入口或死代码） |
 
 ## 6. 无障碍
 
@@ -175,7 +180,7 @@
 | `exportSecret.autoHideIn` | 新增 | {{seconds}} 秒后自动隐藏 | Hides in {{seconds}}s |
 | `exportSecret.autoHideImmediate` | 修改（2026-12-22 文案澄清） | 返回、离开、锁屏或切到后台会立即清除本页内容 | Going back, leaving, locking, or switching apps clears this page immediately |
 | `exportSecret.copyHintMnemonic` | 新增 | 仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。 | Copies words only, without numbers. Don’t paste into chats, email, or notes. |
-| `exportSecret.noPasteHint` | 新增（私钥分支共用警示） | 不要粘贴到聊天、邮件或笔记。 | Don’t paste into chats, email, or notes. |
+| `exportSecret.noPasteHint` | 退役（2026-12-25 删私钥分支） | — | — |
 | `exportSecret.done` | 修改 | 完成并清除 | Done & clear |
 | `exportSecret.backAndClear` | 新增（无障碍名） | 返回并清除 | Back and clear |
 | `exportSecret.leaveNotice` | 替换/退役 | （由倒计时条两行替代） | (Replaced by the two timer-strip lines) |
@@ -184,14 +189,14 @@
 
 说明（2026-12-22）：`autoHideImmediate` 的澄清文案明确「本页内容」，不暗示锁屏/切后台时剪贴板已清；`i18n.ts` 两条值已同步为该澄清文案（2026-12-22 串行窗口落稿），`exportSecret.test.ts` 对应断言同步更新。
 
-现有 `copy`「复制 / Copy」、`exportMnemonic`「导出恢复短语 / Export recovery phrase」、`manualCopyHint`「请用 Copy，不要手动抄写。」、intro/password 阶段文案均保留不变。恢复短语分支按钮下方显示 `copyHintMnemonic` 全句；私钥分支按钮下方同时显示 `manualCopyHint` 与 `noPasteHint`（两分支提示均紧邻按钮且始终可见）。
+现有 `copy`「复制 / Copy」、`exportMnemonic`「导出恢复短语 / Export recovery phrase」、intro/password 阶段文案均保留不变；恢复短语按钮下方显示 `copyHintMnemonic` 全句。`manualCopyHint` 与 `noPasteHint` 随钱包私钥分支删除（2026-12-25 退役，不保留死键）；`account.exportTitle`、`account.exportWalletKey`、`exportSecret.passwordWalletKey` 同批删除。
 
 ## 8. 实现交接（总架构师只读复核 PASS；代码改动的唯一范围与钉死要求）
 
-- **改动范围（仅共享 UI）**：`packages/ui/src/ExportSecretPage.tsx`（revealed 标记结构、倒计时显示状态、toast 槽位与 role、按钮顺序/图标、可访问名与列表语义、显式/敏感退出分流 `finishExplicit`/`finishSensitive`）、`packages/ui/src/exportSecret.ts`（新增模块级 `exportClipboardCleanup` / `createExportClipboardCleanupManager`，承载标记、60 秒 deadline、suspend/resume/clearNow；常量值与剪贴板写入内容不变）、`packages/ui/src/KeelApp.tsx`（`appActiveState && pageVisible` 时 `resume()`，否则 `suspend()`）、`packages/ui/src/styles.css`（安全区、警示条两行、倒计时条、响应式单词网格、操作区与 toast 槽、浅深色/减弱动态）、`packages/ui/src/i18n.ts`（§7 中英键，含新增 `noPasteHint` 与 `autoHideImmediate` 澄清文案）。不新增 IPC/服务端/原生逻辑。
+- **改动范围（仅共享 UI）**：`packages/ui/src/ExportSecretPage.tsx`（revealed 标记结构、倒计时显示状态、toast 槽位与 role、按钮顺序/图标、可访问名与列表语义、显式/敏感退出分流 `finishExplicit`/`finishSensitive`）、`packages/ui/src/exportSecret.ts`（新增模块级 `exportClipboardCleanup` / `createExportClipboardCleanupManager`，承载标记、60 秒 deadline、suspend/resume/clearNow；常量值与剪贴板写入内容不变）、`packages/ui/src/KeelApp.tsx`（`appActiveState && pageVisible` 时 `resume()`，否则 `suspend()`）、`packages/ui/src/styles.css`（安全区、警示条两行、倒计时条、响应式单词网格、操作区与 toast 槽、浅深色/减弱动态）、`packages/ui/src/i18n.ts`（§7 中英键，含新增 `autoHideImmediate` 澄清文案；`noPasteHint` 与 `manualCopyHint` 已于 2026-12-25 随私钥分支删除）。不新增 IPC/服务端/原生逻辑。
 - **排期与单一实现者（2026-12-22 更新）**：上述共享 UI 文件（`ExportSecretPage.tsx`/`exportSecret.ts`/`KeelApp.tsx`/`styles.css`/`i18n.ts`）由单一共享 UI 实现者串行落地，不并行写 `i18n.ts`/`styles.css`；`i18n.ts` 中 `autoHideImmediate` 文案澄清待在主 PM 串行窗口更新。
 - **总架构师复核钉死要求（实现与验收硬约束）**：
-  1. **复制只走显式点击**：复制主按钮仅用户显式点击才写入剪贴板，揭示时不自动复制、不重置/延长计时。「仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。」（`copyHintMnemonic`）紧邻按钮且始终可见；私钥分支在按钮正下方紧邻显示 `manualCopyHint` + `noPasteHint`「不要粘贴到聊天、邮件或笔记。」（两分支都必须在操作按钮旁可见辅助提示；不将「仅复制单词」误用于私钥）。不得出现「剪贴板已自动清除」等未保证承诺。
+  1. **复制只走显式点击**：复制主按钮仅用户显式点击才写入剪贴板，揭示时不自动复制、不重置/延长计时。「仅复制单词，不含编号；不要粘贴到聊天、邮件或笔记。」（`copyHintMnemonic`）紧邻按钮且始终可见；`manualCopyHint` 与 `noPasteHint` 已随私钥分支删除（2026-12-25），当前仅保留此单分支提示。不得出现「剪贴板已自动清除」等未保证承诺。
   2. **「立即清除」口径与 `finish()` 顺序（2026-12-22 Bug 2 覆盖生效）**：显式退出（返回/完成并清除/Esc）走 `finish(true)` → 同步清空 `secret`/`words`/`password` + `exportClipboardCleanup.clearNow(core)`（fire-and-forget 立即 best-effort 清理 pending 标记）+ `vaultSecretPreviewEnd`（不阻塞，失败 sanitized warn）+ `onClose()`；敏感退出（锁屏/App 非 active/页面 hidden/60 秒归零/unmount）走 `finish(false)`，同样清页面明文并结束预览但**不立即清剪贴板**，由 `exportClipboardCleanup`（`createExportClipboardCleanupManager`）保留可信标记与 60 秒 wall-clock deadline，`suspend`/`resume` 在后台/隐藏暂停、回到 active+visible 立即 flush 或重武装剩余时间。管理器只保存不透明标记与 deadline，不存明文；只在剪贴板仍等于标记时清理（`clipboardClearIfUnchanged`），不可信/缺失标记不调度；新复制替换旧标记/deadline；不得 `await` 剪贴板清理阻塞 `vaultSecretPreviewEnd` / `onClose`。切后台/锁屏触发的 `finish(false)` 是 UI 显式 end；内核不因后台自动清 export preview bit，`FLAG_SECURE` 在预览期间保持。
   > 历史口径（2026-12-21，已被 2026-12-22 覆盖）：「立即清除」= 页面明文 + `vaultSecretPreviewEnd`，所有退出路径统一 fire-and-forget `clearMarkedClipboard(core, mark)`，离开/锁屏/切后台立即尝试清剪贴板且仅称 best-effort。
   3. **倒计时无障碍与定时器归属**：视觉容器 `role="timer"` 隐式 `aria-live="off"`；若只在开始与 ≤10 秒播报，必须另设单独的 `role="status" aria-live="polite" aria-atomic="true"` 节点，仅在这两个时点更新文字，禁止将逐秒秒数放入 live 区域。倒计时显示用 interval/timeout 必须纳入既有 `finish()` 与 unmount 清理，不新增第二个隐藏自动关闭定时器；自动关闭仍只由现有 `EXPORT_AUTO_HIDE_MS` setTimeout 驱动。
@@ -202,15 +207,15 @@
 - **必测点**：
   - 12 词与 24 词在 **320 / 360 / 375 / 390** 全部宽度下无拆词、无截断、无水平溢出；24 词在 390/360/320 基线为 3/3/2 栏（或按实测预留 `<375px` 两栏）且不触发 4 栏挤压；卡片高度/字号/编号对齐正确，字号未被压到不可读。
   - 揭示时不自动复制；仅显式点击复制写入剪贴板且不重置/延长倒计时；复制成功只写空格分隔单词（无编号），toast 2.5 秒、固定槽位不顶动按钮；复制失败走 `copyFailed` alert；标记剪贴板清理保持 best-effort 行为。
-  - 辅助提示在恢复短语与私钥两个分支都紧邻按钮且始终可见；恢复短语显示 `copyHintMnemonic` 全句；私钥显示 `manualCopyHint` + `noPasteHint`；无「剪贴板已自动清除」承诺。
+  - 辅助提示紧邻按钮且始终可见：仅恢复短语单分支，显示 `copyHintMnemonic` 全句；`manualCopyHint`/`noPasteHint` 已随私钥分支删除（2026-12-25）；无「剪贴板已自动清除」承诺。
   - 退出与剪贴板清理回归（2026-12-22 口径）：显式退出（返回/Done/Esc）立即 fire-and-forget 清理 pending 标记；敏感退出（归零/锁屏/切后台/页面 hidden/unmount）立即清页面明文并结束预览但不清剪贴板，pending 标记在 60 秒 deadline 前恢复 active+visible 时清理、未到期按剩余时间重武装；后台 suspend 期间不触发清理；不可信/缺失标记不调度清理；剪贴板被其他内容替换时不误清（`clipboardClearIfUnchanged` 返回 false）；新复制替换旧标记/deadline；复制完成与退出竞态两条路径均不泄漏明文；用未 resolve 的清理验证不阻塞 `vaultSecretPreviewEnd` 与 `onClose`；管理器仅保存标记/deadline 不存明文；切后台是 UI 显式 end，内核不自动清 export preview bit，`FLAG_SECURE` 保持。
   - 倒计时从 60 正常递减、≤10 秒 warn 状态、0 秒自动关闭；复制/点击其他按钮不重置；显示 interval 在 `finish()` 与 unmount 都被清理（无泄漏、无卸载后 setState）；`role="timer"` 不逐秒播报，单独 polite live 节点只在开始与进入 ≤10 秒各更新一次。
   - 极端字体缩放兜底：触发卡片内换行时卡片随内容增高（`height:auto`/`min-height:42px`），无 42px 裁切；默认字号下不换行。
   - 状态栏安全区不被红底覆盖；底部按钮不与 Home Indicator/手势条重叠；长英文/中文换行不截断。
   - Android 导出 `FLAG_SECURE` 强制 preview-begin 前置与失败关闭检查作为独立安全项保留在同批/同版本排期并复验，不因本 UI 批遗漏或延后。
-  - 浅深色与中英文完整；读屏顺序与播报次数符合 §6；减弱动态下无闪烁；私钥分支共用布局无回归。
+  - 浅深色与中英文完整；读屏顺序与播报次数符合 §6；减弱动态下无闪烁；恢复短语单分支布局无回归。
   - 测试夹具只使用合成占位词（如高保真中的字母序占位词）；不使用任何真实助记词/真实截图。
-- **本轮不做**：不改 `EXPORT_AUTO_HIDE_MS`/`EXPORT_CLIPBOARD_CLEAR_MS` 常量值/预览 reason/FLAG_SECURE；不新增暂停/延长/“我已知晓”勾选/二次确认；不新增长按选择或手抄模式；不改私钥内容展示逻辑；不操作设备。
+- **本轮不做（2026-12-25 更新）**：不改 `EXPORT_AUTO_HIDE_MS`/`EXPORT_CLIPBOARD_CLEAR_MS` 常量值/预览 reason/FLAG_SECURE；不新增暂停/延长/“我已知晓”勾选/二次确认；不新增长按选择或手抄模式；不改恢复短语内容展示逻辑；私钥分支及导出钱包私钥功能已彻底删除，不再作为当前范围；不操作设备。
   > 历史口径（2026-12-21）：曾计划不改剪贴板清理逻辑；2026-12-22 Bug 2 已按上列新口径实现显式退出立即清理/敏感退出保留 60 秒清理（模块级 manager + suspend/resume）。
 
 ## 9. 已确认决策（2026-12-21，主 PM 代表用户拍板）
@@ -219,7 +224,7 @@
 2. **倒计时呈现**：始终显示精确秒数 + 3px 进度条，≤10 秒切 warn——**通过**。
 3. **窄屏断点**：12 词 `<390px` 两栏、`≥390px` 三栏；24 词仅 `≥600px` 四栏；320/360/375/390 不拆词/不截断/不水平溢出为硬验收，实测贴边允许按预留把 24 词 `<375px` 降为两栏（不压字号）——**通过**。
 4. **剪贴板说明**：不承诺剪贴板自动清除，文案严格按实际行为——**通过**。
-5. **私钥分支**：保持既有等宽可滚动块不重排，共用顶部警示/倒计时/操作层级——**通过**。
+5. **私钥分支**：保持既有等宽可滚动块不重排，共用顶部警示/倒计时/操作层级——**已被 2026-12-25 用户决定覆盖：彻底删除导出钱包私钥与私钥分支**。
 6. **不变量**：既有 60 秒自动隐藏、离开/锁屏/切后台立即清除页面明文、复制仅空格分隔单词不含编号、预览生命周期与 `FLAG_SECURE` 保持不变；剪贴板清理按 2026-12-22 口径（显式退出立即清理；敏感退出保留标记至 60 秒 deadline，后台暂停/active+visible 续期清理）。
 
 > 复核结果：总架构师只读复核 **PASS**（2026-12-21），钉死要求（含极端字体缩放高度自适应、Android `FLAG_SECURE` 安全检查同批排期）已写入 §4.2 / §4.3 / §4.4 / §6 / §8；下一步等 union 4409 释放 `i18n.ts` 后由单一共享 UI 实现者按 §8 落地。
@@ -231,3 +236,14 @@
 - 覆盖范围：仅剪贴板清理时序与敏感退出口径（§4.2 / §4.4 / §5 / §8）及配套高保真；倒计时、布局、按钮文案、复制提示、安全门禁、`FLAG_SECURE` 与预览生命周期保持不变。
 - 新口径摘要：显式退出（返回 / 完成并清除 / Esc）立即 fire-and-forget best-effort 清理标记剪贴板；敏感退出（锁屏 / App 非 active / 页面 hidden / 60 秒归零 / unmount）立即清页面明文并结束预览、**不清剪贴板**，由 `exportClipboardCleanup` 保留可信标记与 60 秒 wall-clock deadline（`KeelApp` 在 active+visible 时 resume、否则 suspend）；仅剪贴板未变才清理，不存明文，不承诺「剪贴板已自动清除」。
 - 历史口径：2026-12-21 版本要求离开/锁屏/切后台立即走 `clearMarkedClipboard` best-effort；该口径已被本节覆盖，历史原文以引用块保留在 §4.2 / §4.4 / §8。
+
+---
+
+## 11. 2026-12-25 更新记录（彻底删除「导出钱包私钥」、入口移入 Account 页 DANGER ZONE）
+
+- 用户确认：彻底删除「导出钱包私钥」；「导出恢复短语」移入 Account 页 `DANGER ZONE` 分组，与退出登录、删除账号同组，顺序固定为导出恢复短语（上）→ 退出登录（中）→ 删除账号（最后，destructive 保留 `.settings-row danger`）。
+- 删除范围（不保留隐藏入口或死代码）：Account 页入口、EXPORT 分组、`ExportSecretPage` 钱包私钥分支、i18n `account.exportWalletKey` / `exportSecret.passwordWalletKey` / 钱包分支专用 `exportSecret.manualCopyHint` / `exportSecret.noPasteHint`、`.export-key` 样式、`account.exportTitle`、命令 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`、内核 `export_wallet_key` 与仅导出使用的 `keys::wallet_key` / `WALLET_PATH`、双端壳与验收脚本；`comm_key` / 助记词派生 / 已有 vault 解锁不受影响。
+- 入口规格：导出恢复短语行为正常 `.settings-row`（非红），右侧保留 `Requires password` / `需要密码` + chevron；未登录（`loggedIn=false`）不渲染退出登录行，DANGER ZONE 显示导出恢复短语（`onExport` 存在时）→ 删除账号。
+- 契约基线同步：`CONTRACT_VERSION` 13→14、`COMMANDS` 67→66、UI 事件 14 不变、错误码 24 不变、`VaultExportWalletKeyResponse` 删除；当前未发布，不保留旧命令兼容。
+- 安全/流程不变：再次验证密码 → `vault_secret_preview_begin/end` + `FLAG_SECURE` 预览 → 恢复短语倒计时页；`FLAG_SECURE`/预览保护、60 秒自动隐藏、显式/敏感退出与剪贴板 60 秒口径、禁止截图/日志/崩溃报告/错误上报输出助记词/私钥/密码/token、不整句输出助记词、助记词导出功能完整均保留。
+- 配套高保真：`export-recovery-phrase-hifi-20261221.html` 新增 Account 页 DANGER ZONE 入口态（已登录/未登录）并删除私钥分支相关活跃文案检索项；其余恢复短语页面状态保持不变。

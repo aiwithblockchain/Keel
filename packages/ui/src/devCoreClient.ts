@@ -69,7 +69,6 @@ import {
   type VaultCommitRequest,
   type VaultEnableDuressRequest,
   type VaultExportMnemonicResponse,
-  type VaultExportWalletKeyResponse,
   type VaultImportRequest,
   type VaultLockReason,
   type VaultStatus,
@@ -106,10 +105,6 @@ const FAKE_WORDS = [
 // Dev fixture addresses are short fake samples: only the `kl1` prefix and
 // the lowercase body mirror production.
 const FAKE_ADDRESS = "kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u";
-
-// Dev-only placeholder key; never a real private key.
-const FAKE_PRIVATE_KEY =
-  "0x1111111111111111111111111111111111111111111111111111111111111111";
 
 /** Directory-only dev peer for the CH-03 success path (no fixtures yet). */
 const DEV_NEW_PEER = "kl1qdev0erin9t2v4x6z8b1d3f5h7j9k2m4n6p";
@@ -759,18 +754,6 @@ export function createDevCoreClient(): DevCoreClient {
         throw { code: "AUTH_FAILED" } satisfies CommandError;
       }
       return { words: [...FAKE_WORDS] };
-    },
-
-    async vaultExportWalletKey(
-      password,
-    ): Promise<VaultExportWalletKeyResponse> {
-      if (!initialized) {
-        throw { code: "VAULT_UNINITIALIZED" } satisfies CommandError;
-      }
-      if (password !== vaultPassword) {
-        throw { code: "AUTH_FAILED" } satisfies CommandError;
-      }
-      return { privateKey: FAKE_PRIVATE_KEY };
     },
 
     async vaultSecretPreviewBegin() {},
