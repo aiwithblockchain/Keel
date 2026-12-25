@@ -1822,6 +1822,12 @@ impl CoreState {
         });
     }
 
+    /// Drops cached idle HTTP pools; called from network path changes and a
+    /// successful reachability probe so the next request reconnects.
+    pub(crate) fn reset_cached_messaging_connections(&self) {
+        self.inner.reset_cached_messaging_connections();
+    }
+
     /// Opens the P0 network gate. The shared UI calls it once Home is on
     /// screen; init, onboarding and the locked state never reach the network.
     pub async fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
@@ -1841,6 +1847,7 @@ impl CoreState {
         .await
         .map_err(|_| error::internal())??;
         if response.enabled {
+            self.inner.reset_cached_messaging_connections();
             self.inner.resume_messaging();
             // Gate just opened: retry any pending unregister first, then the
             // idempotent registration sync while every condition holds. Run it

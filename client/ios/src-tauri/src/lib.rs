@@ -12,6 +12,7 @@ mod media;
 mod messaging;
 mod native_chrome;
 mod navigation_gesture;
+mod network_watch;
 mod permissions;
 mod purchases;
 mod push_bridge;
@@ -106,6 +107,9 @@ pub fn run() {
             // notification; the hold shows the cover itself, so the order is
             // a preference and not a correctness requirement.
             lifecycle_watch::install(app.handle().clone());
+            // Network path changes invalidate idle keep-alive sockets; drop the
+            // cached HTTP pools so the next request connects on the new path.
+            network_watch::install(app.handle().clone());
             // Scan events go to the WebView through this sink; attaching here
             // keeps the camera-session module free of Tauri state lookups.
             scanner::attach(app.handle().clone());

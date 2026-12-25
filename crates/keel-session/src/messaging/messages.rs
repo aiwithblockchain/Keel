@@ -1442,7 +1442,7 @@ impl MessagingService {
         self.require_network()?;
         let body = json!({ "ids": ids });
         let bytes = self
-            .authorized_json_with_deadline(
+            .authorized_json_retryable_with_deadline(
                 HttpMethod::Post,
                 "/v1/messages/status",
                 Some(&body),

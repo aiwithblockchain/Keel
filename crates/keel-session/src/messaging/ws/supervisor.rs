@@ -214,8 +214,16 @@ impl MessagingService {
                 // cleared the session; a second emit could race the UI's
                 // logout handling and would show the stop twice.
                 SessionEnd::StopNotified(_) => return,
-                SessionEnd::Retry => backoff_delay(attempt),
-                SessionEnd::RetryAfter(ms) => backoff_delay(attempt).max(Duration::from_millis(ms)),
+                SessionEnd::Retry => {
+                    // A dropped session usually means the network path changed;
+                    // idle HTTP connections from before the drop may be dead.
+                    self.transport().reset_connections();
+                    backoff_delay(attempt)
+                }
+                SessionEnd::RetryAfter(ms) => {
+                    self.transport().reset_connections();
+                    backoff_delay(attempt).max(Duration::from_millis(ms))
+                }
             };
             if !progressed {
                 failed_sessions = failed_sessions.saturating_add(1);

@@ -53,6 +53,9 @@ pub struct HttpRequest {
     /// Redirects are followed by default; the reachability probe turns this
     /// off so a 3xx never leaves the configured API host.
     pub follow_redirects: bool,
+    /// Retry once on a fresh connection after a transport-class failure. Set
+    /// only for requests the server treats as idempotent.
+    pub retry_transport_failure: bool,
 }
 
 impl HttpRequest {
@@ -67,6 +70,7 @@ impl HttpRequest {
             class: RequestClass::Json,
             deadline: None,
             follow_redirects: true,
+            retry_transport_failure: false,
         }
     }
 }
@@ -128,7 +132,10 @@ pub struct ReqwestTransport {
     probe: RwLock<ClientSlot>,
 }
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+// Mobile cold handshakes to the relay have been observed at ~4s (DNS + TCP +
+// TLS) and can stall past 10s when the network path is degraded; keep enough
+// headroom that a single slow connect does not immediately surface as failure.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 const JSON_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const JSON_DEADLINE: Duration = Duration::from_secs(30);
@@ -328,6 +335,21 @@ fn classify_request_failure(flags: FailureFlags, chain: &str) -> TransportError 
     }
 }
 
+/// Only transport-class failures may be retried on a rebuilt pool: a server
+/// refusal or protocol fault is final and must not be replayed.
+fn should_retry_transport_failure(
+    request: &HttpRequest,
+    error: &TransportError,
+    already_retried: bool,
+) -> bool {
+    request.retry_transport_failure
+        && !already_retried
+        && matches!(
+            error,
+            TransportError::NotSent { .. } | TransportError::Unanswered { .. }
+        )
+}
+
 /// Stage attribution only; the error is already known to be a connect failure.
 /// Unrecognised text falls back to `Unknown` rather than guessing `Tcp`.
 fn not_sent_stage(chain: &str) -> NotSentStage {
@@ -445,6 +467,57 @@ impl ReqwestTransport {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .generation
     }
+
+    async fn send_once(
+        &self,
+        request: &HttpRequest,
+        timeout: Duration,
+    ) -> Result<HttpResponse, (reqwest::Error, &'static str)> {
+        let method = match request.method {
+            HttpMethod::Get => reqwest::Method::GET,
+            HttpMethod::Post => reqwest::Method::POST,
+            HttpMethod::Delete => reqwest::Method::DELETE,
+        };
+        let mut builder = self
+            .client(request.class, request.follow_redirects)
+            .request(method, &request.url);
+        if let Some(bearer) = &request.bearer {
+            builder = builder.bearer_auth(bearer.as_str());
+        }
+        for (name, value) in &request.headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        if let Some(body) = &request.body {
+            let content_type = request
+                .content_type
+                .as_deref()
+                .unwrap_or("application/json");
+            builder = builder
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(body.clone());
+        }
+        let response = builder
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|error| (error, "send"))?;
+        let status = response.status().as_u16();
+        let retry_after_ms = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_retry_after);
+        let body = response
+            .bytes()
+            .await
+            .map_err(|error| (error, "body"))?
+            .to_vec();
+        Ok(HttpResponse {
+            status,
+            body,
+            retry_after_ms,
+        })
+    }
 }
 
 impl HttpTransport for ReqwestTransport {
@@ -454,74 +527,43 @@ impl HttpTransport for ReqwestTransport {
 
     fn send<'a>(&'a self, request: HttpRequest) -> HttpFuture<'a> {
         Box::pin(async move {
-            let method = match request.method {
-                HttpMethod::Get => reqwest::Method::GET,
-                HttpMethod::Post => reqwest::Method::POST,
-                HttpMethod::Delete => reqwest::Method::DELETE,
-            };
-            let mut builder = self
-                .client(request.class, request.follow_redirects)
-                .request(method, &request.url);
-            if let Some(bearer) = &request.bearer {
-                builder = builder.bearer_auth(bearer.as_str());
-            }
-            for (name, value) in &request.headers {
-                builder = builder.header(name.as_str(), value.as_str());
-            }
-            if let Some(body) = &request.body {
-                let content_type = request
-                    .content_type
-                    .as_deref()
-                    .unwrap_or("application/json");
-                builder = builder
-                    .header(reqwest::header::CONTENT_TYPE, content_type)
-                    .body(body.clone());
-            }
             let deadline = request.deadline.unwrap_or_else(|| {
                 request_deadline(request.class, request.body.as_ref().map_or(0, Vec::len))
             });
-            builder = builder.timeout(deadline);
-            let response = builder.send().await.map_err(|error| {
-                log_transport_error("send", &error);
-                let error =
-                    classify_request_failure(failure_flags(&error), &failure_chain_text(&error));
-                self.after_failure(
-                    request.class,
-                    request.follow_redirects,
-                    &error,
-                    Instant::now(),
-                );
-                error
-            })?;
-            let status = response.status().as_u16();
-            let retry_after_ms = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(parse_retry_after);
-            let body = response
-                .bytes()
-                .await
-                .map_err(|error| {
-                    log_transport_error("body", &error);
-                    let error = classify_request_failure(
-                        failure_flags(&error),
-                        &failure_chain_text(&error),
-                    );
-                    self.after_failure(
-                        request.class,
-                        request.follow_redirects,
-                        &error,
-                        Instant::now(),
-                    );
-                    error
-                })?
-                .to_vec();
-            Ok(HttpResponse {
-                status,
-                body,
-                retry_after_ms,
-            })
+            let started = Instant::now();
+            let mut retried = false;
+            loop {
+                let remaining = deadline
+                    .checked_sub(started.elapsed())
+                    .unwrap_or(Duration::ZERO);
+                match self.send_once(&request, remaining).await {
+                    Ok(response) => return Ok(response),
+                    Err((error, context)) => {
+                        log_transport_error(context, &error);
+                        let error = classify_request_failure(
+                            failure_flags(&error),
+                            &failure_chain_text(&error),
+                        );
+                        self.after_failure(
+                            request.class,
+                            request.follow_redirects,
+                            &error,
+                            Instant::now(),
+                        );
+                        if should_retry_transport_failure(&request, &error, retried)
+                            && !deadline.saturating_sub(started.elapsed()).is_zero()
+                        {
+                            retried = true;
+                            #[cfg(debug_assertions)]
+                            keel_core::log::write(format_args!(
+                                "[keel-net-diag] retry after transport failure on fresh connection"
+                            ));
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                }
+            }
         })
     }
 }
@@ -647,6 +689,7 @@ mod tests {
             class: RequestClass::Json,
             deadline: None,
             follow_redirects: true,
+            retry_transport_failure: false,
         };
         let debug = format!("{request:?}");
         assert!(!debug.contains("super-secret-token"));
@@ -687,6 +730,38 @@ mod tests {
             body,
             decode,
         }
+    }
+
+    #[test]
+    fn only_idempotent_transport_failures_are_retried_once() {
+        let mut request = HttpRequest::new(HttpMethod::Get, "https://example.test/x".into());
+        request.retry_transport_failure = true;
+        let timeout = TransportError::Unanswered {
+            kind: UnansweredKind::Timeout,
+        };
+        let connect_timeout = TransportError::NotSent {
+            stage: NotSentStage::ConnectTimeout,
+        };
+        assert!(should_retry_transport_failure(&request, &timeout, false));
+        assert!(should_retry_transport_failure(
+            &request,
+            &connect_timeout,
+            false
+        ));
+        assert!(!should_retry_transport_failure(&request, &timeout, true));
+        assert!(!should_retry_transport_failure(
+            &request,
+            &TransportError::server(503, None, None),
+            false
+        ));
+        assert!(!should_retry_transport_failure(
+            &request,
+            &TransportError::Protocol,
+            false
+        ));
+
+        request.retry_transport_failure = false;
+        assert!(!should_retry_transport_failure(&request, &timeout, false));
     }
 
     #[test]

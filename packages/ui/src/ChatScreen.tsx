@@ -739,8 +739,10 @@ export function ChatScreen({
   const outboxQueue = getOutboxQueue({
     media: outboxAdapter,
     // Real reachability: open the gate first (it is closed after lock), then
-    // ask the kernel; a failed probe keeps the bubble and its Retry.
-    probeNetwork: networkProbeFor(core),
+    // ask the kernel; a failed probe keeps the bubble and its Retry. A retry
+    // always probes fresh: a cached result cannot prove the link recovered or
+    // reset the business connection pool.
+    probeNetwork: () => networkProbeFor(core)({ fresh: true }),
     sendText: (input) =>
       core.messageSend({
         to: input.to,

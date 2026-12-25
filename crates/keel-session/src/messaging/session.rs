@@ -392,6 +392,7 @@ impl MessagingService {
                 Some(&delete_body),
                 None,
                 false,
+                false,
             )
             .await?;
         let accepted: DeleteAcceptedResponse =
@@ -592,7 +593,21 @@ impl MessagingService {
         body: Option<&serde_json::Value>,
         deadline: Option<Duration>,
     ) -> Result<Vec<u8>, CommandError> {
-        self.authorized_json_with_deadline_impl(method, path, body, deadline, true)
+        self.authorized_json_with_deadline_impl(method, path, body, deadline, true, false)
+            .await
+    }
+
+    /// [`Self::authorized_json_with_deadline`] for idempotent requests (the
+    /// receipt status poll): a transport failure may be retried once on a
+    /// fresh connection before the error is surfaced.
+    pub(crate) async fn authorized_json_retryable_with_deadline(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        deadline: Option<Duration>,
+    ) -> Result<Vec<u8>, CommandError> {
+        self.authorized_json_with_deadline_impl(method, path, body, deadline, true, true)
             .await
     }
 
@@ -608,6 +623,7 @@ impl MessagingService {
         body: Option<&serde_json::Value>,
         deadline: Option<Duration>,
         discard_on_lock: bool,
+        retry_transport_failure: bool,
     ) -> Result<Vec<u8>, CommandError> {
         self.require_network()?;
         let mut refreshed = false;
@@ -624,8 +640,19 @@ impl MessagingService {
                     }
                 }
             };
-            let result = match deadline {
-                Some(deadline) => {
+            let result = match (deadline, retry_transport_failure) {
+                (Some(deadline), true) => {
+                    http::request_json_with_deadline_retryable(
+                        &*self.http,
+                        method,
+                        self.url(path),
+                        Some(token.as_str()),
+                        body,
+                        deadline,
+                    )
+                    .await
+                }
+                (Some(deadline), false) => {
                     http::request_json_with_deadline(
                         &*self.http,
                         method,
@@ -636,7 +663,17 @@ impl MessagingService {
                     )
                     .await
                 }
-                None => {
+                (None, true) => {
+                    http::request_json_retryable(
+                        &*self.http,
+                        method,
+                        self.url(path),
+                        Some(token.as_str()),
+                        body,
+                    )
+                    .await
+                }
+                (None, false) => {
                     http::request_json(
                         &*self.http,
                         method,
