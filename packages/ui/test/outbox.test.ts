@@ -483,7 +483,7 @@ test("OutboxBubble wires status, retry and the image preview callback", () => {
   );
   assert.match(
     bubbleSource,
-    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*<span className="status-text">\{model\.label\}<\/span>\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<\/span>\s*\) : null\}/,
+    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*\{model\.status !== "sending" \? \(\s*<span className="status-text">\{model\.label\}<\/span>\s*\) : null\}\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<\/span>\s*\) : null\}/,
   );
   assert.match(bubbleSource, /model\.retryable && onRetry/);
   assert.match(

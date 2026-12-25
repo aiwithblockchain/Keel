@@ -109,9 +109,12 @@ test("MessageStatusIcon renders five inline SVG glyphs with shared geometry attr
   assert.doesNotMatch(delivered, /#|cyan|blue|var\(--accent/i);
 
   const failed = stateSlice('case "failed":', 'case "expired":');
-  assert.match(failed, /<path d="M8 3\.9v5\.6" \/>/);
-  assert.match(failed, /<path d="M8 12\.4h\.01" \/>/);
-  assert.doesNotMatch(failed, /<circle/);
+  assert.match(
+    failed,
+    /<circle cx="8" cy="8" r="6\.5" fill="currentColor" stroke="none" \/>/,
+  );
+  assert.match(failed, /<path d="M8 4\.6v4\.2" stroke="#fff" \/>/);
+  assert.match(failed, /<path d="M8 11\.2h\.01" stroke="#fff" \/>/);
 
   const expired = stateSlice('case "expired":', "default:");
   assert.match(expired, /<circle cx="8" cy="8" r="5\.3" \/>/);
@@ -340,7 +343,7 @@ test("OutboxBubble renders the shared icon, label and wrap tiers from status", (
   );
   assert.match(
     bubble,
-    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*<span className="status-text">\{model\.label\}<\/span>\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<\/span>\s*\) : null\}/,
+    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*\{model\.status !== "sending" \? \(\s*<span className="status-text">\{model\.label\}<\/span>\s*\) : null\}\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<\/span>\s*\) : null\}/,
   );
   assert.match(bubble, /model\.retryable && onRetry/);
   const retry = bubble.slice(bubble.indexOf("msg-retry"));

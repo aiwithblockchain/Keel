@@ -125,7 +125,9 @@ export function OutboxBubble({
               role="img"
               aria-label={model.label}
             >
-              <span className="status-text">{model.label}</span>
+              {model.status !== "sending" ? (
+                <span className="status-text">{model.label}</span>
+              ) : null}
               <MessageStatusIcon status={model.status} />
             </span>
           ) : null}
