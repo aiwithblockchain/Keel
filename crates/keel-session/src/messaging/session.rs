@@ -488,6 +488,13 @@ impl MessagingService {
         self.refresh_inner(true).await.map(|_| ())
     }
 
+    /// Drops the in-memory access token after a refresh attempt failed without
+    /// proving the credential was revoked, so the next WS attempt refreshes
+    /// before dialing instead of replaying the token the server just rejected.
+    pub(crate) fn discard_access_token(&self) {
+        self.state().access = None;
+    }
+
     /// Drops the login state without touching local message or media data.
     /// Best effort: used where the credential is already dead (4401, 401) or
     /// the vault locked mid-flight, so a storage failure cannot be surfaced to

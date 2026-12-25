@@ -2214,11 +2214,9 @@ impl CoreState {
                 }
             };
             self.reset_app_badge_for_login().await?;
-            if let Err(error) = self
-                .inner
-                .session()
-                .and_then(|session| session.network_enable())
-            {
+            if let Err(error) = self.inner.enable_network_gate_for_session_login() {
+                // The gate refused to open (vault locked) or errored: report the
+                // real cause, never let the kernel turn it into a NETWORK.
                 force_invalidate_lock_async(&self.inner).await;
                 return Err(error);
             }
@@ -3833,6 +3831,17 @@ impl CoreInner {
             return Ok(NetworkEnableResponse { enabled: false });
         }
         self.session()?.network_enable()
+    }
+
+    /// Gate-path network open for `session_login`: the only place allowed to
+    /// open the gate while invalidated. A refused enable reports `VaultLocked`,
+    /// never letting the closed gate surface later as a misleading `NETWORK`.
+    fn enable_network_gate_for_session_login(&self) -> Result<(), CommandError> {
+        match self.session()?.network_enable() {
+            Ok(response) if response.enabled => Ok(()),
+            Ok(_) => Err(CommandError::new(ErrorCode::VaultLocked)),
+            Err(error) => Err(error),
+        }
     }
 
     fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
@@ -14081,6 +14090,28 @@ mod tests {
             lock(&state.inner.force_invalidate_calls).as_slice(),
             &[4409]
         );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn gate_session_login_network_open_reports_vault_locked_when_gate_closed() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state, _events) = invalidation_shell("gate-login-network-open");
+        let session = state.inner.session().expect("session");
+        session.lock().expect("lock closes the network gate");
+        let error = state
+            .inner
+            .enable_network_gate_for_session_login()
+            .expect_err("locked vault refuses the gate");
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert!(!session.network_enabled(), "the gate stays closed");
+
+        state.inner.unlock(PASSWORD).expect("unlock");
+        state
+            .inner
+            .enable_network_gate_for_session_login()
+            .expect("unlocked gate login opens the network");
+        assert!(session.network_enabled());
         teardown_shell_state(&state, &dir);
     }
 
