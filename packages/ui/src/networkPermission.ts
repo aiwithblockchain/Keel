@@ -3,9 +3,12 @@
  *
  * It answers only how to present a failed network operation; it never decides
  * whether to log in, never pauses or resumes the outbox, and never writes the
- * database or a diagnostic payload. The UI starts it after unlock, retries on
- * an explicit tap, and silently rechecks once when the app returns from the
- * system settings. Probe results only move this machine; sending resumes only
+ * database or a diagnostic payload. Automatic checks after unlock and on a
+ * real `NETWORK` failure only record a failed judgment — the offline banner
+ * shows first and tapping it asks this machine to open the dialog. An
+ * explicit Retry (dialog or screen error card) may open it again, and the
+ * machine silently rechecks once when the app returns from the system
+ * settings. Probe results only move this machine; sending resumes only
  * through the existing outbox path.
  *
  * It has no dependency on the session store or the network gate: orchestration
@@ -25,15 +28,6 @@ export interface NetworkPermissionView {
   dialogOpen: boolean;
 }
 
-export interface NetworkAutoPromptStore {
-  /** True when an automatic prompt was already spent across app launches. */
-  spent(): boolean;
-  /** Records that the automatic prompt was actually opened. */
-  spend(): void;
-  /** Clears the marker (local data reset/tests only); success never clears it. */
-  clear(): void;
-}
-
 export interface NetworkPermissionDeps {
   /**
    * True when the API host answered at all (including an HTTP error), false
@@ -41,11 +35,6 @@ export interface NetworkPermissionDeps {
    * (command error, invoke failure). A null answer never prompts.
    */
   probe(): Promise<boolean | null>;
-  /**
-   * Cross-process auto-prompt marker. When omitted, only the in-memory
-   * once-per-process guard applies.
-   */
-  autoPromptStore?: NetworkAutoPromptStore;
   /** Called on every transition into `ready` (drives one bootstrap). */
   onReady?(): void;
   /** Test seam; defaults to `setTimeout`. */
@@ -58,9 +47,9 @@ export const APP_ACTIVE_DEBOUNCE_MS = 300;
 export interface NetworkPermission {
   subscribe(listener: () => void): () => void;
   getView(): NetworkPermissionView;
-  /** Trigger ①: first network need after unlock; auto-opens at most once. */
+  /** Trigger ①: first network need after unlock; records a failed judgment only. */
   start(): Promise<void>;
-  /** Trigger ②: the user tapped Retry; a failure may open the dialog again. */
+  /** Trigger ②: the user tapped Retry; a failure keeps/opens the dialog. */
   retry(): Promise<void>;
   /** Trigger ③: back from the system settings; silent, failed states only. */
   onAppActive(): Promise<void>;
@@ -72,11 +61,13 @@ export interface NetworkPermission {
    * `onReady`.
    */
   markReady(): void;
+  /** The user tapped the offline banner: open the neutral dialog. */
+  open(): void;
   /** "Later": closes the dialog without changing the judgment. */
   dismiss(): void;
-  /** Lock: forget the current judgment; keep the once-per-process prompt. */
+  /** Lock: forget the current judgment. */
   reset(): void;
-  /** Guide active: pause automatic judgment and prompt-store spending. */
+  /** Guide active: pause automatic judgment and opening. */
   suspend(): void;
   /** Guide finished/cancelled: allow the existing runtime mechanism to resume. */
   resume(): void;
@@ -180,9 +171,6 @@ export function createNetworkPermission(
       }));
   const listeners = new Set<() => void>();
   let view: NetworkPermissionView = { state: "unknown", dialogOpen: false };
-  // Spent once per process: only the first automatic check may open the
-  // dialog. A user tap on Retry may always open it again.
-  let autoPrompted = false;
   let judgment: "blocked" | null = null;
   let inFlight: Promise<void> | null = null;
   let suspended = false;
@@ -199,22 +187,6 @@ export function createNetworkPermission(
     }
   }
 
-  function storedAutoPromptSpent(): boolean {
-    try {
-      return deps.autoPromptStore?.spent() === true;
-    } catch {
-      return false;
-    }
-  }
-
-  function spendStoredAutoPrompt(): void {
-    try {
-      deps.autoPromptStore?.spend();
-    } catch {
-      // Storage failures fall back to the in-memory guard only.
-    }
-  }
-
   function run(trigger: Trigger): Promise<void> {
     if (suspended) {
       return Promise.resolve();
@@ -224,11 +196,10 @@ export function createNetworkPermission(
     }
     const gen = generation;
     const auto = trigger === "auto";
-    const openOnFailure =
-      trigger === "retry" ||
-      (auto && !autoPrompted && !storedAutoPromptSpent());
-    // Unlock never prompts before the probe settles; only an explicit failed
-    // judgment opens the dialog.
+    // Automatic checks only record the judgment: the offline banner is the
+    // first surface and tapping it calls open(). Retry is an explicit user
+    // action and may open the dialog on failure.
+    const openOnFailure = trigger === "retry";
     publish("probing", false);
     let attempt: Promise<void> = Promise.resolve();
     attempt = (async () => {
@@ -239,9 +210,9 @@ export function createNetworkPermission(
       if (auto && reachable === false) {
         // One failed automatic probe can be a cold-start false negative
         // (slow DNS/TLS or a pending wireless-data grant) that the first
-        // business success would immediately retract, flashing the dialog.
-        // Confirm before prompting; markReady during the second probe bumps
-        // the generation and voids this attempt.
+        // business success would immediately retract. Confirm before marking
+        // the banner offline; markReady during the second probe bumps the
+        // generation and voids this attempt.
         reachable = await deps.probe().catch(() => null);
         if (gen !== generation || suspended) {
           return;
@@ -258,14 +229,11 @@ export function createNetworkPermission(
         return;
       }
       judgment = "blocked";
-      if (trigger === "active" || !openOnFailure) {
-        // Silent recheck: refresh the judgment, never reopen the dialog.
+      if (!openOnFailure) {
+        // Automatic or silent recheck: refresh the judgment, never open the
+        // dialog on its own.
         publish("blocked", false);
         return;
-      }
-      if (auto) {
-        autoPrompted = true;
-        spendStoredAutoPrompt();
       }
       publish("prompting", true);
     })()
@@ -321,13 +289,17 @@ export function createNetworkPermission(
         return;
       }
       // Only a confirmed server round trip reaches here; it outranks a probe
-      // still in flight and never fires onReady. The persisted auto-prompt
-      // marker intentionally survives: the automatic dialog is at most once
-      // per installation, and only an explicit Retry may reopen it.
+      // still in flight and never fires onReady.
       generation += 1;
       inFlight = null;
       judgment = null;
       publish("ready", false);
+    },
+    open() {
+      if (suspended || view.dialogOpen) {
+        return;
+      }
+      publish("prompting", true);
     },
     dismiss() {
       if (view.dialogOpen) {

@@ -1215,12 +1215,15 @@ test("the connection banner never shares the screen with another network prompt"
     source,
     /if \(outcome\.probe\) \{\s*void connectionMonitor\.probeNow\(\);/,
   );
-  // The banner carries no button of its own; the page pull is the only path.
+  // The banner has no retry button of its own; tapping the strip only opens
+  // the neutral dialog, and the page pull remains the retry path.
   assert.ok(
     !source.includes("connection-banner-action"),
     "the banner has no retry button",
   );
   assert.ok(!source.includes("aria-disabled"), "no banner button to disable");
+  assert.match(source, /className="connection-banner-trigger"/);
+  assert.match(source, /onClick=\{\(\) => networkPermission\.open\(\)\}/);
   // Two probe sites: the touch finish and the pointer up.
   assert.equal(
     (source.match(/connectionMonitor\.probeNow\(\)/g) ?? []).length,
@@ -1850,9 +1853,13 @@ test("the page wires a pull without stealing taps or scrolling", () => {
   );
   assert.match(bannerBlock, /M12 3l9 16H3z/);
   assert.match(bannerBlock, /<span>\{label\}<\/span>/);
-  // Nothing the old banner owned survives.
+  // Tapping the strip opens the neutral dialog; it is not a retry button.
+  assert.match(
+    bannerBlock,
+    /<button\s*className="connection-banner-trigger"\s*type="button"\s*onClick=\{\(\) => networkPermission\.open\(\)\}/,
+  );
+  // Nothing the old style-banner chrome survives.
   for (const gone of [
-    "<button",
     "connection-banner-action",
     "connection-banner-rail",
     "connection-banner-spinner",

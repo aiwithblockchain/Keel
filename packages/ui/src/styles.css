@@ -510,20 +510,42 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 /* Live-connection banner: one fixed red line above the page body. The page
-   pull swaps the copy and the armed tier deepens the background; the banner
-   itself never moves and carries no button, countdown or animation. */
+   pull swaps the copy and the armed tier deepens the background; tapping the
+   banner opens the neutral "can't connect" dialog, while the banner itself
+   never moves and carries no countdown or entrance animation. */
 .connection-banner {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 52px;
-  padding: 10px 16px;
+  padding: 0;
   background: var(--danger-bg);
   border-bottom: 1px solid var(--danger-border);
   color: var(--danger-ink);
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 400;
   line-height: 1.25;
+}
+
+.connection-banner-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  padding: 10px 16px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.connection-banner-trigger:active {
+  opacity: 0.72;
 }
 
 .connection-banner.is-armed {
