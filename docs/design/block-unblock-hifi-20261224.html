@@ -1595,7 +1595,7 @@
     <div class="section-head">
       <span class="sec-code">G</span>
       <h2 id="gTitle"><span class="zh">法律与社区条款 · 移除时长等待段落</span><span class="en">Legal &amp; community guidelines · remove duration-wait paragraph</span></h2>
-      <p><span class="zh">四处旧段落（英文两处、中文两处：Onboarding 与 Settings 各一英一中的社区准则块）统一改为下方高亮句；保持既有 Legal 文档块结构，不改变其他条款。法律措辞最终由 david / Vera 评审确认。检查页面其他位置无残留时长表述。</span><span class="en">The four old paragraphs (two English, two Chinese — one of each in Onboarding and Settings) change to the highlighted sentence below; the existing Legal document block structure and all other clauses stay. Final legal wording is confirmed by david / Vera review. No residual duration wording remains elsewhere.</span></p>
+      <p><span class="zh">四处旧段落（英文两处、中文两处：Onboarding 与 Settings 各一英一中的社区准则块）统一改为下方新段落；高亮部分为举报简化批替换的新句（从「举报作用于…」起）。保持既有 Legal 文档块结构，不改变其他条款。法律措辞最终由 david / Vera 评审确认。检查页面其他位置无残留时长表述。</span><span class="en">The four paragraphs (two English, two Chinese — one of each in Onboarding and Settings) change to the paragraph below; highlighted text is replaced by the report-simplification batch (starting “Reports act on…”). The existing Legal document block structure and all other clauses stay. Final legal wording is confirmed by david / Vera review. No residual duration wording remains elsewhere.</span></p>
     </div>
     <div class="phone-grid">
       <div class="phone-wrap">
@@ -1611,33 +1611,33 @@
               <p class="doc-meta"><span class="zh">Keel 社区准则 · 法律文档块</span><span class="en">Keel Community Guidelines · legal document block</span></p>
               <div class="doc-legend">
                 <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
-                <span><span class="zh">高亮部分为替换后的新句（从「拉黑后…」起）；其余条款保持原文。</span><span class="en">Highlighted text is the replacement sentence (starting “Blocking hides…”); the rest of the clause is unchanged.</span></span>
+                <span><span class="zh">高亮部分为举报简化批替换后的新句（从「举报作用于…」起）；其余条款保持原文。</span><span class="en">Highlighted text is replaced by the report-simplification batch (starting “Reports act on…”); the rest of the clause is unchanged.</span></span>
               </div>
               <p>
-                <span class="zh">禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。<mark class="copy-mark">拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信，未被接受的对方可以立即重新发送请求。</mark></span>
-                <span class="en">No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. <mark class="copy-mark">Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away.</mark></span>
+                <span class="zh">禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，在会话菜单中选择「举报」；消息请求卡片也提供「举报」。选择分类即提交。<mark class="copy-mark">举报作用于发送方地址，仅记录分类信息（不含消息内容）。Keel 可能根据举报在中继侧自动禁言或永久封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。</mark></span>
+                <span class="en">No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat and choose Report in the conversation menu, or use Report on a message request, then choose a category. <mark class="copy-mark">Reports act on the sender's address and record only the category, not message content. Keel may automatically mute or permanently ban a reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away.</mark></span>
               </p>
             </div>
           </div>
         </div>
-        <p class="phone-caption"><span class="zh"><strong>G1 文档页：</strong>沿用 Settings → 法律文档块的标题、正文与段落排版；仅替换高亮句。英文两处（Onboarding 约 1177 行、Settings 约 1801 行）与中文两处（Onboarding 约 2236 行、Settings 约 2834 行）共四处统一使用同一新句。</span><span class="en"><strong>G1 document page:</strong> reuses the Settings legal document title, body and paragraph layout; only the highlighted sentence changes. Two English locations (Onboarding ≈1177, Settings ≈1801) and two Chinese locations (Onboarding ≈2236, Settings ≈2834) all use the same new sentence — four in total.</span></p>
+        <p class="phone-caption"><span class="zh"><strong>G1 文档页：</strong>沿用 Settings → 法律文档块的标题、正文与段落排版；举报简化批替换从「举报作用于…」起的新句。英文两处（<code>onboarding.docs.community.blocks[0]</code> / <code>settings.docs.communityReporting.blocks[0]</code>）与中文同 key 两处共四处统一使用同一新段落（2026-12-25 阶段 3 落盘后实测行号：1173 / 1794 / 2229 / 2824）。</span><span class="en"><strong>G1 document page:</strong> reuses the Settings legal document title, body and paragraph layout; the report-simplification batch replaces the sentence starting “Reports act on…”. The same paragraph is used in both English locations (<code>onboarding.docs.community.blocks[0]</code> / <code>settings.docs.communityReporting.blocks[0]</code>) and both Chinese locations — four in total (line numbers measured after stage 3 landed on 2026-12-25: 1173 / 1794 / 2229 / 2824).</span></p>
       </div>
     </div>
     <div class="spec-row">
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">新段落 · zh-Hans</span><span class="en">New paragraph · zh-Hans</span></h3>
-        <p>拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信，未被接受的对方可以立即重新发送请求。</p>
+        <p>禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，在会话菜单中选择「举报」；消息请求卡片也提供「举报」。选择分类即提交。举报作用于发送方地址，仅记录分类信息（不含消息内容）。Keel 可能根据举报在中继侧自动禁言或永久封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。</p>
       </div>
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">新段落 · en</span><span class="en">New paragraph · en</span></h3>
-        <p>Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away.</p>
+        <p>No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat and choose Report in the conversation menu, or use Report on a message request, then choose a category. Reports act on the sender's address and record only the category, not message content. Keel may automatically mute or permanently ban a reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away.</p>
       </div>
       <div class="spec-card">
         <h3><span class="mark-ok">✓</span><span class="zh">四处位置</span><span class="en">Four locations</span></h3>
-        <p><span class="zh"><code>i18n.ts</code> 英文约 1177 行（<code>onboarding.docs.community.blocks[0]</code>，Onboarding 社区准则）与约 1801 行（<code>settings.docs.communityReporting.blocks[0]</code>，Settings 社区准则与举报）；中文约 2236 行（Onboarding 同 key）与约 2834 行（Settings 同 key）。四处统一替换，无其他条款改动，页面其他位置不残留时长表述。</span><span class="en"><code>i18n.ts</code> English around line 1177 (<code>onboarding.docs.community.blocks[0]</code>, Onboarding community) and around line 1801 (<code>settings.docs.communityReporting.blocks[0]</code>, Settings community &amp; reporting); Chinese around line 2236 (Onboarding same key) and around line 2834 (Settings same key). All four are replaced identically with no other clause changes and no residual duration wording elsewhere.</span></p>
+        <p><span class="zh"><code>i18n.ts</code> 的 <code>onboarding.docs.community.blocks[0]</code>（Onboarding 社区准则）与 <code>settings.docs.communityReporting.blocks[0]</code>（Settings 社区准则与举报）英文、中文各两处共四处统一替换；不含已删除的旧口径（长按消息、自愿附带明文、限制或封禁）。行号以 2026-12-25 阶段 3 落盘后实测为准（1173 / 1794 / 2229 / 2824），页面其他位置不残留时长表述。</span><span class="en"><code>i18n.ts</code> uses the same paragraph in both English locations (<code>onboarding.docs.community.blocks[0]</code>, Onboarding community; <code>settings.docs.communityReporting.blocks[0]</code>, Settings community &amp; reporting) and both Chinese locations — four in total. Old wording (long-press a message, optional plaintext, limit or block) is removed. Line numbers are measured after stage 3 landed on 2026-12-25 (1173 / 1794 / 2229 / 2824); no residual duration wording remains elsewhere.</span></p>
       </div>
     </div>
-    <p class="legacy-note"><span class="zh">基线待同步：<code>docs/design/ui.md</code> 与 <code>docs/design/prototype.md</code> 仍保留旧时长等待与旧拉黑文案，随实现 / 文档批同步（由技术稿 §8 登记，本批不改）。</span><span class="en">Baseline sync pending: <code>docs/design/ui.md</code> and <code>docs/design/prototype.md</code> still keep old duration-wait and old block copy; they are synced with the implementation / documentation batch (tracked in tech spec §8; not edited in this batch).</span></p>
+    <p class="legacy-note"><span class="zh">基线同步：<code>docs/design/ui.md</code> 与 <code>docs/design/prototype.md</code> 的举报与拉黑旧口径已随举报简化文档批同步。</span><span class="en">Baseline sync: the old report and block wording in <code>docs/design/ui.md</code> and <code>docs/design/prototype.md</code> has been synced with the report-simplification documentation batch.</span></p>
   </section>
 
   <!-- H -->
@@ -1764,28 +1764,28 @@
             <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
           </tr>
           <tr>
-            <td><span class="zh">法律 / 社区条款 · Onboarding en</span><span class="en">Legal / community · Onboarding en</span><br><code>onboarding.docs.community.blocks[0]</code><br><span class="state-tag">i18n.ts · 1177</span></td>
+            <td><span class="zh">法律 / 社区条款 · Onboarding en</span><span class="en">Legal / community · Onboarding en</span><br><code>onboarding.docs.community.blocks[0]</code><br><span class="state-tag">i18n.ts · 1173</span></td>
             <td><span class="legacy-copy">Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
             <td><span class="zh">见 §G 中文新段落</span><span class="en">See §G zh-Hans paragraph</span></td>
             <td><span class="en">See §G English paragraph</span><span class="zh">见 §G 英文新段落</span></td>
             <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
           </tr>
           <tr>
-            <td><span class="zh">法律 / 社区条款 · Settings en</span><span class="en">Legal / community · Settings en</span><br><code>settings.docs.communityReporting.blocks[0]</code><br><span class="state-tag">i18n.ts · 1801</span></td>
+            <td><span class="zh">法律 / 社区条款 · Settings en</span><span class="en">Legal / community · Settings en</span><br><code>settings.docs.communityReporting.blocks[0]</code><br><span class="state-tag">i18n.ts · 1794</span></td>
             <td><span class="legacy-copy">Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours.</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
             <td><span class="zh">见 §G 中文新段落</span><span class="en">See §G zh-Hans paragraph</span></td>
             <td><span class="en">See §G English paragraph</span><span class="zh">见 §G 英文新段落</span></td>
             <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
           </tr>
           <tr>
-            <td><span class="zh">法律 / 社区条款 · Onboarding zh</span><span class="en">Legal / community · Onboarding zh</span><br><code>onboarding.docs.community.blocks[0]</code><br><span class="state-tag">i18n.ts · 2236</span></td>
+            <td><span class="zh">法律 / 社区条款 · Onboarding zh</span><span class="en">Legal / community · Onboarding zh</span><br><code>onboarding.docs.community.blocks[0]</code><br><span class="state-tag">i18n.ts · 2229</span></td>
             <td><span class="legacy-copy">拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
             <td><span class="zh">见 §G 中文新段落</span><span class="en">See §G zh-Hans paragraph</span></td>
             <td><span class="en">See §G English paragraph</span><span class="zh">见 §G 英文新段落</span></td>
             <td><span class="status-chip changed"><span class="zh">修改</span><span class="en">Changed</span></span></td>
           </tr>
           <tr>
-            <td><span class="zh">法律 / 社区条款 · Settings zh</span><span class="en">Legal / community · Settings zh</span><br><code>settings.docs.communityReporting.blocks[0]</code><br><span class="state-tag">i18n.ts · 2834</span></td>
+            <td><span class="zh">法律 / 社区条款 · Settings zh</span><span class="en">Legal / community · Settings zh</span><br><code>settings.docs.communityReporting.blocks[0]</code><br><span class="state-tag">i18n.ts · 2824</span></td>
             <td><span class="legacy-copy">拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。</span><br><span class="legacy-tag">已替换 / Replaced</span></td>
             <td><span class="zh">见 §G 中文新段落</span><span class="en">See §G zh-Hans paragraph</span></td>
             <td><span class="en">See §G English paragraph</span><span class="zh">见 §G 英文新段落</span></td>

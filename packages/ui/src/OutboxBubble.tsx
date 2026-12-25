@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { formatMessageTime } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { formatVoiceDuration } from "./media.ts";
@@ -22,6 +24,7 @@ export function OutboxBubble({
   onRetry,
   retrying = false,
   onOpenImage,
+  renderText,
 }: {
   item: OutboxItem;
   t: Strings;
@@ -31,6 +34,8 @@ export function OutboxBubble({
   onRetry?: (itemId: string) => void;
   retrying?: boolean;
   onOpenImage?: (item: OutboxItem) => void;
+  /** Optional body/caption renderer (shared message-link recognition). */
+  renderText?: (text: string) => ReactNode;
 }) {
   const model = outboxBubbleModel(item, t.chat);
   const statusWrap =
@@ -55,7 +60,11 @@ export function OutboxBubble({
     >
       <div className={`msg me outbox-bubble outbox-${item.kind}`}>
         {item.kind === "text" ? (
-          <div className="body">{item.text ?? ""}</div>
+          renderText ? (
+            <div className="body">{renderText(item.text ?? "")}</div>
+          ) : (
+            <div className="body">{item.text ?? ""}</div>
+          )
         ) : item.kind === "image" ? (
           <div className="msg-media">
             {imageUrl ? (
@@ -90,7 +99,9 @@ export function OutboxBubble({
           </div>
         )}
         {item.kind === "image" && item.text ? (
-          <div className="body msg-caption">{item.text}</div>
+          <div className="body msg-caption">
+            {renderText ? renderText(item.text) : item.text}
+          </div>
         ) : null}
       </div>
       <div className="msg-meta">

@@ -696,7 +696,7 @@ export async function handleSendMessage(
 
   // 契约 §6.2.3：kind=2 先判会员（先于 mediaIds 与关系/拉黑），再校验 mediaIds。
   // 重试命中上面的 (from,id) 去重时直接 202，不重复校验/认领/重锚。
-  // 举报自动处置（profile-preset §三.4）：只拦外发；读取失败 fail-open。
+  // 举报自动处置（2026-12-25 举报简化）：只拦外发；读取/判定失败 fail-closed（拒绝外发并记日志）。
   await enforceOutboundPolicy(env, auth.address, now);
   let mediaIds: string[] = [];
   if (mediaMessage) {

@@ -4,7 +4,6 @@ import type {
   ReportCategory,
   ReportSubmitRequest,
   ReportSubmitResponse,
-  ReportTarget,
 } from "@keel/contracts";
 
 export type ReportErrorKind =
@@ -43,45 +42,26 @@ function reportErrorInfo(failure: unknown): ReportErrorInfo {
 }
 
 /**
- * Submits one report. A message target rejected as INVALID_INPUT falls back
- * to an address-level report without the message id or plaintext opt-in;
- * blocking, when requested, runs only after the report has been accepted.
+ * Submits one address-level report with only the peer address and category;
+ * any error surfaces in place without an automatic retry. Blocking, when
+ * requested, runs only after the report has been accepted.
  */
 export async function submitReportFlow(input: {
   address: string;
-  target: ReportTarget;
   category: ReportCategory;
-  includePlaintext: boolean;
   alsoBlock: boolean;
   submit: (request: ReportSubmitRequest) => Promise<ReportSubmitResponse>;
   block?: (address: string) => Promise<void>;
   onBlocked?: (address: string) => void;
 }): Promise<ReportFlowOutcome> {
-  const messageTarget = "messageId" in input.target;
   let response: ReportSubmitResponse;
   try {
     response = await input.submit({
-      target: input.target,
+      peer: input.address,
       category: input.category,
-      ...(messageTarget && input.includePlaintext
-        ? { includePlaintext: true }
-        : {}),
     });
   } catch (failure) {
-    if (
-      !messageTarget ||
-      (failure as Partial<CommandError> | null)?.code !== "INVALID_INPUT"
-    ) {
-      return { kind: "error", error: reportErrorInfo(failure) };
-    }
-    try {
-      response = await input.submit({
-        target: { peer: input.address },
-        category: input.category,
-      });
-    } catch (fallbackFailure) {
-      return { kind: "error", error: reportErrorInfo(fallbackFailure) };
-    }
+    return { kind: "error", error: reportErrorInfo(failure) };
   }
 
   let blockFailed = false;

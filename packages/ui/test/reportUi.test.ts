@@ -7,7 +7,7 @@ import { REPORT_CATEGORIES } from "@keel/contracts";
 import { createDevCoreClient } from "../src/devCoreClient.ts";
 import { isMessageMenuKey } from "../src/chats.ts";
 import { STRINGS } from "../src/i18n.ts";
-import { formatReportTime, reportCategoryLabel, reportEvidenceAvailable } from "../src/reportText.ts";
+import { formatReportTime, reportCategoryLabel } from "../src/reportText.ts";
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), "utf8");
@@ -17,6 +17,7 @@ const chat = source("../src/ChatScreen.tsx");
 const requests = source("../src/RequestsScreen.tsx");
 const sheet = source("../src/ReportSheet.tsx");
 const flow = source("../src/requestsFlow.ts");
+const reportText = source("../src/reportText.ts");
 const dev = source("../src/devCoreClient.ts");
 const dialog = source("../src/dialogFocus.ts");
 const styles = source("../src/styles.css");
@@ -49,10 +50,26 @@ test("the message menu opens from long press and right click", () => {
   assert.match(chat, /onContextMenu=\{/);
   assert.match(chat, /function openMessageMenu\(/);
   assert.match(chat, /messageMenu && .*sheet-wrap|messageMenu \? \(/);
-  // Copy and Report are always in the fixed menu; Reply is out of scope.
+  // Copy is the only menu item; Reply and Report are out of scope.
   assert.match(chat, /t\.report\.copy/);
-  assert.match(chat, /t\.report\.report/);
   assert.ok(!chat.includes("replyTo"));
+});
+
+test("the message long-press menu offers only Copy, never Report", () => {
+  const messageStart = chat.indexOf("{messageMenu ? (");
+  const messageEnd = chat.indexOf("{headerMenu ? (", messageStart);
+  assert.ok(messageStart >= 0 && messageEnd > messageStart);
+  const menu = chat.slice(messageStart, messageEnd);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 1);
+  assert.match(menu, /\{t\.report\.copy\}/);
+  assert.doesNotMatch(menu, /\{t\.report\.report\}/);
+  assert.doesNotMatch(menu, /messageMenu\.direction/);
+  assert.doesNotMatch(
+    menu,
+    /reportEvidenceAvailable|setReportTarget|ReportTarget|messageSummary/,
+  );
+  // Empty and media messages keep Copy disabled.
+  assert.match(menu, /disabled=\{!\(messageMenu\.text \?\? ""\)\.trim\(\)\}/);
 });
 
 test("the conversation header opens an address-level report", () => {
@@ -71,14 +88,20 @@ test("the message menu has a keyboard equivalent without taking Enter", () => {
   assert.match(styles, /\.msg\.them:focus-visible/);
 });
 
-test("outgoing message menus offer Copy only, never Report", () => {
-  // Report is gated on the menu message being inbound; Copy is always there.
-  assert.match(chat, /messageMenu\.direction === "in" \? \(/);
-  assert.match(chat, /onClick=\{\(\) => void copyMessage\(messageMenu\)\}/);
+test("message menus offer Copy only in both directions, never Report", () => {
+  const messageStart = chat.indexOf("{messageMenu ? (");
+  const messageEnd = chat.indexOf("{headerMenu ? (", messageStart);
+  assert.ok(messageStart >= 0 && messageEnd > messageStart);
+  const menu = chat.slice(messageStart, messageEnd);
+  assert.match(menu, /onClick=\{\(\) => void copyMessage\(messageMenu\)\}/);
   assert.match(chat, /navigator\.clipboard/);
   // Labels come from i18n, same as the inbound menu.
   assert.match(chat, /\{t\.report\.copy\}/);
   assert.match(chat, /\{t\.report\.cancel\}/);
+  // Copy is the only menu item for either direction; no Report branch exists.
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 1);
+  assert.ok(!chat.includes("messageMenu.direction"));
+  assert.ok(!chat.includes("t.report.report"));
   // Both directions attach the same press and keyboard handlers.
   assert.ok(!chat.includes("mine ? undefined : 0"));
   assert.ok(!chat.includes('mine ? undefined : "dialog"'));
@@ -133,7 +156,8 @@ test("both request card variants offer Report before blocking or rejecting", () 
   assert.equal(requests.match(/aria-haspopup="dialog"/g)?.length, 2);
   assert.match(requests, /t\.report\.report/);
   assert.match(requests, /peerNickname=\{reportNickname\}/);
-  assert.match(requests, /target=\{\{ peer: reportPeer \}\}/);
+  assert.doesNotMatch(requests, /target=\{\{ peer: reportPeer \}\}/);
+  assert.doesNotMatch(requests, /messageSummary|allowEvidence|includePlaintext/);
   // Close button, Escape and system back all restore focus to the trigger.
   assert.match(requests, /function closeReport\(\)/);
   assert.match(requests, /setReportNickname\(undefined\)/);
@@ -172,16 +196,26 @@ test("request card actions keep 44px and Android 48px touch height", () => {
   assert.match(android, /min-height: 48px;/);
 });
 
-test("choosing a category submits with the plaintext opt-in off by default", () => {
-  assert.match(sheet, /const \[includePlaintext, setIncludePlaintext\] = useState\(false\)/);
+test("choosing a category submits an address-level report with no evidence option", () => {
+  assert.doesNotMatch(sheet, /includePlaintext/);
+  assert.doesNotMatch(
+    sheet,
+    /evidenceLabel|thisMessage|messageSummary|allowEvidence|ReportTarget|reportMessageQuote|reportEvidenceAvailable/,
+  );
   assert.match(sheet, /REPORT_CATEGORIES\.map/);
   assert.match(sheet, /onClick=\{\(\) => void submit\(category\)\}/);
   assert.match(sheet, /disabled=\{submitting \|\| rateLimitWaiting\}/);
-  // Plaintext is only attached for a message target and only when opted in.
-  assert.match(flow, /messageTarget && input\.includePlaintext/);
-  assert.match(flow, /includePlaintext: true/);
-  // The toggle exists only with a message target.
-  assert.match(sheet, /\{messageTarget \? \(/);
+  assert.match(
+    sheet,
+    /const targetLabel = reportPeerTargetLabel\(peerNickname, address\);/,
+  );
+  assert.match(sheet, /t\.report\.targetLine\(targetLabel\)/);
+  // The flow submits exactly {peer, category} with no message fallback.
+  assert.match(
+    flow,
+    /response = await input\.submit\(\{\s*peer: input\.address,\s*category: input\.category,\s*\}\);/,
+  );
+  assert.doesNotMatch(flow, /ReportTarget|includePlaintext|messageTarget|messageId/);
 });
 
 test("the receipt shows the id and absolute time", () => {
@@ -235,32 +269,70 @@ test("failures map to NETWORK / INVALID_INPUT / RATE_LIMITED with a retry path",
   assert.match(sheet, /if \(submitting \|\| rateLimitWaiting\)/);
 });
 
-test("media messages hide the evidence opt-in and never send plaintext", () => {
-  const media = {
-    kind: "attachment",
-    attachments: [{}],
-  } as unknown as Parameters<typeof reportEvidenceAvailable>[0];
-  const text = { kind: "text", text: "hello" } as Parameters<
-    typeof reportEvidenceAvailable
-  >[0];
-  assert.equal(reportEvidenceAvailable(media), false);
-  assert.equal(reportEvidenceAvailable(text), true);
-  // The sheet only exposes plaintext for a text message target.
-  assert.match(
-    sheet,
-    /const messageTarget = "messageId" in target && allowEvidence/,
+test("removed evidence and message-report symbols leave no consumers", () => {
+  assert.doesNotMatch(reportText, /reportEvidenceAvailable|reportMessageQuote/);
+  assert.match(reportText, /export function formatReportTime/);
+  assert.match(reportText, /export function reportCategoryLabel/);
+  assert.match(reportText, /export function reportPeerTargetLabel/);
+  for (const locale of ["en", "zh-Hans"] as const) {
+    const t = STRINGS[locale];
+    assert.equal("evidenceLabel" in t.report, false);
+    assert.equal("thisMessage" in t.report, false);
+    assert.ok(t.report.lede.length > 0);
+    assert.ok(t.report.report.length > 0);
+  }
+  assert.doesNotMatch(
+    chat,
+    /reportEvidenceAvailable|allowEvidence|reportAllowEvidence|reportMessageSummary|messageSummary/,
   );
-  assert.match(chat, /reportEvidenceAvailable\(messageMenu\)/);
-  assert.match(chat, /allowEvidence=\{reportAllowEvidence\}/);
+  assert.doesNotMatch(sheet, /allowEvidence|evidenceLabel|includePlaintext/);
+});
+
+test("report simplification copy follows the copy table", () => {
+  assert.equal(
+    STRINGS.en.report.lede,
+    "Keel can’t read your messages. A report targets this address; the category is recorded with it.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].report.lede,
+    "Keel 读不到你的消息。举报只针对这个地址，分类信息仅作记录。",
+  );
+  assert.equal(
+    STRINGS.en.report.receiptNote,
+    "Reports go to the relay’s automated checks and are handled without individual review. We don’t promise a personal outcome.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].report.receiptNote,
+    "举报直接进入中继的自动检查并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。",
+  );
+  assert.equal(
+    STRINGS.en.report.errorInvalid,
+    "That report couldn’t be sent.",
+  );
+  assert.equal(STRINGS["zh-Hans"].report.errorInvalid, "该举报无法提交。");
+  assert.equal(
+    STRINGS.en.report.blockFailedNote,
+    "The report was submitted, but blocking failed.",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].report.blockFailedNote,
+    "举报已提交，但拉黑失败。",
+  );
+  assert.equal(STRINGS.en.report.report, "Report");
+  assert.equal(STRINGS["zh-Hans"].report.report, "举报");
 });
 
 test("the dev client fakes a report but stays locked until unlock", async () => {
   const core = createDevCoreClient();
   await assert.rejects(
-    core.reportSubmit({ target: { peer: "kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u" }, category: "spam" }),
+    core.reportSubmit({
+      peer: "kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u",
+      category: "spam",
+    }),
     (failure) => (failure as { code?: string }).code === "VAULT_LOCKED",
   );
   assert.match(dev, /dev-report-\$\{devNextId\+\+\}/);
+  assert.match(dev, /const peer = request\.peer\.trim\(\)\.toLowerCase\(\);/);
   assert.match(dev, /__keelTestFailReport/);
 });
 
@@ -375,7 +447,7 @@ test("the report sheet offers to block only after the report is accepted", () =>
   assert.match(sheet, /t\.report\.alsoBlock/);
   assert.match(sheet, /core\.reportSubmit\(request\)/);
   assert.match(sheet, /const blockAdd = core\.blockAdd;/);
-  // The flow blocks only after the report accepted (including peer fallback).
+  // The flow blocks only after the report is accepted.
   assert.match(
     flow,
     /response = await input\.submit\([\s\S]*?if \(input\.alsoBlock && input\.block\) \{[\s\S]*?await input\.block\(input\.address\);/,

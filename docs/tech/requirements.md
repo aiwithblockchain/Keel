@@ -266,10 +266,10 @@ QR:         大写形式（字母数字模式），解析时大小写均可
 8. 上传接口按 §2.4.7 平台策略只对会员开放；上传前校验大小/配额；对象 key 不得出现在日志/错误上报。未发送的孤儿对象按上传时间 + 7 天清理；消息受理后改按消息服务端接收时间 + 7 天（见 2.4.6）。
 9. 客户端在加密前完成压缩、转码与缩略图生成（含图片预览图）；服务器只接收并存储密文，不做转码、缩略图、格式转换或内容分析，也不依赖 Cloudflare Stream / Images 等需要明文的服务。
 10. 媒体密文保留期与消息一致：消息受理后从服务端接收时间起算，最长 7 天；未发送的孤儿对象从上传时间起算 7 天；接收方 `media_ack` 后服务端立即删除（见 2.4.6）。
-11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；举报处置依赖用户主动提交的明文，见 2.5.3、2.5.6 与[产品需求](../product/requirements.md) 10.2。
+11. 内容安全后果：服务器无法做病毒扫描或 CSAM 检测；处置依赖地址级举报（仅记录被举报地址、分类、时间与举报人哈希）、自动阈值与拉黑/本地过滤，不收集消息明文；见 2.5.3、2.5.5 与[产品需求](../product/requirements.md) 10.2（2026-12-25 举报简化）。
 12. 下载 URL 的签名与缓存策略定稿见 2.11.4：`/m/{key}` 使用 `exp/kid/sig`，有效期 1 小时；响应头 `private, no-store` 等。
 
-> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 14），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
+> 命令层：媒体契约已于 2026-12-07 冻结并已进契约（`media_upload` / `media_download` / `media_ack` / `media_cancel`，4 命令 + 2 事件）；D11 已使 `CONTRACT_VERSION` 升 3（当时；现为 15），媒体加入不再另升。core 与服务端待实现；字段表见 [媒体契约增量](../contract/media-v3-draft.md)。
 
 #### 2.3.6 升级档（suite = 2）
 
@@ -317,7 +317,9 @@ R2：加密媒体
 | 设备与推送令牌 | D1 | 吊销/过期；建议 ≤90 天，access token 更短 |
 | 加密媒体 | R2 | media_ack 即删；最长 7 天 |
 | 媒体 tombstone 元数据 | D1 | 不含内容；acked 至原 TTL，expired 最长 14 天；隐私政策披露 |
-| 举报证据 | R2/D1 | 按审核与合规保留 |
+| 举报最小记录 | D1 `reports` | `report_id`/`category`/`reporter_hash`/`reported_address`/`created_at`，`UNIQUE(reported_address, reporter_hash)`；不写 R2、不存消息 ID/明文/证据；不按 180 天清理，未达阈值地址暂不清理；不随账号删除 |
+| 举报处置 | D1 `address_enforcement` | `muted`（`muted_until`）到期由举报写入惰性清零 + 每日 cron 删除；`banned` 永久保留；不随账号删除 |
+| legacy 举报 R2 对象 | R2 `reports/` | 不再写入；仅由每日 cron 分批清空 |
 
 #### 2.4.3 发送流程
 
@@ -446,7 +448,7 @@ R2：加密媒体
 | POST | `/v1/block/{peer}` | access token | 拉黑：200 `{blockedAt}`；重复 active 返回原值；保留 accepted、只清 pending；不向被拉黑方推事件；推 `relation{change:"blocked",blockedCount}` 给拉黑方 |
 | DELETE | `/v1/block/{peer}` | access token | 解除：200 `{unblockedAt?}`；不删任何关系、无 `cooldownUntil`；已解除返回原值/未拉黑返回 `{}`；推 `relation{change:"unblocked",blockedCount}` 给拉黑方 |
 | GET | `/v1/block` | access token | 返回本方 active blocks `{blocks:[{address, blockedAt}]}`（无 cooldown；完整响应） |
-| POST | `/v1/report` | access token | 提交地址级举报证据：`target` 为 `{ messageId, sentAt?, envelope? }` 或 `{ peer }`（`sentAt` 可选、仅作 ±24h 交叉校验；`envelope` 由内核补充，服务端用 `envelope_sha256` 校验）；可选 `includePlaintext` + `plaintext`（base64url，仅文字、≤16 KiB）；请求体 ≤128 KiB；限流 10 次/分钟、50 次/天（`csam` 免日限） |
+| POST | `/v1/report` | access token | 地址级举报：body 仅 `{ peer, category }`；旧 `target`/`messageId`/`includePlaintext`/`plaintext`/`envelope` 等旧键或未知键一律 400 `invalid_request`（客户端映射 IPC `INVALID_INPUT`）；`peer` 非法/空/自举报 400 `invalid_request`；不写 R2、不写 `report_access_log`；限流 10 次/分钟、50 次/天（`csam` 仅免日限）；处理顺序：限流 → 惰性清零过期 muted → `INSERT OR IGNORE` → 计数 ≥5 banned / ≥3 且无 active mute → muted now+24h（不延长）；四分类同路径；每日 cron 清过期 muted 的 reports+enforcement 与 legacy R2 `reports/`（2026-12-25 v15） |
 | POST | `/v1/account/delete` | access token + 挑战签名（`purpose=delete`） | 受理删除服务端账号数据（目录、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体等）；仅用户选择“同时删服务端”时调用；响应含 `taskId`、`acceptedAt`、`nonce`，命中既有 active 任务时 `alreadyAccepted=true` 且 `nonce` 为该任务 nonce；**受理 ≠ 完成**，需轮询状态端点 |
 | POST | `/v1/account/delete/status` | 无（凭 `(address, nonce)`，`requiresAccess:false`） | 查询删除进度：请求 body 仅 `{address, nonce}`；200 `{status: pending\|running\|done\|failed, acceptedAt, updatedAt, completedAt?}`；未知/不匹配统一 404 `not_found`；畸形/非规范化 400 `invalid_request`；429 `rate_limited` + `Retry-After`（120 次/分钟/IP）；全部 `no-store`；不返回地址/taskId/attempts/last_error |
 
@@ -461,13 +463,13 @@ R2：加密媒体
 - 两阶段进度（2026-12-21 用户定案）：阶段一“服务器数据正在删除…”等待服务端完成确认（期间禁止重登、恢复购买、购买与返回）；阶段二“本地数据正在擦除…”执行本地擦除；取消 7 天本地 pending 提醒。`phase` 为 `pending`/`running` 时停留阶段一；`done` 才擦本地；`failed`/`unconfirmed`/断网/超时留在进度/重试页且不擦本地（不提供返回/重登/进入主界面）；App 被杀或重启后先恢复删除会话并凭 nonce 免解锁继续查询。
 - 离线（请求发出前）：显式 `deleteServer=false` 只允许本地擦除；`deleteServer=true` 返回 `NETWORK`，不擦本地、保留服务端账号，之后可用助记词找回；不得静默降级为只清本地。
 - 删除恢复锁定解锁（2026-12-23 v12）：删除进度/恢复页在 `account_delete` 返回 `VAULT_LOCKED` 后，必须先调用专用 `account_delete_unlock`（`{ password }` → `VaultStatus`）；无 4409 gate 时解锁成功后由 UI 调用 `networkEnable` 打开网络门，再重试 `account_delete`（4409 gate 下走 Direct）；不得调用普通 `vault_unlock`，避免误输入自毁密码触发静默擦除。`account_delete_unlock` 仅在存在有效删除会话标记时可用（Missing → `FORBIDDEN`，Suspicious → `INTERNAL` 并置 shell `erase_failed` latch）；内核只走正常密码槽位/正常 payload（`unlock_normal`/`verify_password`），自毁密码或错误密码一律返回 `AUTH_FAILED`，不擦除、不锁定、不写 wipe/删除标记、不改 push/网络/生物识别/preview（已解锁状态下输入 duress/错密码同样不改变已解锁态）；不执行普通 unlock 后的 scanner/network/messaging/WS/通知清理副作用，与锁共享 `lock_ops` 并在锁内复核 marker；4409 gate 活跃时成功解锁仅记录 fresh-unlock proof（由 `session_login_preflight` 消费，`account_delete`/`begin` 不消费 proof）。本命令自身不打开 network gate：4409 gate 下 `account_delete` 走 Direct 不依赖网络门；无 4409 的冷启动在线删除恢复由 UI 在 `account_delete_unlock` 成功后调用 `networkEnable` 打开网络门，再重试 `account_delete`（否则 `account_delete` 在 `!invalidation_active && !network_enabled()` 返回 `NETWORK`）。删除会话 marker 有效（Valid 或 Suspicious）且无 4409 gate 时，`networkEnable` 只打开内核网络门并返回 `enabled:true`（4409 gate 下仍返回 `enabled:false`），不构建 messaging service、不启动 WS/前台 reconcile/push 同步或 iOS purchases replay；双壳普通 `messaging()` 在 `ensure_erase_settled` 后按 marker guard 返回 `FORBIDDEN`（复用现有错误码，不新增 IPC 命令/事件/错误码），iOS `replay_block_reason` 为 `"account_delete"` 且保留 pending entry；`account_delete` 在线提交与本地擦除使用的 `messaging_for_remediation()` 旁路保留；marker 清除后恢复正常。
-- 签名证明（通信钥匙挑战签名）→ 删除 D1 `accounts` 行、目录/会员/设备/推送令牌、登录会话与挑战、D1 中该账号的消息与关系、R2 媒体与头像对象；DO 只清理实时连接；举报证据与访问日志按合规保留；本地擦除在服务端 `done` 后走擦除流程。
+- 签名证明（通信钥匙挑战签名）→ 删除 D1 `accounts` 行、目录/会员/设备/推送令牌、登录会话与挑战、D1 中该账号的消息与关系、R2 媒体与头像对象；DO 只清理实时连接；最小 `reports`（仅被举报地址、分类、时间、举报人哈希）与 `address_enforcement` 按合规保留、不随账号删除（`muted` 到期由惰性清零 + 每日 cron 清除，`banned` 永久保留）；`report_access_log` 已删除，legacy R2 `reports/` 由每日 cron 清空；本地擦除在服务端 `done` 后走擦除流程。（2026-12-25 举报简化更新）
 - 服务端异步执行（`deletion_jobs`）：`pending→running` 租约抢占，cron 与受理后 `waitUntil` 立即推进并发安全；终态条件更新防 `done` 回退；失败退避重试 `min(attempts×5min, 60min)` 至成功（取消 7 天按龄转 `failed`）；R2 按批 ≤1000 keys 删除、确认成功后再删对应 D1 行，R2/头像失败不置 `done`；末尾全表补扫与残留校验；`done`/`failed` 回执保留 30 天（可配置），`pending`/`running` 永不清理。
 - 受理成功即吊销 token 并关闭旧 WS（4409）；`pending`/`running` 期间拦截 `challenge`/`verify`/`refresh`（403 `forbidden`）、access 路由（401 `unauthorized`）、WS（新握手 4401/旧连接 4409）、membership submit 与 push（409 `conflict`）、ASSN 通知按 `orphaned` 处理不写数据；`done` 后不再拦截，同助记词可重新注册新账号。
 - 签名与幂等定稿见 2.11.3：challenge `purpose=delete`，签名对象 `{act:"delete", pk, ch, nonce}`（向量不变）；响应含 `taskId`、`acceptedAt`、`nonce` 与 `alreadyAccepted`；幂等只命中 `status IN ('pending','running')` 的同址 active 任务，`done`/`failed` 不命中、重建账号后再删新建任务。
-- 举报证据按合规保留策略处理，不在普通删除范围内，隐私政策写明。
+- 最小举报记录与 `address_enforcement` 不随账号删除（防删号绕过处置；极小行与非内容字段），隐私政策写明保留策略；不含任何消息内容/ID/明文/证据。
 - 对应 App Store 5.1.1(v)：只要 App 内可以创建账号，就必须在 App 内提供删除入口；不能只让用户发邮件。
-- 状态：契约已更新（2026-12-21 v10：`CONTRACT_VERSION` 10，命令 60→65〔旧记 61 为未同步快照〕，新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase`/`AccountDeleteStatusResponse`；2026-12-23 v11：`CONTRACT_VERSION` 11，命令 65→66，新增只读 `message_peer_get`；2026-12-23 v12：`CONTRACT_VERSION` 12，命令 66→67，新增删除恢复锁定解锁 `account_delete_unlock`；2026-12-24 v13 拉黑/解除设计 v4：`CONTRACT_VERSION` 12→13，新增服务端 `blocked`/客户端 `BLOCKED`（错误码 23→24），命令仍 67（`block_list` 可选 `{localOnly?}`）、事件仍 14，删除 `cooldownUntil`/冷却，block 检查位于存在性后、收件人限流与请求配额前；原 24 小时冷却设计废止；2026-12-25 v14 彻底删除导出钱包私钥：删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（`CONTRACT_VERSION` 13→14、命令 67→66），事件 14、错误码 24 不变，恢复短语导出 `vault_export_mnemonic` 保留且入口移入 Account 页 DANGER ZONE）；服务端与客户端按阶段实现与验收。
+- 状态：契约已更新（2026-12-21 v10：`CONTRACT_VERSION` 10，命令 60→65〔旧记 61 为未同步快照〕，新增 `account_delete_status`、`AccountDeleteResponse.nonce`、`AccountDeletePhase`/`AccountDeleteStatusResponse`；2026-12-23 v11：`CONTRACT_VERSION` 11，命令 65→66，新增只读 `message_peer_get`；2026-12-23 v12：`CONTRACT_VERSION` 12，命令 66→67，新增删除恢复锁定解锁 `account_delete_unlock`；2026-12-24 v13 拉黑/解除设计 v4：`CONTRACT_VERSION` 12→13，新增服务端 `blocked`/客户端 `BLOCKED`（错误码 23→24），命令仍 67（`block_list` 可选 `{localOnly?}`）、事件仍 14，删除 `cooldownUntil`/冷却，block 检查位于存在性后、收件人限流与请求配额前；原 24 小时冷却设计废止；2026-12-25 v14 彻底删除导出钱包私钥：删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（`CONTRACT_VERSION` 13→14、命令 67→66），事件 14、错误码 24 不变，恢复短语导出 `vault_export_mnemonic` 保留且入口移入 Account 页 DANGER ZONE；2026-12-25 v15 举报简化：`ReportSubmitRequest={peer,category}`、`TERMS_VERSION=2`，命令仍 66、事件 14、错误码 24）；服务端与客户端按阶段实现与验收。
 
 #### 2.4.9 个人资料与账号（昵称 / 头像；2026-12-16 定稿）
 
@@ -521,7 +523,7 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 #### 2.5.3 拉黑、举报与 UGC 合规（Apple 1.2）
 
-状态（2026-12-24）：拉黑/解除 v4 设计已通过四路评审，随 v13 实现更新；举报服务端与限流已实现，运营后台/SLA 待运营。以下为审核前必须落地的要求。
+状态（2026-12-25）：拉黑/解除 v4 随 v13 实现更新；举报简化阶段 0 设计与文案已落盘（Vera PASS），阶段 1 契约 v15 + 内核完成（Rhea PASS），阶段 3 共享 UI 已落盘（2026-12-25；15 个 UI 测试文件 202 pass、typecheck 通过；Vera i18n 文案复核 PASS（2026-12-25，报告 sha256 `90fa5a41…`），Rhea PASS），阶段 2 服务端已落盘（2026-12-25；9 个测试文件（`server` 下 vitest）199 tests passed、typecheck 通过；Cloudflare PM 复审 PASS + david 评审 PASS with notes（N1/N2/N3 已闭合；非阻塞 notes 不阻断））；不做人工审核、举报队列或运营 SLA。以下为审核前必须落地的要求。
 
 **拉黑（v13 / 2026-12-24 设计 v4）**
 
@@ -531,31 +533,33 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 解除立即生效、无冷却，不删除任何关系；已接受会话直接恢复双向历史与发送，未接受者可立即重新发起；仅按权威证明清理非 accepted 旧 pending 与本地待发内容，完整同步未决期间保留保护态/保护锁，失败/取消/限流可重试且不发成功 Toast；不谎报恢复。
 - 拉黑关系长期保留，随账号删除清理；客户端缓存只用于 UI，服务端以 D1 为权威；block/unblock 不向被拉黑方推事件，pending 清理写中性 `undelivered` 回执（自然过期 `expired` 保留）。
 
-**举报入口**
+**举报入口与数据模型（2026-12-25 举报简化）**
 
-- 消息长按/更多菜单、会话标题菜单、消息请求卡片三处都必须能进入举报；路径不超过 3 次点击。
-- 分类固定为 `spam`、`harassment`、`csam`、`other`；`csam` 单独路由、最高优先级，不与普通队列混排。
-- **地址级举报（2026-12-07 已确认）**：举报的处置对象是发送方地址，不是服务端内容审核。中继读不到消息内容，不做内容扫描。
+- 仅两处应用内地址级入口：会话标题 `⋯` 菜单 `Report conversation`（CH-08）与消息请求卡片 `Report`（CH-01 普通/过滤态）；设置内 `Report abuse` 邮箱保留。消息长按菜单 CH-05 仅 `Copy`（无 Report、无 Reply），媒体查看器无举报动作。
+- 点击预算：会话已打开 3（`⋯` → Report → 分类）/ 从 Chats 4；请求卡已在 Requests 页 2 / 从 Chats 4；`Also block this person` +1 点击（不增加提交步骤）。
+- 契约 v15：`ReportSubmitRequest = { peer: string; category: ReportCategory }`，`ReportSubmitResponse = { reportId, receivedAt }` 不变；`category ∈ spam|harassment|csam|other`，四类同等仅记录；旧 `target`/`messageId`/`includePlaintext`/`plaintext`/`envelope`/`sentAt` 等旧键或未知键一律 HTTP 400 `invalid_request`（客户端映射 IPC `INVALID_INPUT`；fail-closed，不做旧客户端兼容）。
+- 内核只校验 `peer` 合法与禁自我举报并提交 `{ peer, category }`；不读取本地消息/明文/信封，不做 `INVALID_INPUT` 消息→地址回退；`peer` 非法/空/自举报：内核 `INVALID_INPUT`，服务端 HTTP 400 `invalid_request`。
+- 最小记录：`reports(report_id TEXT PRIMARY KEY, category TEXT CHECK IN ('spam','harassment','csam','other'), reporter_hash TEXT NOT NULL, reported_address TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(reported_address, reporter_hash))`；`reporter_hash = HMAC(REPORT_HASH_SECRET, auth.address)`（secret 缺失/非法 fail-closed），不落明文举报人地址。不写 R2、不写 `report_access_log`、不保存消息 ID/明文/证据/状态/处理人/SLA/处置结果。
+- 举报限流保持 10 次/分钟、50 次/天（`csam` 仅免日限，不影响处置）。同一举报人对同一地址重复举报 `INSERT OR IGNORE` 去重：不推进计数、不改 `created_at`；响应回传既有 `reportId`，`receivedAt` 为本次 `now`（新建时 `created_at = now`）。
+- 四分类（含 `csam`）走同一路径，不再有单独最高优先级队列、证据分支或人工升级分支。
+- 不做基于内容的自动扫描或处罚；处置依据仅为地址级举报计数与自动阈值。
 
-**举报证据**
+**自动处置与清理（无人工审核、无复杂定时器）**
 
-- 出站消息本地不保存外层信封；入站消息保留外层信封（ack/登出不清理），内核在 HTTP 转发时自动以可选 `envelope`（base64url）补充，UI 不传。默认只上传消息 `id` 与本地 `sentAt`、举报分类，被举报地址由服务端从消息记录推导。服务端以 7 天内保留的消息元数据核对（存在性、recipient；`sentAt` 可选，有则作 ±24 小时交叉校验；超过 7 天无记录，`messageId` 举报返回 400，UI 回退为 `peer` 举报）；未 ack 的消息仍有信封副本、直接作为证据，已 ack 时请求必须带 `envelope`，且信封内 `id`/`from`/`to` 与 `messageId`/发件人/举报人一致，否则 400 `invalid_request`，不允许空证据返回 200。服务端在消息入库时保留 `envelope_sha256`（随 7 天元数据；ack 只清信封、不清 hash），补交 `envelope` 时**必须校验其 sha256 与入库值一致**，否则 400；仅入站消息可作消息级举报对象，UI 不在自己发出的消息上展示入口。**层次区分**：内核本地失败与服务端 400 在 IPC 上同为 `INVALID_INPUT`（传输层把 HTTP 400 `invalid_request` 统一映射为 `INVALID_INPUT`）；服务端 400 的判据属 HTTP 层（记录已过 7 天、信封与 id/from/to 或 `envelope_sha256` 不一致等），UI 对该命令的 `INVALID_INPUT` 统一回退为 `peer` 举报。举报人地址单独受限存储，仅合规人员可见；自 0015 起仅以 HMAC 派生 `reporter_hash` 受限存储，不落明文地址（2026-12-18 文档澄清，不改 wire/契约版本）。
-- 可选明文：用户主动勾选“附带解密内容”，默认不勾选；勾选后客户端按需解密所选消息，**仅文字消息、明文 ≤16 KiB**（base64url 传输）。勾选后展示说明：E2E 下服务端无法读取消息，不附明文只能依据元数据与行为处置。会话级（`peer`）举报不附明文。
-- 限流：每举报人 10 次/分钟、50 次/天；`csam` 不受日限（分钟限流仍生效）。
-- 不要求用户附带整段会话；只上传所选消息及其必要上下文。
-- 服务端只存自己保存的信封副本与哈希，不尝试解密；证据不进入普通消息 7 天 TTL，按合规保留策略处理。
-- 访问证据必须逐次审计（谁、何时、哪条举报、做了什么）；举报证据不得进入日志、崩溃报告或分析系统。
+- `address_enforcement(address TEXT PRIMARY KEY, state TEXT CHECK IN ('muted','banned'), muted_until INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, CHECK ((state='muted' AND muted_until IS NOT NULL) OR (state='banned' AND muted_until IS NULL)))`。
+- `handleReport` 顺序：校验/限流 → **惰性清零**（若该地址存在 `state='muted' AND muted_until <= now`，先删该地址 `reports` 与 enforcement 行）→ `INSERT OR IGNORE` → 读取计数评估处置：已有 `banned` 不处理；`COUNT(*) ≥ 5` → upsert `banned`（`muted_until=NULL`，不可逆）；`≥ 3` 且当前无 active mute 行 → upsert `muted`（`muted_until = now + 24h`，禁言期内不延长）；计数评估失败仅内部记日志、不回滚举报（计数可由 `reports` 重建，下一条举报自愈）。
+- 到期语义：禁言 24h 到期且未达 Y 时，下一次举报写入前先清该地址 `reports` 与 `address_enforcement` 再从 1 重新累计；禁止对已 `banned` 行清零。
+- `enforceOutboundPolicy(env, address, now)`（仅 `/v1/messages`，覆盖新消息与首条新会话请求；`/v1/media` 不单独加门禁；登录、收信、资料、拉黑/解除不受限）：无行放行；`banned` 或 `muted && muted_until > now` → 返回与普通限流同形 `rateLimited(1h)`（HTTP 429 `rate_limited`，固定 retryAfter 1h），不区分原因、不暴露剩余时间；`muted && muted_until <= now` → 只读放行（发送路径不写库、不清零）；读取/判定异常 → **fail-closed** 拒绝外发、内部记日志、仍返回通用 429/1h（不返回 5xx、不放行）。
+- 单一每日 cron `cleanupReportState(env, now)`（`17 3 * * *`，UTC 03:17；`wrangler.jsonc` production 与 staging triggers 均含；`scheduled` 仅 `event.cron` 匹配时调用）：分批查 `state='muted' AND muted_until <= now` 地址并删其 `reports` 与 enforcement 行（不清 `banned`、不清未达阈值地址的 `reports`）；legacy R2 清理 `MEDIA.list({ prefix: "reports/", limit: 100 })` 分批删除至空；不再写入任何举报 R2 对象；不做 180 天 reports 保留期删除。
+- 迁移 `0020_report_rework.sql`：重建最小 `reports`（新表从空开始，**不迁移旧 reports 计数**）；重建 `address_enforcement`，仅保留迁移时 `until > now` 的旧未到期行并统一映射 `state='muted'`、`muted_until = 旧 until`，到期旧行丢弃、不追认永久 ban；`DROP TABLE report_access_log`；旧 R2 `reports/` 由每日 cron 清理。
+- 账号删除：保留最小 `reports` 与 `address_enforcement`（防删号绕过处置，无内容字段；muted 到期由 cron 清除，banned 永久），`report_access_log` 已删除（见 2.4.8）。
+- 保留：不做 180 天固定清理；未达阈值地址 `reports` 暂不清理；banned 与计数永久保留；隐私政策如实披露（法务发布前确认）。
 
-**处置**
+**对外表现与回执**
 
-- 以地址级封禁为主：中继拒收该地址消息、断开请求；对发送方只返回通用错误。
-- 会员停用仅作严重情形兜底，不作为一线处置；涉及付费权益时需产品/法务策略与退款处理。
-- 不做基于内容的自动处罚；处置依据是举报元数据、可选明文与行为模式。
-
-**回执与状态**
-
-- `POST /v1/report` 返回 `report_id` 与受理时间；客户端展示回执，不承诺处理结果。
-- 举报状态不向举报人实时同步，避免暴露处置细节与拉黑状态；如需查询，只返回“已受理/已处理”两档（历史/条件性口径：**2026-12-18 用户拍板 `report_status` 不做、I8 关闭；如未来商店/运营硬要求再重启（需服务端 GET + 契约/内核/UI 跨线）**）。
+- 零新 UI/文案：不新增禁言/封禁页面、弹窗、横幅、toast、倒计时、原因或剩余时间；不预禁 composer/发送按钮/新建会话入口。禁言/封禁外发失败沿用 `chat.sendFailed`、`chat.mediaSendFailed`、`chat.voiceSendFailed`、`newChat.failed` 通用文案；拉黑 `BLOCKED` 专属路径与文案独立不变。
+- `POST /v1/report` 返回 `report_id` 与受理时间；客户端展示回执（`report.receiptNote`），不承诺处理结果；`report_status` 不做（I8 已关闭，2026-12-18 用户拍板）；举报邮件不承诺逐条回复。
+- 举报页 `Also block this person` 保留；同时拉黑失败仅显示 `report.blockFailedNote`「The report was submitted, but blocking failed. / 举报已提交，但拉黑失败。」（回执页只有 Done，无拉黑重试控件）。
 
 **公开联系方式**
 
@@ -571,9 +575,10 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 **验收**
 
-- 举报入口可达性、分类、默认不附明文、回执展示、证据访问审计。
+- 举报入口可达性（会话菜单 + 请求卡两处；消息菜单仅 Copy）、四分类同等仅记录、`{peer, category}` 形状、旧键 400、禁自我举报、无证据/明文/消息目标/回退、回执展示。
+- 自动处置：重复举报不推进；3 人禁言 24h 且禁言期内不延长；禁言期内 5 人永久封禁；到期惰性清零 + 每日 cron；四分类同路径；无 R2/access_log 写入；legacy R2 清理；外发通用 429/1h、muted 到期只读放行、读取失败 fail-closed、仅挡 `/v1/messages`；账号删除保留最小 reports+enforcement。
 - 拉黑即时生效、无冷却；拉黑期间双向发送/重试/新建请求返回专属 blocked（被拉黑方可见）；已接受历史保留；解除后立即恢复/可重新请求，完整同步未决保护项可重试且不发成功 Toast。
-- 无网络时举报失败要明确提示，不伪装成功。
+- 无网络时举报失败要明确提示，不伪装成功；禁言/封禁不暴露原因、不新增 UI/文案、不预禁 composer。
 
 #### 2.5.4 Sybil 与滥用
 
@@ -581,31 +586,33 @@ sig = Ed25519(server_key[kid], canonical(claims))
 - 平台证明有隐私代价，作为“高风险时启用”的增强，不作为首期硬门槛。
 - 目录查询、登录挑战、媒体上传分别限流；监控 429 与异常注册。
 
-#### 2.5.5 举报数据模型与运营后台（待运营）
+#### 2.5.5 举报数据模型与自动处置实现（2026-12-25 简化；不做人工审核）
 
-- 举报记录至少包含：`report_id`、分类、举报人地址（受限；自 0015 起仅以 HMAC 派生 `reporter_hash` 受限存储，不落明文地址；2026-12-18 文档澄清）、被举报地址、消息 id、`sentAt`（可选）、信封哈希（未 ack 时取自存副本；已 ack 时取本次补充的 `envelope`，与入库 `envelope_sha256` 核验一致后留存）、是否附带明文、证据引用、创建时间、状态、处理人、SLA 到期时间、处置结果。
-- 状态机建议：`received → triaged → actioned / dismissed / escalated`；`csam` 直接进入 `escalated`。
-- 访问控制：最小权限、按角色分配、每次查看证据写审计日志；离职/角色变更立即回收。
-- 处置能力：警告、封禁地址、封禁设备（设备令牌哈希）、删除账号、CSAM 升级；封禁对发送方只返回通用错误。
-- 保留：案件关闭后按合规期限保留，法务保留（legal hold）优先；到期删除证据与审计日志，隐私政策写明。
-- SLA 待运营确认；建议受理回执 ≤24 小时、处置 ≤72 小时、CSAM 立即升级，仅作排期参考，不是已承诺值。
-- 申诉入口与响应时限待产品确认；申诉不得暴露举报人身份。
+- **表结构**：`reports(report_id TEXT PRIMARY KEY, category TEXT CHECK IN ('spam','harassment','csam','other'), reporter_hash TEXT NOT NULL, reported_address TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(reported_address, reporter_hash))`；`address_enforcement(address TEXT PRIMARY KEY, state TEXT CHECK IN ('muted','banned'), muted_until INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, CHECK ((state='muted' AND muted_until IS NOT NULL) OR (state='banned' AND muted_until IS NULL)))`。不做人工审核队列、处理人/SLA、证据访问审计或申诉后台；原 `report_access_log`、R2 证据与 180 天清理取消。
+- **写入与计数**：`handleReport` 校验 `{peer, category}`（旧键/非法/自举报 400 `invalid_request` → IPC `INVALID_INPUT`）→ 举报限流（10/min、50/day；`csam` 仅免日限）→ 惰性清零该地址过期 muted（删其 reports+enforcement）→ `INSERT OR IGNORE` 去重（`changes=0` 返回既有 reportId、不推进计数/不改 created_at）→ 评估处置：已有 banned 跳过；计数 ≥5 → banned 永久；≥3 且无 active mute → muted now+24h（不延长）；阈值评估失败仅记日志、不回滚举报（计数可由 reports 重建，下一条自愈）。
+- **幂等与到期**：同一举报人重复举报不推进；禁言到期且未达 5 时，下一次举报先惰性清零再从 1 累计；banned 永不清零；四分类同路径。
+- **每日 cron**：单一 `cleanupReportState(env, now)`，调度 `17 3 * * *`（UTC 03:17；production/staging `wrangler.jsonc` triggers 均含；`scheduled` 仅 `event.cron` 匹配时调用，5 分钟任务不跑），清 `state='muted' AND muted_until <= now` 地址的 reports+enforcement（分批），并清空 legacy R2 `reports/`（`MEDIA.list({prefix:"reports/",limit:100})` 循环删至空）；不清 banned、不清未达阈值 reports、不做 180 天清理。
+- **迁移 `0020_report_rework.sql`**：重建最小 `reports`（空表，不迁旧计数）；重建 `address_enforcement`（仅旧 `until > now` 映射 `muted` 沿用旧 until；到期丢弃；不追认 banned）；`DROP TABLE report_access_log`；旧 R2 交给 cron。
+- **外发门禁**：`enforceOutboundPolicy(env, address, now)` 只在 `/v1/messages` 调用；无行/`muted` 到期只读放行；`banned`/未到期 `muted` 返回通用 429 `rate_limited`（固定 retryAfter 1h）；读取/判定异常 fail-closed 同样拒绝外发并记日志；不挡 `/v1/media`、登录、收信、资料、拉黑/解除。
+- **账号删除**：worker 保留最小 `reports` 与 `address_enforcement`，不再处理 `report_access_log`；privacy 文案披露保留策略（未达阈值不按固定期限清理、banned 长期保留、不随账号删除）。
+- **状态**：阶段 2 服务端已落盘（2026-12-25）。验证：`npx vitest run test/enforcement.test.ts test/reports.test.ts test/report-rework-migration.test.ts test/account-delete.test.ts test/account-delete-stage1.test.ts test/account-delete-inflight-writes.test.ts test/ws-receipts.test.ts test/messages.test.ts test/rate-cleanup.test.ts` （在 `server` 目录执行）→ 9 files / 199 tests passed；`npm run typecheck` 通过。Cloudflare PM 复审 PASS + david 评审 PASS with notes（N1/N2/N3 已闭合；非阻塞 notes 不阻断；david 报告 sha256 `5935a5a5…`）。新增用例：N1 banned 防降级守卫/并发回归（upsert 带 `WHERE state <> 'banned'`）、N2 cron 隔离、N3 cron 负向/分页。每日 cron `17 3 * * *`（UTC 03:17；production 与 staging triggers 均含），`scheduled` 仅在 `event.cron` 匹配时调用 `cleanupReportState`。
 
-#### 2.5.6 CSAM 与执法请求（待法务 + 待运营）
+#### 2.5.6 CSAM 与执法请求（待法务复核）
 
-- 零容忍；举报分类单列 `csam`，处置前保留证据并限制访问，不按普通举报删除。
-- 按美国法律评估向 NCMEC 报告的义务、时限与格式；具体义务需律师确认。
-- 执法请求：只接受书面、可核验的请求，走法务审查；能披露的范围限于服务端实际持有的元数据与用户主动提交的举报证据，E2E 消息内容不可读。
-- 不做服务端主动扫描或客户端上传内容哈希；依赖用户举报与公开渠道。
+- 零容忍 CSAM；`csam` 与 `spam`/`harassment`/`other` 四类同等走地址级自动阈值处置（3 人禁言 24h、禁言期内 5 人永久封禁），不单列最高优先级队列、不保留证据副本、不设人工证据分支。
+- 按美国法律评估向 NCMEC 报告的义务、时限与格式；具体法定报告/保留义务需律师确认，不阻断本批实现/评审。
+- 执法请求：只接受书面、可核验的请求，走法务审查；能披露的范围限于服务端实际持有的元数据与最小举报记录（被举报地址、分类、时间、举报人哈希），E2E 消息内容与证据不可读/未收集。
+- 不做服务端主动扫描或客户端上传内容哈希；依赖地址级举报、拉黑与公开渠道。
 - 透明度披露（请求数量/满足数量）待法务确认是否以及如何发布。
 
-#### 2.5.7 首启条款接受（待实现）
+#### 2.5.7 首启条款接受（版本与升级）
 
 - 创建身份前展示 Terms of Service、Privacy Policy、Community Guidelines；用户主动勾选后才能继续，不使用默认勾选或“继续即同意”。
 - 本地记录条款版本、接受时间与摘要哈希；服务端可记录地址与版本（用于重大变更后的重新接受），不记录条款全文阅读行为。
 - 条款重大变更（数据用途、举报流程、账号删除、付费规则）必须提升版本并要求重新接受；拒绝接受的用户只能导出/删除身份，不能继续使用。
 - 条款文本随包内置，不依赖远程加载；更新作为新版本发布（红线 1、2）。
-- 状态：页面与文本未开始；文本需法务复核。
+- **`TERMS_VERSION` 1→2（2026-12-25 举报简化）**：TS/Rust 两侧同步为 2，`contract_dump` 输出 `termsVersion: 2`；已有安装 `acceptedVersion=1 < currentVersion=2` 时既有 `termsGateVisible`/`TermsGate` 在解锁后拦截并只提供接受或导出/删除，接受后写 `acceptedVersion=2`；缺失接受记录的 grandfather 路径不变；不新增 UI 结构。生效日期：应用内 `terms.meta`/`privacy.meta` 与 `site-keel` 两页统一 2026-12-25；社区准则（应用内 4 处）、隐私收集/保留、条款与支持页同步，完整文案见 [举报简化文案表](../design/report-simplification-copy-20261225.md)。
+- 状态：条款接受门禁与页面已实现（阶段 3 提交）；2026-12-25 举报简化批更新条款/隐私/社区准则文案与 `TERMS_VERSION=2`（阶段 1 契约完成并经 Rhea PASS、阶段 3 共享 UI 已落盘 i18n 且 15 个 UI 测试文件 202 pass / typecheck 通过并经 Rhea PASS、Vera i18n PASS、阶段 4 已落盘 site-keel；阶段 4 文档待 Vera 复评）；条款文本需法务复核。
 
 #### 2.5.8 应用内订阅客户端要求（StoreKit / Play Billing，待实现）
 
@@ -786,13 +793,13 @@ sig = Ed25519(server_key[kid], canonical(claims))
 | D6 | 出口合规结论 | 按法务 / 自分类结论设置 plist | 待法务 |
 | D7 | App Store 会员购买 | iOS StoreKit，其他端网页购买（2026-12-16 收窄：Web/桌面不做，仅 iOS/Android） | 已确认 |
 | D8 | 会员退款/拒付边界 | 立即失效，不回收已发内容 | 已确认 |
-| D9 | 举报/审核 SLA 与联系方式 | 首期建立运营流程 | 待运营 |
+| D9 | 举报处置与联系方式 | 不做人工审核/SLA，按自动阈值处置；举报邮件不逐条回复；申诉口径待产品/法务 | 已定（2026-12-25 举报简化） |
 | D10 | 通信私钥泄露后的身份策略 | 新建身份；v1 不支持轮换 | 建议，待确认 |
 | D11 | Android 推送支持范围 | 仅 GMS 设备，仅 FCM | 已确认 |
 | D12 | 软锁 / 硬锁阈值 | 软锁 2 分钟（固定）；硬锁 15 分钟 / 1 小时 / 4 小时，默认 1 小时（2026-12-16 调整） | 已确认 |
 | D13 | 产品边界 | 身份钱包；不做支付、托管、转账、代付 gas、发币、链上交易 | 已确认（文案与入口未开始） |
-| D14 | UGC 举报 / 拉黑 / 内容过滤 | 入口、分类、默认不附明文、本地过滤；拉黑即时生效无冷却、双向阻断、专属 blocked 提示（2026-12-24 v4） | 拉黑 v4 设计已评审通过，随 v13 实现；举报服务端已实现，运营后台待运营 |
-| D15 | 首启条款与年龄分级 | ToS/隐私/社区准则主动接受；17+，不做年龄自述 | 待实现；年龄已确认 |
+| D14 | UGC 举报 / 拉黑 / 内容过滤 | 举报仅地址级两处入口、4 分类仅记录、3 人禁言 24h/禁言期 5 人永久封禁、到期清零+cron、通用限流、无证据/明文（2026-12-25 简化）；本地过滤；拉黑即时生效无冷却、双向阻断、专属 blocked 提示（2026-12-24 v4） | 拉黑 v4 随 v13；举报简化阶段 1 Rhea PASS、阶段 3 已落盘（测试通过、Rhea PASS）、阶段 2 已落盘（9 files/199 tests passed、Cloudflare PM 复审 PASS + david 评审 PASS with notes，N1/N2/N3 已闭合） |
+| D15 | 首启条款与年龄分级 | ToS/隐私/社区准则主动接受；17+，不做年龄自述；`TERMS_VERSION=2`（2026-12-25） | 已实现（记录/门禁）；文案更新阶段 3 已落盘，待法务复核 |
 | D16 | 账号删除 | App 内删除，密码确认；默认只清本地，联网可选删服务端 | 待实现 |
 | D17 | 昵称 / 头像 | 本地 `profile` 单行 + 随消息加密信封携带；预置头像池 144 个、不上传；服务端不存储、不审核（2026-12-16 定稿） | 已实现 |
 | D18 | CSAM / NCMEC / 执法请求 | 建立专项流程 | 待法务 + 待运营 |
@@ -806,9 +813,9 @@ sig = Ed25519(server_key[kid], canonical(claims))
 
 ### 2.10 客户端 IPC 契约基线
 
-- 契约版本 `CONTRACT_VERSION = 14`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9；2026-12-21 v10 新增账号删除状态查询命令 `account_delete_status`、`AccountDeleteResponse.nonce` 与 `AccountDeletePhase`/`AccountDeleteStatusResponse` 故升 10；2026-12-23 v11 方案 A 新增只读 `message_peer_get` 并扩展 `push-wake` 可选 `messageId` 故升 11；2026-12-23 v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁，duress/错密码 `AUTH_FAILED` 不擦除）故升 12；2026-12-24 v13 拉黑/解除设计 v4 新增服务端 `blocked`/客户端 `BLOCKED` 错误码并升级 `toRelation`/关系语义，命令/事件数不变，故升 13；2026-12-25 v14 彻底删除导出钱包私钥 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（命令 67→66），事件/错误码数不变，恢复短语导出 `vault_export_mnemonic` 保留且入口移入 Account 页 DANGER ZONE，故升 14）；66 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条；2026-12-21 新增 `account_delete_status` 一条〔v10 实际 65，旧记 61 为未同步快照〕；2026-12-23 新增 `message_peer_get` 一条；2026-12-23 新增 `account_delete_unlock` 一条〔v12〕；v13 无新增命令，`block_list` 请求可选 `{localOnly?: boolean}`；v14 删除 `vault_export_wallet_key` 一条，67→66，不保留旧命令兼容）、14 个 UI 事件（2026-12-17 新增 `messages-expired`；2026-12-23 `push-wake` payload 可选 `messageId`，事件数不变；v13 事件数不变；v14 事件数不变）、24 个错误码（v13 新增 `BLOCKED`，序列化 `"BLOCKED"`；服务端错误码冻结表新增 `blocked` 对应 HTTP 403；WS error 6 不变；v14 仍 24）、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报、删除与 `account_delete_unlock` 的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)；推送点击直达与 `message_peer_get` 见 [push-v1-draft.md](../contract/push-v1-draft.md)；拉黑/解除 v13 设计见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md)；v14 删除导出钱包私钥、入口移入 Account 页 DANGER ZONE 见 [ipc-matrix](../contract/ipc-matrix.md) 与 [messaging-v1-draft.md](../contract/messaging-v1-draft.md)。
+- 契约版本 `CONTRACT_VERSION = 15`（S0a + S0b 消息契约冻结；2026-12-16 自动锁定改 `autoLockMinutes` 分钟制，`Settings` 字段改名属破坏性变更故升 6；同日新增地址校验命令故升 7；2026-12-17 新增内层 `exp`、固定向量与 `messages-expired` 事件故升 8；2026-12-17 v9 并入 B2 `MessageRequest.peerAvatarId`、C-17 `atts[].fn`/`MessageAttachment.filename`、出站 `exp` 白名单扩 259200 与设置白名单 0/259200 故升 9；2026-12-21 v10 新增账号删除状态查询命令 `account_delete_status`、`AccountDeleteResponse.nonce` 与 `AccountDeletePhase`/`AccountDeleteStatusResponse` 故升 10；2026-12-23 v11 方案 A 新增只读 `message_peer_get` 并扩展 `push-wake` 可选 `messageId` 故升 11；2026-12-23 v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁，duress/错密码 `AUTH_FAILED` 不擦除）故升 12；2026-12-24 v13 拉黑/解除设计 v4 新增服务端 `blocked`/客户端 `BLOCKED` 错误码并升级 `toRelation`/关系语义，命令/事件数不变，故升 13；2026-12-25 v14 彻底删除导出钱包私钥 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（命令 67→66），事件/错误码数不变，恢复短语导出 `vault_export_mnemonic` 保留且入口移入 Account 页 DANGER ZONE，故升 14；2026-12-25 v15 举报简化：`ReportSubmitRequest={peer,category}`、删除 `ReportTarget`/`includePlaintext`/消息级举报，`TERMS_VERSION` 1→2，命令/事件/错误码数不变，故升 15）；66 条命令（2026-12-12 新增 `cache_stats_get` / `cache_clear`，以及 `report_submit` / `account_delete`；2026-12-14 新增 `relations_sync` / `terms_status` / `terms_accept` 与资料四命令 `profile_get` / `profile_set` / `peer_profile_get` / `contact_note_set`；2026-12-15 新增 `membership_status` / `membership_app_account_token` / `membership_submit_appstore` 三条；2026-12-16 新增安全预览 `vault_secret_preview_begin` / `vault_secret_preview_end` 两条；2026-12-16 新增地址校验 `address_validate` 一条；2026-12-21 新增 `account_delete_status` 一条〔v10 实际 65，旧记 61 为未同步快照〕；2026-12-23 新增 `message_peer_get` 一条；2026-12-23 新增 `account_delete_unlock` 一条〔v12〕；v13 无新增命令，`block_list` 请求可选 `{localOnly?: boolean}`；v14 删除 `vault_export_wallet_key` 一条，67→66，不保留旧命令兼容；v15 不增删命令，仍 66）、14 个 UI 事件（2026-12-17 新增 `messages-expired`；2026-12-23 `push-wake` payload 可选 `messageId`，事件数不变；v13/v14/v15 事件数不变）、24 个错误码（v13 新增 `BLOCKED`，序列化 `"BLOCKED"`；服务端错误码冻结表新增 `blocked` 对应 HTTP 403；WS error 6 不变；v14/v15 仍 24）、3 个自动锁定档位（15 / 60 / 240 分钟，默认 60）由 `crates/keel-contracts`（Rust）与 `packages/contracts`（TypeScript）双端维护，`npm run check:contracts -w @keel/contracts` 校验一致。固定信封向量 `docs/contract/vectors/suite1-envelope.json` 共 5 条（`suite1-text-hello`/`suite1-control-ack`/`suite1-text-exp`/`suite1-media-exp` 保持原字节，`suite1-media-filename` 含 `atts[].fn`）。举报、删除与 `account_delete_unlock` 的 DTO 与语义见 [举报与账号删除契约增量](../contract/account-report-v1-draft.md)；推送点击直达与 `message_peer_get` 见 [push-v1-draft.md](../contract/push-v1-draft.md)；拉黑/解除 v13 设计见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md)；v14 删除导出钱包私钥、入口移入 Account 页 DANGER ZONE 见 [ipc-matrix](../contract/ipc-matrix.md) 与 [messaging-v1-draft.md](../contract/messaging-v1-draft.md)；v15 举报简化见 [举报简化 UX/实现计划](../design/report-simplification-hifi-20261225.md) 与 [举报简化文案表](../design/report-simplification-copy-20261225.md)。
 - 导入短语校验 `vault_validate_mnemonic` 已进契约（不升版本）；core 与 Android UI 已实现，iOS/桌面壳待接。
-- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 14），媒体加入不再另升。core 与服务端未实现。
+- 媒体增量已于 2026-12-07 冻结并已进契约：`media_upload` / `media_download` / `media_ack` / `media_cancel` 4 条命令、DTO 与 2 个进度事件；D11 已升 3（当时；现为 15），媒体加入不再另升。core 与服务端未实现。
 - UI 事件：`push-wake`、`bio-invalidated`、`app-locked`、`soft-locked`、`media-upload-progress`、`media-download-progress`、`message-received`、`request-updated`、`receipt-updated`、`relation-updated`、`session-updated`、`connection-error`、`ws-status`、`messages-expired`。事件 payload 不得包含密钥、助记词、token 或完整地址；`push-wake` 的 `messageId` 可选（无字段为 `{}`），仅作本地 `message_peer_get` 查找提示，不展示、不写日志。
 - `PlatformAdapter` 只描述 OS 能力（前台/后台状态、返回键、深链、安全区、通知权限）；`AppState` 仅为 `active | background`。vault 锁状态只来自 `VaultStatus` 与 `app-locked` / `soft-locked` 事件，不得由平台适配器合成。
 - `CoreClient.subscribeUiEvent(name, handler)` 是 UI 接收 14 个事件的唯一入口；命令调用后续也由 `CoreClient` 承载。

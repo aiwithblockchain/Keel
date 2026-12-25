@@ -174,11 +174,11 @@ test("address card shows the full uppercase address and copies the canonical low
   assert.match(value, /color:\s*var\(--text\);/);
   assert.match(
     styles,
-    /\.settings-address-value,\s*\.settings-url,\s*\.qr-address\s*\{[^}]*user-select:\s*text;[^}]*-webkit-touch-callout:\s*default;/,
+    /\.settings-address-value,\s*\.settings-url,\s*\.qr-address,\s*\.message-link-value\s*\{[^}]*user-select:\s*text;[^}]*-webkit-touch-callout:\s*default;/,
   );
   assert.match(
     keelApp,
-    /"\.settings-address-value,\.settings-url,\.qr-address"/,
+    /"\.settings-address-value,\.settings-url,\.qr-address,\.message-link-value"/,
   );
 });
 

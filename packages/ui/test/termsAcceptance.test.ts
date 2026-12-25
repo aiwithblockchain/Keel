@@ -125,8 +125,39 @@ test("a current installation record presets the onboarding checkbox", () => {
   );
 });
 
-test("the contract version is the bundled placeholder", () => {
-  assert.equal(TERMS_VERSION, 1);
+test("the contract version is the bundled report-simplification version", () => {
+  assert.equal(TERMS_VERSION, 2);
+});
+
+test("an installation that accepted v1 is gated after the v2 bump until it re-accepts", async () => {
+  // The bundled bump from v1 to v2 must re-prompt existing installs through
+  // the existing gate and leave the app usable once v2 is accepted.
+  const legacy = { currentVersion: TERMS_VERSION, acceptedVersion: 1 };
+  assert.equal(termsGateVisible(legacy), true);
+  assert.equal(termsAlreadyAccepted(legacy), false);
+
+  const current = {
+    currentVersion: TERMS_VERSION,
+    acceptedVersion: TERMS_VERSION,
+    acceptedAt: 1_700_000_000_000,
+  };
+  assert.equal(termsGateVisible(current), false);
+  assert.equal(termsAlreadyAccepted(current), true);
+
+  // The dev kernel mirrors the same accept path: v1 is rejected, v2 lands.
+  const { createDevCoreClient } = await import("../src/devCoreClient.ts");
+  const core = createDevCoreClient();
+  const before = await core.termsStatus();
+  assert.equal(before.currentVersion, 2);
+  assert.equal(before.acceptedVersion, undefined);
+  await assert.rejects(
+    core.termsAccept({ version: 1 }),
+    (failure) => (failure as { code?: string }).code === "INVALID_INPUT",
+  );
+  const after = await core.termsAccept({ version: TERMS_VERSION });
+  assert.equal(after.acceptedVersion, 2);
+  assert.equal(termsGateVisible(after), false);
+  assert.equal(termsAlreadyAccepted(after), true);
 });
 
 test("the onboarding checkbox drives the tested consent machine", () => {

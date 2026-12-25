@@ -4,7 +4,6 @@ import type {
   ReportCategory,
   ReportSubmitRequest,
   ReportSubmitResponse,
-  ReportTarget,
 } from "@keel/contracts";
 import { REPORT_CATEGORIES } from "@keel/contracts";
 
@@ -13,7 +12,6 @@ import type { Strings } from "./i18n.ts";
 import {
   formatReportTime,
   reportCategoryLabel,
-  reportMessageQuote,
   reportPeerTargetLabel,
 } from "./reportText.ts";
 import {
@@ -29,8 +27,8 @@ import type { VaultCoreClient } from "./types.ts";
 
 /**
  * Address-level report panel (Apple 1.2). Choosing a category submits; there
- * is no extra submit step, so the message path stays within three taps. The
- * plaintext opt-in only exists for a text message target, and defaults to off.
+ * is no extra submit step. Only the peer address and category travel with a
+ * report — no message content, message id, or evidence option exists.
  */
 export function ReportSheet({
   core,
@@ -38,9 +36,6 @@ export function ReportSheet({
   locale,
   address,
   peerNickname,
-  target,
-  messageSummary,
-  allowEvidence = false,
   demoSubmit,
   demoBlock,
   onBlocked,
@@ -54,11 +49,6 @@ export function ReportSheet({
   address: string;
   /** Peer nickname when known: the target row is `nickname · short address`. */
   peerNickname?: string;
-  target: ReportTarget;
-  /** Truncated-quote source for a message target (text or media summary). */
-  messageSummary?: string;
-  /** Media messages cannot carry plaintext, so the opt-in is hidden. */
-  allowEvidence?: boolean;
   /** Demo builds submit locally; the real core path is untouched. */
   demoSubmit?: (request: ReportSubmitRequest) => Promise<ReportSubmitResponse>;
   /** Demo builds block locally too, so the same sheet offers the opt-in. */
@@ -75,7 +65,6 @@ export function ReportSheet({
     message: string;
   } | null>(null);
   const [receipt, setReceipt] = useState<ReportSubmitResponse | null>(null);
-  const [includePlaintext, setIncludePlaintext] = useState(false);
   const [alsoBlock, setAlsoBlock] = useState(false);
   const [blockFailed, setBlockFailed] = useState(false);
   const [rateLimitUntilAt, setRateLimitUntilAt] = useState<number | null>(
@@ -151,13 +140,7 @@ export function ReportSheet({
     };
   }, [rateLimitUntilAt]);
 
-  // A message target only offers plaintext when the message is text; media
-  // messages are rejected by the kernel and never send includePlaintext.
-  const messageTarget = "messageId" in target && allowEvidence;
-  const messageIdTarget = "messageId" in target;
-  const targetLabel = messageIdTarget
-    ? reportMessageQuote(messageSummary, t.report.thisMessage)
-    : reportPeerTargetLabel(peerNickname, address);
+  const targetLabel = reportPeerTargetLabel(peerNickname, address);
 
   async function submit(category: ReportCategory) {
     if (submitting || rateLimitWaiting) {
@@ -172,9 +155,7 @@ export function ReportSheet({
     try {
       const outcome = await submitReportFlow({
         address,
-        target,
         category,
-        includePlaintext,
         alsoBlock,
         submit: (request) =>
           demoSubmit ? demoSubmit(request) : core.reportSubmit(request),
@@ -283,21 +264,6 @@ export function ReportSheet({
               {t.report.targetLine(targetLabel)}
             </p>
             <p className="hint report-lede">{t.report.lede}</p>
-
-            {messageTarget ? (
-              <button
-                className={`report-check${includePlaintext ? " on" : ""}`}
-                type="button"
-                aria-pressed={includePlaintext}
-                disabled={submitting || rateLimitWaiting}
-                onClick={() => setIncludePlaintext(!includePlaintext)}
-              >
-                <span className="box" aria-hidden="true">
-                  {includePlaintext ? "✓" : ""}
-                </span>
-                <span>{t.report.evidenceLabel}</span>
-              </button>
-            ) : null}
 
             <div className="report-categories" role="group" aria-label={t.report.title}>
               {REPORT_CATEGORIES.map((category) => (

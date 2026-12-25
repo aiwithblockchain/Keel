@@ -1232,12 +1232,8 @@ export function createDevCoreClient(): DevCoreClient {
       if (!REPORT_CATEGORIES.includes(request.category)) {
         throw invalidInput();
       }
-      if ("peer" in request.target) {
-        const peer = request.target.peer.trim().toLowerCase();
-        if (!/^kl1[a-z0-9]{10,}$/.test(peer)) {
-          throw invalidInput();
-        }
-      } else if (request.target.messageId.trim() === "") {
+      const peer = request.peer.trim().toLowerCase();
+      if (!/^kl1[a-z0-9]{10,}$/.test(peer)) {
         throw invalidInput();
       }
       return {

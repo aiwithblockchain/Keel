@@ -45,7 +45,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM deletion_jobs"),
-    env.DB.prepare("DELETE FROM report_access_log"),
     env.DB.prepare("DELETE FROM reports"),
     env.DB.prepare("DELETE FROM rate_counters"),
     env.DB.prepare("DELETE FROM media_objects"),

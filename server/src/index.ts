@@ -19,6 +19,7 @@ import type { AccessContext } from "./auth";
 import {
   AUTH_RECORD_RETENTION_MS,
   RATE_LIMIT_MINUTE_WINDOW_MS,
+  REPORT_CLEANUP_CRON,
   WS_HUB_NAME,
   wsIpRateLimit,
 } from "./config";
@@ -52,12 +53,8 @@ import {
   expiredRequestsReceiptsStatement,
   handleMessageStatus,
 } from "./receipts";
-import {
-  cleanupExpiredReports,
-  cleanupReportEvidenceOrphans,
-  handleReport,
-} from "./reports";
-import { cleanupExpiredEnforcement } from "./enforcement";
+import { handleReport } from "./reports";
+import { cleanupReportState } from "./enforcement";
 import {
   handleAcceptRequest,
   handleBlock,
@@ -388,7 +385,7 @@ export default {
    * - 已过 `expire_at` 的消息，按批删除（每批 500 行，单次最多 10 批）。
    */
   async scheduled(
-    _event: ScheduledController,
+    event: ScheduledController,
     env: Env,
     _ctx: ExecutionContext,
   ): Promise<void> {
@@ -469,14 +466,16 @@ export default {
     await cleanupExpiredMedia(env, now);
     await purgeMediaTombstones(env, now);
 
-    // 举报证据孤儿：R2 有对象但无 reports 行且超过 24h → 删除。
-    await cleanupReportEvidenceOrphans(env, now);
-
-    // 普通举报保留 180 天；CSAM 永久保留（profile-preset §三.3）。
-    await cleanupExpiredReports(env, now);
-
-    // 到期处置（throttle/block）随定时任务清理，避免表无限增长。
-    await cleanupExpiredEnforcement(env, now);
+    // 举报状态清理（单一每日入口）：仅每日 cron 触发，5 分钟任务不跑。
+    // 过期 muted 的 reports + enforcement 清零；旧 R2 `reports/` 证据对象分批删至空；
+    // banned 与未达阈值地址保留。失败只记日志，不影响后续账号删除/鉴权清理。
+    if (event.cron === REPORT_CLEANUP_CRON) {
+      try {
+        await cleanupReportState(env, now);
+      } catch (error) {
+        console.error("report state cleanup failed", error);
+      }
+    }
 
     // 账号删除任务：执行到期 pending、回收过期租约，并清理超过 30 天的 done/failed 回执（active 永不按龄清理）。
     await runAccountDeletionJobs(env, now);

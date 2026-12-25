@@ -12,7 +12,7 @@
 | `docs/design/block-unblock-hifi-20261224.html` | 高保真原型（单文件，无外部依赖） | `ca26cbb06cea3aa0794861bbbadb19d6c9cdfb71d31fa05e590fb60e31c144ae` |
 | `docs/design/block-unblock-hifi-20261224.md` | 本说明文档 | 写入后计算，见回报消息与 `/tmp/keel-block-unblock-hifi-evidence/sha256.txt`（说明文件自身 sha 无法内嵌于自身） |
 
-基线待同步：`docs/design/ui.md` 与 `docs/design/prototype.md` 仍保留旧时长等待与旧拉黑文案，随实现 / 文档批同步（由技术稿 §8 登记，本批不改）。
+基线同步：`docs/design/ui.md` 与 `docs/design/prototype.md` 的旧时长等待与旧拉黑文案已随 2026-12-25 举报简化文档批同步（见 HTML G1 legacy-note）。
 
 原型统计：
 - 16 个 390 × 844 手机画面（手机外框 408 px，屏内视口 390 × 844，左右各 1 px 边框）：A1–A3、B1–B3、C1–C4、D1–D2、E1、F1–F2、G1。
@@ -48,7 +48,7 @@
 | E1 | Requests 消息请求 | 拒绝并拉黑确认（新正文）→ 确认后 Toast；卡片折叠态「拉黑」入口打开 §F 同一拉黑确认 → Toast「已拉黑。双方的消息都无法送达。」；演示初始焦点 Cancel、Esc / Cancel 关闭回焦、Tab trap、提交中焦点留 Cancel | `requests.rejectTitle` / `rejectConfirm` / `cancel` / `rejectedToast`（不变）、`requests.rejectBody`（改）、`blocked.blockConfirmTitle` / `Hide` / `Push` / `Send` / `Undo`、`blocked.block` / `blocking`、`blocked.blockedToast`（改，必改） | 交互 |
 | F1 | CH-02 聊天拉黑确认弹层 | 底部弹层：标题 + 四条说明 +「拉黑 / 取消」；视觉顺序 primary 在前、secondary 在后，默认焦点 Cancel；举报页「同时拉黑」复用同一确认 | `blocked.blockConfirmTitle` / `Hide` / `Push`（不变）、`blocked.blockConfirmSend` / `Undo`（改）、`blocked.block` / `blocking` / `cancel`（不变） | 静态视觉 + 共用焦点契约 |
 | F2 | 会话列表（拉黑成功后） | 会话从列表隐藏、历史保留（effective blocked 期间不显示对方入站气泡；解除后完整双向历史恢复）；列表底部 Toast「已拉黑。双方的消息都无法送达。」 | `blocked.blockedToast`（改，必改）、`tabs.chats` / `settings`（不变） | 静态 |
-| G1 | Settings → 社区准则与举报 / Onboarding 社区准则 | 英文两处（约 1177 / 1801）与中文两处（约 2236 / 2834），共四处统一替换为双向拒发 + 立即恢复口径；高亮新句，其他条款不动 | `onboarding.docs.community.blocks[0]`（en 1177 / zh 2236）、`settings.docs.communityReporting.blocks[0]`（en 1801 / zh 2834）（改，×4） | 静态 |
+| G1 | Settings → 社区准则与举报 / Onboarding 社区准则 | 英文两处与中文两处，共四处统一替换为举报简化新段落（地址级举报、仅记录分类、自动禁言/封禁、双向拒发 + 立即恢复）；高亮举报简化批替换的新句，其他条款不动 | `onboarding.docs.community.blocks[0]`（en×2 / zh×2 之一）、`settings.docs.communityReporting.blocks[0]`（另两处）（改，×4） | 静态 |
 | H | 文案总表 | 旧值 → 新值；新增 / 修改 / 删除 / 不变分类；法律四处逐行列出 key 与行号 | 全部 key（见 §5–§7） | 表格 |
 
 ## 4. 视觉与无障碍规范
@@ -104,8 +104,8 @@
 | `blocked.blockConfirmUndo`（改） | 之后可在设置中解除拉黑；解除立即生效。 | You can unblock later in Settings. Unblocking takes effect immediately. | E1、F1 |
 | `blocked.blockedToast`（改，必改） | 已拉黑。双方的消息都无法送达。 | Blocked. Neither of you can message the other. | E1、F2 |
 | `requests.rejectBody`（改） | 对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。 | They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away. | E1 |
-| 社区条款段落（改，zh ×2；全批 ×4）· zh-Hans | 拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信，未被接受的对方可以立即重新发送请求。 | —（接在既有中文段末） | G1；onboarding 2236、settings 2834 |
-| 社区条款段落（改，en ×2；全批 ×4）· en | —（接在既有英文段末） | Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away. | G1；onboarding 1177、settings 1801 |
+| 社区条款段落（改，zh ×2；全批 ×4；2026-12-25 举报简化覆盖）· zh-Hans | 禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，在会话菜单中选择「举报」；消息请求卡片也提供「举报」。选择分类即提交。举报作用于发送方地址，仅记录分类信息（不含消息内容）。Keel 可能根据举报在中继侧自动禁言或永久封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。 | — | G1；onboarding 2229、settings 2824（`i18n.ts:2229/2824`） |
+| 社区条款段落（改，en ×2；全批 ×4；2026-12-25 举报简化覆盖）· en | — | No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat and choose Report in the conversation menu, or use Report on a message request, then choose a category. Reports act on the sender's address and record only the category, not message content. Keel may automatically mute or permanently ban a reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away. | G1；onboarding 1173、settings 1794（`i18n.ts:1173/1794`） |
 
 删除项：旧动态时长解除 Toast key 及其类型与调用（旧值见 §7）；不再有任何按时间递减的 Toast 形态。
 
@@ -151,12 +151,12 @@
 | `blocked.blockConfirmUndo` | 之后可以在设置中解除拉黑。 / You can unblock later in Settings. | 之后可在设置中解除拉黑；解除立即生效。 / You can unblock later in Settings. Unblocking takes effect immediately. | 修改 |
 | `blocked.blockedToast` | 已拉黑。对方无法再联系你。 / Blocked. They can’t message you. | 已拉黑。双方的消息都无法送达。 / Blocked. Neither of you can message the other. | 修改（必改） |
 | `requests.rejectBody` | 对方将无法再给你发消息。你可以在设置中解除拉黑；24 小时后对方可以再次发送请求。<br>They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours. | 对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。 / They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away. | 修改 |
-| `onboarding.docs.community.blocks[0]` · en · `i18n.ts:1177` | Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours. | 完整新段落见 §5 / §G；仅替换该结尾句，其他条款不动。 | 修改 |
-| `settings.docs.communityReporting.blocks[0]` · en · `i18n.ts:1801` | Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours. | 完整新段落见 §5 / §G；仅替换该结尾句，其他条款不动。 | 修改 |
-| `onboarding.docs.community.blocks[0]` · zh-Hans · `i18n.ts:2236` | 拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。 | 完整新段落见 §5 / §G；仅替换该结尾句，其他条款不动。 | 修改 |
-| `settings.docs.communityReporting.blocks[0]` · zh-Hans · `i18n.ts:2834` | 拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。 | 完整新段落见 §5 / §G；仅替换该结尾句，其他条款不动。 | 修改 |
+| `onboarding.docs.community.blocks[0]` · en · `i18n.ts:1173`（en · Onboarding） | Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours. | 完整新段落见 §5 / §G 与 `docs/design/report-simplification-copy-20261225.md` §2；阶段 3 已落盘。 | 修改 |
+| `settings.docs.communityReporting.blocks[0]` · en · `i18n.ts:1794`（en · Settings） | Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours. | 完整新段落见 §5 / §G 与 `docs/design/report-simplification-copy-20261225.md` §2；阶段 3 已落盘。 | 修改 |
+| `onboarding.docs.community.blocks[0]` · zh-Hans · `i18n.ts:2229`（zh-Hans · Onboarding） | 拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。 | 完整新段落见 §5 / §G 与 `docs/design/report-simplification-copy-20261225.md` §2；阶段 3 已落盘。 | 修改 |
+| `settings.docs.communityReporting.blocks[0]` · zh-Hans · `i18n.ts:2824`（zh-Hans · Settings） | 拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。 | 完整新段落见 §5 / §G 与 `docs/design/report-simplification-copy-20261225.md` §2；阶段 3 已落盘。 | 修改 |
 
-`i18n.ts` 现行文案中的旧时长等待句均已列入上表：`blocked.note`、`blocked.unblocked`、`blocked.unblockedHours`、`requests.rejectBody`，以及社区准则 en ×2 / zh ×2（共四处：1177 / 1801 / 2236 / 2834）。`docs/design/ui.md` 与 `docs/design/prototype.md` 的旧句属于 §1 / §10 登记的基线待同步项，不在本批原型与说明的替换范围内。
+`i18n.ts` 现行文案中的旧时长等待句均已列入上表：`blocked.note`、`blocked.unblocked`、`blocked.unblockedHours`、`requests.rejectBody`，以及社区准则 en ×2 / zh ×2（共四处）。`docs/design/ui.md` 与 `docs/design/prototype.md` 的旧句已随举报简化文档批同步。
 
 ## 8. 交互路径（原型实机演示）
 
@@ -250,13 +250,13 @@ v4 变更说明：本次仅修订 B1 异常保护态说明文案（HTML 第 1030
 4. **`blocked.blockedToast` 必改**：统一为「已拉黑。双方的消息都无法送达。 / Blocked. Neither of you can message the other.」；删除旧单向句与所有备选，旧备选由技术稿 / UI Brief 所有方同步删除。
 5. **B3 旧 `rejected` 会话的 composer 状态**：`rejected` 仅表示上一请求未送达，必须从 composer 锁定条件移除；锁定条件仅为 effective `blocked`（本人拉黑）与未过期 `requested`，`requested` 过期判断保持现有口径。同步核对内核 `mark_request_if_new` 允许 `None|Rejected` 在首条成功后置 requested（技术方案 §6.5），避免 UI 解锁而内核仍拦截。
 6. **B2 / C3 方向判定**：`ownBlocked` 必须来自离线可读的 `block_list({localOnly:true})` / `local_blocks` 或据此更新的缓存，NewChat 同样适用，不得只依赖联网 block 列表。无本地事实或读取失败时回退通用 `chat.blockedSend` / `newChat.blocked`；读取失败保留已有状态、不清空为「未拉黑」，也不阻止发送。确认本地 block 事实在解除 / 多端同步后及时校准。
-7. **法律措辞与四处同步**：G 段新文案按清单落稿，最终由 david / Vera 评审确认；如评审修改，英文两处（onboarding 1177、settings 1801）与中文两处（onboarding 2236、settings 2834）共四处必须同步替换。
+7. **法律措辞与四处同步**：G 段新文案按清单落稿，最终由 david / Vera 评审确认；如评审修改，英文两处（onboarding 1173、settings 1794）与中文两处（onboarding 2229、settings 2824）共四处必须同步替换。
 8. **A2 / A3 媒体与持久化关联**：媒体上传完成后，适配器通过 `onUploaded({uploadId, mediaId})` 或 typed error 把 mediaId 交回队列；即使随后 `message_send` 返回 BLOCKED，也必须保存 uploadId / mediaId 并关联内核失败行，只保留一个失败气泡与一条 alert，避免双气泡 / 重复上传。解除后优先复用 rowId / mediaId；无 rowId 时以同一 uploadId 命中内核缓存。服务端已入 R2 的孤儿对象由生命周期清理（技术方案 §9），UI 不提示内部细节。
 9. **重试结果与 alert 纯函数**：`RetryResult = { ok, errorCode, waiting }` 不得退回 bool；`VAULT_LOCKED` 为 waiting + soft-lock，不显示失败；BLOCKED 必须原样透传，不得降级 `SEND_FAILED`。`blockedSendNotice` 需覆盖最新动作错误优先（新非 blocked 附件 / 通用错误暂停旧 blocked alert、同一时刻一个 assertive 区域、错误消失后重算）与会话被删除后的清除；`outboxBubbleModel`、NewChat 结果 helper 按技术稿 §7.4 抽纯函数做 node 行为测试；源码 / 文案扫描不能替代交互验证。
 10. **NewChat BLOCKED 优先与列表保留（Rhea I2 方案 A）**：`catch (failure)` 先判 `code === 'BLOCKED'` 并显示专属错误、清 busy、停在本页，不得进入 `messageList` persisted 探测；只有非 blocked 的 failed / expired 业务响应保留旧探测；步骤 1 `describeLookup` 不加 BLOCKED 分支。「不跳转」只指发送当下留在步骤 2，不是列表不可见：`conversation_list` 按现有有出站消息 peer 候选规则保留该失败出站行为「可重试的未送达请求会话」，行内仅短 `chat.failed`「未送达 / Not delivered」，不显示 accepted / 待接受 / 请求已发送，不新增长句 key；重进后短「未送达」气泡 + A 组 `blockedSendNotice` alert，可重试复用同一 failed 行，解除后进入 pending；本人拉黑由 `local_blocks` 隐藏，删除走既有本地删除。详见 C4 与 HTML C 区 spec card。
 11. **弹窗焦点契约锁定**：E1 已演示初始 Cancel、Esc / Cancel 回焦、基本 Tab trap 与提交中焦点留 Cancel；系统返回与失败弹窗内 `role="alert"` 分支未在静态原型完整模拟。实现必须复用 `useDialogFocus`，不得为每个弹窗另写一套焦点逻辑。
 12. **实现落点与真实设备验收**：本稿只定义视觉 / 文案 / 交互；`packages/ui/src/i18n.ts`、`ChatScreen.tsx`、`NewChatScreen.tsx`、`BlockedAccounts.tsx`、`RequestsScreen.tsx`、`AppTabs.tsx` 等实现与测试由后续评审通过的实现任务处理，本稿未改任何源码。真实 390 宽应用视口、IME、安全区、Android 48dp、正确 role / aria 关联与焦点管理、刷新 / 切换会话与真实 WebView 焦点留实现后的浏览器与设备验收。**读屏专项（含 TalkBack / VoiceOver 朗读）不作为本批验收项**，沿用现行不做专项口径，除非主 PM 另行批准。
-13. **基线待同步（P1-2）**：`docs/design/ui.md`（既有焦点契约与旧拉黑文案）与 `docs/design/prototype.md`（旧时长等待 / 旧拉黑文案）随实现 / 文档批同步，由技术稿 §8 登记；本批按写域不改这两个文件。
+13. **基线同步（P1-2，已完成）**：`docs/design/ui.md` 与 `docs/design/prototype.md` 的旧时长等待 / 旧拉黑文案已随 2026-12-25 举报简化文档批同步；本稿写作时按写域未改这两个文件，现状见 HTML G1 legacy-note。
 14. **本人拉黑可见性（Rhea I3）与未决保护项**：沿用内核 effective blocked 可读性：本人拉黑 / 过期 own-block 页面只可能看到本人出站内容，不渲染任何对方入站气泡，未读与摘要预览暂不可读；解除并确认后完整双向历史（含入站气泡与未读）恢复。B1/B2 已按此修订，未新增任何文案 key；`block_cleanup_pending` 未解决时失败关闭，保护项仍留在已拉黑列表并可重试，不提前恢复或宣称已解除。
 
 ## 11. 改动声明

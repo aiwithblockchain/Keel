@@ -4,6 +4,10 @@
 
 > **2026-12-22 对话列表左滑操作（覆盖本文旧「行只点击进入、不做滑动/长按」条款）**：CH-00 会话行支持左滑四动作（置顶/取消置顶、未读/已读、折叠/取消折叠、删除）与长按/右键/Shift+F10 底部动作面板；左滑/全滑永不直接删除，删除必须点删除动作后在确认弹层确认（默认焦点取消）；Pending/Request expired 行不支持；分组为置顶组→普通组→底部已折叠组；折叠非拉黑，不提供关系级忽略；删除清本机消息/媒体/接收副本/草稿/outbox 与 pin/fold/marked_unread，保留 accepted 关系与联系人资料，不通知对方不删服务端，删除后本机不再显示该好友入口直到对方新消息或用其地址重新发起（仅降噪用折叠）；离线可执行本地动作。完整规格见 [chats-swipe-actions-ux-20261222.md](chats-swipe-actions-ux-20261222.md) 与 [chats-swipe-actions-hifi-20261222.html](chats-swipe-actions-hifi-20261222.html)。本文原型文件已删除，仅保留历史流转记录并同步交互口径。
 >
+> **2026-12-25 举报简化（覆盖本文旧三入口 / 消息级举报 / 证据与明文口径）**：举报仅保留地址级两处应用内入口——会话标题 `⋯` 菜单 `Report conversation`（CH-08）与消息请求卡 `Report`（CH-01，普通/过滤态）；消息长按菜单 CH-05 仅保留 `Copy`，不再有 `Report`、引文或 `Attach this message as evidence`；媒体查看器无举报动作。ReportSheet 目标行固定 `昵称 · 短地址` / 短地址，4 分类（`spam` / `harassment` / `csam` / `other`）选择即提交、`Also block this person` 保留，无证据/明文/消息目标/`INVALID_INPUT` 回退；新 `report.lede` / `report.receiptNote` / `report.errorInvalid` / `report.blockFailedNote`（不承诺本页重试）。服务端：不同举报人去重累计 3 人禁言 24h、禁言期内 5 人永久封禁，到期惰性清零 + 每日 cron；禁言/封禁对外统一通用限流，不新增 UI/文案，不预禁 composer；契约 v15（`{ peer, category }`）、`TERMS_VERSION` 1→2、条款/隐私生效日期 2026-12-25。完整规格见 [report-simplification-hifi-20261225.md](report-simplification-hifi-20261225.md) / [.html](report-simplification-hifi-20261225.html) 与 [report-simplification-copy-20261225.md](report-simplification-copy-20261225.md)；旧 `prototype/index.html` 已于 2026-12-20 删除，不重建。
+>
+> **2026-12-25 消息正文地址与链接（设计草案，新增；仅 Keel 完整地址与显式 http(s) 链接）**：消息正文与媒体 caption（收发双向）统一渲染行内 token：完整 `kl1…` 64 字符地址（`core.addressValidate` 异步校验，失败/缺命令/异常 fail-closed 纯文本；候选后紧跟 `[A-Za-z0-9_./:@?&=+~%\\-]` 或另一个 `.` 拒绝，单个 `.` 仅后接结束/空白/普通句末标点时允许）与显式 `http://`/`https://` 链接（`new URL()` 校验，拒绝空白/控制字符/无 host/userinfo，剔除尾部标点；候选在首个空白/控制字符/结束处终止，`<` `>` 反引号与 CJK/全角标点/全角引号中止候选，ASCII 单/双引号不作中间终止仅尾部剔除、内部保留并归一化；不识别裸域名/`www.`）。单击先弹底部确认面板：地址显示完整地址 + `Send message` / `Copy address` + `Cancel`（本人地址只给 Copy + 本人提示；本地只读源 `core.conversationList()` + `core.blockList({localOnly:true})`：当前/已有可见会话或本地拉黑命中直接打开既有会话，由既有 `blockedNotice` 处理；`hidden_at` 本地隐藏会话与入站 pending 无本地只读列表接口，按未知地址进 CH-03 预填并列为已知遗留/后续项；预填完整地址，用户自行 Continue 校验并 Send request，不自动 lookup/发送/加联系人；拉黑沿用 `newChat.blocked`/`blockedOwn`）；链接显示完整 host + 完整 URL（IDN punycode）+ `Open` / `Copy link` + `Cancel`，Open 只调用 `core.openExternal`，失败保留 Copy 兜底，禁止 `<a href>`/`window.open`/WebView 导航，不记日志/埋点。长按 450ms 仍只出 CH-05 Copy 菜单并保持 `pressSuppressed` 单击抑制；消息气泡仍不可选；不改内核/契约/壳/IPC/站点文案；手机号、邮箱、邀请/深链、其他链地址/哈希、验证码、日期时间本期不做。状态：Vera 复评 PASS；Rhea 返修复评 PASS（2026-12-25；报告 sha256 bb59cdc0…；保留非阻塞遗留：入站 pending/hidden_at 按未知地址进 New chat 预填、组件运行时测试缺口后续任务）；全量共享 UI 测试 1684/1684 pass、typecheck 0、diff-check 0。完整规格见 [message-links-hifi-20261225.md](message-links-hifi-20261225.md) / [.html](message-links-hifi-20261225.html) 与 [message-links-copy-20261225.md](message-links-copy-20261225.md)。
+>
 > **2026-12-24 拉黑/解除拉黑 v4 设计同步（覆盖本文旧 24 小时冷却与旧拉黑文案）**：取消全部 24 小时冷却/`cooldownUntil`/`unblockedHours`；拉黑即时生效、拉黑期间双向发送均被服务端拒绝（`403 blocked` / `BLOCKED`）；被拉黑方气泡只保留短「未送达 + 重试」，完整句 `chat.blockedSend`「你已经被拉黑，消息无法送达。」在 composer 上方 `role="alert"`（本机同时拉黑用 `chat.blockedSendOwn`）；新建会话步骤 2 点「发送请求」命中拉黑就地显示 `newChat.blocked` / `newChat.blockedOwn`，不跳转；拉黑方提示 `chat.blockedNotice`「你已拉黑对方。解除拉黑后可立即恢复发送。」+ 占位 `chat.blockedPlaceholder`「已拉黑 · 无法发送」，本人拉黑期间只显示本人出站内容、解除并确认后恢复完整双向历史；解除立即生效（已接受直接恢复、未接受可立即重新发起），Toast `blocked.unblocked`「已解除拉黑，立即生效。」；确认框 `blocked.blockConfirmSend`/`Undo` 与成功 Toast `blocked.blockedToast`「已拉黑。双方的消息都无法送达。」为双向即时句；`blocked.note` 在已拉黑账号列表底部单次展示（ready/empty 显示，loading/error 不显示）；拒绝确认 `requests.rejectBody` 改为拒绝即拉黑、解除后可立即重新发起请求；未决保护项在完整同步+DELETE 成功前保留在列表可重试、失败关闭。完整规格与画面以 [block-unblock-ui-brief-20261224.md](block-unblock-ui-brief-20261224.md)、[block-unblock-hifi-20261224.md](block-unblock-hifi-20261224.md) / [.html](block-unblock-hifi-20261224.html) 及 [ui.md](ui.md) 文首 2026-12-24 条为准。
 
 > **2026-12-20 权限中心高保真与术语更新（2026-12-22 定稿覆盖）**：Settings 根页移除独立 `Notifications / 通知` 行与子页；`App permissions / 应用权限` 为唯一权限中心。**2026-12-22 最终口径**：删除相册行，新增无状态「网络 / Network」纯跳转行（位于新消息通知之后、录音与麦克风之前；右侧「前往设置 / Open Settings」+ chevron，点击 `openAppSettings("app")`）；所有权限行统一二态「已开启 / 未开启」（Face ID 二态 + 管理）；**统一检查无任何自定义权限列表页**（probe1 成功→系统通知权限弹窗(D31)→结束；失败→直接系统通知权限弹窗(D31)→probe2；成功→结束；仍失败→「开启网络访问」界面→结束；麦克风/相机/相册只在真正使用时弹系统授权）；统一检查流程在创建/导入成功首次进入空聊天列表后执行；详见 [`permission-redesign-ui-20261222.md`](permission-redesign-ui-20261222.md)、[`permission-redesign-20261222.md`](permission-redesign-20261222.md) 与 [`permissions-hifi-20261220.html`](permissions-hifi-20261220.html)。
@@ -42,13 +46,13 @@
 | OB-05 | Done | 地址 + 必填昵称 | OB-04 | Start → CH-00（Back → OB-04） | 昵称 1–24 字符、有效前 Start 不可用；头像不问；不显示二维码与语言/生物识别提示 |
 | CH-00 | Chats | 已接受会话列表 + 消息请求入口；页头 Lock now + New chat 主操作 | 首启完成；底部 Chats tab；解锁后回到原页 | 会话 → CH-02；请求入口 → CH-01；页头 New chat / 空态 New chat → CH-03；空态 Share your address → ST-01 | ready / empty / loading / checking / error / offline；未读、发送方 Pending、请求待处理；空态含 Share your address |
 | CH-01 | Message requests | 处理陌生请求 | CH-00 请求入口 | Accept → CH-02；Report → CH-04；Reject → 拉黑 | 空 / 列表 / 过滤折叠 / 提交中 / 加载 / 错误 / 离线（动作禁用）；Reject 确认初始焦点 Cancel，成功显示 Toast `Rejected and blocked` |
-| CH-02 | Chat | 一对一对话（Chat Quiet Dock） | CH-00 / CH-01 / CH-03 / CH-12 | 返回 CH-00；`⋯` → CH-08；长按消息 → CH-05；举报 → CH-04；附件 → CH-09 / CH-09a / CH-10；图片 → CH-11 | 正常 / 请求待接受 / 已拉黑（Blocked chat）/ 离线 / 未送达 / 会员限制 / 媒体发送中（`Sending N%` + Cancel）、失败重试 / 语音录音与取消态、加载、播放中/暂停/失败 / 权限拒绝与恢复 |
+| CH-02 | Chat | 一对一对话（Chat Quiet Dock）；正文与媒体 caption 中完整地址/显式 http(s) 链接为行内 token，单击开确认面板（§4.13） | CH-00 / CH-01 / CH-03 / CH-12 / CH-03 地址预填 | 返回 CH-00；`⋯` → CH-08（含 Report conversation）；长按消息 → CH-05（仅 Copy）；行内地址/链接单击 → 确认面板（Send message / Copy address 或 Open / Copy link）；附件 → CH-09 / CH-09a / CH-10；图片 → CH-11 | 正常 / 请求待接受 / 已拉黑（Blocked chat）/ 离线 / 未送达 / 会员限制 / 媒体发送中（`Sending N%` + Cancel）、失败重试 / 语音录音与取消态、加载、播放中/暂停/失败 / 权限拒绝与恢复 / 地址校验中或失败（纯文本） |
 | CH-02a | Unknown message row | 入站未知内层类型时提示升级（行内状态，非独立页面） | CH-02 消息列表 | 无独立出口 | 未知内层类型（S6.5）；不可点、不可复制、不计未读 |
-| CH-03 | New chat | 两步向导：Step 1 Find address（地址 + 并排 Paste / Scan QR + Continue + 分享替代块）→ Step 2 Send message（短地址收件人摘要 + Change + First message + Send request）；作为 Chats 全屏子页 | CH-00 页头 New chat 主操作；CH-00 空态 New chat | 返回 → 上一级（Step 2 → Step 1；Step 1 → CH-00）；Continue → Step 2；Send request → CH-02（请求待接受）；Share your address → ST-01 | 空 / 校验中 / 地址校验错误 / 空地址 / 空消息 / 首条消息超限 / 发送中；隐藏底部 tab |
-| CH-04 | Report sheet | Quiet Dock 底部面板：目标行（消息截断引文 / `昵称 · 短地址`）、说明、证据勾选（仅消息）、分类 2×2 选择即提交、`Also block this person` | CH-01、CH-02、CH-05、CH-08 | 选择分类 → 同层替换 CH-07；关闭（非提交中）→ 原页 | 默认不附明文 / 已勾选附明文 / 提交中（`Sending report…`，分类、证据勾选、Also block 禁用，Close 禁用且 Escape/系统返回不关闭）/ 限流（`RATE_LIMITED` 提示 + `m:ss` 倒计时，期间禁用分类/证据/Also block、不显示重试提示）/ 失败（`--danger` `role="alert"`，可重选分类重试） |
-| CH-05 | Message menu | 消息级操作（Quiet Dock 底部面板，标题 `Message`） | 长按 / 右键 / 键盘消息 | Report → CH-04（仅收到的消息）；Copy → 关闭并复制；关闭 → CH-02 | `Copy`（空文本/媒体禁用）+ `Report`（仅 incoming）；无 Reply |
+| CH-03 | New chat | 两步向导：Step 1 Find address（地址 + 并排 Paste / Scan QR + Continue + 分享替代块）→ Step 2 Send message（短地址收件人摘要 + Change + First message + Send request）；作为 Chats 全屏子页；可由消息内地址确认面板 `Send message` 预填完整地址进入（停在 Step 1，不自动 lookup/send） | CH-00 页头 New chat 主操作；CH-00 空态 New chat；CH-02 地址确认面板 `Send message` | 返回 → 上一级（Step 2 → Step 1；Step 1 → CH-00）；Continue → Step 2；Send request → CH-02（请求待接受）；Share your address → ST-01 | 空 / 校验中 / 地址校验错误 / 空地址 / 空消息 / 首条消息超限 / 发送中 / 预填地址（一次性）；隐藏底部 tab |
+| CH-04 | Report sheet | Quiet Dock 底部面板：目标行固定 `昵称 · 短地址`（无昵称仅短地址）、`report.lede` 说明、分类 2×2 选择即提交、`Also block this person`；无证据勾选/消息引文/明文 | CH-01、CH-08 | 选择分类 → 同层替换 CH-07；关闭（非提交中）→ 原页 | 提交中（`Sending report…`，分类、Also block、Close 禁用，Escape/系统返回不关闭）/ 限流（`RATE_LIMITED` 提示 + `m:ss` 倒计时，期间禁用分类/Also block、不显示重试提示）/ 失败（`--danger` `role="alert"`，`report.errorInvalid` 为新短句，可重选分类重试） |
+| CH-05 | Message menu | 消息级操作（Quiet Dock 底部面板，标题 `Message`） | 长按 / 右键 / 键盘消息 | Copy → 关闭并复制；关闭 → CH-02 | 仅 `Copy`（空文本/媒体禁用）；**无 Report、无 Reply**（2026-12-25 举报简化移除消息级举报） |
 | CH-06 | Block confirm | 确认拉黑（标题 `Block this person?`，四句后果，`Block` / `Cancel`，默认焦点 Cancel） | CH-08 会话菜单 | Block → 拉黑并回 CH-00；Cancel → CH-02 | 确认 / 取消 / 提交中 `Blocking…` / 失败就地 `role="alert"` |
-| CH-07 | Report receipt | 顶栏 `Report received` + ghost `Close`；卡片两行 `dock-row`：`Report ID` / `Received at`（标签左、值右）+ 说明 + 主按钮 `Done`（C-4 实现与原型对齐，同层替换 Report 面板） | CH-04 提交成功 | `Done` / Close → 原页（Chat 内举报同时 Also block 成功或举报期间 peer 已拉黑时，关闭回执退出当前会话页（返回 Chats 列表或请求页）） | 成功；同时拉黑失败显示 `--danger` 提示但保留回执（不伪装失败或成功） |
+| CH-07 | Report receipt | 顶栏 `Report received` + ghost `Close`；卡片两行 `dock-row`：`Report ID` / `Received at`（标签左、值右）+ `report.receiptNote` 说明 + 主按钮 `Done`（C-4 实现与原型对齐，同层替换 Report 面板） | CH-04 提交成功 | `Done` / Close → 原页（Chat 内举报同时 Also block 成功或举报期间 peer 已拉黑时，关闭回执退出当前会话页（返回 Chats 列表或请求页）） | 成功；同时拉黑失败显示 `--danger` `role="status"` 提示（仅陈述失败，无本页重试控件）但保留回执 |
 | CH-08 | Conversation menu | 会话级 Quiet Dock 菜单：身份卡（头像 + 昵称 + 短地址）、`View contact`、`Copy address`、`Report conversation`、`Block` / 已拉黑态 `Unblock`（2026-12-17 入口迁移后**不含** `Disappearing messages`） | CH-02 顶部 ⋯ | View contact → CH-12；Copy address → toast `Address copied.`；Report → CH-04；Block → CH-06；Unblock → toast 后留在/返回；关闭 → CH-02 | 正常 / 已拉黑（显示 Unblock）/ 操作失败 |
 | CH-09 | Attach photo sheet | Quiet Dock 底部面板：`Photo library`（副标题 `JPEG, PNG or WebP`；系统照片选择器直接打开，无相册权限/不弹系统权限）与 `Take a photo`（副标题 `Camera`，使用中检查相机权限）；隐私与 10 MB / ≤9 / 7 天说明 | CH-02 ＋ | 相册（已允许）→ CH-09a；拍照（已允许）→ CH-10；权限流程 → CH-14；关闭 → CH-02 | 正常 / 权限拒绝或受限副标题 / 会员禁用态（虚线边 + Brass 点） |
 | CH-09a | Choose photos | 多选图片（最多 9 张）；不合法文件（>10 MB / 非 JPEG·PNG·WebP）与超 9 张就地 `role="alert"` 报错、不选中 | CH-09 Photo library（系统照片选择器，无相册权限） | 选 1 张 → `Preview photo` → CH-10；选 2–9 张 → `Add N photos to send` 直接入队并回 CH-02（toast `N photos added to send queue`）；关闭 → CH-02 | 多选选中（✓ + `aria-pressed`）/ 不合法或超 9 提示 / 空选择禁用 |
@@ -93,9 +97,9 @@
 | voice recording | 按住麦克风 | rec-panel：Signal 圆点脉冲 + 时长 + `Release to send` / `Slide up to cancel · 1:00 max` + Cancel 按钮 + 2px 进度条；最长 1:00 | 松手发送、上滑取消、点 Cancel 取消 | 同时输入文字 |
 | voice recording cancel | 按住上移 ≥60px 进入取消态 | rec-panel 取消态：边框/主行/进度条 `--danger`，圆点不闪，主行 `Release to cancel`（无次行） | 松手丢弃、点 Cancel 丢弃 | 发送 |
 | blocked chat | 会话已拉黑（演示态） | 本人拉黑：notice `You blocked this person. Unblock to send messages again immediately.` /「你已拉黑对方。解除拉黑后可立即恢复发送。」；composer 禁用、placeholder `Blocked · Sending unavailable` /「已拉黑 · 无法发送」、发送灰态；本人拉黑期间只显示本人出站内容、不显示对方入站气泡，解除并确认后完整双向历史恢复。被拉黑方：composer 可用、气泡短「未送达 + 重试」，完整句 `You’ve been blocked. This message couldn’t be delivered.`（本机同时拉黑用 `chat.blockedSendOwn`）在 composer 上方 alert；不显示解除拉黑 | 返回、`⋯` 菜单 Unblock、举报、被拉黑方发送 | 拉黑方发送文字/媒体、录音；被拉黑方不显示解除入口 |
-| report submitting | 已选分类提交中 | `Sending report…`（`role="status"`）；分类按钮、证据勾选、Also block、Close 禁用；Escape/系统返回被锁定 | 等待（不关闭、不重复提交） | 重复提交、修改勾选、关闭/返回 |
-| report rate limited | 举报被限流 `RATE_LIMITED` | 显示限流提示 `Too many reports. Wait before trying again.` 与 `You can try again in m:ss.`（zh 对应中文）倒计时；分类、证据勾选、Also block 禁用；不显示 `Choose a category to try again.` 重试提示 | 等待倒计时结束、关闭面板（限流态 Close 仍可用，仅提交中锁关闭） | 倒计时期间提交、修改勾选、显示重试提示 |
-| report block failed | 举报成功但 Also block 失败 | 仍显示 Report received 回执 + `--danger` 提示 `The report was submitted, but blocking failed. You can try blocking again from this screen.`（入口无关，不指向会话菜单） | 关闭回执 | 把整份举报显示为失败、隐藏回执、指向不存在的会话菜单入口 |
+| report submitting | 已选分类提交中 | `Sending report…`（`role="status"`）；分类按钮、Also block、Close 禁用；Escape/系统返回被锁定 | 等待（不关闭、不重复提交） | 重复提交、修改勾选、关闭/返回 |
+| report rate limited | 举报被限流 `RATE_LIMITED` | 显示限流提示 `Too many reports. Wait before trying again.` 与 `You can try again in m:ss.`（zh 对应中文）倒计时；分类、Also block 禁用；不显示 `Choose a category to try again.` 重试提示 | 等待倒计时结束、关闭面板（限流态 Close 仍可用，仅提交中锁关闭） | 倒计时期间提交、修改勾选、显示重试提示 |
+| report block failed | 举报成功但 Also block 失败 | 仍显示 Report received 回执 + `--danger` `role="status"` 提示 `The report was submitted, but blocking failed.` /「举报已提交，但拉黑失败。」（仅陈述失败，不承诺本页重试，不指向会话菜单） | 关闭回执（Done） | 把整份举报显示为失败、隐藏回执、承诺不存在的重试入口 |
 | permission undetermined | 从未询问或可再次请求 | 首次操作直接弹系统权限框（原型带 `System prompt · demo` 徽标）；无 App 前置说明 | Allow / Don’t Allow | 自绘前置权限框、直接进入操作 |
 | permission allowed | 系统已授权 | 权限页 “Allowed”；操作继续 | 使用相机/麦克风/通知（相册走系统选择器，不请求权限） | — |
 | permission denied | 用户拒绝 | 权限页 “Denied”；操作入口说明 + 系统路径 + Open Settings | 去设置、关闭 | 重复弹框、进入操作、伪装已允许 |
@@ -183,7 +187,7 @@ flowchart TD
 - 地址在 `Continue` / 地址框 Enter 时做精确查询（`directoryLookup`）：`!exists` → notFound，`INVALID_INPUT` → invalidAddress，`NETWORK` → networkError，其余 → checkFailed；Scan 回填只填入地址并留在 Step 1，不自动前进；不接受“自动读取剪贴板”。
 - Send request 成功后直接打开该会话 CH-02（请求待接受）：显示 “Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.”；输入区禁用，不额外弹窗；返回 Chats 后该行带 `Pending` 徽标（Signal 青绿状态色），不提供取消请求（**2026-12-07 已确认**）。
 - 对方接受后不要求发送方再确认；请求消息进入会话，输入区与媒体入口恢复。
-- 地址分享严格口径：全应用只有账号页展示完整地址（首启 Done 既有例外不改）；Chats 空态与 New chat 的 `Share your address` 只跳转到账号页现有 Copy / Show QR 入口，不复制地址到空态/New，不新增完整地址展示面，不在 New 页放新 Show QR 弹层；从空态进入账号页返回 Chats 空态，从 New chat 进入返回 New chat（Step 1）并保留草稿。
+- 地址分享严格口径（2026-12-25 消息链接例外）：全应用只有账号页、首启 Done（既有例外）、联系人页地址卡（对方地址）及消息链接相关表面（消息正文/媒体 caption 完整地址 token、地址确认面板、New chat 预填地址框）展示完整地址；Chats 空态与 New chat 的 `Share your address` 只跳转到账号页现有 Copy / Show QR 入口，不复制地址到空态/New，不新增其他完整地址展示面，不在 New 页放新 Show QR 弹层；从空态进入账号页返回 Chats 空态，从 New chat 进入返回 New chat（Step 1）并保留草稿。
 - 键盘：Step 2 键盘展开时 `Send request` 必须完整可见或可滚动至键盘上方，不被遮挡。
 
 ### 4.3 陌生请求 → 接受 / 拒绝 / 举报
@@ -203,7 +207,7 @@ flowchart TD
   F -->|Block| RC
 ```
 
-- 点击预算：接受 2（仅接受）/ 3（接受并回复）；拒绝 3；举报 3。
+- 点击预算：接受 2（仅接受）/ 3（接受并回复）；拒绝 3；举报请求从 Chats 4 / 已在 Requests 页 2。
 - 请求卡正文展示首条消息内容（preview 优先，缺失回退 “New message request”，2026-12-11）；过滤折叠态只显示 “Possible spam or harassment”，不展示内容；会话列表仍不显示任何内容。
 - 请求卡视觉与状态（2026-12-17 高保真收尾）：动作区三列等宽 `repeat(3, minmax(0,1fr))`，普通卡 `Accept / Report / Reject`（合规排序，Report 在拒绝前），过滤卡 `Show / Report / Block`；引文最多 6 行截断（不提供整段展开）；过滤提示引文中性 `--muted`（Brass 仅会员）；离线时写操作 Accept / Report / Reject / Block 禁用，`Show` 为本地展开、离线可用；loading 176px 卡片骨架 + `Loading message requests…`；error 用 Settings 卡片语言 + Retry + 错误编号，在线 `Network error. Nothing was changed.`、离线 `Can't connect. Check your connection, then retry.`；empty `No message requests`；确认框复用 `useDialogFocus`（初始焦点、Escape、Tab trap、关闭回焦触发按钮）。
 - Reject 确认（2026-12-23 已实现口径）：确认框初始焦点在 `Cancel`（`[data-confirm-cancel]`），Escape/系统返回关闭确认框；提交中确认按钮禁用且焦点留在 `Cancel`；成功移除卡片并显示共享 Toast `Rejected and blocked` /「已拒绝并拉黑」，不提供 Undo；失败就地 `role="alert"` 并刷新列表；刷新后若该 peer 已不在列表，确认框自动关闭并优先回焦行内 `role="alert"` 错误提示，无错误提示时再回焦下一条请求/返回按钮。
@@ -211,20 +215,19 @@ flowchart TD
 - 拒绝即默认拉黑，即时生效、无冷却；解除后立即生效：已接受会话直接恢复通信，未接受请求的对方可立即重新发起请求。被拉黑方发送明确看到「你已经被拉黑，消息无法送达。」（新建会话步骤 2 显示 `newChat.blocked`，不跳转）。
 - 过滤只对消息请求生效；已接受会话依赖举报/拉黑（覆盖范围 **待法务/审核确认**）。
 
-### 4.4 会话内举报（≤3 次点击）、会话菜单与拉黑/解除
+### 4.4 会话内举报地址、会话菜单与拉黑/解除
 
 ```mermaid
 flowchart TD
-  C[CH-02 Chat] -->|长按/右键/键盘消息| M[CH-05 Message menu：Copy / Report]
-  M -->|Report（仅收到的消息）| RS[CH-04 Report sheet]
-  RS -->|可选：Attach this message as evidence| RS
-  RS -->|可选：Also block this person| RS
-  RS -->|选择分类即提交| RR[CH-07 回执：Report ID / Received at]
-  RR -.->|blockFailed| BF[回执保留 + 打黑失败提示]
+  C[CH-02 Chat] -->|长按/右键/键盘消息| M[CH-05 Message menu：仅 Copy]
+  M -->|Copy| C
   C -->|顶部 ⋯| H[CH-08 Conversation menu]
   H -->|View contact| CT[CH-12 Contact：居中身份头部 / 地址卡完整地址+Copy / Note]
   H -->|Copy address| CP[复制规范小写完整地址 kl1…；toast Address copied.]
-  H -->|Report conversation| RS
+  H -->|Report conversation| RS[CH-04 Report sheet：地址级]
+  RS -->|可选：Also block this person| RS
+  RS -->|选择分类即提交| RR[CH-07 回执：Report ID / Received at]
+  RR -.->|blockFailed| BF[回执保留 + 拉黑失败提示（仅陈述失败）]
   H -->|Block| BC{CH-06 Block this person?}
   BC -->|Block| BL[加入黑名单；会话隐藏；回 CH-00；toast Blocked. Neither of you can message the other.]
   BC -->|Cancel| C
@@ -235,12 +238,12 @@ flowchart TD
   DM -->|选择即生效并关闭| S
 ```
 
-- 举报：打开会话（1）→ 长按消息（手势）→ Report（1）→ 选择分类（1）= **3 次点击 + 1 次长按**；附带明文为 4 次点击；勾选 Also block 不增加提交步骤。
-- 消息菜单只有 `Copy`（空文本/媒体禁用）与 `Report`（仅收到的消息）；**无 Reply**（原型与实现一致）。长按移动超过阈值取消，避免滚动误触。
-- ReportSheet 为 Quiet Dock `sheet-dock` 面板：目标行显示消息截断引文（媒体显示 `Photo` / `Voice message`）或 `昵称 · 短地址`（**不显示完整地址**，严格地址口径见 `ui.md` §2.12）；说明 `Keel can’t read your messages. A report targets this address; attaching a message only gives the team evidence.`；`Attach this message as evidence` 仅在消息目标出现（默认关，`aria-pressed`）；`Also block this person`（`aria-pressed`）；分类 2×2：`Spam` / `Harassment` / `Child sexual abuse material` / `Something else`，**选择分类即提交**、不额外确认；提示 `Choosing a category submits immediately.`。
-- 提交中：`Sending report…`，分类按钮、证据勾选、Also block 禁用；Close 禁用，Escape/系统返回不关闭面板；失败就地 `--danger` `role="alert"`（按错误码 `Network error. The report wasn’t sent.` / `That report couldn’t be sent as requested.` / `The report didn’t go through.` + `Choose a category to try again.`），留在面板可重选分类重试。消息目标首次被 `INVALID_INPUT` 拒绝时自动回退为同分类地址级 `{ peer }` 举报（不带 `messageId`/明文，仅回退一次，不再重试），回退失败按对应错误显示。
-- 限流（`RATE_LIMITED`）：显示 `Too many reports. Wait before trying again.` /「举报次数过于频繁，请稍后再试。」与 `You can try again in m:ss.` /「请在 m:ss 后重试。」倒计时；倒计时期间分类、证据勾选、Also block 禁用，且不附加 `Choose a category to try again.` 重试提示；倒计时结束清除限流状态并恢复可操作；无可用的 `retryAfterMs` 时不启动倒计时、不锁控件。
-- 成功：同层替换为 `Report received` 回执（顶栏 ghost `Close` + 卡片 `Report ID` / `Received at` 两行标签+值 + `Reports go straight to the relay’s automated filters…` 说明 + 主按钮 `Done`，C-4 已对齐）；若勾选的 Also block 失败，回执不隐藏，附 `--danger` 提示 `The report was submitted, but blocking failed. You can try blocking again from this screen.`（入口无关，不指向会话菜单）。
+- 举报：打开会话后 `⋯`（1）→ `Report conversation`（1）→ 选择分类即提交（1）= **3 次点击**（从 Chats 打开会话共 4 次）；勾选 Also block 不增加提交步骤。请求卡路径为 `Report`（2 次已打开 / 从 Chats 4 次）；不再有消息级举报入口。
+- 消息长按菜单仅 `Copy`（空文本/媒体禁用）；**无 Report、无 Reply**（2026-12-25 举报简化）。长按移动超过阈值取消，避免滚动误触。
+- ReportSheet 为 Quiet Dock `sheet-dock` 面板：目标行固定 `昵称 · 短地址`（无昵称仅短地址；**不显示完整地址**，严格地址口径见 `ui.md` §2.12），无消息引文/媒体摘要；说明 `Keel can’t read your messages. A report targets this address; the category is recorded with it.` /「Keel 读不到你的消息。举报只针对这个地址，分类信息仅作记录。」（`report.lede`）；`Also block this person`（`aria-pressed`）；分类 2×2：`Spam` / `Harassment` / `Child sexual abuse material` / `Something else`，**选择分类即提交**、不额外确认；提示 `Choosing a category submits immediately.`。无 `Attach this message as evidence`、无明文/信封上传。
+- 提交中：`Sending report…`，分类按钮、Also block 禁用；Close 禁用，Escape/系统返回不关闭面板；失败就地 `--danger` `role="alert"`（按错误码 `Network error. The report wasn’t sent.` / `That report couldn’t be sent.` / `The report didn’t go through.` + `Choose a category to try again.`），留在面板可重选分类重试；无 `INVALID_INPUT` 回退逻辑。
+- 限流（`RATE_LIMITED`）：显示 `Too many reports. Wait before trying again.` /「举报次数过于频繁，请稍后再试。」与 `You can try again in m:ss.` /「请在 m:ss 后重试。」倒计时；倒计时期间分类、Also block 禁用，且不附加 `Choose a category to try again.` 重试提示；倒计时结束清除限流状态并恢复可操作；无可用的 `retryAfterMs` 时不启动倒计时、不锁控件。
+- 成功：同层替换为 `Report received` 回执（顶栏 ghost `Close` + 卡片 `Report ID` / `Received at` 两行标签+值 + `Reports go to the relay’s automated checks and are handled without individual review. We don’t promise a personal outcome.` 说明 + 主按钮 `Done`）；若勾选的 Also block 失败，回执不隐藏，附 `--danger` `role="status"` 提示 `The report was submitted, but blocking failed.` /「举报已提交，但拉黑失败。」（仅陈述失败，回执页无拉黑重试控件）。
 - 拉黑：打开会话（1）→ 顶部 `⋯` 菜单（1）→ Block（1）→ 确认（1）= 4 次点击；确认框标题 `Block this person?`，四句后果（会话隐藏 / 无通知 / 拉黑期间双方的消息都无法送达 / 之后可在设置解除且解除立即生效），按钮 `Block` / `Cancel`，默认焦点 Cancel；成功后移除会话、加入黑名单、回 Chats 并 toast `Blocked. Neither of you can message the other.` /「已拉黑。双方的消息都无法送达。」；失败留在确认框就地 `role="alert"`。本人拉黑会话演示态（侧栏 Blocked chat）显示 `You blocked this person. Unblock to send messages again immediately.` /「你已拉黑对方。解除拉黑后可立即恢复发送。」，composer 禁用、placeholder `Blocked · Sending unavailable` /「已拉黑 · 无法发送」；只显示本人出站内容，解除并确认后恢复完整双向历史。
 - 解除：Settings（1）→ Security 组 Blocked accounts（1）→ Unblock（1）= 3 次点击；已拉黑会话的 Conversation 菜单/提示区也提供 `Unblock`；解除不需要确认，立即生效（已接受直接恢复、未接受可立即重新发起），成功 toast `Unblocked. Effective immediately.` /「已解除拉黑，立即生效。」，失败 `Couldn’t unblock. Try again.`；未决保护项完整同步+DELETE 成功前保留在列表可重试、失败关闭，不出现冷却/小时 Toast。
 - 审核演示开关 `Simulate: report block failure` 用于演示回执的 blockFailed 分支。
@@ -338,7 +341,7 @@ flowchart TD
 ```
 
 - 演示标识必须可见；不设置只有审核员能触发的隐藏功能（App Store 2.3.1）。
-- 审核笔记需解释 E2E、服务端不可读、举报需主动附明文、拉黑即时生效且双向拒发、解除立即生效。
+- 审核笔记需解释 E2E、服务端不可读、举报为地址级且仅记录分类（不收集消息内容/ID/明文）、禁言或封禁表现为通用发送失败、拉黑即时生效且双向拒发、解除立即生效。
 - 演示数据不含真实地址、消息、密钥或令牌。
 
 ### 4.9 媒体：图片与语音（阶段一，Chat Quiet Dock）
@@ -464,6 +467,29 @@ flowchart TD
 - 五态只出现在聊天页出站消息行；会话列表只显示请求状态（`Pending` / `Request expired`），不显示消息投递状态。
 - 原型侧栏 “Message statuses” 会把五态注入 alice 会话。原型为英文稿，只呈现 en 文案；正式文案随系统语言 en / zh-Hans（见 i18n 词条，如 `chat.sending` / `chat.expired`）。
 
+### 4.13 消息内地址与链接 → 确认面板 → 打开 / 预填（2026-12-25 草案）
+
+```mermaid
+flowchart TD
+  M[CH-02 消息正文/媒体 caption] -->|行内完整地址单击| AP[地址确认面板：完整地址 + Send message / Copy address + Cancel]
+  M -->|行内显式 http(s) 链接单击| LP[链接确认面板：完整 Host + 完整 URL + Open / Copy link + Cancel]
+  M -->|长按 450ms / 右键| MM[CH-05 Message menu：仅 Copy]
+  AP -->|本人地址| OWN[只显示 Copy address + Cancel + 本人地址提示]
+  AP -->|Copy address| CP[复制 canonical 小写地址 + Toast]
+  AP -->|Send message 已有可见会话/本地拉黑命中| OPEN[关闭面板并直接打开 CH-02]
+  AP -->|Send message 未知地址（含 hidden_at/入站 pending 已知遗留）| NC[CH-03 Step 1 预填完整地址：用户 Continue 校验 → 写首条 → Send request]
+  NC -->|Send request 命中拉黑| BLK[CH-03 Step 2 沿用 newChat.blocked / blockedOwn]
+  LP -->|Open| EXT[core.openExternal；失败保留面板 + Copy 兜底]
+  LP -->|Copy link| CL[复制解析后 href + Toast]
+```
+
+- **识别与校验**：仅两类——完整 `kl1…` 64 字符地址候选与显式 `http://`/`https://` 链接；截断、省略号、`keel://`、URL 内片段、裸域名、`www.` 与非 http(s) 保持纯文本。地址候选结束边界：候选后若紧跟 `[A-Za-z0-9_./:@?&=+~%\\-]`（含另一个 `.`）拒绝，单个 `.` 仅后接结束/空白/普通句末分隔标点才允许（`A./path`、`A._`、`A..`、`A.@` 整段纯文本；`A.` 文末、`A. Ok`、`A.,`、`A.。` 候选 + 标点留文本；A = 64 位地址）；经 `core.addressValidate` 异步校验 canonical，失败/缺命令/异常 fail-closed 纯文本。链接候选在第一个空白/控制字符/结束处终止；`<` `>` 反引号与 CJK/全角标点/全角引号作为正文安全分隔符中止候选；ASCII 单/双引号不作中间终止仅尾部剔除、内部保留并归一化（例：`https://example.com/search?q=don't` 完整识别；`https://example.com/a，b` 在 `，` 处结束）；`new URL()` 校验并剔尾标点、拒绝空白/控制字符/无 host/userinfo。
+- **行内与手势**：收发双向正文与媒体 caption 统一 `<MessageText>`；行内 token 为 `button role="link"`；单击只开面板，不直接打开/发送/复制；长按 450ms 仍打开 CH-05 并抑制随后的单击。消息气泡保持不可选，确认面板内 `.message-link-value` 可选中。
+- **面板**：Quiet Dock 底部面板，接入 `useDialogFocus`（默认焦点 Cancel、Tab 陷阱、Esc/系统返回关闭、关闭后焦点回 token、遮罩不关闭）；完整地址不截断可换行，链接必须显示完整 Host（IDN punycode）与完整 URL；地址/链接文案与 Toast 见 [message-links-copy-20261225.md](message-links-copy-20261225.md)。
+- **地址去向**：当前会话/已有可见会话（`core.conversationList()`）或本地拉黑命中（`core.blockList({localOnly:true})`）直接经 `openChat` 打开既有会话（拉黑由既有 `blockedNotice` 处理，面板不显示 blocked 文案）；`hidden_at` 本地隐藏会话与入站 pending 无本地只读列表接口（`requestList()` 为联网命令，本轮不调用），按未知地址进 CH-03 Step 1 预填（列为已知遗留/后续项），不自动 lookup、不自动发送、不自动加联系人；被拉黑只在发送请求时就地沿用 `newChat.blocked` / `newChat.blockedOwn`。
+- **链接去向**：Open 只调用 `core.openExternal`，禁止 `<a href>` / `window.open` / 直接导航；失败保留 Copy 兜底；不记录 URL 到日志/埋点。
+- **点击预算**：消息内地址单击（1）→ `Send message`（1）→ 已有会话直接打开 / 未知地址到 CH-03 预填；链接单击（1）→ `Open`（1）或 `Copy link`（1）；长按 Copy 仍为 1 点击 + 长按。
+
 ## 5. 点击预算汇总
 
 | 任务 | 起点 | 点击/手势 | 备注 |
@@ -480,10 +506,11 @@ flowchart TD
 | 手动输入并发首条 | Chats | 3 点击 + 输入 | New chat → 输入地址 → Continue → 输入首条消息 → Send request |
 | 接受请求 | Chats | 2–3 点击 | 仅接受 / 接受并回复 |
 | 拒绝请求 | Chats | 3 点击 | 含确认 |
-| 举报请求 | Chats | 3 点击 | 分类即提交 |
-| 会话内举报消息 | 会话 | 3 点击 + 长按 | 长按 → Report → 选分类；附带明文或 Also block 各 +1 点击（不增加提交步骤） |
-| 举报会话 | 会话 | 3 点击 | `⋯` → Report conversation → 选分类 |
-| 消息 Copy | 会话 | 1 点击 + 长按 | 长按 → Copy（空文本/媒体禁用）；无 Reply |
+| 举报请求 | Chats | 4（从 Chats）/ 2（已在 Requests 页） | 分类即提交 |
+| 举报会话（地址） | 会话 | 3（已打开）/ 4（从 Chats） | `⋯` → Report conversation → 选分类；无消息级举报入口；Also block +1 点击（不增加提交步骤） |
+| 消息 Copy | 会话 | 1 点击 + 长按 | 长按 → Copy（空文本/媒体禁用）；无 Report、无 Reply |
+| 消息内地址 → 发消息 | 会话 | 2 点击（已有/当前会话）/ 4 点击 + 输入（未知地址） | 单击地址 → 确认面板 → Send message；未知地址到 New chat 预填完整地址（不自动 lookup/发送/加联系人），用户 Continue 校验 → 输入首条 → Send request；本人地址只给 Copy |
+| 消息内链接 → 打开 / 复制 | 会话 | 2 点击 | 单击链接 → 确认面板 → Open（仅 `core.openExternal`）或 Copy link；失败保留 Copy 兜底 |
 | 查看联系人 / 备注 | 会话 | 2–4 点击 | `⋯` → View contact；编辑备注需 Edit → 输入 → Save |
 | 复制会话地址 | 会话 | 2 点击 | `⋯` → Copy address（复制规范小写完整地址 `kl1…`；toast `Address copied.`） |
 | 消息自动删除 | Settings | 3 点击 | Settings → Security 组 Disappearing messages → 选 Off / Next sign-in / 1 day / 3 days / 7 days（选择即生效并关闭；会话菜单不再提供入口） |
@@ -531,7 +558,7 @@ flowchart TD
 |---|---|---|
 | P1 | 年龄分级与首启自述 | 17+，不自述 |
 | P2 | 图案解锁 | 移除；只保留生物识别，设备不支持时用密码；软锁仅在启用生物识别时触发 |
-| P3 | 举报二次确认 | 分类即提交；举报为地址级，可附明文，处置以地址封禁为主 |
+| P3 | 举报二次确认 | 分类即提交；举报仅针对地址、4 分类仅记录（2026-12-25 简化，无证据/明文），处置以自动禁言/封禁为主 |
 | P4 | 删除账号 | 默认只清本地；联网可选删服务端，签名先于本地擦除；离线只清本地 |
 | P5 | 首条请求取消 | 不提供 |
 | P8 | 昵称与头像 | 昵称自由输入随消息信封携带；144 个预置头像，默认由地址派生；服务端不存 profile、零审核；无昵称回退短地址（见 [avatar-and-profile](../product/avatar-and-profile.md)） |
@@ -557,7 +584,7 @@ flowchart TD
 
 契约侧两项已定（不影响原型）：图案命令 `vault_*_pattern` 随 v3 直接删除；昵称与头像走 `profile_get` / `profile_set` / `peer_profile_get`，本地存储并随消息信封携带（见 [avatar-and-profile](../product/avatar-and-profile.md)）。
 
-- **Chat Quiet Dock（2026-12-17 文案与二级/三级界面评审定稿，Vera 按 hash `bf354827` PASS：全聊天相关界面 P0/P1 清零，可进入实现评审）**：消息菜单去 Reply（仅 Copy / Report，Report 仅收到的消息、Copy 空文本/媒体禁用）；Conversation 菜单补回 View contact / Copy address / Report conversation / Block 或 Unblock（Disappearing messages 于 2026-12-17 用户裁定后从会话菜单移出，见下条）；Copy address 复制规范小写完整地址 `kl1…` 并统一 toast `Address copied.`（复用 `profile.addressCopied`）；拉黑确认统一 `blocked.blockConfirmTitle` 与四句 `blockConfirm*` 正文；Disappearing 面板 Off / 24 hours / 7 days；Attach photo / Choose photos（多选 ≤9、多图直接入队、单图 Preview）/ MediaViewer；ReportSheet 对齐实现（Also block、提交中、blockFailed 回执、分类全称、错误 `--danger`）；文案定稿见共享文案表 `steven-chat-copy-and-secondary-review.md` §1（改值 `chat.recordingSlideToCancel`、`chat.attach`，新增 10 键；原型英文单语，zh-Hans 随 i18n 实现批）。实现分批：阶段 1（`i18n.ts` / `ChatScreen.tsx` / `styles.css`）评审通过（Vera 2026-12-17），已提交 `828a492`；阶段 2（`ContactPage.tsx` / `ReportSheet.tsx` / `MediaViewer.tsx`，含 P1-2 / P1-5 / P2-B 与阶段 1 遗留两项 P2、阶段 2 新增 i18n 7 键含 `chat.viewerPrivacyNote`）实现已落码并按 Vera 首轮评审返修（P1-1/P2-1/P2-2/P2-3），Vera 复核通过（2026-12-17），已提交 `2897bc4`（`ae2f9d4`、`45f7834` 同批；Contact 按裁定保留整页）；设计规格与未决项见 `ui.md` §2.15 / §13.4。
+- **Chat Quiet Dock（2026-12-17 文案与二级/三级界面评审定稿，Vera 按 hash `bf354827` PASS：全聊天相关界面 P0/P1 清零，可进入实现评审；2026-12-25 举报简化同步覆盖旧消息级举报/证据口径）**：消息菜单仅 `Copy`（空文本/媒体禁用；Reply 与 Report 均已移除）；Conversation 菜单含 View contact / Copy address / Report conversation / Block 或 Unblock（Disappearing messages 于 2026-12-17 用户裁定后从会话菜单移出，见下条）；Copy address 复制规范小写完整地址 `kl1…` 并统一 toast `Address copied.`（复用 `profile.addressCopied`）；拉黑确认统一 `blocked.blockConfirmTitle` 与四句 `blockConfirm*` 正文；Disappearing 面板 Off / Next sign-in / 1 day / 3 days / 7 days；Attach photo / Choose photos（多选 ≤9、多图直接入队、单图 Preview）/ MediaViewer；ReportSheet 对齐实现（地址级目标行 `昵称 · 短地址`、Also block、提交中、blockFailed 回执、分类全称、错误 `--danger`；无证据/明文/引文/回退）；文案定稿见 `docs/design/report-simplification-copy-20261225.md` 与 `steven-chat-copy-and-secondary-review.md` §1（改值 `chat.recordingSlideToCancel`、`chat.attach`，新增 10 键；原型英文单语，zh-Hans 随 i18n 实现批）。实现分批：阶段 1（`i18n.ts` / `ChatScreen.tsx` / `styles.css`）评审通过（Vera 2026-12-17），已提交 `828a492`；阶段 2（`ContactPage.tsx` / `ReportSheet.tsx` / `MediaViewer.tsx`，含 P1-2 / P1-5 / P2-B 与阶段 1 遗留两项 P2、阶段 2 新增 i18n 7 键含 `chat.viewerPrivacyNote`）实现已落码并按 Vera 首轮评审返修（P1-1/P2-1/P2-2/P2-3），Vera 复核通过（2026-12-17），已提交 `2897bc4`（`ae2f9d4`、`45f7834` 同批；Contact 按裁定保留整页）；设计规格与未决项见 `ui.md` §2.15 / §13.4；2026-12-25 举报简化批次见 `ui.md` §13.4 与 `report-simplification-hifi-20261225.md`。
 - **Disappearing messages 入口迁移与 NL-3 五选项（2026-12-17 用户裁定 + 设计稿 rev4 `2743fea6…`）**：入口从 Conversation 菜单（CH-08）移到 Settings 根页 Security 组（Lock & password 与 Blocked accounts 之间）`Disappearing messages` 行，右侧显示当前值 `Off` / `Next sign-in` / `1 day` / `3 days` / `7 days` 或留空；点开同款 Quiet Dock 面板（CH-13，`role="menuitemradio"` + `aria-checked`、Close、选中即生效并关闭），固定 5 项顺序 `Off`（`null`）/ `Next sign-in`（`0`）/ `1 day`（`86400`）/ `3 days`（`259200`）/ `7 days`（`604800`），双 `.dock-note` 说明（通用说明 + 下次登录说明，文案见 CH-13 行；zh-Hans 以 `i18n.ts` 为准）；读失败/未知值不高亮任何选项并提示失败。原型为英文单语，当前 hash `216d268a95be6324110519fbd8e35a739c12046d3dc27a54d254277012e0a410`（`shasum -a 256`）；原型仅演示 happy path（读取/非法值留空与 readFailed 未可视化，由实现与测试覆盖）；NL-0 契约 v9 `cc7cc95` 已提交，NL-1 内核落地并验收前按 `ui.md` §2.15 / §13.4 release gate 挂起。
 
 ## 8. 与现有文档的关系
@@ -575,7 +602,8 @@ flowchart TD
 | `prototype/index.html` | 已删除（2026-12-20，用户指示） | 历史高保真原型已移除，避免误导；会员页 v3 以 [membership-hifi-20261220.md](membership-hifi-20261220.md) / [membership-hifi-20261220.html](membership-hifi-20261220.html) 为准；权限中心以 [permissions-hifi-20261220.md](permissions-hifi-20261220.md) / [permissions-hifi-20261220.html](permissions-hifi-20261220.html) 为准；其余界面以 [ui.md](ui.md) 为准 |
 | 页面清单与状态矩阵 | 原型进行中 | CH-00 已补 3.1 状态矩阵；待产品项见 7.1 |
 | CH-00 会话列表 | 已实现 | 2026-12-12 审计：已接 core；ready / empty / loading / checking / error 与 session / signedOut；请求入口、未读、Pending；不显示消息内容；offline 以 NETWORK 状态呈现 |
-| 点击预算 | 原型进行中 | 以交互设计口径计 |
+| 点击预算 | 原型进行中 | 以交互设计口径计；2026-12-25 举报简化后举报地址：会话已打开 3 点击 / 从 Chats 4 点击；请求卡已在页 2 / 从 Chats 4；2026-12-25 消息内地址/链接增加确认面板（单击 token → 面板，再到操作 +1） |
+| 消息正文地址与链接（2026-12-25） | 设计/文案/高保真 Vera 复评 PASS；Rhea 返修复评 PASS（2026-12-25；报告 sha256 bb59cdc0…；保留非阻塞遗留：入站 pending/hidden_at 按未知地址进 New chat 预填、组件运行时测试缺口后续任务）；全量共享 UI 测试 1684/1684 pass、typecheck 0、diff-check 0 | 仅 Keel 完整地址与显式 http(s) 链接；行内 token 单击开确认面板，长按仍只 Copy；地址 Send message 接已有本地会话/本地拉黑命中（`conversationList` + `blockList({localOnly:true})`）或 New chat 预填（`hidden_at`/入站 pending 为已知遗留）；链接 Open 走 `core.openExternal`；无内核/契约/壳/IPC/站点变更；规格见 [message-links-hifi-20261225.md](message-links-hifi-20261225.md) / [message-links-copy-20261225.md](message-links-copy-20261225.md) 与 `ui.md` §2.18 / §13.5 |
 | 媒体（图片/语音） | 已实现 | 图片选择/预览/发送/失败/接收；语音按住录音/播放/失败；会员门槛与权限拒绝；契约 v3 与 core/服务端均已落地（S6） |
 | App permissions（ST-10） | 已实现（0.3.32）；2026-12-22 重设计定稿待实现批 | 最终口径：唯一权限中心（移除 General→Notifications）；单张卡片普通列表（图标 + 权限名 + 状态/动作文字；可操作行 chevron）；iOS 通知/网络（无状态纯跳转）/录音与麦克风/相机/Face ID（二态 + 管理）；Android 通知/网络/录音与麦克风/相机；所有权限行统一二态已开启/未开启；无相册行；未开启按内部状态走 D31 门控/系统授权/系统设置；统一检查无自定义权限列表页；无旧相册/旧网络/cellularData 文案 |
 | IPC 缺口 | 待确认 | 见 IPC 矩阵；媒体 v3 已冻结，图案命令删除与昵称/头像 account 接口已定（D11/D12） |

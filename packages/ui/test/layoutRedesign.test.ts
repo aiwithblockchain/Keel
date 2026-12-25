@@ -333,8 +333,9 @@ test("Chats empty state offers New chat, never address/QR", () => {
       chats.indexOf("<strong>{t.chats.emptyTitle}</strong>"),
   );
   assert.ok(!chats.includes("fakeConversation"));
-  // New chat screen has no address display or QR surface either.
-  assert.ok(!newChat.includes("displayAddress("));
+  // New chat screen has no QR surface; the only uppercased address is the
+  // address-link prefill written into the editable field.
+  assert.match(newChat, /displayAddress\(value\)/);
   assert.ok(!newChat.includes("t.account.qrTitle"));
   assert.ok(!newChat.includes("t.account.addressGroup"));
   assert.ok(!newChat.includes("copyAddressText("));
@@ -635,7 +636,10 @@ test("Share your address reaches the existing account page and back returns to o
   assert.equal(pageHidesTabs(popped), false);
   // Leaving New (popping the page) unmounts it, clearing unsent input state.
   assert.match(appTabs, /onBack=\{\(\) => pop\("chats"\)\}/);
-  assert.match(newChat, /const \[address, setAddress\] = useState\(""\)/);
+  assert.match(
+    newChat,
+    /const \[address, setAddress\] = useState\(\(\) => \{\s*if \(prefillToken === undefined\) \{\s*return "";/,
+  );
   assert.match(newChat, /const \[text, setText\] = useState\(""\)/);
 });
 

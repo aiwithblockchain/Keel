@@ -47,7 +47,7 @@ declare const __KEEL_DEMO__: boolean;
  * CH-01 message requests. Accept opens the new conversation (CH-02); reject is
  * reject-and-block and always confirms first. Requests whose preview hits the
  * local filter table start folded behind Show / Block and still count toward
- * the CH-00 entry. Report (CH-04) waits for the report contract.
+ * the CH-00 entry. Report (CH-04) opens the address-level report sheet.
  */
 export function RequestsScreen({
   core,
@@ -855,7 +855,6 @@ export function RequestsScreen({
           locale={locale}
           address={reportPeer}
           peerNickname={reportNickname}
-          target={{ peer: reportPeer }}
           demoSubmit={
             __KEEL_DEMO__ === true && isDemoAddress(reportPeer)
               ? async () => demoSubmitReport(reportPeer)

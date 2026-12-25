@@ -1,8 +1,7 @@
 /** Address-level reporting (Apple 1.2).
  *
- * A report targets exactly one message or one peer address. `includePlaintext`
- * only carries the user's opt-in: the plaintext itself never travels in this
- * DTO; the kernel assembles evidence from its own store.
+ * A report targets exactly one peer address and carries only the selected
+ * category; no message id, envelope, or plaintext travels in this DTO.
  */
 
 export const REPORT_CATEGORIES = [
@@ -14,14 +13,9 @@ export const REPORT_CATEGORIES = [
 
 export type ReportCategory = (typeof REPORT_CATEGORIES)[number];
 
-/** Exactly one of a stored message or a peer address. */
-export type ReportTarget = { messageId: string } | { peer: string };
-
 export interface ReportSubmitRequest {
-  target: ReportTarget;
+  peer: string;
   category: ReportCategory;
-  /** Only valid with a message target; defaults to false. */
-  includePlaintext?: boolean;
 }
 
 export interface ReportSubmitResponse {

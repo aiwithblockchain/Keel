@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 消息正文地址与链接 Hi-Fi（2026-12-25）</title>
+<style>
+  /* Tokens aligned with packages/ui/src/styles.css: Navy #0b1220, Signal #5eead4, Ice #e9f4f2. */
+  :root, [data-theme="dark"] {
+    --bg: #0b1220;
+    --page-bg: #070c16;
+    --device-shell: #1b2535;
+    --surface: #e9f4f20e;
+    --surface-2: #e9f4f218;
+    --surface-3: #e9f4f230;
+    --text: #e9f4f2;
+    --text-body: #e9f4f2db;
+    --text-muted: #e9f4f294;
+    --text-faint: #e9f4f280;
+    --line: #e9f4f221;
+    --line-strong: color-mix(in srgb, #e9f4f2 25%, transparent);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --danger: #f87171;
+    --danger-ink: #ff8a8a;
+    --danger-bg: color-mix(in srgb, #f87171 12%, transparent);
+    --danger-border: color-mix(in srgb, #f87171 35%, transparent);
+    --danger-border-strong: color-mix(in srgb, #f87171 50%, transparent);
+    --scrim: rgba(11, 18, 32, 0.72);
+    --sheet-bg: #0b1220;
+    --input-bg: #e9f4f20e;
+    --focus-ring: #5eead4;
+    --shadow: rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+  [data-theme="light"] {
+    --bg: #ffffff;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --surface-3: #dde9e6;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.25);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --on-accent: #0b1220;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --danger: #b42318;
+    --danger-ink: #b42318;
+    --danger-bg: #b4231814;
+    --danger-border: #b4231852;
+    --danger-border-strong: #b4231880;
+    --scrim: rgba(11, 18, 32, 0.42);
+    --sheet-bg: #ffffff;
+    --input-bg: #ffffff;
+    --focus-ring: #0b6e66;
+    --shadow: rgba(11, 18, 32, 0.12);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--page-bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  .ic { width: 20px; height: 20px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .ic-sm { width: 14px; height: 14px; }
+  .toolbar {
+    position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 22px; background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px); border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; letter-spacing: 0.01em; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); letter-spacing: 0.06em; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px; cursor: pointer; min-height: 44px; min-width: 44px; }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  main { max-width: 1320px; margin: 0 auto; padding: 0 22px 64px; }
+  .hero { padding: 34px 0 8px; max-width: 1020px; }
+  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 8px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.16; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 88ch; }
+  .hero code, .card code, .phone-caption code, .spec-card code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .jump-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .jump-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-body); text-decoration: none; font-size: 12px; font-weight: 600; }
+  .jump-nav a:hover { border-color: var(--line-strong); color: var(--text); }
+  .jump-nav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .rule-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; margin-top: 16px; }
+  .rule-chip { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 10px 12px; }
+  .rule-chip strong { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 2px; }
+  .rule-chip span { font-size: 11.5px; color: var(--text-muted); line-height: 1.5; display: block; }
+  section { margin-top: 38px; scroll-margin-top: 88px; }
+  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 14px; }
+  .sec-code { display: inline-flex; width: 28px; height: 28px; border-radius: 9px; background: var(--accent-dim); border: 1px solid var(--accent-border); color: var(--accent-ink); font-weight: 700; font-size: 13px; align-items: center; justify-content: center; flex: none; }
+  .section-head h2 { margin: 0; font-size: 19px; letter-spacing: -0.01em; }
+  .section-head p { margin: 0; color: var(--text-muted); font-size: 12.5px; flex-basis: 100%; line-height: 1.65; max-width: 100ch; }
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; margin: 14px 0 20px; }
+  .spec-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 13px 14px; }
+  .spec-card h3 { margin: 0 0 6px; font-size: 13px; }
+  .spec-card p, .spec-card li { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.65; }
+  .spec-card ul { margin: 0; padding-left: 17px; }
+  .spec-card li + li { margin-top: 3px; }
+  .ok { color: var(--accent-ink); font-weight: 650; }
+  .no { color: var(--danger-ink); font-weight: 650; }
+  .phone-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(408px, 100%), 1fr)); gap: 22px 18px; align-items: start; }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; }
+  .phone { width: 408px; max-width: 100%; padding: 8px; border-radius: 42px; background: var(--device-shell); border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow); }
+  .screen { position: relative; width: 100%; height: 844px; border-radius: 34px; overflow: hidden; background: var(--bg); color: var(--text); display: flex; flex-direction: column; border: 1px solid var(--line); }
+  .statusbar { flex: none; height: 44px; padding: 0 22px; display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 650; color: var(--text); }
+  .status-icons { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
+  .status-icons svg { width: 17px; height: 17px; }
+  .appbar { flex: none; min-height: 54px; display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; border-bottom: 1px solid var(--line); }
+  .appbar h1, .appbar h3 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.25; }
+  .appbar .icon-btn { border-color: transparent; background: transparent; }
+  .appbar-title { flex: 1; min-width: 0; }
+  .chat-title { min-width: 0; flex: 1; }
+  .chat-title h4 { margin: 0; font-size: 14.5px; line-height: 1.25; font-weight: 650; }
+  .chat-title p { margin: 1px 0 0; font-size: 11px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .avatar { width: 36px; height: 36px; border-radius: 50%; flex: none; background: var(--accent-dim); border: 1px solid var(--accent-border); display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--accent-ink); }
+  .screen-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 10px; }
+  .day-chip { align-self: center; font-size: 10.5px; color: var(--text-faint); padding: 2px 8px; }
+  .bubble-row { display: flex; }
+  .bubble-row.me { justify-content: flex-end; }
+  .bubble-row.them { justify-content: flex-start; }
+  .bubble { max-width: 84%; padding: 9px 12px 8px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--line); font-size: 14px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; display: flex; flex-direction: column; }
+  .bubble.them { border-bottom-left-radius: 6px; }
+  .bubble.me { background: var(--accent-dim); border-color: var(--accent-border); border-bottom-right-radius: 6px; }
+  .bubble-foot { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 4px; font-size: 10.5px; line-height: 1.2; color: var(--text-muted); }
+  .bubble-foot .ic-sm { width: 13px; height: 13px; }
+  .msg-link { appearance: none; -webkit-appearance: none; display: inline; margin: 0; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--accent-ink); font: inherit; line-height: inherit; text-align: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; }
+  .msg-link:active { background: var(--accent-dim); }
+  .msg-link:hover { text-decoration-thickness: 1.5px; }
+  .plain-note { color: var(--text-muted); }
+  .media-ph { height: 120px; border-radius: 11px; background: linear-gradient(135deg, var(--surface-3), var(--surface-2)); border: 1px solid var(--line); display: grid; place-items: center; color: var(--text-faint); margin-bottom: 7px; }
+  .msg-caption { font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+  .composer-dock { flex: none; padding: 8px 12px 16px; border-top: 1px solid var(--line); background: var(--bg); display: flex; flex-direction: column; gap: 8px; }
+  .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+  .icon-btn { width: 44px; height: 44px; min-width: 44px; flex: none; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); display: grid; place-items: center; cursor: pointer; }
+  .icon-btn:focus-visible, .btn:focus-visible, .msg-link:focus-visible, .new-chat-input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .composer-pill { flex: 1; min-width: 0; min-height: 44px; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--input-bg); display: flex; align-items: center; padding: 0 14px; color: var(--text-faint); font-size: 14px; }
+  .send-btn { width: 44px; height: 44px; min-width: 44px; flex: none; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; cursor: pointer; }
+  .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 16px; border-radius: 11px; border: 1px solid transparent; font: inherit; font-size: 13px; line-height: 1.2; font-weight: 650; cursor: pointer; text-align: center; overflow-wrap: anywhere; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+  .btn.secondary { background: transparent; border-color: var(--line-strong); color: var(--text); font-weight: 600; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--text-muted); font-weight: 600; }
+  .btn.block { width: 100%; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .sheet-wrap { position: absolute; inset: 0; z-index: 40; display: flex; align-items: flex-end; background: var(--scrim); }
+  .sheet { width: 100%; background: var(--sheet-bg); color: var(--text); border-top: 1px solid var(--line-strong); border-radius: 22px 22px 0 0; padding: 10px 16px 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 -12px 36px var(--shadow); }
+  .sheet-handle { width: 38px; height: 4px; border-radius: 999px; background: var(--text-faint); margin: 0 auto 2px; opacity: 0.65; }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+  .sheet-head h2 { margin: 0; font-size: 17px; line-height: 1.3; }
+  .sheet-head .ghost { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 13px; font-weight: 600; min-height: 44px; padding: 0 8px; cursor: pointer; }
+  .link-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+  .link-value { padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+  .link-value + .link-value { border-top: 1px solid var(--line); }
+  .link-value .label { font-size: 11px; color: var(--text-muted); font-weight: 600; }
+  .message-link-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.55; color: var(--text); overflow-wrap: anywhere; word-break: break-word; user-select: text; -webkit-user-select: text; }
+  .dock-note { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-muted); }
+  .message-link-error { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger-ink); font-size: 12.5px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+  .sheet-actions { display: flex; flex-direction: column; gap: 8px; }
+  .page-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 14px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .step-row { display: flex; align-items: center; gap: 8px; padding: 0 2px; color: var(--text-muted); font-size: 11.5px; }
+  .step-num { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line-strong); font-size: 11px; font-weight: 700; color: var(--text-muted); }
+  .step-num.active { border-color: var(--accent); background: var(--accent-dim); color: var(--accent-ink); }
+  .step-sep { flex: 1; height: 1px; background: var(--line); }
+  .field-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; color: var(--text); }
+  .field-req { font-size: 11px; color: var(--accent-ink); font-weight: 600; }
+  .new-chat-input { width: 100%; min-height: 48px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--input-bg); color: var(--text); padding: 12px; font: inherit; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+  .new-chat-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+  .new-chat-hint { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--text-muted); }
+  .new-chat-ghost { display: flex; gap: 8px; justify-content: center; border: 1px dashed var(--line-strong); border-radius: 12px; padding: 12px; color: var(--text-muted); font-size: 12px; }
+  .phone-caption { width: 100%; font-size: 12px; line-height: 1.65; color: var(--text-muted); padding: 0 4px; }
+  .phone-caption strong { color: var(--text); }
+  .annot { color: var(--accent-ink); font-weight: 650; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 0; font-size: 11.5px; color: var(--text-muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 16px; height: 3px; border-radius: 2px; background: var(--accent-ink); display: inline-block; }
+  .state-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
+  .state-table th, .state-table td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.55; }
+  .state-table th { color: var(--text-muted); font-weight: 600; background: var(--surface); }
+  .state-table td { color: var(--text-body); }
+  .state-table code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); }
+  .footnote { margin-top: 34px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+  .footnote strong { color: var(--text); }
+  @media (max-width: 460px) {
+    main { padding: 0 12px 48px; }
+    .toolbar { padding: 10px 12px; }
+    .phone { width: 100%; padding: 5px; border-radius: 32px; }
+    .screen { height: 740px; border-radius: 27px; }
+  }
+</style>
+</head>
+<body>
+<header class="toolbar">
+  <div class="toolbar-title">Keel · <span>消息正文地址与链接 Hi-Fi / Message links &amp; addresses</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button type="button" id="langZh" aria-pressed="true">中</button>
+    <button type="button" id="langEn" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" id="themeDark" aria-pressed="true">Dark</button>
+    <button type="button" id="themeLight" aria-pressed="false">Light</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="hero-kicker">2026-12-25 · VERA PASS / RHEA 返修复评 PASS（1684/1684 pass）</div>
+    <h1><span class="zh">消息正文：可点的地址与链接</span><span class="en">Message text: tappable addresses &amp; links</span></h1>
+    <p><span class="zh">只识别两种内容：完整的 Keel 主网地址（<code>kl1…</code>，64 字符，内核校验通过后）与显式 <code>http://</code> / <code>https://</code> 链接。单击先开确认面板，再决定发消息、复制或打开；长按仍是整条消息的 <code>Copy</code>。</span><span class="en">Only two kinds of content are recognized: a complete Keel mainnet address (<code>kl1…</code>, 64 characters, after kernel validation) and explicit <code>http://</code> / <code>https://</code> links. A tap opens a confirmation sheet first; then you choose to send, copy or open. Long-press still copies the whole message.</span></p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong class="zh">仅共享 UI</strong><strong class="en">Shared UI only</strong></span>
+      <span class="meta-chip"><span class="zh">无内核 / 契约 / 壳 / IPC 变更</span><span class="en">No kernel / contract / shell / IPC changes</span></span>
+      <span class="meta-chip"><span class="zh">无日志 · 无埋点 · 无站点文案变更</span><span class="en">No logs · no analytics · no site copy changes</span></span>
+    </div>
+    <div class="jump-nav">
+      <a href="#inline"><span class="zh">A · 行内识别</span><span class="en">A · Inline tokens</span></a>
+      <a href="#address"><span class="zh">B · 地址面板</span><span class="en">B · Address sheet</span></a>
+      <a href="#link"><span class="zh">C · 链接面板</span><span class="en">C · Link sheet</span></a>
+      <a href="#newchat"><span class="zh">D · New chat 预填</span><span class="en">D · New chat prefill</span></a>
+      <a href="#rules"><span class="zh">E · 状态与约束</span><span class="en">E · States &amp; guardrails</span></a>
+    </div>
+    <div class="rule-strip">
+      <div class="rule-chip"><strong><span class="zh">只认完整地址</span><span class="en">Complete addresses only</span></strong><span><span class="zh">64 位 <code>kl1…</code>；截断、省略号、<code>klt</code>、URL 中间片段一律纯文本。</span><span class="en">64-char <code>kl1…</code> only; truncation, ellipsis, <code>klt</code> and URL fragments stay plain.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">只认显式 http(s)</span><span class="en">Explicit http(s) only</span></strong><span><span class="zh">裸域名、<code>www.</code>、<code>mailto:</code>、<code>keel://</code> 不进链接。</span><span class="en">Bare domains, <code>www.</code>, <code>mailto:</code> and <code>keel://</code> are not links.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">失败关闭</span><span class="en">Fail closed</span></strong><span><span class="zh">地址校验缺失/异常/非法 → 纯文本；链接 <code>new URL()</code> 非法 → 纯文本。</span><span class="en">Missing/failed address validation or invalid URL → plain text.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">先确认再行动</span><span class="en">Confirm before acting</span></strong><span><span class="zh">单击开面板；不自动 lookup、不自动加联系人、不自动发送或打开。</span><span class="en">Tap opens a sheet; no auto lookup, contact, send or open.</span></span></div>
+    </div>
+  </section>
+
+  <!-- A. INLINE -->
+  <section id="inline">
+    <div class="section-head">
+      <span class="sec-code">A</span>
+      <h2><span class="zh">行内识别与样式</span><span class="en">Inline recognition &amp; styling</span></h2>
+      <p><span class="zh">消息正文与媒体 caption（收发双向）统一走 <code>&lt;MessageText&gt;</code>。行内保留原文与大小写，校验通过后才变为带下划线的 <code>&lt;button role="link"&gt;</code>；未校验前、失败、截断和裸域名都保持普通文字。</span><span class="en">Message bodies and media captions (both directions) share <code>&lt;MessageText&gt;</code>. Inline text keeps the original spelling and casing; only a validated token becomes an underlined <code>&lt;button role="link"&gt;</code>. Pending, failed, truncated and bare-domain text stays plain.</span></p>
+    </div>
+    <div class="spec-grid">
+      <div class="spec-card">
+        <h3><span class="zh">A1 · 地址预筛</span><span class="en">A1 · Address prefilter</span></h3>
+        <p><span class="zh"><code>kl1</code> + 61 个 bech32 字符 = 64 位；起始/结束边界不是字母数字或 URL 字符；不识别 <code>keel://</code>、URL 路径、<code>user@</code> 里的片段；省略号与 63/65 位直接排除。</span><span class="en"><code>kl1</code> + 61 bech32 chars = 64; token boundaries reject letters/digits and URL chars; no matches inside <code>keel://</code>, URL paths or <code>user@</code>; ellipsis and 63/65 chars are excluded.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">A2 · 内核校验与缓存</span><span class="en">A2 · Kernel validation &amp; cache</span></h3>
+        <p><span class="zh">只调用 <code>core.addressValidate</code>；仅 <code>valid:true</code> 且 <code>canonical</code> 非空才算有效。缺命令、抛错、畸形响应、校验中一律纯文本；内存缓存按原始候选去重，不持久化、不写日志。</span><span class="en">Only <code>core.addressValidate</code>; valid only when <code>valid:true</code> and <code>canonical</code> is non-empty. Missing command, throw, malformed response and pending state stay plain; an in-memory cache dedupes by raw token, never persisted or logged.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">A3 · 显式链接</span><span class="en">A3 · Explicit links</span></h3>
+        <p><span class="zh">只匹配显式 <code>http://</code> / <code>https://</code>，经 <code>new URL()</code> 校验；拒绝空白/控制字符、无 host、userinfo、反斜杠；剔除尾部标点与未配对括号；IDN 显示与复制解析后的 punycode。</span><span class="en">Only explicit <code>http://</code> / <code>https://</code>, validated by <code>new URL()</code>; reject whitespace/control chars, missing host, userinfo and backslashes; trim trailing punctuation and unmatched brackets; IDNs display and copy parsed punycode.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="zh">A4 · 长按不冲突</span><span class="en">A4 · Long-press stays intact</span></h3>
+        <p><span class="zh">长按 450ms / 右键仍打开 CH-05「Message」仅 Copy，复制整条原文；长按后的单击由现有 <code>pressSuppressed</code> 抑制，不会误开面板。</span><span class="en">450ms long-press / right-click still opens CH-05 “Message” with Copy only, copying the whole original text; the existing <code>pressSuppressed</code> blocks the click after a menu so the sheet cannot open by mistake.</span></p>
+      </div>
+    </div>
+
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen" role="img" aria-label="CH-02 chat with inline address and link tokens">
+            <div class="statusbar"><span>9:41</span><span class="status-icons"><svg class="ic" viewBox="0 0 24 24"><path d="M4 17v-4M8 17V9M12 17V5M16 17v-7M20 17v-2"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+              <div class="avatar" aria-hidden="true">林</div>
+              <div class="chat-title"><h4>林夏</h4><p>KL1QYP…A91C</p></div>
+              <button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></button>
+            </div>
+            <div class="screen-body">
+              <div class="chat-scroll">
+                <div class="day-chip"><span class="zh">今天</span><span class="en">Today</span></div>
+                <div class="bubble-row them">
+                  <div class="bubble them">
+                    <span><span class="zh">今晚的文档在 </span><span class="en">Tonight’s notes are at </span><button class="msg-link" type="button" role="link">https://example.com/notice?ref=keel</button><span class="zh">，也可以发到这个地址：</span><span class="en"> — or message this address: </span><button class="msg-link" type="button" role="link">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYVQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ</button><span class="zh">。</span><span class="en">.</span></span>
+                    <div class="bubble-foot"><span>21:04</span></div>
+                  </div>
+                </div>
+                <div class="bubble-row them">
+                  <div class="bubble them">
+                    <span class="plain-note"><span class="zh">短地址 KL1QYP…、裸域名 example.com 和这个 klt1 测试片段都不应变成链接。</span><span class="en">The short KL1QYP…, bare example.com and this klt1 snippet must all stay plain text.</span></span>
+                    <div class="bubble-foot"><span>21:05</span></div>
+                  </div>
+                </div>
+                <div class="bubble-row me">
+                  <div class="bubble me">
+                    <div class="media-ph" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-7 7"/></svg></div>
+                    <div class="msg-caption"><span class="zh">图注也可以点：</span><span class="en">Captions work too: </span><button class="msg-link" type="button" role="link">https://例子.测试/路径</button></div>
+                    <div class="bubble-foot"><span>21:06</span><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></div>
+                  </div>
+                </div>
+              </div>
+              <div class="composer-dock">
+                <div class="composer-row">
+                  <button class="icon-btn" type="button" aria-label="Attach photo"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+                  <div class="composer-pill"><span class="zh">消息</span><span class="en">Message</span></div>
+                  <button class="send-btn" type="button" aria-label="Send"><svg class="ic" viewBox="0 0 24 24"><path d="m5 12 14-7-4 7 4 7-14-7Z"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>1 · 会话页（收到 / 发出 / 图片 caption）：</strong>通过校验的地址与链接保留原文大小写、青色下划线、单击开面板。未通过预筛或内核校验的文字（短地址、裸域名、<code>klt</code>）保持普通文本。长按 450ms 仍是整条消息 Copy。</span><span class="en"><strong>1 · Chat (incoming / outgoing / image caption):</strong> validated addresses and links keep their original text and casing, use an accent underline and open a sheet on tap. Text that fails the prefilter or kernel validation (short address, bare domain, <code>klt</code>) stays plain. 450ms long-press still copies the whole message.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- B. ADDRESS SHEET -->
+  <section id="address">
+    <div class="section-head">
+      <span class="sec-code">B</span>
+      <h2><span class="zh">地址确认面板</span><span class="en">Address confirmation sheet</span></h2>
+      <p><span class="zh">面板展示完整 64 位地址（不截断、等宽可换行、可选中），值域 <code>.message-link-value</code>。非本人给「发消息」+「复制地址」；本人只给复制并加一行提示。默认焦点在 Cancel。</span><span class="en">The sheet shows the complete 64-character address (never truncated; monospace, wrappable, selectable) as <code>.message-link-value</code>. Non-self gets Send message + Copy address; self gets Copy only plus a note. Initial focus is Cancel.</span></p>
+    </div>
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen" role="img" aria-label="Address sheet for another person">
+            <div class="statusbar"><span>9:41</span><span class="status-icons"><svg class="ic" viewBox="0 0 24 24"><path d="M4 17v-4M8 17V9M12 17V5M16 17v-7M20 17v-2"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+              <div class="avatar" aria-hidden="true">林</div>
+              <div class="chat-title"><h4>林夏</h4><p>KL1QYP…A91C</p></div>
+              <button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></button>
+            </div>
+            <div class="screen-body">
+              <div class="chat-scroll">
+                <div class="bubble-row them"><div class="bubble them"><span><span class="zh">也可以发到这个地址：</span><span class="en">Or message this address: </span><button class="msg-link" type="button" role="link">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYVQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ</button></span><div class="bubble-foot"><span>21:04</span></div></div></div>
+              </div>
+            </div>
+            <div class="sheet-wrap">
+              <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="addrTitleDemo">
+                <div class="sheet-handle" aria-hidden="true"></div>
+                <div class="sheet-head"><h2 id="addrTitleDemo"><span class="zh">Keel 地址</span><span class="en">Keel address</span></h2><button class="ghost" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+                <div class="link-card">
+                  <div class="link-value"><span class="message-link-value">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYVQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ</span></div>
+                </div>
+                <div class="sheet-actions">
+                  <button class="btn primary block" type="button"><span class="zh">发消息</span><span class="en">Send message</span></button>
+                  <button class="btn secondary block" type="button"><span class="zh">复制地址</span><span class="en">Copy address</span></button>
+                  <button class="btn ghost block" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>2 · 地址面板（他人）：</strong>完整地址等宽换行；<em>发消息</em> → 当前会话仅关闭、本地已有会话直接打开、未知地址进入 New chat 预填。<em>复制地址</em> 写规范小写 canonical，成功关闭并 toast「地址已复制。」，失败就地告警。</span><span class="en"><strong>2 · Address sheet (other):</strong> full address wraps in monospace. <em>Send message</em> closes for the current chat, opens a local existing chat, or prefills New chat for an unknown address. <em>Copy address</em> writes canonical lowercase, closes with “Address copied.” on success, or alerts inline on failure.</span></p>
+      </div>
+
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen" role="img" aria-label="Address sheet for own address">
+            <div class="statusbar"><span>9:41</span><span class="status-icons"><svg class="ic" viewBox="0 0 24 24"><path d="M4 17v-4M8 17V9M12 17V5M16 17v-7M20 17v-2"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+              <div class="avatar" aria-hidden="true">我</div>
+              <div class="chat-title"><h4><span class="zh">我</span><span class="en">Me</span></h4><p>KL1QYP…A91C</p></div>
+              <button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></button>
+            </div>
+            <div class="screen-body">
+              <div class="chat-scroll"><div class="bubble-row me"><div class="bubble me"><span><span class="zh">我的地址：</span><span class="en">My address: </span><button class="msg-link" type="button" role="link">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYVQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ</button></span><div class="bubble-foot"><span>21:10</span><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></div></div></div></div>
+            </div>
+            <div class="sheet-wrap">
+              <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ownAddrTitleDemo">
+                <div class="sheet-handle" aria-hidden="true"></div>
+                <div class="sheet-head"><h2 id="ownAddrTitleDemo"><span class="zh">Keel 地址</span><span class="en">Keel address</span></h2><button class="ghost" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+                <div class="link-card">
+                  <div class="link-value"><span class="message-link-value">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYVQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ</span></div>
+                </div>
+                <p class="dock-note"><span class="zh">这是你的地址。</span><span class="en">This is your address.</span></p>
+                <div class="sheet-actions">
+                  <button class="btn primary block" type="button"><span class="zh">复制地址</span><span class="en">Copy address</span></button>
+                  <button class="btn ghost block" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>3 · 地址面板（本人）：</strong>与当前登录地址 canonical 小写相等时，只显示「这是你的地址。」+ 复制 + 取消；不出现「发消息」。本人地址无法确认时按 fail-safe 只保留复制。</span><span class="en"><strong>3 · Address sheet (own):</strong> when canonical lowercase equals the signed-in address, only “This is your address.” + Copy + Cancel are shown; no Send message. If the signed-in address cannot be confirmed, fail safe to Copy only.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- C. LINK SHEET -->
+  <section id="link">
+    <div class="section-head">
+      <span class="sec-code">C</span>
+      <h2><span class="zh">链接确认面板</span><span class="en">Link confirmation sheet</span></h2>
+      <p><span class="zh">必须同时展示完整 Host 与完整 URL（解析后文本，IDN 为 punycode，不截断）。主按钮只经 <code>core.openExternal</code> 打开；失败时保留 Copy 兜底，绝不回退到 WebView 导航。</span><span class="en">Always show the complete host and complete URL (parsed values, punycode for IDNs, never truncated). The primary action goes only through <code>core.openExternal</code>; on failure Copy remains and there is no WebView navigation fallback.</span></p>
+    </div>
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen" role="img" aria-label="Link confirmation sheet normal state">
+            <div class="statusbar"><span>9:41</span><span class="status-icons"><svg class="ic" viewBox="0 0 24 24"><path d="M4 17v-4M8 17V9M12 17V5M16 17v-7M20 17v-2"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+              <div class="avatar" aria-hidden="true">林</div>
+              <div class="chat-title"><h4>林夏</h4><p>KL1QYP…A91C</p></div>
+              <button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></button>
+            </div>
+            <div class="screen-body">
+              <div class="chat-scroll"><div class="bubble-row them"><div class="bubble them"><span><span class="zh">文档在 </span><span class="en">Docs at </span><button class="msg-link" type="button" role="link">https://例子.测试/路径</button><span class="zh">。</span><span class="en">.</span></span><div class="bubble-foot"><span>21:04</span></div></div></div></div>
+            </div>
+            <div class="sheet-wrap">
+              <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="linkTitleDemo">
+                <div class="sheet-handle" aria-hidden="true"></div>
+                <div class="sheet-head"><h2 id="linkTitleDemo"><span class="zh">打开链接？</span><span class="en">Open link?</span></h2><button class="ghost" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+                <div class="link-card">
+                  <div class="link-value"><span class="label"><span class="zh">主机</span><span class="en">Host</span></span><span class="message-link-value">xn--fsqu00a.xn--0zwm56d</span></div>
+                  <div class="link-value"><span class="label"><span class="zh">链接</span><span class="en">URL</span></span><span class="message-link-value">https://xn--fsqu00a.xn--0zwm56d/%E8%B7%AF%E5%BE%84</span></div>
+                </div>
+                <div class="sheet-actions">
+                  <button class="btn primary block" type="button"><span class="zh">打开</span><span class="en">Open</span></button>
+                  <button class="btn secondary block" type="button"><span class="zh">复制链接</span><span class="en">Copy link</span></button>
+                  <button class="btn ghost block" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>4 · 链接面板（正常）：</strong>Host 与完整 URL 均为解析后的规范化文本（IDN 显示 punycode），等宽换行、可选中。点击「打开」只调用既有 <code>core.openExternal</code>；「复制链接」写同一 <code>href</code>，成功关闭并 toast「链接已复制。」。</span><span class="en"><strong>4 · Link sheet (normal):</strong> Host and full URL are parsed, normalized text (IDN shown as punycode), monospace, wrapped and selectable. <em>Open</em> calls only the existing <code>core.openExternal</code>; <em>Copy link</em> writes the same <code>href</code>, closes and shows “Link copied.” on success.</span></p>
+      </div>
+
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen" role="img" aria-label="Link sheet open failure state">
+            <div class="statusbar"><span>9:41</span><span class="status-icons"><svg class="ic" viewBox="0 0 24 24"><path d="M4 17v-4M8 17V9M12 17V5M16 17v-7M20 17v-2"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+              <div class="avatar" aria-hidden="true">林</div>
+              <div class="chat-title"><h4>林夏</h4><p>KL1QYP…A91C</p></div>
+              <button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></button>
+            </div>
+            <div class="screen-body">
+              <div class="chat-scroll"><div class="bubble-row them"><div class="bubble them"><span><span class="zh">文档在 </span><span class="en">Docs at </span><button class="msg-link" type="button" role="link">https://example.com/notice?ref=keel</button><span class="zh">。</span><span class="en">.</span></span><div class="bubble-foot"><span>21:04</span></div></div></div></div>
+            </div>
+            <div class="sheet-wrap">
+              <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="linkFailTitleDemo">
+                <div class="sheet-handle" aria-hidden="true"></div>
+                <div class="sheet-head"><h2 id="linkFailTitleDemo"><span class="zh">打开链接？</span><span class="en">Open link?</span></h2><button class="ghost" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+                <div class="link-card">
+                  <div class="link-value"><span class="label"><span class="zh">主机</span><span class="en">Host</span></span><span class="message-link-value">example.com</span></div>
+                  <div class="link-value"><span class="label"><span class="zh">链接</span><span class="en">URL</span></span><span class="message-link-value">https://example.com/notice?ref=keel</span></div>
+                </div>
+                <p class="message-link-error" role="alert"><span class="zh">无法打开此链接，请复制后使用。</span><span class="en">Couldn’t open this link. Copy it instead.</span></p>
+                <div class="sheet-actions">
+                  <button class="btn primary block" type="button"><span class="zh">打开</span><span class="en">Open</span></button>
+                  <button class="btn secondary block" type="button"><span class="zh">复制链接</span><span class="en">Copy link</span></button>
+                  <button class="btn ghost block" type="button"><span class="zh">取消</span><span class="en">Cancel</span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>5 · 链接面板（打开失败）：</strong><code>openExternal</code> 缺失、拒绝或抛错时保持面板打开，错误就地显示（<code>role="alert"</code>，不含 URL）；「复制链接」仍可用，可手工选中 URL 兜底。失败不自动打开、不自动写剪贴板、不记日志。</span><span class="en"><strong>5 · Link sheet (open failed):</strong> if <code>openExternal</code> is missing, rejects or throws, the sheet stays open with an inline <code>role="alert"</code> error that never contains the URL; Copy link remains, and the URL can be selected manually. No auto-open, auto-copy or logging on failure.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- D. NEW CHAT PREFILL -->
+  <section id="newchat">
+    <div class="section-head">
+      <span class="sec-code">D</span>
+      <h2><span class="zh">New chat 预填地址</span><span class="en">New chat address prefill</span></h2>
+      <p><span class="zh">未知地址点「发消息」后进入既有 New chat Step 1，只预填地址；用户自己点 Continue 才做精确查目录，随后自己写首条消息并 Send request。不自动加联系人、不自动 lookup、不自动发送。</span><span class="en">For an unknown address, Send message opens the existing New chat Step 1 with the address filled in. The user taps Continue to run the exact directory check, then writes the first message and sends the request. No auto contact, lookup or send.</span></p>
+    </div>
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone">
+          <div class="screen" role="img" aria-label="New chat step 1 with prefilled address">
+            <div class="statusbar"><span>9:41</span><span class="status-icons"><svg class="ic" viewBox="0 0 24 24"><path d="M4 17v-4M8 17V9M12 17V5M16 17v-7M20 17v-2"/></svg></span></div>
+            <div class="appbar">
+              <button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+              <div class="appbar-title"><h3><span class="zh">新建聊天</span><span class="en">New chat</span></h3></div>
+            </div>
+            <div class="page-body">
+              <div class="step-row"><span class="step-num active">1</span><span><span class="zh">查找地址</span><span class="en">Find address</span></span><span class="step-sep"></span><span class="step-num">2</span><span><span class="zh">发送消息</span><span class="en">Send message</span></span></div>
+              <div class="new-chat-card">
+                <div class="field-label"><span><span class="zh">地址</span><span class="en">Address</span></span><span class="field-req"><span class="zh">必填</span><span class="en">Required</span></span></div>
+                <div class="new-chat-input">KL1QYPVVCRMMXQJ8C7D6Z9R2T4V5X7XEYVQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ</div>
+                <div class="new-chat-hint"><span class="zh">地址已预填；点「继续」后才会精确校验，不会自动查询或发送。</span><span class="en">Address filled in; nothing is checked until you tap Continue, and nothing is sent automatically.</span></div>
+                <button class="btn primary block" type="button"><span class="zh">继续</span><span class="en">Continue</span></button>
+              </div>
+              <div class="new-chat-ghost"><span class="zh">分享我的地址 →</span><span class="en">Share your address →</span></div>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption"><span class="zh"><strong>6 · New chat Step 1（预填）：</strong>地址字段预填 <code>displayAddress(canonical)</code>，停留 Step 1、不自动聚焦弹键盘；<code>resolvedAddress</code> 为空，直到用户点 Continue 才调用既有 <code>directoryLookup</code>。返回回 Chats 列表（沿用 New chat 栈语义）。</span><span class="en"><strong>6 · New chat Step 1 (prefilled):</strong> the field is prefilled with <code>displayAddress(canonical)</code> and stays on Step 1 without auto-focusing the keyboard; <code>resolvedAddress</code> stays empty until the user taps Continue and the existing <code>directoryLookup</code> runs. Back returns to Chats (existing New chat stack semantics).</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- E. STATES & RULES -->
+  <section id="rules">
+    <div class="section-head">
+      <span class="sec-code">E</span>
+      <h2><span class="zh">状态、边界与交互约束</span><span class="en">States, edge cases &amp; guardrails</span></h2>
+      <p><span class="zh">完整规则见 <code>message-links-hifi-20261225.md</code>，文案见 <code>message-links-copy-20261225.md</code>。本页仅列实现与评审时最易出错的点。</span><span class="en">Full rules are in <code>message-links-hifi-20261225.md</code>; copy is in <code>message-links-copy-20261225.md</code>. The points below are the ones most likely to break in implementation or review.</span></p>
+    </div>
+    <table class="state-table">
+      <thead>
+        <tr><th><span class="zh">输入 / 动作</span><span class="en">Input / action</span></th><th><span class="zh">结果</span><span class="en">Result</span></th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>KL1…</code> 64 位，内核 <code>valid:true</code></td><td><span class="zh">行内变成地址按钮；单击开地址面板。</span><span class="en">Inline address button; tap opens the address sheet.</span></td></tr>
+        <tr><td><span class="zh">63/65 位、<code>KL1QYP…</code>、<code>KL1…</code> 后接省略号、<code>klt1…</code>、<code>keel://…</code>、URL 路径里的 <code>kl1…</code></span><span class="en">63/65 chars, <code>KL1QYP…</code>, address followed by ellipsis, <code>klt1…</code>, <code>keel://…</code>, address inside a URL path</span></td><td><span class="zh">保持普通文本；不触发内核校验（URL 内地址不二次识别）。</span><span class="en">Plain text; no kernel validation (an address inside a URL is not rediscovered).</span></td></tr>
+        <tr><td><code>addressValidate</code> <span class="zh">缺失 / 抛错 / <code>valid:false</code> / 畸形响应 / 尚未返回</span><span class="en">missing / throws / <code>valid:false</code> / malformed / pending</span></td><td><span class="zh">保持普通文本，不显示错误、不出现按钮。</span><span class="en">Stays plain; no error, no button.</span></td></tr>
+        <tr><td><code>https://example.com/a.</code> / <code>(https://example.com/a)</code> / <code>https://例子.测试/路径</code></td><td><span class="zh">标点留作文本；链接为剔除尾部标点后的 URL；IDN 的 Host/URL 用 punycode。</span><span class="en">Punctuation remains text; link is the trimmed URL; IDN Host/URL use punycode.</span></td></tr>
+        <tr><td><code>example.com</code> / <code>www.example.com</code> / <code>ftp://…</code> / <code>mailto:…</code> / <code>https://user:pass@example.com</code> / <code>https://</code></td><td><span class="zh">普通文本；非 http(s) 永远不成为链接。</span><span class="en">Plain text; non-http(s) never becomes a link.</span></td></tr>
+        <tr><td><span class="zh">长按行内地址/链接 450ms 或右键</span><span class="en">Long-press inline token 450ms or right-click</span></td><td><span class="zh">打开 CH-05「Message」仅 Copy 整条消息；<code>pressSuppressed</code> 阻断随后的单击。</span><span class="en">Opens CH-05 “Message” with Copy only for the whole message; <code>pressSuppressed</code> blocks the following click.</span></td></tr>
+        <tr><td><span class="zh">地址面板：当前会话 / 已有会话 / 未知地址 / 本人</span><span class="en">Address sheet: current chat / existing chat / unknown / self</span></td><td><span class="zh">只关面板 / 打开已有会话 / New chat 预填 / 只复制 + own 提示。</span><span class="en">Close only / open existing chat / prefill New chat / Copy + own note only.</span></td></tr>
+        <tr><td><span class="zh">链接面板：<code>openExternal</code> 失败</span><span class="en">Link sheet: <code>openExternal</code> fails</span></td><td><span class="zh">面板不关，显示 <code>openFailed</code>；Copy link 仍可用，绝不 <code>&lt;a href&gt;</code>、<code>window.open</code> 或 WebView 导航。</span><span class="en">Sheet stays, <code>openFailed</code> shown; Copy link stays; never <code>&lt;a href&gt;</code>, <code>window.open</code> or WebView navigation.</span></td></tr>
+        <tr><td><span class="zh">Copy 成功 / 失败</span><span class="en">Copy success / failure</span></td><td><span class="zh">成功关闭并 toast（地址/链接各用既有与新增句）；失败保持面板并 <code>role="alert"</code>；值域可手工选中。</span><span class="en">Success closes with a toast (existing address copy or new link copy); failure keeps the sheet with <code>role="alert"</code>; values are selectable.</span></td></tr>
+        <tr><td><span class="zh">焦点与关闭</span><span class="en">Focus &amp; dismiss</span></td><td><span class="zh">初始焦点 Cancel；Tab 陷阱；Cancel / Close / Esc / 系统返回关闭；遮罩点击不关闭；关闭后焦点回触发按钮。</span><span class="en">Initial focus Cancel; Tab trap; Cancel / Close / Esc / system back dismiss; backdrop does not; focus returns to the trigger.</span></td></tr>
+      </tbody>
+    </table>
+
+    <div class="spec-grid" style="margin-top:18px">
+      <div class="spec-card"><h3><span class="zh">触控与手势</span><span class="en">Touch &amp; gestures</span></h3><p><span class="zh">行内按钮继承文字排版，不撑高行；用 <code>::after</code> 外扩命中区；真实 44/48dp 命中由命中扩张 + 确认面板兜底，真机触控校准列入后续验收。消息仍不可选、无 callout。</span><span class="en">Inline buttons inherit text metrics and do not grow line height; a <code>::after</code> expansion widens the hit area. Exact 44/48dp hits rely on that expansion + the confirmation sheet; device calibration is a later acceptance item. Messages stay non-selectable with no callout.</span></p></div>
+      <div class="spec-card"><h3><span class="zh">可选中例外</span><span class="en">Selectable exception</span></h3><p><span class="zh">面板里的完整地址、Host 与 URL 使用 <code>.message-link-value</code>，允许手工选择与 contextmenu；消息气泡与行内 token 仍不可选。Copy 失败时可手工复制兜底。</span><span class="en">The full address, Host and URL use <code>.message-link-value</code> and allow manual selection and contextmenu; message bubbles and inline tokens stay non-selectable. Manual copy is the fallback when Copy fails.</span></p></div>
+      <div class="spec-card"><h3><span class="zh">隐私与日志</span><span class="en">Privacy &amp; logging</span></h3><p><span class="zh">不联网校验地址、不调用 <code>directoryLookup</code>；不记录地址/URL/消息；不埋点；缓存仅在内存且随会话结束丢弃；<code>openExternal</code> 只收解析后的 <code>href</code>。</span><span class="en">No network address check, no <code>directoryLookup</code>; no address/URL/message logging; no analytics; cache lives in memory and dies with the session; <code>openExternal</code> receives only parsed <code>href</code>.</span></p></div>
+      <div class="spec-card"><h3><span class="zh">双主题与 130%</span><span class="en">Two themes &amp; 130% copy</span></h3><p><span class="zh">深/浅主题只用既有语义 token（<code>--accent-ink</code>、<code>--accent-dim</code>、<code>--danger-*</code>、<code>--sheet-bg</code> 等）；长地址/URL 以 <code>overflow-wrap:anywhere</code> 换行，不横向滚动；文案膨胀 130% 不截断。</span><span class="en">Dark/light use existing semantic tokens only (<code>--accent-ink</code>, <code>--accent-dim</code>, <code>--danger-*</code>, <code>--sheet-bg</code>…); long addresses/URLs wrap with <code>overflow-wrap:anywhere</code> and never scroll horizontally; 130% copy does not truncate.</span></p></div>
+    </div>
+  </section>
+
+  <div class="footnote">
+    <strong><span class="zh">占位说明</span><span class="en">Placeholder note</span></strong>：
+    <span class="zh">本页地址为占位示意（以既有占位前缀补足 64 位），<strong>不是真实有效地址</strong>，不会被内核校验通过；链接仅使用 <code>example.com</code> 与 IDN 示例。无真实地址、种子或用户数据。设计状态：Vera 复评 PASS；Rhea 返修复评 PASS（2026-12-25；报告 sha256 bb59cdc0…；保留非阻塞遗留：入站 pending/hidden_at 按未知地址进 New chat 预填、组件运行时测试缺口后续任务）；全量共享 UI 1684 tests / 1684 pass、typecheck 0、diff-check 0；不 commit / 不构建。</span>
+    <span class="en">Addresses on this page are synthetic placeholders (the existing placeholder prefix padded to 64 chars) and are <strong>not valid addresses</strong>; links use only <code>example.com</code> and an IDN example. No real address, seed or user data. Status: Vera review PASS; Rhea re-review PASS (2026-12-25; report sha256 bb59cdc0…; non-blocking follow-ups: inbound pending/hidden_at route to New chat prefill, component runtime test gap scheduled later); shared UI 1,684/1,684 tests pass, typecheck 0, diff-check 0; no commit / build.</span>
+  </div>
+</main>
+
+<script>
+  (function () {
+    const root = document.documentElement;
+    const langZh = document.getElementById("langZh");
+    const langEn = document.getElementById("langEn");
+    const themeDark = document.getElementById("themeDark");
+    const themeLight = document.getElementById("themeLight");
+    function setLang(lang) {
+      root.dataset.lang = lang;
+      root.lang = lang === "zh" ? "zh-Hans" : "en";
+      langZh.setAttribute("aria-pressed", String(lang === "zh"));
+      langEn.setAttribute("aria-pressed", String(lang === "en"));
+    }
+    function setTheme(theme) {
+      root.dataset.theme = theme;
+      themeDark.setAttribute("aria-pressed", String(theme === "dark"));
+      themeLight.setAttribute("aria-pressed", String(theme === "light"));
+    }
+    langZh.addEventListener("click", function () { setLang("zh"); });
+    langEn.addEventListener("click", function () { setLang("en"); });
+    themeDark.addEventListener("click", function () { setTheme("dark"); });
+    themeLight.addEventListener("click", function () { setTheme("light"); });
+  })();
+</script>
+</body>
+</html>

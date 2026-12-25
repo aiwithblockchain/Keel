@@ -8,16 +8,14 @@ import {
   messageExpiryLabel,
   normalizeMessageExpirySetting,
 } from "../src/settingsSections.ts";
-import {
-  reportMessageQuote,
-  reportPeerTargetLabel,
-} from "../src/reportText.ts";
+import { reportPeerTargetLabel } from "../src/reportText.ts";
 
 const read = (path: string) =>
   readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 
 const contact = read("ContactPage.tsx");
 const report = read("ReportSheet.tsx");
+const reportText = read("reportText.ts");
 const viewer = read("MediaViewer.tsx");
 const chat = read("ChatScreen.tsx");
 const styles = read("styles.css");
@@ -79,17 +77,16 @@ test("ReportSheet is a Quiet Dock sheet with strict target display", () => {
   assert.match(report, /className="sheet-handle" aria-hidden="true"/);
   assert.match(report, /aria-labelledby="report-sheet-title"/);
   assert.match(report, /peerNickname\?: string/);
-  assert.match(report, /messageSummary\?: string/);
-  assert.match(report, /shortAddress|reportPeerTargetLabel/);
-  assert.match(report, /peerNickname/);
-  assert.match(report, /reportMessageQuote/);
   assert.match(report, /reportPeerTargetLabel\(peerNickname, address\)/);
+  // No evidence toggle, message quote row, or message target fallback.
+  assert.doesNotMatch(
+    report,
+    /messageSummary|allowEvidence|includePlaintext|evidenceLabel|thisMessage|reportMessageQuote|ReportTarget/,
+  );
   assert.doesNotMatch(report, /toUpperCase\(\)/);
   assert.doesNotMatch(report, /displayAddress/);
-  // Evidence / Also block are pressed buttons, disabled while submitting.
-  assert.match(report, /report-check\$\{includePlaintext \? " on" : ""\}/);
+  // Also block is a pressed button, disabled while submitting.
   assert.match(report, /report-check\$\{alsoBlock \? " on" : ""\}/);
-  assert.match(report, /aria-pressed=\{includePlaintext\}/);
   assert.match(report, /aria-pressed=\{alsoBlock\}/);
   assert.match(report, /disabled=\{submitting\}/);
   // Error copy uses the danger token class.
@@ -97,10 +94,13 @@ test("ReportSheet is a Quiet Dock sheet with strict target display", () => {
   // The receipt keeps blockFailedNote and stays a status region.
   assert.match(report, /report-block-failed/);
   assert.match(report, /role="status"/);
-  // Chat passes the peer nickname and the message summary.
+  // Chat passes the peer nickname and only the peer address to the sheet.
   assert.match(chat, /peerNickname=\{peerProfile\?\.nickname\}/);
-  assert.match(chat, /setReportMessageSummary/);
-  assert.match(chat, /messageSummary=\{reportMessageSummary\}/);
+  assert.match(chat, /address=\{reportTarget\.peer\}/);
+  assert.doesNotMatch(
+    chat,
+    /setReportMessageSummary|messageSummary|reportAllowEvidence|allowEvidence|reportEvidenceAvailable/,
+  );
 });
 
 test("MediaViewer uses dialog focus and the Quiet Dock controls", () => {
@@ -205,7 +205,8 @@ test("stage 2 i18n keys exist in both locales", () => {
       t.chat.viewerPosition(1, 3),
       t.chat.viewerPrivacyNote,
       t.report.targetLine("sample"),
-      t.report.thisMessage,
+      t.report.lede,
+      t.report.receiptNote,
     ]) {
       assert.ok(key.length > 0, `${locale} key must be non-empty`);
     }
@@ -238,7 +239,7 @@ test("peerDisplayName filters address-like nicknames case-insensitively", () => 
   assert.equal(peerDisplayName(short.toLowerCase(), address), null);
 });
 
-test("ReportSheet target helpers produce strict-address and quote output", () => {
+test("ReportSheet target helpers produce strict-address output only", () => {
   const address = "kl1qdev0alice9x7k2m4p8s6v3n5t0w7r1y4u";
   const short = shortAddress(address);
   assert.equal(reportPeerTargetLabel("Alice", address), `Alice · ${short}`);
@@ -248,17 +249,11 @@ test("ReportSheet target helpers produce strict-address and quote output", () =>
   assert.ok(
     !reportPeerTargetLabel("Alice", address).includes(address.toUpperCase()),
   );
-
-  assert.equal(reportMessageQuote("hello", "this message"), "“hello”");
-  assert.equal(reportMessageQuote("   ", "this message"), "this message");
-  const long = "a".repeat(60);
-  assert.equal(reportMessageQuote(long, "this message"), `“${"a".repeat(42)}…”`);
-  // Code-point truncation never splits a surrogate pair.
-  const emoji = "😀".repeat(50);
-  const quoted = reportMessageQuote(emoji, "this message");
-  assert.equal(quoted, `“${"😀".repeat(42)}…”`);
-  // 42 emoji plus the two curly quotes and the ellipsis.
-  assert.equal(Array.from(quoted).length, 45);
+  // Message quote and evidence helpers are removed.
+  assert.doesNotMatch(
+    reportText,
+    /reportMessageQuote|reportEvidenceAvailable/,
+  );
 });
 
 test("viewer-notice Retry lives inside the MediaViewer dialog root", () => {

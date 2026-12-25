@@ -6018,52 +6018,38 @@ fn keys_of(value: &Value) -> std::collections::BTreeSet<String> {
     value.as_object().expect("object").keys().cloned().collect()
 }
 
-fn inbound_text(harness: &Harness, id: [u8; 16], text: &str) {
-    let own = own_address(harness);
-    let own_public = harness.vault.comm_public_key().expect("own key");
-    let (peer_key, peer_address) = peer();
-    let sealed = envelope::seal(
-        &peer_key,
-        &peer_address,
-        &own,
-        &own_public,
-        id,
-        1_700_000_111_000,
-        envelope::KIND_TEXT,
-        &envelope::text_inner(text),
-    )
-    .expect("seal");
-    let bytes = envelope::encode(&sealed);
-    harness.service.apply_inbound(&bytes, 5).expect("apply");
+fn report_request(
+    peer: &str,
+    category: keel_contracts::report::ReportCategory,
+) -> keel_contracts::report::ReportSubmitRequest {
+    keel_contracts::report::ReportSubmitRequest {
+        peer: peer.to_string(),
+        category,
+    }
 }
 
 #[tokio::test]
-async fn report_message_target_carries_evidence_and_no_plaintext() {
-    let harness = harness("report-message", true);
+async fn report_peer_sends_only_peer_and_category() {
+    let harness = harness("report-peer", true);
     login(&harness).await;
-    let id = [0x51u8; 16];
-    inbound_text(&harness, id, "report me");
-    let id_text = http::base64url_encode(&id);
-
+    let (_, peer_address) = peer();
+    let rows_before = row_count(&harness);
     harness.mock.push(
         200,
-        json!({"reportId": "r-1", "receivedAt": 1_700_000_000_123u64})
+        json!({"reportId": "r-3", "receivedAt": 1_700_000_000_300u64})
             .to_string()
             .into_bytes(),
     );
     let response = harness
         .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message {
-                message_id: id_text.clone(),
-            },
-            category: keel_contracts::report::ReportCategory::Harassment,
-            include_plaintext: false,
-        })
+        .report_submit(report_request(
+            &peer_address,
+            keel_contracts::report::ReportCategory::Spam,
+        ))
         .await
         .expect("report");
-    assert_eq!(response.report_id, "r-1");
-    assert_eq!(response.received_at, 1_700_000_000_123);
+    assert_eq!(response.report_id, "r-3");
+    assert_eq!(response.received_at, 1_700_000_000_300);
 
     let requests = harness.mock.requests();
     assert_eq!(requests.len(), 3, "login plus exactly one report request");
@@ -6073,319 +6059,129 @@ async fn report_message_target_carries_evidence_and_no_plaintext() {
     let body = report_body(&requests);
     assert_eq!(
         keys_of(&body),
-        ["category", "target"]
-            .iter()
-            .map(|key| (*key).to_owned())
-            .collect()
-    );
-    assert_eq!(body["category"], json!("harassment"));
-    let target = &body["target"];
-    assert_eq!(
-        keys_of(target),
-        ["envelope", "messageId", "sentAt"]
-            .iter()
-            .map(|key| (*key).to_owned())
-            .collect()
-    );
-    assert_eq!(target["messageId"], json!(id_text));
-    let local_sent_at: i64 = harness
-        .service
-        .db()
-        .with_connection(|connection| {
-            Ok(connection.query_row(
-                "SELECT sent_at FROM messages WHERE id = ?1",
-                [id_text.as_str()],
-                |row| row.get(0),
-            )?)
-        })
-        .expect("sent_at");
-    assert_eq!(
-        target["sentAt"],
-        json!(local_sent_at),
-        "sentAt is the local row value verbatim, no unit conversion"
-    );
-    let evidence =
-        http::base64url_decode(target["envelope"].as_str().expect("envelope")).expect("base64url");
-    let stored: Option<Vec<u8>> = harness
-        .service
-        .db()
-        .with_connection(|connection| {
-            Ok(connection.query_row(
-                "SELECT envelope FROM messages WHERE id = ?1",
-                [id_text.as_str()],
-                |row| row.get(0),
-            )?)
-        })
-        .expect("stored");
-    assert_eq!(
-        Some(evidence),
-        stored,
-        "the stored outer envelope is the evidence"
-    );
-    assert!(body.get("plaintext").is_none());
-    assert!(body.get("includePlaintext").is_none());
-}
-
-#[tokio::test]
-async fn report_plaintext_requires_opt_in_and_a_text_row() {
-    let harness = harness("report-plaintext", true);
-    login(&harness).await;
-    let id = [0x52u8; 16];
-    inbound_text(&harness, id, "report me");
-    let id_text = http::base64url_encode(&id);
-
-    harness.mock.push(
-        200,
-        json!({"reportId": "r-2", "receivedAt": 1_700_000_000_200u64})
-            .to_string()
-            .into_bytes(),
-    );
-    harness
-        .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message {
-                message_id: id_text.clone(),
-            },
-            category: keel_contracts::report::ReportCategory::Csam,
-            include_plaintext: true,
-        })
-        .await
-        .expect("report");
-    let body = report_body(&harness.mock.requests());
-    assert_eq!(
-        keys_of(&body),
-        ["category", "includePlaintext", "plaintext", "target"]
-            .iter()
-            .map(|key| (*key).to_owned())
-            .collect()
-    );
-    assert_eq!(body["includePlaintext"], json!(true));
-    let plaintext =
-        http::base64url_decode(body["plaintext"].as_str().expect("plaintext")).expect("base64url");
-    assert_eq!(plaintext, b"report me");
-
-    // A media row can never carry plaintext: invalid input, no request.
-    let media_id = [0x53u8; 16];
-    let media_text = http::base64url_encode(&media_id);
-    let (_, peer_address) = peer();
-    harness
-        .service
-        .db()
-        .with_connection(|connection| {
-            connection.execute(
-                "INSERT INTO messages \
-                 (id, direction, peer, kind, status, sent_at, created_at, local_seq) \
-                 VALUES (?1, 1, ?2, 2, 'delivered', 1234, 1234, 9)",
-                rusqlite::params![media_text, peer_address],
-            )?;
-            Ok(())
-        })
-        .expect("seed media row");
-    let before = harness.mock.requests().len();
-    let error = harness
-        .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message {
-                message_id: media_text,
-            },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: true,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert_eq!(
-        harness.mock.requests().len(),
-        before,
-        "no request for media plaintext"
-    );
-}
-
-#[tokio::test]
-async fn report_peer_target_has_exactly_one_target_key() {
-    let harness = harness("report-peer", true);
-    login(&harness).await;
-    let (_, peer_address) = peer();
-    harness.mock.push(
-        200,
-        json!({"reportId": "r-3", "receivedAt": 1_700_000_000_300u64})
-            .to_string()
-            .into_bytes(),
-    );
-    harness
-        .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Peer {
-                peer: peer_address.clone(),
-            },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: false,
-        })
-        .await
-        .expect("report");
-    let body = report_body(&harness.mock.requests());
-    assert_eq!(
-        keys_of(&body),
-        ["category", "target"]
+        ["category", "peer"]
             .iter()
             .map(|key| (*key).to_owned())
             .collect()
     );
     assert_eq!(body["category"], json!("spam"));
-    assert_eq!(
-        keys_of(&body["target"]),
-        ["peer"].iter().map(|key| (*key).to_owned()).collect()
-    );
-    assert_eq!(body["target"]["peer"], json!(peer_address));
-
-    // `includePlaintext` with a peer target is rejected locally, and the key
-    // never reaches the wire (the server 400s on it).
-    let before = harness.mock.requests().len();
-    let error = harness
-        .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Peer { peer: peer_address },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: true,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert_eq!(harness.mock.requests().len(), before);
+    assert_eq!(body["peer"], json!(peer_address));
+    for legacy in [
+        "target",
+        "includePlaintext",
+        "plaintext",
+        "messageId",
+        "sentAt",
+        "envelope",
+    ] {
+        assert!(
+            body.get(legacy).is_none(),
+            "legacy key {legacy} must not be sent"
+        );
+    }
+    assert_eq!(row_count(&harness), rows_before);
 }
 
 #[tokio::test]
-async fn report_unknown_or_outbound_message_is_invalid_input_without_a_request() {
-    let harness = harness("report-invalid", true);
+async fn report_repeated_submission_is_not_deduped_by_kernel() {
+    let harness = harness("report-repeat", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    let rows_before = row_count(&harness);
+    harness.mock.push(
+        200,
+        json!({"reportId": "r-first", "receivedAt": 1_700_000_000_400u64})
+            .to_string()
+            .into_bytes(),
+    );
+    harness.mock.push(
+        200,
+        json!({"reportId": "r-second", "receivedAt": 1_700_000_000_401u64})
+            .to_string()
+            .into_bytes(),
+    );
+    let first = harness
+        .service
+        .report_submit(report_request(
+            &peer_address,
+            keel_contracts::report::ReportCategory::Harassment,
+        ))
+        .await
+        .expect("first report");
+    let second = harness
+        .service
+        .report_submit(report_request(
+            &peer_address,
+            keel_contracts::report::ReportCategory::Harassment,
+        ))
+        .await
+        .expect("second report");
+    assert_eq!(first.report_id, "r-first");
+    assert_eq!(second.report_id, "r-second");
+
+    let requests = harness.mock.requests();
+    assert_eq!(requests.len(), 4, "login plus two report requests");
+    let first_body = report_body(&requests[..3]);
+    let second_body = report_body(&requests);
+    assert_eq!(first_body, second_body);
+    assert_eq!(
+        keys_of(&first_body),
+        ["category", "peer"]
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect()
+    );
+    assert_eq!(first_body["category"], json!("harassment"));
+    assert_eq!(first_body["peer"], json!(peer_address));
+    assert_eq!(row_count(&harness), rows_before);
+}
+
+#[tokio::test]
+async fn report_invalid_peer_is_rejected_without_a_request() {
+    let harness = harness("report-invalid-peer", true);
     login(&harness).await;
     let before = harness.mock.requests().len();
-    let error = harness
-        .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message {
-                message_id: http::base64url_encode(&[0x54u8; 16]),
-            },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: false,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidInput);
-
-    // An outbound row is not something this address received; the server
-    // would reject it, so the kernel does not ask.
-    let id = http::base64url_encode(&[0x55u8; 16]);
-    let (_, peer_address) = peer();
-    harness
-        .service
-        .db()
-        .with_connection(|connection| {
-            connection.execute(
-                "INSERT INTO messages \
-                 (id, direction, peer, kind, status, sent_at, created_at, local_seq) \
-                 VALUES (?1, 2, ?2, 1, 'sent', 1234, 1234, 10)",
-                rusqlite::params![id, peer_address],
-            )?;
-            Ok(())
-        })
-        .expect("seed outbound row");
-    let error = harness
-        .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message { message_id: id },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: false,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert_eq!(
-        harness.mock.requests().len(),
-        before,
-        "no request for either refusal"
-    );
-}
-
-// Online (network=true) behavior: a malformed non-empty messageId returns
-// InvalidInput without touching the network; offline the gate returns Network first.
-#[tokio::test]
-async fn report_malformed_non_empty_message_id_is_invalid_input_without_a_request() {
-    let harness = harness("report-malformed-id", true);
-    login(&harness).await;
-    let before = harness.mock.requests().len();
-    let error = harness
-        .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message {
-                message_id: "not-a-valid-id".to_string(),
-            },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: false,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert_eq!(
-        harness.mock.requests().len(),
-        before,
-        "malformed id never reaches the network"
-    );
-}
-
-#[tokio::test]
-async fn report_tombstoned_or_expired_uncleaned_message_is_invalid_input_without_a_request() {
-    let harness = harness("report-dead", true);
-    let (_, peer_address) = peer();
-    let expired_id = http::base64url_encode(&[0x58u8; 16]);
-    let tomb_id = http::base64url_encode(&[0x59u8; 16]);
-    insert_test_message_row(
-        &harness,
-        &expired_id,
-        &peer_address,
-        rows::DIRECTION_IN,
-        1,
-        Some(1),
-        true,
-    );
-    insert_test_message_row(
-        &harness,
-        &tomb_id,
-        &peer_address,
-        rows::DIRECTION_IN,
-        2,
-        None,
-        true,
-    );
-    harness
-        .service
-        .db()
-        .with_connection(|connection| {
-            connection.execute(
-                "UPDATE messages SET deleted_at = 1 WHERE id = ?1",
-                [&tomb_id],
-            )?;
-            Ok(())
-        })
-        .expect("tombstone");
-    let before = harness.mock.requests().len();
-    for message_id in [&expired_id, &tomb_id] {
+    for peer in ["", "not-a-valid-address", "0"] {
         let error = harness
             .service
-            .report_submit(keel_contracts::report::ReportSubmitRequest {
-                target: keel_contracts::report::ReportTarget::Message {
-                    message_id: message_id.clone(),
-                },
-                category: keel_contracts::report::ReportCategory::Spam,
-                include_plaintext: false,
-            })
+            .report_submit(report_request(
+                peer,
+                keel_contracts::report::ReportCategory::Spam,
+            ))
             .await
             .unwrap_err();
-        assert_eq!(error.code, ErrorCode::InvalidInput, "{message_id} is gone");
+        assert_eq!(
+            error.code,
+            ErrorCode::InvalidInput,
+            "{peer:?} must be rejected"
+        );
     }
     assert_eq!(
         harness.mock.requests().len(),
         before,
-        "dead rows never reach the network"
+        "invalid peer never reaches the network"
+    );
+}
+
+#[tokio::test]
+async fn report_self_is_rejected_without_a_request() {
+    let harness = harness("report-self", true);
+    login(&harness).await;
+    let own = own_address(&harness);
+    let before = harness.mock.requests().len();
+    let error = harness
+        .service
+        .report_submit(report_request(
+            &own,
+            keel_contracts::report::ReportCategory::Spam,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(
+        harness.mock.requests().len(),
+        before,
+        "self-report never reaches the network"
     );
 }
 
@@ -6393,22 +6189,17 @@ async fn report_tombstoned_or_expired_uncleaned_message_is_invalid_input_without
 async fn report_network_failure_leaves_no_local_state() {
     let harness = harness("report-offline", true);
     login(&harness).await;
-    let id = [0x56u8; 16];
-    inbound_text(&harness, id, "report me");
+    let (_, peer_address) = peer();
     harness
         .mock
         .push_error(super::error::TransportError::Offline);
-
     let rows_before = row_count(&harness);
     let error = harness
         .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message {
-                message_id: http::base64url_encode(&id),
-            },
-            category: keel_contracts::report::ReportCategory::Other,
-            include_plaintext: false,
-        })
+        .report_submit(report_request(
+            &peer_address,
+            keel_contracts::report::ReportCategory::Other,
+        ))
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Network);
@@ -6416,113 +6207,47 @@ async fn report_network_failure_leaves_no_local_state() {
 }
 
 #[tokio::test]
-async fn report_without_a_local_envelope_fails_closed() {
-    let harness = harness("report-no-envelope", true);
-    login(&harness).await;
-    // An inbound row with no stored outer envelope cannot supply evidence; the
-    // kernel must refuse locally instead of sending a degraded target.
-    let id = http::base64url_encode(&[0x57u8; 16]);
+async fn report_requires_network_gate_before_request() {
+    let harness = harness("report-gate", false);
     let (_, peer_address) = peer();
-    harness
-        .service
-        .db()
-        .with_connection(|connection| {
-            connection.execute(
-                "INSERT INTO messages \
-                 (id, direction, peer, kind, status, sent_at, created_at, local_seq) \
-                 VALUES (?1, 1, ?2, 1, 'delivered', 1234, 1234, 11)",
-                rusqlite::params![id, peer_address],
-            )?;
-            Ok(())
-        })
-        .expect("seed inbound row without envelope");
-    let before = harness.mock.requests().len();
     let error = harness
         .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message { message_id: id },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: false,
-        })
+        .report_submit(report_request(
+            &peer_address,
+            keel_contracts::report::ReportCategory::Spam,
+        ))
         .await
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert_eq!(
-        harness.mock.requests().len(),
-        before,
-        "no request without evidence"
+    assert_eq!(error.code, ErrorCode::Network);
+    assert!(
+        harness.mock.requests().is_empty(),
+        "offline gate sends no report request"
     );
+    assert_eq!(row_count(&harness), 0);
 }
 
 #[tokio::test]
-async fn report_oversized_plaintext_is_rejected_without_a_request() {
-    let harness = harness("report-oversized", true);
+async fn report_rate_limit_leaves_no_local_state() {
+    let harness = harness("report-rate-limit", true);
     login(&harness).await;
-    let id = [0x58u8; 16];
-    inbound_text(&harness, id, &"a".repeat(17 * 1024));
-    let before = harness.mock.requests().len();
+    let (_, peer_address) = peer();
+    let rows_before = row_count(&harness);
+    harness.mock.push_error(TransportError::server(
+        429,
+        Some("rate_limited"),
+        Some(1500),
+    ));
     let error = harness
         .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message {
-                message_id: http::base64url_encode(&id),
-            },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: true,
-        })
+        .report_submit(report_request(
+            &peer_address,
+            keel_contracts::report::ReportCategory::Spam,
+        ))
         .await
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert_eq!(harness.mock.requests().len(), before);
-}
-
-#[tokio::test]
-async fn report_undecryptable_text_is_rejected_without_a_request() {
-    let harness = harness("report-undecryptable", true);
-    login(&harness).await;
-    let (peer_key, peer_address) = peer();
-    // Sealed from the peer to itself, then stored as if it were inbound: the
-    // row is well formed but this vault cannot open it.
-    let sealed = envelope::seal(
-        &peer_key,
-        &peer_address,
-        &peer_address,
-        peer_key.public_key(),
-        [0x59u8; 16],
-        1_700_000_222_000,
-        envelope::KIND_TEXT,
-        &envelope::text_inner("not for us"),
-    )
-    .expect("seal");
-    let bytes = envelope::encode(&sealed);
-    let id_text = http::base64url_encode(&[0x59u8; 16]);
-    harness
-        .service
-        .db()
-        .with_connection(|connection| {
-            connection.execute(
-                "INSERT INTO messages \
-                 (id, direction, peer, kind, status, sent_at, created_at, local_seq, envelope) \
-                 VALUES (?1, 1, ?2, 1, 'delivered', 1700000222000, 1700000222000, 12, ?3)",
-                rusqlite::params![id_text, peer_address, bytes],
-            )?;
-            Ok(())
-        })
-        .expect("seed undecryptable row");
-    let before = harness.mock.requests().len();
-    let error = harness
-        .service
-        .report_submit(keel_contracts::report::ReportSubmitRequest {
-            target: keel_contracts::report::ReportTarget::Message {
-                message_id: id_text,
-            },
-            category: keel_contracts::report::ReportCategory::Spam,
-            include_plaintext: true,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidInput);
-    assert_eq!(harness.mock.requests().len(), before);
+    assert_eq!(error.code, ErrorCode::RateLimited);
+    assert_eq!(error.retry_after_ms, Some(1500));
+    assert_eq!(row_count(&harness), rows_before);
 }
 
 #[tokio::test]

@@ -129,35 +129,26 @@ export const REPORT_DAILY_RATE_LIMIT = 50;
 /** 设备推送注册/关闭限流：按地址 30 次/60 秒（含注册与关闭）。 */
 export const PUSH_DEVICE_RATE_LIMIT = 30;
 
-/** 举报可选明文：解码后上限 16 KiB（base64url 编码后约 21.9 KiB）。 */
-export const REPORT_PLAINTEXT_MAX_BYTES = 16 * 1024;
-
-/** 举报请求体上限：万不得已的客户端信封（≤64 KiB 原始）+ 明文 base64url，留足余量。 */
+/** 举报请求体上限（仅 `{peer, category}`；留足余量）。 */
 export const REPORT_JSON_BODY_LIMIT_BYTES = 160 * 1024;
 
-/**
- * 普通举报保留期：180 天（profile-preset §三.3）。CSAM（`category='csam'` /
- * `status='escalated'`）永久保留，不参与自动清理。
- */
-export const REPORT_RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
+/** 举报状态清理单轮批量：每批最多处理的地址数（D1 绑定参数余量内）。 */
+export const REPORT_CLEANUP_BATCH = 90;
 
-/** 举报清理单轮批量：每批最多处理的行数。 */
-export const REPORT_CLEANUP_BATCH = 200;
+/** 举报状态/legacy R2 清理每日 cron（UTC 每日 03:17；需与 wrangler triggers 一致）。 */
+export const REPORT_CLEANUP_CRON = "17 3 * * *";
 
 /**
- * 举报自动处置（profile-preset §三.4，方案 A）：滚动 24h、按 reporter_hash 去重
- * 统计被举报地址的举报人数。spam/harassment ≥3 人 → throttle 24h；≥5 人 → block 7 天；
- * csam 一次 → block 30 天。只限制外发（`POST /v1/messages`），不清数据、不通知。
+ * 举报自动处置（2026-12-25 举报简化）：按被举报地址累计**不同举报人**（reporter_hash
+ * 去重）计数，4 个分类走同一路径：
+ * - 达到 3 人 → 禁言 24h（`muted_until = now + REPORT_MUTE_MS`），禁言期内不延长；
+ * - 禁言期内累计到 5 人 → 永久封禁（不可逆）；
+ * - 禁言到期未达 5 人 → 清零该地址举报计数/处置行，重新开始计数。
+ * 只限制外发（`POST /v1/messages`），对外统一返回通用限流错误。
  */
-export const ENFORCEMENT_WINDOW_MS = 24 * 60 * 60 * 1000;
-export const ENFORCEMENT_THROTTLE_REPORTERS = 3;
-export const ENFORCEMENT_BLOCK_REPORTERS = 5;
-export const ENFORCEMENT_THROTTLE_UNTIL_MS = 24 * 60 * 60 * 1000;
-export const ENFORCEMENT_BLOCK_UNTIL_MS = 7 * 24 * 60 * 60 * 1000;
-export const ENFORCEMENT_CSAM_BLOCK_UNTIL_MS = 30 * 24 * 60 * 60 * 1000;
-/** throttle 期间发件人维度收紧为 5 条/分钟、50 条/天。 */
-export const ENFORCEMENT_THROTTLE_RATE_LIMIT = 5;
-export const ENFORCEMENT_THROTTLE_DAILY_LIMIT = 50;
+export const REPORT_MUTE_THRESHOLD = 3;
+export const REPORT_BAN_THRESHOLD = 5;
+export const REPORT_MUTE_MS = 24 * 60 * 60 * 1000;
 
 /** 下载 URL 有效期：1 小时。 */
 export const MEDIA_SIGN_TTL_MS = 60 * 60 * 1000;

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -19,7 +20,6 @@ import {
   type MessageStatus,
   type PeerProfileGetResponse,
   type Relation,
-  type ReportTarget,
 } from "@keel/contracts";
 
 import {
@@ -74,6 +74,12 @@ import { useMenuKeyboard } from "./menuKeyboard.ts";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { MediaViewer } from "./MediaViewer.tsx";
+import { MessageLinkSheet } from "./MessageLinkSheet.tsx";
+import { MessageText } from "./MessageText.tsx";
+import {
+  createAddressValidationCache,
+  type LinkTarget,
+} from "./messageLinks.ts";
 import { messageExpiry, type MessageExpiryEvent } from "./messageExpiry.ts";
 import { MembershipPaywall } from "./MembershipPaywall.tsx";
 import { membershipStrings } from "./membershipI18n.ts";
@@ -124,7 +130,6 @@ import {
 } from "./pushPrompt.ts";
 import { ReportSheet } from "./ReportSheet.tsx";
 import { isBlockedAddress } from "./requestsFlow.ts";
-import { reportEvidenceAvailable } from "./reportText.ts";
 import {
   createOutboxStubAdapter,
   getOutboxQueue,
@@ -157,7 +162,7 @@ const MESSAGE_PAGE_SIZE = 50;
 const RECEIPT_REFRESH_DEBOUNCE_MS = 200;
 /** Thumbnail downloads in flight at once; the rest wait in order. */
 const MAX_PARALLEL_DOWNLOADS = 2;
-/** Hold before a message opens its Copy/Report menu. */
+/** Hold before a message opens its Copy menu. */
 const MESSAGE_LONG_PRESS_MS = 450;
 /** Moving further than this cancels the pending long press (scroll/pan). */
 const PRESS_MOVE_CANCEL_PX = 10;
@@ -277,6 +282,9 @@ export function ChatScreen({
   surfaceActive = true,
   edgeSwipeSourceKey,
   onEdgeSwipeBlockChange,
+  ownAddress,
+  onOpenConversationByAddress,
+  onNewChatWithAddress,
   onOpenMembership,
 }: {
   core: VaultCoreClient;
@@ -307,6 +315,15 @@ export function ChatScreen({
     sourceKey: string,
     blocked: boolean,
   ) => void;
+  /** Signed-in user's own address; used to detect self address links. */
+  ownAddress?: string;
+  /** Opens an existing conversation from an address link. */
+  onOpenConversationByAddress?: (
+    address: string,
+    relation?: Relation,
+  ) => void;
+  /** Routes an address link to New chat with the canonical address prefilled. */
+  onNewChatWithAddress?: (address: string) => void;
   /** Opens Settings → Membership after the paywall's navigation CTA. */
   onOpenMembership?: () => void;
 }) {
@@ -495,9 +512,17 @@ export function ChatScreen({
   const [blockBusy, setBlockBusy] = useState(false);
   const [blockError, setBlockError] = useState("");
   const [blockToast, setBlockToast] = useState("");
-  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
-  const [reportAllowEvidence, setReportAllowEvidence] = useState(false);
-  const [reportMessageSummary, setReportMessageSummary] = useState("");
+  const [reportTarget, setReportTarget] = useState<{
+    peer: string;
+  } | null>(null);
+  const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
+  const linkTargetRef = useRef<LinkTarget | null>(null);
+  const linkReturnRef = useRef<HTMLElement | null>(null);
+  const linkDialogRef = useRef<HTMLDivElement | null>(null);
+  const addressValidation = useMemo(
+    () => createAddressValidationCache(core),
+    [core],
+  );
   const messageDialogRef = useRef<HTMLDivElement | null>(null);
   const messageMenuListRef = useRef<HTMLDivElement | null>(null);
   const headerDialogRef = useRef<HTMLDivElement | null>(null);
@@ -561,6 +586,7 @@ export function ChatScreen({
   // disable the native edge gesture. The back handler still closes overlays
   // first if a stale popstate races with opening one.
   const edgeSwipeBlocked =
+    linkTarget !== null ||
     contactOpen ||
     reportTarget !== null ||
     blockConfirm ||
@@ -827,6 +853,12 @@ export function ChatScreen({
     '[role="menuitem"]:not([disabled])',
   );
   useDialogFocus(blockConfirm, blockConfirmDialogRef, closeBlockConfirm);
+  useDialogFocus(
+    linkTarget !== null,
+    linkDialogRef,
+    closeLinkSheet,
+    ".message-link-cancel",
+  );
   useMenuKeyboard(messageMenu !== null, messageMenuListRef, closeMessageMenu);
   useMenuKeyboard(headerMenu, headerMenuListRef);
   useMenuKeyboard(attachMenu, attachMenuListRef, closeAttachMenu);
@@ -866,6 +898,10 @@ export function ChatScreen({
   useEffect(() => {
     reportTargetRef.current = reportTarget;
   }, [reportTarget]);
+
+  useEffect(() => {
+    linkTargetRef.current = linkTarget;
+  }, [linkTarget]);
 
   // A 403 membership_required (queue or session) refreshes the entitlement
   // and opens the explanatory paywall on every platform. The ref keeps
@@ -1593,6 +1629,27 @@ export function ChatScreen({
     messageReturnRef.current?.focus();
   }
 
+  function openLinkSheet(target: LinkTarget, trigger?: HTMLElement | null) {
+    // A click right after the long-press menu opened must not open a link.
+    if (pressSuppressed()) {
+      return;
+    }
+    cancelPress();
+    const active = document.activeElement;
+    linkReturnRef.current =
+      trigger ?? (active instanceof HTMLElement ? active : null);
+    setLinkTarget(target);
+  }
+
+  function closeLinkSheet() {
+    setLinkTarget(null);
+    const returnTo = linkReturnRef.current;
+    linkReturnRef.current = null;
+    if (returnTo instanceof HTMLElement && returnTo.isConnected) {
+      returnTo.focus();
+    }
+  }
+
   // Whether this peer is already blocked decides which menu action shows and
   // which blocked-send copy to use. The offline local_blocks fact comes first
   // (including protected items); network calibration only refines it, and a
@@ -1951,8 +2008,6 @@ export function ChatScreen({
     const shouldExit = reportBlockedExitRef.current;
     reportBlockedExitRef.current = false;
     setReportTarget(null);
-    setReportAllowEvidence(false);
-    setReportMessageSummary("");
     reportSubmittingRef.current = false;
     const returnTo = reportReturnRef.current;
     reportReturnRef.current = null;
@@ -2003,7 +2058,7 @@ export function ChatScreen({
     });
   }
 
-  // Long press (touch/pen) or right click opens Copy/Report; moving past the
+  // Long press (touch/pen) or right click opens Copy; moving past the
   // threshold or lifting early cancels, so scrolling never opens the menu.
   function startMessagePress(
     message: Message,
@@ -2180,6 +2235,10 @@ export function ChatScreen({
     () =>
       platform.subscribeBackButton(() => {
         // Overlays close first; the chat only leaves after them.
+        if (linkTargetRef.current) {
+          closeLinkSheet();
+          return true;
+        }
         if (contactOpenRef.current) {
           setContactOpen(false);
           return true;
@@ -4109,11 +4168,25 @@ export function ChatScreen({
                         />
                       )
                     ) : caption ? (
-                      caption
+                      <MessageText
+                        text={caption}
+                        core={core}
+                        validation={addressValidation}
+                        suppressClick={pressSuppressed}
+                        onOpenLink={openLinkSheet}
+                      />
                     ) : null}
                   </div>
                   {attachment && caption ? (
-                    <div className="body msg-caption">{caption}</div>
+                    <div className="body msg-caption">
+                      <MessageText
+                        text={caption}
+                        core={core}
+                        validation={addressValidation}
+                        suppressClick={pressSuppressed}
+                        onOpenLink={openLinkSheet}
+                      />
+                    </div>
                   ) : null}
                   </div>
                   <div className="msg-meta">
@@ -4167,6 +4240,15 @@ export function ChatScreen({
                 urlFor={(path) => media?.displayUrl(path) ?? path}
                 retrying={outboxRetrying.has(item.id)}
                 onRetry={(itemId) => void retryOutbox(itemId)}
+                renderText={(text) => (
+                  <MessageText
+                    text={text}
+                    core={core}
+                    validation={addressValidation}
+                    suppressClick={pressSuppressed}
+                    onOpenLink={openLinkSheet}
+                  />
+                )}
                 onOpenImage={(entry) => {
                   const path = entry.previewPath ?? entry.source?.path;
                   if (!path) {
@@ -4696,6 +4778,20 @@ export function ChatScreen({
             );
           })()
         : null}
+      {linkTarget ? (
+        <MessageLinkSheet
+          core={core}
+          t={t}
+          link={linkTarget}
+          ownAddress={ownAddress}
+          currentPeerAddress={address}
+          onClose={closeLinkSheet}
+          onOpenExistingConversation={onOpenConversationByAddress}
+          onNewChatWithAddress={onNewChatWithAddress}
+          onToast={setAddressToast}
+          dialogRef={linkDialogRef}
+        />
+      ) : null}
       {messageMenu ? (
         <div
           ref={messageDialogRef}
@@ -4737,38 +4833,6 @@ export function ChatScreen({
                   <span className="label">{t.report.copy}</span>
                 </span>
               </button>
-              {messageMenu.direction === "in" ? (
-                <button
-                  className="dock-row"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const target: ReportTarget = { messageId: messageMenu.id };
-                    const evidence = reportEvidenceAvailable(messageMenu);
-                    const mediaKind = messageMenu.attachments?.[0]?.kind;
-                    const summary = evidence
-                      ? (messageMenu.text ?? "")
-                      : mediaKind === "voice"
-                        ? t.chat.voiceMessage
-                        : mediaKind === "image"
-                          ? t.chat.photo
-                          : "";
-                    reportReturnRef.current = messageReturnRef.current;
-                    setMessageMenu(null);
-                    setCopyError("");
-                    setReportAllowEvidence(evidence);
-                    setReportMessageSummary(summary);
-                    setReportTarget(target);
-                  }}
-                >
-                  <span className="grow">
-                    <span className="label">{t.report.report}</span>
-                  </span>
-                  <span className="chev" aria-hidden="true">
-                    ›
-                  </span>
-                </button>
-              ) : null}
             </div>
             {copyError ? (
               <p className="report-error" role="alert">
@@ -4866,7 +4930,6 @@ export function ChatScreen({
                   onClick={() => {
                     reportReturnRef.current = headerButtonRef.current;
                     setHeaderMenu(false);
-                    setReportMessageSummary("");
                     setReportTarget({ peer: address });
                   }}
                 >
@@ -4974,11 +5037,8 @@ export function ChatScreen({
           core={core}
           t={t}
           locale={locale}
-          address={address}
+          address={reportTarget.peer}
           peerNickname={peerProfile?.nickname}
-          target={reportTarget}
-          messageSummary={reportMessageSummary}
-          allowEvidence={reportAllowEvidence}
           onBlocked={handleReportBlocked}
           onSubmittingChange={(submitting) => {
             reportSubmittingRef.current = submitting;

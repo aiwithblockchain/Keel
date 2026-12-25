@@ -58,7 +58,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM deletion_jobs"),
-    env.DB.prepare("DELETE FROM report_access_log"),
     env.DB.prepare("DELETE FROM reports"),
     env.DB.prepare("DELETE FROM rate_counters"),
     env.DB.prepare("DELETE FROM media_objects"),
@@ -1804,22 +1803,40 @@ describe("legacy null nonce and large receipts/retentions", () => {
     ).toBe(1);
   });
 
-  it("preserves address_enforcement (report enforcement) after account deletion", async () => {
-    const address = "kl1enforced";
+  it("preserves address_enforcement rows (muted and banned) after account deletion", async () => {
+    const mutedAddress = "kl1enforcedmuted";
+    const bannedAddress = "kl1enforcedbanned";
     const now = Date.now();
-    await env.DB.prepare(
-      `INSERT INTO address_enforcement
-         (address, level, reason, source, until, created_at)
-       VALUES (?, 'block', 'report', 'admin', ?, ?)`,
-    )
-      .bind(address, now + 86_400_000, now)
-      .run();
-    const taskId = await insertJob(address, { acceptedAt: now, updatedAt: now });
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO address_enforcement
+           (address, state, muted_until, created_at, updated_at)
+         VALUES (?, 'muted', ?, ?, ?)`,
+      ).bind(mutedAddress, now + 86_400_000, now, now),
+      env.DB.prepare(
+        `INSERT INTO address_enforcement
+           (address, state, muted_until, created_at, updated_at)
+         VALUES (?, 'banned', NULL, ?, ?)`,
+      ).bind(bannedAddress, now, now),
+    ]);
+    const mutedTask = await insertJob(mutedAddress, {
+      acceptedAt: now,
+      updatedAt: now,
+    });
+    const bannedTask = await insertJob(bannedAddress, {
+      acceptedAt: now,
+      updatedAt: now,
+    });
     await runAccountDeletionJobs(env, now);
-    expect((await jobRow(taskId))?.status).toBe("done");
+    expect((await jobRow(mutedTask))?.status).toBe("done");
+    expect((await jobRow(bannedTask))?.status).toBe("done");
     expect(
-      await count("address_enforcement WHERE address = ?", address),
-    ).toBe(1);
+      await count(
+        "address_enforcement WHERE address IN (?, ?)",
+        mutedAddress,
+        bannedAddress,
+      ),
+    ).toBe(2);
   });
 });
 

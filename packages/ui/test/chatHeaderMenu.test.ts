@@ -156,6 +156,12 @@ test("chat dialogs take their accessible name from the heading once", () => {
     message,
     /<h2 id="message-menu-title">\{t\.report\.messageMenuTitle\}<\/h2>/,
   );
+  // The message menu offers only Copy; Report lives in the header menu and
+  // on message request cards.
+  assert.match(message, /\{t\.report\.copy\}/);
+  assert.doesNotMatch(message, /\{t\.report\.report\}/);
+  assert.equal(message.match(/role="menuitem"/g)?.length, 1);
+  assert.doesNotMatch(message, /messageMenu\.direction/);
 
   const header = headerMenuSlice();
   assert.match(

@@ -1,14 +1,7 @@
 import type { ReportCategory } from "@keel/contracts";
 
-import { messageBodyKind, peerDisplayName, shortAddress } from "./chats.ts";
+import { peerDisplayName, shortAddress } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
-
-/** Only text messages can be attached as evidence; media is rejected. */
-export function reportEvidenceAvailable(
-  message: Parameters<typeof messageBodyKind>[0],
-): boolean {
-  return messageBodyKind(message) === "text";
-}
 
 /** Absolute receipt time in the user's locale (the spec rules out relative). */
 export function formatReportTime(receivedAt: number, locale: string): string {
@@ -38,19 +31,4 @@ export function reportPeerTargetLabel(
 ): string {
   const name = peerDisplayName(nickname, address);
   return name ? `${name} · ${shortAddress(address)}` : shortAddress(address);
-}
-
-/** Message target row: a quoted, code-point-safe 42-character excerpt. */
-export function reportMessageQuote(
-  summary: string | undefined,
-  fallback: string,
-): string {
-  const text = summary?.trim() ?? "";
-  if (!text) {
-    return fallback;
-  }
-  const chars = Array.from(text);
-  const clipped =
-    chars.length > 42 ? `${chars.slice(0, 42).join("")}…` : text;
-  return `“${clipped}”`;
 }

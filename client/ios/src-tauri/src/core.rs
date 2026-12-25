@@ -10120,16 +10120,14 @@ mod tests {
                 password: PASSWORD.to_string(),
             })
             .expect("import");
-        // The shell must forward the typed request to the kernel, whose
-        // fail-closed gate answers before any network work when connectivity
-        // is off (a fresh core never enabled it).
+        // The shell must forward the typed request to the kernel. Use a valid
+        // non-self peer so local address checks pass and the fail-closed
+        // network gate answers before any network work when connectivity is
+        // off (a fresh core never enabled it).
         let error = state
             .report_submit(keel_contracts::report::ReportSubmitRequest {
-                target: keel_contracts::report::ReportTarget::Peer {
-                    peer: "kl1not-a-real-address".to_string(),
-                },
+                peer: CONVERSATION_PEER_B.to_string(),
                 category: keel_contracts::report::ReportCategory::Spam,
-                include_plaintext: false,
             })
             .await
             .unwrap_err();

@@ -226,7 +226,7 @@ export interface VaultCoreClient extends CoreClient {
   blockRemove(request: BlockRequest): Promise<BlockRemoveResponse>;
   blockAdd?(request: BlockRequest): Promise<BlockedAddress>;
 
-  /** Address-level report (Apple 1.2); the kernel assembles evidence. */
+  /** Address-level report (Apple 1.2); the request is `{ peer, category }`. */
   reportSubmit(request: ReportSubmitRequest): Promise<ReportSubmitResponse>;
 
   /**

@@ -17,7 +17,6 @@ import {
 
 const ADDRESS = "kl1peer";
 const OTHER = "kl1other";
-const MESSAGE_ID = "A".repeat(22);
 const RECEIPT: ReportSubmitResponse = {
   reportId: "rep-1",
   receivedAt: 1_700_000_000_000,
@@ -32,21 +31,16 @@ function request(id: string, peer: string): MessageRequest {
   };
 }
 
-test("message report INVALID_INPUT falls back to peer without messageId or plaintext", async () => {
+test("submits exactly {peer, category} and blocks only after acceptance", async () => {
   const submissions: ReportSubmitRequest[] = [];
   const blocks: string[] = [];
   const blockedCalls: string[] = [];
   const outcome = await submitReportFlow({
     address: ADDRESS,
-    target: { messageId: MESSAGE_ID },
     category: "spam",
-    includePlaintext: true,
     alsoBlock: true,
     submit: async (submission) => {
       submissions.push(submission);
-      if (submissions.length === 1) {
-        throw { code: "INVALID_INPUT", message: "expired" };
-      }
       return RECEIPT;
     },
     block: async (address) => {
@@ -57,16 +51,8 @@ test("message report INVALID_INPUT falls back to peer without messageId or plain
     },
   });
 
-  assert.deepEqual(submissions, [
-    {
-      target: { messageId: MESSAGE_ID },
-      category: "spam",
-      includePlaintext: true,
-    },
-    { target: { peer: ADDRESS }, category: "spam" },
-  ]);
-  assert.equal("includePlaintext" in submissions[1], false);
-  assert.equal("messageId" in submissions[1].target, false);
+  assert.deepEqual(submissions, [{ peer: ADDRESS, category: "spam" }]);
+  assert.deepEqual(Object.keys(submissions[0]).sort(), ["category", "peer"]);
   assert.deepEqual(blocks, [ADDRESS]);
   assert.deepEqual(blockedCalls, [ADDRESS]);
   assert.deepEqual(outcome, {
@@ -76,14 +62,12 @@ test("message report INVALID_INPUT falls back to peer without messageId or plain
   });
 });
 
-test("address-level INVALID_INPUT does not retry and skips blocking", async () => {
+test("INVALID_INPUT does not retry and skips blocking", async () => {
   const submissions: ReportSubmitRequest[] = [];
   let blockCalls = 0;
   const outcome = await submitReportFlow({
     address: ADDRESS,
-    target: { peer: ADDRESS },
     category: "harassment",
-    includePlaintext: true,
     alsoBlock: true,
     submit: async (submission) => {
       submissions.push(submission);
@@ -96,7 +80,7 @@ test("address-level INVALID_INPUT does not retry and skips blocking", async () =
 
   assert.equal(submissions.length, 1);
   assert.deepEqual(submissions[0], {
-    target: { peer: ADDRESS },
+    peer: ADDRESS,
     category: "harassment",
   });
   assert.equal(blockCalls, 0);
@@ -106,21 +90,16 @@ test("address-level INVALID_INPUT does not retry and skips blocking", async () =
   });
 });
 
-test("a failed INVALID_INPUT fallback surfaces its own error and never blocks", async () => {
+test("a failed report surfaces its error, never retries and never blocks", async () => {
   let submissions = 0;
   let blockCalls = 0;
   let blockedCalls = 0;
   const outcome = await submitReportFlow({
     address: ADDRESS,
-    target: { messageId: MESSAGE_ID },
     category: "other",
-    includePlaintext: false,
     alsoBlock: true,
     submit: async () => {
       submissions += 1;
-      if (submissions === 1) {
-        throw { code: "INVALID_INPUT" };
-      }
       throw { code: "NETWORK" };
     },
     block: async () => {
@@ -130,7 +109,7 @@ test("a failed INVALID_INPUT fallback surfaces its own error and never blocks", 
       blockedCalls += 1;
     },
   });
-  assert.equal(submissions, 2);
+  assert.equal(submissions, 1);
   assert.equal(blockCalls, 0);
   assert.equal(blockedCalls, 0);
   assert.deepEqual(outcome, {
@@ -144,9 +123,7 @@ test("a failed Also block keeps the receipt and does not report blocked", async 
   let blockedCalls = 0;
   const outcome = await submitReportFlow({
     address: ADDRESS,
-    target: { peer: ADDRESS },
     category: "spam",
-    includePlaintext: false,
     alsoBlock: true,
     submit: async (submission) => {
       submissions.push(submission);
@@ -160,6 +137,7 @@ test("a failed Also block keeps the receipt and does not report blocked", async 
     },
   });
   assert.equal(submissions.length, 1);
+  assert.deepEqual(submissions[0], { peer: ADDRESS, category: "spam" });
   assert.equal(blockedCalls, 0);
   assert.deepEqual(outcome, {
     kind: "receipt",
@@ -173,9 +151,7 @@ test("RATE_LIMITED carries a usable retryAfterMs and never retries or blocks", a
   let blockCalls = 0;
   const limited = await submitReportFlow({
     address: ADDRESS,
-    target: { peer: ADDRESS },
     category: "spam",
-    includePlaintext: false,
     alsoBlock: true,
     submit: async () => {
       submissions += 1;
@@ -195,9 +171,7 @@ test("RATE_LIMITED carries a usable retryAfterMs and never retries or blocks", a
   for (const invalid of [undefined, 0, -1, Number.NaN]) {
     const outcome = await submitReportFlow({
       address: ADDRESS,
-      target: { peer: ADDRESS },
       category: "spam",
-      includePlaintext: false,
       alsoBlock: false,
       submit: async () => {
         throw { code: "RATE_LIMITED", retryAfterMs: invalid };
@@ -213,9 +187,7 @@ test("RATE_LIMITED carries a usable retryAfterMs and never retries or blocks", a
 test("generic report failures map to generic fallback", async () => {
   const outcome = await submitReportFlow({
     address: ADDRESS,
-    target: { peer: ADDRESS },
     category: "spam",
-    includePlaintext: false,
     alsoBlock: false,
     submit: async () => {
       throw { code: "INTERNAL" };

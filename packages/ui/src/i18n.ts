@@ -501,6 +501,21 @@ export interface Strings {
     checkFailed: string;
   };
 
+  /** Inline message link recognition and confirmation sheet copy. */
+  messageLink: {
+    addressTitle: string;
+    ownAddressNote: string;
+    sendMessage: string;
+    linkTitle: string;
+    hostLabel: string;
+    urlLabel: string;
+    open: string;
+    copyLink: string;
+    linkCopied: string;
+    copyLinkFailed: string;
+    openFailed: string;
+  };
+
   scan: {
     title: string;
     hint: string;
@@ -575,7 +590,6 @@ export interface Strings {
     alsoBlock: string;
     cancel: string;
     lede: string;
-    evidenceLabel: string;
     categoryHint: string;
     submitting: string;
     categories: Record<
@@ -595,7 +609,6 @@ export interface Strings {
     errorGeneric: string;
     retryHint: string;
     targetLine: (label: string) => string;
-    thisMessage: string;
     messageMenuTitle: string;
     headerMenuTitle: string;
     copy: string;
@@ -1084,7 +1097,7 @@ const en: Strings = {
     docs: {
       terms: {
         title: "Terms of Service",
-        meta: "Effective date: December 16, 2026",
+        meta: "Effective date: December 25, 2026",
         blocks: [
           { kind: "paragraph", text: "These terms govern your use of Keel, a product of OmniWin Technologies LLC (\"OmniWin\", \"we\"). By using Keel, you agree to these terms. If you do not agree, do not use the app." },
           { kind: "heading", text: "The service" },
@@ -1092,8 +1105,8 @@ const en: Strings = {
           { kind: "heading", text: "Demo builds" },
           { kind: "paragraph", text: "A demo build provided for app-store review may include sample, read-only conversations and demo data stored only on the device. Demo mode is visibly labeled and can be reset in the app. It does not add hidden features to release builds, and real messages still use the production service." },
           { kind: "heading", text: "Accounts and acceptable use" },
-          { kind: "paragraph", text: "You are responsible for activity under your address. Do not use Keel unlawfully, interfere with its operation, attempt unauthorized access, or abuse other users or systems. Do not send or share child sexual abuse material; we report and remove it. We may suspend or terminate access for violations." },
-          { kind: "paragraph", text: "A first message from an unknown sender waits in Requests until you accept or reject it. You can block addresses and report abuse from the app." },
+          { kind: "paragraph", text: "You are responsible for activity under your address. Do not use Keel unlawfully, interfere with its operation, attempt unauthorized access, or abuse other users or systems. Do not send or share child sexual abuse material. We may mute or permanently ban addresses for violations, including based on reports from other users." },
+          { kind: "paragraph", text: "A first message from an unknown sender waits in Requests until you accept or reject it. You can block addresses and report abuse from the app; reports are address-level and may lead to automatic restrictions on the reported address." },
           { kind: "heading", text: "Free service and membership" },
           { kind: "paragraph", text: "Sending text messages is free. Receiving messages is never limited. A membership lets you send photos and voice messages, and other non-text types when we make them available. Membership is an auto-renewing subscription: $105.99 per quarter (90 days) or $359.99 per year (365 days). It renews automatically at the end of each period and the same price is charged for the next period, unless you cancel before the current period ends. On iOS, purchases are billed through the App Store; on Android, through Google Play. We do not offer purchases on the web or desktop." },
           { kind: "paragraph", text: "Prices and features are shown at checkout, and taxes may apply. Membership is tied to your address. You can cancel at any time from “Manage subscription” in the app, or in your store subscription settings: on iOS, open Settings → your Apple ID → Subscriptions (or App Store → your account → Subscriptions); on Android, open Google Play → Payments & subscriptions → Subscriptions. After you cancel, your membership remains active until the end of the current paid period and does not renew or charge again. When a membership ends, you keep your message history and can still send text messages; sending non-text messages stops until you subscribe again. Because your address can only be restored with your recovery phrase, keep it safe: if you lose the phrase, the remaining membership time cannot be transferred to another address, but you can still cancel the subscription in the App Store or Google Play." },
@@ -1119,7 +1132,7 @@ const en: Strings = {
       },
       privacy: {
         title: "Privacy Policy",
-        meta: "Effective date: December 16, 2026",
+        meta: "Effective date: December 25, 2026",
         blocks: [
           { kind: "paragraph", text: "Keel is an end-to-end encrypted messenger from OmniWin Technologies LLC (\"OmniWin\", \"we\"). This policy explains what we process, why, and the choices you have. It applies to the Keel apps and this website." },
           { kind: "heading", text: "What Keel protects" },
@@ -1136,7 +1149,7 @@ const en: Strings = {
               "Local data: your recovery phrase and keys stay on your device, protected by a password-derived keystore; the message store holds ciphertext only, and the database is protected by your device's full-disk encryption and app sandbox. Contact notes you add are stored only on your device and are never uploaded.",
               "Membership: your membership status and its validity period.",
               "Payments: processed by Apple on iOS (App Store) and by Google on Android (Google Play). We receive the purchase result and transaction details, such as product, transaction ID, and purchase and expiry dates; we do not receive full card numbers.",
-              "Reports: the reported address, the category, any optional plaintext you choose to attach, and, when a specific message is reported and its record is still within the retention period, a copy of the reported message envelope used as evidence. The reporter's address is stored only as a keyed one-way hash. Reports are assessed against automated thresholds that may throttle or block the reported address, and we do not promise a reply to individual reports.",
+              "Reports: the reported address, the category you choose, the report time, and your own address stored only as a keyed one-way hash. We do not collect message content, message IDs, or plaintext with a report. Reports are assessed against automated thresholds that may temporarily mute or permanently ban the reported address, and we do not promise a reply to individual reports.",
               "Support: the content of messages you send to our support address.",
               "Technical data: our hosting provider, Cloudflare, processes standard request data such as IP address, time, and requested URL to deliver and protect the service.",
             ],
@@ -1151,7 +1164,7 @@ const en: Strings = {
           { kind: "paragraph", text: "Encrypted media is kept in Cloudflare R2 for at most 7 days if not acknowledged; once the recipient confirms receipt, the stored object is deleted. A minimal record (media ID, status, and timestamps, without content) may be kept for up to 14 days from upload." },
           { kind: "paragraph", text: "IP-based rate-limit counters expire within 48 hours." },
           { kind: "paragraph", text: "Your address, public keys, membership record, message requests, and block list are kept while your server-side identity exists." },
-          { kind: "paragraph", text: "Report records (reported address, category, any optional plaintext you choose to attach, a copy of the reported message envelope where applicable, and the reporter's address stored only as a keyed one-way hash) are kept for 180 days and then deleted; reports involving child sexual abuse material are retained long-term and handled separately. Reports are not removed when you delete your account; apart from reports involving child sexual abuse material, they expire on this schedule." },
+          { kind: "paragraph", text: "Report records (reported address, category, report time, and the reporter's address stored only as a keyed one-way hash) are kept to apply these thresholds and keep permanent bans in effect. Records for a temporarily muted address are cleared after the mute expires unless the address is permanently banned. Records for an address that has not reached a threshold are not deleted on a fixed schedule. A permanent ban record is kept indefinitely. Reports are not removed when you delete your account." },
           { kind: "paragraph", text: "App Store and Google Play subscriptions and charges are handled by Apple or Google under their own rules. Deleting local data or your server-side account doesn’t cancel a store subscription; cancel it in your store subscription settings, even after deleting your account or uninstalling the app. Our purchase ledger is deleted with your server-side account. Support messages are kept for as long as needed to resolve the request." },
           { kind: "heading", text: "Your choices" },
           { kind: "paragraph", text: "You can delete your account in the app. By default, this clears data on your device; you can also choose to delete your server-side data, which removes your directory entry, membership, login sessions, devices and push tokens, messages and relationships, requests and blocks, and media and avatar objects. Report records are retained as described above. Where applicable law provides these rights, you may request access to, correction of, or deletion of your personal information, or object to certain processing. Contact us and we may need to verify your identity first." },
@@ -1172,7 +1185,7 @@ const en: Strings = {
       community: {
         title: "Community Guidelines",
         blocks: [
-          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away." },
+          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat and choose Report in the conversation menu, or use Report on a message request, then choose a category. Reports act on the sender's address and record only the category, not message content. Keel may automatically mute or permanently ban a reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away." },
         ],
       },
     },
@@ -1487,6 +1500,19 @@ const en: Strings = {
     shareHint: "Share yours so others can send you a request.",
     checkFailed: "Couldn’t check this address. Try again.",
   },
+  messageLink: {
+    addressTitle: "Keel address",
+    ownAddressNote: "This is your address.",
+    sendMessage: "Send message",
+    linkTitle: "Open link?",
+    hostLabel: "Host",
+    urlLabel: "URL",
+    open: "Open",
+    copyLink: "Copy link",
+    linkCopied: "Link copied.",
+    copyLinkFailed: "Couldn’t copy this link.",
+    openFailed: "Couldn’t open this link. Copy it instead.",
+  },
   scan: {
     title: "Scan QR code",
     hint: "Point at the address QR code",
@@ -1565,8 +1591,7 @@ const en: Strings = {
     alsoBlock: "Also block this person",
     cancel: "Cancel",
     lede:
-      "Keel can’t read your messages. A report targets this address; attaching a message only gives the team evidence.",
-    evidenceLabel: "Attach this message as evidence",
+      "Keel can’t read your messages. A report targets this address; the category is recorded with it.",
     categoryHint: "Choosing a category submits immediately.",
     submitting: "Sending report…",
     categories: {
@@ -1579,16 +1604,15 @@ const en: Strings = {
     receiptIdLabel: "Report ID",
     receiptTimeLabel: "Received at",
     receiptDone: "Done",
-    receiptNote: "Reports go straight to the relay’s automated filters and are acted on without individual review. We don’t promise a personal outcome.",
-    blockFailedNote: "The report was submitted, but blocking failed. You can try blocking again from this screen.",
+    receiptNote: "Reports go to the relay’s automated checks and are handled without individual review. We don’t promise a personal outcome.",
+    blockFailedNote: "The report was submitted, but blocking failed.",
     errorNetwork: "Network error. The report wasn’t sent.",
-    errorInvalid: "That report couldn’t be sent as requested.",
+    errorInvalid: "That report couldn’t be sent.",
     errorRateLimited: "Too many reports. Wait before trying again.",
     rateLimitWait: (clock) => `You can try again in ${clock}.`,
     errorGeneric: "The report didn’t go through.",
     retryHint: "Choose a category to try again.",
     targetLine: (label) => `Target: ${label}`,
-    thisMessage: "this message",
     messageMenuTitle: "Message",
     headerMenuTitle: "Conversation",
     copy: "Copy",
@@ -1795,7 +1819,7 @@ const en: Strings = {
       communityReporting: {
         title: "Community guidelines & reporting",
         blocks: [
-          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat, long-press a message or use the conversation menu, choose Report, then choose a category. Reports act on the sender's address; decrypted content is attached only if you opt in. Keel may limit or block the reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away." },
+          { kind: "paragraph", text: "No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat and choose Report in the conversation menu, or use Report on a message request, then choose a category. Reports act on the sender's address and record only the category, not message content. Keel may automatically mute or permanently ban a reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away." },
         ],
       },
     },
@@ -2142,7 +2166,7 @@ const zhHans: Strings = {
     docs: {
       terms: {
         title: "服务条款",
-        meta: "生效日期：2026 年 12 月 16 日",
+        meta: "生效日期：2026 年 12 月 25 日",
         blocks: [
           { kind: "paragraph", text: "本条款适用于你使用 OmniWin Technologies LLC（“OmniWin”“我们”）的产品 Keel。使用 Keel 即表示你同意本条款；如不同意，请勿使用本应用。" },
           { kind: "heading", text: "服务说明" },
@@ -2150,8 +2174,8 @@ const zhHans: Strings = {
           { kind: "heading", text: "演示版本" },
           { kind: "paragraph", text: "供应用商店审核使用的演示版本可能包含示例只读会话与仅存放在设备上的演示数据。演示模式有明确标识，可在应用内重置。它不会给正式版本增加隐藏功能，真实消息仍通过生产服务收发。" },
           { kind: "heading", text: "账户与可接受使用" },
-          { kind: "paragraph", text: "你对自己地址下的活动负责。不得违法使用 Keel、干扰其运行、尝试未经授权的访问，或滥用其他用户与系统。不得发送或传播儿童性虐待材料；我们会举报并移除相关内容。对违规行为我们可暂停或终止访问。" },
-          { kind: "paragraph", text: "陌生人发来的第一条消息会进入请求，等待你接受或拒绝。你可以在应用内拉黑地址并举报滥用。" },
+          { kind: "paragraph", text: "你对自己地址下的活动负责。不得违法使用 Keel、干扰其运行、尝试未经授权的访问，或滥用其他用户与系统。不得发送或传播儿童性虐待材料。对违规行为，我们可禁言或永久封禁地址，包括依据其他用户的举报。" },
+          { kind: "paragraph", text: "陌生人发来的第一条消息会进入请求，等待你接受或拒绝。你可以在应用内拉黑地址并举报滥用；举报按地址处理，可能触发对被举报地址的自动限制。" },
           { kind: "heading", text: "免费服务与会员" },
           { kind: "paragraph", text: "发送文字消息免费，接收消息始终不受限制。会员可发送图片与语音消息，以及我们后续提供的其他非文字类型。会员为自动续订订阅：季度（90 天）$105.99，年度（365 天）$359.99。每个周期结束时自动续订并按当期价格扣款，除非你在当前周期结束前取消。iOS 购买通过 App Store 结算，Android 通过 Google Play 结算；网页与桌面端不提供购买入口。" },
           { kind: "paragraph", text: "价格与功能以结账页面为准，可能另需缴纳税费。会员状态绑定你的地址。你可以随时在 App 内点“管理订阅”取消，或在商店订阅设置中取消：iOS 打开“设置 → Apple ID → 订阅”（或 App Store → 账户 → 订阅）；Android 打开 Google Play →“付款和订阅 → 订阅”。取消后当前已付费周期内的权益保留至到期，不再续订和扣款。会员到期后，历史消息保留，仍可发送文字消息；再次订阅前不能发送非文字消息。你的地址只能通过助记词恢复，请妥善保管：一旦丢失助记词，剩余会员时长无法转移到其他地址，但订阅仍可在 App Store 或 Google Play 中取消。" },
@@ -2177,7 +2201,7 @@ const zhHans: Strings = {
       },
       privacy: {
         title: "隐私政策",
-        meta: "生效日期：2026 年 12 月 16 日",
+        meta: "生效日期：2026 年 12 月 25 日",
         blocks: [
           { kind: "paragraph", text: "Keel 是 OmniWin Technologies LLC（“OmniWin”“我们”）提供的端到端加密即时通讯应用。本政策说明我们处理哪些数据、用途以及你可以做的选择。本政策适用于 Keel 各客户端与本网站。" },
           { kind: "heading", text: "Keel 保护什么" },
@@ -2194,7 +2218,7 @@ const zhHans: Strings = {
               "本地数据：助记词与密钥保存在你的设备上，由密码派生的 keystore 保护；本地消息库只保存密文，数据库由设备全盘加密与应用沙箱保护。你添加的联系人备注只保存在本机，从不上传。",
               "会员状态：你的会员状态与有效期。",
               "支付：iOS 由 Apple（App Store）处理，Android 由 Google（Google Play）处理。我们接收购买结果与交易信息，如产品、交易标识、购买与到期日期；我们不接触完整卡号。",
-              "举报：被举报地址、举报分类、你选择附带的可选明文，以及在举报具体消息且该消息记录仍在保留期内时，作为证据保留的被举报消息信封副本。举报人地址只以带密钥的单向哈希形式存储。举报按自动阈值评估，可能对被举报地址限流或封禁，我们不承诺逐条回复。",
+              "举报：被举报地址、你选择的举报分类、举报时间，以及只以带密钥的单向哈希形式存储的举报人地址。举报不会收集消息内容、消息 ID 或明文。举报按自动阈值评估，可能对被举报地址临时禁言或永久封禁，我们不承诺逐条回复。",
               "客服：你发送到客服邮箱的消息内容。",
               "技术数据：托管服务商 Cloudflare 会处理常规请求数据，如 IP 地址、时间与请求的 URL，用于提供并保护服务。",
             ],
@@ -2209,7 +2233,7 @@ const zhHans: Strings = {
           { kind: "paragraph", text: "未确认的加密媒体在 Cloudflare R2 中最长保留 7 天；接收方确认收到后，已存对象即被删除。不含内容的最小记录（媒体 ID、状态与时间戳）可能自上传起最长保留 14 天。" },
           { kind: "paragraph", text: "基于 IP 的限流计数在 48 小时内过期。" },
           { kind: "paragraph", text: "你的地址、公钥、会员记录、消息请求与拉黑列表在服务端身份存续期间保留。" },
-          { kind: "paragraph", text: "举报记录（被举报地址、分类、你选择附带的可选明文、适用时保留的被举报消息信封副本，以及只以带密钥的单向哈希存储的举报人地址）保留 180 天后删除；涉及儿童性虐待内容的举报长期保留并单独处置。举报记录不随账号删除而删除；除涉及儿童性虐待内容的举报外，其余按上述期限到期清除。" },
+          { kind: "paragraph", text: "举报记录（被举报地址、分类、举报时间，以及只以带密钥的单向哈希存储的举报人地址）用于执行上述阈值并维持永久封禁。被临时禁言地址的记录在禁言到期后清除，但已永久封禁的地址除外；未达到阈值的地址，其举报记录不按固定期限删除；永久封禁记录长期保留。举报记录不随账号删除而删除。" },
           { kind: "paragraph", text: "App Store 或 Google Play 的订阅与扣费由 Apple 或 Google 按其规则处理；删除本机数据或服务端账号不会取消商店订阅，请直接在商店订阅设置中取消（删除账号或卸载应用后仍可取消）。我们侧的交易账本随服务端账号删除。客服消息在问题处理所需期间内保留。" },
           { kind: "heading", text: "你的选择" },
           { kind: "paragraph", text: "你可以在应用内删除账户。默认只清除你设备上的数据；你也可以选择删除服务端数据，这会移除目录登记、会员、登录会话、设备与推送令牌、消息与关系、请求与拉黑、媒体与头像对象。举报记录按上文所述保留。在适用法律赋予相应权利的情况下，你可以请求访问、更正或删除个人信息，或反对特定处理。请联系我们，我们可能需要先核实你的身份。" },
@@ -2230,7 +2254,7 @@ const zhHans: Strings = {
       community: {
         title: "社区准则",
         blocks: [
-          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。" },
+          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，在会话菜单中选择「举报」；消息请求卡片也提供「举报」。选择分类即提交。举报作用于发送方地址，仅记录分类信息（不含消息内容）。Keel 可能根据举报在中继侧自动禁言或永久封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。" },
         ],
       },
     },
@@ -2529,6 +2553,19 @@ const zhHans: Strings = {
     shareHint: "分享你的地址，让别人可以向你发送请求。",
     checkFailed: "无法校验此地址，请重试。",
   },
+  messageLink: {
+    addressTitle: "Keel 地址",
+    ownAddressNote: "这是你的地址。",
+    sendMessage: "发消息",
+    linkTitle: "打开链接？",
+    hostLabel: "主机",
+    urlLabel: "链接",
+    open: "打开",
+    copyLink: "复制链接",
+    linkCopied: "链接已复制。",
+    copyLinkFailed: "无法复制此链接。",
+    openFailed: "无法打开此链接，请复制后使用。",
+  },
   scan: {
     title: "扫描二维码",
     hint: "对准对方的地址二维码",
@@ -2602,8 +2639,7 @@ const zhHans: Strings = {
     alsoBlock: "同时拉黑此人",
     cancel: "取消",
     lede:
-      "Keel 读不到你的消息。举报作用于这个地址；附上消息只是为处理团队提供证据。",
-    evidenceLabel: "附上这条消息作为证据",
+      "Keel 读不到你的消息。举报只针对这个地址，分类信息仅作记录。",
     categoryHint: "选择分类后立即提交。",
     submitting: "正在提交举报…",
     categories: {
@@ -2616,16 +2652,15 @@ const zhHans: Strings = {
     receiptIdLabel: "举报编号",
     receiptTimeLabel: "受理时间",
     receiptDone: "完成",
-    receiptNote: "举报直接进入中继的自动过滤并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。",
-    blockFailedNote: "举报已提交，但拉黑失败，可在此页重新拉黑。",
+    receiptNote: "举报直接进入中继的自动检查并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。",
+    blockFailedNote: "举报已提交，但拉黑失败。",
     errorNetwork: "网络错误，举报未发出。",
-    errorInvalid: "该举报无法按所选方式提交。",
+    errorInvalid: "该举报无法提交。",
     errorRateLimited: "举报次数过于频繁，请稍后再试。",
     rateLimitWait: (clock) => `请在 ${clock} 后重试。`,
     errorGeneric: "举报提交失败。",
     retryHint: "重新选择分类即可重试。",
     targetLine: (label) => `举报对象：${label}`,
-    thisMessage: "这条消息",
     messageMenuTitle: "消息",
     headerMenuTitle: "会话",
     copy: "复制",
@@ -2827,7 +2862,7 @@ const zhHans: Strings = {
       communityReporting: {
         title: "社区准则与举报",
         blocks: [
-          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，长按消息或使用会话菜单，选择「举报」后选分类。举报作用于发送方地址；只有你自愿附带的明文会被读取。Keel 可能在中继侧限制或封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。" },
+          { kind: "paragraph", text: "禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，在会话菜单中选择「举报」；消息请求卡片也提供「举报」。选择分类即提交。举报作用于发送方地址，仅记录分类信息（不含消息内容）。Keel 可能根据举报在中继侧自动禁言或永久封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。" },
         ],
       },
     },

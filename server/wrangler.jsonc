@@ -57,9 +57,10 @@
       "new_sqlite_classes": ["Mailbox"]
     }
   ],
-  // Cron 兜底：清理过期 refresh 轮换记录（读时也会清理）。
+  // Cron 兜底：*/5 清理过期 refresh 轮换记录等；17 3 * * *（UTC 每日 03:17）
+  // 只跑举报状态清理（cleanupReportState）与 legacy R2 清理。
   "triggers": {
-    "crons": ["*/5 * * * *"]
+    "crons": ["*/5 * * * *", "17 3 * * *"]
   },
   "env": {
     "staging": {
@@ -118,8 +119,9 @@
           "new_sqlite_classes": ["Mailbox"]
         }
       ],
+      // 17 3 * * * 为每日举报状态/legacy R2 清理入口（其余任务仍按 */5 运行）。
       "triggers": {
-        "crons": ["*/5 * * * *"]
+        "crons": ["*/5 * * * *", "17 3 * * *"]
       }
     }
   }

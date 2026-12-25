@@ -357,7 +357,10 @@ test("Conversation menu is a Quiet Dock sheet with identity and all actions", ()
   assert.match(menu, /t\.blocked\.block\b/);
   assert.match(menu, /onClick=\{openBlockConfirm\}/);
   assert.match(menu, /onClick=\{\(\) => void unblockPeer\(\)\}/);
-  assert.match(chat, /allowedEvidence=\{reportAllowEvidence\}|allowEvidence=\{reportAllowEvidence\}/);
+  assert.doesNotMatch(
+    chat,
+    /allowedEvidence=|allowEvidence=|messageSummary=|reportAllowEvidence|reportMessageSummary/,
+  );
   assert.match(chat, /\{blockConfirm \? \(/);
   assert.match(chat, /setBlockError\(t\.blocked\.blockFailed\)/);
   assert.match(chat, /useDialogFocus\(\s*headerMenu,/);
@@ -451,7 +454,7 @@ test("dev client persists messageExpirySecs for preview and tests", async () => 
   assert.equal((await core.settingsGet()).messageExpirySecs, null);
 });
 
-test("message menu is a Quiet Dock sheet with Copy disabled when empty and Report only incoming", () => {
+test("message menu is a Quiet Dock sheet with Copy disabled when empty and no Report item", () => {
   const menu = slice(chat, "{messageMenu ? (", "{headerMenu ? (");
   assert.match(menu, /aria-labelledby="message-menu-title"/);
   assert.match(menu, /className="sheet sheet-dock"/);
@@ -462,9 +465,10 @@ test("message menu is a Quiet Dock sheet with Copy disabled when empty and Repor
     menu,
     /aria-disabled=\{\s*!\(messageMenu\.text \?\? ""\)\.trim\(\) \? "true" : undefined\s*\}/,
   );
-  assert.match(menu, /messageMenu\.direction === "in" \? \(/);
+  assert.doesNotMatch(menu, /messageMenu\.direction/);
   assert.match(menu, /t\.report\.copy/);
-  assert.match(menu, /t\.report\.report/);
+  assert.doesNotMatch(menu, /t\.report\.report/);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 1);
   assert.ok(!chat.includes("replyTo"));
   assert.match(chat, /useDialogFocus\(\s*messageMenu !== null,/);
   assert.match(chat, /useMenuKeyboard\(messageMenu !== null, messageMenuListRef, closeMessageMenu\)/);

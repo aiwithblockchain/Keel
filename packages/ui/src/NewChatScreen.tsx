@@ -7,7 +7,7 @@ import {
 
 import type { CommandError, Relation } from "@keel/contracts";
 
-import { newClientId, shortAddress } from "./chats.ts";
+import { displayAddress, newClientId, shortAddress } from "./chats.ts";
 import {
   PENDING_SEND_COMMIT_TIMEOUT_MS,
   sendButtonAction,
@@ -23,6 +23,7 @@ import {
   textByteLength,
 } from "./chatText.ts";
 import type { Strings } from "./i18n.ts";
+import { isAddressCandidate } from "./messageLinks.ts";
 import {
   classifySendFailure,
   classifySendResponse,
@@ -53,6 +54,9 @@ export function NewChatScreen({
   scannedAddress = null,
   onScannedConsumed,
   addressFocusRequest = 0,
+  prefillAddress,
+  prefillToken,
+  onPrefillConsumed,
 }: {
   core: VaultCoreClient;
   t: Strings;
@@ -68,9 +72,32 @@ export function NewChatScreen({
   onScannedConsumed?: () => void;
   /** Bumped when the manual-entry path should focus the address field. */
   addressFocusRequest?: number;
+  /**
+   * Canonical lowercase address supplied by an address-link route. It seeds
+   * the editable Step 1 field once via `prefillToken`: no focus, no lookup and
+   * no automatic Continue. Invalid/uppercase values are ignored as a plain
+   * New chat.
+   */
+  prefillAddress?: string;
+  /** One-shot token; consuming it clears the token so it can never replay. */
+  prefillToken?: number;
+  onPrefillConsumed?: () => void;
 }) {
   const [step, setStep] = useState<1 | 2>(1);
-  const [address, setAddress] = useState("");
+  const [address, setAddress] = useState(() => {
+    if (prefillToken === undefined) {
+      return "";
+    }
+    const value = prefillAddress?.trim() ?? "";
+    if (
+      !value ||
+      value !== value.toLowerCase() ||
+      !isAddressCandidate(value)
+    ) {
+      return "";
+    }
+    return displayAddress(value);
+  });
   const [text, setText] = useState("");
   const [resolvedAddress, setResolvedAddress] = useState("");
   const [busy, setBusy] = useState<"checking" | "sending" | null>(null);
@@ -150,6 +177,34 @@ export function NewChatScreen({
     setBusy(null);
     onScannedConsumed?.();
   }, [scannedAddress, onScannedConsumed]);
+
+  // An address-link route carries a fresh one-shot prefillToken. Consume it
+  // once: write the uppercase display form into the editable address field,
+  // stay on Step 1 and clear prior state. No focus, lookup or Continue runs
+  // automatically, and the token is cleared so it can never replay.
+  const lastPrefillTokenRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (
+      prefillToken === undefined ||
+      prefillToken === lastPrefillTokenRef.current
+    ) {
+      return;
+    }
+    lastPrefillTokenRef.current = prefillToken;
+    const value = prefillAddress?.trim() ?? "";
+    if (value && value === value.toLowerCase() && isAddressCandidate(value)) {
+      setAddress(displayAddress(value));
+    } else {
+      setAddress("");
+    }
+    setText("");
+    committedTextRef.current = null;
+    setStep(1);
+    setResolvedAddress("");
+    setError("");
+    setBusy(null);
+    onPrefillConsumed?.();
+  }, [prefillAddress, prefillToken, onPrefillConsumed]);
 
   // Edge-triggered: a page remounted after a lock starts with the current tick
   // already seen, so it must not focus (and raise the keyboard) on its own.

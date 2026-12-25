@@ -1,8 +1,8 @@
 # 举报与账号删除契约增量（2026-12-12）
 
-> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照），`CONTRACT_VERSION` 9 → 10；2026-12-23 v11 增 `message_peer_get`（66）、v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁），命令账本 66 → 67、`CONTRACT_VERSION` 11 → 12，事件与错误码数量不变（14 / 23）；2026-12-24 v13 增 `blocked`/`BLOCKED`（错误码 23→24，命令仍 67）；2026-12-25 v14 删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（命令 67→66），事件 14、错误码 24 不变；当前基线 v14 / 66 / 24。DTO 落在 `crates/keel-contracts/src/{report,account}.rs` 与 `packages/contracts/src/{report,account}.ts`。
+> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照），`CONTRACT_VERSION` 9 → 10；2026-12-23 v11 增 `message_peer_get`（66）、v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁），命令账本 66 → 67、`CONTRACT_VERSION` 11 → 12，事件与错误码数量不变（14 / 23）；2026-12-24 v13 增 `blocked`/`BLOCKED`（错误码 23→24，命令仍 67）；2026-12-25 v14 删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（命令 67→66），事件 14、错误码 24 不变；**2026-12-25 v15 举报简化**：`ReportSubmitRequest` 收敛为 `{ peer, category }`，删除 `ReportTarget`/`includePlaintext`、消息级举报、证据/明文/envelope、R2 写入与 `report_access_log`，服务端 `0020_report_rework.sql` 重建最小 `reports` 与 `address_enforcement`；同批 `TERMS_VERSION` 1→2（TS/Rust 两侧），既有安装升级后由既有 terms 门禁重新接受 v2，条款/隐私生效日期 2026-12-25。**当前基线 v15 / 66 / 24**（命令 66、事件 14、错误码 24、WS 关闭码 10 均不变）。DTO 落在 `crates/keel-contracts/src/{report,account,terms}.rs` 与 `packages/contracts/src/{report,account,terms}.ts`。
 >
-> 依据：[产品需求 10.2 / 10.8 / 10.14](../product/requirements.md)、[技术要求 2.5.3–2.5.6](../tech/requirements.md)、[技术要求 2.11.3](../tech/requirements.md)（G3 删除签名）、[IPC 矩阵](ipc-matrix.md) CH-01/CH-04/CH-07/CH-08 与 ST-01–ST-02。
+> 依据：[产品需求 10.2 / 10.6 / 10.8 / 10.14](../product/requirements.md)、[技术要求 2.5.3–2.5.7](../tech/requirements.md)、[技术要求 2.11.3](../tech/requirements.md)（G3 删除签名）、[举报简化 UX/实现计划](../design/report-simplification-hifi-20261225.md)、[举报简化文案表](../design/report-simplification-copy-20261225.md)、[IPC 矩阵](ipc-matrix.md) CH-01/CH-04/CH-07/CH-08 与 ST-01–ST-02。
 
 ## 1. 举报：`report_submit`
 
@@ -10,19 +10,17 @@
 
 ```ts
 type ReportCategory = "spam" | "harassment" | "csam" | "other";
-type ReportTarget = { messageId: string } | { peer: string };
 
 interface ReportSubmitRequest {
-  target: ReportTarget;      // 二选一，必须且只能有一个非空键
+  peer: string;              // 被举报地址（规范化由内核/服务端 parseAddress 校验）
   category: ReportCategory;  // 选择分类即提交
-  includePlaintext?: boolean; // 默认 false；仅 messageId 目标允许 true
 }
 ```
 
-- **target 二选一**：`{messageId}` 用于消息长按/更多菜单；`{peer}` 用于会话标题菜单与消息请求卡片。同时出现两个键、键为空串、或出现未知键一律反序列化失败（服务端/内核均按 `INVALID_INPUT`）。IPC 层不要求 UI 传 `sentAt`/`envelope`；内核转发 HTTP 时从本地消息记录补充（见 1.5）。
-- **分类**：`spam` / `harassment` / `csam` / `other`，小写 wire 值；`csam` 单独路由、最高优先级，不与普通队列混排（服务端行为，客户端只传分类）。
-- **附明文**：`includePlaintext` 只是用户勾选意图，**DTO 不携带明文**。内核在 `messageId` 目标且勾选时，从本地库取出该消息并附带必要上下文；`{peer}` 目标传 `true` 返回 `INVALID_INPUT`；非文字消息（媒体）勾选同样返回 `INVALID_INPUT`，UI 对非文字消息隐藏该选项。界面必须说明 E2E 下服务端读不到内容，不附明文只能依据元数据与行为处置。
-- 地址级举报：处置对象是发送方地址；服务端不做内容扫描，不承诺处理结果。
+- **仅地址级**：`peer` 必填、必须为合法地址；`peer` 不得为举报人自己（禁自我举报）；旧 `target`/`messageId`/`includePlaintext`/`plaintext`/`envelope`/`sentAt` 等字段一律视为未知键 → HTTP 400 `invalid_request`（客户端映射 IPC `INVALID_INPUT`），不做兼容壳。同时出现多余键、缺 `peer` / `category`、`peer` 为空/非法或 `category` 非法均拒绝。
+- **分类**：`spam` / `harassment` / `csam` / `other`，小写 wire 值；**四分类同等仅记录**，不再有 CSAM 单独路由、证据分支或最高优先级队列差异。
+- 举报只针对地址（peer）：会话标题菜单目标为对端地址，请求卡目标为请求方地址；不存在消息级举报、消息引文或消息目标。
+- 服务端不做内容扫描，不承诺处理结果；处置按地址自动阈值执行（见 1.3、1.5）。
 
 ### 1.2 响应
 
@@ -33,52 +31,51 @@ interface ReportSubmitResponse {
 }
 ```
 
-- 客户端只展示举报编号与受理时间；**不提供状态查询**（I8 已关闭（2026-12-18 用户拍板不做），`report_status` 不实现）。
+- 客户端只展示举报编号与受理时间 + `report.receiptNote`；**不提供状态查询**（I8 已关闭（2026-12-18 用户拍板不做），`report_status` 不实现）。
+- 同一举报人对同一地址重复举报：`INSERT OR IGNORE` 去重，不推进计数、不改既有 `created_at`；响应回传既有 `report_id`，`receivedAt` 为本次服务端受理时间（`now`）；新建时 `receivedAt = created_at`。
 - 无网络时返回 `NETWORK`，UI 明确提示失败，不得伪装成功。
 
-### 1.3 证据与隐私（2026-12-12 口径修正）
+### 1.3 计数、处置与隐私（2026-12-25 举报简化口径）
 
-- 出站消息本地不保存外层信封；入站消息保留外层信封（ack/登出不清理），内核转发 HTTP 时自动把它作为可选 `envelope`（base64url）补进 target，UI 不传。客户端提交 `messageId` 与本地 `sentAt`（可选，有则带）；服务端以 7 天内保留的消息元数据核对（存在性、recipient；`sentAt` 仅作 ±24 小时辅助交叉校验）。服务端核对不上返回 HTTP 400 `invalid_request`（HTTP 层，不区分存在性）；超过 7 天服务端已无该消息记录，同样按 400 处理，UI 回退为地址级 `{peer}` 举报。
-- 证据阻断：未 ack 的消息服务端仍持有信封副本，直接作为证据；已 ack 的消息服务端只剩元数据，此时请求必须带 `envelope`，且信封内 `id`/`from`/`to` 必须与 `messageId`/发件人/举报人一致，否则返回 HTTP 400 `invalid_request`——不允许空证据返回 200。
-- 真实性校验：服务端在消息入库时保留 `envelope_sha256`（几十字节，随 7 天元数据保留）；**ack 只清信封内容，`envelope_sha256` 不清**。客户端补交 `envelope` 时，服务端必须校验其 sha256 与入库值一致，否则返回 400——这样即使密文已清空，也能鉴别补交信封是否为原消息。
-- 仅**入站**（收到的）消息可作 `messageId` 目标：出站消息本地无信封，服务端副本清空后无法补交证据。UI 不在自己发出的消息上展示举报入口；内核收到出站消息目标按 `INVALID_INPUT`（内核侧无法取证）处理。
-- 被举报地址由服务端从消息记录推导，不由客户端提交；`{peer}` 目标直接以该地址为处置对象。
-- `includePlaintext=true` 时，内核按需在本地解密所选消息，只允许文字消息，明文 ≤16 KiB（base64url 编码后 21,846–21,848 字节，约 21.3 KiB），随请求一并提交；未勾选时不提交任何明文。`{peer}` 目标不得附明文。
-- 举报证据不进入日志、崩溃报告、分析系统；举报人地址单独受限存储（服务端）；自 0015 起举报人地址仅以 HMAC 派生 `reporter_hash` 受限存储，不落明文地址（2026-12-18 文档澄清，不改 wire/契约版本）。
-- 举报证据按合规保留，不受消息 7 天 TTL 影响；CSAM 处置前保留证据并限制访问。
+- **最小记录**：新 `reports` 表仅保存 `report_id`、`category`、`reporter_hash`、`reported_address`、`created_at`，`UNIQUE(reported_address, reporter_hash)`；不再保存消息 ID、信封、明文、`status`/handler/SLA/处置结果等字段。**不写 R2**、不写 `report_access_log`、不保留证据副本。
+- **举报人去重**：`reporter_hash = HMAC(REPORT_HASH_SECRET, auth.address)` 与举报限流保持现状（10 次/分钟、50 次/天；`csam` 仅免日限，不影响处置）；同一举报人对同一地址重复举报只记一次，不推进累计。
+- **自动阈值**（不同举报人去重累计，四分类同路径）：
+  - X=3：禁言 24h（`address_enforcement.state='muted'`，`muted_until = now + 24h`）；禁言期内再次达到阈值不延长 `muted_until`。
+  - 禁言期内 Y=5：永久封禁（`state='banned'`，`muted_until=NULL`），不可逆。
+  - 24h 禁言到期且未达 Y：下一次举报写入前**惰性清零**该地址的 `reports` 与 `address_enforcement`（`state='muted' AND muted_until <= now`），再从 1 重新计数；每日 cron（`17 3 * * *`，UTC 03:17；production 与 staging 的 `wrangler.jsonc` triggers 均含该每日项，`scheduled` 仅在 `event.cron` 匹配时调用 `cleanupReportState`）兜底清理同一条件。
+  - 不设人工审核；`address_enforcement` 读取/判定失败时向外发送路径 **fail-closed**；对外统一通用 `rate_limited` 429（固定 `retryAfter` 1h），不暴露禁言/封禁原因或剩余时间，内部记日志。
+- **外发限制**：禁言/封禁仅挡 `/v1/messages`（含新会话首条请求），不影响登录、收信、资料、拉黑/解除；`/v1/media` 不单独加门禁。拉黑 `BLOCKED` 路径独立，不受本表影响。
+- **保留与清理**：不再做 180 天保留期删除；未达阈值地址的 `reports` 暂不清理；banned 与计数永久保留；禁言到期记录由惰性清零 + 每日 cron 清除；legacy R2 `reports/` 对象由每日 cron（`17 3 * * *` UTC）分批删除（不再写入）。账号删除保留最小 `reports` 与 `address_enforcement`（见 §2.3）；`report_access_log` 由 `0020_report_rework.sql` 删除。
 
 ### 1.4 错误
 
 | 错误 | 场景 |
 |---|---|
-| `INVALID_INPUT` | **内核侧校验或取证失败**：target 非二选一/为空、分类非法、`includePlaintext` 与非消息目标同用、非文字消息 + `includePlaintext`、目标是出站消息、本地找不到该入站消息或缺少可补的 `envelope` |
+| `INVALID_INPUT` | 请求形状非法：缺 `peer` / `category`、多余键（含旧 `target`/`messageId`/`includePlaintext`/`plaintext`/`envelope`）或反序列化失败、`peer` 非法/空串、`peer` 为举报人自己、`category` 非法；服务端 HTTP 400 `invalid_request` 由内核映射为本 IPC 码 |
 | `NETWORK` | 离线/请求失败；可重试，重试沿用同一 DTO |
-| `RATE_LIMITED` | 服务端限流：每举报人 10 次/分钟、50 次/天；`csam` 不受日限（分钟限流仍生效） |
+| `RATE_LIMITED` | 举报限流：每举报人 10 次/分钟、50 次/天；`csam` 仅免日限；以及外发被 `address_enforcement` 拒绝时返回的通用限流错误（HTTP 429 `rate_limited`，固定 retryAfter 1h，不区分原因） |
 | `AUTH_FAILED` | 会话失效，需重新登录 |
-| `VAULT_LOCKED` | 需要本地消息/明文但 vault 已锁 |
 | `INTERNAL` | 其它内部故障 |
 
-**层次区分**：内核本地失败与服务端 400 在 IPC 上**同为 `INVALID_INPUT`**——传输层把 HTTP 400 `invalid_request` 统一映射为 `INVALID_INPUT`（`error.rs`），UI 无法区分。服务端 400 的判据属 HTTP 层（消息记录已过 7 天、信封与 `id`/`from`/`to` 或 `envelope_sha256` 不一致等）；内核不重试，UI 对该命令的 `INVALID_INPUT` 统一回退为地址级 `{peer}` 举报。
+**层次区分**：内核不再读取本地消息/明文/信封，也不做 `INVALID_INPUT` 消息→地址回退；内核只校验 `peer` 合法与禁自我举报并提交 `{ peer, category }`。服务端对旧键、未知键、非法地址、自我举报统一 HTTP 400 `invalid_request` → 客户端映射 IPC `INVALID_INPUT`（`crates/keel-session/src/messaging/http.rs`），UI 展示 `report.errorInvalid` 短句并留在面板重试。
 
-### 1.5 HTTP 映射（服务端已拍板）
+### 1.5 HTTP 映射（服务端已拍板；2026-12-25 v15）
 
 `POST /v1/report`（access token）：
 
 ```json
 {
-  "target": { "messageId": "…", "sentAt": 1730000000000, "envelope": "<base64url，可选>" },
-  "category": "harassment",
-  "includePlaintext": true,
-  "plaintext": "<base64url，仅文字、≤16 KiB>"
+  "peer": "kl1…",
+  "category": "harassment"
 }
 ```
 
-- `envelope` 可选，仅消息目标；UI 不传，由内核从本地入站行补充。未 ack 的消息服务端仍持有副本；已 ack 时必须提供 `envelope` 且信封内 `id`/`from`/`to` 与 `messageId`/发件人/举报人一致，否则 400 `invalid_request`。
-- `messageId` 目标的 `sentAt` **可选**（内核有则带），仅作 ±24 小时辅助交叉校验；防伪权威是 `envelope_sha256`。target 内出现 `sentAt`/`envelope` 之外的未知键、或 peer 目标出现消息字段，一律拒绝（`INVALID_INPUT`）。
-- `{peer}` 目标为 `{"target":{"peer":"kl1…"},"category":"spam"}`，不允许出现 `sentAt`、`envelope`、`includePlaintext` 或 `plaintext`。
-- 请求体上限 **128 KiB**（envelope 原始 ≤64 KiB，base64url 后约 85.3 KiB；可选明文 base64url ≤21.3 KiB；最坏约 107 KiB）。服务端解析上限须 ≥128 KiB；`plaintext` 必须是 base64url 无填充，`includePlaintext=true` 时必填，false 或缺省时禁止出现。
-- 响应 `{ reportId, receivedAt }`；`csam` 直接进入最高优先级队列。
+- 请求体仅允许两键 `peer`、`category`；任何旧键（`target`/`messageId`/`sentAt`/`envelope`/`includePlaintext`/`plaintext` 等）或未知键一律 HTTP 400 `invalid_request`（fail-closed，不做旧客户端兼容）。
+- `peer` 规范化/合法性校验与禁自我举报按 `parseAddress`；非法/空/自举报 400 `invalid_request`（客户端映射 IPC `INVALID_INPUT`）。服务端不访问本地消息、明文或 envelope，不写 R2、不写访问日志。
+- 请求体很小（无 envelope/明文）；响应 `{ reportId, receivedAt }`；四分类走同一路径。
 - 举报状态查询不做（I8 已关闭，2026-12-18 用户拍板；维持回执口径）。
+- 服务端 `handleReport` 处理顺序见 [举报简化 UX/实现计划](../design/report-simplification-hifi-20261225.md)：校验 → 限流 → 惰性清零过期 muted → `INSERT OR IGNORE` → 计数 ≥5 banned / ≥3 且无 active mute → muted now+24h；阈值判定失败仅内部记日志、不回滚举报。
+- **条款版本同批**：`TERMS_VERSION` 1→2（`packages/contracts/src/terms.ts` 与 `crates/keel-contracts/src/terms.rs` 同步，`contract_dump` 输出 `termsVersion: 2`）；既有安装 `acceptedVersion=1` 升级后由既有 terms 门禁要求重新接受 v2，接受后写 `acceptedVersion=2`；条款/隐私正文与生效日期统一 2026-12-25（应用内 `i18n.ts` 由阶段 3 落盘，公开站点 `site-keel` 由阶段 4 落盘）。
 
 ## 2. 账号删除：`account_delete` / `account_delete_status` / `account_delete_unlock`
 
@@ -141,7 +138,7 @@ interface AccountDeleteStatusResponse {
    - 凭证擦除采用与 duress 共用协议与失败关闭闩锁（见 [技术要求 2.6.4 · duress 与账号删除共用凭证擦除与失败关闭协议](../tech/requirements.md)）；本 6 步为业务步骤概览。
 3. **失败/未确认/杀进程恢复**：`phase="failed"` 或 `unconfirmed`（HTTP 404）时留在进度/重试页，展示可重试（重新获取挑战并复用同一 nonce）且不擦本地；断网/超时同样不擦除。App 被杀或重启后先读本地删除会话标记（地址+nonce，收到响应后补 taskId）并恢复阶段一进度页，凭 nonce 可免解锁轮询；仅本地删除路径（显式 `deleteServer=false`）不进入此流程。
 
-服务端删除范围（仅 `deleteServer=true`）：目录、会员与 StoreKit 映射、登录会话与挑战、设备与推送令牌、消息/关系/请求/拉黑、R2 媒体（`m/`）与头像（`avatars/`）；举报证据与访问日志（`reports`/`report_access_log`）、`app_store_notifications` 按合规/自然过期保留；举报处置表 `address_enforcement` **不随账号删除**（防删号绕过举报处置），保留至 `until`，到期自动清理。执行约束：
+服务端删除范围（仅 `deleteServer=true`）：目录、会员与 StoreKit 映射、登录会话与挑战、设备与推送令牌、消息/关系/请求/拉黑、R2 媒体（`m/`）与头像（`avatars/`）；`app_store_notifications` 按合规/自然过期保留；**最小举报记录 `reports`（仅被举报地址、分类、时间、举报人哈希）与处置表 `address_enforcement` 不随账号删除**（防删号绕过举报处置；`address_enforcement` 中的 muted 到期由惰性清零 + 每日 cron 清除，banned 永久保留；`reports` 无固定期限清理）；`report_access_log` 已由 `0020_report_rework.sql` 删除；legacy R2 `reports/` 由每日 cron 分批清理，不再写入。执行约束：
 
 - worker 采用 `running` 状态与租约（`lease_until`/`lease_owner`）条件抢占，cron 与受理后 `waitUntil` 立即推进并发安全；终态条件更新防 `done` 回退；失败持续退避重试（`min(attempts×5min, 60min)`），不设 attempts 上限。
 - R2 对象按批删除（单次 ≤1000 keys），**确认 R2 删除成功后再删对应 D1 行**；R2/头像删除失败不得置 `done`，返回重试。
@@ -163,7 +160,7 @@ interface AccountDeleteStatusResponse {
 | `INVALID_INPUT` | 请求/响应形状非法（如状态端点 400） |
 | `INTERNAL` | 擦除、存储或其它内部故障 |
 
-- **无新增 IPC 错误码**（维持 23 个，全部复用现有码表；v13 新增 `BLOCKED` 后为 24，v14 仍 24）；本次新增命令计入命令数 60→65（旧表 61 为未同步快照）；v11 `message_peer_get` 后为 66，v12 `account_delete_unlock` 后为 67；v13 不增命令，v14 删除 `vault_export_wallet_key` 后为 66（当前基线 v14 / 66 / 24）。
+- **无新增 IPC 错误码**（维持 24 个，全部复用现有码表）；命令 v11 后 66、v12 后 67、v13 仍 67、v14 删除 `vault_export_wallet_key` 后 66、v15 举报简化不增删命令仍 66（当前基线 v15 / 66 / 24）。
 - 状态查询 HTTP 映射（内核）：200 → 按 `status` 映射 `phase`；404（未知/不匹配）→ `phase="unconfirmed"`；429 → `RATE_LIMITED`；400 → `INVALID_INPUT`；网络失败 → `NETWORK`。
 - 服务端 pending/running 期间拦截（HTTP 层，复用现有错误码）：`/v1/auth/challenge`、`/v1/auth/verify`、`/v1/auth/refresh` 返回 403 `forbidden`；access token 路由返回 401 `unauthorized`；WS 新握手 4401、已建旧连接 4409；`/v1/membership/appstore` 与 `/v1/devices/push` 返回 409 `conflict`；ASSN 通知按 `orphaned` 处理不写数据。`done` 后不再拦截。
 
@@ -206,13 +203,14 @@ interface AccountDeleteStatusResponse {
 
 | 项 | 旧 | 新 |
 |---|---|---|
-| `CONTRACT_VERSION` | 9 | 14（10：`account_delete_status` 等；11：`message_peer_get`；12：`account_delete_unlock`；13：`blocked`/`BLOCKED`；14：删除 `vault_export_wallet_key`） |
-| `COMMANDS` | 60 | 66（+`account_delete_status`、`message_peer_get`、`account_delete_unlock`；旧表 61 为未同步快照；v12 = 67，v13 仍 67，v14 删除 `vault_export_wallet_key` 后 = 66） |
+| `CONTRACT_VERSION` | 9 | 15（10：`account_delete_status` 等；11：`message_peer_get`；12：`account_delete_unlock`；13：`blocked`/`BLOCKED`；14：删除 `vault_export_wallet_key`；15：举报简化 `ReportSubmitRequest={peer,category}`、`TERMS_VERSION=2`） |
+| `COMMANDS` | 60 | 66（+`account_delete_status`、`message_peer_get`、`account_delete_unlock`；旧表 61 为未同步快照；v12 = 67，v13 仍 67，v14 删除 `vault_export_wallet_key` 后 = 66，v15 不变） |
 | UI 事件 | 14 | 14（不变） |
-| 错误码 | 23 | 24（v13 新增 `BLOCKED`，v14 不变） |
+| 错误码 | 23 | 24（v13 新增 `BLOCKED`，v14/v15 不变） |
 | WS close codes | 10 | 10（不变） |
+| `TERMS_VERSION` | 1 | 2（v15 同批；TS/Rust 两侧同步，既有安装升级后经既有 terms 门禁重新接受 v2；条款/隐私生效日期 2026-12-25） |
 
-说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线；v10 增 `account_delete_status`（65）、v11 增 `message_peer_get`（66）、v12 增 `account_delete_unlock`（67）、v13 增 `blocked`/`BLOCKED`（错误码 24，命令仍 67）、v14 删除 `vault_export_wallet_key`（67→66）；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
+说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线；v10 增 `account_delete_status`（65）、v11 增 `message_peer_get`（66）、v12 增 `account_delete_unlock`（67）、v13 增 `blocked`/`BLOCKED`（错误码 24，命令仍 67）、v14 删除 `vault_export_wallet_key`（67→66）、v15 举报简化（命令仍 66、事件 14、错误码 24；`ReportSubmitRequest` 收敛为 `{peer, category}`、`TERMS_VERSION` 1→2）；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
 
 ## 5. 测试与契约向量
 
@@ -220,7 +218,8 @@ interface AccountDeleteStatusResponse {
 - `AccountDeletePhase`：六个值逐一序列化为精确小写字面量 `"none"|"pending"|"running"|"done"|"failed"|"unconfirmed"` 并可反序列化回来；未知 phase 反序列化报错。
 - `AccountDeleteStatusResponse`：完整字段 camelCase（`taskId`/`acceptedAt`/`updatedAt`/`completedAt`）round-trip；仅 `{"phase":"pending"}` 时可选字段缺省省略；缺 `phase` 反序列化报错。
 - G3 固定向量：`docs/contract/vectors/account-delete-g3.json`（固定私钥/challenge/nonce、canonical CBOR、签名 hex/base64url，以及 high-S、DER 70B、r=0、s=0、r≥n、s≥n 拒绝样例）；内核与服务端测试共用该路径，本次不变。
-- `check:contracts`：当前校验 version 14、commands 66、events 14、error codes 24、ws close codes 10；v10 当时快照为 version 10 / commands 65（旧记 61 为未同步快照），v11 为 version 11 / 66，v12 增 `account_delete_unlock` 后为 version 12 / 67，v13 增 `blocked`/`BLOCKED` 后为 version 13 / 67 / error codes 24，v14 删除 `vault_export_wallet_key` 后为 version 14 / 66 / error codes 24；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
+- `check:contracts`：当前校验 version 15、commands 66、events 14、error codes 24、ws close codes 10；v10 当时快照为 version 10 / commands 65（旧记 61 为未同步快照），v11 为 version 11 / 66，v12 增 `account_delete_unlock` 后为 version 12 / 67，v13 增 `blocked`/`BLOCKED` 后为 version 13 / 67 / error codes 24，v14 删除 `vault_export_wallet_key` 后为 version 14 / 66 / error codes 24，v15 举报简化后为 version 15 / 66 / error codes 24；G3 固定向量由 server 删除测试（account-delete.test.ts）及 keel-core 固定值单测引用/覆盖、本次不变。
+- 举报简化定向用例（v15）：新 `ReportSubmitRequest` 仅 `{peer, category}` 且旧键/未知键/自举报/非法地址拒绝；服务端 `handleReport` 重复举报去重不推进、3 人禁言 24h 不延长、禁言期内 5 人永久封禁、到期惰性清零与每日 cron、四分类同路径、无 R2/access_log；`enforceOutboundPolicy` 通用 429/1h、muted 到期只读放行、读取失败 fail-closed、仅挡 `/v1/messages`；`0020` 迁移旧计数不迁、旧未到期 enforcement 映射 muted、`report_access_log` 删除；account-delete 保留最小 `reports` + `address_enforcement`。
 - `account_delete_unlock` 用例：内核仅正常密码槽位（duress/错密码 `AUTH_FAILED`、无擦除/无锁/无 marker/无 push 变更，已解锁态 duress 不打断解锁）；双壳 guard（Valid 必需、Missing `FORBIDDEN`、Suspicious `INTERNAL`+latch、4409 gate 与无 gate 两路径、并发锁/重复尝试）、命令注册与 UI `AccountDeletionPage` 锁定恢复重试（含无 4409 解锁后 `networkEnable` 再重试 `account_delete`）。
 - 删除 marker guard 用例（双壳单测）：`Valid`/`Suspicious` marker 且无 4409 时 `network_enable` 返回 `enabled:true` 但仍无 messaging service、WS open、push HTTP 与 iOS replay（`replay_block_reason = "account_delete"`，pending entry 保留）；普通 `messaging()` 返回 `FORBIDDEN`（`resume_messaging` 因 `messaging()` 返回 `FORBIDDEN` 不启动 WS）；remediation 旁路（`account_delete` 在线提交/本地擦除）仍可用；marker 清除后下一次触发点恢复同步。
 - 服务端新增/更新用例（Stage 1 落地）：状态端点凭据/404/400/429/no-store、alreadyAccepted 返回 nonce、租约并发/条件终态、R2 批量失败重试、取消 7 天按龄转 failed（超 7 天仍 active）、补扫/残留校验、pending 期间登录/刷新/鉴权/WS/会员/ASSN/push 拦截，以及 `done` 后同助记词重建账号。

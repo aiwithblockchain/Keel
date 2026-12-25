@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-motion="normal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 举报简化 Hi-Fi（2026-12-25）</title>
+<style>
+  /* Tokens aligned with packages/ui/src/styles.css: Navy #0b1220, Signal #5eead4, Ice #e9f4f2. */
+  :root, [data-theme="dark"] {
+    --bg: #0b1220;
+    --page-bg: #070c16;
+    --device-shell: #1b2535;
+    --surface: #e9f4f20e;
+    --surface-2: #e9f4f218;
+    --surface-3: #e9f4f230;
+    --text: #e9f4f2;
+    --text-body: #e9f4f2db;
+    --text-muted: #e9f4f294;
+    --text-faint: #e9f4f280;
+    --line: #e9f4f221;
+    --line-strong: color-mix(in srgb, #e9f4f2 25%, transparent);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --warn-ink: #e8b86d;
+    --danger: #f87171;
+    --danger-ink: #ff8a8a;
+    --danger-bg: color-mix(in srgb, #f87171 12%, transparent);
+    --danger-border: color-mix(in srgb, #f87171 35%, transparent);
+    --danger-border-strong: color-mix(in srgb, #f87171 50%, transparent);
+    --scrim: rgba(11, 18, 32, 0.72);
+    --sheet-bg: #0b1220;
+    --input-bg: #e9f4f20e;
+    --focus-ring: #5eead4;
+    --shadow: rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+  [data-theme="light"] {
+    --bg: #f4f8f7;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --surface-3: #dde9e6;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.25);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --on-accent: #0b1220;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --warn-ink: #8a5a0b;
+    --danger: #b42318;
+    --danger-ink: #b42318;
+    --danger-bg: #b4231814;
+    --danger-border: #b4231852;
+    --danger-border-strong: #b4231880;
+    --scrim: rgba(11, 18, 32, 0.42);
+    --sheet-bg: #ffffff;
+    --input-bg: #ffffff;
+    --focus-ring: #0b6e66;
+    --shadow: rgba(11, 18, 32, 0.12);
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--page-bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  .ic { width: 20px; height: 20px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .ic-sm { width: 14px; height: 14px; }
+  .toolbar {
+    position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 22px; background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(14px); border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; letter-spacing: 0.01em; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 11px; font-weight: 600; color: var(--text-faint); letter-spacing: 0.06em; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px; cursor: pointer; min-height: 44px; min-width: 44px; }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  main { max-width: 1320px; margin: 0 auto; padding: 0 22px 64px; }
+  .hero { padding: 34px 0 8px; max-width: 1000px; }
+  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--accent-ink); margin-bottom: 8px; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.16; letter-spacing: -0.02em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 86ch; }
+  .hero code, .card code, .phone-caption code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .jump-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .jump-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-body); text-decoration: none; font-size: 12px; font-weight: 600; }
+  .jump-nav a:hover { border-color: var(--line-strong); color: var(--text); }
+  .jump-nav a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .rule-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 10px; margin-top: 16px; }
+  .rule-chip { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 10px 12px; }
+  .rule-chip strong { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 2px; }
+  .rule-chip span { font-size: 11.5px; color: var(--text-muted); line-height: 1.5; display: block; }
+  section { margin-top: 38px; scroll-margin-top: 88px; }
+  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 14px; }
+  .sec-code { display: inline-flex; width: 28px; height: 28px; border-radius: 9px; background: var(--accent-dim); border: 1px solid var(--accent-border); color: var(--accent-ink); font-weight: 700; font-size: 13px; align-items: center; justify-content: center; flex: none; }
+  .section-head h2 { margin: 0; font-size: 19px; letter-spacing: -0.01em; }
+  .section-head p { margin: 0; color: var(--text-muted); font-size: 12.5px; flex-basis: 100%; line-height: 1.65; max-width: 100ch; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card h3 { margin: 0 0 8px; font-size: 14px; }
+  .card p { margin: 0; color: var(--text-body); font-size: 12.5px; line-height: 1.65; }
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; margin-top: 14px; }
+  .spec-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 13px 14px; }
+  .spec-card h3 { margin: 0 0 6px; font-size: 13px; }
+  .spec-card p { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.65; }
+  .ok { color: var(--accent-ink); font-weight: 650; }
+  .no { color: var(--danger-ink); font-weight: 650; }
+  .phone-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(408px, 100%), 1fr)); gap: 22px 18px; align-items: start; }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; }
+  .phone { width: 408px; max-width: 100%; padding: 8px; border-radius: 42px; background: var(--device-shell); border: 1px solid var(--line); box-shadow: 0 18px 50px var(--shadow); }
+  .screen { position: relative; width: 100%; height: 844px; border-radius: 34px; overflow: hidden; background: var(--bg); color: var(--text); display: flex; flex-direction: column; border: 1px solid var(--line); }
+  .statusbar { flex: none; height: 44px; padding: 0 22px; display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 650; color: var(--text); }
+  .status-icons { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
+  .status-icons svg { width: 17px; height: 17px; }
+  .appbar { flex: none; min-height: 54px; display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; border-bottom: 1px solid var(--line); }
+  .appbar h1, .appbar h3 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.25; }
+  .appbar .icon-btn { border-color: transparent; background: transparent; }
+  .appbar .appbar-title { flex: 1; min-width: 0; }
+  .chat-title { min-width: 0; flex: 1; }
+  .chat-title h4 { margin: 0; font-size: 14.5px; line-height: 1.25; font-weight: 650; }
+  .chat-title p { margin: 1px 0 0; font-size: 11px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .avatar { width: 36px; height: 36px; border-radius: 50%; flex: none; background: var(--accent-dim); border: 1px solid var(--accent-border); display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--accent-ink); }
+  .screen-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 10px; }
+  .day-chip { align-self: center; font-size: 10.5px; color: var(--text-faint); padding: 2px 8px; }
+  .bubble-row { display: flex; }
+  .bubble-row.me { justify-content: flex-end; }
+  .bubble-row.them { justify-content: flex-start; }
+  .bubble { max-width: 80%; padding: 9px 12px 8px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--line); font-size: 14px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; display: flex; flex-direction: column; }
+  .bubble.them { border-bottom-left-radius: 6px; }
+  .bubble.me { background: var(--accent-dim); border-color: var(--accent-border); border-bottom-right-radius: 6px; }
+  .bubble-foot { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 4px; font-size: 10.5px; line-height: 1.2; color: var(--text-muted); }
+  .bubble-foot.failed { color: var(--danger-ink); font-weight: 650; }
+  .bubble-foot .ic-sm { width: 13px; height: 13px; }
+  .retry-wrap { display: flex; justify-content: flex-end; }
+  .retry-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; margin-top: 4px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger-ink); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+  .composer-dock { flex: none; padding: 8px 12px 16px; border-top: 1px solid var(--line); background: var(--bg); display: flex; flex-direction: column; gap: 8px; }
+  .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+  .icon-btn { width: 44px; height: 44px; min-width: 44px; flex: none; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); display: grid; place-items: center; cursor: pointer; }
+  .icon-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .icon-btn:focus-visible, .btn:focus-visible, .retry-btn:focus-visible, .report-category:focus-visible, .report-check:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .composer-pill { flex: 1; min-width: 0; min-height: 44px; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--input-bg); display: flex; align-items: center; padding: 0 14px; }
+  .composer-input { width: 100%; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; line-height: 1.35; resize: none; padding: 11px 0; }
+  .composer-input::placeholder { color: var(--text-faint); }
+  .send-btn { width: 44px; height: 44px; min-width: 44px; flex: none; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; cursor: pointer; }
+  .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 16px; border-radius: 11px; border: 1px solid transparent; font: inherit; font-size: 13px; line-height: 1.2; font-weight: 650; cursor: pointer; text-align: center; overflow-wrap: anywhere; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+  .btn.secondary { background: transparent; border-color: var(--line-strong); color: var(--text); font-weight: 600; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--text-muted); font-weight: 600; }
+  .btn.danger { background: transparent; border-color: var(--danger-border-strong); color: var(--danger-ink); font-weight: 650; }
+  .btn.block { width: 100%; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .page-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 14px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .list-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+  .row-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .row-main { flex: 1; min-width: 0; }
+  .row-name { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); overflow-wrap: anywhere; }
+  .req-quote { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+  .req-quote.filtered { color: var(--text-muted); }
+  .req-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .req-actions .btn { padding: 0 8px; }
+  .sheet-wrap { position: absolute; inset: 0; z-index: 40; display: flex; align-items: flex-end; background: var(--scrim); }
+  .sheet { width: 100%; background: var(--sheet-bg); color: var(--text); border-top: 1px solid var(--line-strong); border-radius: 22px 22px 0 0; padding: 10px 16px 24px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 -12px 36px var(--shadow); }
+  .sheet-handle { width: 38px; height: 4px; border-radius: 999px; background: var(--text-faint); margin: 0 auto 2px; opacity: 0.65; }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+  .sheet-head h2 { margin: 0; font-size: 17px; line-height: 1.3; }
+  .sheet-head .ghost { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 13px; font-weight: 600; min-height: 44px; padding: 0 8px; cursor: pointer; }
+  .sheet-head .ghost:disabled { opacity: 0.45; cursor: not-allowed; }
+  .report-target { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
+  .report-lede { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--text-body); overflow-wrap: anywhere; }
+  .report-categories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .report-category { min-height: 52px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; line-height: 1.35; font-weight: 650; cursor: pointer; text-align: center; overflow-wrap: anywhere; }
+  .report-category:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-dim); }
+  .report-category:disabled { opacity: 0.45; cursor: not-allowed; }
+  .report-check { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 2px; border: 0; background: transparent; color: var(--text-body); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: left; }
+  .report-check:disabled { opacity: 0.45; cursor: not-allowed; }
+  .report-check .box { width: 20px; height: 20px; border-radius: 6px; border: 1px solid var(--line-strong); display: grid; place-items: center; font-size: 12px; color: var(--on-accent); flex: none; }
+  .report-check.on .box { background: var(--accent); border-color: var(--accent); }
+  .report-hint { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--text-faint); }
+  .report-submitting { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+  .report-error { margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger-ink); font-size: 12.5px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+  .report-rate-limit { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-muted); }
+  .report-receipt { display: flex; flex-direction: column; gap: 12px; }
+  .dock-group-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+  .dock-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .dock-row:last-child { border-bottom: 0; }
+  .dock-row .label { font-size: 12.5px; color: var(--text-muted); }
+  .dock-row .value { font-size: 12.5px; color: var(--text); text-align: right; overflow-wrap: anywhere; }
+  .dock-note { margin: 0; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
+  .report-block-failed { margin: 0; }
+  .report-actions { display: flex; flex-direction: column; gap: 8px; }
+  .menu-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+  .menu-row { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
+  .menu-row:last-child { border-bottom: 0; }
+  .menu-row.danger { color: var(--danger-ink); }
+  .menu-row .grow { flex: 1; min-width: 0; }
+  .step-row { display: flex; align-items: center; gap: 8px; padding: 0 4px; }
+  .step-num { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line-strong); font-size: 11px; font-weight: 700; color: var(--text-muted); }
+  .step-num.active { border-color: var(--accent); background: var(--accent-dim); color: var(--accent-ink); }
+  .step-name { font-size: 12px; color: var(--text-muted); }
+  .step-name.active { color: var(--text); font-weight: 650; }
+  .field-block { display: flex; flex-direction: column; gap: 6px; }
+  .field-label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .field-input { min-height: 92px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--input-bg); color: var(--text); padding: 10px 12px; font: inherit; font-size: 14px; line-height: 1.45; resize: none; }
+  .inline-hint { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-muted); }
+  .phone-caption { font-size: 12px; line-height: 1.55; color: var(--text-muted); max-width: 408px; margin: 0; text-align: center; overflow-wrap: anywhere; }
+  .phone-caption strong { color: var(--text-body); font-weight: 650; }
+  .contrast-note { margin-top: 12px; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+  .report-demo[data-state="submitting"] .when-default,
+  .report-demo[data-state="submitting"] .when-receipt,
+  .report-demo[data-state="receipt"] .when-default,
+  .report-demo[data-state="receipt"] .when-submitting { display: none !important; }
+  .report-demo[data-state="default"] .when-submitting,
+  .report-demo[data-state="default"] .when-receipt { display: none !important; }
+  .static-sheet .report-category:disabled { opacity: 0.45; }
+  @media (max-width: 460px) {
+    .toolbar { padding: 10px 14px; }
+    main { padding: 0 14px 48px; }
+    .phone { border-radius: 30px; padding: 6px; }
+    .screen { border-radius: 26px; height: 760px; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <div class="toolbar-title"><span class="zh">Keel · 举报简化高保真</span><span class="en">Keel · Report simplification Hi-Fi</span><span>2026-12-25 · draft</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">THEME</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button id="themeDark" type="button" aria-pressed="true">Dark</button>
+    <button id="themeLight" type="button" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">LANG</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button id="langZh" type="button" aria-pressed="true">中文</button>
+    <button id="langEn" type="button" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">MOTION</span>
+  <div class="seg" role="group" aria-label="Motion">
+    <button id="motionNormal" type="button" aria-pressed="true">Normal</button>
+    <button id="motionReduced" type="button" aria-pressed="false">Reduced</button>
+  </div>
+</div>
+
+<main>
+  <header class="hero">
+    <div class="hero-kicker">REPORT SIMPLIFICATION · STAGE 0 REVIEW</div>
+    <h1><span class="zh">举报只针对地址，分类仅作记录</span><span class="en">Reports target an address; the category is recorded</span></h1>
+    <p><span class="zh">本稿同步已确认的举报简化设计：移除消息级举报与证据/明文采集，保留会话菜单与请求卡两处地址级入口、4 个同等分类、「同时拉黑此人」、回执与限流；禁言/永久封禁不新增 UI，对外与普通发送失败同形。</span><span class="en">This prototype reflects the confirmed report simplification: message-level reporting and evidence/plaintext collection are removed; address-level entry stays in the conversation menu and message requests, with four equal categories, “Also block this person,” receipts, and report rate limits. Mute/permanent ban add no UI and look like any other send failure.</span></p>
+    <div class="hero-meta">
+      <span class="meta-chip"><strong>CONTRACT</strong> v15</span>
+      <span class="meta-chip"><strong>REPORT</strong> <code>{ peer, category }</code></span>
+      <span class="meta-chip"><strong>X = 3</strong> <span class="zh">禁言 24h</span><span class="en">mute 24h</span></span>
+      <span class="meta-chip"><strong>Y = 5</strong> <span class="zh">永久封禁</span><span class="en">permanent ban</span></span>
+      <span class="meta-chip"><strong>429</strong> <span class="zh">通用限流</span><span class="en">generic rate limit</span></span>
+    </div>
+    <nav class="jump-nav" aria-label="Sections">
+      <a href="#entries"><span class="zh">A · 入口</span><span class="en">A · Entries</span></a>
+      <a href="#sheet"><span class="zh">B · 举报页状态</span><span class="en">B · Report sheet states</span></a>
+      <a href="#enforcement"><span class="zh">C · 处置对外表现</span><span class="en">C · Enforcement surface</span></a>
+    </nav>
+    <div class="rule-strip">
+      <div class="rule-chip"><strong><span class="zh">仅地址级</span><span class="en">Address-level only</span></strong><span><span class="zh">没有消息引文、证据勾选、明文、消息 ID 或 envelope。</span><span class="en">No message quote, evidence opt-in, plaintext, message ID, or envelope.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">4 类仅记录</span><span class="en">Four recorded categories</span></strong><span><span class="zh">spam / harassment / csam / other 完全同等，无单独分支。</span><span class="en">spam / harassment / csam / other are equal; no special branch.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">去重累计</span><span class="en">Distinct reporters</span></strong><span><span class="zh">同一举报人重复举报只算 1；同一地址达到 3 人禁言，5 人永久封禁。</span><span class="en">Repeat reports from one sender count once; 3 distinct reporters mute, 5 permanently ban.</span></span></div>
+      <div class="rule-chip"><strong><span class="zh">到期清零</span><span class="en">Reset at expiry</span></strong><span><span class="zh">24h 禁言到期未达 5 人清零；下一次举报先清，每日 cron 兜底。</span><span class="en">A 24h mute below 5 resets at expiry; lazy reset on the next report plus a daily cron.</span></span></div>
+    </div>
+  </header>
+
+  <section id="entries">
+    <div class="section-head">
+      <span class="sec-code">A</span>
+      <h2><span class="zh">入口收敛：两处保留，一处删除</span><span class="en">Entry points: two kept, one removed</span></h2>
+      <p><span class="zh">消息长按菜单 CH-05 只剩 Copy；会话菜单 CH-08 的 Report conversation 与 CH-01 请求卡 / 过滤卡的 Report 保留。设置里的 Report abuse（mailto）仍在，但不属于应用内 ReportSheet。</span><span class="en">Message menu CH-05 keeps only Copy; CH-08 Report conversation and CH-01 request/filtered-card Report stay. Settings “Report abuse” (mailto) remains as an external channel and does not open ReportSheet.</span></p>
+    </div>
+    <div class="phone-grid">
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="CH-08 Conversation menu">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><div class="avatar" aria-hidden="true">M</div><div class="chat-title"><h4>Mira</h4><p>KL1QYP…</p></div><button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button></div>
+          <div class="chat-scroll" style="filter:saturate(.7);opacity:.55" aria-hidden="true"><span class="day-chip"><span class="zh">今天</span><span class="en">Today</span></span><div class="bubble-row them"><div class="bubble them"><span class="zh">嗨，最近怎么样？</span><span class="en">Hey, how’s it going?</span></div></div><div class="bubble-row me"><div class="bubble me"><span class="zh">还在忙，晚点聊。</span><span class="en">Still busy, talk later.</span></div></div></div>
+          <div class="sheet-wrap"><div class="sheet static-sheet" role="dialog" aria-modal="true" aria-label="Conversation menu">
+            <div class="sheet-handle" aria-hidden="true"></div><div class="sheet-head"><h2><span class="zh">会话</span><span class="en">Conversation</span></h2><button class="ghost" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+            <div class="menu-list">
+              <button class="menu-row" type="button"><span class="grow"><span class="zh">查看联系人</span><span class="en">View contact</span></span><span aria-hidden="true">›</span></button>
+              <button class="menu-row" type="button"><span class="grow"><span class="zh">复制地址</span><span class="en">Copy address</span></span><span aria-hidden="true">›</span></button>
+              <button class="menu-row" type="button"><span class="grow"><span class="zh">举报会话</span><span class="en">Report conversation</span></span><span class="ok" aria-hidden="true">✓</span></button>
+              <button class="menu-row danger" type="button"><span class="grow"><span class="zh">拉黑</span><span class="en">Block</span></span></button>
+            </div>
+          </div></div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">A1 · CH-08 会话菜单：</span><span class="en">A1 · CH-08 Conversation menu:</span></strong><span class="zh">「举报会话」保留，打开地址级 ReportSheet；不出现完整地址。</span><span class="en">“Report conversation” stays and opens the address-level ReportSheet; no full address appears.</span></p>
+      </article>
+
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="CH-05 Message menu">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><div class="avatar" aria-hidden="true">M</div><div class="chat-title"><h4>Mira</h4><p>KL1QYP…</p></div><button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button></div>
+          <div class="chat-scroll" style="filter:saturate(.7);opacity:.55" aria-hidden="true"><span class="day-chip"><span class="zh">今天</span><span class="en">Today</span></span><div class="bubble-row them"><div class="bubble them"><span class="zh">嗨，最近怎么样？</span><span class="en">Hey, how’s it going?</span></div></div><div class="bubble-row me"><div class="bubble me"><span class="zh">还在忙，晚点聊。</span><span class="en">Still busy, talk later.</span></div></div></div>
+          <div class="sheet-wrap"><div class="sheet static-sheet" role="dialog" aria-modal="true" aria-label="Message menu">
+            <div class="sheet-handle" aria-hidden="true"></div><div class="sheet-head"><h2><span class="zh">消息</span><span class="en">Message</span></h2><button class="ghost" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+            <div class="menu-list">
+              <button class="menu-row" type="button"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="grow"><span class="zh">复制</span><span class="en">Copy</span></span></button>
+            </div>
+            <p class="dock-note"><span class="zh">不再提供消息级举报；空文本或媒体消息的 Copy 仍禁用，无 Reply。</span><span class="en">No message-level report; Copy stays disabled for empty or media messages, and there is no Reply.</span></p>
+          </div></div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">A2 · CH-05 消息菜单：</span><span class="en">A2 · CH-05 Message menu:</span></strong><span class="zh">仅 Copy 一行，Report 已移除；长按/右键/键盘菜单一致。</span><span class="en">Only Copy remains; Report is removed. Same on long-press, right-click, and keyboard menu.</span></p>
+      </article>
+
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="CH-01 Message requests">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><div class="appbar-title"><h3><span class="zh">消息请求</span><span class="en">Message requests</span></h3></div></div>
+          <div class="page-body">
+            <div class="list-card"><div class="row-top"><div class="avatar" aria-hidden="true">N</div><div class="row-main"><div class="row-name">Nora</div><div class="mono">KL1QYP…</div></div></div><p class="req-quote"><span class="zh">你好，想和你确认一下周末的安排。</span><span class="en">Hi, can we confirm plans for the weekend?</span></p><div class="req-actions"><button class="btn primary" type="button"><span class="zh">接受</span><span class="en">Accept</span></button><button class="btn secondary" type="button"><span class="zh">举报</span><span class="en">Report</span></button><button class="btn secondary" type="button"><span class="zh">拒绝</span><span class="en">Reject</span></button></div></div>
+            <div class="list-card"><div class="row-top"><div class="avatar" aria-hidden="true">S</div><div class="row-main"><div class="row-name">Sora</div><div class="mono">KL1QYP…</div></div></div><p class="req-quote filtered"><span class="zh">可能为垃圾或骚扰</span><span class="en">Possible spam or harassment</span></p><div class="req-actions"><button class="btn secondary" type="button"><span class="zh">显示</span><span class="en">Show</span></button><button class="btn secondary" type="button"><span class="zh">举报</span><span class="en">Report</span></button><button class="btn secondary" type="button"><span class="zh">拉黑</span><span class="en">Block</span></button></div></div>
+            <p class="inline-hint"><span class="zh">普通卡 Accept / Report / Reject，过滤卡 Show / Report / Block；举报都打开同一地址级面板。</span><span class="en">Normal card: Accept / Report / Reject; filtered card: Show / Report / Block. Report opens the same address-level sheet.</span></p>
+          </div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">A3 · CH-01 请求卡：</span><span class="en">A3 · CH-01 Request cards:</span></strong><span class="zh">两态均保留 Report，目标为请求方短地址/昵称。</span><span class="en">Report stays in both states, targeting the requester’s short address/nickname.</span></p>
+      </article>
+
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="CH-04 Report sheet interactive">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><div class="avatar" aria-hidden="true">M</div><div class="chat-title"><h4>Mira</h4><p>KL1QYP…</p></div><button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button></div>
+          <div class="chat-scroll" style="filter:saturate(.7);opacity:.45" aria-hidden="true"><span class="day-chip"><span class="zh">今天</span><span class="en">Today</span></span><div class="bubble-row them"><div class="bubble them"><span class="zh">嗨，最近怎么样？</span><span class="en">Hey, how’s it going?</span></div></div></div>
+          <div class="sheet-wrap"><div class="sheet report-demo" id="demoReport" data-state="default" role="dialog" aria-modal="true" aria-labelledby="demoReportTitle">
+            <div class="sheet-handle" aria-hidden="true"></div>
+            <div class="sheet-head"><h2 id="demoReportTitle"><span class="when-default"><span class="zh">举报</span><span class="en">Report</span></span><span class="when-receipt"><span class="zh">举报已收到</span><span class="en">Report received</span></span></h2><button class="ghost" id="demoClose" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+            <div class="when-default">
+              <p class="report-target"><span class="zh">举报对象：Mira · KL1QYP…</span><span class="en">Target: Mira · KL1QYP…</span></p>
+              <p class="report-lede"><span class="zh">Keel 读不到你的消息。举报只针对这个地址，分类信息仅作记录。</span><span class="en">Keel can’t read your messages. A report targets this address; the category is recorded with it.</span></p>
+              <div class="report-categories" role="group" aria-label="Report category">
+                <button class="report-category" type="button" data-submit><span class="zh">垃圾信息</span><span class="en">Spam</span></button>
+                <button class="report-category" type="button" data-submit><span class="zh">骚扰</span><span class="en">Harassment</span></button>
+                <button class="report-category" type="button" data-submit><span class="zh">儿童性虐待内容</span><span class="en">Child sexual abuse material</span></button>
+                <button class="report-category" type="button" data-submit><span class="zh">其他问题</span><span class="en">Something else</span></button>
+              </div>
+              <button class="report-check" id="demoBlock" type="button" aria-pressed="false"><span class="box" aria-hidden="true"></span><span><span class="zh">同时拉黑此人</span><span class="en">Also block this person</span></span></button>
+              <p class="report-hint"><span class="zh">选择分类后立即提交。</span><span class="en">Choosing a category submits immediately.</span></p>
+            </div>
+            <div class="when-submitting" role="status">
+              <p class="report-target"><span class="zh">举报对象：Mira · KL1QYP…</span><span class="en">Target: Mira · KL1QYP…</span></p>
+              <p class="report-submitting"><span class="zh">正在提交举报…</span><span class="en">Sending report…</span></p>
+              <div class="report-categories" aria-hidden="true"><button class="report-category" type="button" disabled><span class="zh">垃圾信息</span><span class="en">Spam</span></button><button class="report-category" type="button" disabled><span class="zh">骚扰</span><span class="en">Harassment</span></button><button class="report-category" type="button" disabled><span class="zh">儿童性虐待内容</span><span class="en">Child sexual abuse material</span></button><button class="report-category" type="button" disabled><span class="zh">其他问题</span><span class="en">Something else</span></button></div>
+              <button class="report-check" type="button" aria-pressed="false" disabled><span class="box" aria-hidden="true"></span><span><span class="zh">同时拉黑此人</span><span class="en">Also block this person</span></span></button>
+              <p class="report-hint"><span class="zh">选择分类后立即提交。</span><span class="en">Choosing a category submits immediately.</span></p>
+            </div>
+            <div class="when-receipt report-receipt" role="status">
+              <div class="dock-group-card"><div class="dock-row"><span class="label"><span class="zh">举报编号</span><span class="en">Report ID</span></span><span class="value mono">RPT-7F3K9Q2M</span></div><div class="dock-row"><span class="label"><span class="zh">受理时间</span><span class="en">Received at</span></span><span class="value"><span class="zh">2026-12-25 14:32</span><span class="en">Dec 25, 2026, 14:32</span></span></div></div>
+              <p class="dock-note"><span class="zh">举报直接进入中继的自动检查并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。</span><span class="en">Reports go to the relay’s automated checks and are handled without individual review. We don’t promise a personal outcome.</span></p>
+              <div class="report-actions"><button class="btn primary" id="demoDone" type="button"><span class="zh">完成</span><span class="en">Done</span></button></div>
+            </div>
+          </div></div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">A4 · CH-04 默认态（可交互）：</span><span class="en">A4 · CH-04 default state (interactive):</span></strong><span class="zh">点击任一分类可演示 submitting → receipt；Also block 可切换，Done/关闭回到默认。目标行只有短地址，无引文、无证据选项。</span><span class="en">Click any category to preview submitting → receipt; Also block toggles; Done/Close resets. Target row shows only the short address, with no quote and no evidence option.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section id="sheet">
+    <div class="section-head">
+      <span class="sec-code">B</span>
+      <h2><span class="zh">ReportSheet 其余状态（静态样本）</span><span class="en">Remaining ReportSheet states (static samples)</span></h2>
+      <p><span class="zh">保留现有错误、限流倒计时、回执与 blockFailed 结构；去掉证据勾选后，分类区直接跟在说明下。所有面板仍是 Quiet Dock。</span><span class="en">Existing error, rate-limit countdown, receipt, and blockFailed patterns remain. With the evidence option removed, categories follow the lede directly. All states remain Quiet Dock sheets.</span></p>
+    </div>
+    <div class="phone-grid">
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="Report sheet submitting">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><div class="appbar-title"><h3><span class="zh">举报</span><span class="en">Report</span></h3></div></div>
+          <div class="sheet-wrap"><div class="sheet static-sheet" role="dialog" aria-modal="true" aria-label="Report submitting">
+            <div class="sheet-handle" aria-hidden="true"></div><div class="sheet-head"><h2><span class="zh">举报</span><span class="en">Report</span></h2><button class="ghost" type="button" disabled><span class="zh">关闭</span><span class="en">Close</span></button></div>
+            <p class="report-target"><span class="zh">举报对象：Mira · KL1QYP…</span><span class="en">Target: Mira · KL1QYP…</span></p>
+            <p class="report-lede"><span class="zh">Keel 读不到你的消息。举报只针对这个地址，分类信息仅作记录。</span><span class="en">Keel can’t read your messages. A report targets this address; the category is recorded with it.</span></p>
+            <div class="report-categories" aria-hidden="true"><button class="report-category" type="button" disabled><span class="zh">垃圾信息</span><span class="en">Spam</span></button><button class="report-category" type="button" disabled><span class="zh">骚扰</span><span class="en">Harassment</span></button><button class="report-category" type="button" disabled><span class="zh">儿童性虐待内容</span><span class="en">Child sexual abuse material</span></button><button class="report-category" type="button" disabled><span class="zh">其他问题</span><span class="en">Something else</span></button></div>
+            <button class="report-check" type="button" aria-pressed="false" disabled><span class="box" aria-hidden="true"></span><span><span class="zh">同时拉黑此人</span><span class="en">Also block this person</span></span></button>
+            <p class="report-hint"><span class="zh">选择分类后立即提交。</span><span class="en">Choosing a category submits immediately.</span></p>
+            <p class="report-submitting" role="status"><span class="zh">正在提交举报…</span><span class="en">Sending report…</span></p>
+          </div></div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">B1 · 提交中：</span><span class="en">B1 · Submitting:</span></strong><span class="zh">分类、Also block、Close 全部禁用；Escape/返回/遮罩不关闭。</span><span class="en">Categories, Also block, and Close are disabled; Escape/back/scrim do not close.</span></p>
+      </article>
+
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="Report sheet rate limited">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><div class="appbar-title"><h3><span class="zh">举报</span><span class="en">Report</span></h3></div></div>
+          <div class="sheet-wrap"><div class="sheet static-sheet" role="dialog" aria-modal="true" aria-label="Report rate limited">
+            <div class="sheet-handle" aria-hidden="true"></div><div class="sheet-head"><h2><span class="zh">举报</span><span class="en">Report</span></h2><button class="ghost" type="button" disabled><span class="zh">关闭</span><span class="en">Close</span></button></div>
+            <p class="report-target"><span class="zh">举报对象：Mira · KL1QYP…</span><span class="en">Target: Mira · KL1QYP…</span></p>
+            <p class="report-lede"><span class="zh">Keel 读不到你的消息。举报只针对这个地址，分类信息仅作记录。</span><span class="en">Keel can’t read your messages. A report targets this address; the category is recorded with it.</span></p>
+            <div class="report-categories" aria-hidden="true"><button class="report-category" type="button" disabled><span class="zh">垃圾信息</span><span class="en">Spam</span></button><button class="report-category" type="button" disabled><span class="zh">骚扰</span><span class="en">Harassment</span></button><button class="report-category" type="button" disabled><span class="zh">儿童性虐待内容</span><span class="en">Child sexual abuse material</span></button><button class="report-category" type="button" disabled><span class="zh">其他问题</span><span class="en">Something else</span></button></div>
+            <button class="report-check" type="button" aria-pressed="false" disabled><span class="box" aria-hidden="true"></span><span><span class="zh">同时拉黑此人</span><span class="en">Also block this person</span></span></button>
+            <p class="report-hint"><span class="zh">选择分类后立即提交。</span><span class="en">Choosing a category submits immediately.</span></p>
+            <p class="report-error" role="alert"><span class="zh">举报次数过于频繁，请稍后再试。</span><span class="en">Too many reports. Wait before trying again.</span></p>
+            <p class="report-rate-limit" role="status"><span class="zh">请在 0:42 后重试。</span><span class="en">You can try again in 0:42.</span></p>
+          </div></div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">B2 · 举报限流 / 错误：</span><span class="en">B2 · Report rate limit / error:</span></strong><span class="zh">保留既有错误与倒计时（10 次/分钟、50 次/天；csam 免日限，与发送处置无关）；倒计时期间不追加「Choose a category…」；网络/非法输入错误同样就地显示。</span><span class="en">Existing error and countdown stay (10/min, 50/day; csam exempt from the daily cap; separate from sending enforcement); no retry hint during the countdown; network/invalid errors appear inline the same way.</span></p>
+      </article>
+
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="Report receipt">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><div class="appbar-title"><h3><span class="zh">举报</span><span class="en">Report</span></h3></div></div>
+          <div class="sheet-wrap"><div class="sheet static-sheet" role="dialog" aria-modal="true" aria-label="Report received">
+            <div class="sheet-handle" aria-hidden="true"></div><div class="sheet-head"><h2><span class="zh">举报已收到</span><span class="en">Report received</span></h2><button class="ghost" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+            <div class="report-receipt" role="status">
+              <div class="dock-group-card"><div class="dock-row"><span class="label"><span class="zh">举报编号</span><span class="en">Report ID</span></span><span class="value mono">RPT-7F3K9Q2M</span></div><div class="dock-row"><span class="label"><span class="zh">受理时间</span><span class="en">Received at</span></span><span class="value"><span class="zh">2026-12-25 14:32</span><span class="en">Dec 25, 2026, 14:32</span></span></div></div>
+              <p class="dock-note"><span class="zh">举报直接进入中继的自动检查并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。</span><span class="en">Reports go to the relay’s automated checks and are handled without individual review. We don’t promise a personal outcome.</span></p>
+              <div class="report-actions"><button class="btn primary" type="button"><span class="zh">完成</span><span class="en">Done</span></button></div>
+            </div>
+          </div></div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">B3 · 回执：</span><span class="en">B3 · Receipt:</span></strong><span class="zh"><code>{ reportId, receivedAt }</code> 不变；焦点落到 Done；Done 或 Close 可关闭；不承诺复核结果，也不显示处置状态。</span><span class="en">The response <code>{ reportId, receivedAt }</code> is unchanged; focus moves to Done; Done or Close dismisses; no promised review and no enforcement state.</span></p>
+      </article>
+
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="Report receipt with block failure">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><div class="appbar-title"><h3><span class="zh">举报</span><span class="en">Report</span></h3></div></div>
+          <div class="sheet-wrap"><div class="sheet static-sheet" role="dialog" aria-modal="true" aria-label="Report received, block failed">
+            <div class="sheet-handle" aria-hidden="true"></div><div class="sheet-head"><h2><span class="zh">举报已收到</span><span class="en">Report received</span></h2><button class="ghost" type="button"><span class="zh">关闭</span><span class="en">Close</span></button></div>
+            <div class="report-receipt" role="status">
+              <div class="dock-group-card"><div class="dock-row"><span class="label"><span class="zh">举报编号</span><span class="en">Report ID</span></span><span class="value mono">RPT-7F3K9Q2M</span></div><div class="dock-row"><span class="label"><span class="zh">受理时间</span><span class="en">Received at</span></span><span class="value"><span class="zh">2026-12-25 14:32</span><span class="en">Dec 25, 2026, 14:32</span></span></div></div>
+              <p class="dock-note"><span class="zh">举报直接进入中继的自动检查并按规则处置，不设人工逐条查看；我们不承诺个别的处理结果。</span><span class="en">Reports go to the relay’s automated checks and are handled without individual review. We don’t promise a personal outcome.</span></p>
+              <p class="report-error report-block-failed" role="status"><span class="zh">举报已提交，但拉黑失败。</span><span class="en">The report was submitted, but blocking failed.</span></p>
+              <div class="report-actions"><button class="btn primary" type="button"><span class="zh">完成</span><span class="en">Done</span></button></div>
+            </div>
+          </div></div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">B4 · 回执 + blockFailed：</span><span class="en">B4 · Receipt + blockFailed:</span></strong><span class="zh">举报成功不回滚，拉黑失败仅陈述失败（无本页重试控件，不指向会话菜单）；Done 或 Close 可关闭。</span><span class="en">A successful report is not rolled back; the block-failure note states the failure only (no retry control here, no chat-menu pointer); Done or Close dismisses.</span></p>
+      </article>
+    </div>
+  </section>
+
+  <section id="enforcement">
+    <div class="section-head">
+      <span class="sec-code">C</span>
+      <h2><span class="zh">禁言 / 永久封禁的对外表现：零新增 UI</span><span class="en">Mute / permanent ban surface: zero new UI</span></h2>
+      <p><span class="zh">服务端对 `muted`（未到期）与 `banned` 发送都返回与普通限流同形的 `rate_limited` 429（固定 `retryAfter` 1h）；不暴露原因/剩余时间，不预禁 composer 或新建会话。下面两帧就是客户端既有通用失败表现。</span><span class="en">For both an active `muted` and a `banned` address, the server returns the same `rate_limited` 429 as an ordinary rate limit (fixed 1h `retryAfter`), exposing no reason or remaining time and never pre-disabling the composer or New chat. The two frames below are simply the existing generic send-failure UI.</span></p>
+    </div>
+    <div class="phone-grid">
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="Chat generic send failure">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><div class="avatar" aria-hidden="true">M</div><div class="chat-title"><h4>Mira</h4><p>KL1QYP…</p></div><button class="icon-btn" type="button" aria-label="Conversation menu"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button></div>
+          <div class="chat-scroll"><span class="day-chip"><span class="zh">今天</span><span class="en">Today</span></span><div class="bubble-row them"><div class="bubble them"><span class="zh">嗨，最近怎么样？</span><span class="en">Hey, how’s it going?</span></div></div><div class="bubble-row me"><div class="bubble me"><span class="zh">晚点打给你。</span><span class="en">I’ll call you later.</span><span class="bubble-foot failed"><span class="zh">发送失败，请重试。</span><span class="en">Couldn’t send. Try again.</span></span></div></div><div class="retry-wrap"><button class="retry-btn" type="button"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6"/><path d="M20 20v-6h-6"/><path d="M5.5 9a8 8 0 0 1 13.2-2.8L20 8M4 16l1.3 1.8A8 8 0 0 0 18.5 15"/></svg><span class="zh">重试</span><span class="en">Retry</span></button></div></div>
+          <div class="composer-dock"><div class="composer-row"><button class="icon-btn" type="button" aria-label="Attach"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><div class="composer-pill"><textarea class="composer-input" rows="1" placeholder="Message"></textarea></div><button class="send-btn" type="button" aria-label="Send"><svg class="ic" viewBox="0 0 24 24"><path d="M4 12l16-8-6 8 6 8-16-8z"/></svg></button></div></div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">C1 · 会话发送：</span><span class="en">C1 · Chat send:</span></strong><span class="zh">文字沿用 <code>chat.sendFailed</code>「发送失败，请重试。」、图片沿用 <code>chat.mediaSendFailed</code>、语音沿用 <code>chat.voiceSendFailed</code>；均为既有失败气泡 + Retry，composer 保持可用，无原因提示；用户无法从 UI 区分普通限流、禁言或永久封禁。</span><span class="en">Text uses existing <code>chat.sendFailed</code>, photos use <code>chat.mediaSendFailed</code>, and voice uses <code>chat.voiceSendFailed</code>; each keeps the existing failed bubble + Retry, and the composer stays enabled. No reason is shown; the UI does not distinguish ordinary rate limiting, mute, or permanent ban.</span></p>
+      </article>
+
+      <article class="phone-wrap">
+        <div class="phone"><div class="screen" aria-label="New chat generic send failure">
+          <div class="statusbar"><span>9:41</span><span class="status-icons" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 18v-5M9 18V9M14 18V6M19 18V4"/></svg></span></div>
+          <div class="appbar"><button class="icon-btn" type="button" aria-label="Back"><svg class="ic" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><div class="appbar-title"><h3><span class="zh">新建聊天</span><span class="en">New chat</span></h3></div></div>
+          <div class="page-body">
+            <div class="step-row"><span class="step-num">1</span><span class="step-name"><span class="zh">地址</span><span class="en">Address</span></span><span style="flex:1;height:1px;background:var(--line)"></span><span class="step-num active">2</span><span class="step-name active"><span class="zh">消息</span><span class="en">Message</span></span></div>
+            <div class="list-card"><div class="row-top"><div class="avatar" aria-hidden="true">M</div><div class="row-main"><div class="row-name">Mira</div><div class="mono">KL1QYP…</div></div></div></div>
+            <div class="field-block"><label class="field-label" for="newChatMsg"><span class="zh">第一条消息</span><span class="en">First message</span></label><textarea class="field-input" id="newChatMsg">Hi, nice to meet you.</textarea></div>
+            <p class="report-error" role="alert"><span class="zh">发送失败，请重试。</span><span class="en">Couldn’t send. Try again.</span></p>
+            <p class="inline-hint"><span class="zh">被禁言/封禁时与普通发送失败完全一致；无专属文案，不预禁 Send request。</span><span class="en">Mute/ban looks identical to any ordinary send failure: no dedicated copy, and Send request is not pre-disabled.</span></p>
+            <button class="btn primary block" type="button"><span class="zh">发送请求</span><span class="en">Send request</span></button>
+          </div>
+        </div></div>
+        <p class="phone-caption"><strong><span class="zh">C2 · 新建会话请求：</span><span class="en">C2 · New chat request:</span></strong><span class="zh">沿用 <code>newChat.failed</code>「发送失败，请重试。」；输入保留，不跳转；登录与接收消息完全不受影响。</span><span class="en">Uses existing <code>newChat.failed</code>; input is retained and no navigation occurs; login and receiving stay fully available.</span></p>
+      </article>
+    </div>
+    <p class="contrast-note"><span class="zh">边界：拉黑（<code>BLOCKED</code> / 403）仍走既有专属提示 <code>blockedSend</code> / <code>newChat.blocked</code>，与本稿的 429 通用失败不混用；举报限流（ReportSheet 10/min、50/day）也单独保留。</span><span class="en">Boundary: blocking (<code>BLOCKED</code> / 403) keeps its existing dedicated <code>blockedSend</code> / <code>newChat.blocked</code> copy and is never mixed with this 429 generic failure; report rate limits in ReportSheet (10/min, 50/day) also remain separate.</span></p>
+  </section>
+</main>
+
+<script>
+(function () {
+  var html = document.documentElement;
+  var $ = function (id) { return document.getElementById(id); };
+  function setPressed(group, active) {
+    Array.prototype.forEach.call(document.querySelectorAll("#" + group + " button"), function (b) {
+      b.setAttribute("aria-pressed", b === active ? "true" : "false");
+    });
+  }
+  function setTheme(theme) {
+    html.setAttribute("data-theme", theme);
+    setPressed("theme", theme === "dark" ? $("themeDark") : $("themeLight"));
+  }
+  function setLang(lang) {
+    html.setAttribute("data-lang", lang);
+    setPressed("lang", lang === "zh" ? $("langZh") : $("langEn"));
+  }
+  function setMotion(motion) {
+    html.setAttribute("data-motion", motion);
+    setPressed("motion", motion === "normal" ? $("motionNormal") : $("motionReduced"));
+  }
+  $("themeDark").addEventListener("click", function () { setTheme("dark"); });
+  $("themeLight").addEventListener("click", function () { setTheme("light"); });
+  $("langZh").addEventListener("click", function () { setLang("zh"); });
+  $("langEn").addEventListener("click", function () { setLang("en"); });
+  $("motionNormal").addEventListener("click", function () { setMotion("normal"); });
+  $("motionReduced").addEventListener("click", function () { setMotion("reduced"); });
+
+  var demo = $("demoReport");
+  var demoBlock = $("demoBlock");
+  var timer = null;
+  function setDemoState(state) {
+    demo.setAttribute("data-state", state);
+    var busy = state === "submitting";
+    var closeBtn = $("demoClose");
+    closeBtn.disabled = busy;
+    closeBtn.setAttribute("aria-disabled", busy ? "true" : "false");
+  }
+  function resetDemoBlock() {
+    if (!demoBlock) return;
+    demoBlock.setAttribute("aria-pressed", "false");
+    demoBlock.classList.remove("on");
+    var box = demoBlock.querySelector(".box");
+    if (box) box.textContent = "";
+  }
+  function resetDemo() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    resetDemoBlock();
+    setDemoState("default");
+  }
+  if (demo) {
+    Array.prototype.forEach.call(demo.querySelectorAll("[data-submit]"), function (btn) {
+      btn.addEventListener("click", function () {
+        if (demo.getAttribute("data-state") !== "default") return;
+        setDemoState("submitting");
+        timer = setTimeout(function () { setDemoState("receipt"); timer = null; }, 550);
+      });
+    });
+    demoBlock.addEventListener("click", function () {
+      var on = demoBlock.getAttribute("aria-pressed") === "true";
+      demoBlock.setAttribute("aria-pressed", on ? "false" : "true");
+      demoBlock.classList.toggle("on", !on);
+      demoBlock.querySelector(".box").textContent = !on ? "✓" : "";
+    });
+    $("demoDone").addEventListener("click", resetDemo);
+    $("demoClose").addEventListener("click", resetDemo);
+  }
+  var params = new URLSearchParams(window.location.search);
+  if (params.get("theme") === "light") setTheme("light");
+  if (params.get("motion") === "reduced") setMotion("reduced");
+  if (params.get("lang") === "en") setLang("en"); else setLang("zh");
+})();
+</script>
+</body>
+</html>

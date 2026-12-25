@@ -17,8 +17,9 @@
  *   refresh / refresh_rotations / challenges）→ 头像 R2 → 媒体 R2（≤1000 keys/批、限制并发，
  *   失败抛错；确认 R2 删除成功后再删对应 D1 media_objects/media_tombstones）→ 消息/回执/
  *   关系/设备/推送/StoreKit/会员/accounts → 全表补扫 → 残留校验（任一关键表仍有行则抛错重试）；
- * - **保留**举报与访问日志（含 `reports/` 证据）、`app_store_notifications`（无地址、180 天
- *   自然过期）与 `deletion_jobs` 本身。
+ * - **保留**最小化举报计数行 `reports`（仅地址/分类/哈希/时间，无内容证据）与
+ *   `address_enforcement`（全局举报处置，不随账号删除以免删号绕过）、
+ *   `app_store_notifications`（无地址、180 天自然过期）与 `deletion_jobs` 本身。
  *
  * pending/running 期间通过 `isAccountDeleting` 供 auth/membership/ASSN/push 拦截。
  */
@@ -375,8 +376,9 @@ async function deleteAccountData(env: Env, address: string): Promise<void> {
     .run();
 
   // 补扫全表：覆盖删除期间可能新写入的 token/challenge/推送/消息/媒体/会员行。
-  // 保留项：reports/report_access_log、app_store_notifications，以及 address_enforcement
-  // （全局举报处置，不随账号删除以免删号绕过；保留至 until，到期自动清理）。
+  // 保留项：最小化 reports 计数行、address_enforcement（全局举报处置，不随账号删除
+  // 以免删号绕过；过期 muted 由每日 cron 清理、banned 永久保留），以及
+  // app_store_notifications。
   await revokeAuthTables(env, address);
   await deleteMedia(env, address);
   await deleteMessagesAndReceipts(env, address);

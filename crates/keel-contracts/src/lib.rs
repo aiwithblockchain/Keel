@@ -27,7 +27,7 @@ pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 14;
+pub const CONTRACT_VERSION: u32 = 15;
 
 #[cfg(test)]
 mod tests {
@@ -53,7 +53,16 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 14);
+        assert_eq!(super::CONTRACT_VERSION, 15);
+    }
+
+    #[test]
+    fn terms_and_report_catalogs_are_current() {
+        assert_eq!(crate::terms::TERMS_VERSION, 2);
+        assert_eq!(
+            crate::report::REPORT_CATEGORIES,
+            ["spam", "harassment", "csam", "other"]
+        );
     }
 
     #[test]

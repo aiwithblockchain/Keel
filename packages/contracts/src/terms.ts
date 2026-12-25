@@ -2,7 +2,7 @@
  * 条款接受记录（合规批阶段 3）。安装级本地记录，不联网。
  * Rust 侧单一来源：`crates/keel-contracts/src/terms.rs`。
  */
-export const TERMS_VERSION = 1;
+export const TERMS_VERSION = 2;
 
 /** `terms_status {}` 与 `terms_accept` 的共同响应。 */
 export interface TermsStatus {

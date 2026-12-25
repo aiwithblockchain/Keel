@@ -14876,17 +14876,16 @@ mod tests {
         // first; the network gate stays closed (a fresh core never enabled it),
         // leaving the kernel's own gate as the first answerer.
         let (dir, inner, _clock, _events) = imported_core("report-gate");
-        // The shell forwards the typed request to the kernel, whose
-        // fail-closed gate answers before any network work when connectivity
-        // is off.
+        let peer = test_peer_address(0x2A);
+        // The shell forwards the typed request to the kernel, whose local
+        // validation accepts a valid non-self peer and then its fail-closed
+        // network gate answers before any network work when connectivity is
+        // off.
         let error =
             tauri::async_runtime::block_on(inner.messaging().expect("service").report_submit(
                 keel_contracts::report::ReportSubmitRequest {
-                    target: keel_contracts::report::ReportTarget::Peer {
-                        peer: "kl1not-a-real-address".to_string(),
-                    },
+                    peer,
                     category: keel_contracts::report::ReportCategory::Spam,
-                    include_plaintext: false,
                 },
             ))
             .unwrap_err();

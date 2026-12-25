@@ -402,7 +402,7 @@ export function KeelApp({
     const isSelectableText = (target: EventTarget | null) =>
       target instanceof Element &&
       target.closest(
-        ".settings-address-value,.settings-url,.qr-address",
+        ".settings-address-value,.settings-url,.qr-address,.message-link-value",
       ) !== null;
     const onContextMenu = (event: MouseEvent) => {
       if (!isEditable(event.target) && !isSelectableText(event.target)) {

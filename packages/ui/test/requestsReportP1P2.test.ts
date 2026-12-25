@@ -273,10 +273,12 @@ test("P2-5 close, Escape and system back are locked while submitting", () => {
 test("P3 copy, focus restoration and rejected toast", () => {
   assert.equal(STRINGS.en.requests.rejectedToast, "Rejected and blocked");
   assert.equal(STRINGS["zh-Hans"].requests.rejectedToast, "已拒绝并拉黑");
-  assert.doesNotMatch(STRINGS.en.report.blockFailedNote, /menu/i);
-  assert.doesNotMatch(STRINGS["zh-Hans"].report.blockFailedNote, /菜单/);
+  assert.doesNotMatch(STRINGS.en.report.blockFailedNote, /menu|screen/i);
+  assert.doesNotMatch(STRINGS["zh-Hans"].report.blockFailedNote, /菜单|此页|重新拉黑/);
   assert.match(STRINGS.en.report.blockFailedNote, /blocking failed/i);
   assert.match(STRINGS["zh-Hans"].report.blockFailedNote, /拉黑失败/);
+  assert.match(STRINGS.en.report.blockFailedNote, /^The report was submitted, but blocking failed\.$/);
+  assert.equal(STRINGS["zh-Hans"].report.blockFailedNote, "举报已提交，但拉黑失败。");
 
   assert.match(sheet, /ref=\{receiptDoneRef\}/);
   assert.match(sheet, /if \(receipt\) \{\s*receiptDoneRef\.current\?\.focus\(\);\s*\}/);

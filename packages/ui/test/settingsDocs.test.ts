@@ -65,8 +65,8 @@ test("terms and privacy carry effective-date meta, headings and structured lists
     const t = STRINGS[locale];
     const terms = t.onboarding.docs.terms;
     const privacy = t.onboarding.docs.privacy;
-    assert.match(terms.meta ?? "", /^Effective date: December 16, 2026$|^生效日期：2026 年 12 月 16 日$/);
-    assert.match(privacy.meta ?? "", /^Effective date: December 16, 2026$|^生效日期：2026 年 12 月 16 日$/);
+    assert.match(terms.meta ?? "", /^Effective date: December 25, 2026$|^生效日期：2026 年 12 月 25 日$/);
+    assert.match(privacy.meta ?? "", /^Effective date: December 25, 2026$|^生效日期：2026 年 12 月 25 日$/);
     assert.ok(
       terms.blocks.some((block) => block.kind === "heading"),
       "terms have h3 headings",
@@ -82,6 +82,22 @@ test("terms and privacy carry effective-date meta, headings and structured lists
       "privacy has h3 headings",
     );
   }
+  assert.equal(
+    STRINGS.en.onboarding.docs.terms.meta,
+    "Effective date: December 25, 2026",
+  );
+  assert.equal(
+    STRINGS.en.onboarding.docs.privacy.meta,
+    "Effective date: December 25, 2026",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].onboarding.docs.terms.meta,
+    "生效日期：2026 年 12 月 25 日",
+  );
+  assert.equal(
+    STRINGS["zh-Hans"].onboarding.docs.privacy.meta,
+    "生效日期：2026 年 12 月 25 日",
+  );
   assert.match(
     flatText(STRINGS.en.onboarding.docs.terms),
     /auto-renewing subscription/,
@@ -225,6 +241,7 @@ test("legal text regression fence keeps the official clauses intact", () => {
     "lose the phrase, the remaining membership time cannot be transferred",
     "laws of Wyoming, USA",
     "omniwin@dessage.org",
+    "Do not send or share child sexual abuse material",
   ]) {
     assert.ok(enTermsText.includes(clause), `terms keeps clause: ${clause}`);
   }
@@ -251,10 +268,15 @@ test("legal text regression fence keeps the official clauses intact", () => {
     prefixes,
   );
   const enPrivacyText = flatText(enPrivacy);
+  // Privacy no longer carries a CSAM report-evidence branch; the new report
+  // clauses assert the address-level model. CSAM remains in terms (above)
+  // and in the community guidelines.
   for (const clause of [
     "never sent to us",
     "Cloudflare R2",
-    "child sexual abuse material",
+    "We do not collect message content, message IDs, or plaintext with a report",
+    "automated thresholds",
+    "cleared after the mute expires",
     "aged 17 and older",
     "We do not sell personal information",
   ]) {
@@ -275,6 +297,7 @@ test("legal text regression fence keeps the official clauses intact", () => {
     "自动续订订阅",
     "美国怀俄明州法律",
     "omniwin@dessage.org",
+    "儿童性虐待材料",
   ]) {
     assert.ok(zhTermsText.includes(clause), `zh terms keeps clause: ${clause}`);
   }

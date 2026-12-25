@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const TERMS_VERSION: u32 = 1;
+pub const TERMS_VERSION: u32 = 2;
 
 /// `terms_status {}` and the `terms_accept` response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -295,7 +295,8 @@ textarea,
    ask the user to select the text manually. */
 .settings-address-value,
 .settings-url,
-.qr-address {
+.qr-address,
+.message-link-value {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;
@@ -7354,5 +7355,119 @@ html:not(.keel-native-nav-visible)
   .keel-app:has(> .network-notice)
   .chat-head {
   padding-bottom: calc(7px + 61px);
+}
+
+/* Inline message links: button role="link" with a ::after hit expansion. */
+.message-link {
+  position: relative;
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent-ink);
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.message-link::after {
+  content: "";
+  position: absolute;
+  inset: -10px -3px;
+}
+
+.message-link:active {
+  background: var(--accent-dim);
+}
+
+.msg.me .message-link {
+  color: var(--on-accent);
+}
+
+.message-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .message-link:hover {
+    text-decoration-thickness: 2px;
+  }
+}
+
+/* Message link confirmation sheet: complete values wrap anywhere. */
+.message-link-sheet .message-link-card {
+  margin-bottom: 10px;
+  padding: 12px;
+}
+
+.message-link-value {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.message-link-details {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 10px;
+  padding: 0;
+  overflow: visible;
+}
+
+.message-link-detail {
+  min-width: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.message-link-detail:last-child {
+  border-bottom: 0;
+}
+
+.message-link-detail dt {
+  margin: 0 0 2px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.message-link-detail dd {
+  margin: 0;
+}
+
+.message-link-own {
+  margin: 0 0 10px;
+  font-size: 15px;
+  color: var(--text-body);
+}
+
+.message-link-error {
+  margin: 10px 2px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--danger-ink);
+}
+
+.message-link-actions {
+  margin-top: 14px;
+}
+
+.message-link-actions > button {
+  min-height: 44px;
+  white-space: normal;
 }
 

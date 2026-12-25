@@ -47,7 +47,12 @@ export type TabId = "chats" | "settings";
 
 export type TabPage =
   | { kind: "requests" }
-  | { kind: "new" }
+  | {
+      kind: "new";
+      prefillAddress?: string;
+      /** One-shot token; NewChatScreen consumes it once, never replays. */
+      prefillToken?: number;
+    }
   | {
       kind: "chat";
       address: string;
@@ -137,19 +142,84 @@ export function openChatPage(
   return pushPage(activated, "chats", page);
 }
 
+/** Monotonic one-shot token for New chat prefill consumption. */
+let prefillTokenSeq = 0;
+function nextPrefillToken(): number {
+  prefillTokenSeq += 1;
+  return prefillTokenSeq;
+}
+
+export interface NewChatPrefillOptions {
+  prefillAddress?: string;
+}
+
 /**
  * Opens the New chat full-screen subpage inside the Chats stack (§1.1/1.3).
  * It is an action, not a top-level destination: anything older in the stack is
  * dropped so back always returns to the Chats list; a New page already on top
  * is kept (no duplicate layer) so its draft survives.
+ *
+ * With a prefill address (an address-link route), a new New chat page is
+ * opened carrying `prefillAddress` plus a fresh one-shot `prefillToken`; an
+ * existing New page draft is deliberately replaced. Both `openNewChatPage(
+ * state, address)` and `openNewChatPage(state, { prefillAddress })` forms are
+ * accepted.
  */
-export function openNewChatPage(state: TabsState): TabsState {
+export function openNewChatPage(state: TabsState): TabsState;
+export function openNewChatPage(state: TabsState, input: string): TabsState;
+export function openNewChatPage(
+  state: TabsState,
+  input: NewChatPrefillOptions,
+): TabsState;
+export function openNewChatPage(
+  state: TabsState,
+  input?: string | NewChatPrefillOptions,
+): TabsState {
   const activated = activateTab(state, "chats");
   const stack = activated.stacks.chats;
-  if (stack[stack.length - 1]?.kind === "new") {
+  const rawPrefill =
+    typeof input === "string" ? input : input?.prefillAddress;
+  const prefill = rawPrefill?.trim();
+  const top = stack[stack.length - 1];
+  if (top?.kind === "new" && !prefill) {
     return activated;
   }
-  return pushPage(resetStack(activated, "chats"), "chats", { kind: "new" });
+  const page: TabPage = prefill
+    ? {
+        kind: "new",
+        prefillAddress: prefill,
+        prefillToken: nextPrefillToken(),
+      }
+    : { kind: "new" };
+  if (top?.kind === "new") {
+    return {
+      ...activated,
+      stacks: {
+        ...activated.stacks,
+        chats: [...stack.slice(0, -1), page],
+      },
+    };
+  }
+  return pushPage(resetStack(activated, "chats"), "chats", page);
+}
+
+/** Consumes a New page prefill token once; the address value is retained. */
+export function consumeNewChatPrefill(state: TabsState): TabsState {
+  const stack = state.stacks.chats;
+  const top = stack[stack.length - 1];
+  if (top?.kind !== "new" || top.prefillToken === undefined) {
+    return state;
+  }
+  return {
+    ...state,
+    stacks: {
+      ...state.stacks,
+      chats: [
+        ...stack.slice(0, -1),
+        { kind: "new", ...(top.prefillAddress ? { prefillAddress: top.prefillAddress } : {}) },
+      ],
+    },
+  };
 }
 
 /** Chat and New chat fill the screen and hide the mobile tab bar (§1.1). */

@@ -12,6 +12,7 @@ import {
   activateTab,
   activePage,
   atTabRoot,
+  consumeNewChatPrefill,
   initialTabsState,
   openChatPage,
   openNewChatPage,
@@ -928,6 +929,20 @@ export function AppTabs({
     setTabs((current) => openNewChatPage(current));
   }
 
+  function openNewChatWithAddress(prefillAddress: string) {
+    setTabs((current) =>
+      openNewChatPage(current, { prefillAddress }),
+    );
+  }
+
+  function consumePrefillToken() {
+    setTabs((current) => consumeNewChatPrefill(current));
+  }
+
+  function openConversationByAddress(address: string, relation?: Relation) {
+    openChat(address, relation ? { relation } : {});
+  }
+
   function openShareAddress() {
     const from = activePage(tabsRef.current)?.kind === "new" ? "new" : "chats";
     accountToken.current += 1;
@@ -1023,6 +1038,9 @@ export function AppTabs({
           scannedAddress={scannedAddress}
           onScannedConsumed={onScannedConsumed}
           addressFocusRequest={addressFocusRequest}
+          prefillAddress={page.prefillAddress}
+          prefillToken={page.prefillToken}
+          onPrefillConsumed={consumePrefillToken}
           onOpenConversation={(address, relation) => {
             // §1.3: sending from New lands in Chats with the new chat open,
             // as the only page above the Chats list; any older page is dropped
@@ -1072,6 +1090,9 @@ export function AppTabs({
         surfaceActive={surfaceActive}
         edgeSwipeSourceKey={edgeSwipeSourceKey}
         onEdgeSwipeBlockChange={handleChatEdgeSwipeBlock}
+        ownAddress={address}
+        onOpenConversationByAddress={openConversationByAddress}
+        onNewChatWithAddress={openNewChatWithAddress}
         onOpenMembership={openMembershipFromChat}
         onRead={() => setReadTick((tick) => tick + 1)}
         onPeerBlocked={(peer) => {

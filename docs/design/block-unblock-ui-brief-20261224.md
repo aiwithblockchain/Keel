@@ -107,19 +107,19 @@
 
 `packages/ui/src/i18n.ts` 现存 **4 处**旧段落，必须全部替换（Vera P1-1 修正：此前仅列 3 处会漏 Onboarding 中文）：
 
-| 位置 | key | 行号（约为） | 语言/页面 |
+| 位置 | key | 行号（2026-12-25 阶段 3 落盘后实测） | 语言/页面 |
 | --- | --- | --- | --- |
-| 1 | `onboarding.docs.community.blocks[0]` | 1177 | en · Onboarding 社区准则 |
-| 2 | `settings.docs.communityReporting.blocks[0]` | 1801 | en · Settings 社区准则与举报 |
-| 3 | `onboarding.docs.community.blocks[0]` | 2236 | zh-Hans · Onboarding 社区准则 |
-| 4 | `settings.docs.communityReporting.blocks[0]` | 2834 | zh-Hans · Settings 社区准则与举报 |
+| 1 | `onboarding.docs.community.blocks[0]` | 1173 | en · Onboarding 社区准则 |
+| 2 | `settings.docs.communityReporting.blocks[0]` | 1794 | en · Settings 社区准则与举报 |
+| 3 | `onboarding.docs.community.blocks[0]` | 2229 | zh-Hans · Onboarding 社区准则 |
+| 4 | `settings.docs.communityReporting.blocks[0]` | 2824 | zh-Hans · Settings 社区准则与举报 |
 
 四处旧句均为「…Blocking hides the conversation and stops push; after unblocking, a new request is possible after 24 hours.」/「…拉黑后会话隐藏并停止推送；解除拉黑后需等待 24 小时，对方才能再次发起请求。」；统一改为：
 
-- en：`Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away.`
-- zh-Hans：`拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信，未被接受的对方可以立即重新发送请求。`
+- en：`No spam, harassment, CSAM or illegal content. End-to-end encryption limits server-side review; address-level reports and blocking are the primary tools. To report, open a chat and choose Report in the conversation menu, or use Report on a message request, then choose a category. Reports act on the sender's address and record only the category, not message content. Keel may automatically mute or permanently ban a reported address at the relay. Blocking hides the conversation from your list and stops notifications. While blocked, messages in either direction can’t be delivered. Unblocking takes effect immediately: accepted conversations resume, and people who weren’t accepted can send a new request right away.`
+- zh-Hans：`禁止垃圾信息、骚扰、CSAM 或非法内容。端到端加密限制了服务端审核；地址级举报与拉黑是主要工具。举报时打开会话，在会话菜单中选择「举报」；消息请求卡片也提供「举报」。选择分类即提交。举报作用于发送方地址，仅记录分类信息（不含消息内容）。Keel 可能根据举报在中继侧自动禁言或永久封禁被举报地址。拉黑后会从你的会话列表中隐藏并停止通知；拉黑期间双方的消息都无法送达。解除拉黑后立即生效：已接受的会话直接恢复通信；未被接受的对方可以立即重新发送请求。`
 
-原型需展示条款/社区准则页内该段的新排版（保持既有 Legal 文档块结构，不改变其他条款；法律措辞最终由 david/Vera 评审确认）。检查页面其他位置无残留 24 小时/冷却表述，并核对 4 处全部覆盖（en×2 + zh×2）。
+原型需展示条款/社区准则页内该段的新排版（保持既有 Legal 文档块结构，不改变其他条款；法律措辞最终由 david/Vera 评审确认）。检查页面其他位置无残留 24 小时/冷却表述，并核对 4 处全部覆盖（en×2 + zh×2）；旧的「长按消息」「自愿附带明文」「限制或封禁」口径已移除。完整新段落见 `docs/design/report-simplification-copy-20261225.md` §2。
 
 ### H. 文案总表（i18n key 映射，实现时由 union 落 `packages/ui/src/i18n.ts`）
 
@@ -139,7 +139,7 @@
 | `blocked.blockConfirmUndo`（改） | 之后可以在设置中解除拉黑。/ You can unblock later in Settings. | 之后可在设置中解除拉黑；解除立即生效。 | You can unblock later in Settings. Unblocking takes effect immediately. |
 | `blocked.blockedToast`（改，已锁定） | 已拉黑。对方无法再联系你。/ Blocked. They can’t message you. | 已拉黑。双方的消息都无法送达。 | Blocked. Neither of you can message the other. |
 | `requests.rejectBody`（改） | 对方将无法再给你发消息。你可以在设置中解除拉黑；24 小时后对方可以再次发送请求。/ They won’t be able to message you. You can unblock in Settings; a new request is possible after 24 hours. | 对方将无法再给你发消息。拒绝后会立即拉黑；你之后可以在设置中解除拉黑，解除后对方可以立即重新发送请求。 | They won’t be able to message you. Rejecting blocks them immediately. You can unblock them later in Settings; after unblocking, they can send a request again right away. |
-| 法律/社区条款段落（改，**4 处**） | en×2（1177 Onboarding、1801 Settings）+ zh×2（2236 Onboarding、2834 Settings）旧句见 §G | 见 §G 中文句（两处均替换） | 见 §G 英文句（两处均替换） |
+| 法律/社区条款段落（改，**4 处**） | en×2（1173 Onboarding、1794 Settings）+ zh×2（2229 Onboarding、2824 Settings）旧句见 §G | 见 §G 中文句（两处均替换） | 见 §G 英文句（两处均替换） |
 
 说明：blocked 气泡短状态复用现有 `chat.failed`（en `Not delivered` / zh `未送达`）；`chat.sendFailed`、`newChat.failed`、`mediaSendFailed`、`voiceSendFailed` 只保留给非拉黑失败，不用于 BLOCKED 的完整原因。`blocked.unblockedHours` 类型定义与调用一起删除。新增 key 的确切命名可由 union 实现时确定，但中英文文案按本表定稿，其中 `chat.blockedSendOwn` / `newChat.blockedOwn` **为必需**：凡本地事实确认 ownBlocked=true（`block_list({localOnly:true})`/`local_blocks`）必须使用专属句，不得用通用句替代；仅本地无事实或读取失败、无法确认方向时按 §A/§C 回退通用被拉黑句。`blocked.note` 列表底部单次显示且 ready/empty 均显示。
 

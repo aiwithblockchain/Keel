@@ -3,8 +3,9 @@
  *
  * 覆盖：challenge purpose 绑定；`POST /v1/account/delete` 的 access 鉴权、body/nonce/sig
  * 校验、跨用途/过期/已消费/错钥匙/错地址拒绝；受理与幂等（同 nonce、任意 pending，
- * 均不复用/不作废 challenge）；worker 逐表删除范围（保留举报与任务行）、R2 媒体/头像、
- * 失败退避重试、30 天 done/failed 回执清理与 active 不按龄失败。
+ * 均不复用/不作废 challenge）；worker 逐表删除范围（保留最小 reports、
+ * address_enforcement 与任务行）、R2 媒体/头像、失败退避重试、
+ * 30 天 done/failed 回执清理与 active 不按龄失败。
  */
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { SELF, applyD1Migrations, env } from "cloudflare:test";
@@ -42,8 +43,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM deletion_jobs"),
-    env.DB.prepare("DELETE FROM report_access_log"),
     env.DB.prepare("DELETE FROM reports"),
+    env.DB.prepare("DELETE FROM address_enforcement"),
     env.DB.prepare("DELETE FROM rate_counters"),
     env.DB.prepare("DELETE FROM media_objects"),
     env.DB.prepare("DELETE FROM media_tombstones"),
@@ -756,7 +757,7 @@ function failingMailboxEnv(): Env {
 }
 
 describe("runAccountDeletionJobs", () => {
-  it("deletes all account data, keeps reports and the job receipt", async () => {
+  it("deletes all account data, keeps minimal reports, enforcement and the job receipt", async () => {
     const target = await login(0xb1);
     const peer = await login(0xb2);
     const stranger = await login(0xb3);
@@ -912,21 +913,22 @@ describe("runAccountDeletionJobs", () => {
       .bind(crypto.randomUUID(), family!.family_id, now + 30_000)
       .run();
 
-    // 举报证据必须保留。
+    // 最小化举报计数行与处置行必须保留（无内容证据）。
     const reportId = crypto.randomUUID();
     await env.DB.prepare(
       `INSERT INTO reports
-         (report_id, category, reporter_hash, reported_address, created_at, status)
-       VALUES (?, 'spam', 'hash-fixture', ?, ?, 'received')`,
+         (report_id, category, reporter_hash, reported_address, created_at)
+       VALUES (?, 'spam', 'hash-fixture', ?, ?)`,
     )
       .bind(reportId, peer.address, now)
       .run();
     await env.DB.prepare(
-      "INSERT INTO report_access_log (report_id, actor, action, at) VALUES (?, 'ops', 'view', ?)",
+      `INSERT INTO address_enforcement
+         (address, state, muted_until, created_at, updated_at)
+       VALUES (?, 'muted', ?, ?, ?)`,
     )
-      .bind(reportId, now)
+      .bind(target.address, now + 86_400_000, now, now)
       .run();
-    await env.MEDIA.put(`reports/${reportId}`, new Uint8Array([7, 7]));
 
     const taskId = await insertJob(target.address);
     await runAccountDeletionJobs(env);
@@ -1036,12 +1038,11 @@ describe("runAccountDeletionJobs", () => {
       ),
     ).toBe(1);
 
-    // 举报证据与访问日志保留。
+    // 最小化举报计数行与 address_enforcement 保留（防删号绕过处置）。
     expect(await count("reports WHERE report_id = ?", reportId)).toBe(1);
     expect(
-      await count("report_access_log WHERE report_id = ?", reportId),
+      await count("address_enforcement WHERE address = ?", target.address),
     ).toBe(1);
-    expect(await env.MEDIA.get(`reports/${reportId}`)).not.toBeNull();
   });
 
   it("logs a redacted warning when the hub replacement fails", async () => {
