@@ -151,10 +151,10 @@ test("ChatsScreen dedupes before optimism and keys rows by canonical address", (
   const runOnce = chatsScreen.slice(runOnceStart, runOnceEnd);
   assert.match(
     runOnce,
-    /const kernelRows = dedupeConversationsByAddress\(\s*__KEEL_DEMO__ === true\s*\? \[\.\.\.list\.conversations, \.\.\.demoConversations\(\)\]\s*: list\.conversations,\s*\);/,
+    /const rawRows =\s*__KEEL_DEMO__ === true\s*\? \[\.\.\.list\.conversations, \.\.\.demoConversations\(\)\]\s*: list\.conversations;\s*const kernelRows = dedupeConversationsByAddress\(rawRows\);/,
   );
   const dedupeAt = runOnce.indexOf(
-    "const kernelRows = dedupeConversationsByAddress(",
+    "const kernelRows = dedupeConversationsByAddress(rawRows);",
   );
   const optimismAt = runOnce.indexOf(
     "const shown = applyConversationOptimism(",
@@ -168,10 +168,29 @@ test("ChatsScreen dedupes before optimism and keys rows by canonical address", (
 
   assert.match(
     chatsScreen,
+    /const groups = useMemo\(\s*\(\) => groupConversations\(dedupeConversationsByAddress\(conversations\)\),\s*\[conversations\],\s*\);/,
+  );
+  assert.match(
+    chatsScreen,
     /<ConversationSwipeRow\s+key=\{addressKey\(conversation\.address\)\}/,
   );
   assert.doesNotMatch(
     chatsScreen,
     /<ConversationSwipeRow\s+key=\{conversation\.address\}/,
+  );
+});
+
+test("ChatsScreen blocked filters use canonical addressKey", () => {
+  assert.match(
+    chatsScreen,
+    /const target = addressKey\(blockedAddress\.address\);\s*setConversations\(\(rows\) =>\s*rows\.filter\(\(row\) => addressKey\(row\.address\) !== target\),\s*\);/,
+  );
+  assert.match(
+    chatsScreen,
+    /\(blocks\?\.blocks \?\? \[\]\)\.map\(\(row\) => addressKey\(row\.address\)\)/,
+  );
+  assert.match(
+    chatsScreen,
+    /rows\.filter\(\(row\) => !blocked\.has\(addressKey\(row\.address\)\)\)/,
   );
 });

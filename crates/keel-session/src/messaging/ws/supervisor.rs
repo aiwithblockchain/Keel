@@ -164,7 +164,21 @@ enum Next {
 impl MessagingService {
     /// Runs until shutdown (gate closed, logout, or a terminal close code).
     /// The shell spawns this and signals `shutdown` when the vault locks.
-    pub async fn run_websocket(&self, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run_websocket(&self, shutdown: watch::Receiver<bool>) {
+        let (wake_tx, wake) = watch::channel(0u64);
+        self.run_websocket_with_wake(shutdown, wake).await;
+        drop(wake_tx);
+    }
+
+    /// Like [`Self::run_websocket`], but a foreground wake interrupts the
+    /// reconnect backoff and starts the next attempt immediately. Wakes sent
+    /// while a session is live are drained before waiting so they cannot cut a
+    /// later backoff short.
+    pub async fn run_websocket_with_wake(
+        &self,
+        mut shutdown: watch::Receiver<bool>,
+        mut wake: watch::Receiver<u64>,
+    ) {
         let mut attempt = 0usize;
         let mut failed_sessions = 0usize;
         let mut slow_retry = false;
@@ -240,13 +254,47 @@ impl MessagingService {
             self.record_ws_status(status);
             self.emit(MessagingEvent::WsStatus(status));
             attempt = attempt.saturating_add(1);
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                _ = shutdown.changed() => {
-                    // Same as the loop-top exit: nothing is published, but no
-                    // pending-retry snapshot may outlive the run.
-                    self.forget_ws_status();
-                    return;
+            // A wake sent while the session was live is stale: drain it before
+            // waiting so it cannot cut the first backoff short.
+            wake.borrow_and_update();
+            let mut wake_open = true;
+            let sleep = tokio::time::sleep(delay);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => {
+                        // Same as the loop-top exit: nothing is published, but no
+                        // pending-retry snapshot may outlive the run.
+                        self.forget_ws_status();
+                        return;
+                    }
+                    changed = wake.changed(), if wake_open => {
+                        if changed.is_err() {
+                            // The shell dropped its sender; keep waiting for the
+                            // backoff without spinning on a closed channel.
+                            wake_open = false;
+                            continue;
+                        }
+                        attempt = 0;
+                        failed_sessions = 0;
+                        slow_retry = false;
+                        keel_core::log::write(format_args!(
+                            "keel-messaging: reconnect woken by foreground"
+                        ));
+                        let status = WsStatusPayload {
+                            state: WsConnectionState::Disconnected,
+                            attempt: Some(0),
+                            retry_in_ms: None,
+                            close_code: None,
+                        };
+                        self.record_ws_status(status);
+                        self.emit(MessagingEvent::WsStatus(status));
+                        break;
+                    }
+                    _ = &mut sleep => {
+                        break;
+                    }
                 }
             }
         }
@@ -1464,6 +1512,35 @@ mod tests {
             let _ = sender.send(true);
         });
         receiver
+    }
+
+    async fn wait_for_status(
+        harness: &Harness,
+        after_event: usize,
+        mut predicate: impl FnMut(&WsStatusPayload) -> bool,
+    ) -> WsStatusPayload {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = harness.events.events();
+            if let Some(payload) = events
+                .iter()
+                .skip(after_event)
+                .filter_map(|event| match event {
+                    MessagingEvent::WsStatus(payload) if predicate(payload) => {
+                        Some(payload.clone())
+                    }
+                    _ => None,
+                })
+                .next()
+            {
+                return payload;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for ws-status"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Seeds the persisted inbound cursor plus one old-epoch inbound row,
@@ -3958,5 +4035,269 @@ mod tests {
             connector.connect("ws://test".into()).await,
             Err(TransportError::Offline)
         ));
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_cancels_backoff_and_reconnects_immediately() {
+        let harness = harness("wake-backoff", true);
+        login(&harness).await;
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(0));
+        first.queue_close(1000);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(0));
+        second.hold_open();
+        harness.ws.push(Arc::clone(&second));
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let backoff = wait_for_status(&harness, 0, |status| {
+                status.state == WsConnectionState::Disconnected
+                    && status.attempt == Some(0)
+                    && status.retry_in_ms.is_some()
+            })
+            .await;
+            assert!(
+                backoff.retry_in_ms.unwrap_or(0) >= 900,
+                "the first backoff is roughly one second: {backoff:?}"
+            );
+
+            let woke_at = tokio::time::Instant::now();
+            wake.send_modify(|value| *value = value.wrapping_add(1));
+            let reconnect_deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+            while harness.ws.connects() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < reconnect_deadline,
+                    "wake did not cancel the backoff"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let elapsed = woke_at.elapsed();
+
+            let resume_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while resumes(&second).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < resume_deadline,
+                    "no resume after the woken reconnect"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = shutdown.send(true);
+            elapsed
+        };
+        let ((), elapsed) = tokio::join!(run, driver);
+
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "wake reconnects before the 1 s backoff: {elapsed:?}"
+        );
+        let statuses: Vec<WsStatusPayload> = harness
+            .events
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                MessagingEvent::WsStatus(payload) => Some(payload),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            statuses.iter().any(|status| {
+                status.state == WsConnectionState::Disconnected
+                    && status.attempt == Some(0)
+                    && status.retry_in_ms.is_none()
+            }),
+            "wake publishes attempt 0 without a retry delay: {statuses:?}"
+        );
+        assert!(resumes(&second).contains(&0));
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_during_live_session_never_opens_second_socket() {
+        let harness = harness("wake-live", true);
+        login(&harness).await;
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(0));
+        first.queue_after(
+            Duration::from_millis(250),
+            WsEvent::Closed {
+                code: 1000,
+                reason: String::new(),
+            },
+        );
+        harness.ws.push(Arc::clone(&first));
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let live_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while resumes(&first).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < live_deadline,
+                    "no live session to wake during"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // This wake arrives while the session is live; it must be drained
+            // before the next backoff wait and never open a second socket.
+            wake.send_modify(|value| *value = value.wrapping_add(1));
+            wait_for_status(&harness, 0, |status| {
+                status.state == WsConnectionState::Disconnected && status.attempt == Some(0)
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(
+                harness.ws.connects(),
+                1,
+                "a wake during the live session must not open a second socket"
+            );
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_resets_slow_retry() {
+        let harness = harness("wake-slow-retry", true);
+        login(&harness).await;
+
+        // No scripts: each connect fails offline. After the test limit (3),
+        // the supervisor enters the 250 ms slow-retry cadence.
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let slow = wait_for_status(&harness, 0, |status| {
+                status.state == WsConnectionState::Disconnected
+                    && status.attempt == Some(2)
+                    && status.retry_in_ms.is_some_and(|ms| ms < 1000)
+            })
+            .await;
+            assert!(
+                slow.retry_in_ms.unwrap_or(0) < 1000,
+                "expected the slow-retry cadence before waking: {slow:?}"
+            );
+
+            let before_wake = harness.events.events().len();
+            wake.send_modify(|value| *value = value.wrapping_add(1));
+            let reset = wait_for_status(&harness, before_wake, |status| {
+                status.state == WsConnectionState::Disconnected
+                    && status.attempt == Some(0)
+                    && status.retry_in_ms.is_some_and(|ms| ms >= 1000)
+            })
+            .await;
+            assert!(
+                reset.retry_in_ms.unwrap_or(0) >= 1000,
+                "wake must reset slow retry back to the short backoff: {reset:?}"
+            );
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_after_shutdown_never_reconnects() {
+        let harness = harness("wake-after-shutdown", true);
+        login(&harness).await;
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            wait_for_status(&harness, 0, |status| {
+                status.state == WsConnectionState::Disconnected && status.attempt == Some(0)
+            })
+            .await;
+            // Both signals are ready in the same backoff select; shutdown must
+            // win and the wake must never reconnect.
+            let _ = shutdown.send(true);
+            wake.send_modify(|value| *value = value.wrapping_add(1));
+        };
+        tokio::join!(run, driver);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert_eq!(
+            harness.ws.connects(),
+            1,
+            "a wake after shutdown must not reconnect"
+        );
+        assert!(
+            harness
+                .service
+                .session_status()
+                .expect("status")
+                .connection
+                .is_none(),
+            "shutdown drops the pending-retry snapshot"
+        );
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_never_bypasses_closed_network_gate() {
+        let harness = harness("wake-gate-closed", true);
+        login(&harness).await;
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            wait_for_status(&harness, 0, |status| {
+                status.state == WsConnectionState::Disconnected && status.attempt == Some(0)
+            })
+            .await;
+            harness.vault.lock().expect("lock closes the network gate");
+            wake.send_modify(|value| *value = value.wrapping_add(1));
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+
+        assert_eq!(
+            harness.ws.connects(),
+            1,
+            "wake must not dial through a closed network gate"
+        );
+        assert!(
+            harness
+                .service
+                .session_status()
+                .expect("status")
+                .connection
+                .is_none(),
+            "gate-closed exit drops the pending-retry snapshot"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropped_wake_sender_does_not_spin_or_skip_backoff() {
+        let harness = harness("wake-sender-drop", true);
+        login(&harness).await;
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        drop(wake);
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            wait_for_status(&harness, 0, |status| {
+                status.state == WsConnectionState::Disconnected && status.attempt == Some(0)
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(
+                harness.ws.connects(),
+                1,
+                "a dropped wake sender must not busy-loop into a reconnect"
+            );
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
     }
 }

@@ -352,7 +352,7 @@ test("blocking returns at once; the list drops the row and shows the toast", () 
   assert.match(chatsList, /blockedAddress/);
   assert.match(
     chatsList,
-    /rows\.filter\(\(row\) => row\.address\.toLowerCase\(\) !== target\)/,
+    /const target = addressKey\(blockedAddress\.address\);\s*setConversations\(\(rows\) =>\s*rows\.filter\(\(row\) => addressKey\(row\.address\) !== target\),\s*\);/,
   );
   // The list-level toast mirrors BlockedAccounts.
   assert.match(chatsList, /className="ob-toast"/);
@@ -386,5 +386,12 @@ test("the chats list filters blocked peers as an idempotent guard", () => {
   const chatsList = source("../src/ChatsScreen.tsx");
   assert.match(chatsList, /core\.blockList\(\{ localOnly: true \}\)/);
   assert.match(chatsList, /new Set\(/);
-  assert.match(chatsList, /row\.address\.toLowerCase\(\)/);
+  assert.match(
+    chatsList,
+    /\(blocks\?\.blocks \?\? \[\]\)\.map\(\(row\) => addressKey\(row\.address\)\)/,
+  );
+  assert.match(
+    chatsList,
+    /rows\.filter\(\(row\) => !blocked\.has\(addressKey\(row\.address\)\)\)/,
+  );
 });
