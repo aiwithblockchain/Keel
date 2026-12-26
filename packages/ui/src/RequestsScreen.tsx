@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { CommandError, MessageRequest, Relation } from "@keel/contracts";
 
@@ -24,7 +24,12 @@ import {
   removeRequestByPeer,
   runRequestAction,
 } from "./requestsFlow.ts";
-import { isPossibleSpam } from "./spamFilter.ts";
+import {
+  bindAutoDecryptSetting,
+  clearPeerOnBlock,
+  MessageBodyGate,
+  plaintextCache,
+} from "./delayedDecrypt/index.ts";
 import type { VaultCoreClient } from "./types.ts";
 import {
   demoAccept,
@@ -102,7 +107,24 @@ export function RequestsScreen({
   const rejectSubmittingRef = useRef(false);
   const requestsRef = useRef<MessageRequest[]>([]);
   requestsRef.current = requests;
+  const autoDecryptSetting = useMemo(
+    () => bindAutoDecryptSetting(core),
+    [core],
+  );
+  const autoDecryptState = useSyncExternalStore(
+    (listener) => autoDecryptSetting.subscribe(listener),
+    () => autoDecryptSetting.getState(),
+    () => autoDecryptSetting.getState(),
+  );
+  const autoDecryptOn =
+    autoDecryptState.loaded &&
+    autoDecryptState.enabled &&
+    !autoDecryptState.readFailed;
+  const autoDecryptLoadedRef = useRef(autoDecryptState.loaded);
+  const autoDecryptEffectiveRef = useRef(autoDecryptOn);
+  const refreshEpochRef = useRef(0);
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set());
+  const quoteRefs = useRef(new Map<string, HTMLDivElement>());
   const [actionError, setActionError] = useState("");
   const platform = usePlatform();
   useDialogFocus(
@@ -152,12 +174,13 @@ export function RequestsScreen({
 
   const refreshOnce = useCallback(
     async (initial: boolean): Promise<void> => {
+      const refreshEpoch = refreshEpochRef.current;
       if (initial) {
         setPhase("loading");
       }
       try {
         const list = await core.requestList();
-        if (!mounted.current) {
+        if (!mounted.current || refreshEpoch !== refreshEpochRef.current) {
           return;
         }
         markNetworkReady();
@@ -177,7 +200,7 @@ export function RequestsScreen({
         setOnline(true);
         setPhase(rows.length > 0 ? "ready" : "empty");
       } catch (failure) {
-        if (!mounted.current) {
+        if (!mounted.current || refreshEpoch !== refreshEpochRef.current) {
           return;
         }
         const code = (failure as CommandError | null)?.code ?? "INTERNAL";
@@ -238,6 +261,33 @@ export function RequestsScreen({
     },
     [refreshOnce],
   );
+
+  const discardRequestsForAutoDecryptChange = useCallback(() => {
+    refreshEpochRef.current += 1;
+    requestsRef.current = [];
+    setRequests([]);
+    setPhase("loading");
+    setErrorCode("");
+    setRevealed(new Set());
+    plaintextCache.clearAll();
+  }, []);
+
+  useEffect(() => {
+    const wasLoaded = autoDecryptLoadedRef.current;
+    const previousEffective = autoDecryptEffectiveRef.current;
+    autoDecryptLoadedRef.current = autoDecryptState.loaded;
+    autoDecryptEffectiveRef.current = autoDecryptOn;
+    if (!wasLoaded || previousEffective === autoDecryptOn) {
+      return;
+    }
+    discardRequestsForAutoDecryptChange();
+    void refresh(true);
+  }, [
+    autoDecryptOn,
+    autoDecryptState.loaded,
+    discardRequestsForAutoDecryptChange,
+    refresh,
+  ]);
 
   const retryConnection = useCallback(
     async (fallback: () => void) => {
@@ -381,6 +431,7 @@ export function RequestsScreen({
   }
 
   function removePeerRequest(peer: string) {
+    clearPeerOnBlock(peer);
     const result = removeRequestByPeer(requestsRef.current, peer);
     requestsRef.current = result.requests;
     setRequests(result.requests);
@@ -681,7 +732,18 @@ export function RequestsScreen({
               );
               const title = nickname ?? shortAddress(request.peer);
               const folded =
-                !revealed.has(request.id) && isPossibleSpam(request);
+                !revealed.has(request.id) && request.filtered;
+              const previewMessageId = request.previewMessageId;
+              const delayedPreviewId =
+                typeof previewMessageId === "string" &&
+                previewMessageId.length > 0
+                  ? previewMessageId
+                  : "";
+              const showDelayedPreview =
+                !folded && !autoDecryptOn && delayedPreviewId !== "";
+              const fallbackPreview = autoDecryptOn
+                ? request.preview
+                : undefined;
               const time = formatConversationTime(
                 Date.now(),
                 request.receivedAt,
@@ -722,16 +784,64 @@ export function RequestsScreen({
                     )}
                   </div>
 
-                  <div className={`req-quote${folded ? " filtered" : ""}`}>
-                    {requestCardBody(
-                      request.preview,
-                      {
-                        newRequest: t.requests.newRequest,
-                        filtered: t.requests.filteredNotice,
-                      },
-                      folded,
-                    )}
-                  </div>
+                  {showDelayedPreview ? (
+                    <div className="req-quote envelope-slot">
+                      <MessageBodyGate
+                        address={request.peer}
+                        message={{
+                          id: delayedPreviewId,
+                          direction: "in",
+                          status: "delivered",
+                          sentAt: request.receivedAt,
+                          sealed: true,
+                          kind: "text",
+                        }}
+                        core={core}
+                        t={t}
+                        setting={autoDecryptSetting}
+                        compact
+                        onRevealed={() => {
+                          requestAnimationFrame(() => {
+                            quoteRefs.current.get(request.id)?.focus();
+                          });
+                        }}
+                      >
+                        {(body) => (
+                          <div
+                            className="req-quote"
+                            tabIndex={-1}
+                            ref={(node) => {
+                              if (node) {
+                                quoteRefs.current.set(request.id, node);
+                              } else {
+                                quoteRefs.current.delete(request.id);
+                              }
+                            }}
+                          >
+                            {requestCardBody(
+                              body?.text,
+                              {
+                                newRequest: t.requests.newRequest,
+                                filtered: t.requests.filteredNotice,
+                              },
+                              false,
+                            )}
+                          </div>
+                        )}
+                      </MessageBodyGate>
+                    </div>
+                  ) : (
+                    <div className={`req-quote${folded ? " filtered" : ""}`}>
+                      {requestCardBody(
+                        fallbackPreview,
+                        {
+                          newRequest: t.requests.newRequest,
+                          filtered: t.requests.filteredNotice,
+                        },
+                        folded,
+                      )}
+                    </div>
+                  )}
 
                   <div className="req-actions">
                     {folded ? (

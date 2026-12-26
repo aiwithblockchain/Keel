@@ -57,6 +57,12 @@ export type SettingsEntry =
       kind: "expiry";
       id: string;
       label: (t: Strings) => string;
+    }
+  | {
+      /** Inline root-row switch backed by the delayed-decrypt setting. */
+      kind: "autoDecrypt";
+      id: string;
+      label: (t: Strings) => string;
     };
 
 export type SettingsSectionId =
@@ -140,6 +146,11 @@ const BASE_SETTINGS_SECTIONS: readonly SettingsSection[] = [
         id: "security",
         label: (t) => t.settings.lockPassword,
         page: "security",
+      },
+      {
+        kind: "autoDecrypt",
+        id: "autoDecrypt",
+        label: (t) => t.settings.autoDecrypt.label,
       },
       {
         kind: "expiry",

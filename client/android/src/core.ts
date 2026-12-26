@@ -34,6 +34,8 @@ import type {
   MessagePeerGetRequest,
   MessagePeerGetResponse,
   MessageReceivedPayload,
+  MessageRevealRequest,
+  MessageRevealResponse,
   MessageRetryRequest,
   MessageRetryResponse,
   MessageSendRequest,
@@ -177,6 +179,9 @@ export interface AndroidCoreClient extends VaultCoreClient {
   messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;
   messageList(request: MessageListRequest): Promise<MessageListResponse>;
+  messageReveal(
+    request: MessageRevealRequest,
+  ): Promise<MessageRevealResponse>;
   messagePeerGet(
     request: MessagePeerGetRequest,
   ): Promise<MessagePeerGetResponse>;
@@ -510,6 +515,10 @@ export function createAndroidCoreClient(): AndroidCoreClient {
 
     messageList(request) {
       return invoke<MessageListResponse>("message_list", { request });
+    },
+
+    messageReveal(request) {
+      return invoke<MessageRevealResponse>("message_reveal", { request });
     },
 
     messagePeerGet(request) {

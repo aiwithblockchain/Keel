@@ -7,6 +7,7 @@ use keel_contracts::messaging::MessageStatus;
 use super::db::{MESSAGE_COLUMNS, StoredMessage, guarded_db_error};
 use super::http;
 use super::{MessagingService, internal_error};
+use zeroize::Zeroizing;
 
 pub(crate) const DIRECTION_IN: i64 = 1;
 pub(crate) const DIRECTION_OUT: i64 = 2;
@@ -81,8 +82,11 @@ impl MessagingService {
         }
     }
 
-    /// Decrypted text of the peer's latest locally stored inbound text message.
-    pub(crate) fn latest_inbound_text(&self, peer: &str) -> Option<String> {
+    /// Latest locally stored inbound text row and its decrypted text. The id
+    /// is returned alongside the plaintext so request previews can be revealed
+    /// through `message_reveal` without exposing the text while auto-decrypt is
+    /// off. The plaintext is zeroized when dropped.
+    pub(crate) fn latest_inbound_preview(&self, peer: &str) -> Option<(String, Zeroizing<String>)> {
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let row = self
             .db
@@ -105,7 +109,15 @@ impl MessagingService {
                 }
             })
             .ok()?;
-        row.and_then(|row| self.decrypt_row(&row))
+        let row = row?;
+        let text = self.decrypt_row(&row)?;
+        Some((row.id, Zeroizing::new(text)))
+    }
+
+    /// Decrypted text of the peer's latest locally stored inbound text message.
+    #[cfg(test)]
+    pub(crate) fn latest_inbound_text(&self, peer: &str) -> Option<String> {
+        self.latest_inbound_preview(peer).map(|(_, text)| text.to_string())
     }
 
     /// Encrypts local plaintext with the vault's LSK.

@@ -63,6 +63,7 @@ import {
   singleFlight,
 } from "./sessionAutoLogin.ts";
 import { messageExpiry } from "./messageExpiry.ts";
+import { clearPeerOnLocalDelete } from "./delayedDecrypt/index.ts";
 import {
   beginDeleteCleanupForAddress,
   discardDeleteCleanupForAddress,
@@ -1802,6 +1803,7 @@ export function ChatsScreen({
         if (optimisticRef.current.get(key) === marker) {
           optimisticRef.current.delete(key);
         }
+        clearPeerOnLocalDelete(snapshot.address);
         // Kernel cleanup succeeded; clear the begin-time draft snapshot and
         // any outbox work for this peer.
         finishDeleteCleanupForAddress(deleteCleanup, true);

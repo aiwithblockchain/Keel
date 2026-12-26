@@ -32,6 +32,8 @@ import type {
   MessageListResponse,
   MessagePeerGetRequest,
   MessagePeerGetResponse,
+  MessageRevealRequest,
+  MessageRevealResponse,
   MessageRetryRequest,
   MessageRetryResponse,
   MessageSendRequest,
@@ -295,6 +297,9 @@ export interface VaultCoreClient extends CoreClient {
   messagePeerGet?(
     request: MessagePeerGetRequest,
   ): Promise<MessagePeerGetResponse>;
+  messageReveal(
+    request: MessageRevealRequest,
+  ): Promise<MessageRevealResponse>;
   messageSend(request: MessageSendRequest): Promise<MessageSendResponse>;
   messageRetry(request: MessageRetryRequest): Promise<MessageRetryResponse>;
   messageAck(request: MessageAckRequest): Promise<MessageAckResponse>;

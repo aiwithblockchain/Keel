@@ -4,6 +4,7 @@ export * from "./address.ts";
 export * from "./vault.ts";
 export * from "./push.ts";
 export * from "./settings.ts";
+export * from "./spamFilter.ts";
 export * from "./terms.ts";
 export * from "./membership.ts";
 export * from "./cache.ts";

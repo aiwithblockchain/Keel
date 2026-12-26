@@ -1,6 +1,6 @@
 # 举报与账号删除契约增量（2026-12-12）
 
-> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照），`CONTRACT_VERSION` 9 → 10；2026-12-23 v11 增 `message_peer_get`（66）、v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁），命令账本 66 → 67、`CONTRACT_VERSION` 11 → 12，事件与错误码数量不变（14 / 23）；2026-12-24 v13 增 `blocked`/`BLOCKED`（错误码 23→24，命令仍 67）；2026-12-25 v14 删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（命令 67→66），事件 14、错误码 24 不变；**2026-12-25 v15 举报简化**：`ReportSubmitRequest` 收敛为 `{ peer, category }`，删除 `ReportTarget`/`includePlaintext`、消息级举报、证据/明文/envelope、R2 写入与 `report_access_log`，服务端 `0020_report_rework.sql` 重建最小 `reports` 与 `address_enforcement`；同批 `TERMS_VERSION` 1→2（TS/Rust 两侧），既有安装升级后由既有 terms 门禁重新接受 v2，条款/隐私生效日期 2026-12-25。**当前基线 v15 / 66 / 24**（命令 66、事件 14、错误码 24、WS 关闭码 10 均不变）。DTO 落在 `crates/keel-contracts/src/{report,account,terms}.rs` 与 `packages/contracts/src/{report,account,terms}.ts`。
+> 2026-12-12 新增 2 条 IPC 命令：`report_submit`、`account_delete`；2026-12-21 新增 `account_delete_status`（状态轮询），命令账本 60 → 65（旧表 61 为未同步快照），`CONTRACT_VERSION` 9 → 10；2026-12-23 v11 增 `message_peer_get`（66）、v12 新增 `account_delete_unlock`（删除恢复锁定态专用正常密码解锁），命令账本 66 → 67、`CONTRACT_VERSION` 11 → 12，事件与错误码数量不变（14 / 23）；2026-12-24 v13 增 `blocked`/`BLOCKED`（错误码 23→24，命令仍 67）；2026-12-25 v14 删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`（命令 67→66），事件 14、错误码 24 不变；**2026-12-25 v15 举报简化**：`ReportSubmitRequest` 收敛为 `{ peer, category }`，删除 `ReportTarget`/`includePlaintext`、消息级举报、证据/明文/envelope、R2 写入与 `report_access_log`，服务端 `0020_report_rework.sql` 重建最小 `reports` 与 `address_enforcement`；条款/隐私文案与生效日期 2026-12-25 已更新；开发阶段暂维持 `TERMS_VERSION=1`（2026-12-26 用户决定，TS/Rust 两侧同步），发布前再统一升版到 2 并要求重新接受。**当前基线 v15 / 66 / 24**（命令 66、事件 14、错误码 24、WS 关闭码 10 均不变）。DTO 落在 `crates/keel-contracts/src/{report,account,terms}.rs` 与 `packages/contracts/src/{report,account,terms}.ts`。
 >
 > 依据：[产品需求 10.2 / 10.6 / 10.8 / 10.14](../product/requirements.md)、[技术要求 2.5.3–2.5.7](../tech/requirements.md)、[技术要求 2.11.3](../tech/requirements.md)（G3 删除签名）、[举报简化 UX/实现计划](../design/report-simplification-hifi-20261225.md)、[举报简化文案表](../design/report-simplification-copy-20261225.md)、[IPC 矩阵](ipc-matrix.md) CH-01/CH-04/CH-07/CH-08 与 ST-01–ST-02。
 
@@ -75,7 +75,7 @@ interface ReportSubmitResponse {
 - 请求体很小（无 envelope/明文）；响应 `{ reportId, receivedAt }`；四分类走同一路径。
 - 举报状态查询不做（I8 已关闭，2026-12-18 用户拍板；维持回执口径）。
 - 服务端 `handleReport` 处理顺序见 [举报简化 UX/实现计划](../design/report-simplification-hifi-20261225.md)：校验 → 限流 → 惰性清零过期 muted → `INSERT OR IGNORE` → 计数 ≥5 banned / ≥3 且无 active mute → muted now+24h；阈值判定失败仅内部记日志、不回滚举报。
-- **条款版本同批**：`TERMS_VERSION` 1→2（`packages/contracts/src/terms.ts` 与 `crates/keel-contracts/src/terms.rs` 同步，`contract_dump` 输出 `termsVersion: 2`）；既有安装 `acceptedVersion=1` 升级后由既有 terms 门禁要求重新接受 v2，接受后写 `acceptedVersion=2`；条款/隐私正文与生效日期统一 2026-12-25（应用内 `i18n.ts` 由阶段 3 落盘，公开站点 `site-keel` 由阶段 4 落盘）。
+- **条款版本口径（开发阶段暂维持 1）**：当前 `TERMS_VERSION=1`（`packages/contracts/src/terms.ts` 与 `crates/keel-contracts/src/terms.rs` 同步，`contract_dump` 输出 `termsVersion: 1`；2026-12-26 用户决定开发阶段暂不升版，避免既有测试设备被条款门禁拦截）；举报简化条款/隐私文案与生效日期 2026-12-25 已更新（应用内 `i18n.ts` 与公开站点 `site-keel` 已落盘）；发布前再统一升版到 2 并要求重新接受（`acceptedVersion=1 < currentVersion=2` 时走既有 terms 门禁，接受后写 2）。
 
 ## 2. 账号删除：`account_delete` / `account_delete_status` / `account_delete_unlock`
 
@@ -203,14 +203,14 @@ interface AccountDeleteStatusResponse {
 
 | 项 | 旧 | 新 |
 |---|---|---|
-| `CONTRACT_VERSION` | 9 | 15（10：`account_delete_status` 等；11：`message_peer_get`；12：`account_delete_unlock`；13：`blocked`/`BLOCKED`；14：删除 `vault_export_wallet_key`；15：举报简化 `ReportSubmitRequest={peer,category}`、`TERMS_VERSION=2`） |
+| `CONTRACT_VERSION` | 9 | 15（10：`account_delete_status` 等；11：`message_peer_get`；12：`account_delete_unlock`；13：`blocked`/`BLOCKED`；14：删除 `vault_export_wallet_key`；15：举报简化 `ReportSubmitRequest={peer,category}`；条款文案更新但开发阶段 `TERMS_VERSION` 暂维持 1） |
 | `COMMANDS` | 60 | 66（+`account_delete_status`、`message_peer_get`、`account_delete_unlock`；旧表 61 为未同步快照；v12 = 67，v13 仍 67，v14 删除 `vault_export_wallet_key` 后 = 66，v15 不变） |
 | UI 事件 | 14 | 14（不变） |
 | 错误码 | 23 | 24（v13 新增 `BLOCKED`，v14/v15 不变） |
 | WS close codes | 10 | 10（不变） |
-| `TERMS_VERSION` | 1 | 2（v15 同批；TS/Rust 两侧同步，既有安装升级后经既有 terms 门禁重新接受 v2；条款/隐私生效日期 2026-12-25） |
+| `TERMS_VERSION` | 1 | 1（开发阶段暂维持 1，TS/Rust 两侧同步；2026-12-25 条款/隐私文案与生效日期已更新；发布前统一升版到 2 并要求重新接受） |
 
-说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线；v10 增 `account_delete_status`（65）、v11 增 `message_peer_get`（66）、v12 增 `account_delete_unlock`（67）、v13 增 `blocked`/`BLOCKED`（错误码 24，命令仍 67）、v14 删除 `vault_export_wallet_key`（67→66）、v15 举报简化（命令仍 66、事件 14、错误码 24；`ReportSubmitRequest` 收敛为 `{peer, category}`、`TERMS_VERSION` 1→2）；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
+说明：历史增量（2026-12-12 举报/删除命令）已计入上述 60/v9 基线；v10 增 `account_delete_status`（65）、v11 增 `message_peer_get`（66）、v12 增 `account_delete_unlock`（67）、v13 增 `blocked`/`BLOCKED`（错误码 24，命令仍 67）、v14 删除 `vault_export_wallet_key`（67→66）、v15 举报简化（命令仍 66、事件 14、错误码 24；`ReportSubmitRequest` 收敛为 `{peer, category}`、条款/隐私文案与生效日期更新，开发阶段 `TERMS_VERSION` 暂维持 1）；G3 向量/签名不变。`account_delete_status` 无请求参数；`AccountDeleteResponse` 仅新增可选 `nonce`，本地-only 仍序列化为 `{}`。
 
 ## 5. 测试与契约向量
 

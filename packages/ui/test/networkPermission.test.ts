@@ -879,7 +879,12 @@ test("local session events and login results never mark ready", () => {
   const requests = read("RequestsScreen.tsx");
   assert.match(
     requests,
-    /const list = await core\.requestList\(\);\s*if \(!mounted\.current\) \{\s*return;\s*\}\s*markNetworkReady\(\);/,
+    /const list = await core\.requestList\(\);\s*if \(!mounted\.current \|\| refreshEpoch !== refreshEpochRef\.current\) \{\s*return;\s*\}\s*markNetworkReady\(\);/,
+  );
+  assert.match(
+    requests,
+    /const refreshEpoch = refreshEpochRef\.current;/,
+    "request responses carry the setting-switch generation guard",
   );
   assert.doesNotMatch(
     requests.slice(requests.indexOf("} catch (failure)")),

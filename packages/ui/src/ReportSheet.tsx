@@ -8,6 +8,7 @@ import type {
 import { REPORT_CATEGORIES } from "@keel/contracts";
 
 import { useDialogFocus } from "./dialogFocus.ts";
+import { clearPeerOnBlock } from "./delayedDecrypt/index.ts";
 import type { Strings } from "./i18n.ts";
 import {
   formatReportTime,
@@ -162,10 +163,12 @@ export function ReportSheet({
         block: demoBlock
           ? async (peer) => {
               await demoBlock(peer);
+              clearPeerOnBlock(peer);
             }
           : typeof blockAdd === "function"
             ? async (peer) => {
                 await blockAdd({ address: peer });
+                clearPeerOnBlock(peer);
               }
             : undefined,
         onBlocked,

@@ -89,6 +89,46 @@ test("messagePeerGet forwards the request to message_peer_get", async () => {
   }
 });
 
+test("messageReveal forwards { address, messageId } to message_reveal", async () => {
+  const globals = globalThis as unknown as { window?: unknown };
+  const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const response = {
+    id: "QkJCQkJCQkJCQkJCQkJCQg",
+    kind: "text",
+    text: "synthetic reveal body",
+  };
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          calls.push({ cmd, args });
+          if (cmd === "message_reveal") {
+            return response;
+          }
+          return null;
+        },
+      },
+    },
+  });
+  try {
+    const client = createAndroidCoreClient();
+    const request = {
+      address: "kl1syntheticpeer",
+      messageId: "QkJCQkJCQkJCQkJCQkJCQg",
+    };
+    assert.deepEqual(await client.messageReveal(request), response);
+    assert.deepEqual(calls, [{ cmd: "message_reveal", args: { request } }]);
+  } finally {
+    if (previousDescriptor) {
+      Object.defineProperty(globalThis, "window", previousDescriptor);
+    } else {
+      delete globals.window;
+    }
+  }
+});
+
 test("blockList forwards omitted, null, empty, false and true request shapes", async () => {
   const globals = globalThis as unknown as { window?: unknown };
   const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");

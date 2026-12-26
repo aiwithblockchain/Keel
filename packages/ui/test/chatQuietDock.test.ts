@@ -460,10 +460,10 @@ test("message menu is a Quiet Dock sheet with Copy disabled when empty and no Re
   assert.match(menu, /className="sheet sheet-dock"/);
   assert.match(menu, /className="dock-group-card"/);
   assert.match(menu, /ref=\{messageMenuListRef\}/);
-  assert.match(menu, /disabled=\{!\(messageMenu\.text \?\? ""\)\.trim\(\)\}/);
+  assert.match(menu, /disabled=\{!messageMenuCopyText\.trim\(\)\}/);
   assert.match(
     menu,
-    /aria-disabled=\{\s*!\(messageMenu\.text \?\? ""\)\.trim\(\) \? "true" : undefined\s*\}/,
+    /aria-disabled=\{\s*!messageMenuCopyText\.trim\(\) \? "true" : undefined\s*\}/,
   );
   assert.doesNotMatch(menu, /messageMenu\.direction/);
   assert.match(menu, /t\.report\.copy/);

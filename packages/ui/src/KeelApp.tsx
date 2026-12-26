@@ -36,6 +36,12 @@ import {
   type ConnectionView,
 } from "./connection.ts";
 import { useCore } from "./CoreProvider.tsx";
+import {
+  bindAutoDecryptSetting,
+  bindDelayedDecryptLifecycle,
+  clearAllOnWipe,
+  createPeerCacheReconciler,
+} from "./delayedDecrypt/index.ts";
 import { exportClipboardCleanup } from "./exportSecret.ts";
 import { LockScreen } from "./LockScreen.tsx";
 import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
@@ -383,6 +389,13 @@ export function KeelApp({
       : "en");
   const resolvedLocale = resolveLocale(osLocale);
   const t = useMemo(() => STRINGS[resolvedLocale], [resolvedLocale]);
+  const delayedDecryptSetting = useMemo(
+    () => bindAutoDecryptSetting(core),
+    [core],
+  );
+  useEffect(() => {
+    void delayedDecryptSetting.load();
+  }, [delayedDecryptSetting]);
   // The shell is fixed to the visual viewport so the keyboard cannot push the
   // tab bar off-screen or leave a gap under it.
   useVisualViewportLayout();
@@ -644,6 +657,9 @@ export function KeelApp({
   // wrap's marker obsolete. Clearing it here also restores the soft-lock
   // biometric button; the onboarding reset path only covers a fresh flow.
   const applyVaultStatus = useCallback((status: VaultStatus) => {
+    if (status.state === "locked") {
+      clearAllOnWipe();
+    }
     setVaultStatus(status);
     if (status.biometricEnabled) {
       setBioInvalid(false);
@@ -1092,11 +1108,29 @@ export function KeelApp({
     return entry.promise;
   }, [core, applyVaultStatus, resetPromptForUninitialized]);
 
+  const delayedDecryptReconciler = useMemo(
+    () => createPeerCacheReconciler(core),
+    [core],
+  );
+  const reconcileDelayedDecryptPeers = useCallback(async () => {
+    await delayedDecryptReconciler.reconcile();
+  }, [delayedDecryptReconciler]);
+
   // Register listeners before core_init: the core replays lock events during
   // init, and a replay emitted before the async bridge attaches was dropped.
   // ws-status is registered here too so an early terminal close is never lost
   // before AppTabs mounts.
   useEffect(() => {
+    // Delayed-decrypt cache lifecycle subscribes first so locks clear cached
+    // plaintext before any UI handler below swaps in the lock screen.
+    const stopDelayedDecrypt = bindDelayedDecryptLifecycle(core, {
+      onRelationUpdated: () => {
+        void reconcileDelayedDecryptPeers();
+      },
+      onRequestUpdated: () => {
+        void reconcileDelayedDecryptPeers();
+      },
+    });
     const stops = [
       core.subscribeUiEvent("ws-status", (payload) => {
         if (
@@ -1170,6 +1204,7 @@ export function KeelApp({
       }),
     ];
     return () => {
+      stopDelayedDecrypt();
       for (const stop of stops) {
         stop();
       }
@@ -1181,6 +1216,7 @@ export function KeelApp({
     permissionSetup,
     applyPushTargetState,
     clearPendingPushTarget,
+    reconcileDelayedDecryptPeers,
   ]);
 
   useEffect(() => {
@@ -1310,6 +1346,33 @@ export function KeelApp({
     appActive: appActiveState,
     pageVisible,
   };
+
+  // The startup settings read is rejected while the terminal-invalidation
+  // gate is active (settings_get is not whitelisted), leaving the auto-decrypt
+  // setting readFailed. Reload once the shell reaches a usable state or the
+  // gate clears instead of relying on the hidden Settings page mounting.
+  // load() itself preserves an in-flight save and recovers readFailed.
+  const delayedDecryptGateRef = useRef({
+    bootReady: false,
+    vaultInteractive: false,
+    sessionInvalidated,
+  });
+  useEffect(() => {
+    const previous = delayedDecryptGateRef.current;
+    const next = {
+      bootReady: boot === "ready",
+      vaultInteractive: unlockedNow,
+      sessionInvalidated,
+    };
+    delayedDecryptGateRef.current = next;
+    const becameUsable =
+      (!previous.bootReady && next.bootReady) ||
+      (!previous.vaultInteractive && next.vaultInteractive) ||
+      (previous.sessionInvalidated && !next.sessionInvalidated);
+    if (becameUsable) {
+      void delayedDecryptSetting.load();
+    }
+  }, [boot, delayedDecryptSetting, sessionInvalidated, unlockedNow]);
 
   useEffect(() => {
     if (!unlockedNow || !mainSurfaceReady || permissionSetupActive) {
@@ -2270,6 +2333,7 @@ export function KeelApp({
    * rather than nulled — a null record would render no gate at all.
    */
   function resetAfterErase() {
+    clearAllOnWipe();
     onboardingCreatedRef.current = false;
     clearPendingPushTarget();
     permissionSetup.setupCancel();
@@ -2583,6 +2647,7 @@ export function KeelApp({
             // A duress wipe erased the vault: nothing may carry into the
             // next one (same reset as `resetAfterErase`, minus the deletion
             // gate owned by the shell).
+            clearAllOnWipe();
             onboardingCreatedRef.current = false;
             clearPendingPushTarget();
             permissionSetup.setupCancel();
@@ -2641,6 +2706,7 @@ export function KeelApp({
             }
             // Adopt the authoritative terminal state immediately, then let
             // the existing reconcile read biometrics and confirm the reason.
+            clearAllOnWipe();
             dispatch({ type: "status", state: "locked" });
             void reconcile();
           }}

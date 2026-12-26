@@ -10,12 +10,16 @@ import {
   CACHE_CLEANUP_INTERVALS,
   COMMANDS,
   CONTRACT_VERSION,
+  DEFAULT_AUTO_DECRYPT_MESSAGES,
   ERROR_CODES,
   REPORT_CATEGORIES,
+  SPAM_FILTER_TABLE,
+  SPAM_FILTER_VECTORS,
   TERMS_VERSION,
   UI_EVENTS,
   WS_CLOSE_CODES,
   WS_PROTOCOL_VERSION,
+  isPossibleSpamPreview,
 } from "../src/index.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -40,6 +44,9 @@ const checks = [
   ["commands", rust.commands, Object.values(COMMANDS)],
   ["events", rust.events, Object.values(UI_EVENTS)],
   ["autoLockMinutes", rust.autoLockMinutes, [...AUTO_LOCK_MINUTES_OPTIONS]],
+  ["defaultAutoDecryptMessages", rust.defaultAutoDecryptMessages, DEFAULT_AUTO_DECRYPT_MESSAGES],
+  ["spamFilterTable", rust.spamFilterTable, SPAM_FILTER_TABLE],
+  ["spamFilterVectors", rust.spamFilterVectors, [...SPAM_FILTER_VECTORS]],
   ["termsVersion", rust.termsVersion, TERMS_VERSION],
   ["cacheCategories", rust.cacheCategories, [...CACHE_CATEGORIES]],
   [
@@ -55,11 +62,31 @@ const checks = [
   ["avatarPoolSize", rust.avatarPoolSize, AVATAR_POOL_SIZE],
 ];
 
+function canonicalize(value) {
+  if (Array.isArray(value)) {
+    return value.map(canonicalize);
+  }
+  if (value !== null && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      out[key] = canonicalize(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
 function normalize(value) {
   if (Array.isArray(value)) {
-    return JSON.stringify([...value].sort());
+    const items = value.map(canonicalize);
+    items.sort((a, b) => {
+      const left = JSON.stringify(a);
+      const right = JSON.stringify(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+    return JSON.stringify(items);
   }
-  return JSON.stringify(value);
+  return JSON.stringify(canonicalize(value));
 }
 
 let failed = false;
@@ -75,13 +102,24 @@ for (const [label, rustValue, tsValue] of checks) {
 }
 
 // 冻结计数：增删命令/事件/错误码属于契约变更，必须同时改这里的期望值并走评审。
-const expectedVersion = 15;
+const expectedVersion = 16;
 const expectedCounts = [
-  ["commands", rust.commands.length, Object.keys(COMMANDS).length, 66],
+  ["commands", rust.commands.length, Object.keys(COMMANDS).length, 67],
   ["events", rust.events.length, Object.keys(UI_EVENTS).length, 14],
   ["errorCodes", rust.errorCodes.length, ERROR_CODES.length, 24],
   ["wsCloseCodes", rust.wsCloseCodes.length, WS_CLOSE_CODES.length, 10],
 ];
+
+// Shared spam-filter cases must also match the TypeScript matcher itself.
+for (const vector of SPAM_FILTER_VECTORS) {
+  const actual = isPossibleSpamPreview(vector.preview);
+  if (actual !== vector.filtered) {
+    failed = true;
+    console.error(
+      `spam filter vector mismatch: ${JSON.stringify(vector.preview)} expected ${vector.filtered} got ${actual}`,
+    );
+  }
+}
 
 for (const [label, rustCount, tsCount, expected] of expectedCounts) {
   if (rustCount !== expected || tsCount !== expected) {

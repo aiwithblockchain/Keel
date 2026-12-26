@@ -434,6 +434,10 @@ pub struct Message {
     /// headers or ciphertext.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<MessageAttachment>>,
+    /// True when auto-decrypt is off: content fields are omitted and must be
+    /// obtained through `message_reveal`. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<bool>,
     /// True on an inbound row whose frame bytes failed terminally: the core
     /// keeps a placeholder row so the stream advances, and the client renders
     /// a system row instead of content. IPC only; absent everywhere else.
@@ -462,6 +466,7 @@ impl fmt::Debug for Message {
             .field("local_seq", &self.local_seq)
             .field("text", &self.text.as_ref().map(|_| "<redacted>"))
             .field("attachments", &self.attachments.as_ref().map(Vec::len))
+            .field("sealed", &self.sealed)
             .field("undecodable", &self.undecodable)
             .field("client_id", &self.client_id.is_some())
             .field("failure_kind", &self.failure_kind)
@@ -474,6 +479,49 @@ impl fmt::Debug for Message {
 pub struct MessageListResponse {
     pub messages: Vec<Message>,
     pub has_more: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRevealRequest {
+    pub address: String,
+    pub message_id: String,
+}
+
+impl fmt::Debug for MessageRevealRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageRevealRequest")
+            .field("address", &"<redacted>")
+            .field("message_id", &self.message_id)
+            .finish()
+    }
+}
+
+/// Decrypted content for one message. Carries no read/status/timestamp fields,
+/// so revealing never changes message state. The text is zeroized on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRevealResponse {
+    #[zeroize(skip)]
+    pub id: String,
+    #[zeroize(skip)]
+    pub kind: MessageKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<MessageAttachment>>,
+}
+
+impl fmt::Debug for MessageRevealResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageRevealResponse")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("text", &self.text.as_ref().map(|_| "<redacted>"))
+            .field("attachments", &self.attachments.as_ref().map(Vec::len))
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -701,6 +749,13 @@ pub struct MessageRequest {
     /// core in memory, never persisted and never part of the server wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// Message id of the row used for `preview`; filled locally by core, never
+    /// part of the server wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_message_id: Option<String>,
+    /// Local spam-filter verdict computed by core from that same preview row.
+    #[serde(default)]
+    pub filtered: bool,
     /// Nickname carried by that inbound message, if any (kernel-checked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_nickname: Option<String>,
@@ -717,6 +772,8 @@ impl fmt::Debug for MessageRequest {
             .field("peer", &"<redacted>")
             .field("received_at", &self.received_at)
             .field("preview", &self.preview.as_ref().map(|_| "<redacted>"))
+            .field("preview_message_id", &self.preview_message_id)
+            .field("filtered", &self.filtered)
             .field(
                 "peer_nickname",
                 &self.peer_nickname.as_ref().map(|_| "<redacted>"),
@@ -1163,6 +1220,7 @@ mod tests {
             local_seq: Some(3),
             text: Some("secret text".to_string()),
             attachments: None,
+            sealed: None,
             undecodable: None,
             client_id: None,
             failure_kind: None,
@@ -1407,6 +1465,8 @@ mod tests {
                     peer: secret.into(),
                     received_at: 1,
                     preview: Some(secret.into()),
+                    preview_message_id: None,
+                    filtered: false,
                     peer_nickname: Some(secret.into()),
                     peer_avatar_id: 7,
                 }
@@ -1478,15 +1538,25 @@ mod tests {
             peer: "p".into(),
             received_at: 1,
             preview: None,
+            preview_message_id: None,
+            filtered: false,
             peer_nickname: None,
             peer_avatar_id: 0,
         };
         assert_eq!(
             serde_json::to_value(&plain).unwrap(),
-            json!({ "id": "m1", "peer": "p", "receivedAt": 1, "peerAvatarId": 0 })
+            json!({
+                "id": "m1",
+                "peer": "p",
+                "receivedAt": 1,
+                "filtered": false,
+                "peerAvatarId": 0
+            })
         );
         let with_preview = MessageRequest {
             preview: Some("hi".into()),
+            preview_message_id: Some("m1".into()),
+            filtered: true,
             peer_avatar_id: 7,
             ..plain
         };
@@ -1497,6 +1567,8 @@ mod tests {
                 "peer": "p",
                 "receivedAt": 1,
                 "preview": "hi",
+                "previewMessageId": "m1",
+                "filtered": true,
                 "peerAvatarId": 7
             })
         );
@@ -1508,6 +1580,8 @@ mod tests {
             serde_json::from_value(json!({ "id": "m1", "peer": "kl1peer", "receivedAt": 1 }))
                 .expect("server wire without peerAvatarId");
         assert_eq!(parsed.peer_avatar_id, 0);
+        assert_eq!(parsed.preview_message_id, None);
+        assert!(!parsed.filtered);
         let debug = format!("{parsed:?}");
         assert!(!debug.contains("kl1peer"));
         assert!(debug.contains("peer_avatar_id"));
@@ -1608,6 +1682,7 @@ mod tests {
             local_seq: Some(1),
             text: Some("hi".into()),
             attachments: None,
+            sealed: None,
             undecodable: None,
             client_id: Some("c1".into()),
             failure_kind: None,
@@ -1737,6 +1812,7 @@ mod tests {
             local_seq: Some(3),
             text: None,
             attachments: None,
+            sealed: None,
             undecodable: None,
             client_id: None,
             failure_kind: None,
@@ -1776,6 +1852,7 @@ mod tests {
             local_seq: Some(3),
             text: None,
             attachments: None,
+            sealed: None,
             undecodable: None,
             client_id: None,
             failure_kind: None,
@@ -2010,5 +2087,76 @@ mod tests {
                 "accepted invalid id: {invalid}"
             );
         }
+    }
+
+    #[test]
+    fn sealed_flag_is_absent_unless_true() {
+        let base: Message = serde_json::from_value(json!({
+            "id": "m-1",
+            "address": "keel1peer",
+            "direction": "in",
+            "status": "delivered",
+            "kind": "text",
+            "sentAt": 1,
+        }))
+        .expect("message");
+        assert_eq!(base.sealed, None);
+        let plain = serde_json::to_value(&base).expect("serialize");
+        assert!(plain.get("sealed").is_none(), "{plain}");
+        let sealed: Message = serde_json::from_value(json!({
+            "id": "m-1",
+            "address": "keel1peer",
+            "direction": "in",
+            "status": "delivered",
+            "kind": "media",
+            "sentAt": 1,
+            "sealed": true,
+        }))
+        .expect("sealed message");
+        assert_eq!(sealed.sealed, Some(true));
+        assert!(sealed.text.is_none());
+        assert!(sealed.attachments.is_none());
+        assert_eq!(
+            serde_json::to_value(&sealed).expect("serialize")["sealed"],
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn message_reveal_dtos_use_camel_case_and_redact_plaintext() {
+        let request = MessageRevealRequest {
+            address: "keel1secretpeer".into(),
+            message_id: "m1".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({"address": "keel1secretpeer", "messageId": "m1"})
+        );
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("keel1secretpeer"));
+        assert!(debug.contains("<redacted>"));
+
+        let response = MessageRevealResponse {
+            id: "m1".into(),
+            kind: MessageKind::Text,
+            text: Some("secret reveal".into()),
+            attachments: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&response).unwrap(),
+            json!({"id": "m1", "kind": "text", "text": "secret reveal"})
+        );
+        let debug = format!("{response:?}");
+        assert!(!debug.contains("secret reveal"));
+        assert!(debug.contains("<redacted>"));
+        let minimal: MessageRevealResponse =
+            serde_json::from_value(json!({"id": "m1", "kind": "media"})).expect("minimal");
+        assert_eq!(minimal.kind, MessageKind::Media);
+        assert!(minimal.text.is_none());
+        assert!(minimal.attachments.is_none());
+        let unknown: MessageRevealResponse =
+            serde_json::from_value(json!({"id": "m1", "kind": {"kind": "unknown", "innerKind": 99}}))
+                .expect("unknown kind");
+        assert_eq!(unknown.kind, MessageKind::Unknown { inner_kind: 99 });
     }
 }

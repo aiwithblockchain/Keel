@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
+import { usePlatform } from "./PlatformProvider.tsx";
 import { TERMS_GATE_EXITS } from "./terms.ts";
 
 /**
@@ -27,10 +28,24 @@ export function TermsGate({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const acceptRef = useRef<HTMLButtonElement | null>(null);
+  const platform = usePlatform();
 
   // Same focus entry and Tab trap as the other dialogs. The gate cannot be
   // dismissed, so Escape only stays inside it.
   useDialogFocus(true, dialogRef, () => undefined);
+
+  // The gate cannot be dismissed with the system back button.
+  useEffect(() => platform.subscribeBackButton(() => true), [platform]);
+
+  useEffect(() => {
+    if (!error || busy) {
+      return;
+    }
+    if (acceptRef.current && document.activeElement !== acceptRef.current) {
+      acceptRef.current.focus();
+    }
+  }, [busy, error]);
 
   async function accept() {
     if (busy) {
@@ -48,41 +63,100 @@ export function TermsGate({
   }
 
   return (
-    <div className="page">
-      <div className="content">
-        <div
-          ref={dialogRef}
-          className="terms-gate"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.terms.title}
-        >
-          <h1 className="ob-title">{t.terms.title}</h1>
-          <p className="ob-lede">{t.terms.body}</p>
-          <p className="hint">
-            {t.terms.version(acceptedVersion ?? 0, currentVersion)}
-          </p>
+    <div className="page terms-gate-page">
+      <div
+        ref={dialogRef}
+        className="terms-gate"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.terms.title}
+        aria-busy={busy ? "true" : "false"}
+      >
+        <header className="terms-top">
+          <span className="brand-mark" aria-hidden="true">
+            K
+          </span>
+          <strong className="terms-brand-name">{t.brand}</strong>
+        </header>
+
+        <main className="terms-main">
+          <div className="terms-column">
+            <div className="terms-hero">
+              <div className="terms-icon" aria-hidden="true">
+                <svg
+                  width="24"
+                  height="24"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M7 3.5h6.5L18.5 8.5V20a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z" />
+                  <path d="M13.5 3.5v5h5" />
+                  <path d="M9 12.5h6" />
+                  <path d="M9 16h3.5" />
+                </svg>
+              </div>
+              <h1 className="terms-title">{t.terms.title}</h1>
+              <p className="terms-body">{t.terms.body}</p>
+            </div>
+
+            <dl className="terms-version">
+              <div className="terms-version-row">
+                <dt>{t.terms.versionAccepted}</dt>
+                <dd>{acceptedVersion ?? 0}</dd>
+              </div>
+              <div className="terms-version-row is-current">
+                <dt>{t.terms.versionCurrent}</dt>
+                <dd>{currentVersion}</dd>
+              </div>
+            </dl>
+          </div>
+        </main>
+
+        <footer className="terms-footer">
           {error ? (
-            <p className="gate-hint" role="alert">
-              {error}
+            <p className="terms-error" role="alert">
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7.8v5" />
+                <circle cx="12" cy="16.4" r="1" fill="currentColor" stroke="none" />
+              </svg>
+              <span>{error}</span>
             </p>
           ) : null}
-          <div className="dialog-actions">
+          <div className="terms-actions">
             {TERMS_GATE_EXITS.map((exit) =>
               exit === "accept" ? (
                 <button
                   key={exit}
-                  className="primary"
+                  ref={acceptRef}
+                  className="terms-primary"
                   type="button"
                   disabled={busy}
+                  aria-busy={busy ? "true" : "false"}
                   onClick={() => void accept()}
                 >
-                  {busy ? t.terms.accepting : t.terms.accept}
+                  {busy ? (
+                    <span className="terms-spinner" aria-hidden="true" />
+                  ) : null}
+                  <span>{busy ? t.terms.accepting : t.terms.accept}</span>
                 </button>
               ) : (
                 <button
                   key={exit}
-                  className="secondary"
+                  className="terms-secondary"
                   type="button"
                   disabled={busy}
                   onClick={onExportAndDelete}
@@ -92,7 +166,7 @@ export function TermsGate({
               ),
             )}
           </div>
-        </div>
+        </footer>
       </div>
     </div>
   );

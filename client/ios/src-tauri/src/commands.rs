@@ -16,7 +16,8 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
     DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest, MessageAckResponse,
     MessageListRequest, MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse,
-    MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
+    MessageRevealRequest, MessageRevealResponse, MessageRetryRequest, MessageRetryResponse,
+    MessageSendRequest, MessageSendResponse,
     NetworkEnableResponse, NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse,
     ProfileGetResponse, ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest,
     RelationsSyncResponse, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
@@ -511,6 +512,15 @@ pub async fn message_list(
 ) -> Result<MessageListResponse, CommandError> {
     state.guard_command("message_list")?;
     state.message_list(request).await
+}
+
+#[tauri::command]
+pub async fn message_reveal(
+    state: State<'_, CoreState>,
+    request: MessageRevealRequest,
+) -> Result<MessageRevealResponse, CommandError> {
+    state.guard_command("message_reveal")?;
+    state.message_reveal(request).await
 }
 
 #[tauri::command]

@@ -373,7 +373,14 @@ test("request cards reach previews only through requestCardBody", () => {
   const source = readFileSync(`${srcDir}RequestsScreen.tsx`, "utf8");
   const accesses = source.match(/\.\s*preview\b/g) ?? [];
   assert.equal(accesses.length, 1);
-  assert.match(source, /requestCardBody\(\s*request\.preview,/);
+  // The single preview read is gated on auto-decrypt; the fallback path only
+  // receives the sanitized value so a closed-state snapshot cannot leak it.
+  assert.match(
+    source,
+    /const fallbackPreview = autoDecryptOn\s*\?\s*request\.preview\s*:\s*undefined;/,
+  );
+  assert.match(source, /requestCardBody\(\s*fallbackPreview,/);
+  assert.doesNotMatch(source, /requestCardBody\(\s*request\.preview,/);
 });
 
 test("time renders nothing without a timestamp and dates for older rows", () => {

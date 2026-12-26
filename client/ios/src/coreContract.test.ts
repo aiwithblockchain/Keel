@@ -222,3 +222,35 @@ test("messageList preserves persisted failureKind from the shell", async () => {
     mock.restore();
   }
 });
+
+test("messageReveal forwards { address, messageId } to message_reveal", async () => {
+  const response = {
+    id: "QkJCQkJCQkJCQkJCQkJCQg",
+    kind: "text",
+    text: "synthetic reveal body",
+  };
+  const mock = installCoreMock(async (command) => {
+    if (command === "message_reveal") {
+      return response;
+    }
+    return null;
+  });
+  try {
+    const client = createIosCoreClient();
+    try {
+      const request = {
+        address: "kl1syntheticpeer",
+        messageId: "QkJCQkJCQkJCQkJCQkJCQg",
+      };
+      assert.deepEqual(await client.messageReveal(request), response);
+      assert.deepEqual(mock.calls.at(-1), {
+        command: "message_reveal",
+        args: { request },
+      });
+    } finally {
+      await disposeClient(client);
+    }
+  } finally {
+    mock.restore();
+  }
+});

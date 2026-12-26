@@ -7,6 +7,8 @@ pub const AUTO_LOCK_MINUTES_OPTIONS: [u32; 3] = [15, 60, 240];
 /// One hour, matching the hard-lock default in `keel-platform`.
 pub const DEFAULT_AUTO_LOCK_MINUTES: u32 = 60;
 
+pub const DEFAULT_AUTO_DECRYPT_MESSAGES: bool = true;
+
 pub const fn is_valid_auto_lock_minutes(value: u32) -> bool {
     matches!(value, 15 | 60 | 240)
 }
@@ -62,7 +64,7 @@ impl CacheCleanupInterval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    pub auto_decrypt: bool,
+    pub auto_decrypt_messages: bool,
     pub auto_lock_minutes: u32,
     pub message_expiry_secs: Option<u64>,
     #[serde(default)]
@@ -73,8 +75,14 @@ pub struct Settings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_decrypt: Option<bool>,
+    /// Explicit `null` is rejected at parse time (`INVALID_INPUT`); omit the
+    /// field to leave the value unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_bool"
+    )]
+    pub auto_decrypt_messages: Option<bool>,
     /// Accepted as-is by serde; the core must reject values for which
     /// [`is_valid_auto_lock_minutes`] returns false with `INVALID_INPUT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +105,13 @@ pub struct SettingsPatch {
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUpdateRequest {
     pub patch: SettingsPatch,
+}
+
+fn deserialize_present_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool::deserialize(deserializer).map(Some)
 }
 
 pub(crate) fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -191,18 +206,31 @@ mod tests {
         assert_eq!(AUTO_LOCK_MINUTES_OPTIONS, [15, 60, 240]);
 
         let settings = Settings {
-            auto_decrypt: false,
+            auto_decrypt_messages: DEFAULT_AUTO_DECRYPT_MESSAGES,
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
             message_expiry_secs: None,
             cache_cleanup_interval: CacheCleanupInterval::Daily,
         };
         let value = serde_json::to_value(&settings).expect("serialize");
+        assert_eq!(value["autoDecryptMessages"], json!(true));
+        assert!(value.get("autoDecrypt").is_none());
         assert_eq!(value["autoLockMinutes"], json!(60));
         assert!(value.get("lockTimeoutSecs").is_none());
 
         let patch: SettingsPatch =
             serde_json::from_value(json!({"autoLockMinutes": 15})).expect("patch");
         assert_eq!(patch.auto_lock_minutes, Some(15));
+
+        let absent_auto: SettingsPatch = serde_json::from_value(json!({})).expect("absent");
+        assert_eq!(absent_auto.auto_decrypt_messages, None);
+        let set_auto: SettingsPatch =
+            serde_json::from_value(json!({"autoDecryptMessages": false})).expect("set auto");
+        assert_eq!(set_auto.auto_decrypt_messages, Some(false));
+        assert!(
+            serde_json::from_value::<SettingsPatch>(json!({"autoDecryptMessages": null}))
+                .is_err(),
+            "explicit null is not a valid patch value"
+        );
     }
 
     #[test]
@@ -218,7 +246,7 @@ mod tests {
             );
         }
         let parsed: Settings = serde_json::from_value(json!({
-            "autoDecrypt": false,
+            "autoDecryptMessages": false,
             "autoLockMinutes": 60,
             "messageExpirySecs": null
         }))

@@ -8,9 +8,9 @@ use keel_contracts::media::MediaKind;
 use keel_contracts::messaging::{
     AVATAR_POOL_SIZE, DeliveryStatus, Message, MessageAckRequest, MessageAckResponse,
     MessageAttachment, MessageDirection, MessageFailureKind, MessageKind, MessageListRequest,
-    MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse, MessageRetryRequest,
-    MessageRetryResponse, MessageSendRequest, MessageSendResponse, MessageStatus, Relation,
-    is_valid_message_id,
+    MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse, MessageRevealRequest,
+    MessageRevealResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
+    MessageSendResponse, MessageStatus, Relation, is_valid_message_id,
 };
 use keel_contracts::settings::is_transmissible_message_expiry_secs;
 use serde::Deserialize;
@@ -701,10 +701,24 @@ impl MessagingService {
         stored.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         stored.reverse();
 
+        let auto_decrypt = self.settings_store().auto_decrypt_messages_enabled();
         let messages = stored
             .iter()
             .map(|row| {
-                let (kind, text, attachments) = self.message_content(row);
+                // Placeholder rows stay system notices; every other row is
+                // sealed when delayed decrypt is active, and no content
+                // decryption happens for it here.
+                let sealed = !auto_decrypt && row.inbound_placeholder.is_none();
+                let (kind, text, attachments) = if sealed {
+                    let kind = if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
+                        MessageKind::Media
+                    } else {
+                        MessageKind::Text
+                    };
+                    (kind, None, None)
+                } else {
+                    self.message_content(row)
+                };
                 Ok(Message {
                     id: row.id.clone(),
                     address: row.peer.clone(),
@@ -720,6 +734,7 @@ impl MessagingService {
                     local_seq: Some(row.local_seq),
                     text,
                     attachments,
+                    sealed: sealed.then_some(true),
                     undecodable: row.inbound_placeholder.is_some().then_some(true),
                     client_id: row.client_id.clone(),
                     failure_kind: message_failure_kind(row),
@@ -727,6 +742,80 @@ impl MessagingService {
             })
             .collect::<Result<Vec<_>, CommandError>>()?;
         Ok(MessageListResponse { messages, has_more })
+    }
+
+    /// Decrypts exactly one stored message for a delayed-decrypt tap.
+    ///
+    /// Validates the vault is unlocked and the peer relationship scope before
+    /// looking the row up:
+    /// - `accepted`: inbound and outbound stored rows are revealable;
+    /// - `requested`: only the peer's current latest inbound text row (the
+    ///   `previewMessageId` row used by `request_list`) is revealable;
+    /// - blocked or any other relation: `NOT_FOUND`.
+    ///
+    /// Every non-eligible row (wrong peer, deleted, expired, placeholder,
+    /// unknown id, non-preview request row) returns `NOT_FOUND` without
+    /// revealing whether a message exists. Read-only: no database writes, no
+    /// read/status/timestamp changes and no logging.
+    pub fn message_reveal(
+        &self,
+        request: MessageRevealRequest,
+    ) -> Result<MessageRevealResponse, CommandError> {
+        if !self.vault.is_unlocked() {
+            return Err(super::vault_locked_error());
+        }
+        let (_, peer) = rows::peer_key(&request.address)?;
+        if !is_valid_message_id(&request.message_id) {
+            return Err(invalid());
+        }
+        let relation = self.effective_relation_of(&peer)?;
+        let requested_preview_only = match relation {
+            Relation::Accepted => false,
+            Relation::Requested => {
+                // Request cards may reveal only the single inbound text row
+                // whose preview they show; everything else stays hidden.
+                let Some((preview_id, _)) = self.latest_inbound_preview(&peer) else {
+                    return Err(not_found());
+                };
+                if preview_id != request.message_id {
+                    return Err(not_found());
+                }
+                true
+            }
+            _ => return Err(not_found()),
+        };
+        let Some(row) = self.stored_by("id", &request.message_id)? else {
+            return Err(not_found());
+        };
+        let (_, row_peer) = rows::peer_key(&row.peer).map_err(|_| not_found())?;
+        let eligible_kind = if requested_preview_only {
+            row.direction == rows::DIRECTION_IN && row.kind == rows::KIND_TEXT
+        } else {
+            row.kind == rows::KIND_TEXT || row.kind == rows::KIND_MEDIA
+        };
+        if row_peer != peer
+            || !eligible_kind
+            || row.deleted_at.is_some()
+            || row.inbound_placeholder.is_some()
+        {
+            return Err(not_found());
+        }
+        let now = self.clock.now_ms();
+        if row.expire_at.is_some_and(|expire_at| expire_at <= now) {
+            return Err(not_found());
+        }
+        // A lock racing the read must still fail closed rather than return
+        // content decrypted with an about-to-be-dropped key.
+        if !self.vault.is_unlocked() {
+            return Err(super::vault_locked_error());
+        }
+        let (kind, text, attachments) = self.message_content(&row);
+        Ok(MessageRevealResponse {
+            id: row.id,
+            kind,
+            text,
+            attachments,
+        })
     }
 
     /// Local-only lookup from a live message id to its peer and current

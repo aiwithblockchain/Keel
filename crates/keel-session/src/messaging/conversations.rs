@@ -462,10 +462,17 @@ impl MessagingService {
             .map_err(CommandError::from)?;
 
         let last_row = last_id.and_then(|id| self.stored_by("id", &id).ok().flatten());
-        let preview = last_row
-            .as_ref()
-            .filter(|row| row.inbound_placeholder.is_none())
-            .and_then(|row| self.decrypt_row(row));
+        // Delayed decrypt: neither conversation_summary nor conversation_list
+        // produces plaintext while auto-decrypt is off (or its setting failed
+        // closed). The last-message status still comes from metadata only.
+        let preview = if self.settings_store().auto_decrypt_messages_enabled() {
+            last_row
+                .as_ref()
+                .filter(|row| row.inbound_placeholder.is_none())
+                .and_then(|row| self.decrypt_row(row))
+        } else {
+            None
+        };
         let last_status = last_row.as_ref().map(|row| rows::parse_status(&row.status));
 
         // Merge the peer's last-seen profile and the local-only note. The

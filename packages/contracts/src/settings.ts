@@ -31,8 +31,10 @@ export const CACHE_CLEANUP_INTERVALS = ["daily", "weekly", "monthly"] as const;
 
 export type CacheCleanupInterval = (typeof CACHE_CLEANUP_INTERVALS)[number];
 
+export const DEFAULT_AUTO_DECRYPT_MESSAGES = true;
+
 export interface Settings {
-  autoDecrypt: boolean;
+  autoDecryptMessages: boolean;
   autoLockMinutes: AutoLockMinutes;
   messageExpirySecs: number | null;
   /** Defaults to "daily" when absent from a persisted file. */
@@ -41,7 +43,7 @@ export interface Settings {
 
 /** 省略 = 不修改；null = 清除；数字 = 设置。 */
 export interface SettingsPatch {
-  autoDecrypt?: boolean;
+  autoDecryptMessages?: boolean;
   autoLockMinutes?: AutoLockMinutes;
   messageExpirySecs?: number | null;
   /** Wire-wide on input; the core rejects unknown strings with INVALID_INPUT. */

@@ -27,6 +27,7 @@ function request(id: string, peer: string): MessageRequest {
     id,
     peer,
     receivedAt: 1_000,
+    filtered: false,
     peerAvatarId: -1,
   };
 }

@@ -13,6 +13,7 @@ import {
 
 import {
   deliveryStatusToMessageStatus,
+  isKnownMessageKind,
   type CommandError,
   type MediaTaskStage,
   type Message,
@@ -129,6 +130,14 @@ import {
   type WeakPromptKind,
 } from "./pushPrompt.ts";
 import { ReportSheet } from "./ReportSheet.tsx";
+import {
+  bindAutoDecryptSetting,
+  clearPeerOnBlock,
+  MessageBodyGate,
+  plaintextCache,
+  rememberPersistedOutboxBody,
+  type RevealedBody,
+} from "./delayedDecrypt/index.ts";
 import { isBlockedAddress } from "./requestsFlow.ts";
 import {
   createOutboxStubAdapter,
@@ -403,6 +412,21 @@ export function ChatScreen({
     membership.getVersion,
   );
   const membershipSnapshot = membership.getSnapshot();
+  const autoDecryptSetting = useMemo(
+    () => bindAutoDecryptSetting(core),
+    [core],
+  );
+  const autoDecryptState = useSyncExternalStore(
+    (listener) => autoDecryptSetting.subscribe(listener),
+    () => autoDecryptSetting.getState(),
+    () => autoDecryptSetting.getState(),
+  );
+  const autoDecryptOn =
+    autoDecryptState.loaded &&
+    autoDecryptState.enabled &&
+    !autoDecryptState.readFailed;
+  const autoDecryptLoadedRef = useRef(autoDecryptState.loaded);
+  const autoDecryptEffectiveRef = useRef(autoDecryptOn);
   const membershipT = membershipStrings(locale);
   const membershipCanPurchase = canPurchaseMembership(platform, core);
   const mounted = useRef(true);
@@ -1882,6 +1906,7 @@ export function ChatScreen({
     setBlockError("");
     try {
       await core.blockAdd({ address });
+      clearPeerOnBlock(address);
       setBlockConfirm(false);
       settlePeerBlocked(false);
     } catch {
@@ -2089,8 +2114,59 @@ export function ChatScreen({
     }
   }
 
+  /** Current copy text: revealed text lives in the cache when auto-decrypt is off. */
+  function messageCopyText(message: Message): string {
+    if (autoDecryptOn) {
+      return message.text ?? "";
+    }
+    const cached = plaintextCache.peek(
+      addressRef.current,
+      message.id,
+      message.clientId,
+    );
+    return cached?.text ?? message.text ?? "";
+  }
+
+  /** Merge a revealed cache body into the row for viewer/media consumers. */
+  function effectiveMessageForViewer(message: Message): Message {
+    if (autoDecryptOn) {
+      return message;
+    }
+    const body = plaintextCache.peek(
+      addressRef.current,
+      message.id,
+      message.clientId,
+    );
+    if (!body) {
+      return message;
+    }
+    return {
+      ...message,
+      kind: body.kind,
+      ...(body.text !== undefined ? { text: body.text } : {}),
+      ...(body.attachments !== undefined
+        ? { attachments: body.attachments }
+        : {}),
+    };
+  }
+
+  function focusRevealedRow(messageId: string) {
+    requestAnimationFrame(() => {
+      const row = document.getElementById(messageDomId(messageId));
+      const bubble = row?.querySelector<HTMLElement>(".msg");
+      const target = bubble ?? row;
+      target?.focus();
+    });
+  }
+
   async function copyMessage(message: Message) {
-    const text = message.text ?? "";
+    const text = messageCopyText(message);
+    // The menu can outlive its cache entry (LRU/clear); never write an empty
+    // string or report a copy that produced nothing.
+    if (!text.trim()) {
+      closeMessageMenu();
+      return;
+    }
     try {
       const clipboard =
         typeof navigator === "undefined" ? undefined : navigator.clipboard;
@@ -2151,7 +2227,7 @@ export function ChatScreen({
     // One page per message in render order; the clicked row supplies its own
     // URL even if its download state has not landed in this render yet.
     const entries = buildViewerEntries(
-      messages,
+      messages.map(effectiveMessageForViewer),
       (item, itemAttachment) => {
         const url = viewerEntryUrl(item, itemAttachment);
         if (url !== null) {
@@ -2562,9 +2638,24 @@ export function ChatScreen({
   const applyMessages = useCallback(
     (incoming: Message[]) => {
       const next = applyReceiptOverlay(incoming, receiptOverlayRef.current);
+      const peer = addressRef.current;
+      const pendingItems = outboxQueue.itemsFor(peer);
+      if (pendingItems.length > 0) {
+        for (const message of next) {
+          if (!message.sealed || message.direction !== "out") {
+            continue;
+          }
+          const item = pendingItems.find(
+            (candidate) => candidate.clientId === message.clientId,
+          );
+          if (item) {
+            rememberPersistedOutboxBody(plaintextCache, peer, message, item);
+          }
+        }
+      }
       messagesRef.current = next;
       setMessages(next);
-      outboxQueue.syncMessages(addressRef.current, next);
+      outboxQueue.syncMessages(peer, next);
       outboxQueue.resumeProbe();
     },
     [outboxQueue],
@@ -2729,6 +2820,39 @@ export function ChatScreen({
   useEffect(() => {
     void loadInitial();
   }, [loadInitial]);
+
+  // Auto-decrypt toggles (or a read recovery) invalidate the loaded page:
+  // drop every plaintext row/overlay/menu/viewer before refetching so the
+  // previous list is never rendered under the new setting. The first
+  // resolution of the initial unloaded state rides the mount load.
+  useEffect(() => {
+    const wasLoaded = autoDecryptLoadedRef.current;
+    const previousEffective = autoDecryptEffectiveRef.current;
+    autoDecryptLoadedRef.current = autoDecryptState.loaded;
+    autoDecryptEffectiveRef.current = autoDecryptOn;
+    if (!wasLoaded || previousEffective === autoDecryptOn) {
+      return;
+    }
+    refreshSeqRef.current += 1;
+    lockEpochRef.current += 1;
+    clearReceiptOverlay();
+    applyMessages([]);
+    setMessageMenu(null);
+    setFocusedMessageId(null);
+    setViewer(null);
+    historyComplete.current = false;
+    lastMessageId.current = "";
+    setHasMore(false);
+    setLoadingEarlier(false);
+    setEarlierError("");
+    void loadInitial();
+  }, [
+    applyMessages,
+    autoDecryptOn,
+    autoDecryptState.loaded,
+    clearReceiptOverlay,
+    loadInitial,
+  ]);
 
   // Older history pages back from the first loaded row's local sequence; the
   // page arrives ascending and is deduped by message id. The locate effect
@@ -3086,7 +3210,8 @@ export function ChatScreen({
       const matched = before.filter((message) => eventMessages.has(message.id));
       const localHit = matched.length > 0;
       for (const message of matched) {
-        for (const attachment of message.attachments ?? []) {
+        for (const attachment of effectiveMessageForViewer(message).attachments ??
+          []) {
           expiredMediaIdsRef.current.add(attachment.mediaId);
           if (attachment.previewMediaId) {
             expiredMediaIdsRef.current.add(attachment.previewMediaId);
@@ -3220,7 +3345,8 @@ export function ChatScreen({
     }
     const mediaIds = new Set<string>();
     for (const message of messages) {
-      for (const attachment of message.attachments ?? []) {
+      for (const attachment of effectiveMessageForViewer(message).attachments ??
+        []) {
         mediaIds.add(attachment.mediaId);
         if (attachment.previewMediaId) {
           mediaIds.add(attachment.previewMediaId);
@@ -3237,7 +3363,9 @@ export function ChatScreen({
         return true;
       }
       const source = messages.find((message) => message.id === entry.key);
-      return (source?.attachments ?? []).some(
+      return (
+        source ? effectiveMessageForViewer(source).attachments ?? [] : []
+      ).some(
         (attachment) =>
           (attachment.mediaId === entry.mediaId ||
             attachment.previewMediaId === entry.mediaId) &&
@@ -3737,6 +3865,7 @@ export function ChatScreen({
       ? messages.filter((message) => message.direction === "out")
       : messages;
   const shownMessages = visibleThreadMessages(outboxItems, threadMessages);
+  const messageMenuCopyText = messageMenu ? messageCopyText(messageMenu) : "";
 
   return (
     <VoiceUiContext.Provider value={voiceUi}>
@@ -3979,13 +4108,24 @@ export function ChatScreen({
             ) : null}
             {shownMessages.map((message, messageIndex) => {
               const bodyKind = messageBodyKind(message);
-              if (bodyKind === "unknown" || bodyKind === "undecodable") {
+              // A sealed row's coarse kind may disagree with its unknown inner
+              // version; keep it behind the envelope until the reveal reports
+              // the real kind. Undecodable placeholders are never sealed.
+              const rawNoticeKind =
+                bodyKind === "undecodable"
+                  ? "undecodable"
+                  : bodyKind === "unknown" && message.sealed !== true
+                    ? "unknown"
+                    : null;
+              if (rawNoticeKind !== null) {
                 const systemText =
-                  bodyKind === "undecodable"
+                  rawNoticeKind === "undecodable"
                     ? t.chat.undecodableMessage
                     : t.chat.unknownMessage;
                 const systemClass =
-                  bodyKind === "undecodable" ? "msg-undecodable" : "msg-unknown";
+                  rawNoticeKind === "undecodable"
+                    ? "msg-undecodable"
+                    : "msg-unknown";
                 return (
                   <div
                     className={`msg system ${systemClass}`}
@@ -4016,52 +4156,79 @@ export function ChatScreen({
                 regularPrev && prevRow.direction === message.direction;
               const tail =
                 !regularNext || nextRow.direction !== message.direction;
-              const attachment =
-                bodyKind === "attachment"
-                  ? message.attachments?.[0]
-                  : undefined;
-              const caption = message.text ?? "";
-              const previewId =
-                attachment?.kind === "image"
-                  ? attachment.previewMediaId ?? attachment.mediaId
-                  : "";
-              // Sender rows start from the file the bubble was sent with; the
-              // receiver has no seed and keeps its download state.
-              const seed = staleSeeds.has(message.id)
-                ? undefined
-                : localMedia.current.get(message.id);
-              const isVoiceAttachment = attachment?.kind === "voice";
-              const voicePlayed =
-                !isVoiceAttachment || mine
-                  ? true
-                  : playedVoiceIds.has(message.id) ||
-                    isVoicePlayed(message.id);
-              const voiceDownload =
-                isVoiceAttachment && attachment
-                  ? downloads[attachment.mediaId]
-                  : undefined;
-              const showVoiceUnread =
-                isVoiceAttachment &&
-                !mine &&
-                !voicePlayed &&
-                voiceDownload?.phase !== "failed";
-              const voiceBlocked = recording !== null || recordStarting;
               return (
                 <div
                   className={`msg-row ${mine ? "me" : "them"}${
                     grouped ? " grouped" : ""
-                  }`}
+                  }${focusedMessageId === message.id ? " msg-target" : ""}`}
                   key={message.id}
+                  // Same-address layers can duplicate this DOM id; the
+                  // notification batch scopes it once only one layer exists.
+                  id={messageDomId(message.id)}
                 >
+                  <MessageBodyGate
+                    address={address}
+                    message={message}
+                    core={core}
+                    t={t}
+                    setting={autoDecryptSetting}
+                    onRevealed={() => focusRevealedRow(message.id)}
+                  >
+                    {(body: RevealedBody | undefined) => {
+                      const renderedKind = body?.kind;
+                      // A reveal can report an inner kind this client does not
+                      // know yet; show the existing upgrade notice, never an
+                      // empty bubble or menu target.
+                      if (
+                        renderedKind !== undefined &&
+                        !isKnownMessageKind(renderedKind)
+                      ) {
+                        return (
+                          <div className="msg system msg-unknown">
+                            <div className="body">{t.chat.unknownMessage}</div>
+                            <div className="foot">
+                              <span>
+                                {formatMessageTime(message.sentAt, locale)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }
+                      const attachment =
+                        renderedKind === "media"
+                          ? body?.attachments?.[0]
+                          : undefined;
+                      const caption = body?.text ?? "";
+                      const previewId =
+                        attachment?.kind === "image"
+                          ? attachment.previewMediaId ?? attachment.mediaId
+                          : "";
+                      // Sender rows start from the file the bubble was sent with;
+                      // the receiver has no seed and keeps its download state.
+                      const seed = staleSeeds.has(message.id)
+                        ? undefined
+                        : localMedia.current.get(message.id);
+                      const isVoiceAttachment = attachment?.kind === "voice";
+                      const voicePlayed =
+                        !isVoiceAttachment || mine
+                          ? true
+                          : playedVoiceIds.has(message.id) ||
+                            isVoicePlayed(message.id);
+                      const voiceDownload =
+                        isVoiceAttachment && attachment
+                          ? downloads[attachment.mediaId]
+                          : undefined;
+                      const showVoiceUnread =
+                        isVoiceAttachment &&
+                        !mine &&
+                        !voicePlayed &&
+                        voiceDownload?.phase !== "failed";
+                      const voiceBlocked = recording !== null || recordStarting;
+                      return (
                   <div
                     className={`msg ${mine ? "me" : "them"}${
                       tail ? " tail" : ""
-                    }${isVoiceAttachment ? " msg-voice-wrap" : ""}${
-                      focusedMessageId === message.id ? " msg-target" : ""
-                    }`}
-                    // Same-address layers can duplicate this DOM id; the
-                    // notification batch scopes it once only one layer exists.
-                    id={messageDomId(message.id)}
+                    }${isVoiceAttachment ? " msg-voice-wrap" : ""}`}
                     tabIndex={0}
                     aria-haspopup="dialog"
                     aria-expanded={messageMenu?.id === message.id}
@@ -4116,15 +4283,19 @@ export function ChatScreen({
                             />
                           </VisibleMedia>
                         ) : (
-                          <IncomingImage
-                            state={downloads[previewId]}
-                            t={t}
-                            onDownload={() => startDownload(previewId)}
-                            onRetry={() => retryDownload(previewId)}
-                            onOpen={(url) =>
-                              openImage(message, attachment, url, "ack")
-                            }
-                          />
+                          <VisibleMedia
+                            onVisible={() => startDownload(previewId, "ack", true)}
+                          >
+                            <IncomingImage
+                              state={downloads[previewId]}
+                              t={t}
+                              onDownload={() => startDownload(previewId)}
+                              onRetry={() => retryDownload(previewId)}
+                              onOpen={(url) =>
+                                openImage(message, attachment, url, "ack")
+                              }
+                            />
+                          </VisibleMedia>
                         )
                       ) : mine ? (
                         <VisibleMedia
@@ -4189,6 +4360,9 @@ export function ChatScreen({
                     </div>
                   ) : null}
                   </div>
+                      );
+                    }}
+                  </MessageBodyGate>
                   <div className="msg-meta">
                     <span className="msg-time">
                       {formatMessageTime(message.sentAt, locale)}
@@ -4741,7 +4915,10 @@ export function ChatScreen({
             if (!entry) {
               return null;
             }
-            const owner = messages.find((item) => item.id === entry.key);
+            const rawOwner = messages.find((item) => item.id === entry.key);
+            const owner = rawOwner
+              ? effectiveMessageForViewer(rawOwner)
+              : undefined;
             const sizeBytes = owner?.attachments?.[0]?.plaintextSize;
             const original = downloads[entry.mediaId];
             const failureNotice =
@@ -4823,9 +5000,9 @@ export function ChatScreen({
                 className="dock-row"
                 type="button"
                 role="menuitem"
-                disabled={!(messageMenu.text ?? "").trim()}
+                disabled={!messageMenuCopyText.trim()}
                 aria-disabled={
-                  !(messageMenu.text ?? "").trim() ? "true" : undefined
+                  !messageMenuCopyText.trim() ? "true" : undefined
                 }
                 onClick={() => void copyMessage(messageMenu)}
               >

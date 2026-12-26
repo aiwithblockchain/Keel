@@ -1,6 +1,6 @@
 use keel_contracts::{
     CONTRACT_VERSION, cache, commands, error::ALL_ERROR_CODES, events, messaging, report, settings,
-    terms, ws,
+    spam_filter, terms, ws,
 };
 use serde_json::json;
 
@@ -11,6 +11,9 @@ fn main() {
         "commands": commands::COMMANDS.as_slice(),
         "events": events::UI_EVENTS,
         "autoLockMinutes": settings::AUTO_LOCK_MINUTES_OPTIONS,
+        "defaultAutoDecryptMessages": settings::DEFAULT_AUTO_DECRYPT_MESSAGES,
+        "spamFilterTable": spam_filter::SPAM_FILTER_TABLE,
+        "spamFilterVectors": spam_filter::SPAM_FILTER_VECTORS,
         "termsVersion": terms::TERMS_VERSION,
         "cacheCategories": cache::CACHE_CATEGORIES,
         "cacheCleanupIntervals": settings::CACHE_CLEANUP_INTERVALS,

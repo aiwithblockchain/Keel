@@ -1,0 +1,1377 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh" data-motion="normal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 自动解密消息与延迟解密信封 HiFi（2026-12-25）</title>
+<style>
+  /* Tokens aligned with packages/ui/src/styles.css: Navy #0b1220, Signal #5eead4, Ice #e9f4f2. */
+  :root, [data-theme="dark"] {
+    --bg: #0b1220;
+    --page-bg: #060b14;
+    --device-shell: #1b2535;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --surface-3: rgba(233, 244, 242, 0.15);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --accent-border-strong: rgba(94, 234, 212, 0.42);
+    --msg-them-bg: rgba(233, 244, 242, 0.095);
+    --msg-me-bg: #54efd1;
+    --warn-ink: #e8b86d;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --warn-border: rgba(232, 184, 109, 0.46);
+    --danger-ink: #ff8a8a;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --env-bg: rgba(233, 244, 242, 0.08);
+    --env-bg-press: rgba(233, 244, 242, 0.13);
+    --env-border: rgba(94, 234, 212, 0.34);
+    --tabbar-glass-bg: rgba(19, 29, 44, 0.86);
+    --tabbar-glass-border: rgba(233, 244, 242, 0.18);
+    --tabbar-selected-bg: rgba(233, 244, 242, 0.16);
+    --scrim: rgba(11, 18, 32, 0.72);
+    --focus-ring: #5eead4;
+    --shadow: rgba(0, 0, 0, 0.35);
+    --input-bg: rgba(233, 244, 242, 0.055);
+    --input-bg-strong: rgba(233, 244, 242, 0.095);
+    --on-danger: #0b1220;
+    color-scheme: dark;
+  }
+  [data-theme="light"] {
+    --bg: #ffffff;
+    --page-bg: #e8efed;
+    --device-shell: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #e9f1ef;
+    --surface-3: #dde9e6;
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --on-accent: #0b1220;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --accent-border-strong: rgba(11, 110, 102, 0.5);
+    --msg-them-bg: #edeef0;
+    --msg-me-bg: #54efd1;
+    --warn-ink: #8a5a0b;
+    --warn-dim: #f7ebd6;
+    --warn-border: rgba(138, 90, 11, 0.36);
+    --danger-ink: #b42318;
+    --danger-bg: #fdecea;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --env-bg: #eaf4f1;
+    --env-bg-press: #e0eeea;
+    --env-border: rgba(11, 110, 102, 0.36);
+    --tabbar-glass-bg: rgba(233, 241, 239, 0.92);
+    --tabbar-glass-border: rgba(11, 18, 32, 0.12);
+    --tabbar-selected-bg: rgba(11, 18, 32, 0.08);
+    --scrim: rgba(11, 18, 32, 0.42);
+    --focus-ring: #0b6e66;
+    --shadow: rgba(11, 18, 32, 0.12);
+    --input-bg: #edeef0;
+    --input-bg-strong: #edeef0;
+    --on-danger: #ffffff;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { scroll-behavior: smooth; }
+  [data-motion="reduced"] { scroll-behavior: auto; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1100px 520px at 12% -8%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 62%),
+      var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  html[data-lang="zh"] .en { display: none !important; }
+  html[data-lang="en"] .zh { display: none !important; }
+  .ic { width: 20px; height: 20px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .ic-sm { width: 14px; height: 14px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button { font-family: inherit; }
+  :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  /* Page chrome */
+  .toolbar {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 22px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .toolbar-title { font-size: 14px; font-weight: 700; letter-spacing: 0.01em; }
+  .toolbar-title span { color: var(--text-muted); font-weight: 500; margin-left: 8px; }
+  .toolbar-spacer { flex: 1; }
+  .seg-label { font-size: 10.5px; font-weight: 700; color: var(--text-faint); letter-spacing: 0.08em; text-transform: uppercase; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); gap: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--text-muted); font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 9px; cursor: pointer; min-height: 44px; min-width: 44px; }
+  .seg button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-ink); }
+  .seg button:hover { color: var(--text); }
+  main { max-width: 1360px; margin: 0 auto; padding: 0 22px 80px; }
+  .hero { padding: 34px 0 8px; max-width: 1060px; }
+  .hero-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.11em; color: var(--accent-ink); margin-bottom: 8px; text-transform: uppercase; }
+  .hero h1 { margin: 0 0 12px; font-size: clamp(26px, 3.4vw, 39px); line-height: 1.15; letter-spacing: -0.025em; }
+  .hero p { margin: 0 0 10px; color: var(--text-body); font-size: 14.5px; line-height: 1.75; max-width: 92ch; }
+  .hero code, .card code, .phone-caption code, .spec-card code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-muted); }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-muted); font-size: 11.5px; min-height: 30px; }
+  .meta-chip strong { color: var(--text); font-weight: 650; }
+  .meta-chip.accent { border-color: var(--accent-border); background: var(--accent-dim); color: var(--accent-ink); }
+  .rule-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; margin-top: 18px; }
+  .rule-chip { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 11px 13px; }
+  .rule-chip strong { display: block; font-size: 12.5px; color: var(--text); margin-bottom: 3px; }
+  .rule-chip span { font-size: 11.5px; color: var(--text-muted); line-height: 1.55; display: block; }
+
+  .demo-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
+    margin-top: 18px; padding: 12px 14px;
+    border: 1px solid var(--accent-border); border-radius: 16px;
+    background: color-mix(in srgb, var(--accent-dim) 55%, var(--surface));
+  }
+  .demo-copy { flex: 1 1 260px; min-width: 220px; }
+  .demo-copy strong { display: block; font-size: 13px; }
+  .demo-copy span { display: block; font-size: 11.5px; color: var(--text-muted); line-height: 1.5; }
+  .demo-toggle {
+    display: inline-flex; align-items: center; gap: 9px; min-height: 44px; padding: 0 12px;
+    border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); color: var(--text);
+    font-size: 12.5px; font-weight: 650; cursor: pointer;
+  }
+  .demo-toggle:hover { border-color: var(--accent-border); }
+  .demo-btn {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px;
+    border: 1px solid var(--line-strong); border-radius: 12px; background: transparent; color: var(--text);
+    font-size: 12.5px; font-weight: 650; cursor: pointer;
+  }
+  .demo-btn:hover { border-color: var(--accent-border); background: var(--surface); }
+  .demo-btn:active, .demo-toggle:active { background: var(--surface-2); }
+
+  section { margin-top: 40px; scroll-margin-top: 86px; }
+  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 14px; }
+  .sec-code { display: inline-flex; width: 28px; height: 28px; border-radius: 9px; background: var(--accent-dim); border: 1px solid var(--accent-border); color: var(--accent-ink); font-weight: 700; font-size: 13px; align-items: center; justify-content: center; flex: none; }
+  .section-head h2 { margin: 0; font-size: 20px; letter-spacing: -0.015em; }
+  .section-head p { margin: 0; color: var(--text-muted); font-size: 12.5px; flex-basis: 100%; line-height: 1.7; max-width: 105ch; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card h3 { margin: 0 0 8px; font-size: 14px; }
+  .card p { margin: 0; color: var(--text-body); font-size: 12.5px; line-height: 1.7; }
+  .card ul { margin: 8px 0 0; padding-left: 18px; color: var(--text-body); font-size: 12.5px; line-height: 1.7; }
+  .card li + li { margin-top: 3px; }
+  .spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; margin-top: 14px; }
+  .spec-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 14px; }
+  .spec-card h3 { margin: 0 0 6px; font-size: 13px; display: flex; align-items: center; gap: 7px; }
+  .spec-card p { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.68; }
+  .spec-card .num { display: inline-flex; width: 20px; height: 20px; border-radius: 7px; background: var(--accent-dim); color: var(--accent-ink); border: 1px solid var(--accent-border); align-items: center; justify-content: center; font-size: 10.5px; font-weight: 700; flex: none; }
+  .ok { color: var(--accent-ink); font-weight: 650; }
+  .warn { color: var(--warn-ink); font-weight: 650; }
+  .no { color: var(--danger-ink); font-weight: 650; }
+
+  /* Phones */
+  .phone-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(390px, 100%), 1fr)); gap: 26px 22px; align-items: start; }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; }
+  .phone { width: 408px; max-width: 100%; padding: 8px; border-radius: 42px; background: var(--device-shell); border: 1px solid var(--line); box-shadow: 0 20px 55px var(--shadow); }
+  .screen { position: relative; width: 100%; height: 844px; border-radius: 34px; overflow: hidden; background: var(--bg); color: var(--text); display: flex; flex-direction: column; border: 1px solid var(--line); }
+  .phone-caption { margin: 0; max-width: 400px; color: var(--text-muted); font-size: 11.5px; line-height: 1.65; text-align: center; }
+  .phone-caption strong { color: var(--text); font-weight: 650; }
+
+  .statusbar { flex: none; height: 44px; padding: 0 22px; display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 650; color: var(--text); }
+  .status-icons { display: inline-flex; align-items: center; gap: 5px; }
+  .status-icons svg { width: 17px; height: 17px; fill: currentColor; }
+  .appbar { flex: none; min-height: 54px; display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; border-bottom: 1px solid var(--line); }
+  .appbar h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; }
+  .appbar .appbar-title { flex: 1; min-width: 0; padding-left: 8px; }
+  .icon-btn { width: 44px; height: 44px; min-width: 44px; flex: none; border-radius: 50%; border: 1px solid transparent; background: transparent; color: var(--text-muted); display: grid; place-items: center; cursor: pointer; }
+  .icon-btn:hover { color: var(--text); background: var(--surface); }
+  .icon-btn:active { background: var(--surface-2); }
+  .chat-title { min-width: 0; flex: 1; }
+  .chat-title h4 { margin: 0; font-size: 14.5px; line-height: 1.25; font-weight: 650; }
+  .chat-title p { margin: 1px 0 0; font-size: 11px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .avatar { width: 36px; height: 36px; border-radius: 50%; flex: none; background: var(--accent-dim); border: 1px solid var(--accent-border); display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--accent-ink); }
+  .avatar.small { width: 32px; height: 32px; font-size: 12px; }
+  .avatar.large { width: 48px; height: 48px; font-size: 16px; }
+  .screen-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+  /* Chat */
+  .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; }
+  .day-chip { align-self: center; font-size: 10.5px; color: var(--text-faint); padding: 2px 8px; flex: none; }
+  .msg-row { display: flex; flex-direction: column; max-width: 78%; }
+  .msg-row.them { align-self: flex-start; align-items: flex-start; }
+  .msg-row.me { align-self: flex-end; align-items: flex-end; }
+  .msg { position: relative; max-width: 100%; padding: 10px 12px 8px; border-radius: 16px; background: var(--msg-them-bg); display: flex; flex-direction: column; font-size: 17px; line-height: 1.45; }
+  .msg.them { background: var(--msg-them-bg); color: var(--text); }
+  .msg.them.tail { border-bottom-left-radius: 6px; }
+  .msg.me.tail { border-bottom-right-radius: 6px; }
+  .msg.me { background: var(--msg-me-bg); color: var(--on-accent); }
+  .msg .body { font-size: 17px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+  .msg-revealed { animation: revealIn 160ms ease-out both; }
+  @keyframes revealIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+  .msg-media-wrap { padding: 6px 6px 8px; gap: 4px; }
+  .msg-media { border-radius: 12px; overflow: hidden; }
+  .demo-photo {
+    width: 228px; max-width: 100%; height: 148px; border-radius: 12px; position: relative; display: grid; place-items: center;
+    background:
+      radial-gradient(circle at 68% 32%, rgba(94, 234, 212, 0.2), transparent 32%),
+      repeating-linear-gradient(34deg, rgba(233, 244, 242, 0.14) 0 1px, transparent 1px 19px),
+      repeating-linear-gradient(-38deg, rgba(233, 244, 242, 0.09) 0 1px, transparent 1px 27px),
+      linear-gradient(135deg, #17434d, #0d2733);
+  }
+  .demo-photo::before { content: ""; position: absolute; inset: 12px; border: 1px dashed rgba(233, 244, 242, 0.25); border-radius: 9px; }
+  .demo-photo::after { content: ""; width: 20px; height: 20px; border-radius: 50% 50% 50% 0; background: var(--accent); transform: rotate(-45deg); box-shadow: 0 0 0 5px rgba(94, 234, 212, 0.22), 0 8px 16px rgba(0, 0, 0, 0.3); }
+  .msg-caption { padding: 2px 6px 2px; font-size: 14px !important; }
+  .msg-meta { display: flex; align-items: center; gap: 4px; justify-content: flex-end; max-width: 100%; margin-top: 4px; font-size: 11px; line-height: 1.2; color: var(--text-muted); }
+  .msg-row.them .msg-meta { justify-content: flex-start; }
+  .msg-time { flex: 0 0 auto; white-space: nowrap; }
+  .msg-status { display: inline-flex; align-items: center; gap: 3px; color: var(--text-muted); }
+  .msg-status .st { width: 13px; height: 13px; }
+  .msg-status.failed { color: var(--danger-ink); font-weight: 650; }
+  .msg-retry { align-self: flex-end; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; margin-top: 3px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: transparent; color: var(--text); font-size: 12px; font-weight: 650; cursor: pointer; }
+  .msg-retry:active { background: var(--surface-2); }
+
+  /* The unified envelope */
+  .msg-envelope {
+    display: flex; align-items: center; gap: 10px;
+    width: fit-content; min-width: 196px; max-width: 100%; min-height: 58px;
+    padding: 10px 14px 10px 12px;
+    border: 1px dashed var(--env-border); border-radius: 16px;
+    background: var(--env-bg); color: var(--text);
+    text-align: left; cursor: pointer; touch-action: manipulation;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+  @media (hover: hover) {
+    .msg-envelope:hover { border-color: var(--accent-border-strong); }
+  }
+  .msg-envelope:active { background: var(--env-bg-press); }
+  .msg-envelope:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .msg-envelope.is-busy { cursor: progress; background: var(--env-bg-press); }
+  .msg-envelope.is-error { border-color: var(--warn-border); background: color-mix(in srgb, var(--warn-dim) 70%, var(--env-bg)); }
+  .msg-envelope.is-error .env-icon { background: var(--warn-dim); border-color: var(--warn-border); color: var(--warn-ink); }
+  .msg-envelope.is-error .env-title { color: var(--warn-ink); }
+  .msg-envelope.compact { min-width: 0; width: 100%; min-height: 48px; padding: 8px 11px 8px 9px; gap: 8px; border-radius: 12px; }
+  .msg-envelope.compact .env-icon { width: 27px; height: 27px; border-radius: 8px; }
+  .msg-envelope.compact .env-icon .ic { width: 17px; height: 17px; }
+  .msg-envelope.compact .env-title { font-size: 13px; }
+  .msg-envelope.compact .env-hint { font-size: 11.5px; }
+  .msg-envelope.static { cursor: default; }
+  .env-icon { flex: none; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-dim); border: 1px solid var(--accent-border); color: var(--accent-ink); }
+  .env-icon .ic { width: 20px; height: 20px; stroke-width: 1.75; }
+  .env-text { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+  .env-title { font-size: 14px; font-weight: 650; line-height: 1.25; letter-spacing: -0.005em; }
+  .env-hint { font-size: 12.5px; font-weight: 450; line-height: 1.32; color: var(--text-muted); }
+  .spinner { width: 17px; height: 17px; border-radius: 50%; border: 2px solid var(--accent-border); border-top-color: var(--accent-ink); animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Composer */
+  .composer-dock { flex: none; padding: 8px 12px 16px; border-top: 1px solid var(--line); background: var(--bg); display: flex; flex-direction: column; gap: 8px; }
+  .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+  .composer-pill { flex: 1; min-width: 0; min-height: 44px; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--input-bg); display: flex; align-items: center; padding: 0 14px; }
+  .composer-input { width: 100%; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; line-height: 1.35; resize: none; padding: 11px 0; max-height: 96px; }
+  .composer-input::placeholder { color: var(--text-faint); }
+  .send-btn { width: 44px; height: 44px; min-width: 44px; flex: none; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; cursor: pointer; }
+  .send-btn:active { filter: brightness(0.94); }
+
+  /* Chats list */
+  .chats-body { overflow-y: auto; }
+  .chats-scroll { padding: 12px 10px; }
+  .convo-row { width: 100%; display: flex; align-items: center; gap: 11px; min-height: 68px; padding: 10px; border: 0; border-radius: 14px; background: transparent; text-align: left; color: var(--text); cursor: pointer; }
+  .convo-row:hover { background: var(--surface); }
+  .convo-row:active { background: var(--surface-2); }
+  .convo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .convo-name { font-size: 15px; font-weight: 650; line-height: 1.25; }
+  .convo-preview { font-size: 12.5px; color: var(--text-muted); line-height: 1.3; }
+  .convo-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
+
+  /* Settings */
+  .settings-scroll { overflow-y: auto; overscroll-behavior: contain; padding: 10px 14px 16px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; }
+  .settings-account { margin: 0; }
+  .settings-account-main { width: 100%; display: flex; align-items: center; gap: 11px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; min-height: 60px; }
+  .settings-account-main:active { background: var(--surface-2); }
+  .settings-account-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .settings-account-name { font-size: 15.5px; font-weight: 650; }
+  .tier-badge { display: inline-flex; width: fit-content; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-muted); font-size: 10.5px; font-weight: 600; }
+  .settings-section { margin: 0; }
+  .settings-group-head { margin: 0 0 5px 8px; font-size: 11px; font-weight: 650; color: var(--text-muted); letter-spacing: 0.02em; }
+  .settings-card { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); overflow: hidden; }
+  .settings-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 10px 14px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+  .settings-row:last-child { border-bottom: 0; }
+  .settings-row:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
+  .settings-row:active { background: var(--surface-2); }
+  .settings-row > span:first-child { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.3; }
+  .settings-value { flex: 0 0 auto; color: var(--text-muted); font-size: 14px; text-align: right; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-chevron { flex: none; color: var(--accent-ink); font-size: 20px; line-height: 1; }
+  .settings-row.switch-row { gap: 14px; }
+  .switch { flex: none; position: relative; width: 44px; height: 26px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface-2); transition: background-color 180ms ease, border-color 180ms ease; display: inline-block; }
+  .switch.on { border-color: var(--accent-ink); background: var(--accent); }
+  .switch-knob { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--text); transition: transform 180ms ease, background-color 180ms ease; }
+  .switch.on .switch-knob { transform: translateX(18px); background: var(--on-accent); }
+  .settings-hint { margin: -3px 4px 0; color: var(--text-muted); font-size: 11.5px; line-height: 1.55; }
+
+  /* Tabbar */
+  .tabbar { position: relative; flex: none; display: flex; align-items: center; justify-content: space-around; gap: 6px; min-height: 64px; padding: 6px 18px 8px; border-top: 1px solid var(--tabbar-glass-border); background: var(--tabbar-glass-bg); backdrop-filter: blur(16px); }
+  .tabbar-item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 92px; min-height: 48px; border: 0; border-radius: 12px; background: transparent; color: var(--text-muted); font-size: 10.5px; font-weight: 600; cursor: pointer; }
+  .tabbar-item.selected { background: var(--tabbar-selected-bg); color: var(--text); }
+  .tabbar-item .ic { width: 22px; height: 22px; }
+  .tabbar-item:hover { color: var(--text); }
+
+  /* Requests */
+  .req-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 22px; display: flex; flex-direction: column; gap: 12px; }
+  .req-card { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .row-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .row-main { flex: 1; min-width: 0; }
+  .row-name { font-size: 14px; font-weight: 650; line-height: 1.3; }
+  .row-sub { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
+  .tiny { font-size: 10.5px; color: var(--text-faint); flex: none; }
+  .req-quote { border-radius: 10px; background: var(--surface-2); padding: 10px 11px; font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+  .req-quote.envelope-slot { background: transparent; padding: 0; }
+  .req-quote.filtered { color: var(--text-muted); font-size: 12px; }
+  .badge { display: inline-flex; align-items: center; width: fit-content; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 650; border: 1px solid var(--line); color: var(--text-muted); }
+  .badge.warn { border-color: var(--warn-border); background: var(--warn-dim); color: var(--warn-ink); }
+  .req-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 11px; border: 1px solid transparent; font-size: 12.5px; font-weight: 650; cursor: pointer; text-align: center; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; flex: 1 1 88px; }
+  .btn.secondary { background: transparent; border-color: var(--line-strong); color: var(--text); flex: 1 1 88px; }
+  .btn.danger { background: transparent; border-color: var(--danger-border); color: var(--danger-ink); flex: 1 1 88px; }
+  .btn.ghost { background: transparent; color: var(--text-muted); border-color: transparent; min-height: 44px; padding: 0 8px; }
+  .btn:active { filter: brightness(0.95); }
+  .unread-badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); display: inline-flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 700; }
+
+  /* State gallery */
+  .state-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 12px; margin-top: 14px; }
+  .state-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 13px; display: flex; flex-direction: column; gap: 9px; }
+  .state-label { font-size: 11px; font-weight: 650; color: var(--text-muted); letter-spacing: 0.03em; }
+  .state-card .msg-envelope, .state-card .msg { align-self: flex-start; max-width: 100%; }
+  .state-card .msg-row { max-width: 100%; }
+  .unavailable-card { display: flex; align-items: center; gap: 9px; min-height: 48px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; color: var(--text-muted); font-size: 13px; background: var(--surface-2); }
+  .unavailable-card .ic { color: var(--text-faint); flex: none; }
+
+  /* Copy table */
+  .copy-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; line-height: 1.6; }
+  .copy-table th, .copy-table td { border-bottom: 1px solid var(--line); padding: 9px 10px; text-align: left; vertical-align: top; }
+  .copy-table th { color: var(--text-muted); font-size: 11px; font-weight: 650; }
+  .copy-table td:first-child { color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; white-space: nowrap; }
+  .copy-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); padding: 0 10px 4px; margin-top: 12px; }
+  .copy-wrap .copy-table { margin-top: 0; }
+
+  .decide-list { margin: 12px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 10px; }
+  .decide-list li { border: 1px solid var(--line); border-radius: 13px; background: var(--surface); padding: 11px 12px; font-size: 12px; color: var(--text-body); line-height: 1.65; }
+  .decide-list strong { color: var(--text); display: block; margin-bottom: 2px; font-size: 12.5px; }
+  .footnote { margin-top: 26px; color: var(--text-faint); font-size: 11px; line-height: 1.7; text-align: center; }
+
+  /* Reduced motion: no slide/fade, no rotating spinner, no switch knob motion. */
+  [data-motion="reduced"] *, [data-motion="reduced"] *::before, [data-motion="reduced"] *::after {
+    transition-duration: 0.001ms !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  [data-motion="reduced"] .msg-revealed { animation: none !important; }
+  [data-motion="reduced"] .spinner { animation: none !important; opacity: 0.85; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+  }
+
+  @media (max-width: 520px) {
+    .toolbar { padding: 10px 14px; }
+    main { padding: 0 14px 60px; }
+    .phone { border-radius: 36px; padding: 6px; }
+    .screen { height: 760px; border-radius: 30px; }
+  }
+</style>
+</head>
+<body>
+<div class="sr-only" id="live" role="status" aria-live="polite"></div>
+
+<header class="toolbar">
+  <div class="toolbar-title">Keel · <span class="zh">自动解密消息 / 延迟解密信封</span><span class="en">Auto-decrypt off / Sealed messages</span> <span>HiFi · 2026-12-25 · 定稿 2026-12-26</span></div>
+  <div class="toolbar-spacer"></div>
+  <span class="seg-label">Theme</span>
+  <div class="seg" role="group" aria-label="Theme">
+    <button type="button" data-set-theme="dark" aria-pressed="true">Dark</button>
+    <button type="button" data-set-theme="light" aria-pressed="false">Light</button>
+  </div>
+  <span class="seg-label">Lang</span>
+  <div class="seg" role="group" aria-label="Language">
+    <button type="button" data-set-lang="zh" aria-pressed="true">中文</button>
+    <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+  </div>
+  <span class="seg-label">Motion</span>
+  <div class="seg" role="group" aria-label="Motion">
+    <button type="button" data-set-motion="normal" aria-pressed="true">Normal</button>
+    <button type="button" data-set-motion="reduced" aria-pressed="false">Reduced</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero" style="margin-top:0">
+    <div class="hero-kicker">Design final (2026-12-26) · 7 user decisions · No production code changed</div>
+    <h1>
+      <span class="zh">自动解密消息开关 + 延迟解密信封</span>
+      <span class="en">Auto-decrypt switch + sealed message envelopes</span>
+    </h1>
+    <p>
+      <span class="zh">一个开关、一条规则：<strong>内存有明文 → 明文；否则 → 统一加密信封</strong>。不持久化“已展开”，锁屏、退出、重启即回信封。本页是可交互高保真原型；完整定稿评审、生命周期、模块边界与拍板结论见同目录 <code>delayed-decrypt-review-20261225.md</code>。</span>
+      <span class="en">One switch, one rule: <strong>plaintext in memory → show it; otherwise → the unified sealed envelope</strong>. No persisted “opened” state; lock, sign-out or restart returns everything to envelopes. This page is the interactive hi-fi prototype; see <code>delayed-decrypt-review-20261225.md</code> for the final review, lifecycle, module boundaries and decisions.</span>
+    </p>
+    <div class="hero-meta">
+      <span class="meta-chip accent"><strong class="zh">产品默认：开启</strong><strong class="en">Product default: ON</strong></span>
+      <span class="meta-chip"><span class="zh">原型初始为关闭以展示信封</span><span class="en">Prototype starts OFF to show envelopes</span></span>
+      <span class="meta-chip"><span class="zh">不写 DB · 无明文列 · 无持久化标记</span><span class="en">No DB writes · no plaintext column · no persisted marks</span></span>
+      <span class="meta-chip"><span class="zh">已拍板：真正延迟解密在内核边界实现（见评审 §6）</span><span class="en">Decided: true deferred decrypt at the kernel boundary (review §6)</span></span>
+    </div>
+    <div class="rule-strip">
+      <div class="rule-chip">
+        <strong><span class="zh">① 开关开启 = 保持现状</span><span class="en">① Switch ON = today’s behavior</span></strong>
+        <span><span class="zh">历史与新消息自动明文；现有收发、媒体、复制、已读/未读、通知都不变。</span><span class="en">History and new messages show plaintext; sending, media, Copy, read state and notifications stay unchanged.</span></span>
+      </div>
+      <div class="rule-chip">
+        <strong><span class="zh">② 开关关闭 = 统一信封</span><span class="en">② Switch OFF = unified envelopes</span></strong>
+        <span><span class="zh">收到的、历史里的、自己此前发的都可先显示同一张信封；点按才显示，之后进内存缓存。</span><span class="en">Incoming, historical and previously sent messages all use the same envelope; tap to reveal into the in-memory cache.</span></span>
+      </div>
+      <div class="rule-chip">
+        <strong><span class="zh">③ 离开会话不清，锁定/重启清</span><span class="en">③ Leaving keeps it; lock/restart clears it</span></strong>
+        <span><span class="zh">下次进入仍在内存 → 明文；Lock now、自动锁定、退出、重启 → 全部回信封。</span><span class="en">Re-entry while cached stays plaintext; Lock now, auto-lock, sign-out or restart returns all to envelopes.</span></span>
+      </div>
+    </div>
+
+    <div class="demo-bar" aria-label="Prototype controls">
+      <div class="demo-copy">
+        <strong><span class="zh">原型控制</span><span class="en">Prototype controls</span></strong>
+        <span><span class="zh">开关与设置手机会同步；点按下方信封即可展开。也可返回列表再进入验证内存保留。</span><span class="en">The toggle syncs with the Settings phone. Tap any envelope to reveal; go back to Chats and re-enter to see memory retention.</span></span>
+      </div>
+      <button type="button" class="demo-toggle" id="demoAutoDecrypt" role="switch" aria-checked="false">
+        <span class="zh">自动解密消息</span><span class="en">Auto-decrypt messages</span>
+        <span class="switch" aria-hidden="true"><span class="switch-knob"></span></span>
+      </button>
+      <button type="button" class="demo-btn" id="demoClear">
+        <span class="zh">锁定 / 重启（清空内存）</span><span class="en">Lock / restart (clear memory)</span>
+      </button>
+      <span class="meta-chip" id="cacheStatus">内存缓存：1 条</span>
+    </div>
+  </section>
+
+  <section id="phones">
+    <div class="section-head">
+      <span class="sec-code">01</span>
+      <h2><span class="zh">可交互高保真原型</span><span class="en">Interactive hi-fi prototype</span></h2>
+      <p><span class="zh">三台手机分别是：会话（含返回列表）、设置→安全、消息请求。所有手机共用同一份原型状态。</span><span class="en">Three phones: conversation (with back to Chats), Settings → Security, and Message requests. All share one prototype state.</span></p>
+    </div>
+    <div class="phone-grid">
+      <div class="phone-wrap">
+        <div class="phone" aria-label="Conversation prototype">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true">
+              <span>9:41</span>
+              <span class="status-icons">
+                <svg viewBox="0 0 24 24"><path d="M3 17h2v-4H3zm4 0h2V10H7zm4 0h2V6h-2zm4 0h2V3h-2zm4 0h2V8h-2z"/></svg>
+                <svg viewBox="0 0 24 24"><path d="M12 19.5 8.7 16a4.6 4.6 0 0 1 6.6 0zM5.2 12.6a9.4 9.4 0 0 1 13.6 0l-1.7 1.7a7 7 0 0 0-10.2 0zm-3.3-3.3a13.7 13.7 0 0 1 20.2 0l-1.7 1.7a11.3 11.3 0 0 0-16.8 0z"/></svg>
+                <svg viewBox="0 0 24 24"><rect x="3" y="8" width="16" height="9" rx="2"/><rect x="20" y="10.5" width="2" height="4" rx="1"/></svg>
+              </span>
+            </div>
+            <div id="chat-content" class="screen-body"></div>
+          </div>
+        </div>
+        <p class="phone-caption">
+          <strong><span class="zh">① 会话：双向统一信封</span><span class="en">① Chat: one envelope, both directions</span></strong><br>
+          <span class="zh">点按信封 → 短暂“正在解密…” → 原气泡。左上角返回列表再进入：已显示的仍明文；点顶部“锁定 / 重启”：全部回信封。第 5 条失败消息带重试按钮，验证重试仍在信封外。</span>
+          <span class="en">Tap an envelope → brief “Decrypting…” → normal bubble. Back to Chats and re-enter: revealed ones stay plaintext. Top “Lock / restart”: all return to envelopes. The 5th row is a failed send with Retry still outside the envelope.</span>
+        </p>
+      </div>
+
+      <div class="phone-wrap">
+        <div class="phone" aria-label="Settings prototype">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true">
+              <span>9:41</span>
+              <span class="status-icons">
+                <svg viewBox="0 0 24 24"><path d="M3 17h2v-4H3zm4 0h2V10H7zm4 0h2V6h-2zm4 0h2V3h-2zm4 0h2V8h-2z"/></svg>
+                <svg viewBox="0 0 24 24"><path d="M12 19.5 8.7 16a4.6 4.6 0 0 1 6.6 0zM5.2 12.6a9.4 9.4 0 0 1 13.6 0l-1.7 1.7a7 7 0 0 0-10.2 0zm-3.3-3.3a13.7 13.7 0 0 1 20.2 0l-1.7 1.7a11.3 11.3 0 0 0-16.8 0z"/></svg>
+                <svg viewBox="0 0 24 24"><rect x="3" y="8" width="16" height="9" rx="2"/><rect x="20" y="10.5" width="2" height="4" rx="1"/></svg>
+              </span>
+            </div>
+            <div class="appbar">
+              <div class="appbar-title"><h1 data-i18n="settings.title">设置</h1></div>
+            </div>
+            <div class="screen-body settings-scroll" id="settings-scroll">
+              <section class="settings-account" aria-label="Account">
+                <button class="settings-account-main" type="button">
+                  <span class="avatar large" aria-hidden="true" id="settingsAvatar">林</span>
+                  <span class="settings-account-text">
+                    <span class="settings-account-name" data-i18n="settings.accountName">林岚</span>
+                    <span class="tier-badge" data-i18n="settings.tierFree">免费</span>
+                  </span>
+                  <span class="settings-chevron" aria-hidden="true">›</span>
+                </button>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="settings-group-head" data-i18n="settings.groups.membership">会员</h2>
+                <div class="settings-card">
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.rows.membership">会员</span>
+                    <span class="settings-value" data-i18n="settings.tierFree">免费</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="settings-group-head" data-i18n="settings.groups.general">通用</h2>
+                <div class="settings-card">
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.appearance">外观</span>
+                    <span class="settings-value" data-i18n="settings.appearanceValue">跟随系统</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.storage">存储与数据</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.permissions">应用权限</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                </div>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="settings-group-head" data-i18n="settings.groups.security">安全</h2>
+                <div class="settings-card">
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.lockPassword">锁定与密码</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                  <button class="settings-row switch-row" type="button" id="settingsAutoDecrypt" role="switch" aria-checked="false" aria-describedby="autoDecryptHint">
+                    <span data-i18n="settings.autoDecrypt.label">自动解密消息</span>
+                    <span class="switch" aria-hidden="true"><span class="switch-knob"></span></span>
+                  </button>
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.disappearing.title">消失消息</span>
+                    <span class="settings-value" data-i18n="settings.disappearing.off">关闭</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.blocked">黑名单</span>
+                    <span class="settings-value">0</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                </div>
+                <p class="settings-hint" id="autoDecryptHint" data-i18n="settings.autoDecrypt.desc">关闭后，消息会保持加密信封，点按后才显示。已打开的消息在 Keel 锁定或重启前保持可见。</p>
+              </section>
+
+              <section class="settings-section">
+                <h2 class="settings-group-head" data-i18n="settings.groups.help">帮助与法律</h2>
+                <div class="settings-card">
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.support">支持</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.terms">服务条款</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                  <button class="settings-row" type="button">
+                    <span data-i18n="settings.privacy">隐私政策</span>
+                    <span class="settings-chevron" aria-hidden="true">›</span>
+                  </button>
+                </div>
+              </section>
+            </div>
+            <div class="tabbar" aria-label="Primary">
+              <button class="tabbar-item" type="button" id="settingsTabChats">
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-11.1 6.6L4 19.5l1.4-4.5A7.5 7.5 0 1 1 20 11.5z"/></svg>
+                <span data-i18n="tabs.chats">聊天</span>
+              </button>
+              <button class="tabbar-item selected" type="button" aria-current="page">
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4.4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4.4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>
+                <span data-i18n="tabs.settings">设置</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <p class="phone-caption">
+          <strong><span class="zh">② 设置 → 安全：唯一新开关</span><span class="en">② Settings → Security: the one new switch</span></strong><br>
+          <span class="zh">位于“锁定与密码”之下、“消失消息”之上；默认开启；说明常驻在卡片下方。切换与顶部 Demo 开关及会话手机同步；每次切换都清空内存缓存。</span>
+          <span class="en">Sits after Lock &amp; password and before Disappearing messages; default ON; helper copy under the card. It syncs with the top demo toggle and Chat phone; every toggle clears the in-memory cache.</span>
+        </p>
+      </div>
+
+      <div class="phone-wrap">
+        <div class="phone" aria-label="Message requests prototype">
+          <div class="screen">
+            <div class="statusbar" aria-hidden="true">
+              <span>9:41</span>
+              <span class="status-icons">
+                <svg viewBox="0 0 24 24"><path d="M3 17h2v-4H3zm4 0h2V10H7zm4 0h2V6h-2zm4 0h2V3h-2zm4 0h2V8h-2z"/></svg>
+                <svg viewBox="0 0 24 24"><path d="M12 19.5 8.7 16a4.6 4.6 0 0 1 6.6 0zM5.2 12.6a9.4 9.4 0 0 1 13.6 0l-1.7 1.7a7 7 0 0 0-10.2 0zm-3.3-3.3a13.7 13.7 0 0 1 20.2 0l-1.7 1.7a11.3 11.3 0 0 0-16.8 0z"/></svg>
+                <svg viewBox="0 0 24 24"><rect x="3" y="8" width="16" height="9" rx="2"/><rect x="20" y="10.5" width="2" height="4" rx="1"/></svg>
+              </span>
+            </div>
+            <div id="requests-content" class="screen-body"></div>
+          </div>
+        </div>
+        <p class="phone-caption">
+          <strong><span class="zh">③ 消息请求：同一模型的紧凑信封</span><span class="en">③ Message requests: compact envelope, same model</span></strong><br>
+          <span class="zh">关闭时请求卡引用先显示紧凑信封，点按只揭示该条预览；接受/拒绝/拉黑按钮不变。过滤卡仍先显示过滤提示，不能绕过过滤直接显示明文（需内核保留过滤判定）。</span>
+          <span class="en">When off, the request quote is a compact envelope; tapping reveals only that preview. Accept/Reject/Block stay unchanged. Filtered cards still show the filter notice first and never bypass it (the kernel must keep the filter decision).</span>
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section id="states">
+    <div class="section-head">
+      <span class="sec-code">02</span>
+      <h2><span class="zh">信封状态与视觉规格</span><span class="en">Envelope states &amp; visual spec</span></h2>
+      <p><span class="zh">同一张中性封口卡片贯穿收发与各状态；图标全部为内联 SVG，无 emoji。切换顶部 Theme 可检查深浅色对比（标题 13.85:1 / 16.68:1，提示 5.62:1 / 5.70:1）。</span><span class="en">One neutral sealed card serves both directions and all states; inline SVG only, no emoji. Use Theme to check contrast (title 13.85:1 / 16.68:1, hint 5.62:1 / 5.70:1).</span></p>
+    </div>
+    <div class="state-grid">
+      <div class="state-card">
+        <span class="state-label"><span class="zh">未展开（默认）· 双向相同</span><span class="en">Sealed (default) · both directions</span></span>
+        <div class="msg-envelope static" aria-hidden="true">
+          <span class="env-icon"><svg class="ic" viewBox="0 0 24 24"><rect x="3.2" y="5" width="17.6" height="14" rx="3.2"/><path d="M4.4 7.6 12 13.1l7.6-5.5"/><circle cx="12" cy="15" r="2.8" fill="var(--env-bg)"/><path d="M12 14.2v1.7" stroke-width="1.5"/></svg></span>
+          <span class="env-text"><span class="env-title zh">加密消息</span><span class="env-title en">Encrypted message</span><span class="env-hint zh">点按显示</span><span class="env-hint en">Tap to show</span></span>
+        </div>
+        <div class="msg-envelope compact static" aria-hidden="true">
+          <span class="env-icon"><svg class="ic" viewBox="0 0 24 24"><rect x="3.2" y="5" width="17.6" height="14" rx="3.2"/><path d="M4.4 7.6 12 13.1l7.6-5.5"/><circle cx="12" cy="15" r="2.8" fill="var(--env-bg)"/><path d="M12 14.2v1.7" stroke-width="1.5"/></svg></span>
+          <span class="env-text"><span class="env-title zh">加密消息</span><span class="env-title en">Encrypted message</span><span class="env-hint zh">点按显示</span><span class="env-hint en">Tap to show</span></span>
+        </div>
+      </div>
+      <div class="state-card">
+        <span class="state-label"><span class="zh">解密中 · 保持焦点与布局</span><span class="en">Decrypting · focus &amp; layout stay put</span></span>
+        <div class="msg-envelope is-busy static" aria-hidden="true">
+          <span class="env-icon"><span class="spinner"></span></span>
+          <span class="env-text"><span class="env-title zh">加密消息</span><span class="env-title en">Encrypted message</span><span class="env-hint zh">正在解密…</span><span class="env-hint en">Decrypting…</span></span>
+        </div>
+        <p><span class="zh">立即按下反馈；若超过约 120ms 再显示 spinner，避免闪烁。关闭重复触发。</span><span class="en">Pressed feedback is immediate; spinner appears after ~120ms to avoid flicker. Duplicate triggers are blocked.</span></p>
+      </div>
+      <div class="state-card">
+        <span class="state-label"><span class="zh">可重试失败 · 仍是按钮</span><span class="en">Retryable failure · still a button</span></span>
+        <div class="msg-envelope is-error static" aria-hidden="true">
+          <span class="env-icon"><svg class="ic" viewBox="0 0 24 24"><path d="M12 4.2 21 19.5H3z"/><path d="M12 9.5v4.8"/><circle cx="12" cy="16.6" r=".9" fill="currentColor" stroke="none"/></svg></span>
+          <span class="env-text"><span class="env-title zh">无法显示这条消息</span><span class="env-title en">Couldn’t show this message</span><span class="env-hint zh">点按重试</span><span class="env-hint en">Tap to try again</span></span>
+        </div>
+        <p><span class="zh">不显示底层错误码或密文；live region 播报同样文案。</span><span class="en">Never shows raw error codes or ciphertext; the live region announces the same text.</span></p>
+      </div>
+      <div class="state-card">
+        <span class="state-label"><span class="zh">不可用 · 静态无按钮</span><span class="en">Unavailable · static, no button</span></span>
+        <div class="unavailable-card" aria-hidden="true">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></svg>
+          <span class="zh">这条消息已不可用。</span><span class="en">This message is no longer available.</span>
+        </div>
+        <p><span class="zh">消息已过期或删除时的终态；不提供重试。</span><span class="en">Terminal state for expired or deleted messages; no retry.</span></p>
+      </div>
+      <div class="state-card">
+        <span class="state-label"><span class="zh">展开后 · 回到现有气泡</span><span class="en">Revealed · back to existing bubbles</span></span>
+        <div class="msg-row them" aria-hidden="true">
+          <div class="msg them tail"><div class="body zh">这是地址，别转发。</div><div class="body en">Here’s the address — don’t forward it.</div></div>
+        </div>
+        <div class="msg-row me" aria-hidden="true">
+          <div class="msg me tail"><div class="body zh">收到，晚点见。</div><div class="body en">Got it — see you later.</div></div>
+        </div>
+        <p><span class="zh">无“已展开”徽标；长按菜单、Copy、媒体/语音、状态图标全部沿用现有行为。</span><span class="en">No “revealed” badge; long-press menu, Copy, media/voice and status all use existing behavior.</span></p>
+      </div>
+      <div class="state-card">
+        <span class="state-label"><span class="zh">不可解码 / 未知版本</span><span class="en">Undecodable / newer version</span></span>
+        <div class="card" style="padding:12px;background:transparent">
+          <p><span class="zh">占位行继续显示现有系统提示；未知内层类型在揭示后显示现有升级提示。它们没有可展示的用户明文，不套信封。</span><span class="en">Placeholder rows keep the existing system notice; unknown inner kinds show the existing update notice after reveal. Neither has user plaintext to seal, so no envelope.</span></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="decisions">
+    <div class="section-head">
+      <span class="sec-code">03</span>
+      <h2><span class="zh">关键口径与拍板结论</span><span class="en">Key rules &amp; final decisions</span></h2>
+      <p><span class="zh">详细评审、代码依据、模块边界与测试矩阵见 Markdown 文档；这里列出用户 2026-12-26 拍板的最终结论。</span><span class="en">See the Markdown review for full rationale, code references, module boundaries and tests; these are the final decisions approved on 2026-12-26.</span></p>
+    </div>
+    <div class="spec-grid">
+      <div class="spec-card">
+        <h3><span class="num">1</span><span class="zh">内存生命周期</span><span class="en">Memory lifecycle</span></h3>
+        <p><span class="zh"><span class="ok">清空：</span>切换开关、任何锁定（含软锁）、退出登录/失效、删除账号/擦除、杀进程/重载、删会话/拉黑、过期/删除。<span class="ok">保留：</span>离开会话、切 Tab、短暂切后台（未锁）。无额外超时，复用 Auto-lock；LRU 上限 1,000 条。</span><span class="en"><span class="ok">Clear:</span> switch toggle, any lock (including soft lock), sign-out/invalidation, account deletion/wipe, process end/reload, chat delete/block, expiry/delete. <span class="ok">Keep:</span> leaving a chat, tab switch, brief background before auto-lock. No extra timeout; Auto-lock governs; 1,000-entry LRU cap.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="num">2</span><span class="zh">切换开关 = 模式重置</span><span class="en">Toggle = mode reset</span></h3>
+        <p><span class="zh">关闭 → 清空缓存，所有消息立即回退信封（包括当前已显示/自己刚发的）；开启 → 清空缓存，全部明文。不弹确认、不写持久化“已展开”。</span><span class="en">OFF → clear cache, all messages immediately return to envelopes (including what is on screen / just sent). ON → clear cache, all plaintext. No confirm dialog, no persisted “opened” state.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="num">3</span><span class="zh">信封交互</span><span class="en">Envelope interaction</span></h3>
+        <p><span class="zh">点按/Enter/Space 展开；未展开时长按/右键不弹菜单（不出现空 Copy Sheet）；展开后恢复 450ms 长按与仅 Copy 菜单。不提示媒体类型，不自动下载或播放。</span><span class="en">Tap/Enter/Space reveals; while sealed, long-press/context menu does nothing (no dead Copy sheet); after reveal, the existing 450ms long-press Copy-only menu returns. No media-type hint, no auto download or playback.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="num">4</span><span class="zh">真正延迟解密边界</span><span class="en">True deferred-decrypt boundary</span></h3>
+        <p><span class="zh">当前内核 <code>message_list</code> 会解密所有行并下发 <code>text/attachments</code>；仅 UI 遮挡时明文已在前端内存。<strong>已拍板：</strong>关闭时内核返回 <code>sealed</code> 元数据、不下发正文/附件/预览，新增单条 <code>message_reveal</code>（命令 66→67，契约递增）；内核收到帧仍校验并只落盘密文；开启路径保持现状；<code>autoDecryptMessages</code> 本机保存默认 true。</span><span class="en">Today the kernel decrypts every row in <code>message_list</code> and sends <code>text/attachments</code>; UI-only masking leaves plaintext in JS memory. <strong>Decided:</strong> when OFF, return <code>sealed</code> metadata with no text/attachments/previews and add the single <code>message_reveal</code> command (commands 66→67, contract version bump); the kernel still validates frames and stores ciphertext only; ON path stays unchanged; <code>autoDecryptMessages</code> is stored locally, default true.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="num">5</span><span class="zh">请求卡与既有页面</span><span class="en">Requests &amp; other surfaces</span></h3>
+        <p><span class="zh">列表不显示内容、未读/已读、推送、系统提示、举报/拉黑、媒体流程均不变。<strong>已拍板同批纳入：</strong>请求卡使用紧凑信封、点按揭示；内核延迟 <code>preview</code> 并保留本地垃圾过滤判定（返回 <code>filtered</code> 而非明文，过滤卡 <code>Show</code> 后仍为信封）。Outbox 未落盘乐观气泡不套信封。</span><span class="en">List previews, read state, push, system rows, reporting/blocking and media flows stay unchanged. <strong>Decided in the same batch:</strong> request cards use the compact envelope and reveal on tap; the kernel defers <code>preview</code> while keeping the spam-filter decision (return <code>filtered</code>, not plaintext; after <code>Show</code> the filtered card still shows the envelope). Pending Outbox bubbles are not gated.</span></p>
+      </div>
+      <div class="spec-card">
+        <h3><span class="num">6</span><span class="zh">模块与改动面</span><span class="en">Modules &amp; blast radius</span></h3>
+        <p><span class="zh">独立 <code>delayedDecrypt/</code>：<code>plaintextCache</code>、<code>visibility</code>、<code>MessageEnvelope</code>、<code>MessageBodyGate</code>、<code>revealClient</code>、<code>setting</code>、<code>lifecycle</code>。ChatScreen 仅套一层 Gate；媒体/语音/Outbox/列表/菜单不散落条件。</span><span class="en">A standalone <code>delayedDecrypt/</code> module: <code>plaintextCache</code>, <code>visibility</code>, <code>MessageEnvelope</code>, <code>MessageBodyGate</code>, <code>revealClient</code>, <code>setting</code>, <code>lifecycle</code>. ChatScreen gets one Gate layer; media/voice/Outbox/list/menu stay free of scattered branches.</span></p>
+      </div>
+    </div>
+    <ul class="decide-list">
+      <li><strong><span class="zh">拍板 1 · 安全边界</span><span class="en">Decision 1 · security boundary</span></strong><span class="zh"><strong>已拍板：</strong>真正内核延迟解密——<code>sealed</code> 元数据 + 单条 <code>message_reveal</code>（命令 66→67，契约递增）；关闭时不返回正文/附件/预览，内核收到帧仍校验并只落盘密文；开启路径不变；<code>autoDecryptMessages</code> 本机保存默认 true。</span><span class="en"><strong>Decided:</strong> true kernel deferral — <code>sealed</code> metadata + single <code>message_reveal</code> (commands 66→67, contract bump); when OFF no text/attachments/previews are returned; the kernel still validates frames and stores ciphertext only; ON path unchanged; <code>autoDecryptMessages</code> local, default true.</span></li>
+      <li><strong><span class="zh">拍板 2 · 切换行为</span><span class="en">Decision 2 · toggle behavior</span></strong><span class="zh"><strong>已拍板：</strong>每次切换都清空全部内存缓存；关闭即全部回信封。</span><span class="en"><strong>Decided:</strong> every toggle clears the whole in-memory cache; OFF immediately returns everything to envelopes.</span></li>
+      <li><strong><span class="zh">拍板 3 · 生命周期</span><span class="en">Decision 3 · lifecycle</span></strong><span class="zh"><strong>已拍板：</strong>锁定/退出/删号擦除/杀进程重载/删会话拉黑/消息过期清空；离开会话、切 Tab、短暂切后台（未触发 Auto-lock）保留；不新增独立超时；LRU 1,000。</span><span class="en"><strong>Decided:</strong> clear on lock/sign-out/account wipe/kill-reload/chat delete-block/expiry; keep on leaving chat, tab switch and brief background before Auto-lock; no extra timeout; LRU 1,000.</span></li>
+      <li><strong><span class="zh">拍板 4 · 信封细节</span><span class="en">Decision 4 · envelope details</span></strong><span class="zh"><strong>已拍板：</strong>未展开禁止长按菜单、不提示媒体类型、不显示摘要；展开后恢复长按 Copy。</span><span class="en"><strong>Decided:</strong> no long-press menu, no media-type hint and no summary while sealed; long-press Copy returns after reveal.</span></li>
+      <li><strong><span class="zh">拍板 5 · 请求卡范围</span><span class="en">Decision 5 · request card scope</span></strong><span class="zh"><strong>已拍板：</strong>消息请求卡同批纳入延迟揭示（紧凑信封 + 点按揭示）；内核保留 <code>filtered</code> 判定。</span><span class="en"><strong>Decided:</strong> request cards join the same batch (compact envelope + tap to reveal); the kernel keeps the <code>filtered</code> decision.</span></li>
+      <li><strong><span class="zh">拍板 6 · 设置位置与默认</span><span class="en">Decision 6 · setting placement &amp; default</span></strong><span class="zh"><strong>已拍板：</strong>设置 → 安全（锁定与密码与消失消息之间）；默认开启；无确认/教程；读取失败 fail-closed。</span><span class="en"><strong>Decided:</strong> Settings → Security (between Lock &amp; password and Disappearing messages); default ON; no confirm/tutorial; read failure fails closed.</span></li>
+      <li><strong><span class="zh">拍板 7 · 文案定稿</span><span class="en">Decision 7 · final copy</span></strong><span class="zh"><strong>已拍板：</strong>双语按下方文案表定稿（评审 §8）。</span><span class="en"><strong>Decided:</strong> bilingual copy finalized per the table below (review §8).</span></li>
+    </ul>
+  </section>
+
+  <section id="copy">
+    <div class="section-head">
+      <span class="sec-code">04</span>
+      <h2><span class="zh">双语文案表（2026-12-26 定稿）</span><span class="en">Bilingual copy table (final, 2026-12-26)</span></h2>
+      <p><span class="zh">与实际 UI 文案保持一致；英文用弯引号与省略号，中文用全角标点。不写“绝对安全 / 不可破解”等无法证成的表达。用户拍板 7：按本表定稿。</span><span class="en">Matches the actual UI copy; English uses curly apostrophes and ellipsis, Chinese uses full-width punctuation. No unprovable absolute claims. Decision 7: finalized as below.</span></p>
+    </div>
+    <div class="copy-wrap">
+      <table class="copy-table">
+        <thead><tr><th>Key</th><th>English</th><th>简体中文</th></tr></thead>
+        <tbody>
+          <tr><td>settings.autoDecrypt.label</td><td>Auto-decrypt messages</td><td>自动解密消息</td></tr>
+          <tr><td>settings.autoDecrypt.desc</td><td>When off, messages stay sealed until you tap them. Opened messages stay visible until Keel locks or restarts.</td><td>关闭后，消息会保持加密信封，点按后才显示。已打开的消息在 Keel 锁定或重启前保持可见。</td></tr>
+          <tr><td>settings.autoDecrypt.readFailed</td><td>Couldn’t read this setting. Messages stay sealed for now.</td><td>无法读取此设置。消息暂时保持加密信封。</td></tr>
+          <tr><td>settings.autoDecrypt.saveFailed</td><td>Couldn’t save. Try again.</td><td>保存失败，请重试。</td></tr>
+          <tr><td>chat.envelope.title</td><td>Encrypted message</td><td>加密消息</td></tr>
+          <tr><td>chat.envelope.hint</td><td>Tap to show</td><td>点按显示</td></tr>
+          <tr><td>chat.envelope.decrypting</td><td>Decrypting…</td><td>正在解密…</td></tr>
+          <tr><td>chat.envelope.errorTitle</td><td>Couldn’t show this message</td><td>无法显示这条消息</td></tr>
+          <tr><td>chat.envelope.errorHint</td><td>Tap to try again</td><td>点按重试</td></tr>
+          <tr><td>chat.envelope.unavailable</td><td>This message is no longer available.</td><td>这条消息已不可用。</td></tr>
+          <tr><td>chat.envelope.ariaIncoming</td><td>Encrypted incoming message. Tap to show.</td><td>收到的加密消息。点按显示。</td></tr>
+          <tr><td>chat.envelope.ariaOutgoing</td><td>Encrypted outgoing message. Tap to show.</td><td>发出的加密消息。点按显示。</td></tr>
+          <tr><td>chat.envelope.ariaBusy</td><td>Decrypting message</td><td>正在解密消息</td></tr>
+          <tr><td>chat.envelope.shownLive</td><td>Message shown.</td><td>已显示消息。</td></tr>
+          <tr><td>chat.envelope.errorLive</td><td>Couldn’t show this message. Tap to try again.</td><td>无法显示这条消息，点按重试。</td></tr>
+          <tr><td>requests.envelope.aria</td><td>Encrypted message preview. Tap to show.</td><td>加密消息预览。点按显示。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <p class="footnote">
+    <span class="zh">Keel 设计定稿原型 · 2026-12-25（定稿 2026-12-26）· 用户拍板 7 项 · 未改生产代码、未提交</span>
+    <span class="en">Keel finalized design prototype · 2026-12-25 (finalized 2026-12-26) · 7 user decisions · no production code changed or committed</span>
+  </p>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var params = new URLSearchParams(window.location.search);
+  var initialAuto = params.get("auto") === "1";
+  var state = {
+    autoDecrypt: initialAuto,
+    lang: params.get("lang") === "en" ? "en" : "zh",
+    theme: params.get("theme") === "light" ? "light" : "dark",
+    motion: params.get("motion") === "reduced" ? "reduced" : "normal",
+    view: "chat",
+    revealed: new Set(initialAuto ? [] : ["m4"]),
+    busy: new Set(),
+    errors: new Set(),
+    reqBusy: new Set(),
+    reqErrors: new Set(),
+    filterShown: false,
+    epoch: 0
+  };
+
+  var MESSAGES = [
+    { id: "m1", dir: "in", time: "14:02", kind: "text",
+      body: { zh: "明天下午三点在老地方见？我把地址发你。", en: "Still on for 3pm tomorrow? I'll send you the address." } },
+    { id: "m2", dir: "out", time: "14:03", status: "sent", kind: "text",
+      body: { zh: "好，我把合同也带上。", en: "Sure — I'll bring the contract too." } },
+    { id: "m3", dir: "in", time: "14:05", kind: "image",
+      caption: { zh: "这是地址，别转发。", en: "Here's the address — don't forward it." } },
+    { id: "m4", dir: "out", time: "14:06", status: "delivered", kind: "text",
+      body: { zh: "收到，晚点见。", en: "Got it — see you later." } },
+    { id: "m5", dir: "out", time: "14:07", status: "failed", kind: "text",
+      body: { zh: "行，我晚点到。", en: "Okay, I'll be a bit late." } }
+  ];
+
+  var REQUEST_PREVIEW = {
+    zh: "你好！明天方便聊一下合作吗？",
+    en: "Hi — could we talk about the collaboration tomorrow?"
+  };
+
+  var TXT = {
+    zh: {
+      "settings.title": "设置",
+      "settings.accountName": "林岚",
+      "settings.tierFree": "免费",
+      "settings.groups.membership": "会员",
+      "settings.rows.membership": "会员",
+      "settings.groups.general": "通用",
+      "settings.appearance": "外观",
+      "settings.appearanceValue": "跟随系统",
+      "settings.storage": "存储与数据",
+      "settings.permissions": "应用权限",
+      "settings.groups.security": "安全",
+      "settings.lockPassword": "锁定与密码",
+      "settings.autoDecrypt.label": "自动解密消息",
+      "settings.autoDecrypt.desc": "关闭后，消息会保持加密信封，点按后才显示。已打开的消息在 Keel 锁定或重启前保持可见。",
+      "settings.disappearing.title": "消失消息",
+      "settings.disappearing.off": "关闭",
+      "settings.blocked": "黑名单",
+      "settings.groups.help": "帮助与法律",
+      "settings.support": "支持",
+      "settings.terms": "服务条款",
+      "settings.privacy": "隐私政策",
+      "tabs.chats": "聊天",
+      "tabs.settings": "设置",
+      "chat.back": "返回聊天",
+      "chat.more": "更多",
+      "chat.attach": "添加照片",
+      "chat.send": "发送",
+      "chat.input": "消息",
+      "chat.today": "今天",
+      "chat.photoLabel": "合成示例图，非真实照片",
+      "chat.peerName": "林岚",
+      "chat.peerAddr": "KL1Q…9f2a",
+      "chat.chatsTitle": "聊天",
+      "chat.newChat": "新建聊天",
+      "chat.newMessage": "新消息",
+      "chat.convoAria": "林岚，2 条未读",
+      "chat.statusSent": "已发送",
+      "chat.statusDelivered": "已送达",
+      "chat.statusFailed": "未送达",
+      "chat.retry": "重试",
+      "env.title": "加密消息",
+      "env.hint": "点按显示",
+      "env.decrypting": "正在解密…",
+      "env.errorTitle": "无法显示这条消息",
+      "env.errorHint": "点按重试",
+      "env.ariaIn": "收到的加密消息。点按显示。",
+      "env.ariaOut": "发出的加密消息。点按显示。",
+      "env.ariaBusy": "正在解密消息",
+      "env.shownLive": "已显示消息。",
+      "env.errorLive": "无法显示这条消息，点按重试。",
+      "requests.title": "消息请求",
+      "requests.back": "返回聊天",
+      "requests.peerName": "陈默",
+      "requests.peerAddr": "KL1Q…7c41",
+      "requests.time": "2 分钟前",
+      "requests.preview": "你好！明天方便聊一下合作吗？",
+      "requests.accept": "接受",
+      "requests.reject": "拒绝",
+      "requests.block": "拉黑",
+      "requests.envAria": "加密消息预览。点按显示。",
+      "requests.filteredName": "推广账号",
+      "requests.filteredAddr": "KL1Q…4b20",
+      "requests.filteredTime": "昨天",
+      "requests.filteredBadge": "已过滤",
+      "requests.filteredNotice": "可能为垃圾信息，已隐藏内容。",
+      "requests.show": "显示",
+      "requests.hide": "隐藏",
+      "requests.spamPreview": "免费礼品卡领取：bit.ly/demo-claim",
+      "demo.cache": function (n) { return "内存缓存：" + n + " 条"; },
+      "demo.clear": "锁定 / 重启（清空内存）",
+      "demo.clearedLive": "内存已清空，全部消息回到加密信封。"
+    },
+    en: {
+      "settings.title": "Settings",
+      "settings.accountName": "Lin Lan",
+      "settings.tierFree": "Free",
+      "settings.groups.membership": "Membership",
+      "settings.rows.membership": "Membership",
+      "settings.groups.general": "General",
+      "settings.appearance": "Appearance",
+      "settings.appearanceValue": "System",
+      "settings.storage": "Storage & data",
+      "settings.permissions": "App permissions",
+      "settings.groups.security": "Security",
+      "settings.lockPassword": "Lock & password",
+      "settings.autoDecrypt.label": "Auto-decrypt messages",
+      "settings.autoDecrypt.desc": "When off, messages stay sealed until you tap them. Opened messages stay visible until Keel locks or restarts.",
+      "settings.disappearing.title": "Disappearing messages",
+      "settings.disappearing.off": "Off",
+      "settings.blocked": "Blocked accounts",
+      "settings.groups.help": "Help & legal",
+      "settings.support": "Support",
+      "settings.terms": "Terms of Service",
+      "settings.privacy": "Privacy Policy",
+      "tabs.chats": "Chats",
+      "tabs.settings": "Settings",
+      "chat.back": "Back to chats",
+      "chat.more": "More",
+      "chat.attach": "Attach photo",
+      "chat.send": "Send",
+      "chat.input": "Message",
+      "chat.today": "Today",
+      "chat.photoLabel": "Synthetic sample image, not a real photo",
+      "chat.peerName": "Lin Lan",
+      "chat.peerAddr": "KL1Q…9f2a",
+      "chat.chatsTitle": "Chats",
+      "chat.newChat": "New chat",
+      "chat.newMessage": "New message",
+      "chat.convoAria": "Lin Lan, 2 unread",
+      "chat.statusSent": "Sent",
+      "chat.statusDelivered": "Delivered",
+      "chat.statusFailed": "Not delivered",
+      "chat.retry": "Retry",
+      "env.title": "Encrypted message",
+      "env.hint": "Tap to show",
+      "env.decrypting": "Decrypting…",
+      "env.errorTitle": "Couldn’t show this message",
+      "env.errorHint": "Tap to try again",
+      "env.ariaIn": "Encrypted incoming message. Tap to show.",
+      "env.ariaOut": "Encrypted outgoing message. Tap to show.",
+      "env.ariaBusy": "Decrypting message",
+      "env.shownLive": "Message shown.",
+      "env.errorLive": "Couldn’t show this message. Tap to try again.",
+      "requests.title": "Message requests",
+      "requests.back": "Back to chats",
+      "requests.peerName": "Chen Mo",
+      "requests.peerAddr": "KL1Q…7c41",
+      "requests.time": "2m ago",
+      "requests.preview": "Hi — could we talk about the collaboration tomorrow?",
+      "requests.accept": "Accept",
+      "requests.reject": "Reject",
+      "requests.block": "Block",
+      "requests.envAria": "Encrypted message preview. Tap to show.",
+      "requests.filteredName": "Promo account",
+      "requests.filteredAddr": "KL1Q…4b20",
+      "requests.filteredTime": "Yesterday",
+      "requests.filteredBadge": "Filtered",
+      "requests.filteredNotice": "Possible spam. Content hidden.",
+      "requests.show": "Show",
+      "requests.hide": "Hide",
+      "requests.spamPreview": "WIN a $500 gift card now — claim today",
+      "demo.cache": function (n) { return "In memory: " + n; },
+      "demo.clear": "Lock / restart (clear memory)",
+      "demo.clearedLive": "Memory cleared. All messages are sealed again."
+    }
+  };
+
+  var ICONS = {
+    back: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    more: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>',
+    plus: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    send: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6.5 10.5 12 5l5.5 5.5"/></svg>',
+    check: '<svg class="ic st" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17l9-10"/></svg>',
+    doubleCheck: '<svg class="ic st" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 12.5 8 17l8.5-10"/><path d="M9.5 12.5 14 17l7-8.5"/></svg>',
+    failed: '<svg class="ic st" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V13"/><circle cx="12" cy="16.4" r=".9" fill="currentColor" stroke="none"/></svg>',
+    sealed: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="5" width="17.6" height="14" rx="3.2"/><path d="M4.4 7.6 12 13.1l7.6-5.5"/><circle cx="12" cy="15" r="2.8" fill="var(--env-bg)"/><path d="M12 14.2v1.7" stroke-width="1.5"/></svg>',
+    warn: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.2 21 19.5H3z"/><path d="M12 9.5v4.8"/><circle cx="12" cy="16.6" r=".9" fill="currentColor" stroke="none"/></svg>'
+  };
+
+  function t(key) {
+    var table = TXT[state.lang] || TXT.zh;
+    var value = table[key];
+    if (value === undefined) return key;
+    return typeof value === "function" ? value.apply(null, Array.prototype.slice.call(arguments, 1)) : value;
+  }
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function announce(message) {
+    var live = document.getElementById("live");
+    if (!live) return;
+    live.textContent = "";
+    window.setTimeout(function () { live.textContent = message; }, 20);
+  }
+
+  function applyI18n() {
+    document.querySelectorAll("[data-i18n]").forEach(function (el) {
+      var key = el.getAttribute("data-i18n");
+      el.textContent = t(key);
+    });
+    var avatar = document.getElementById("settingsAvatar");
+    if (avatar) avatar.textContent = state.lang === "zh" ? "林" : "L";
+    updateControls();
+  }
+
+  function updateControls() {
+    var btn = document.getElementById("demoAutoDecrypt");
+    if (btn) {
+      btn.setAttribute("aria-checked", state.autoDecrypt ? "true" : "false");
+      var sw = btn.querySelector(".switch");
+      if (sw) sw.classList.toggle("on", state.autoDecrypt);
+    }
+    var settingsBtn = document.getElementById("settingsAutoDecrypt");
+    if (settingsBtn) {
+      settingsBtn.setAttribute("aria-checked", state.autoDecrypt ? "true" : "false");
+      var sw2 = settingsBtn.querySelector(".switch");
+      if (sw2) sw2.classList.toggle("on", state.autoDecrypt);
+    }
+    var status = document.getElementById("cacheStatus");
+    if (status) status.textContent = t("demo.cache", state.revealed.size);
+    var clearBtn = document.getElementById("demoClear");
+    if (clearBtn) clearBtn.textContent = t("demo.clear");
+  }
+
+  function statusHtml(status) {
+    if (status === "sent") {
+      return '<span class="msg-status" role="img" aria-label="' + esc(t("chat.statusSent")) + '">' + ICONS.check + "</span>";
+    }
+    if (status === "delivered") {
+      return '<span class="msg-status" role="img" aria-label="' + esc(t("chat.statusDelivered")) + '">' + ICONS.doubleCheck + "</span>";
+    }
+    return '<span class="msg-status failed" role="img" aria-label="' + esc(t("chat.statusFailed")) + '">' + ICONS.failed + '<span>' + esc(t("chat.statusFailed")) + "</span></span>";
+  }
+
+  function envelopeHtml(opts) {
+    var busy = !!opts.busy;
+    var error = !!opts.error;
+    var compact = !!opts.compact;
+    var title = error ? t("env.errorTitle") : t("env.title");
+    var hint = busy ? t("env.decrypting") : error ? t("env.errorHint") : t("env.hint");
+    var aria = error ? (t("env.errorTitle") + ". " + t("env.errorHint")) : busy ? t("env.ariaBusy") : compact ? t("requests.envAria") : (opts.dir === "out" ? t("env.ariaOut") : t("env.ariaIn"));
+    var icon = busy ? '<span class="spinner"></span>' : error ? ICONS.warn : ICONS.sealed;
+    return '<button type="button" class="msg-envelope' + (busy ? " is-busy" : "") + (error ? " is-error" : "") + (compact ? " compact" : "") +
+      '" data-reveal="' + esc(opts.id) + '"' +
+      (busy ? ' aria-busy="true" aria-disabled="true"' : "") +
+      ' aria-label="' + esc(aria) + '">' +
+      '<span class="env-icon" aria-hidden="true">' + icon + "</span>" +
+      '<span class="env-text" aria-hidden="true"><span class="env-title">' + esc(title) + '</span><span class="env-hint">' + esc(hint) + "</span></span>" +
+      "</button>";
+  }
+
+  function messageRowHtml(m, tval) {
+    var mine = m.dir === "out";
+    var revealed = state.autoDecrypt || state.revealed.has(m.id);
+    var inner;
+    if (revealed) {
+      if (m.kind === "image") {
+        var caption = m.caption ? '<div class="body msg-caption">' + esc(m.caption[state.lang]) + "</div>" : "";
+        inner = '<div class="msg ' + (mine ? "me" : "them") + ' tail msg-revealed msg-media-wrap" tabindex="0" data-msg="' + esc(m.id) + '">' +
+          '<div class="msg-media"><div class="demo-photo" role="img" aria-label="' + esc(t("chat.photoLabel")) + '"></div></div>' +
+          caption + "</div>";
+      } else {
+        inner = '<div class="msg ' + (mine ? "me" : "them") + ' tail msg-revealed" tabindex="0" data-msg="' + esc(m.id) + '"><div class="body">' + esc(m.body[state.lang]) + "</div></div>";
+      }
+    } else if (state.busy.has(m.id)) {
+      inner = envelopeHtml({ id: m.id, dir: m.dir, busy: true });
+    } else if (state.errors.has(m.id)) {
+      inner = envelopeHtml({ id: m.id, dir: m.dir, error: true });
+    } else {
+      inner = envelopeHtml({ id: m.id, dir: m.dir });
+    }
+    var meta = '<div class="msg-meta"><span class="msg-time">' + esc(m.time) + "</span>" + (mine ? statusHtml(m.status) : "") + "</div>";
+    var retry = mine && m.status === "failed"
+      ? '<button type="button" class="msg-retry" aria-label="' + esc(t("chat.retry")) + '">' + esc(t("chat.retry")) + "</button>"
+      : "";
+    return '<div class="msg-row ' + (mine ? "me" : "them") + '" data-row="' + esc(m.id) + '">' + inner + meta + retry + "</div>";
+  }
+
+  function renderChat() {
+    var root = document.getElementById("chat-content");
+    if (!root) return;
+    if (state.view === "chats") {
+      root.innerHTML =
+        '<div class="appbar">' +
+          '<div class="appbar-title"><h1>' + esc(t("chat.chatsTitle")) + "</h1></div>" +
+          '<button type="button" class="icon-btn" aria-label="' + esc(t("chat.newChat")) + '">' + ICONS.plus + "</button>" +
+        "</div>" +
+        '<div class="screen-body chats-body"><div class="chats-scroll">' +
+          '<button type="button" class="convo-row" id="openChat" aria-label="' + esc(t("chat.convoAria")) + '">' +
+            '<span class="avatar" aria-hidden="true">' + (state.lang === "zh" ? "林" : "L") + "</span>" +
+            '<span class="convo-main"><span class="convo-name">' + esc(t("chat.peerName")) + '</span><span class="convo-preview">' + esc(t("chat.newMessage")) + "</span></span>" +
+            '<span class="convo-meta"><span class="tiny">14:07</span><span class="unread-badge">2</span></span>' +
+          "</button>" +
+        "</div></div>" +
+        tabbarHtml("chats");
+      var open = document.getElementById("openChat");
+      if (open) open.addEventListener("click", function () { state.view = "chat"; renderChat(); });
+      var tabChats = root.querySelector("#tabChats");
+      if (tabChats) tabChats.addEventListener("click", function () { state.view = "chats"; renderChat(); });
+      var tabSettings = root.querySelector("#tabSettings");
+      if (tabSettings) tabSettings.addEventListener("click", function () { scrollToPhone("phone-settings"); });
+      return;
+    }
+    var prevScroll = null;
+    var existingScroll = document.getElementById("chat-scroll");
+    if (existingScroll) prevScroll = existingScroll.scrollTop;
+    var rows = MESSAGES.map(function (m) { return messageRowHtml(m, t); }).join("");
+    root.innerHTML =
+      '<div class="appbar">' +
+        '<button type="button" class="icon-btn" id="chatBack" aria-label="' + esc(t("chat.back")) + '">' + ICONS.back + "</button>" +
+        '<span class="avatar small" aria-hidden="true">' + (state.lang === "zh" ? "林" : "L") + "</span>" +
+        '<div class="chat-title"><h4>' + esc(t("chat.peerName")) + "</h4><p>" + esc(t("chat.peerAddr")) + "</p></div>" +
+        '<button type="button" class="icon-btn" aria-label="' + esc(t("chat.more")) + '">' + ICONS.more + "</button>" +
+      "</div>" +
+      '<div class="chat-scroll" id="chat-scroll">' +
+        '<div class="day-chip">' + esc(t("chat.today")) + "</div>" +
+        rows +
+      "</div>" +
+      '<div class="composer-dock"><div class="composer-row">' +
+        '<button type="button" class="icon-btn" aria-label="' + esc(t("chat.attach")) + '">' + ICONS.plus + "</button>" +
+        '<div class="composer-pill"><textarea class="composer-input" rows="1" placeholder="' + esc(t("chat.input")) + '" aria-label="' + esc(t("chat.input")) + '"></textarea></div>' +
+        '<button type="button" class="send-btn" aria-label="' + esc(t("chat.send")) + '">' + ICONS.send + "</button>" +
+      "</div></div>";
+
+    var back = document.getElementById("chatBack");
+    if (back) back.addEventListener("click", function () { state.view = "chats"; renderChat(); });
+    root.querySelectorAll("[data-reveal]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (btn.classList.contains("is-busy")) return;
+        revealMessage(btn.getAttribute("data-reveal"));
+      });
+    });
+    var scroll = document.getElementById("chat-scroll");
+    if (scroll) scroll.scrollTop = prevScroll === null ? scroll.scrollHeight : prevScroll;
+  }
+
+  function tabbarHtml(active) {
+    return '<div class="tabbar" aria-label="Primary">' +
+      '<button class="tabbar-item' + (active === "chats" ? " selected" : "") + '" type="button" id="tabChats"' + (active === "chats" ? ' aria-current="page"' : "") + '>' +
+        '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-11.1 6.6L4 19.5l1.4-4.5A7.5 7.5 0 1 1 20 11.5z"/></svg>' +
+        "<span>" + esc(t("tabs.chats")) + "</span></button>" +
+      '<button class="tabbar-item' + (active === "settings" ? " selected" : "") + '" type="button" id="tabSettings"' + (active === "settings" ? ' aria-current="page"' : "") + '>' +
+        '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4.4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4.4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/></svg>' +
+        "<span>" + esc(t("tabs.settings")) + "</span></button>" +
+      "</div>";
+  }
+
+  function revealMessage(id) {
+    if (state.autoDecrypt || state.revealed.has(id) || state.busy.has(id)) return;
+    state.errors.delete(id);
+    state.busy.add(id);
+    var epoch = state.epoch;
+    renderChat();
+    updateControls();
+    var btn = document.querySelector('[data-reveal="' + id + '"]');
+    if (btn) btn.focus({ preventScroll: true });
+    window.setTimeout(function () {
+      if (epoch !== state.epoch) return;
+      state.busy.delete(id);
+      var exists = MESSAGES.some(function (m) { return m.id === id; });
+      if (!exists) {
+        state.errors.add(id);
+        renderChat();
+        announce(t("env.errorLive"));
+        return;
+      }
+      state.revealed.add(id);
+      renderChat();
+      updateControls();
+      var row = document.querySelector('[data-row="' + id + '"] [data-msg="' + id + '"]');
+      if (row) row.focus({ preventScroll: true });
+      announce(t("env.shownLive"));
+    }, 220);
+  }
+
+  function requestQuoteHtml(id, textKey) {
+    var revealed = state.autoDecrypt || state.revealed.has(id);
+    if (revealed) {
+      return '<div class="req-quote">' + esc(t(textKey)) + "</div>";
+    }
+    if (state.reqBusy.has(id)) {
+      return '<div class="req-quote envelope-slot">' + envelopeHtml({ id: id, dir: "in", busy: true, compact: true }) + "</div>";
+    }
+    if (state.reqErrors.has(id)) {
+      return '<div class="req-quote envelope-slot">' + envelopeHtml({ id: id, dir: "in", error: true, compact: true }) + "</div>";
+    }
+    return '<div class="req-quote envelope-slot">' + envelopeHtml({ id: id, dir: "in", compact: true }) + "</div>";
+  }
+
+  function renderRequests() {
+    var root = document.getElementById("requests-content");
+    if (!root) return;
+    var filterQuote = state.filterShown
+      ? requestQuoteHtml("req-2", "requests.spamPreview")
+      : '<div class="req-quote filtered">' + esc(t("requests.filteredNotice")) + "</div>";
+    var filterActions = state.filterShown
+      ? '<button type="button" class="btn ghost" id="filterToggle">' + esc(t("requests.hide")) + "</button>"
+      : '<button type="button" class="btn secondary" id="filterToggle">' + esc(t("requests.show")) + "</button>";
+    root.innerHTML =
+      '<div class="appbar">' +
+        '<button type="button" class="icon-btn" id="requestsBack" aria-label="' + esc(t("requests.back")) + '">' + ICONS.back + "</button>" +
+        '<div class="appbar-title"><h1>' + esc(t("requests.title")) + "</h1></div>" +
+      "</div>" +
+      '<div class="req-scroll">' +
+        '<div class="req-card">' +
+          '<div class="row-top">' +
+            '<span class="avatar" aria-hidden="true">' + (state.lang === "zh" ? "陈" : "C") + "</span>" +
+            '<div class="row-main"><div class="row-name">' + esc(t("requests.peerName")) + '</div><div class="row-sub mono">' + esc(t("requests.peerAddr")) + "</div></div>" +
+            '<span class="tiny">' + esc(t("requests.time")) + "</span>" +
+          "</div>" +
+          requestQuoteHtml("req-1", "requests.preview") +
+          '<div class="req-actions">' +
+            '<button type="button" class="btn primary">' + esc(t("requests.accept")) + "</button>" +
+            '<button type="button" class="btn danger">' + esc(t("requests.reject")) + "</button>" +
+            '<button type="button" class="btn secondary">' + esc(t("requests.block")) + "</button>" +
+          "</div>" +
+        "</div>" +
+        '<div class="req-card filtered">' +
+          '<div class="row-top">' +
+            '<span class="avatar" aria-hidden="true">' + (state.lang === "zh" ? "广" : "P") + "</span>" +
+            '<div class="row-main"><div class="row-name">' + esc(t("requests.filteredName")) + '</div><div class="row-sub mono">' + esc(t("requests.filteredAddr")) + "</div></div>" +
+            '<span class="tiny">' + esc(t("requests.filteredTime")) + "</span>" +
+          "</div>" +
+          (state.filterShown ? "" : '<span class="badge warn">' + esc(t("requests.filteredBadge")) + "</span>") +
+          filterQuote +
+          '<div class="req-actions">' +
+            '<button type="button" class="btn primary">' + esc(t("requests.accept")) + "</button>" +
+            '<button type="button" class="btn danger">' + esc(t("requests.reject")) + "</button>" +
+            filterActions +
+          "</div>" +
+        "</div>" +
+      "</div>";
+    var back = document.getElementById("requestsBack");
+    if (back) back.addEventListener("click", function () { openChatFromRequests(); });
+    root.querySelectorAll("[data-reveal]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (btn.classList.contains("is-busy")) return;
+        revealRequestPreview(btn.getAttribute("data-reveal"));
+      });
+    });
+    var toggle = document.getElementById("filterToggle");
+    if (toggle) toggle.addEventListener("click", function () {
+      state.filterShown = !state.filterShown;
+      renderRequests();
+    });
+  }
+
+  function revealRequestPreview(id) {
+    if (state.autoDecrypt || state.revealed.has(id) || state.reqBusy.has(id)) return;
+    state.reqErrors.delete(id);
+    state.reqBusy.add(id);
+    var epoch = state.epoch;
+    renderRequests();
+    window.setTimeout(function () {
+      if (epoch !== state.epoch) return;
+      state.reqBusy.delete(id);
+      state.revealed.add(id);
+      renderRequests();
+      updateControls();
+      announce(t("env.shownLive"));
+    }, 220);
+  }
+
+  function openChatFromRequests() {
+    state.view = "chat";
+    renderChat();
+    scrollToPhone("phone-chat");
+  }
+
+  function scrollToPhone(id) {
+    var el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: state.motion === "reduced" ? "auto" : "smooth", block: "start" });
+  }
+
+  function setAutoDecrypt(next) {
+    state.autoDecrypt = !!next;
+    state.epoch++;
+    state.revealed.clear();
+    state.busy.clear();
+    state.errors.clear();
+    state.reqBusy.clear();
+    state.reqErrors.clear();
+    state.filterShown = false;
+    updateControls();
+    renderChat();
+    renderRequests();
+    if (state.autoDecrypt) {
+      announce(state.lang === "zh" ? "自动解密已开启，全部消息显示明文。" : "Auto-decrypt is on. All messages are shown.");
+    } else {
+      announce(state.lang === "zh" ? "自动解密已关闭，全部消息回到加密信封。" : "Auto-decrypt is off. All messages are sealed.");
+    }
+  }
+
+  function clearMemory(reasonLabel) {
+    state.epoch++;
+    state.revealed.clear();
+    state.busy.clear();
+    state.errors.clear();
+    state.reqBusy.clear();
+    state.reqErrors.clear();
+    state.filterShown = false;
+    updateControls();
+    renderChat();
+    renderRequests();
+    if (state.autoDecrypt) {
+      announce(state.lang === "zh" ? "内存已清空；自动解密仍开启，消息继续显示明文。" : "Memory cleared; auto-decrypt is still on, so messages stay visible.");
+    } else {
+      announce(reasonLabel || t("demo.clearedLive"));
+    }
+  }
+
+  function applyTheme(next) {
+    state.theme = next;
+    document.documentElement.setAttribute("data-theme", next);
+    document.querySelectorAll("[data-set-theme]").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-set-theme") === next ? "true" : "false");
+    });
+  }
+
+  function applyLang(next) {
+    state.lang = next;
+    document.documentElement.setAttribute("data-lang", next);
+    document.documentElement.setAttribute("lang", next === "zh" ? "zh-Hans" : "en");
+    document.querySelectorAll("[data-set-lang]").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-set-lang") === next ? "true" : "false");
+    });
+    applyI18n();
+    renderChat();
+    renderRequests();
+  }
+
+  function applyMotion(next) {
+    state.motion = next;
+    document.documentElement.setAttribute("data-motion", next);
+    document.querySelectorAll("[data-set-motion]").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-set-motion") === next ? "true" : "false");
+    });
+  }
+
+  function wire() {
+    document.querySelectorAll("[data-set-theme]").forEach(function (b) {
+      b.addEventListener("click", function () { applyTheme(b.getAttribute("data-set-theme")); });
+    });
+    document.querySelectorAll("[data-set-lang]").forEach(function (b) {
+      b.addEventListener("click", function () { applyLang(b.getAttribute("data-set-lang")); });
+    });
+    document.querySelectorAll("[data-set-motion]").forEach(function (b) {
+      b.addEventListener("click", function () { applyMotion(b.getAttribute("data-set-motion")); });
+    });
+
+    var demo = document.getElementById("demoAutoDecrypt");
+    if (demo) demo.addEventListener("click", function () { setAutoDecrypt(!state.autoDecrypt); });
+    var settingsSwitch = document.getElementById("settingsAutoDecrypt");
+    if (settingsSwitch) settingsSwitch.addEventListener("click", function () { setAutoDecrypt(!state.autoDecrypt); });
+    var clear = document.getElementById("demoClear");
+    if (clear) clear.addEventListener("click", function () { clearMemory(); });
+    var settingsChats = document.getElementById("settingsTabChats");
+    if (settingsChats) settingsChats.addEventListener("click", function () { scrollToPhone("phone-chat"); });
+  }
+
+  // Initial paint
+  wire();
+  applyI18n();
+  applyTheme(state.theme);
+  applyLang(state.lang);
+  applyMotion(state.motion);
+  renderChat();
+  renderRequests();
+})();
+</script>
+</body>
+</html>

@@ -33,7 +33,7 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
     DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest,
     MessageAckResponse, MessageListRequest, MessageListResponse, MessagePeerGetRequest,
-    MessagePeerGetResponse, MessageRetryRequest,
+    MessagePeerGetResponse, MessageRevealRequest, MessageRevealResponse, MessageRetryRequest,
     MessageRetryResponse, MessageSendRequest, MessageSendResponse, NetworkEnableResponse,
     NetworkProbeResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
     ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse,
@@ -2752,9 +2752,11 @@ impl CoreState {
     /// maintenance can consult the cleanup interval.
     pub async fn settings_get(&self) -> Result<Settings, CommandError> {
         let inner = self.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || Ok(inner.settings_store()?.settings_get()))
-            .await
-            .map_err(|_| error::internal())?
+        tauri::async_runtime::spawn_blocking(move || {
+            inner.settings_store()?.settings_get_result()
+        })
+        .await
+        .map_err(|_| error::internal())?
     }
 
     /// Applies a settings patch through the kernel's validating store; an
@@ -3063,6 +3065,16 @@ impl CoreState {
     ) -> Result<MessageListResponse, CommandError> {
         let service = self.inner.messaging()?;
         tauri::async_runtime::spawn_blocking(move || service.message_list(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn message_reveal(
+        &self,
+        request: MessageRevealRequest,
+    ) -> Result<MessageRevealResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.message_reveal(request))
             .await
             .map_err(|_| error::internal())?
     }
@@ -4146,10 +4158,11 @@ impl CoreInner {
         }
     }
 
-    /// Opens the settings file on first use. Missing, unreadable or corrupt
-    /// files fall back to the mobile defaults inside `SettingsStore::open`;
-    /// this never touches the vault or the database. Any open — including a
-    /// lazy one before `init` — re-arms the hard-lock threshold.
+    /// Opens the settings file on first use. A missing file uses the mobile
+    /// defaults; an unreadable/corrupt file stays non-blocking and fails closed
+    /// for auto-decrypt inside `SettingsStore::open`. This never touches the
+    /// vault or the database. Any open — including a lazy one before `init` —
+    /// re-arms the hard-lock threshold.
     fn settings_store(&self) -> Result<Arc<SettingsStore>, CommandError> {
         self.ensure_erase_settled()?;
         self.settings_store_unchecked()
@@ -11176,6 +11189,39 @@ mod tests {
     }
 
     #[test]
+    fn message_reveal_command_forwards_to_kernel_and_enforces_vault_lock() {
+        let (dir, inner, _clock, _events) = imported_core("message-reveal-missing");
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let error = tauri::async_runtime::block_on(state.message_reveal(
+            MessageRevealRequest {
+                address: test_peer_address(0x2A),
+                message_id: "QkJCQkJCQkJCQkJCQkJCQg".to_owned(),
+            },
+        ))
+        .expect_err("no relation returns kernel NOT_FOUND");
+        assert_eq!(error.code, ErrorCode::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("message-reveal-locked");
+        let _address = locked_vault_fixture(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let error = tauri::async_runtime::block_on(state.message_reveal(
+            MessageRevealRequest {
+                address: test_peer_address(0x2A),
+                message_id: "QkJCQkJCQkJCQkJCQkJCQg".to_owned(),
+            },
+        ))
+        .expect_err("locked vault rejects message_reveal");
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn message_peer_get_command_rejects_locked_vault() {
         let dir = temp_dir("message-peer-get-locked");
         let _address = locked_vault_fixture(&dir);
@@ -11773,7 +11819,7 @@ mod tests {
     fn lock_settings(minutes: u32) -> SettingsUpdateRequest {
         SettingsUpdateRequest {
             patch: keel_contracts::settings::SettingsPatch {
-                auto_decrypt: None,
+                auto_decrypt_messages: None,
                 auto_lock_minutes: Some(minutes),
                 message_expiry_secs: None,
                 cache_cleanup_interval: None,
@@ -11827,12 +11873,13 @@ mod tests {
     #[test]
     fn an_unreadable_settings_file_keeps_the_default_tier() {
         let (dir, inner, _clock, events) = imported_core("lock-tier-broken-settings");
-        // A directory at the settings path makes the read fail. The store is
-        // fail-open by design: an unreadable file falls back to the defaults
-        // and `SettingsStore::open` still answers Ok, so the shell must open
-        // it normally, see 60 minutes and keep locking. A real open error
-        // only comes from an unusable data directory — and init itself fails
-        // at `self.session()` before a settings open would ever be reached.
+        // A directory at the settings path makes the read fail. The store does
+        // not block startup: the unreadable file enters the fail-closed
+        // auto-decrypt state (effective false, IPC settings_get INTERNAL) while
+        // keeping the default 60-minute hard-lock tier, so the shell must open
+        // it normally and keep locking. A real open error only comes from an
+        // unusable data directory — and init itself fails at `self.session()`
+        // before a settings open would ever be reached.
         let settings_path = dir.join(SETTINGS_FILE);
         let _ = std::fs::remove_file(&settings_path);
         std::fs::create_dir(&settings_path).unwrap();
@@ -11848,6 +11895,38 @@ mod tests {
             lock(&events.app_locked).as_slice(),
             &[VaultLockReason::Timeout]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_get_reports_internal_for_corrupt_file_and_recovers() {
+        let dir = temp_dir("settings-corrupt-ipc");
+        let path = dir.join(SETTINGS_FILE);
+        let corrupt = br#"{"autoDecryptMessages":true,"autoLockMinutes":null}"#;
+        std::fs::write(&path, corrupt).unwrap();
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let state = CoreState {
+            inner: Arc::new(inner),
+        };
+        let error = tauri::async_runtime::block_on(state.settings_get())
+            .expect_err("corrupt settings must reach IPC as INTERNAL");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+        let recovered = tauri::async_runtime::block_on(state.settings_update(
+            SettingsUpdateRequest {
+                patch: keel_contracts::settings::SettingsPatch {
+                    auto_decrypt_messages: Some(true),
+                    auto_lock_minutes: None,
+                    message_expiry_secs: None,
+                    cache_cleanup_interval: None,
+                },
+            },
+        ))
+        .expect("explicit autoDecryptMessages save recovers");
+        assert!(recovered.auto_decrypt_messages);
+        let settings = tauri::async_runtime::block_on(state.settings_get())
+            .expect("recovered settings");
+        assert!(settings.auto_decrypt_messages);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -13223,7 +13302,7 @@ mod tests {
     fn cache_settings(interval: Option<&str>) -> SettingsUpdateRequest {
         SettingsUpdateRequest {
             patch: keel_contracts::settings::SettingsPatch {
-                auto_decrypt: None,
+                auto_decrypt_messages: None,
                 auto_lock_minutes: None,
                 message_expiry_secs: None,
                 cache_cleanup_interval: interval.map(str::to_owned),
@@ -15264,7 +15343,7 @@ mod tests {
     fn nl2_expiry_settings(secs: Option<u64>) -> SettingsUpdateRequest {
         SettingsUpdateRequest {
             patch: keel_contracts::settings::SettingsPatch {
-                auto_decrypt: None,
+                auto_decrypt_messages: None,
                 auto_lock_minutes: None,
                 message_expiry_secs: Some(secs),
                 cache_cleanup_interval: None,
@@ -19812,6 +19891,18 @@ mod tests {
         );
         let commands = include_str!("commands.rs");
         assert!(commands.contains("pub async fn account_delete_unlock("));
+    }
+
+    #[test]
+    fn message_reveal_is_registered_in_both_handlers() {
+        let lib = include_str!("lib.rs");
+        assert_eq!(
+            lib.matches("commands::message_reveal,").count(),
+            2,
+            "debug and release handlers must both register message_reveal"
+        );
+        let commands = include_str!("commands.rs");
+        assert!(commands.contains("pub async fn message_reveal("));
     }
 
     #[test]

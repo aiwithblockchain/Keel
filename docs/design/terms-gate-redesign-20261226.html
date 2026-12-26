@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 条款更新门禁（TermsGate）重设计 · 高保真</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  :root {
+    --doc-bg: #070c15;
+    --doc-panel: #0d1524;
+    --doc-panel-2: #111c2e;
+    --doc-line: rgba(233, 244, 242, 0.12);
+    --doc-line-strong: rgba(233, 244, 242, 0.22);
+    --doc-text: #e9f4f2;
+    --doc-body: #b7c5d1;
+    --doc-muted: #8b9cab;
+    --doc-faint: #6d7d8c;
+    --doc-accent: #5eead4;
+    --doc-accent-dim: rgba(94, 234, 212, 0.1);
+    --doc-danger: #f87171;
+    --doc-radius: 18px;
+    color-scheme: dark;
+  }
+  html { background: var(--doc-bg); }
+  body {
+    margin: 0;
+    background: var(--doc-bg);
+    color: var(--doc-text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "Helvetica Neue", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--doc-accent); outline-offset: 2px; }
+  a { color: var(--doc-accent); text-underline-offset: 2px; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.92em;
+    color: var(--doc-text);
+  }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+
+  /* ---------- Review document shell ---------- */
+  .doc-shell { max-width: 1200px; margin: 0 auto; padding: 42px 24px 64px; }
+  .doc-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 20px 32px; }
+  .doc-head-copy { max-width: 760px; }
+  .doc-kicker { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--doc-accent); letter-spacing: 0.01em; }
+  .doc-head h1 { margin: 0; font-size: 34px; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em; }
+  .doc-sub { margin: 12px 0 0; font-size: 15.5px; line-height: 1.65; color: var(--doc-body); }
+  .doc-meta { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 6px; }
+  .meta-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 10px; border: 1px solid var(--doc-line); border-radius: 999px;
+    font-size: 12.5px; color: var(--doc-muted); white-space: nowrap; background: var(--doc-panel);
+  }
+  .meta-chip.is-accent { color: var(--doc-accent); border-color: rgba(94, 234, 212, 0.28); background: var(--doc-accent-dim); }
+
+  .toolbar {
+    margin-top: 26px; padding: 14px 18px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px;
+    background: var(--doc-panel); border: 1px solid var(--doc-line); border-radius: 16px;
+  }
+  .control-group { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .control-label { font-size: 12.5px; color: var(--doc-muted); white-space: nowrap; }
+  .seg {
+    display: inline-flex; gap: 2px; padding: 2px;
+    background: #09111d; border: 1px solid var(--doc-line); border-radius: 10px;
+  }
+  .seg button {
+    min-height: 30px; padding: 0 11px; border-radius: 8px;
+    font-size: 13px; font-weight: 500; color: var(--doc-muted); white-space: nowrap;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .seg button:hover { color: var(--doc-text); }
+  .seg button[aria-pressed="true"] { background: rgba(94, 234, 212, 0.13); color: var(--doc-accent); }
+  .toggle-btn {
+    min-height: 34px; padding: 0 12px; border-radius: 10px;
+    border: 1px solid var(--doc-line); background: #09111d;
+    font-size: 13px; font-weight: 500; color: var(--doc-muted); white-space: nowrap;
+  }
+  .toggle-btn[aria-pressed="true"] { border-color: rgba(94, 234, 212, 0.3); color: var(--doc-accent); background: var(--doc-accent-dim); }
+
+  .workspace {
+    margin-top: 24px;
+    display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 28px; align-items: start;
+  }
+  .stage-panel {
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+    padding: 18px 20px 22px;
+    background: #0a121f; border: 1px solid var(--doc-line); border-radius: 24px;
+    overflow: hidden;
+  }
+  .stage-head {
+    width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between;
+    gap: 6px 16px; font-size: 12.5px; color: var(--doc-muted);
+  }
+  .stage-head strong { color: var(--doc-body); font-weight: 500; }
+  .stage-scroll { width: 100%; display: flex; justify-content: center; overflow-x: auto; padding: 4px 0 2px; }
+  .phone {
+    flex: 0 0 auto; padding: 10px; border-radius: 48px;
+    background: #02050a; border: 1px solid rgba(233, 244, 242, 0.16);
+    box-shadow: 0 28px 64px rgba(0, 0, 0, 0.46);
+  }
+  .demo-note {
+    margin: 0; min-height: 21px; max-width: 430px; text-align: center;
+    font-size: 12.5px; line-height: 1.55; color: var(--doc-muted);
+  }
+  .demo-note.is-accent { color: var(--doc-accent); }
+
+  /* ---------- Phone preview: Keel semantic tokens ---------- */
+  .screen {
+    --proto-safe-bottom: 6px;
+    --type: 1;
+    position: relative;
+    width: 390px; height: 844px;
+    border-radius: 38px; overflow: hidden;
+    display: flex; flex-direction: column;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+      "Helvetica Neue", Arial, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 17px; line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  .screen[data-theme="dark"] {
+    --bg: #0b1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --text: #e9f4f2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --accent: #5eead4;
+    --accent-ink: #5eead4;
+    --on-accent: #0b1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --danger-ink: #f87171;
+    --danger-bg-soft: rgba(248, 113, 113, 0.1);
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --focus-ring: #5eead4;
+  }
+  .screen[data-theme="light"] {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --text: #0b1220;
+    --text-body: #1f2a33;
+    --text-muted: #52616b;
+    --text-faint: #5f6e78;
+    --accent: #5eead4;
+    --accent-ink: #0b6e66;
+    --on-accent: #0b1220;
+    --accent-dim: #e3f3f0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --danger-ink: #b42318;
+    --danger-bg-soft: #fdecea;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --focus-ring: #0b6e66;
+  }
+  .statusbar {
+    flex: 0 0 auto; height: 44px; padding: 0 26px;
+    display: flex; align-items: center; justify-content: space-between;
+    color: var(--text); font-size: 15px; font-weight: 600; letter-spacing: 0.01em;
+    user-select: none;
+  }
+  .status-icons { display: flex; align-items: center; gap: 6px; }
+  .status-icons svg { display: block; }
+
+  .terms-page {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column;
+    background: var(--bg);
+  }
+  .terms-top {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+    padding: 12px 20px 0;
+  }
+  .brand-mark {
+    width: 26px; height: 26px; flex: 0 0 auto;
+    border: 2px solid var(--accent-ink); border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--accent-ink); font-size: 15px; font-weight: 700; line-height: 1;
+  }
+  .brand-name { font-size: calc(17px * var(--type)); font-weight: 600; color: var(--text); line-height: 1.2; }
+
+  .terms-main {
+    flex: 1 1 auto; min-height: 0;
+    overflow-y: auto; overscroll-behavior: contain;
+    padding: 20px 20px;
+    display: flex; flex-direction: column;
+    scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+  }
+  .terms-column { width: 100%; max-width: 420px; margin: auto; }
+  .terms-icon {
+    width: 48px; height: 48px; border-radius: 14px;
+    background: var(--accent-dim); border: 1px solid var(--accent-border);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--accent-ink);
+  }
+  .terms-icon svg { display: block; }
+  .terms-title {
+    margin: 20px 0 0;
+    font-size: calc(26px * var(--type)); line-height: 1.2; font-weight: 700;
+    letter-spacing: -0.015em; color: var(--text);
+    text-wrap: balance;
+  }
+  .terms-body {
+    margin: 10px 0 0;
+    font-size: calc(16px * var(--type)); line-height: 1.55;
+    color: var(--text-body);
+    overflow-wrap: break-word;
+  }
+  .terms-version {
+    margin: 24px 0 0; padding: 4px 16px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+  }
+  .terms-version-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; min-height: 48px; padding: 10px 0;
+  }
+  .terms-version-row + .terms-version-row { border-top: 1px solid var(--line); }
+  .terms-version dt {
+    margin: 0; min-width: 0;
+    font-size: calc(13px * var(--type)); font-weight: 500; line-height: 1.4;
+    color: var(--text-muted);
+    overflow-wrap: break-word;
+  }
+  .terms-version dd {
+    margin: 0; flex: 0 0 auto;
+    font-size: calc(18px * var(--type)); font-weight: 700; line-height: 1.2;
+    letter-spacing: -0.01em; color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .terms-version-row.is-current dd { color: var(--accent-ink); }
+
+  .terms-footer {
+    flex: 0 0 auto;
+    padding: 12px 20px calc(20px + var(--proto-safe-bottom));
+    background: var(--bg); border-top: 1px solid var(--line);
+  }
+  .terms-error {
+    display: flex; align-items: flex-start; gap: 8px;
+    margin: 0 0 10px; padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--danger-bg-soft); border: 1px solid var(--danger-border);
+    color: var(--danger-ink);
+    font-size: calc(13.5px * var(--type)); font-weight: 500; line-height: 1.45;
+  }
+  .terms-error svg { flex: 0 0 auto; margin-top: 1px; display: block; }
+  .terms-error[hidden], .terms-spinner[hidden] { display: none !important; }
+  .terms-actions { display: flex; flex-direction: column; gap: 12px; }
+  .terms-primary, .terms-secondary {
+    display: flex; align-items: center; justify-content: center; gap: 9px;
+    width: 100%; padding: 13px 16px; border-radius: 14px;
+    font-family: inherit; text-align: center; line-height: 1.3;
+    transition: filter 120ms ease;
+  }
+  .terms-primary {
+    min-height: 52px; border: 0;
+    background: var(--accent); color: var(--on-accent);
+    font-size: calc(16px * var(--type)); font-weight: 600;
+  }
+  .terms-secondary {
+    min-height: 50px; padding: 12px 16px;
+    background: transparent; border: 1px solid var(--text-faint); color: var(--text);
+    font-size: calc(15.5px * var(--type)); font-weight: 500;
+  }
+  .terms-primary:not(:disabled):active,
+  .terms-secondary:not(:disabled):active { filter: brightness(0.92); }
+  .terms-primary:disabled { opacity: 0.78; cursor: default; }
+  .terms-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+  .terms-primary:focus-visible,
+  .terms-secondary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .terms-spinner {
+    width: 16px; height: 16px; flex: 0 0 auto; border-radius: 50%;
+    border: 2px solid var(--on-accent);
+    border-right-color: transparent; border-bottom-color: transparent;
+    animation: terms-spin 0.8s linear infinite;
+  }
+  @keyframes terms-spin { to { transform: rotate(360deg); } }
+  .screen.is-reduced *, .screen.is-reduced *::before, .screen.is-reduced *::after { transition: none !important; }
+  .screen.is-reduced .terms-spinner { animation: none; opacity: 0.7; }
+  @media (prefers-reduced-motion: reduce) {
+    .screen *, .screen *::before, .screen *::after { transition: none !important; }
+    .terms-spinner { animation: none; opacity: 0.7; }
+  }
+  .home-indicator {
+    position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%);
+    width: 120px; height: 4px; border-radius: 999px;
+    background: var(--text); opacity: 0.32; pointer-events: none;
+  }
+
+  /* ---------- Notes aside ---------- */
+  .notes { display: flex; flex-direction: column; gap: 16px; }
+  .panel {
+    background: var(--doc-panel); border: 1px solid var(--doc-line); border-radius: var(--doc-radius);
+    padding: 18px;
+  }
+  .panel h2 { margin: 0 0 12px; font-size: 15px; line-height: 1.3; font-weight: 600; letter-spacing: -0.005em; }
+  .panel h2 .panel-index { color: var(--doc-faint); font-weight: 500; margin-right: 6px; }
+  .panel p { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--doc-body); }
+  .point-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+  .point-list li { position: relative; padding-left: 16px; font-size: 13.5px; line-height: 1.55; color: var(--doc-body); }
+  .point-list li::before {
+    content: ""; position: absolute; left: 2px; top: 8px;
+    width: 5px; height: 5px; border-radius: 50%; background: var(--doc-accent); opacity: 0.85;
+  }
+  .spec-list { margin: 0; display: flex; flex-direction: column; }
+  .spec-row {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 14px;
+    padding: 8px 0; border-bottom: 1px solid rgba(233, 244, 242, 0.08);
+    font-size: 13px;
+  }
+  .spec-row:first-child { padding-top: 0; }
+  .spec-row:last-child { border-bottom: 0; padding-bottom: 0; }
+  .spec-row dt { color: var(--doc-muted); white-space: nowrap; margin: 0; }
+  .spec-row dd { margin: 0; color: var(--doc-text); text-align: right; line-height: 1.45; }
+  .callout {
+    margin-top: 12px; padding: 10px 12px;
+    border-left: 2px solid var(--doc-accent); border-radius: 0 10px 10px 0;
+    background: rgba(94, 234, 212, 0.06);
+    font-size: 12.5px; line-height: 1.6; color: var(--doc-body);
+  }
+  .callout code { color: var(--doc-accent); font-size: 12px; }
+  .callout strong { color: var(--doc-text); font-weight: 600; }
+
+  /* ---------- Details below ---------- */
+  .details {
+    margin-top: 28px; display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
+  }
+  .panel.full { grid-column: 1 / -1; }
+  .layer-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .layer-row {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+    padding: 9px 0; border-bottom: 1px solid rgba(233, 244, 242, 0.08);
+    font-size: 13.5px; line-height: 1.5;
+  }
+  .layer-row:last-child { border-bottom: 0; padding-bottom: 0; }
+  .layer-row .layer-name { color: var(--doc-text); }
+  .layer-row .layer-role { color: var(--doc-muted); text-align: right; font-size: 12.5px; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    padding: 5px 10px; border: 1px solid var(--doc-line); border-radius: 999px;
+    background: var(--doc-panel-2); color: var(--doc-body); font-size: 12.5px; line-height: 1.4;
+  }
+  .chip.is-accent { color: var(--doc-accent); border-color: rgba(94, 234, 212, 0.26); background: var(--doc-accent-dim); }
+  .table-wrap { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
+  .copy-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.5; }
+  .copy-table th {
+    text-align: left; padding: 0 12px 9px 0; font-size: 12px; font-weight: 600;
+    color: var(--doc-muted); border-bottom: 1px solid var(--doc-line-strong); white-space: nowrap;
+  }
+  .copy-table td { padding: 10px 12px 10px 0; border-bottom: 1px solid rgba(233, 244, 242, 0.08); vertical-align: top; color: var(--doc-body); }
+  .copy-table tr:last-child td { border-bottom: 0; padding-bottom: 2px; }
+  .copy-table td:first-child { white-space: nowrap; }
+  .copy-table code { color: var(--doc-text); font-size: 12px; }
+  .status-tag { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+  .status-tag.keep { color: var(--doc-muted); background: rgba(233, 244, 242, 0.07); }
+  .status-tag.new { color: var(--doc-accent); background: var(--doc-accent-dim); }
+  .status-tag.suggest { color: #e8b86d; background: rgba(232, 184, 109, 0.12); }
+  .table-note { margin: 12px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--doc-muted); }
+  .file-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; line-height: 1.55; color: var(--doc-body); }
+  .file-list li { display: flex; gap: 8px; }
+  .file-list li::before { content: "—"; color: var(--doc-faint); flex: 0 0 auto; }
+  .doc-foot {
+    margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--doc-line);
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px;
+    font-size: 12.5px; color: var(--doc-muted);
+  }
+
+  @media (max-width: 1020px) {
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .notes .panel:first-child { grid-column: 1 / -1; }
+  }
+  @media (max-width: 720px) {
+    .doc-shell { padding: 28px 16px 48px; }
+    .doc-head h1 { font-size: 28px; }
+    .stage-panel { padding: 16px 12px 18px; border-radius: 20px; }
+    .notes { grid-template-columns: minmax(0, 1fr); }
+    .details { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<main class="doc-shell">
+  <header class="doc-head">
+    <div class="doc-head-copy">
+      <p class="doc-kicker">Keel · 设计评审稿</p>
+      <h1>条款更新门禁重设计</h1>
+      <p class="doc-sub">TermsGate · 全屏阻断式确认页。保留既有合规行为与门禁逻辑，把「大标题 + 裸按钮」重建为一份安静、可信、层级清楚的更新通知。</p>
+    </div>
+    <div class="doc-meta" aria-label="文档信息">
+      <span class="meta-chip">2026-12-26</span>
+      <span class="meta-chip is-accent">设计评审 PASS · 实现已落盘</span>
+    </div>
+  </header>
+
+  <section class="toolbar" aria-label="原型预览控制">
+    <div class="control-group">
+      <span class="control-label">主题</span>
+      <div class="seg" role="group" aria-label="主题">
+        <button type="button" data-set-theme="dark" aria-pressed="true">深色 Navy</button>
+        <button type="button" data-set-theme="light" aria-pressed="false">浅色 Light</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="control-label">语言</span>
+      <div class="seg" role="group" aria-label="语言">
+        <button type="button" data-set-lang="zh" aria-pressed="true">中文</button>
+        <button type="button" data-set-lang="en" aria-pressed="false">English</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="control-label">状态</span>
+      <div class="seg" role="group" aria-label="状态">
+        <button type="button" data-set-mode="default" aria-pressed="true">默认</button>
+        <button type="button" data-set-mode="accepting" aria-pressed="false">接受中</button>
+        <button type="button" data-set-mode="error" aria-pressed="false">接受失败</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="control-label">字号</span>
+      <div class="seg" role="group" aria-label="动态字号">
+        <button type="button" data-set-scale="1" aria-pressed="true">100%</button>
+        <button type="button" data-set-scale="1.5" aria-pressed="false">150%</button>
+        <button type="button" data-set-scale="2" aria-pressed="false">200%</button>
+      </div>
+    </div>
+    <div class="control-group">
+      <span class="control-label">动效</span>
+      <button type="button" class="toggle-btn" id="toggle-reduced" aria-pressed="false">减少动效：关</button>
+    </div>
+  </section>
+
+  <div class="workspace">
+    <section class="stage-panel" aria-label="门禁页交互预览">
+      <div class="stage-head">
+        <span><strong>交互预览</strong> · 390 × 844 基线</span>
+        <span>点击预览聚焦 Accept；Tab 验证循环；Esc 被截留</span>
+      </div>
+      <div class="stage-scroll">
+        <div class="phone">
+          <div class="screen" id="screen" data-theme="dark" data-lang="zh">
+            <div class="statusbar" aria-hidden="true">
+              <span>9:41</span>
+              <span class="status-icons">
+                <svg width="17" height="12" viewBox="0 0 17 12" fill="currentColor" aria-hidden="true">
+                  <rect x="0" y="8" width="3" height="4" rx="0.8"/>
+                  <rect x="4.5" y="6" width="3" height="6" rx="0.8"/>
+                  <rect x="9" y="3" width="3" height="9" rx="0.8"/>
+                  <rect x="13.5" y="0" width="3" height="12" rx="0.8"/>
+                </svg>
+                <svg width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                  <path d="M1.5 4.4a9.2 9.2 0 0 1 13 0"/>
+                  <path d="M4.2 7.2a5.5 5.5 0 0 1 7.6 0"/>
+                  <path d="M6.8 9.9a2 2 0 0 1 2.4 0"/>
+                </svg>
+                <svg width="25" height="12" viewBox="0 0 25 12" fill="none" aria-hidden="true">
+                  <rect x="0.7" y="0.7" width="21" height="10.6" rx="3" stroke="currentColor" stroke-width="1.2" opacity="0.65"/>
+                  <rect x="2.4" y="2.4" width="16" height="7.2" rx="1.6" fill="currentColor"/>
+                  <path d="M23.2 4.2v3.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.65"/>
+                </svg>
+              </span>
+            </div>
+
+            <div class="terms-page" id="terms-page" role="dialog" aria-modal="true" aria-labelledby="gate-title" aria-busy="false">
+              <header class="terms-top">
+                <span class="brand-mark" aria-hidden="true">K</span>
+                <span class="brand-name">Keel</span>
+              </header>
+
+              <main class="terms-main">
+                <div class="terms-column">
+                  <div class="terms-hero">
+                    <div class="terms-icon" aria-hidden="true">
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M7 3.5h6.5L18.5 8.5V20a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/>
+                        <path d="M13.5 3.5v5h5"/>
+                        <path d="M9 12.5h6"/>
+                        <path d="M9 16h3.5"/>
+                      </svg>
+                    </div>
+                    <h1 class="terms-title" id="gate-title">条款已更新</h1>
+                    <p class="terms-body" id="gate-body">《服务条款》、《隐私政策》或《社区准则》有变更。接受当前版本后才能继续。</p>
+                  </div>
+
+                  <dl class="terms-version" id="terms-version">
+                    <div class="terms-version-row">
+                      <dt id="ver-accepted-label">已接受版本</dt>
+                      <dd id="ver-accepted-value">1</dd>
+                    </div>
+                    <div class="terms-version-row is-current">
+                      <dt id="ver-current-label">当前版本</dt>
+                      <dd id="ver-current-value">2</dd>
+                    </div>
+                  </dl>
+                </div>
+              </main>
+
+              <footer class="terms-footer">
+                <p class="terms-error" id="terms-error" role="alert" hidden>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"/>
+                    <path d="M12 7.8v5"/>
+                    <circle cx="12" cy="16.4" r="1" fill="currentColor" stroke="none"/>
+                  </svg>
+                  <span id="error-text">无法记录你的接受，请重试。</span>
+                </p>
+                <div class="terms-actions">
+                  <button class="terms-primary" id="btn-accept" type="button" aria-busy="false">
+                    <span class="terms-spinner" id="terms-spinner" aria-hidden="true" hidden></span>
+                    <span id="btn-accept-label">接受并继续</span>
+                  </button>
+                  <button class="terms-secondary" id="btn-export" type="button">导出并删除身份</button>
+                </div>
+              </footer>
+            </div>
+
+            <div class="home-indicator" aria-hidden="true"></div>
+          </div>
+        </div>
+      </div>
+      <p class="demo-note" id="demo-note" role="status" aria-live="polite"></p>
+    </section>
+
+    <aside class="notes" aria-label="设计说明">
+      <section class="panel">
+        <h2>这次改了什么</h2>
+        <ul class="point-list">
+          <li>建立品牌抬头与唯一图标锚点，门禁从「裸表单」变成完整的确认页。</li>
+          <li>把版本信息提成回执式文档卡，用两行 <code>dt/dd</code> 明确「已接受 / 当前」。</li>
+          <li>底部决策区固定，主按钮用 Signal 强调；导出并删除身份降为描边次按钮，仍清晰可发现。</li>
+          <li>错误条与忙碌指示器进入同一决策区；不新增分支、出口或关闭路径。</li>
+        </ul>
+      </section>
+
+      <section class="panel">
+        <h2>规格速览</h2>
+        <dl class="spec-list">
+          <div class="spec-row"><dt>布局</dt><dd>390 基线 / 320 最小 / 420 内栏</dd></div>
+          <div class="spec-row"><dt>字阶</dt><dd>H1 26 · 正文 16 · 版本 18</dd></div>
+          <div class="spec-row"><dt>触控</dt><dd>主 52 · 次 50 · 间距 12</dd></div>
+          <div class="spec-row"><dt>圆角</dt><dd>图标块 14 · 卡片 16 · 按钮 14</dd></div>
+          <div class="spec-row"><dt>决策区</dt><dd>固定底部 + 安全区</dd></div>
+        </dl>
+      </section>
+
+      <section class="panel">
+        <h2>版本口径</h2>
+        <p>按用户要求，<code>TERMS_VERSION</code> 已于 2026-12-26 回退为 <strong>1</strong>：开发阶段不再拦截老测试机，正式发布前再统一升 2 并要求重新接受；本稿不改版本常量。</p>
+        <div class="callout">
+          原型里的「1 → 2」只演示未来门禁的版本差。门禁业务逻辑与两个出口的顺序不变；系统返回键在门禁内被吞掉，焦点陷阱与退出路径保持合规。
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <section class="details" aria-label="设计规格">
+    <section class="panel">
+      <h2><span class="panel-index">01</span>视觉层级</h2>
+      <ul class="layer-list">
+        <li class="layer-row"><span class="layer-name">品牌抬头</span><span class="layer-role">Keel，仅身份，无关闭/返回</span></li>
+        <li class="layer-row"><span class="layer-name">图标块 + H1</span><span class="layer-role">单一 Signal 锚点 + 标题 26/700</span></li>
+        <li class="layer-row"><span class="layer-name">说明正文</span><span class="layer-role">16/1.55 text-body，说明变更与继续条件</span></li>
+        <li class="layer-row"><span class="layer-name">版本文档卡</span><span class="layer-role">回执式两行 dl，当前值 accent-ink</span></li>
+        <li class="layer-row"><span class="layer-name">决策区</span><span class="layer-role">错误条 → 主按钮 → 描边次按钮</span></li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <h2><span class="panel-index">02</span>状态与无障碍</h2>
+      <ul class="point-list">
+        <li>初始焦点 Accept；Tab / Shift+Tab 只在两个按钮间循环；Escape 被截留；不新增返回/关闭入口。</li>
+        <li>忙碌：主按钮「正在接受…」+ 指示器，两个按钮禁用，<code>aria-busy</code>；reduced-motion 下不旋转。</li>
+        <li>失败：按钮上方 <code>role="alert"</code> 错误条；焦点保持 Accept（丢失则显式 refocus），可重试；不出现第三条路径。</li>
+        <li>读屏顺序：标题 → 说明 → 版本文档卡 → 错误（如有）→ 主按钮 → 次按钮。</li>
+      </ul>
+      <div class="chip-row" style="margin-top: 14px;">
+        <span class="chip">深浅色</span>
+        <span class="chip">中英双语</span>
+        <span class="chip">150% / 200% 字号</span>
+        <span class="chip">reduced-motion</span>
+        <span class="chip">安全区</span>
+        <span class="chip is-accent">44 / 48 触控</span>
+      </div>
+    </section>
+
+    <section class="panel full">
+      <h2><span class="panel-index">03</span>双语文案表</h2>
+      <div class="table-wrap">
+        <table class="copy-table">
+          <caption class="sr-only">TermsGate 门禁页双语文案</caption>
+          <thead>
+            <tr>
+              <th scope="col">Key</th>
+              <th scope="col">中文（zh-Hans）</th>
+              <th scope="col">English（en）</th>
+              <th scope="col">状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>terms.title</code></td>
+              <td>条款已更新</td>
+              <td>Updated terms</td>
+              <td><span class="status-tag keep">保留</span></td>
+            </tr>
+            <tr>
+              <td><code>terms.body</code></td>
+              <td>《服务条款》、《隐私政策》或《社区准则》有变更。接受当前版本后才能继续。</td>
+              <td>The Terms of Service, Privacy Policy or Community Guidelines changed. Accept the current version to continue.</td>
+              <td><span class="status-tag keep">保留</span></td>
+            </tr>
+            <tr>
+              <td><code>terms.versionAccepted</code></td>
+              <td>已接受版本</td>
+              <td>Accepted version</td>
+              <td><span class="status-tag new">新增</span></td>
+            </tr>
+            <tr>
+              <td><code>terms.versionCurrent</code></td>
+              <td>当前版本</td>
+              <td>Current version</td>
+              <td><span class="status-tag new">新增</span></td>
+            </tr>
+            <tr>
+              <td><code>terms.accept</code></td>
+              <td>接受并继续</td>
+              <td>Accept and continue</td>
+              <td><span class="status-tag new">已批准</span></td>
+            </tr>
+            <tr>
+              <td><code>terms.accepting</code></td>
+              <td>正在接受…</td>
+              <td>Accepting…</td>
+              <td><span class="status-tag keep">保留</span></td>
+            </tr>
+            <tr>
+              <td><code>terms.acceptFailed</code></td>
+              <td>无法记录你的接受，请重试。</td>
+              <td>Couldn’t record your acceptance. Try again.</td>
+              <td><span class="status-tag keep">保留</span></td>
+            </tr>
+            <tr>
+              <td><code>terms.exportDelete</code></td>
+              <td>导出并删除身份</td>
+              <td>Export and delete identity</td>
+              <td><span class="status-tag keep">保留</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="table-note">说明：<code>terms.accept</code> 的「接受并继续 / Accept and continue」已获用户 2026-12-26 批准，中英文同步；布局与层级不变。</p>
+    </section>
+
+    <section class="panel full">
+      <h2><span class="panel-index">04</span>交付文件与边界</h2>
+      <ul class="file-list">
+        <li>设计规格：<a href="terms-gate-redesign-20261226.md">terms-gate-redesign-20261226.md</a></li>
+        <li>双语文案表：<a href="terms-gate-redesign-copy-20261226.md">terms-gate-redesign-copy-20261226.md</a></li>
+        <li>高保真原型：本文件 <a href="terms-gate-redesign-20261226.html">terms-gate-redesign-20261226.html</a></li>
+        <li>对应实现已按主 PM 放行落盘于 <code>TermsGate.tsx</code>、<code>styles.css</code>、<code>i18n.ts</code>、<code>termsAcceptance.test.ts</code>（未提交）；不改 <code>KeelApp</code>、<code>AccountDeletionPage</code>、<code>TERMS_VERSION</code> 或延迟解密/契约/壳文件。</li>
+      </ul>
+    </section>
+  </section>
+
+  <footer class="doc-foot">
+    <span>Keel · TermsGate 重设计 · 2026-12-26 · Steven</span>
+    <span>设计评审 PASS · 实现已落盘（未提交）</span>
+  </footer>
+</main>
+
+<script>
+(() => {
+  const screen = document.getElementById("screen");
+  const termsPage = document.getElementById("terms-page");
+  const acceptBtn = document.getElementById("btn-accept");
+  const exportBtn = document.getElementById("btn-export");
+  const acceptLabel = document.getElementById("btn-accept-label");
+  const spinner = document.getElementById("terms-spinner");
+  const errorBox = document.getElementById("terms-error");
+  const errorText = document.getElementById("error-text");
+  const demoNote = document.getElementById("demo-note");
+  const reducedBtn = document.getElementById("toggle-reduced");
+
+  const COPY = {
+    zh: {
+      title: "条款已更新",
+      body: "《服务条款》、《隐私政策》或《社区准则》有变更。接受当前版本后才能继续。",
+      acceptedLabel: "已接受版本",
+      currentLabel: "当前版本",
+      accept: "接受并继续",
+      accepting: "正在接受…",
+      error: "无法记录你的接受，请重试。",
+      exportDelete: "导出并删除身份"
+    },
+    en: {
+      title: "Updated terms",
+      body: "The Terms of Service, Privacy Policy or Community Guidelines changed. Accept the current version to continue.",
+      acceptedLabel: "Accepted version",
+      currentLabel: "Current version",
+      accept: "Accept and continue",
+      accepting: "Accepting…",
+      error: "Couldn’t record your acceptance. Try again.",
+      exportDelete: "Export and delete identity"
+    }
+  };
+
+  const DEFAULT_NOTE = "点击预览空白处或 Accept 按钮测试忙碌与成功；导出按钮提示进入既有删除页。切换上方控件可检查主题、语言、状态与字号。";
+  const state = {
+    theme: "dark",
+    lang: "zh",
+    mode: "default",
+    scale: "1",
+    reduced: false,
+    timer: null
+  };
+
+  function setNote(text, accent) {
+    demoNote.textContent = text;
+    demoNote.classList.toggle("is-accent", Boolean(accent));
+  }
+
+  function clearTimer() {
+    if (state.timer !== null) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+  }
+
+  function render() {
+    const c = COPY[state.lang];
+    screen.dataset.theme = state.theme;
+    screen.dataset.lang = state.lang;
+    screen.style.setProperty("--type", state.scale);
+    screen.classList.toggle("is-reduced", state.reduced);
+
+    document.getElementById("gate-title").textContent = c.title;
+    document.getElementById("gate-body").textContent = c.body;
+    document.getElementById("ver-accepted-label").textContent = c.acceptedLabel;
+    document.getElementById("ver-current-label").textContent = c.currentLabel;
+    errorText.textContent = c.error;
+    exportBtn.textContent = c.exportDelete;
+
+    const busy = state.mode === "accepting";
+    acceptLabel.textContent = busy ? c.accepting : c.accept;
+    spinner.hidden = !busy;
+    acceptBtn.disabled = busy;
+    exportBtn.disabled = busy;
+    acceptBtn.setAttribute("aria-busy", busy ? "true" : "false");
+    termsPage.setAttribute("aria-busy", busy ? "true" : "false");
+    errorBox.hidden = state.mode !== "error";
+
+    document.querySelectorAll("[data-set-theme]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.setTheme === state.theme));
+    });
+    document.querySelectorAll("[data-set-lang]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.setLang === state.lang));
+    });
+    document.querySelectorAll("[data-set-mode]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.setMode === state.mode));
+    });
+    document.querySelectorAll("[data-set-scale]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.setScale === state.scale));
+    });
+    reducedBtn.setAttribute("aria-pressed", String(state.reduced));
+    reducedBtn.textContent = state.reduced ? "减少动效：开" : "减少动效：关";
+  }
+
+  document.querySelectorAll("[data-set-theme]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.theme = btn.dataset.setTheme;
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-set-lang]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.lang = btn.dataset.setLang;
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-set-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      clearTimer();
+      state.mode = btn.dataset.setMode;
+      render();
+      if (state.mode === "error") {
+        setNote("演示：接受失败。错误条由 role=\"alert\" 播报，焦点留在 Accept，可重试或导出并删除身份。", true);
+      } else if (state.mode === "accepting") {
+        setNote("演示：正在提交接受。两个按钮均已禁用，主按钮显示 aria-busy 与「正在接受…」。", true);
+      } else {
+        setNote(DEFAULT_NOTE, false);
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-set-scale]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.scale = btn.dataset.setScale;
+      render();
+    });
+  });
+
+  reducedBtn.addEventListener("click", () => {
+    state.reduced = !state.reduced;
+    render();
+  });
+
+  acceptBtn.addEventListener("click", () => {
+    if (state.mode === "accepting") return;
+    clearTimer();
+    state.mode = "accepting";
+    render();
+    setNote("演示：正在提交接受。两个按钮均已禁用；约 1.4 秒后演示成功回到默认态。", true);
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      state.mode = "default";
+      render();
+      setNote("演示：接受成功。真实流程中门禁会卸载并进入应用。", true);
+    }, 1400);
+  });
+
+  exportBtn.addEventListener("click", () => {
+    setNote("演示：将进入现有「导出并删除身份」页面（AccountDeletionPage，本设计不改该页）。", true);
+  });
+
+  // Mirrors the real gate: focus stays inside, Escape is swallowed, Tab cycles.
+  // Clicking the preview background focuses Accept without stealing page focus on load.
+  document.querySelector(".phone").addEventListener("click", (event) => {
+    if (event.target.closest("button")) return;
+    acceptBtn.focus({ preventScroll: true });
+  });
+
+  termsPage.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const focusables = Array.from(termsPage.querySelectorAll("button:not([disabled])"));
+    if (focusables.length === 0) return;
+    const index = focusables.indexOf(document.activeElement);
+    event.preventDefault();
+    const next = event.shiftKey
+      ? (index <= 0 ? focusables.length - 1 : index - 1)
+      : (index === -1 || index === focusables.length - 1 ? 0 : index + 1);
+    focusables[next].focus();
+  });
+
+  render();
+  setNote(DEFAULT_NOTE, false);
+})();
+</script>
+</body>
+</html>

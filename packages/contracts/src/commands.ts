@@ -44,6 +44,7 @@ export const COMMANDS = {
 
   conversationList: "conversation_list",
   messageList: "message_list",
+  messageReveal: "message_reveal",
   messagePeerGet: "message_peer_get",
   messageSend: "message_send",
   messageRetry: "message_retry",

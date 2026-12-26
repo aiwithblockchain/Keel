@@ -463,9 +463,10 @@ test("base primary/secondary targets are 44/48 without lowering stage 1 rules", 
 });
 
 test("skeleton and refresh dot stop animating under reduced motion", () => {
-  const reduced = styles.slice(
-    styles.lastIndexOf("@media (prefers-reduced-motion: reduce)"),
-  );
+  const reduced =
+    [...styles.matchAll(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\n\}/g)]
+      .map((match) => match[0])
+      .find((block) => block.includes(".skeleton")) ?? "";
   assert.match(
     reduced,
     /\.skeleton,\s*\.refresh-strip \.dot \{\s*animation: none;\s*\}/,

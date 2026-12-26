@@ -14,8 +14,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use keel_contracts::error::{CommandError, ErrorCode};
 use keel_contracts::settings::{
-    CacheCleanupInterval, Settings, SettingsPatch, SettingsUpdateRequest,
-    is_valid_auto_lock_minutes, is_valid_message_expiry_secs,
+    CacheCleanupInterval, DEFAULT_AUTO_DECRYPT_MESSAGES, Settings, SettingsPatch,
+    SettingsUpdateRequest, is_valid_auto_lock_minutes, is_valid_message_expiry_secs,
 };
 use serde::{Deserialize, Serialize};
 
@@ -77,17 +77,30 @@ fn invalid_input() -> CommandError {
     CommandError::new(ErrorCode::InvalidInput)
 }
 
+fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FileState {
-    #[serde(default)]
-    auto_decrypt: bool,
-    #[serde(default)]
-    auto_lock_minutes: Option<u32>,
+    /// Absent = legacy file, default true; explicit `null`/wrong type is an
+    /// invalid field and fails closed.
+    #[serde(default, deserialize_with = "deserialize_some")]
+    auto_decrypt_messages: Option<Option<bool>>,
+    /// Absent = platform default; explicit `null` is an invalid field.
+    #[serde(default, deserialize_with = "deserialize_some")]
+    auto_lock_minutes: Option<Option<u32>>,
+    /// Legal `null` value means disappearing messages are off.
     #[serde(default)]
     message_expiry_secs: Option<u64>,
-    #[serde(default)]
-    cache_cleanup_interval: Option<String>,
+    /// Absent = daily; explicit `null` is an invalid field.
+    #[serde(default, deserialize_with = "deserialize_some")]
+    cache_cleanup_interval: Option<Option<String>>,
     /// Unix milliseconds; internal, never exposed to the UI.
     #[serde(default)]
     cache_cleanup_last_run_at: Option<u64>,
@@ -101,6 +114,10 @@ struct StoreState {
     settings: Settings,
     last_run_at: Option<u64>,
     last_result: Option<CleanupResult>,
+    /// Existing settings file could not be read, decoded or validated. The
+    /// effective settings force auto-decrypt off and writes are refused until
+    /// an `autoDecryptMessages` save succeeds; the file is never auto-rewritten.
+    read_failed: bool,
 }
 
 /// Serialized settings file. Cloneable through `Arc`; all writers go through
@@ -111,9 +128,11 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    /// Opens the store at `path`. The file is created with defaults when it is
-    /// missing, unreadable or unparsable; `platform_default_auto_lock_minutes`
-    /// is only used for those defaults, an existing file always wins.
+    /// Opens the store at `path`. A missing file is created with product
+    /// defaults; an existing file that cannot be read, decoded or validated
+    /// enters the fail-closed state (`read_failed`, auto-decrypt off) without
+    /// blocking startup and without rewriting the file.
+    /// `platform_default_auto_lock_minutes` is only used for a missing file.
     pub fn open(
         path: impl Into<PathBuf>,
         platform_default_auto_lock_minutes: u32,
@@ -129,35 +148,39 @@ impl SettingsStore {
             cleanup_stale_temps(dir);
         }
         let defaults = Settings {
-            auto_decrypt: false,
+            auto_decrypt_messages: DEFAULT_AUTO_DECRYPT_MESSAGES,
             auto_lock_minutes: platform_default_auto_lock_minutes,
             message_expiry_secs: None,
             cache_cleanup_interval: CacheCleanupInterval::Daily,
         };
         let (state, rewrite) = match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<FileState>(&bytes) {
-                Ok(file) => {
-                    let loaded = normalize(file, &defaults);
-                    (
+                Ok(file) => match normalize(file, &defaults) {
+                    Ok(loaded) => (
                         StoreState {
                             settings: loaded.settings,
                             last_run_at: loaded.last_run_at,
                             last_result: loaded.last_result,
+                            read_failed: false,
                         },
-                        loaded.rewrite,
-                    )
-                }
-                Err(_) => (default_state(&defaults), true),
+                        false,
+                    ),
+                    Err(()) => (failed_state(&defaults), false),
+                },
+                Err(_) => (failed_state(&defaults), false),
             },
-            Err(_) => (default_state(&defaults), true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (default_state(&defaults), true)
+            }
+            Err(_) => (failed_state(&defaults), false),
         };
         let store = Self {
             path,
             state: Mutex::new(state),
         };
         if rewrite {
-            // Corrupt or missing settings must not block startup: keep the
-            // defaults in memory and rewrite best-effort.
+            // Only a missing file reaches here; corrupt/failed files stay
+            // untouched so a restart keeps failing closed.
             let _ = store.persist_locked(store.lock());
         }
         Ok(store)
@@ -173,8 +196,29 @@ impl SettingsStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Effective settings for internal kernel reads. In the fail-closed state
+    /// this returns the forced-off auto-decrypt value rather than failing, so
+    /// login, sessions and message reads keep working.
     pub fn settings_get(&self) -> Settings {
         self.lock().settings.clone()
+    }
+
+    /// IPC `settings_get` source: an unreadable/corrupt settings file returns
+    /// `INTERNAL` instead of inventing defaults. UI treats that as auto-decrypt
+    /// off (fail-closed).
+    pub fn settings_get_result(&self) -> Result<Settings, CommandError> {
+        let guard = self.lock();
+        if guard.read_failed {
+            return Err(internal_error());
+        }
+        Ok(guard.settings.clone())
+    }
+
+    /// Whether message content should be decrypted for lists/previews.
+    /// Fail-closed: an unreadable/corrupt settings file reads as `false`.
+    pub fn auto_decrypt_messages_enabled(&self) -> bool {
+        let guard = self.lock();
+        !guard.read_failed && guard.settings.auto_decrypt_messages
     }
 
     pub fn settings_update(
@@ -183,8 +227,14 @@ impl SettingsStore {
     ) -> Result<Settings, CommandError> {
         let patch = request.patch;
         let mut guard = self.lock();
+        if guard.read_failed && patch.auto_decrypt_messages.is_none() {
+            // Only the user retrying an explicit auto-decrypt save may replace a
+            // failed settings file; other updates must not rewrite it.
+            return Err(internal_error());
+        }
         let mut next = guard.clone();
         apply_patch(&mut next.settings, patch)?;
+        next.read_failed = false;
         persist_state(&self.path, &next)?;
         *guard = next.clone();
         Ok(next.settings)
@@ -211,6 +261,10 @@ impl SettingsStore {
         result: CleanupResult,
     ) -> Result<(), CommandError> {
         let mut guard = self.lock();
+        if guard.read_failed {
+            // Never rewrite a corrupt settings file as a side effect of cleanup.
+            return Err(internal_error());
+        }
         let mut next = guard.clone();
         next.last_run_at = Some(at_ms);
         next.last_result = Some(result);
@@ -229,6 +283,18 @@ fn default_state(defaults: &Settings) -> StoreState {
         settings: defaults.clone(),
         last_run_at: None,
         last_result: None,
+        read_failed: false,
+    }
+}
+
+fn failed_state(defaults: &Settings) -> StoreState {
+    let mut settings = defaults.clone();
+    settings.auto_decrypt_messages = false;
+    StoreState {
+        settings,
+        last_run_at: None,
+        last_result: None,
+        read_failed: true,
     }
 }
 
@@ -254,58 +320,50 @@ struct Loaded {
     settings: Settings,
     last_run_at: Option<u64>,
     last_result: Option<CleanupResult>,
-    rewrite: bool,
 }
 
-fn normalize(file: FileState, defaults: &Settings) -> Loaded {
-    let mut rewrite = false;
+/// Validates a decoded file. Missing optional fields take their documented
+/// defaults; present but invalid values (including explicit `null` for
+/// `autoDecryptMessages`) reject the whole file so it fails closed.
+fn normalize(file: FileState, defaults: &Settings) -> Result<Loaded, ()> {
+    let auto_decrypt_messages = match file.auto_decrypt_messages {
+        None => defaults.auto_decrypt_messages,
+        Some(Some(value)) => value,
+        Some(None) => return Err(()),
+    };
     let auto_lock_minutes = match file.auto_lock_minutes {
-        Some(value) if is_valid_auto_lock_minutes(value) => value,
-        Some(_) => {
-            rewrite = true;
-            defaults.auto_lock_minutes
-        }
         None => defaults.auto_lock_minutes,
+        Some(Some(value)) if is_valid_auto_lock_minutes(value) => value,
+        Some(_) => return Err(()),
     };
-    let message_expiry_secs = if is_valid_message_expiry_secs(file.message_expiry_secs) {
-        file.message_expiry_secs
-    } else {
-        rewrite = true;
-        None
-    };
-    let cache_cleanup_interval = match file.cache_cleanup_interval.as_deref() {
+    if !is_valid_message_expiry_secs(file.message_expiry_secs) {
+        return Err(());
+    }
+    let message_expiry_secs = file.message_expiry_secs;
+    let cache_cleanup_interval = match file.cache_cleanup_interval {
         None => CacheCleanupInterval::Daily,
-        Some(raw) => CacheCleanupInterval::parse(raw).unwrap_or_else(|_| {
-            rewrite = true;
-            CacheCleanupInterval::Daily
-        }),
+        Some(Some(raw)) => CacheCleanupInterval::parse(raw.as_str()).map_err(|_| ())?,
+        Some(None) => return Err(()),
     };
     let last_result = match file.cache_cleanup_last_result.as_deref() {
         None => None,
-        Some(raw) => match CleanupResult::parse(raw) {
-            Some(result) => Some(result),
-            None => {
-                rewrite = true;
-                None
-            }
-        },
+        Some(raw) => Some(CleanupResult::parse(raw).ok_or(())?),
     };
-    Loaded {
+    Ok(Loaded {
         settings: Settings {
-            auto_decrypt: file.auto_decrypt,
+            auto_decrypt_messages,
             auto_lock_minutes,
             message_expiry_secs,
             cache_cleanup_interval,
         },
         last_run_at: file.cache_cleanup_last_run_at,
         last_result,
-        rewrite,
-    }
+    })
 }
 
 fn apply_patch(settings: &mut Settings, patch: SettingsPatch) -> Result<(), CommandError> {
-    if let Some(auto_decrypt) = patch.auto_decrypt {
-        settings.auto_decrypt = auto_decrypt;
+    if let Some(auto_decrypt_messages) = patch.auto_decrypt_messages {
+        settings.auto_decrypt_messages = auto_decrypt_messages;
     }
     if let Some(auto_lock_minutes) = patch.auto_lock_minutes {
         if !is_valid_auto_lock_minutes(auto_lock_minutes) {
@@ -328,12 +386,12 @@ fn apply_patch(settings: &mut Settings, patch: SettingsPatch) -> Result<(), Comm
 
 fn persist_state(path: &Path, state: &StoreState) -> Result<(), CommandError> {
     let file_state = FileState {
-        auto_decrypt: state.settings.auto_decrypt,
-        auto_lock_minutes: Some(state.settings.auto_lock_minutes),
+        auto_decrypt_messages: Some(Some(state.settings.auto_decrypt_messages)),
+        auto_lock_minutes: Some(Some(state.settings.auto_lock_minutes)),
         message_expiry_secs: state.settings.message_expiry_secs,
-        cache_cleanup_interval: Some(
+        cache_cleanup_interval: Some(Some(
             interval_wire(state.settings.cache_cleanup_interval).to_owned(),
-        ),
+        )),
         cache_cleanup_last_run_at: state.last_run_at,
         cache_cleanup_last_result: state.last_result.map(|result| result.as_str().to_owned()),
     };
@@ -424,7 +482,7 @@ mod tests {
 
     fn patch() -> SettingsPatch {
         SettingsPatch {
-            auto_decrypt: None,
+            auto_decrypt_messages: None,
             auto_lock_minutes: None,
             message_expiry_secs: None,
             cache_cleanup_interval: None,
@@ -439,13 +497,16 @@ mod tests {
     fn missing_file_is_created_with_defaults_and_reopens() {
         let dir = TestDir::new("defaults");
         let store = SettingsStore::open(dir.file(), 60).expect("open");
-        let settings = store.settings_get();
-        assert!(!settings.auto_decrypt);
+        let settings = store.settings_get_result().expect("readable");
+        assert!(settings.auto_decrypt_messages);
+        assert!(store.auto_decrypt_messages_enabled());
         assert_eq!(settings.auto_lock_minutes, 60);
         assert_eq!(settings.message_expiry_secs, None);
         assert_eq!(settings.cache_cleanup_interval, CacheCleanupInterval::Daily);
 
         let raw = fs::read_to_string(dir.file()).expect("settings file");
+        assert!(raw.contains("\"autoDecryptMessages\": true"));
+        assert!(!raw.contains("\"autoDecrypt\""));
         assert!(raw.contains("\"autoLockMinutes\": 60"));
         assert!(raw.contains("\"cacheCleanupInterval\": \"daily\""));
 
@@ -454,25 +515,43 @@ mod tests {
     }
 
     #[test]
+    fn legacy_auto_decrypt_key_is_ignored_and_missing_new_key_defaults_true() {
+        let dir = TestDir::new("legacy-auto");
+        fs::write(
+            dir.file(),
+            br#"{"autoDecrypt":false,"autoLockMinutes":60,"messageExpirySecs":null}"#,
+        )
+        .expect("legacy file");
+        let store = SettingsStore::open(dir.file(), 60).expect("open");
+        assert!(
+            store.settings_get().auto_decrypt_messages,
+            "old autoDecrypt:false is ignored; missing new key is the default true"
+        );
+        assert!(store.settings_get_result().is_ok());
+        assert!(store.auto_decrypt_messages_enabled());
+    }
+
+    #[test]
     fn update_persists_and_patch_semantics_hold() {
         let dir = TestDir::new("update");
         let store = SettingsStore::open(dir.file(), 60).expect("open");
 
         let mut set = patch();
-        set.auto_decrypt = Some(true);
+        set.auto_decrypt_messages = Some(false);
         set.message_expiry_secs = Some(Some(86_400));
         set.cache_cleanup_interval = Some("weekly".to_owned());
         let updated = update(&store, set).expect("update");
-        assert!(updated.auto_decrypt);
+        assert!(!updated.auto_decrypt_messages);
         assert_eq!(updated.message_expiry_secs, Some(86_400));
         assert_eq!(updated.cache_cleanup_interval, CacheCleanupInterval::Weekly);
+        assert!(!store.auto_decrypt_messages_enabled());
 
         // `null` clears messageExpirySecs; absent leaves it unchanged.
         let mut clear = patch();
         clear.message_expiry_secs = Some(None);
         let cleared = update(&store, clear).expect("clear expiry");
         assert_eq!(cleared.message_expiry_secs, None);
-        assert!(cleared.auto_decrypt);
+        assert!(!cleared.auto_decrypt_messages);
 
         let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
         assert_eq!(reopened.settings_get(), cleared);
@@ -509,23 +588,29 @@ mod tests {
     }
 
     #[test]
-    fn persisted_invalid_expiry_normalizes_to_off_and_rewrites() {
-        let dir = TestDir::new("normalize-expiry");
-        fs::write(
-            dir.file(),
-            br#"{"autoDecrypt":true,"autoLockMinutes":60,"messageExpirySecs":3600}"#,
-        )
-        .expect("legacy invalid expiry");
+    fn persisted_invalid_fields_fail_closed_and_file_is_not_rewritten() {
+        let dir = TestDir::new("invalid-persisted");
+        let original = br#"{"autoDecryptMessages":true,"autoLockMinutes":60,"messageExpirySecs":3600}"#;
+        fs::write(dir.file(), original).expect("invalid expiry");
         let store = SettingsStore::open(dir.file(), 60).expect("open");
-        assert_eq!(store.settings_get().message_expiry_secs, None);
-        let raw = fs::read_to_string(dir.file()).expect("rewritten");
-        assert!(raw.contains("\"messageExpirySecs\": null"));
+        assert!(!store.settings_get().auto_decrypt_messages);
+        assert!(!store.auto_decrypt_messages_enabled());
+        let error = store.settings_get_result().expect_err("fail-closed read");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(fs::read(dir.file()).expect("file"), original, "not rewritten");
+
+        let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
+        assert!(!reopened.auto_decrypt_messages_enabled());
+        assert_eq!(
+            reopened.settings_get_result().unwrap_err().code,
+            ErrorCode::Internal
+        );
 
         for valid in [0u64, 86_400, 259_200, 604_800] {
             fs::write(
                 dir.file(),
                 format!(
-                    r#"{{"autoDecrypt":true,"autoLockMinutes":60,"messageExpirySecs":{valid}}}"#
+                    r#"{{"autoDecryptMessages":true,"autoLockMinutes":60,"messageExpirySecs":{valid}}}"#
                 ),
             )
             .expect("valid expiry");
@@ -535,6 +620,8 @@ mod tests {
                 Some(valid),
                 "persisted {valid} must be preserved, not normalized to null"
             );
+            assert!(store.settings_get().auto_decrypt_messages);
+            assert!(store.settings_get_result().is_ok());
         }
     }
 
@@ -562,30 +649,154 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_file_falls_back_to_defaults_and_is_rewritten() {
+    fn corrupt_file_fails_closed_without_rewriting_and_recovers_on_explicit_save() {
         let dir = TestDir::new("corrupt");
-        fs::write(dir.file(), b"not json").expect("corrupt file");
+        let corrupt = b"not json";
+        fs::write(dir.file(), corrupt).expect("corrupt file");
         let store = SettingsStore::open(dir.file(), 60).expect("open");
         let settings = store.settings_get();
-        assert_eq!(settings.auto_lock_minutes, 60);
-        assert_eq!(settings.cache_cleanup_interval, CacheCleanupInterval::Daily);
+        assert!(!settings.auto_decrypt_messages);
+        assert!(!store.auto_decrypt_messages_enabled());
+        assert_eq!(
+            store.settings_get_result().expect_err("failed read").code,
+            ErrorCode::Internal
+        );
+        assert_eq!(fs::read(dir.file()).expect("file"), corrupt, "not rewritten");
+        assert_eq!(
+            store.settings_get().auto_lock_minutes,
+            60,
+            "non-security defaults remain usable"
+        );
+
+        // Other-field updates are rejected without rewriting or clearing the flag.
+        let mut other = patch();
+        other.auto_lock_minutes = Some(240);
+        assert_eq!(
+            update(&store, other).expect_err("rejected").code,
+            ErrorCode::Internal
+        );
+        assert_eq!(fs::read(dir.file()).expect("file"), corrupt);
+        assert!(!store.auto_decrypt_messages_enabled());
+
+        // Cleanup bookkeeping must not rewrite the corrupt file either.
+        assert_eq!(
+            store
+                .record_cleanup_run(1_000, CleanupResult::Succeeded)
+                .expect_err("cleanup record rejected")
+                .code,
+            ErrorCode::Internal
+        );
+        assert_eq!(fs::read(dir.file()).expect("file"), corrupt);
+
+        // A combined retry patch with an invalid sibling field is rejected as
+        // a whole with INVALID_INPUT and keeps the failed state/file.
+        let mut combined = patch();
+        combined.auto_decrypt_messages = Some(true);
+        combined.auto_lock_minutes = Some(42);
+        assert_eq!(
+            update(&store, combined).expect_err("invalid sibling").code,
+            ErrorCode::InvalidInput
+        );
+        assert_eq!(fs::read(dir.file()).expect("file"), corrupt);
+        assert!(!store.auto_decrypt_messages_enabled());
+        assert!(!store.settings_get().auto_decrypt_messages);
+
+        // Reopen still fails closed (no fail-open after restart).
+        let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
+        assert!(!reopened.auto_decrypt_messages_enabled());
+        assert_eq!(
+            reopened.settings_get_result().unwrap_err().code,
+            ErrorCode::Internal
+        );
+
+        // Explicit autoDecryptMessages save writes a valid file and recovers.
+        let mut recover = patch();
+        recover.auto_decrypt_messages = Some(true);
+        let recovered = update(&store, recover).expect("recover");
+        assert!(recovered.auto_decrypt_messages);
+        assert!(store.auto_decrypt_messages_enabled());
+        assert!(store.settings_get_result().is_ok());
         let raw = fs::read_to_string(dir.file()).expect("rewritten");
         assert!(serde_json::from_str::<serde_json::Value>(&raw).is_ok());
+        assert!(raw.contains("\"autoDecryptMessages\": true"));
+        let restarted = SettingsStore::open(dir.file(), 60).expect("restart");
+        assert!(restarted.settings_get().auto_decrypt_messages);
+        assert!(restarted.settings_get_result().is_ok());
+    }
 
-        // Invalid values inside an otherwise valid document are defaults too.
-        fs::write(
-            dir.file(),
-            br#"{"autoDecrypt":true,"autoLockMinutes":42,"cacheCleanupInterval":"yearly"}"#,
-        )
-        .expect("invalid values");
+    #[test]
+    fn wrong_typed_or_null_auto_decrypt_field_fails_closed() {
+        for (name, raw) in [
+            ("wrong-type", br#"{"autoDecryptMessages":"yes"}"#.as_slice()),
+            ("null", br#"{"autoDecryptMessages":null}"#.as_slice()),
+            (
+                "invalid-other",
+                br#"{"autoDecryptMessages":true,"autoLockMinutes":42,"cacheCleanupInterval":"yearly"}"#
+                    .as_slice(),
+            ),
+        ] {
+            let dir = TestDir::new(name);
+            fs::write(dir.file(), raw).expect("file");
+            let store = SettingsStore::open(dir.file(), 60).expect("open");
+            assert!(!store.auto_decrypt_messages_enabled(), "{name}");
+            assert_eq!(
+                store.settings_get_result().unwrap_err().code,
+                ErrorCode::Internal,
+                "{name}"
+            );
+            assert_eq!(fs::read(dir.file()).expect("file"), raw, "{name}");
+        }
+    }
+
+    #[test]
+    fn sibling_fields_explicit_null_fail_closed_without_rewriting() {
+        for (name, raw) in [
+            (
+                "null-lock-with-true",
+                br#"{"autoDecryptMessages":true,"autoLockMinutes":null}"#.as_slice(),
+            ),
+            (
+                "null-lock-only",
+                br#"{"autoLockMinutes":null}"#.as_slice(),
+            ),
+            (
+                "null-interval",
+                br#"{"autoDecryptMessages":true,"cacheCleanupInterval":null}"#.as_slice(),
+            ),
+        ] {
+            let dir = TestDir::new(name);
+            fs::write(dir.file(), raw).expect("file");
+            let store = SettingsStore::open(dir.file(), 60).expect("open");
+            assert!(!store.auto_decrypt_messages_enabled(), "{name}");
+            assert!(!store.settings_get().auto_decrypt_messages, "{name}");
+            assert_eq!(
+                store.settings_get_result().unwrap_err().code,
+                ErrorCode::Internal,
+                "{name}"
+            );
+            assert_eq!(fs::read(dir.file()).expect("file"), raw, "{name}: not rewritten");
+            let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
+            assert!(!reopened.auto_decrypt_messages_enabled(), "{name}: restart");
+            assert_eq!(
+                reopened.settings_get_result().unwrap_err().code,
+                ErrorCode::Internal,
+                "{name}: restart"
+            );
+            assert_eq!(fs::read(dir.file()).expect("file"), raw, "{name}: restart file");
+        }
+    }
+
+    #[test]
+    fn unreadable_settings_enters_fail_closed_without_rewriting() {
+        let dir = TestDir::new("unreadable");
+        fs::create_dir_all(dir.file()).expect("settings path is a directory");
         let store = SettingsStore::open(dir.file(), 60).expect("open");
-        assert_eq!(store.settings_get().auto_lock_minutes, 60);
+        assert!(!store.auto_decrypt_messages_enabled());
         assert_eq!(
-            store.settings_get().cache_cleanup_interval,
-            CacheCleanupInterval::Daily
+            store.settings_get_result().unwrap_err().code,
+            ErrorCode::Internal
         );
-        let raw = fs::read_to_string(dir.file()).expect("rewritten");
-        assert!(!raw.contains("yearly"));
+        assert!(dir.file().is_dir(), "failed path left untouched");
     }
 
     #[test]
@@ -602,13 +813,16 @@ mod tests {
             60,
             "unknown legacy key leaves the default in place"
         );
+        assert!(store.settings_get().auto_decrypt_messages);
 
         let mut set = patch();
-        set.auto_decrypt = Some(true);
+        set.auto_decrypt_messages = Some(false);
         update(&store, set).expect("update");
         let raw = fs::read_to_string(dir.file()).expect("file");
         assert!(!raw.contains("lockTimeoutSecs"));
+        assert!(!raw.contains("\"autoDecrypt\""));
         assert!(raw.contains("\"autoLockMinutes\": 60"));
+        assert!(raw.contains("\"autoDecryptMessages\": false"));
     }
 
     #[test]
@@ -621,7 +835,7 @@ mod tests {
                 scope.spawn(move || {
                     for _ in 0..25 {
                         let mut auto = patch();
-                        auto.auto_decrypt = Some(true);
+                        auto.auto_decrypt_messages = Some(true);
                         store
                             .settings_update(SettingsUpdateRequest { patch: auto })
                             .expect("auto update");
@@ -636,7 +850,7 @@ mod tests {
             }
         });
         let settings = store.settings_get();
-        assert!(settings.auto_decrypt);
+        assert!(settings.auto_decrypt_messages);
         let expiry = settings.message_expiry_secs.expect("expiry written");
         assert!([86_400, 604_800].contains(&expiry));
 
@@ -681,7 +895,7 @@ mod tests {
         let dir = TestDir::new("atomic");
         let store = SettingsStore::open(dir.file(), 60).expect("open");
         let mut set = patch();
-        set.auto_decrypt = Some(true);
+        set.auto_decrypt_messages = Some(false);
         update(&store, set).expect("update");
         let leftovers: Vec<_> = fs::read_dir(&dir.0)
             .expect("dir")
@@ -703,28 +917,31 @@ mod tests {
         assert_eq!(mode(&dir.file()), 0o600, "created file is private");
 
         let mut set = patch();
-        set.auto_decrypt = Some(true);
+        set.auto_decrypt_messages = Some(false);
         update(&store, set).expect("update");
         assert_eq!(mode(&dir.file()), 0o600, "atomic replacement is private");
     }
 
     #[cfg(unix)]
     #[test]
-    fn failed_write_keeps_the_previous_file() {
+    fn failed_write_keeps_the_previous_file_and_state() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = TestDir::new("write-failure");
         let store = SettingsStore::open(dir.file(), 60).expect("open");
+        let mut off = patch();
+        off.auto_decrypt_messages = Some(false);
+        update(&store, off).expect("off");
         let before = fs::read(dir.file()).expect("file");
 
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500)).expect("read-only");
         let mut set = patch();
-        set.auto_decrypt = Some(true);
+        set.auto_decrypt_messages = Some(true);
         let result = update(&store, set);
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).expect("writable");
 
         assert!(result.is_err(), "write fails closed");
-        assert!(!store.settings_get().auto_decrypt, "memory unchanged");
+        assert!(!store.settings_get().auto_decrypt_messages, "memory unchanged");
         assert_eq!(fs::read(dir.file()).expect("file"), before);
     }
 }

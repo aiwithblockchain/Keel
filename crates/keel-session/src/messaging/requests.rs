@@ -35,12 +35,25 @@ impl MessagingService {
         let bytes = self
             .authorized_json(HttpMethod::Get, "/v1/requests", None)
             .await?;
+        let auto_decrypt = self.settings_store().auto_decrypt_messages_enabled();
         let mut response: RequestListResponse =
             http::decode_json(&bytes).map_err(CommandError::from)?;
         for request in &mut response.requests {
             let (_, peer) = rows::peer_key(&request.peer)?;
             self.ensure_relation_requested(&peer)?;
-            request.preview = self.latest_inbound_text(&peer);
+            // The filter verdict always comes from the same latest-inbound row
+            // as the preview, even when the plaintext itself is withheld.
+            let preview = self.latest_inbound_preview(&peer);
+            request.filtered = keel_contracts::spam_filter::is_possible_spam(
+                preview.as_ref().map(|(_, text)| text.as_str()),
+                &keel_contracts::spam_filter::SPAM_FILTER_TABLE,
+            );
+            request.preview_message_id = preview.as_ref().map(|(id, _)| id.clone());
+            request.preview = if auto_decrypt {
+                preview.map(|(_, text)| text.to_string())
+            } else {
+                None
+            };
             // Same source as the conversation list: the last-seen peer profile
             // written by inbound messages (design §6).
             let snapshot = self.peer_profile_snapshot(&peer)?;

@@ -177,11 +177,11 @@ interface SettingsPatch {
   - `cacheCleanupInterval`：`daily|weekly|monthly`
   - `cacheCleanupLastRunAt`：Unix ms（内部键，不暴露给 UI）
   - `cacheCleanupLastResult`：`ok|partial|failed`（内部，供诊断，不记路径）
-- 现有 `Settings` 的 `autoDecrypt` / `lockTimeoutSecs` / `messageExpirySecs` 一并用该文件持久化；本批只接线缓存周期，其余字段按既有契约语义保留。
-- **阶段 1 默认值写死（统一口径，避免各端各写）**：`autoDecrypt=false`、`lockTimeoutSecs` 移动端 `3600` / 桌面 `86400`（与 §2.6.3 一致；平台差异由壳在首次写设置文件时注入，之后以文件为准）、`messageExpirySecs=null`、`cacheCleanupInterval="daily"`。文件缺失或损坏重建时同样落这套默认值。
+- 现有 `Settings` 的 `autoDecryptMessages` / `autoLockMinutes` / `messageExpirySecs` 一并用该文件持久化（v16 起以 `autoDecryptMessages` 取代旧 `autoDecrypt`，旧键直接忽略、不迁移）；本批只接线缓存周期，其余字段按既有契约语义保留。
+- **阶段 1 默认值写死（统一口径，避免各端各写）**：`autoDecryptMessages=true`（默认开启）、`autoLockMinutes` 取平台默认（当前双端 `60`；平台差异由壳在首次创建文件时注入，之后以文件为准）、`messageExpirySecs=null`、`cacheCleanupInterval="daily"`。文件缺失时按这套默认值创建落盘；文件已存在但损坏/非法时不按默认值重建，见下。
 - **并发写：单写者**。设置文件的“读—改—写”统一由内核的一个 `SettingsStore` 串行化（进程内 Mutex；同一时刻只允许一个写事务），后台写 `cacheCleanupLastRunAt` 与用户改周期都经过它，禁止壳侧各自读改写，避免丢更新。
 - 设置属用户数据，缓存清理不删该文件；删号流程按 §2.6.4 删除。
-- 文件损坏：按默认值继续（周期 `daily`、`lastRunAt` 缺失视为到期），并整体重写；不因损坏阻塞启动。
+- **v16 失败关闭（2026-12-26，取代旧“损坏按默认值重写”）**：既有文件包含显式 `null`（不允许 null 的字段）、类型错误或非法值时，整个文件进入 `read_failed`：生效 `autoDecryptMessages=false`、清理账目清空、**不重写文件**；重启后仍失败关闭，直到用户显式保存 `autoDecryptMessages` 恢复。失败状态下 `settings_get` 返回 `INTERNAL`，`record_cleanup_run` 返回 `INTERNAL`（不得借清理写回损坏文件），周期清理不写账目；`message_list` / `request_list` 按关闭运行不报错。合法 `null` 仅限 `messageExpirySecs`（关闭）与 `cacheCleanupLastRunAt` / `cacheCleanupLastResult` 账目字段；旧 `autoDecrypt` 键忽略。缺省字段取默认值。详见 `docs/tech/requirements.md` §2.6.2。
 
 ## 6. 清理任务与调度
 
@@ -343,3 +343,19 @@ interface SettingsPatch {
 **已决（clark 评审建议，主 PM 2026-12-12 拍板）**
 
 7. iOS 首期不注册 BGTask、不改 `FileProtectionComplete`：只做启动 + 前台检查。后续补 BGTask 时必须：①加 `isProtectedDataAvailable` 门（不可用即空转，不读 secure/）；②补 Info.plist `BGTaskSchedulerPermittedIdentifiers` 与 `UIBackgroundModes`；③重评文件保护档位。
+
+## 14. 延迟解密明文内存缓存（v16，2026-12-26）
+
+> 对应设计 `docs/design/delayed-decrypt-review-20261225.md` 与实现 `packages/ui/src/delayedDecrypt/`。此缓存不属于本设计 §3 的磁盘缓存分类，不计入缓存用量、不参与自动/手动缓存清理，也不受 `cache_clear` 或 `cache_stats_get` 影响。
+
+- **位置与形态**：逐条揭示得到的消息明文只保存在共享 UI 的 JS 进程内存缓存（`plaintextCache`）：按 peer 分组，支持 `clientId` 别名（供出站持久化回执保持展示连续）、generation epoch 防异步串写、LRU 上限 **1,000 条**。不落盘、不写日志、不进入统计或诊断；媒体字节不缓存。进程死亡/重启自然清空。
+- **唯一来源与显示决策**：缓存是揭示后明文的唯一来源；`MessageBodyGate` 是唯一显示决策点（优先级：系统行/`undecodable` > 开关开启明文 > 缓存明文 > 信封）。开关未加载按关闭处理。
+- **清除时机**：
+  - 全清（`clearAll`）：硬锁（`app-locked`）、软锁（`soft-locked`）、登出/会话失效（`session-updated` 且 `loggedIn:false`）、删号/自毁擦除、`autoDecryptMessages` 开关保存成功（不论开→关或关→开）、设置加载失败（`readFailed`）。
+  - 消息级清理：消息过期与 `messages-expired` 事件清空对应消息（或全量清空，按事件范围）。
+  - 单 peer 清理：本地删除会话（`clearPeerOnLocalDelete`）、拉黑（`clearPeerOnBlock`）。
+  - 关系/请求更新：对账器重新拉取会话与请求列表，严格校验行数据；拉取失败或行畸形时失败关闭（不误清），带 generation 防旧结果覆盖新状态。
+- **保留场景**：离开会话、切换标签页、短暂进入后台（未触发软锁/硬锁）不清空；回到前台继续显示已揭示明文或信封。
+- **失败关闭**：设置读取失败或 `settings_get` 返回 `INTERNAL` 时，设置控制器将生效开关置为 `false` 并清空缓存；任何缓存未命中/被清除的消息回落为信封，不自动重新请求明文。
+- **与出站乐观气泡**：出站乐观气泡不走信封；持久化回执后按 `clientId` 把正文注入内存缓存以保持展示连续，不新增明文持久化。
+- **测试与验证**：单测覆盖 LRU 1,000 淘汰、别名、epoch、各清除/保留触发、设置失败关闭与对账器失败关闭；端到端 DOM/浏览器验证属后续阶段（阶段 5）。

@@ -193,10 +193,34 @@ export function demoConversations(): ConversationSummary[] {
     });
 }
 
+/**
+ * Mirrors packages/contracts/src/spamFilter.ts without importing it, so the
+ * demo store stays tree-shakeable in production builds. The shared vector set
+ * in delayedDecryptDev.test.ts locks this copy to the canonical matcher.
+ */
+function demoSpamPreview(preview: string): boolean {
+  const text = preview.trim().toLowerCase();
+  if (!text) {
+    return false;
+  }
+  const keywords = ["gift card", "casino", "crypto giveaway", "礼品卡", "刷单", "博彩"];
+  if (keywords.some((keyword) => text.includes(keyword))) {
+    return true;
+  }
+  const domains = ["bit.ly"];
+  const hostname = /(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}/g;
+  return (text.match(hostname) ?? []).some((host) =>
+    domains.some((domain) => host === domain || host.endsWith(`.${domain}`)),
+  );
+}
+
+let lastRequestPreviews: { carol: string; dave: string } | null = null;
+
 export function demoRequests(previews: {
   carol: string;
   dave: string;
 }): MessageRequest[] {
+  lastRequestPreviews = { carol: previews.carol, dave: previews.dave };
   const state = loadDemoState();
   const hidden = new Set([
     ...state.accepted,
@@ -204,13 +228,43 @@ export function demoRequests(previews: {
     ...state.blocked.map((row) => row.address),
   ]);
   const now = Date.now();
-  return DEMO_REQUEST_PEERS.filter((peer) => !hidden.has(peer)).map((peer, index) => ({
-    id: `${DEMO_NAMESPACE}request:${peer}`,
-    peer,
-    receivedAt: now - (index + 1) * 120_000,
-    preview: peer === DEMO_PEERS.carol ? previews.carol : previews.dave,
-    peerAvatarId: demoAvatarId(peer),
-  }));
+  return DEMO_REQUEST_PEERS.filter((peer) => !hidden.has(peer)).map((peer, index) => {
+    const id = `${DEMO_NAMESPACE}request:${peer}`;
+    const preview = peer === DEMO_PEERS.carol ? previews.carol : previews.dave;
+    return {
+      id,
+      peer,
+      receivedAt: now - (index + 1) * 120_000,
+      preview,
+      previewMessageId: id,
+      filtered: demoSpamPreview(preview),
+      peerAvatarId: demoAvatarId(peer),
+    };
+  });
+}
+
+/**
+ * Reveals a demo request preview by the same previewMessageId the request
+ * card shows. Returns null for non-demo peers, hidden/accepted rows and
+ * mismatched ids so the dev core can map them to NOT_FOUND.
+ */
+export function demoRequestReveal(
+  address: string,
+  messageId: string,
+): { id: string; kind: "text"; text: string } | null {
+  if (!isDemoAddress(address) || lastRequestPreviews === null) {
+    return null;
+  }
+  const row = demoRequests(lastRequestPreviews).find(
+    (request) =>
+      request.peer === address &&
+      request.previewMessageId === messageId &&
+      typeof request.preview === "string",
+  );
+  if (!row || typeof row.preview !== "string") {
+    return null;
+  }
+  return { id: messageId, kind: "text", text: row.preview };
 }
 
 export function demoBlocked(): BlockedAddress[] {

@@ -69,7 +69,11 @@ test("the message long-press menu offers only Copy, never Report", () => {
     /reportEvidenceAvailable|setReportTarget|ReportTarget|messageSummary/,
   );
   // Empty and media messages keep Copy disabled.
-  assert.match(menu, /disabled=\{!\(messageMenu\.text \?\? ""\)\.trim\(\)\}/);
+  assert.match(menu, /disabled=\{!messageMenuCopyText\.trim\(\)\}/);
+  assert.match(
+    chat,
+    /const messageMenuCopyText = messageMenu \? messageCopyText\(messageMenu\) : "";/,
+  );
 });
 
 test("the conversation header opens an address-level report", () => {

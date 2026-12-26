@@ -44,6 +44,7 @@ pub const SESSION_LOGOUT: &str = "session_logout";
 
 pub const CONVERSATION_LIST: &str = "conversation_list";
 pub const MESSAGE_LIST: &str = "message_list";
+pub const MESSAGE_REVEAL: &str = "message_reveal";
 pub const MESSAGE_PEER_GET: &str = "message_peer_get";
 pub const MESSAGE_SEND: &str = "message_send";
 pub const MESSAGE_RETRY: &str = "message_retry";
@@ -83,7 +84,7 @@ pub const ACCOUNT_DELETE: &str = "account_delete";
 pub const ACCOUNT_DELETE_STATUS: &str = "account_delete_status";
 pub const ACCOUNT_DELETE_UNLOCK: &str = "account_delete_unlock";
 
-pub const COMMANDS: [&str; 66] = [
+pub const COMMANDS: [&str; 67] = [
     CORE_INIT,
     ADDRESS_VALIDATE,
     VAULT_STATUS,
@@ -120,6 +121,7 @@ pub const COMMANDS: [&str; 66] = [
     SESSION_LOGOUT,
     CONVERSATION_LIST,
     MESSAGE_LIST,
+    MESSAGE_REVEAL,
     MESSAGE_PEER_GET,
     MESSAGE_SEND,
     MESSAGE_RETRY,

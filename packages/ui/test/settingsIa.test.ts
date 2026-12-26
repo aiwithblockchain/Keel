@@ -42,7 +42,12 @@ test("the root keeps four blocks in the fixed order with their rows", () => {
     "storage",
     "permissions",
   ]);
-  assert.deepEqual(rowIds("security"), ["security", "disappearing", "blocked"]);
+  assert.deepEqual(rowIds("security"), [
+    "security",
+    "autoDecrypt",
+    "disappearing",
+    "blocked",
+  ]);
   assert.deepEqual(rowIds("help"), [
     "support",
     "reportAbuse",
@@ -321,13 +326,14 @@ test("the account page keeps address and danger rows; recovery needs onExport", 
   assert.match(settings, /onClick=\{\(\) => setPage\("account"\)\}/);
 });
 
-test("the security group has lock, disappearing and blocked rows", () => {
+test("the security group has lock, auto-decrypt, disappearing and blocked rows", () => {
   const security = SETTINGS_SECTIONS.find(
     (section) => section.id === "security",
   )!;
-  assert.equal(security.entries.length, 3);
-  const [lock, disappearing, blocked] = security.entries;
+  assert.equal(security.entries.length, 4);
+  const [lock, autoDecrypt, disappearing, blocked] = security.entries;
   assert.equal(lock.kind, "page");
+  assert.equal(autoDecrypt.kind, "autoDecrypt");
   assert.equal(disappearing.kind, "expiry");
   assert.equal(blocked.kind, "page");
   if (lock.kind === "page" && blocked.kind === "page") {
@@ -336,6 +342,15 @@ test("the security group has lock, disappearing and blocked rows", () => {
     assert.equal(blocked.page, "blocked");
     assert.equal(blocked.value, "blocked");
   }
+  assert.equal(autoDecrypt.id, "autoDecrypt");
+  assert.equal(
+    autoDecrypt.label(STRINGS.en),
+    STRINGS.en.settings.autoDecrypt.label,
+  );
+  assert.equal(
+    autoDecrypt.label(STRINGS["zh-Hans"]),
+    STRINGS["zh-Hans"].settings.autoDecrypt.label,
+  );
   if (disappearing.kind === "expiry") {
     assert.equal(disappearing.id, "disappearing");
     assert.equal(disappearing.label(STRINGS.en), "Disappearing messages");

@@ -9,7 +9,7 @@ use keel_contracts::error::ErrorCode;
 use keel_contracts::messaging::{
     AvatarSource, BlockListRequest, BlockListResponse, BlockRequest, ConversationListResponse, DeliveryStatus,
     MessageAckRequest, MessageDirection, MessageFailureKind, MessageKind, MessageListRequest, MessagePeerGetRequest,
-    MessageRetryRequest, MessageSendRequest, MessageStatus, PeerProfileGetRequest,
+    MessageRetryRequest, MessageSendRequest, MessageStatus, MessageRevealRequest, PeerProfileGetRequest,
     ProfileSetRequest, Relation, RelationsSyncRequest, RequestAcceptRequest, RequestListResponse,
     RequestRejectRequest, SyncPullRequest,
 };
@@ -6996,7 +6996,7 @@ async fn media_never_reaches_the_first_request_cap() {
 
 fn set_message_expiry(harness: &Harness, secs: Option<u64>) {
     let mut patch = SettingsPatch {
-        auto_decrypt: None,
+        auto_decrypt_messages: None,
         auto_lock_minutes: None,
         message_expiry_secs: None,
         cache_cleanup_interval: None,
@@ -10727,7 +10727,7 @@ async fn next_login_open_ready_snapshots_setting_and_next_start_uses_new_value()
             && !hook_done.swap(true, Ordering::SeqCst)
         {
             let patch = SettingsPatch {
-                auto_decrypt: None,
+                auto_decrypt_messages: None,
                 auto_lock_minutes: None,
                 message_expiry_secs: Some(None),
                 cache_cleanup_interval: None,
@@ -14384,4 +14384,838 @@ async fn resend_moves_failed_row_to_sending_and_crash_reconciles_to_pollable_fai
             Ok(())
         })
         .expect("reconciled crash row");
+}
+
+
+// ---------------------------------------------------------------------------
+// Delayed decrypt: autoDecryptMessages off, sealed list, single reveal,
+// request preview/filter and fail-closed settings.
+// ---------------------------------------------------------------------------
+
+fn set_auto_decrypt_messages(harness: &Harness, enabled: bool) {
+    let patch = SettingsPatch {
+        auto_decrypt_messages: Some(enabled),
+        auto_lock_minutes: None,
+        message_expiry_secs: None,
+        cache_cleanup_interval: None,
+    };
+    harness
+        .service
+        .settings_store()
+        .settings_update(SettingsUpdateRequest { patch })
+        .expect("set auto decrypt messages");
+}
+
+fn harness_with_broken_settings(name: &str, network: bool) -> Harness {
+    let dir = TestDir::new(name);
+    std::fs::write(dir.path().join("settings.json"), b"not json").expect("corrupt settings");
+    let vault = Arc::new(VaultSession::new(
+        FileStore::new(dir.path().join("keystore.v1")),
+        Arc::new(Env),
+    ));
+    let words = Mnemonic::from_entropy(&[0u8; 16])
+        .expect("mnemonic")
+        .phrase()
+        .expect("phrase")
+        .split(' ')
+        .map(str::to_owned)
+        .collect();
+    vault
+        .import(VaultImportRequest {
+            words,
+            password: PASSWORD.to_string(),
+        })
+        .expect("import");
+    if network {
+        assert!(vault.network_enable().expect("enable").enabled);
+    }
+    let mock = Arc::new(MockHttp::new());
+    let events = Collector::new();
+    let gate = Arc::new(StorageGate::new(dir.path().join("storage")));
+    let service = MessagingService::open_ready(
+        Arc::clone(&vault),
+        dir.path().join("messages.db"),
+        "https://api.test",
+        Arc::clone(&mock) as Arc<dyn HttpTransport>,
+        Arc::new(super::tokens::MemoryTokenStore::new())
+            as Arc<dyn super::tokens::RefreshTokenStore>,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&gate),
+        ReadyOrigin::CommitOrImport,
+        LoginBoundary::Resume,
+        Arc::new(crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings")),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+    )
+    .expect("service");
+    Harness {
+        vault,
+        service: Arc::new(service),
+        mock,
+        events,
+        gate,
+        _dir: dir,
+    }
+}
+
+#[test]
+fn message_list_delayed_mode_seals_content_and_preserves_metadata_and_placeholders() {
+    let harness = harness("delayed-list-sealed", false);
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let text_id = [0x71u8; 16];
+    let text_id_text = http::base64url_encode(&text_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        text_id,
+        "secret body",
+        5,
+    ));
+    let (bytes, _) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&bytes, 6).expect("media inbound");
+    let media_id = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT id FROM messages WHERE kind = 2 ORDER BY local_seq LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .expect("media row id");
+    let poison_id = [0xC1u8; 16];
+    let poison_id_text = http::base64url_encode(&poison_id);
+    let poison = seal_poison_inbound(&harness, &peer_key, &peer_address, poison_id);
+    harness
+        .service
+        .apply_inbound(&poison, 7)
+        .expect("placeholder inbound");
+
+    set_auto_decrypt_messages(&harness, false);
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list sealed");
+    assert_eq!(listed.messages.len(), 3);
+    let by_id: std::collections::HashMap<_, _> = listed
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message))
+        .collect();
+
+    let text = by_id[text_id_text.as_str()];
+    assert_eq!(text.sealed, Some(true));
+    assert_eq!(text.text, None);
+    assert_eq!(text.attachments, None);
+    assert_eq!(text.kind, MessageKind::Text);
+    assert_eq!(text.status, MessageStatus::Delivered);
+    assert_eq!(text.sent_at, 1_700_000_777_000);
+    assert!(text.local_seq.is_some());
+    let text_json = serde_json::to_value(text).expect("json");
+    for forbidden in ["text", "attachments", "caption", "preview"] {
+        assert!(
+            text_json.get(forbidden).is_none(),
+            "sealed row must omit {forbidden}: {text_json}"
+        );
+    }
+    assert_eq!(text_json["sealed"], json!(true));
+
+    let media = by_id[media_id.as_str()];
+    assert_eq!(media.sealed, Some(true));
+    assert_eq!(media.kind, MessageKind::Media, "coarse outer kind only");
+    assert_eq!(media.text, None);
+    assert_eq!(media.attachments, None, "no download metadata while sealed");
+    let media_json = serde_json::to_value(media).expect("json");
+    assert!(media_json.get("attachments").is_none());
+    assert!(media_json.get("text").is_none());
+
+    let placeholder = by_id[poison_id_text.as_str()];
+    assert_eq!(placeholder.undecodable, Some(true));
+    assert_eq!(placeholder.sealed, None, "placeholders stay system rows");
+    assert_eq!(placeholder.text, None);
+
+    // Enabled path is the old shape: content, no sealed flag.
+    set_auto_decrypt_messages(&harness, true);
+    let enabled = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list enabled");
+    let by_id: std::collections::HashMap<_, _> = enabled
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message))
+        .collect();
+    let text = by_id[text_id_text.as_str()];
+    assert_eq!(text.sealed, None);
+    assert_eq!(text.text.as_deref(), Some("secret body"));
+    assert!(serde_json::to_value(text).expect("json").get("sealed").is_none());
+    let media = by_id[media_id.as_str()];
+    assert_eq!(media.sealed, None);
+    assert!(media.attachments.as_ref().is_some_and(|items| items.len() == 1));
+    assert_eq!(by_id[poison_id_text.as_str()].undecodable, Some(true));
+}
+
+#[tokio::test]
+async fn message_reveal_decrypts_one_row_without_mutating_state_or_leaking_misses() {
+    let harness = harness("delayed-reveal", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let text_id = [0x72u8; 16];
+    let text_id_text = http::base64url_encode(&text_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        text_id,
+        "reveal secret",
+        5,
+    ));
+    let (media_bytes, _) = inbound_media_object(&harness);
+    harness.service.apply_inbound(&media_bytes, 6).expect("media");
+    let media_id = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT id FROM messages WHERE kind = 2 ORDER BY local_seq LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .expect("media id");
+    let poison_id = [0xC2u8; 16];
+    let poison_id_text = http::base64url_encode(&poison_id);
+    let poison = seal_poison_inbound(&harness, &peer_key, &peer_address, poison_id);
+    harness.service.apply_inbound(&poison, 7).expect("placeholder");
+
+    // Accepted conversations allow both inbound and outbound rows.
+    harness.mock.push_fn(accepted(30));
+    harness
+        .service
+        .message_send(send_request(&peer_address, "client-reveal-out", "outbound secret"))
+        .await
+        .expect("send outbound");
+    let outbound_id = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 20,
+        })
+        .expect("list for outbound id")
+        .messages
+        .into_iter()
+        .find(|message| message.text.as_deref() == Some("outbound secret"))
+        .expect("outbound row")
+        .id;
+    let unknown_id = [0x7Eu8; 16];
+    let unknown_id_text = http::base64url_encode(&unknown_id);
+    let unknown = seal_unsupported_inbound(&harness, &peer_key, &peer_address, unknown_id);
+    harness.service.apply_inbound(&unknown, 14).expect("unknown inbound");
+    let requests_before_reveal = harness.mock.requests().len();
+
+    let states = |id: &str| -> (Option<i64>, i64, String, i64, i64, Option<i64>, Option<i64>, Option<Vec<u8>>, Option<Vec<u8>>) {
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection.query_row(
+                    "SELECT read_at, unread, status, sent_at, local_seq, expire_at, deleted_at, \
+                     envelope, local_blob FROM messages WHERE id = ?1",
+                    [id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                        ))
+                    },
+                )?)
+            })
+            .expect("row state")
+    };
+    let before = states(&text_id_text);
+    let outbound_before = states(&outbound_id);
+    let events_before = harness.events.events().len();
+
+    let revealed = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: text_id_text.clone(),
+        })
+        .expect("reveal text");
+    assert_eq!(revealed.id, text_id_text);
+    assert_eq!(revealed.kind, MessageKind::Text);
+    assert_eq!(revealed.text.as_deref(), Some("reveal secret"));
+    assert_eq!(revealed.attachments, None);
+    let debug = format!("{revealed:?}");
+    assert!(!debug.contains("reveal secret"));
+    assert_eq!(states(&text_id_text), before, "reveal is read-only");
+    assert_eq!(
+        harness.events.events().len(),
+        events_before,
+        "reveal emits no events"
+    );
+
+    let outbound = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: outbound_id.clone(),
+        })
+        .expect("reveal outbound");
+    assert_eq!(outbound.text.as_deref(), Some("outbound secret"));
+    assert_eq!(states(&outbound_id), outbound_before);
+
+    let media = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: media_id.clone(),
+        })
+        .expect("reveal media");
+    assert_eq!(media.kind, MessageKind::Media);
+    assert!(media.attachments.as_ref().is_some_and(|items| items.len() == 1));
+    let media_json = serde_json::to_value(&media).expect("json");
+    assert!(media_json.get("status").is_none());
+    assert!(media_json.get("sentAt").is_none());
+    assert!(media_json.get("localSeq").is_none());
+
+    // Unknown inner kinds keep their existing representation on reveal.
+    let unknown_revealed = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: unknown_id_text.clone(),
+        })
+        .expect("reveal unknown kind");
+    assert_eq!(
+        unknown_revealed.kind,
+        MessageKind::Unknown { inner_kind: 99 }
+    );
+    assert_eq!(unknown_revealed.text, None);
+    assert_eq!(unknown_revealed.attachments, None);
+
+    // Invalid input vs. existence-hiding NOT_FOUND.
+    let bad_address = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: "not-an-address".into(),
+            message_id: text_id_text.clone(),
+        })
+        .expect_err("bad address");
+    assert_eq!(bad_address.code, ErrorCode::InvalidInput);
+    let bad_id = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: "short".into(),
+        })
+        .expect_err("bad id");
+    assert_eq!(bad_id.code, ErrorCode::InvalidInput);
+    let missing = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: http::base64url_encode(&[0x9Au8; 16]),
+        })
+        .expect_err("missing id");
+    assert_eq!(missing.code, ErrorCode::NotFound);
+
+    // A different accepted peer cannot read this peer's message.
+    let (_, other_peer) = peer_with([0x33; 16]);
+    harness
+        .service
+        .set_relation(&other_peer, "accepted", None, None)
+        .expect("accept other");
+    let wrong_peer = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: other_peer,
+            message_id: text_id_text.clone(),
+        })
+        .expect_err("wrong peer");
+    assert_eq!(wrong_peer.code, ErrorCode::NotFound);
+
+    // Requested relation: only the current latest inbound text preview row is
+    // revealable; an older row and an outbound row are NOT_FOUND.
+    let (unaccepted_key, unaccepted_peer) = peer_with([0x44; 16]);
+    let older_id = [0x73u8; 16];
+    let older_id_text = http::base64url_encode(&older_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &unaccepted_key,
+        &unaccepted_peer,
+        older_id,
+        "older pending secret",
+        8,
+    ));
+    let latest_id = [0x7Au8; 16];
+    let latest_id_text = http::base64url_encode(&latest_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &unaccepted_key,
+        &unaccepted_peer,
+        latest_id,
+        "latest pending secret",
+        9,
+    ));
+    let preview = harness
+        .service
+        .latest_inbound_preview(&unaccepted_peer)
+        .expect("requested preview");
+    assert_eq!(preview.0, latest_id_text, "latest inbound text row");
+    let preview_revealed = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: unaccepted_peer.clone(),
+            message_id: latest_id_text.clone(),
+        })
+        .expect("requested preview row reveal");
+    assert_eq!(preview_revealed.text.as_deref(), Some("latest pending secret"));
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: unaccepted_peer.clone(),
+                message_id: older_id_text,
+            })
+            .expect_err("older request row")
+            .code,
+        ErrorCode::NotFound
+    );
+    let pending_outbound_id = http::base64url_encode(&[0x7Bu8; 16]);
+    insert_test_message_row(
+        &harness,
+        &pending_outbound_id,
+        &unaccepted_peer,
+        rows::DIRECTION_OUT,
+        99,
+        None,
+        true,
+    );
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: unaccepted_peer.clone(),
+                message_id: pending_outbound_id,
+            })
+            .expect_err("requested outbound row")
+            .code,
+        ErrorCode::NotFound
+    );
+    let pending_media_id = http::base64url_encode(&[0x7Fu8; 16]);
+    insert_test_message_row(
+        &harness,
+        &pending_media_id,
+        &unaccepted_peer,
+        rows::DIRECTION_IN,
+        101,
+        None,
+        true,
+    );
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET kind = 2 WHERE id = ?1",
+                [pending_media_id.as_str()],
+            )?;
+            Ok(())
+        })
+        .expect("mark requested media row");
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: unaccepted_peer,
+                message_id: pending_media_id,
+            })
+            .expect_err("requested media row")
+            .code,
+        ErrorCode::NotFound
+    );
+
+    // Blocked (local overlay over an accepted relation) and rejected peers
+    // both return NOT_FOUND without leaking the stored row.
+    let (blocked_key, blocked_peer) = peer_with([0x55; 16]);
+    harness
+        .service
+        .set_relation(&blocked_peer, "accepted", None, None)
+        .expect("accept blocked");
+    let blocked_id = [0x7Cu8; 16];
+    let blocked_id_text = http::base64url_encode(&blocked_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &blocked_key,
+        &blocked_peer,
+        blocked_id,
+        "blocked secret",
+        10,
+    ));
+    set_local_block_direct(&harness, &blocked_peer, 1_000, false);
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: blocked_peer,
+                message_id: blocked_id_text,
+            })
+            .expect_err("blocked")
+            .code,
+        ErrorCode::NotFound
+    );
+    let (rejected_key, rejected_peer) = peer_with([0x66; 16]);
+    harness
+        .service
+        .set_relation(&rejected_peer, "rejected", None, None)
+        .expect("reject");
+    let rejected_id = [0x7Du8; 16];
+    let rejected_id_text = http::base64url_encode(&rejected_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &rejected_key,
+        &rejected_peer,
+        rejected_id,
+        "rejected secret",
+        11,
+    ));
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: rejected_peer,
+                message_id: rejected_id_text,
+            })
+            .expect_err("rejected")
+            .code,
+        ErrorCode::NotFound
+    );
+
+    // Deleted, expired and placeholder rows in an accepted chat all look like
+    // NOT_FOUND.
+    let deleted_id = [0x74u8; 16];
+    let deleted_id_text = http::base64url_encode(&deleted_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        deleted_id,
+        "deleted secret",
+        12,
+    ));
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET deleted_at = 1 WHERE id = ?1",
+                [deleted_id_text.as_str()],
+            )?;
+            Ok(())
+        })
+        .expect("mark deleted");
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: peer_address.clone(),
+                message_id: deleted_id_text,
+            })
+            .expect_err("deleted")
+            .code,
+        ErrorCode::NotFound
+    );
+    let expired_id = [0x75u8; 16];
+    let expired_id_text = http::base64url_encode(&expired_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        expired_id,
+        "expired secret",
+        13,
+    ));
+    set_row_expire_at(&harness, &expired_id_text, 1);
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: peer_address.clone(),
+                message_id: expired_id_text,
+            })
+            .expect_err("expired")
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: peer_address.clone(),
+                message_id: poison_id_text,
+            })
+            .expect_err("placeholder")
+            .code,
+        ErrorCode::NotFound
+    );
+
+    assert_eq!(
+        harness.mock.requests().len(),
+        requests_before_reveal,
+        "revealing never triggers network requests or media downloads"
+    );
+
+    // Locked vault wins over every other validation and returns VAULT_LOCKED.
+    harness.vault.lock().expect("lock");
+    let locked = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address,
+            message_id: text_id_text,
+        })
+        .expect_err("locked");
+    assert_eq!(locked.code, ErrorCode::VaultLocked);
+    let locked_invalid = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: "bad".into(),
+            message_id: "short".into(),
+        })
+        .expect_err("locked wins");
+    assert_eq!(locked_invalid.code, ErrorCode::VaultLocked);
+}
+
+#[tokio::test]
+async fn request_list_withholds_preview_but_keeps_filter_and_preview_message_id() {
+    let harness = harness("delayed-request-list", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    let (peer2_key, peer2_address) = peer_with([0x33; 16]);
+    let (_, peer3_address) = peer_with([0x44; 16]);
+    let id1 = [0x76u8; 16];
+    let id1_text = http::base64url_encode(&id1);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        id1,
+        "visit https://bit.ly/x",
+        5,
+    ));
+    let id2 = [0x77u8; 16];
+    let id2_text = http::base64url_encode(&id2);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer2_key,
+        &peer2_address,
+        id2,
+        "bit.ly.evil.com",
+        6,
+    ));
+    let req1 = http::base64url_encode(&[0xA1u8; 16]);
+    let req2 = http::base64url_encode(&[0xA2u8; 16]);
+    let req3 = http::base64url_encode(&[0xA3u8; 16]);
+    let server = json!({"requests": [
+        {"id": req1, "peer": peer_address, "receivedAt": 10u64},
+        {"id": req2, "peer": peer2_address, "receivedAt": 11u64},
+        {"id": req3, "peer": peer3_address, "receivedAt": 12u64},
+    ]})
+    .to_string()
+    .into_bytes();
+
+    set_auto_decrypt_messages(&harness, false);
+    harness.mock.push(200, server.clone());
+    let listed = harness.service.request_list().await.expect("off list");
+    let by_peer: std::collections::HashMap<_, _> = listed
+        .requests
+        .iter()
+        .map(|request| (request.peer.as_str(), request))
+        .collect();
+    let first = by_peer[peer_address.as_str()];
+    assert_eq!(first.preview, None, "off withholds plaintext");
+    assert_eq!(first.preview_message_id.as_deref(), Some(id1_text.as_str()));
+    assert_ne!(first.preview_message_id.as_deref(), Some(req1.as_str()));
+    assert!(first.filtered, "spam verdict still computed internally");
+    let second = by_peer[peer2_address.as_str()];
+    assert_eq!(second.preview, None);
+    assert_eq!(second.preview_message_id.as_deref(), Some(id2_text.as_str()));
+    assert!(!second.filtered, "bit.ly.evil.com is not bit.ly");
+    let third = by_peer[peer3_address.as_str()];
+    assert_eq!(third.preview, None);
+    assert_eq!(third.preview_message_id, None);
+    assert!(!third.filtered);
+
+    set_auto_decrypt_messages(&harness, true);
+    harness.mock.push(200, server);
+    let listed = harness.service.request_list().await.expect("on list");
+    let by_peer: std::collections::HashMap<_, _> = listed
+        .requests
+        .iter()
+        .map(|request| (request.peer.as_str(), request))
+        .collect();
+    let first = by_peer[peer_address.as_str()];
+    assert_eq!(first.preview.as_deref(), Some("visit https://bit.ly/x"));
+    assert_eq!(first.preview_message_id.as_deref(), Some(id1_text.as_str()));
+    assert!(first.filtered);
+    let second = by_peer[peer2_address.as_str()];
+    assert_eq!(second.preview.as_deref(), Some("bit.ly.evil.com"));
+    assert!(!second.filtered);
+    assert_eq!(by_peer[peer3_address.as_str()].preview, None);
+}
+
+#[test]
+fn conversation_summary_omits_last_preview_when_auto_decrypt_is_off() {
+    let harness = harness("delayed-conversation-preview", false);
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        [0x78u8; 16],
+        "conversation preview",
+        5,
+    ));
+    let enabled = harness
+        .service
+        .conversation_list()
+        .expect("enabled conversations");
+    assert_eq!(
+        enabled.conversations[0].last_preview.as_deref(),
+        Some("conversation preview")
+    );
+    assert!(enabled.conversations[0].last_message_status.is_some());
+
+    set_auto_decrypt_messages(&harness, false);
+    let disabled = harness
+        .service
+        .conversation_list()
+        .expect("disabled conversations");
+    assert_eq!(disabled.conversations[0].last_preview, None);
+    assert!(disabled.conversations[0].last_message_status.is_some());
+    assert_eq!(
+        harness
+            .service
+            .conversation_summary(&peer_address)
+            .expect("summary")
+            .last_preview,
+        None
+    );
+}
+
+#[tokio::test]
+async fn corrupt_settings_fail_closed_for_messaging_and_recover_on_explicit_save() {
+    let harness = harness_with_broken_settings("delayed-broken-settings", true);
+    let store = harness.service.settings_store();
+    assert!(store.settings_get_result().is_err());
+    assert!(!store.auto_decrypt_messages_enabled());
+
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let inbound_id = [0x79u8; 16];
+    let inbound_id_text = http::base64url_encode(&inbound_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        inbound_id,
+        "gift card secret",
+        5,
+    ));
+
+    let sealed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list must not fail on broken settings");
+    assert_eq!(sealed.messages.len(), 1);
+    assert_eq!(sealed.messages[0].sealed, Some(true));
+    assert_eq!(sealed.messages[0].text, None);
+
+    let conversation = harness
+        .service
+        .conversation_summary(&peer_address)
+        .expect("summary must not fail");
+    assert_eq!(conversation.last_preview, None);
+
+    let req_id = http::base64url_encode(&[0xA4u8; 16]);
+    let server = json!({"requests": [{"id": req_id, "peer": peer_address, "receivedAt": 10u64}]})
+        .to_string()
+        .into_bytes();
+    harness.mock.push(200, server.clone());
+    let requests = harness
+        .service
+        .request_list()
+        .await
+        .expect("request list must not fail on broken settings");
+    assert_eq!(requests.requests[0].preview, None);
+    assert_eq!(
+        requests.requests[0].preview_message_id.as_deref(),
+        Some(inbound_id_text.as_str())
+    );
+    assert!(requests.requests[0].filtered);
+
+    // Explicit user save recovers the store and normal plaintext behavior.
+    set_auto_decrypt_messages(&harness, true);
+    assert!(store.auto_decrypt_messages_enabled());
+    let open = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("list after recovery");
+    assert_eq!(open.messages[0].sealed, None);
+    assert_eq!(open.messages[0].text.as_deref(), Some("gift card secret"));
+    assert_eq!(
+        harness
+            .service
+            .conversation_summary(&peer_address)
+            .expect("summary after recovery")
+            .last_preview
+            .as_deref(),
+        Some("gift card secret")
+    );
+    harness.mock.push(200, server);
+    let requests = harness.service.request_list().await.expect("recovered list");
+    assert_eq!(requests.requests[0].preview.as_deref(), Some("gift card secret"));
+    assert!(requests.requests[0].filtered);
 }

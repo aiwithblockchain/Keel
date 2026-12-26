@@ -34,7 +34,8 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary,
     DirectoryLookupRequest, DirectoryLookupResponse, MessageAckRequest, MessageAckResponse,
     MessageListRequest, MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse,
-    MessageRetryRequest, MessageRetryResponse, MessageSendRequest, MessageSendResponse,
+    MessageRevealRequest, MessageRevealResponse, MessageRetryRequest, MessageRetryResponse,
+    MessageSendRequest, MessageSendResponse,
     NetworkEnableResponse, PeerProfileGetRequest, PeerProfileGetResponse, ProfileGetResponse,
     ProfileSetRequest, ProfileSetResponse, RelationsSyncRequest, RelationsSyncResponse,
     RequestAcceptRequest, RequestListResponse, RequestRejectRequest, RequestRejectResponse,
@@ -2427,6 +2428,16 @@ impl CoreState {
     ) -> Result<MessageListResponse, CommandError> {
         let service = self.inner.messaging()?;
         tauri::async_runtime::spawn_blocking(move || service.message_list(request))
+            .await
+            .map_err(|_| error::internal())?
+    }
+
+    pub async fn message_reveal(
+        &self,
+        request: MessageRevealRequest,
+    ) -> Result<MessageRevealResponse, CommandError> {
+        let service = self.inner.messaging()?;
+        tauri::async_runtime::spawn_blocking(move || service.message_reveal(request))
             .await
             .map_err(|_| error::internal())?
     }
@@ -5504,7 +5515,7 @@ impl CoreInner {
     }
 
     fn settings_get(&self) -> Result<Settings, CommandError> {
-        Ok(self.settings_store()?.settings_get())
+        self.settings_store()?.settings_get_result()
     }
 
     /// The persisted `autoLockMinutes` drives the hard-lock threshold through
@@ -7173,7 +7184,7 @@ mod tests {
 
     fn settings_patch(interval: Option<&str>) -> SettingsPatch {
         SettingsPatch {
-            auto_decrypt: None,
+            auto_decrypt_messages: None,
             auto_lock_minutes: None,
             message_expiry_secs: None,
             cache_cleanup_interval: interval.map(str::to_owned),
@@ -7193,13 +7204,14 @@ mod tests {
         let dir = temp_dir("settings-defaults");
         let inner = test_core(dir.clone());
         let settings = inner.settings_get().expect("settings");
-        assert!(!settings.auto_decrypt);
+        assert!(settings.auto_decrypt_messages);
         assert_eq!(settings.auto_lock_minutes, DEFAULT_AUTO_LOCK_MINUTES);
         assert_eq!(settings.message_expiry_secs, None);
         assert_eq!(settings.cache_cleanup_interval, CacheCleanupInterval::Daily);
 
         let path = dir.join(SECURE_DIR).join(SETTINGS_FILE);
         let raw = std::fs::read_to_string(&path).expect("settings file");
+        assert!(raw.contains("\"autoDecryptMessages\": true"));
         assert!(raw.contains("\"cacheCleanupInterval\": \"daily\""));
 
         inner
@@ -7212,6 +7224,35 @@ mod tests {
             reloaded.settings_get().cache_cleanup_interval,
             CacheCleanupInterval::Weekly
         );
+    }
+
+    #[tokio::test]
+    async fn settings_get_reports_internal_for_corrupt_file_and_recovers() {
+        let dir = temp_dir("settings-corrupt-ipc");
+        std::fs::create_dir_all(dir.join(SECURE_DIR)).unwrap();
+        let path = dir.join(SECURE_DIR).join(SETTINGS_FILE);
+        let corrupt = br#"{"autoDecryptMessages":true,"autoLockMinutes":null}"#;
+        std::fs::write(&path, corrupt).unwrap();
+        let state = test_state(dir.clone());
+        let error = state
+            .settings_get()
+            .await
+            .expect_err("corrupt settings must reach IPC as INTERNAL");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+        let recovered = state
+            .settings_update(SettingsUpdateRequest {
+                patch: SettingsPatch {
+                    auto_decrypt_messages: Some(true),
+                    ..settings_patch(None)
+                },
+            })
+            .await
+            .expect("explicit autoDecryptMessages save recovers");
+        assert!(recovered.auto_decrypt_messages);
+        let settings = state.settings_get().await.expect("recovered settings");
+        assert!(settings.auto_decrypt_messages);
+        teardown_shell_state(&state, &dir);
     }
 
     #[test]
@@ -11141,6 +11182,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn message_reveal_forwards_to_kernel_and_respects_shell_guards() {
+        let (dir, state) = imported_shell_state("message-reveal-shell");
+        let address = shell_address(&state);
+        let request = || MessageRevealRequest {
+            address: address.clone(),
+            message_id: "QkJCQkJCQkJCQkJCQkJCQg".to_owned(),
+        };
+        let error = state
+            .message_reveal(request())
+            .await
+            .expect_err("no relation returns kernel NOT_FOUND");
+        assert_eq!(error.code, ErrorCode::NotFound);
+
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        let error = state
+            .message_reveal(request())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+
+        write_invalidation_marker(&dir, None, 4409);
+        assert!(state.command_blocked("message_reveal"));
+        assert_eq!(
+            state.guard_command("message_reveal").unwrap_err().code,
+            ErrorCode::VaultLocked
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
     async fn message_peer_get_rejects_a_locked_vault_from_the_shell() {
         let (dir, state) = imported_shell_state("message-peer-get-locked");
         state
@@ -14643,6 +14717,7 @@ mod tests {
             "profile_set",
             "settings_get",
             "settings_update",
+            "message_reveal",
             "cache_clear",
             "membership_status",
             "purchases_purchase",
@@ -15981,6 +16056,23 @@ mod tests {
         assert!(source[debug_start..release_start].contains("commands::account_delete_unlock,"));
         assert!(source[release_start..].contains("commands::account_delete_unlock,"));
         assert_eq!(source.matches("commands::account_delete_unlock,").count(), 2);
+    }
+
+    #[test]
+    fn message_reveal_is_registered_in_debug_and_release_handlers() {
+        let source = include_str!("lib.rs");
+        let debug_start = source
+            .find("#[cfg(debug_assertions)]\n    let builder = builder.invoke_handler(")
+            .expect("debug handler");
+        let release_start = source
+            .find("#[cfg(not(debug_assertions))]\n    let builder = builder.invoke_handler(")
+            .expect("release handler");
+        assert!(debug_start < release_start);
+        assert!(source[debug_start..release_start].contains("commands::message_reveal,"));
+        assert!(source[release_start..].contains("commands::message_reveal,"));
+        assert_eq!(source.matches("commands::message_reveal,").count(), 2);
+        let commands = include_str!("commands.rs");
+        assert!(commands.contains("pub async fn message_reveal("));
     }
 
     #[test]

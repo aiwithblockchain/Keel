@@ -658,7 +658,12 @@ test("Settings groups stay in fixed order with Help & legal direct entries", () 
     "storage",
     "permissions",
   ]);
-  assert.deepEqual(rowIds("security"), ["security", "disappearing", "blocked"]);
+  assert.deepEqual(rowIds("security"), [
+    "security",
+    "autoDecrypt",
+    "disappearing",
+    "blocked",
+  ]);
   assert.deepEqual(rowIds("help"), [
     "support",
     "reportAbuse",

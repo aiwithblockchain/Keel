@@ -42,6 +42,9 @@
   --accent-dim: rgba(94, 234, 212, 0.14);
   --msg-them-bg: var(--surface-2);
   --msg-me-bg: #54EFD1;
+  --envelope-bg: rgba(233, 244, 242, 0.08);
+  --envelope-bg-pressed: rgba(233, 244, 242, 0.13);
+  --envelope-border: rgba(94, 234, 212, 0.34);
   --accent-border: rgba(94, 234, 212, 0.28);
   --accent-border-strong: rgba(94, 234, 212, 0.42);
   --focus-ring: #5eead4;
@@ -143,6 +146,9 @@
   --accent-dim: #E3F3F0;
   --msg-them-bg: #EDEEEF;
   --msg-me-bg: #54EFD1;
+  --envelope-bg: #EAF4F1;
+  --envelope-bg-pressed: #E0EEEA;
+  --envelope-border: rgba(11, 110, 102, 0.36);
   --accent-border: rgba(11, 110, 102, 0.35);
   --accent-border-strong: rgba(11, 110, 102, 0.5);
   --focus-ring: #0B6E66;
@@ -211,6 +217,9 @@
     --accent-dim: #E3F3F0;
     --msg-them-bg: #EDEEEF;
     --msg-me-bg: #54EFD1;
+    --envelope-bg: #EAF4F1;
+    --envelope-bg-pressed: #E0EEEA;
+    --envelope-border: rgba(11, 110, 102, 0.36);
     --accent-border: rgba(11, 110, 102, 0.35);
     --accent-border-strong: rgba(11, 110, 102, 0.5);
     --focus-ring: #0B6E66;
@@ -1540,6 +1549,17 @@ html.keel-keyboard-open .lock-top {
   background: var(--surface);
   overflow: hidden;
   margin-bottom: 18px;
+}
+
+.settings-hint {
+  margin: -3px 4px 14px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.settings-hint-error {
+  color: var(--danger-ink);
 }
 
 .settings-row {
@@ -3285,6 +3305,12 @@ button.perm-row:focus-visible {
   outline-offset: 2px;
 }
 
+.msg-row.msg-target .msg,
+.msg-row.msg-target .msg-envelope {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 /* Keyboard entry into the message menu (Context Menu / Shift+F10). */
 .msg.them:focus-visible,
 .msg.me:focus-visible {
@@ -3331,6 +3357,17 @@ button.perm-row:focus-visible {
 
 .msg.system .foot {
   justify-content: center;
+}
+
+/* A revealed unknown-version notice renders inside the Gate's .msg-row; let
+   it span the chat width and keep its own timestamp instead of .msg-meta. */
+.msg-row:has(.msg.system) {
+  width: 100%;
+  max-width: 100%;
+}
+
+.msg-row:has(.msg.system) .msg-meta {
+  display: none;
 }
 
 .msg .body {
@@ -4291,6 +4328,11 @@ button.msg-voice-play:disabled {
 
 .req-quote.filtered {
   color: var(--text-muted);
+}
+
+.req-quote.envelope-slot {
+  background: transparent;
+  padding: 0;
 }
 
 .req-actions {
@@ -7469,5 +7511,386 @@ html:not(.keel-native-nav-visible)
 .message-link-actions > button {
   min-height: 44px;
   white-space: normal;
+}
+
+/* Delayed decrypt envelope (design 2026-12-26 §3). The card is one neutral
+   touch target without a bubble tail; real bubble colors return after reveal. */
+.msg-envelope {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: fit-content;
+  min-width: 196px;
+  max-width: 100%;
+  min-height: 58px;
+  padding: 10px 14px 10px 12px;
+  border: 1px dashed var(--envelope-border);
+  border-radius: 16px;
+  background: var(--envelope-bg);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.msg-envelope:active {
+  background: var(--envelope-bg-pressed);
+}
+
+.msg-envelope:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.msg-envelope[aria-disabled="true"] {
+  cursor: default;
+}
+
+.msg-envelope-icon {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+}
+
+.msg-envelope-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.msg-envelope-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.msg-envelope-hint {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.msg-envelope-error {
+  border-style: solid;
+  border-color: var(--warn-ink);
+}
+
+.msg-envelope-error .msg-envelope-icon {
+  background: var(--warn-dim);
+  color: var(--warn-ink);
+}
+
+.msg-envelope-unavailable {
+  border-style: solid;
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.msg-envelope-unavailable .msg-envelope-icon {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.msg-envelope-unavailable .msg-envelope-title {
+  color: var(--text-muted);
+}
+
+.msg-envelope-spin {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent-ink);
+  animation: keel-banner-spin 0.9s linear infinite;
+}
+
+.msg-envelope-compact {
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 11px 8px 9px;
+  gap: 8px;
+  border-radius: 14px;
+}
+
+.msg-envelope-compact .msg-envelope-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+
+.msg-envelope-compact .msg-envelope-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.msg-envelope-compact .msg-envelope-title {
+  font-size: 13px;
+}
+
+.msg-envelope-compact .msg-envelope-hint {
+  font-size: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-envelope {
+    transition: none;
+  }
+
+  .msg-envelope-spin {
+    animation: none;
+  }
+}
+
+/* TermsGate redesign (design 2026-12-26). The host shell already applies the
+   top and bottom safe-area insets; the gate pads inside those bounds. */
+.terms-gate-page {
+  background: var(--bg);
+}
+
+.terms-gate {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.terms-top {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px 0;
+}
+
+.terms-brand-name {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.terms-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.terms-column {
+  width: 100%;
+  max-width: 420px;
+  margin: auto;
+}
+
+.terms-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--accent-dim);
+  border: 1px solid var(--accent-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-ink);
+}
+
+.terms-icon svg {
+  display: block;
+}
+
+.terms-title {
+  margin: 20px 0 0;
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  text-wrap: balance;
+}
+
+.terms-body {
+  margin: 10px 0 0;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--text-body);
+  overflow-wrap: break-word;
+}
+
+.terms-version {
+  margin: 24px 0 0;
+  padding: 4px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+
+.terms-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 10px 0;
+}
+
+.terms-version-row + .terms-version-row {
+  border-top: 1px solid var(--line);
+}
+
+.terms-version dt {
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-muted);
+  overflow-wrap: break-word;
+}
+
+.terms-version dd {
+  margin: 0;
+  flex: 0 0 auto;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.terms-version-row.is-current dd {
+  color: var(--accent-ink);
+}
+
+.terms-footer {
+  flex: 0 0 auto;
+  padding: 12px 20px 20px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+
+.terms-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--danger-bg-soft);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.terms-error svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  display: block;
+}
+
+.terms-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.terms-primary,
+.terms-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  border-radius: 14px;
+  font-family: inherit;
+  text-align: center;
+  line-height: 1.3;
+  transition: filter 120ms ease;
+}
+
+.terms-primary {
+  min-height: 52px;
+  padding: 13px 16px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.terms-secondary {
+  min-height: 50px;
+  padding: 12px 16px;
+  background: transparent;
+  border: 1px solid var(--text-faint);
+  color: var(--text);
+  font-size: 15.5px;
+  font-weight: 500;
+}
+
+.terms-primary:not(:disabled):active,
+.terms-secondary:not(:disabled):active {
+  filter: brightness(0.92);
+}
+
+.terms-primary:disabled {
+  opacity: 0.78;
+  cursor: default;
+}
+
+.terms-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.terms-primary:focus-visible,
+.terms-secondary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.terms-spinner {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 2px solid var(--on-accent);
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+  animation: keel-banner-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terms-primary,
+  .terms-secondary {
+    transition: none;
+  }
+
+  .terms-spinner {
+    animation: none;
+    opacity: 0.7;
+  }
 }
 

@@ -201,6 +201,11 @@ export interface Message {
   /** Ordered attachment metadata for media messages; no keys or ciphertext. */
   attachments?: MessageAttachment[];
   /**
+   * True when auto-decrypt is off (or its setting could not be read): content
+   * fields are omitted and must be obtained through `message_reveal`.
+   */
+  sealed?: boolean;
+  /**
    * Core sets this on inbound placeholder rows whose frame could not be
    * decoded; the UI renders a system row and never exposes content.
    */
@@ -220,6 +225,19 @@ export interface Message {
 export interface MessageListResponse {
   messages: Message[];
   hasMore: boolean;
+}
+
+export interface MessageRevealRequest {
+  address: string;
+  messageId: string;
+}
+
+/** Decrypted content for one message; no read/status/timestamp fields. */
+export interface MessageRevealResponse {
+  id: string;
+  kind: MessageKind;
+  text?: string | null;
+  attachments?: MessageAttachment[];
 }
 
 export interface ConversationSummary {
@@ -307,8 +325,12 @@ export interface MessageRequest {
   id: string;
   peer: string;
   receivedAt: number;
-  /** Locally decrypted preview of the peer's latest inbound text; filled by core in memory, never persisted and never part of the server wire. Absent when the device holds no such message. */
+  /** Locally decrypted preview of the peer's latest inbound text; filled by core in memory, never persisted and never part of the server wire. Absent when the device holds no such message or auto-decrypt is off. */
   preview?: string | null;
+  /** Message id of the row used for `preview`; filled locally by core, never part of the server wire. */
+  previewMessageId?: string;
+  /** Local spam-filter verdict computed by core from that same preview row. */
+  filtered: boolean;
   /** Nickname carried by that inbound message, if any (kernel-checked). */
   peerNickname?: string;
   /** Effective peer avatar, filled locally by core from the peer profile snapshot and derived default; never part of the server wire. */

@@ -4,6 +4,7 @@ import {
   REPORT_CATEGORIES,
   TERMS_VERSION,
   UI_EVENTS,
+  isPossibleSpamPreview,
   type AccountDeleteRequest,
   type AccountDeleteResponse,
   type AccountDeleteStatusResponse,
@@ -35,6 +36,8 @@ import {
   type MessageListResponse,
   type MessagePeerGetRequest,
   type MessagePeerGetResponse,
+  type MessageRevealRequest,
+  type MessageRevealResponse,
   type MessageRetryRequest,
   type MessageRetryResponse,
   type MessageSendRequest,
@@ -77,6 +80,7 @@ import {
 } from "@keel/contracts";
 
 import { validateNickname } from "./avatar.ts";
+import { demoRequestReveal, isDemoAddress } from "./demo/demoStore.ts";
 import { validateNote } from "./note.ts";
 import { MIN_PASSWORD_CHARS, passwordLength } from "./password.ts";
 import { isValidPushMessageId } from "./pushTarget.ts";
@@ -177,9 +181,10 @@ function devConversations(): ConversationSummary[] {
  */
 function devRequests(): MessageRequest[] {
   const now = Date.now();
-  return [
+  const rows = [
     {
       id: "dev-req-unknown",
+      previewMessageId: "dev-req-unknown-preview",
       peer: "kl1qdev0dave4w6y8z2b5c7d9e1f3g5h7j9k2m4n",
       receivedAt: now - 20 * 60_000,
       preview: "Hey — is this the right address?",
@@ -187,12 +192,17 @@ function devRequests(): MessageRequest[] {
     },
     {
       id: "dev-req-spam",
+      previewMessageId: "dev-req-spam-preview",
       peer: "kl1qdev0spam5t7v9x2z4b6c8d1e3f5g7h9j2k4m6",
       receivedAt: now - 32 * 60_000,
       preview: "WIN a $500 gift card now — claim today",
       peerAvatarId: derivedAvatarId("kl1qdev0spam5t7v9x2z4b6c8d1e3f5g7h9j2k4m6"),
     },
   ];
+  return rows.map((row) => ({
+    ...row,
+    filtered: isPossibleSpamPreview(row.preview),
+  }));
 }
 
 /** One blocked address so ST-05 has a row and an empty state after unblock. */
@@ -317,6 +327,7 @@ export function createDevCoreClient(): DevCoreClient {
   let signedIn = false;
   let cacheCleanupInterval: CacheCleanupInterval = "daily";
   let autoLockMinutes: AutoLockMinutes = 60;
+  let autoDecryptMessages = true;
   // Dev-shell persistence only. The native kernel owns the same field, but
   // the expiry consumer (local cleanup / early server-copy deletion) is not
   // implemented yet.
@@ -379,6 +390,18 @@ export function createDevCoreClient(): DevCoreClient {
     const value = testValue(name);
     return typeof value === "string" ? value : undefined;
   };
+  // Dev-only fixture for the missing-preview request-reveal error path.
+  if (testFlag("__keelTestMissingRequestPreview")) {
+    const peer = "kl1qdev0nopreview9x7k2m4p8s6v3n5t0w7r1y4u";
+    requests.push({
+      id: "dev-req-nopreview",
+      previewMessageId: "dev-req-nopreview-preview",
+      peer,
+      receivedAt: Date.now(),
+      peerAvatarId: derivedAvatarId(peer),
+      filtered: false,
+    });
+  }
   const legacyDeleteMarker = (): "intent" | "accepted" | null => {
     const value = testText("__keelTestLegacyAccountDelete");
     if (value === "accepted" || value === "legacy-accepted") {
@@ -563,6 +586,22 @@ export function createDevCoreClient(): DevCoreClient {
     }
     if (bob) {
       messageStore.set(bob.address, [
+        {
+          id: "dev-bob-expired",
+          address: bob.address,
+          direction: "in",
+          status: "expired",
+          sentAt: now - 5 * 3600_000,
+          text: "This message has expired.",
+        },
+        {
+          id: "dev-bob-undecodable",
+          address: bob.address,
+          direction: "in",
+          status: "delivered",
+          sentAt: now - 4 * 3600_000,
+          undecodable: true,
+        },
         {
           id: "dev-bob-1",
           address: bob.address,
@@ -879,7 +918,7 @@ export function createDevCoreClient(): DevCoreClient {
 
     async settingsGet(): Promise<Settings> {
       return {
-        autoDecrypt: false,
+        autoDecryptMessages,
         autoLockMinutes,
         messageExpirySecs,
         cacheCleanupInterval,
@@ -896,8 +935,11 @@ export function createDevCoreClient(): DevCoreClient {
       if (request.patch.messageExpirySecs !== undefined) {
         messageExpirySecs = request.patch.messageExpirySecs;
       }
+      if (request.patch.autoDecryptMessages !== undefined) {
+        autoDecryptMessages = request.patch.autoDecryptMessages;
+      }
       return {
-        autoDecrypt: false,
+        autoDecryptMessages,
         autoLockMinutes,
         messageExpirySecs,
         cacheCleanupInterval,
@@ -1115,7 +1157,25 @@ export function createDevCoreClient(): DevCoreClient {
       if (!unlocked) {
         throw { code: "VAULT_LOCKED" } satisfies CommandError;
       }
-      return { requests: requests.map((request) => ({ ...request })) };
+      return {
+        requests: requests.map((request) => {
+          const filtered =
+            typeof request.filtered === "boolean"
+              ? request.filtered
+              : isPossibleSpamPreview(request.preview);
+          const previewMessageId = request.previewMessageId ?? request.id;
+          if (autoDecryptMessages) {
+            return {
+              ...request,
+              preview: request.preview ?? null,
+              previewMessageId,
+              filtered,
+            };
+          }
+          const { preview: _preview, ...withoutPreview } = request;
+          return { ...withoutPreview, previewMessageId, filtered };
+        }),
+      };
     },
 
     async requestAccept(
@@ -1653,9 +1713,102 @@ export function createDevCoreClient(): DevCoreClient {
           ? indexed.filter((message) => message.localSeq < before)
           : indexed;
       const page = eligible.slice(-limit);
+      const messages = autoDecryptMessages
+        ? page
+        : page.map((message) => {
+            // Placeholder/undecodable rows stay system notices, not envelopes.
+            if (message.undecodable === true) {
+              return message;
+            }
+            const { text: _text, attachments: _attachments, ...meta } = message;
+            return { ...meta, sealed: true };
+          });
       return {
-        messages: page,
+        messages,
         hasMore: eligible.length > page.length,
+      };
+    },
+
+    async messageReveal(
+      request: MessageRevealRequest,
+    ): Promise<MessageRevealResponse> {
+      if (!unlocked) {
+        throw { code: "VAULT_LOCKED" } satisfies CommandError;
+      }
+      if (
+        typeof request?.address !== "string" ||
+        typeof request?.messageId !== "string" ||
+        request.messageId.length === 0
+      ) {
+        throw invalidInput();
+      }
+      const peer = normalizePeer(request.address);
+      // Demo request rows live in the local demo store (not in the dev
+      // kernel's request list); reveal their preview by the same
+      // previewMessageId the request card renders.
+      if (isDemoAddress(peer)) {
+        const demoReveal = demoRequestReveal(peer, request.messageId);
+        if (!demoReveal) {
+          throw { code: "NOT_FOUND" } satisfies CommandError;
+        }
+        return demoReveal;
+      }
+      const conversation = conversations.find(
+        (row) => row.address.toLowerCase() === peer,
+      );
+      const relation = conversation?.relation ?? "none";
+      if (
+        relation === "blocked" ||
+        relation === "rejected" ||
+        blocked.some((row) => row.address.toLowerCase() === peer)
+      ) {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      // Pending request previews are only revealable for the single preview
+      // row id; some dev request fixtures have no conversation row yet, so
+      // match `requests` before requiring an accepted conversation.
+      const pending = requests.find(
+        (row) =>
+          row.peer.toLowerCase() === peer &&
+          row.previewMessageId === request.messageId,
+      );
+      if (pending) {
+        if (typeof pending.preview !== "string") {
+          throw { code: "NOT_FOUND" } satisfies CommandError;
+        }
+        return {
+          id: request.messageId,
+          kind: "text",
+          text: pending.preview,
+        };
+      }
+      if (relation !== "accepted") {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      let row: Message | undefined;
+      for (const [address, messages] of messageStore) {
+        if (address.toLowerCase() !== peer) {
+          continue;
+        }
+        row = messages.find((message) => message.id === request.messageId);
+        if (row) {
+          break;
+        }
+      }
+      if (
+        !row ||
+        row.undecodable === true ||
+        row.status === "expired"
+      ) {
+        throw { code: "NOT_FOUND" } satisfies CommandError;
+      }
+      return {
+        id: row.id,
+        kind: row.kind ?? "text",
+        ...(row.text !== undefined ? { text: row.text } : {}),
+        ...(row.attachments !== undefined
+          ? { attachments: row.attachments }
+          : {}),
       };
     },
 

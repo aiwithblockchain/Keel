@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import {
   AUTO_LOCK_MINUTES_OPTIONS,
@@ -14,6 +14,7 @@ import {
 
 import type { DocContent, Strings } from "./i18n.ts";
 import { resolveLocale } from "./i18n.ts";
+import { bindAutoDecryptSetting } from "./delayedDecrypt/index.ts";
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AccountPage } from "./AccountPage.tsx";
 import { AvatarImage } from "./AvatarImage.tsx";
@@ -254,6 +255,28 @@ export function SettingsScreen({
 }) {
   const versionLabel = formatVersionLabel(appVersion, appBuild);
   const [page, setPage] = useState<SettingsPage>("root");
+  const autoDecryptSetting = useMemo(
+    () => bindAutoDecryptSetting(core),
+    [core],
+  );
+  const autoDecryptState = useSyncExternalStore(
+    (listener) => autoDecryptSetting.subscribe(listener),
+    () => autoDecryptSetting.getState(),
+    () => autoDecryptSetting.getState(),
+  );
+  const autoDecryptOn =
+    autoDecryptState.loaded &&
+    autoDecryptState.enabled &&
+    !autoDecryptState.readFailed;
+  // Until the persisted value lands the row shows off; block taps so a
+  // pre-load click cannot cancel the read and overwrite the stored setting.
+  const autoDecryptBusy =
+    !autoDecryptState.loaded || autoDecryptState.saving;
+  const autoDecryptErrorText = autoDecryptState.saveFailed
+    ? t.settings.autoDecrypt.saveFailed
+    : autoDecryptState.readFailed
+      ? t.settings.autoDecrypt.readFailed
+      : "";
   const onEdgeSwipeSubpageChangeRef = useRef(onEdgeSwipeSubpageChange);
   onEdgeSwipeSubpageChangeRef.current = onEdgeSwipeSubpageChange;
   const onAccountDeletingChangeRef = useRef(onAccountDeletingChange);
@@ -1027,6 +1050,13 @@ export function SettingsScreen({
   useEffect(() => {
     setCurrent(status);
   }, [status]);
+
+  useEffect(() => {
+    if (page !== "root" && page !== "security") {
+      return;
+    }
+    void autoDecryptSetting.load();
+  }, [autoDecryptSetting, page]);
 
   useEffect(() => {
     if (page !== "root" && page !== "security") {
@@ -2016,7 +2046,11 @@ export function SettingsScreen({
               </button>
             </section>
 
-            {sections.map((section) => (
+            {sections.map((section) => {
+              const hasAutoDecrypt = section.entries.some(
+                (entry) => entry.kind === "autoDecrypt",
+              );
+              return (
               <section
                 className="settings-section"
                 key={section.id}
@@ -2025,6 +2059,40 @@ export function SettingsScreen({
                 <h2 className="settings-group-head">{section.title(t)}</h2>
                 <div className="settings-card">
                   {section.entries.map((entry) => {
+                    if (entry.kind === "autoDecrypt") {
+                      return (
+                        <button
+                          className="settings-row"
+                          type="button"
+                          role="switch"
+                          aria-checked={autoDecryptOn}
+                          aria-describedby={
+                            autoDecryptErrorText
+                              ? "autoDecryptHint autoDecryptError"
+                              : "autoDecryptHint"
+                          }
+                          aria-busy={autoDecryptBusy ? true : undefined}
+                          disabled={autoDecryptBusy}
+                          key={entry.id}
+                          onClick={() => {
+                            if (autoDecryptBusy) {
+                              return;
+                            }
+                            void autoDecryptSetting.setEnabled(
+                              !autoDecryptOn,
+                            );
+                          }}
+                        >
+                          <span>{entry.label(t)}</span>
+                          <span
+                            className={`switch${autoDecryptOn ? " on" : ""}`}
+                            aria-hidden="true"
+                          >
+                            <span className="switch-knob" />
+                          </span>
+                        </button>
+                      );
+                    }
                     if (entry.kind === "page") {
                       const value =
                         entry.value === "version"
@@ -2110,8 +2178,25 @@ export function SettingsScreen({
                     return null;
                   })}
                 </div>
+                {hasAutoDecrypt ? (
+                  <>
+                    <p className="settings-hint" id="autoDecryptHint">
+                      {t.settings.autoDecrypt.desc}
+                    </p>
+                    {autoDecryptErrorText ? (
+                      <p
+                        className="settings-hint settings-hint-error"
+                        id="autoDecryptError"
+                        role="status"
+                      >
+                        {autoDecryptErrorText}
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
               </section>
-            ))}
+              );
+            })}
           </>
         ) : null}
 

@@ -1,7 +1,7 @@
 # 契约 v3 草案（P0 缺口）
 
 > [!NOTE]
-> **历史草稿 / 已部分 superseded（2026-12-24）**：本文为历史草案；拉黑/解除 v13 口径以 [messaging-v1-draft.md](messaging-v1-draft.md) 与 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) 为准——`CONTRACT_VERSION` 12→13、新增服务端 `blocked`/客户端 `BLOCKED`（错误码 23→24）、命令仍 67（`block_list` 可选 `{localOnly?: boolean}`，返回含保护项）、事件仍 14、删除 `cooldownUntil`/24h 冷却；`request_reject` 先 accepted 后 active 幂等；`/v1/relations` 移除 active block 过滤，`toRelation` 优先级 `accepted > requestedIn > requestedOut > rejected`；block/unblock 不向被拉黑方推事件，pending 清理写中性 `undelivered` 按实际插入行推送；`message_send` 保留早期 dedup 并仅同 recipient 命中返回前补 block 检查。账号删除口径以 [account-report-v1-draft.md](account-report-v1-draft.md)（2026-12-21 v10 增量 + 2026-12-23 v12 增量）为准——`account_delete` 响应含 `nonce`、受理≠完成、`done` 后才擦本地、两阶段进度、状态查询 `account_delete_status`（`POST /v1/account/delete/status`）、仅显式 `deleteServer=false` 可离线只清本地（`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级）、`pending/running` 期间服务端拦截、删除恢复锁定态专用 `account_delete_unlock`（只认正常密码槽位，duress/错密码 `AUTH_FAILED` 不擦除；无 4409 解锁后 UI `networkEnable` 再重试，4409 走 Direct）等。当前契约基线为 **`CONTRACT_VERSION = 14` / 66 条命令 / 24 个错误码**（2026-12-21 当时基线为 10 / 61，属历史快照；实际 v10 为 65 条，v11 增 `message_peer_get` 后为 66 条，v12 增 `account_delete_unlock` 后为 67 条，v13 不增命令，v14 删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse` 后为 66 条）；下文历史版本/命令数（v4/43 等）与旧删除/拉黑口径仅保留作当时记录，与上述现行文档冲突处以现行文档为准。
+> **历史草稿 / 已部分 superseded（2026-12-26）**：本文为历史草案；**延迟解密 v16 口径**以 [延迟解密设计定稿](../design/delayed-decrypt-review-20261225.md) 为准——`CONTRACT_VERSION` 15→16、命令 66→67（新增 `message_reveal`，请求 `{ address, messageId }` → 响应 `{ id, kind, text?, attachments? }`；accepted 双向可揭示，requested 仅当前 `latest_inbound_text` 且 `messageId==previewMessageId` 的入站文本行，其余一律 `NOT_FOUND`），`Settings`/`SettingsPatch` 以 `autoDecryptMessages: boolean` 替换旧 `autoDecrypt`（缺省 `true`、旧 JSON key 忽略不迁移、`SettingsPatch` 显式 `null`/类型错拒绝 `INVALID_INPUT`），`Message.sealed?: true`、`MessageRequest.previewMessageId?`/`filtered`，设置读取失败 `settings_get` 返回 `INTERNAL`、内核有效 `autoDecryptMessages=false`；垃圾过滤单源表与 25 条共享向量；事件仍 14、错误码仍 24；条款版本开发阶段暂维持 `TERMS_VERSION=1`（2026-12-26 回退；举报简化文案/生效日期 2026-12-25 已更新，发布前再统一升 2 并要求重新接受）。拉黑/解除 v13 口径以 [messaging-v1-draft.md](messaging-v1-draft.md) 与 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) 为准——`CONTRACT_VERSION` 12→13、新增服务端 `blocked`/客户端 `BLOCKED`（错误码 23→24）、命令仍 67（`block_list` 可选 `{localOnly?: boolean}`，返回含保护项）、事件仍 14、删除 `cooldownUntil`/24h 冷却；`request_reject` 先 accepted 后 active 幂等；`/v1/relations` 移除 active block 过滤，`toRelation` 优先级 `accepted > requestedIn > requestedOut > rejected`；block/unblock 不向被拉黑方推事件，pending 清理写中性 `undelivered` 按实际插入行推送；`message_send` 保留早期 dedup 并仅同 recipient 命中返回前补 block 检查。账号删除口径以 [account-report-v1-draft.md](account-report-v1-draft.md)（2026-12-21 v10 增量 + 2026-12-23 v12 增量）为准——`account_delete` 响应含 `nonce`、受理≠完成、`done` 后才擦本地、两阶段进度、状态查询 `account_delete_status`（`POST /v1/account/delete/status`）、仅显式 `deleteServer=false` 可离线只清本地（`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级）、`pending/running` 期间服务端拦截、删除恢复锁定态专用 `account_delete_unlock`（只认正常密码槽位，duress/错密码 `AUTH_FAILED` 不擦除；无 4409 解锁后 UI `networkEnable` 再重试，4409 走 Direct）等。当前契约基线为 **`CONTRACT_VERSION = 16` / 67 条命令 / 24 个错误码 / 事件 14**（2026-12-21 当时基线为 10 / 61，属历史快照；实际 v10 为 65 条，v11 增 `message_peer_get` 后为 66 条，v12 增 `account_delete_unlock` 后为 67 条，v13 不增命令，v14 删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse` 后为 66 条，v15 举报简化仍 66 条，v16 新增 `message_reveal` 后为 67 条）；下文历史版本/命令数（v4/43 等）与旧删除/拉黑口径仅保留作当时记录，与上述现行文档冲突处以现行文档为准。
 
 > 状态：**已冻结（2026-12-09，S0a + S0b）**（媒体增量已于 2026-12-07 冻结；D11 图案命令删除已实现；消息 MVP 契约见 [messaging-v1-draft.md](messaging-v1-draft.md)）。S0a/S0b 已修改 `crates/keel-contracts` 与 `packages/contracts`；其余缺口命令仍为提案。
 > D11 已使 `CONTRACT_VERSION` 从 2 升到 3；媒体 4 条契约已落，core 与服务端未实现。消息 MVP（S0a/S0b）已于 2026-12-09 冻结并将版本升到 4；其余缺口命令仍为提案。
@@ -94,7 +94,7 @@ interface AccountProfile {
 | `sync_pull` | `{ cursor, limit? }` | `{ changes, nextCursor, resync: boolean }` | `NETWORK`、`INTERNAL` | 缺失·待确认。cursor 失效时 `resync: true` 触发全量刷新；是否与 `message_list` 合并待定 |
 | `message_send` | `{ to, clientId, kind: "text", text }` / `{ to, clientId, kind: "media", text?, attachments }` | `{ id, serverSeq?, status, sentAt? }` | `INVALID_INPUT`、`NETWORK`、`BLOCKED`（v13）、`MEMBERSHIP_REQUIRED`、`RATE_LIMITED` | 已进契约；首条消息请求走同一命令；重试复用 `clientId`；block 检查位置与早期 dedup 收窄见消息契约 §6.1 |
 | `message_ack` | `{ ids: string[] }` | `{ acked: string[] }` | `INVALID_INPUT`、`NETWORK` | 缺失。本地持久化后再 ack |
-| `message_decrypt` | `{ id }` | `{ text }` | `VAULT_LOCKED`、`NOT_FOUND`、`INTERNAL` | 不采用·待评审。仅服务于已取消的“关闭态”；始终自动解密后不再需要，从契约移除 |
+| `message_decrypt` | `{ id }` | `{ text }` | `VAULT_LOCKED`、`NOT_FOUND`、`INTERNAL` | 不采用（2026-12-26 v16 定稿）：旧“关闭态”方案已撤回，延迟揭示由单条 `message_reveal` 承载；本行保留历史 |
 
 ```ts
 // 草案（历史；v13 基础 relations 不存 blocked，本地 local_blocks 叠加；以 messaging-v1-draft §10 为准）
@@ -206,8 +206,8 @@ interface MembershipState {
 | 命令 | 建议请求 | 建议响应 | 主要错误码 | 状态 / 待确认 |
 |---|---|---|---|---|
 | `account_delete` | `{ password, deleteServer: boolean }` | `AccountDeleteResponse { taskId?, acceptedAt?, alreadyAccepted?, nonce? }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`RATE_LIMITED`、`INVALID_INPUT`、`INTERNAL` | 已进契约（2026-12-21 v10 更新）。仅显式 `deleteServer=false` 可离线/只清本地（不发服务端请求、无 `taskId`/`nonce`）；`true` 时先签名提交、受理≠完成，`done` 后才擦本地（两阶段进度，期间经 `account_delete_status` 轮询）；`deleteServer=true` 请求前离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级；受理响应含 `nonce`；`pending/running` 期间服务端拦截；完整错误面见 2.16。见 [契约增量](account-report-v1-draft.md) |
-| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`INTERNAL`（HTTP 404 映射 `phase="unconfirmed"`，非命令错误） | 已进契约（2026-12-21 v10，当时实际命令 65〔旧表 61 为未同步快照〕；当前基线 v14 / 66，v11 增 `message_peer_get`、v12 增 `account_delete_unlock`、v13 拉黑/解除不增命令、v14 删除 `vault_export_wallet_key` 67→66）。IPC 无请求参数；内核凭本地持久化的 `(address, nonce)` 调服务端 `POST /v1/account/delete/status`（body 仅属 HTTP 层；`requiresAccess:false`、限流 120/min/IP、`no-store`、未知/不匹配 404）；按最新 `accepted_at` 轮询；`phase` 六值含本地 `unconfirmed`；不返回地址/taskId/attempts/last_error |
-| `account_delete_unlock` | `{ password: string }` | `VaultStatus` | `AUTH_FAILED`、`FORBIDDEN`、`VAULT_UNINITIALIZED`、`INTERNAL` | 已进契约（2026-12-23 v12，当前 v14 共 66）。删除恢复锁定态专用正常密码解锁：仅有效删除会话标记可用（入口 guard 与 `lock_ops` 内复核；`Missing` → `FORBIDDEN`、`Suspicious` → `INTERNAL`+`erase_failed` latch）；只验证正常密码槽位/正常 payload，duress/错密码 `AUTH_FAILED`，不擦除、不锁定、不写 wipe/删除 marker、不改 push/网络/生物识别/preview；与普通 `vault_unlock` 隔离，不启动 scanner/network/messaging/WS/通知清理；4409 gate 活跃时成功仅记录 fresh-unlock proof（由 `session_login_preflight` 消费，`account_delete`/`begin` 不消费）；UI 在 `account_delete` 返回 `VAULT_LOCKED` 时调用，无 4409 解锁后由 UI `networkEnable` 再重试 `account_delete`，4409 走 Direct。见 [契约增量](account-report-v1-draft.md) §2.5 |
+| `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`INTERNAL`（HTTP 404 映射 `phase="unconfirmed"`，非命令错误） | 已进契约（2026-12-21 v10，当时实际命令 65〔旧表 61 为未同步快照〕；当前基线 v16 / 67，v11 增 `message_peer_get`、v12 增 `account_delete_unlock`、v13 拉黑/解除不增命令、v14 删除 `vault_export_wallet_key` 67→66、v15 举报简化仍 66、v16 新增 `message_reveal` 66→67）。IPC 无请求参数；内核凭本地持久化的 `(address, nonce)` 调服务端 `POST /v1/account/delete/status`（body 仅属 HTTP 层；`requiresAccess:false`、限流 120/min/IP、`no-store`、未知/不匹配 404）；按最新 `accepted_at` 轮询；`phase` 六值含本地 `unconfirmed`；不返回地址/taskId/attempts/last_error |
+| `account_delete_unlock` | `{ password: string }` | `VaultStatus` | `AUTH_FAILED`、`FORBIDDEN`、`VAULT_UNINITIALIZED`、`INTERNAL` | 已进契约（2026-12-23 v12，当前基线 v16 / 67）。删除恢复锁定态专用正常密码解锁：仅有效删除会话标记可用（入口 guard 与 `lock_ops` 内复核；`Missing` → `FORBIDDEN`、`Suspicious` → `INTERNAL`+`erase_failed` latch）；只验证正常密码槽位/正常 payload，duress/错密码 `AUTH_FAILED`，不擦除、不锁定、不写 wipe/删除 marker、不改 push/网络/生物识别/preview；与普通 `vault_unlock` 隔离，不启动 scanner/network/messaging/WS/通知清理；4409 gate 活跃时成功仅记录 fresh-unlock proof（由 `session_login_preflight` 消费，`account_delete`/`begin` 不消费）；UI 在 `account_delete` 返回 `VAULT_LOCKED` 时调用，无 4409 解锁后由 UI `networkEnable` 再重试 `account_delete`，4409 走 Direct。见 [契约增量](account-report-v1-draft.md) §2.5 |
 
 > 上表是 IPC 层：UI 只传本地密码与 `deleteServer`；core 解锁后按 G3 生成签名对象并提交；服务端请求/响应以 2.11.3 为准。签名与幂等（G3）见 2.11.3；响应含 `alreadyAccepted` 与受理 `nonce`（首次响应给出请求 nonce；命中 active 任务返回该任务 nonce）。仅显式 `deleteServer=false` 时只执行本地擦除、不产生服务端任务；`deleteServer=true` 时受理≠完成，客户端持久化 `(address, nonce)` 轮询 `account_delete_status`，服务端 `done` 后才擦本地；`deleteServer=true` 离线/网络门关闭返回 `NETWORK`，不擦本地、不静默降级。
 
@@ -409,6 +409,56 @@ WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP �
 | `account_delete` | `{ password, deleteServer }` | `AccountDeleteResponse { taskId?, acceptedAt?, alreadyAccepted?, nonce? }` | `AUTH_FAILED`、`VAULT_LOCKED`、`NETWORK`、`RATE_LIMITED`、`INVALID_INPUT`、`INTERNAL` | 本地密码校验；仅显式 `deleteServer=false` 可离线只清本地、无任务；true 先签名提交、受理≠完成，`done` 后才擦本地（两阶段进度，轮询 `account_delete_status`）；`deleteServer=true` 离线/门关返回 `NETWORK`、不擦本地、不静默降级；受理响应含 `nonce` |
 | `account_delete_status` | 无请求参数（不新增 request struct；`{ address, nonce }` 仅属 HTTP body） | `AccountDeleteStatusResponse { phase, taskId?, acceptedAt?, updatedAt?, completedAt? }` | `INVALID_INPUT`、`NETWORK`、`RATE_LIMITED`、`INTERNAL`（HTTP 404 映射 `phase="unconfirmed"`，非命令错误） | 两阶段删除期间轮询服务端状态端点（HTTP body 仅属传输层）；`phase` 含本地 `unconfirmed`（对应服务端 404/不可确认，不提供返回/重登/进入主界面）；`done` 后才擦本地 |
 
+### 2.17 延迟解密契约增量（v16，2026-12-26）
+
+> 权威设计与冻结口径见 [延迟解密设计定稿](../design/delayed-decrypt-review-20261225.md)；本节只同步命令/DTO 账本。`CONTRACT_VERSION` 15→16；命令 66→67（仅新增 `message_reveal`）；事件仍 14、错误码仍 24；`messages` 表、信封/`local_blob`、加密算法、WS 帧、发送重试与媒体流程不变；无新增持久化明文/已展开标记。
+
+| 命令 | 请求 | 响应 | 主要错误码 | 状态 / 备注 |
+|---|---|---|---|---|
+| `message_reveal` | `{ address, messageId }` | `{ id, kind, text?, attachments? }` | `VAULT_LOCKED`、`NOT_FOUND`、`INVALID_INPUT` | 已进契约（2026-12-26 v16）。需保险库已解锁；accepted 双向可揭示（入站+出站文本/媒体行）；requested 仅当前 `latest_inbound_text` 且 `messageId==previewMessageId` 的入站文本行（该关系下媒体/更早/出站/非 preview 行 `NOT_FOUND`）；blocked/rejected/其他关系及删除/过期/占位/跨 peer/未知 id 一律 `NOT_FOUND`（不泄露存在性）；只读不写库、不改已读/状态/时间戳、不联网不触发媒体下载、不写日志；响应 DTO `ZeroizeOnDrop` + 脱敏 `Debug`；`kind` 保留 `Unknown { innerKind }`；不新增错误码 |
+
+DTO 与字段变更：
+
+```ts
+interface Settings {
+  autoDecryptMessages: boolean; // 替换旧 autoDecrypt；默认 true，本机保存
+  autoLockMinutes: 15 | 60 | 240;
+  messageExpirySecs: number | null;
+  cacheCleanupInterval: "daily" | "weekly" | "monthly";
+}
+
+interface SettingsPatch {
+  autoDecryptMessages?: boolean; // 缺省=不改；显式 null/类型错解析拒绝 INVALID_INPUT
+  autoLockMinutes?: 15 | 60 | 240;
+  messageExpirySecs?: number | null;
+  cacheCleanupInterval?: "daily" | "weekly" | "monthly"; // wire 宽收，内核校验
+}
+
+interface Message {
+  // ...原字段
+  sealed?: boolean; // 关闭/失败时为 true；省略 text/attachments/caption/预览
+}
+
+interface MessageRequest {
+  // ...原字段
+  previewMessageId?: string; // 有预览行时开启/关闭都返回
+  filtered: boolean; // 内核本地计算，开启/关闭都返回
+}
+
+interface MessageRevealRequest { address: string; messageId: string; }
+interface MessageRevealResponse {
+  id: string;
+  kind: "text" | "media" | { kind: "unknown"; innerKind: number };
+  text?: string | null;
+  attachments?: MessageAttachment[];
+}
+```
+
+- **设置持久化与 fail-closed**：旧 JSON key `autoDecrypt` 忽略、不迁移；缺新 key 的旧文件按默认 `true`；显式 `null`/类型错/其他字段非法均整文件 fail-closed（不重写、有效 `autoDecryptMessages=false`、重启仍失败）；`settings_get` 失败态返回 `INTERNAL`；`message_list`/`request_list` 按 `false` 工作但不报错；仅含 `autoDecryptMessages` 的 patch 可恢复写入，其他 patch 与清理记账拒绝 `INTERNAL`；写失败保持原状态。
+- **列表与摘要**：关闭/失败时 `message_list` 非占位行带 `sealed: true`、省略 `text`/`attachments`/caption/内层元数据（占位/`undecodable` 不标 `sealed`）；`conversation_summary`/`conversation_list` 省略 `lastPreview`；`request_list` 省略 `preview`、保留 `previewMessageId` 与 `filtered`（内存计算、不外发、不记日志）。
+- **垃圾过滤单源**：keywords `gift card`、`casino`、`crypto giveaway`、`礼品卡`、`刷单`、`博彩`；domains `bit.ly`；大小写不敏感、keywords 子串、domains hostname 精确/子域、缺失/空白不命中；TS/Rust 共享 25 条向量由 `check-contracts` 校验；UI 以 `request.filtered` 为生产事实来源。
+- **兼容与条款**：`TERMS_VERSION=1` 仍维持开发阶段口径（2026-12-26；举报简化文案/生效日期 2026-12-25 已更新，发布前再统一升 2 并要求重新接受）。
+
 ## 3. UI 事件映射（v2 4 个 + 媒体增量 2 个 + S0b 5 个 = 11）
 
 > v2 的 4 个事件保持不变；媒体增量新增 `media-upload-progress`、`media-download-progress`，字段与取消语义见 [媒体契约增量](media-v3-draft.md) 第 3 节；S0b 新增 5 个消息/关系/会话事件，见 [消息 MVP 契约](messaging-v1-draft.md) §11。
@@ -430,7 +480,7 @@ WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP �
 ## 4. 兼容策略
 
 1. **只增 + 明确删除**：v3 新增命令、DTO、错误码与 UI 事件，并删除三条图案命令（`vault_set_pattern` / `vault_verify_pattern` / `vault_clear_pattern`，含 DTO；2026-12-07 已定，D11）。其余 19 条 v2 命令的名称、请求/响应语义与错误码不变。
-2. **版本升级**：D11 删除已在 Rust/TS 双端合并；S0a 消息契约使 `CONTRACT_VERSION` 升到 4。媒体 4 条、导入校验 1 条、关闭自毁 1 条、消息 MVP 18 条、缓存 2 条与举报/删除 2 条已落契约。`check:contracts` 与 `contract_dump` 已同步为 47 条。
+2. **版本升级**：D11 删除已在 Rust/TS 双端合并；S0a 消息契约使 `CONTRACT_VERSION` 升到 4。媒体 4 条、导入校验 1 条、关闭自毁 1 条、消息 MVP 18 条、缓存 2 条与举报/删除 2 条已落契约。`check:contracts` 与 `contract_dump` 已同步为 47 条（2026-12-09 快照；当前 2026-12-26 基线 v16 / 67 条命令 / 14 事件 / 24 错误码，见文首与 2.17）。
 3. **命令/事件目录同步**：新增前需同时更新 Rust `commands.rs` / `events.rs`、TS `commands.ts` / `events.ts`、`contract_dump`、`check-contracts.mjs` 与 47 / N 的目录断言。
 4. **payload 校验**：当前 `check:contracts` 只比对目录清单；v3 落地前建议补 DTO 字段级校验（见 [IPC 矩阵](ipc-matrix.md) 5.1）。
 5. **旧客户端**：核心在 `core_init` 返回 `contractVersion`；版本不匹配时的降级/拒绝策略待架构确认（倾向：核心拒绝未知版本的破坏性调用，只提供 v2 子集）。
@@ -450,7 +500,7 @@ WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP �
 | D7 | `account_delete_status` 的轮询还是推送 | 2026-12-12 曾关闭（受理后立即本地擦除，移除命令与端点）；**2026-12-21 新决策重新引入状态查询**：恢复 `account_delete_status` 命令并新增 `POST /v1/account/delete/status`（`requiresAccess:false`，凭 `(address, nonce)` 轮询 `pending/running/done/failed`），配合“先删服务端完成再擦本地”的两阶段删除与 `nonce` 持久化；`taskId` 仅回执；见 [account-report-v1-draft.md](account-report-v1-draft.md) |
 | D8 | 未知 `contractVersion` 的处理策略 | 版本兼容与灰度 |
 | D9 | `openAppSettings` 是否只留在 `PlatformAdapter`，以及麦克风/相机权限读取 API | 已定（2026-12-09）：只留在 `PlatformAdapter`；读取统一为 `getPermission(kind)`，不新增 core 命令 |
-| D10 | `message_decrypt` 是否正式从 v3 移除 | 始终自动解密后仅剩历史提案价值 |
+| D10 | `message_decrypt` 是否正式从 v3 移除 | 已关闭（2026-12-26 v16）：`message_decrypt` 不采用，由 `message_reveal` 承载延迟揭示；旧口径已废止 |
 | D11 | 图案移除后的 `vault_*_pattern` 命令废弃方式；`account_delete` 增加“是否删服务端”语义 | 已定（2026-12-07）：直接删除三条图案命令（含 DTO，不留兼容壳）；`account_delete` 增加 `deleteServer: boolean`，默认 false，仅 true 时签名提交服务端删除 |
 | D12 | 昵称/头像的 IPC/中继接口 | 已定（2026-12-07）：服务端统一 account；`GET/PATCH /v1/account`、`PUT/DELETE /v1/account/avatar`、`GET /v1/profile/{address}`、`GET /v1/avatar/{address}`；客户端经 `account_get` / `account_update` / `profile_get`，token 只在 core；昵称与头像明文存储、服务端可读，不做 E2E 与逐次签名 |
 
@@ -466,6 +516,7 @@ WS 帧协议、补发/去重与 `sync_pull`、IPC 事件增量见 [消息 MVP �
 | PlatformAdapter 权限/设置页 | 已进契约（2026-12-09） | `permissions.ts` + `platform.ts`；不改 core 命令与版本 |
 | 媒体契约增量 | 已冻结并已进契约（2026-12-07） | 见 [媒体契约增量](media-v3-draft.md)；4 命令 + 2 事件；core/服务端未实现 |
 | G1–G4 协议定稿 | 已定稿（2026-12-07） | 见 2.11；未改 contracts，当时未升版；现为 4 |
-| `message_decrypt` 撤回 | 不采用（待评审）；未改 contracts，当时未升版；现为 4 |
-| `CONTRACT_VERSION` | 已为 4（S0a + S0b 消息契约冻结） |
+| `message_decrypt` 撤回 | 不采用（已定）；由 2026-12-26 v16 `message_reveal` 承载延迟揭示；未改 contracts（当时未升版） |
+| `CONTRACT_VERSION` | 已为 16（2026-12-26 v16 延迟解密；S0a + S0b 消息契约冻结） |
+| 延迟解密（v16） | 已进契约（2026-12-26）；命令 66→67 新增 `message_reveal`，`Settings`/`SettingsPatch` 替换 `autoDecryptMessages`，`Message.sealed`、`MessageRequest.previewMessageId`/`filtered`；事件 14、错误码 24 不变；内核/双壳桥/共享 UI 已落盘（工作树，阶段 1–3 评审 PASS with notes）；详见 2.17 |
 | 命令实现（Rust/TS/壳） | 导入校验已实现（Rust/TS + keel-core/keel-session + Android UI）；消息 MVP 命令已进 Rust/TS 契约、core 未实现；iOS/桌面待接；其余命令仍为提案 |

@@ -21,13 +21,14 @@ pub mod messaging;
 pub mod push;
 pub mod report;
 pub mod settings;
+pub mod spam_filter;
 pub mod terms;
 pub mod vault;
 pub mod ws;
 
 pub use vault::MIN_PASSWORD_CHARS;
 
-pub const CONTRACT_VERSION: u32 = 15;
+pub const CONTRACT_VERSION: u32 = 16;
 
 #[cfg(test)]
 mod tests {
@@ -53,12 +54,12 @@ mod tests {
 
     #[test]
     fn contract_version_is_current() {
-        assert_eq!(super::CONTRACT_VERSION, 15);
+        assert_eq!(super::CONTRACT_VERSION, 16);
     }
 
     #[test]
     fn terms_and_report_catalogs_are_current() {
-        assert_eq!(crate::terms::TERMS_VERSION, 2);
+        assert_eq!(crate::terms::TERMS_VERSION, 1);
         assert_eq!(
             crate::report::REPORT_CATEGORIES,
             ["spam", "harassment", "csam", "other"]
@@ -67,7 +68,7 @@ mod tests {
 
     #[test]
     fn command_catalog_is_complete() {
-        assert_eq!(COMMANDS.len(), 66);
+        assert_eq!(COMMANDS.len(), 67);
         for name in COMMANDS {
             assert!(!name.is_empty());
         }

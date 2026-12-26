@@ -207,6 +207,8 @@ export interface Strings {
   terms: {
     title: string;
     body: string;
+    versionAccepted: string;
+    versionCurrent: string;
     version: (accepted: number, current: number) => string;
     accept: string;
     accepting: string;
@@ -425,6 +427,19 @@ export interface Strings {
     undecodableMessage: string;
     viewContact: string;
     reportConversation: string;
+    envelope: {
+      title: string;
+      hint: string;
+      decrypting: string;
+      errorTitle: string;
+      errorHint: string;
+      unavailable: string;
+      ariaIncoming: string;
+      ariaOutgoing: string;
+      ariaBusy: string;
+      shownLive: string;
+      errorLive: string;
+    };
   };
 
   media: {
@@ -461,6 +476,9 @@ export interface Strings {
     errorOffline: string;
     errorGeneric: string;
     errorRef: (code: string) => string;
+    envelope: {
+      aria: string;
+    };
   };
 
   newChat: {
@@ -804,6 +822,12 @@ export interface Strings {
       describe: (minutes: number) => string;
     };
     autoLockValue: (minutes: number) => string;
+    autoDecrypt: {
+      label: string;
+      desc: string;
+      readFailed: string;
+      saveFailed: string;
+    };
     disappearing: {
       title: string;
       loading: string;
@@ -1194,9 +1218,11 @@ const en: Strings = {
   terms: {
     title: "Updated terms",
     body: "The Terms of Service, Privacy Policy or Community Guidelines changed. Accept the current version to continue.",
+    versionAccepted: "Accepted version",
+    versionCurrent: "Current version",
     version: (accepted, current) =>
       `Accepted version ${accepted} · current version ${current}`,
-    accept: "Accept",
+    accept: "Accept and continue",
     accepting: "Accepting…",
     acceptFailed: "Couldn’t record your acceptance. Try again.",
     exportDelete: "Export and delete identity",
@@ -1425,6 +1451,19 @@ const en: Strings = {
     undecodableMessage: "A message could not be displayed.",
     viewContact: "View contact",
     reportConversation: "Report conversation",
+    envelope: {
+      title: "Encrypted message",
+      hint: "Tap to show",
+      decrypting: "Decrypting…",
+      errorTitle: "Couldn’t show this message",
+      errorHint: "Tap to try again",
+      unavailable: "This message is no longer available.",
+      ariaIncoming: "Encrypted incoming message. Tap to show.",
+      ariaOutgoing: "Encrypted outgoing message. Tap to show.",
+      ariaBusy: "Decrypting message",
+      shownLive: "Message shown.",
+      errorLive: "Couldn’t show this message. Tap to try again.",
+    },
   },
   media: {
     pick: {
@@ -1460,6 +1499,9 @@ const en: Strings = {
     errorOffline: "Can't connect. Check your connection, then retry.",
     errorGeneric: "Something went wrong. Try again.",
     errorRef: (code) => `Error ref · ${code}`,
+    envelope: {
+      aria: "Encrypted message preview. Tap to show.",
+    },
   },
   newChat: {
     title: "New chat",
@@ -1870,6 +1912,12 @@ const en: Strings = {
           : minutes === 240
             ? "4 hours"
             : `${minutes} minutes`,
+    autoDecrypt: {
+      label: "Auto-decrypt messages",
+      desc: "When off, messages stay sealed until you tap them. Opened messages stay visible until Keel locks or restarts.",
+      readFailed: "Couldn’t read this setting. Messages stay sealed for now.",
+      saveFailed: "Couldn’t save. Try again.",
+    },
     disappearing: {
       title: "Disappearing messages",
       loading: "Loading…",
@@ -2263,8 +2311,10 @@ const zhHans: Strings = {
   terms: {
     title: "条款已更新",
     body: "《服务条款》、《隐私政策》或《社区准则》有变更。接受当前版本后才能继续。",
+    versionAccepted: "已接受版本",
+    versionCurrent: "当前版本",
     version: (accepted, current) => `已接受版本 ${accepted} · 当前版本 ${current}`,
-    accept: "接受",
+    accept: "接受并继续",
     accepting: "正在接受…",
     acceptFailed: "无法记录你的接受，请重试。",
     exportDelete: "导出并删除身份",
@@ -2479,6 +2529,19 @@ const zhHans: Strings = {
     undecodableMessage: "有一条消息无法显示。",
     viewContact: "查看联系人",
     reportConversation: "举报会话",
+    envelope: {
+      title: "加密消息",
+      hint: "点按显示",
+      decrypting: "正在解密…",
+      errorTitle: "无法显示这条消息",
+      errorHint: "点按重试",
+      unavailable: "这条消息已不可用。",
+      ariaIncoming: "收到的加密消息。点按显示。",
+      ariaOutgoing: "发出的加密消息。点按显示。",
+      ariaBusy: "正在解密消息",
+      shownLive: "已显示消息。",
+      errorLive: "无法显示这条消息，点按重试。",
+    },
   },
   media: {
     pick: {
@@ -2513,6 +2576,9 @@ const zhHans: Strings = {
     errorOffline: "无法连接网络，请检查网络后重试。",
     errorGeneric: "出了点问题，请重试。",
     errorRef: (code) => `错误编号 · ${code}`,
+    envelope: {
+      aria: "加密消息预览。点按显示。",
+    },
   },
   newChat: {
     title: "新建聊天",
@@ -2911,6 +2977,12 @@ const zhHans: Strings = {
           : minutes === 240
             ? "4 小时"
             : `${minutes} 分钟`,
+    autoDecrypt: {
+      label: "自动解密消息",
+      desc: "关闭后，消息会保持加密信封，点按后才显示。已打开的消息在 Keel 锁定或重启前保持可见。",
+      readFailed: "无法读取此设置。消息暂时保持加密信封。",
+      saveFailed: "保存失败，请重试。",
+    },
     disappearing: {
       title: "消息自动删除",
       loading: "正在读取…",
