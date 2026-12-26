@@ -951,6 +951,7 @@ impl MessagingEventSink for TauriMessagingSink {
 /// The running WS supervisor for the current messaging generation.
 struct MessagingWs {
     shutdown: watch::Sender<bool>,
+    wake: watch::Sender<u64>,
     /// Detached on stop; the task exits once it observes `shutdown == true`.
     _task: tauri::async_runtime::JoinHandle<()>,
 }
@@ -1823,6 +1824,12 @@ impl CoreState {
         });
     }
 
+    /// Drops cached idle HTTP pools; called from network path changes and a
+    /// successful reachability probe so the next request reconnects.
+    pub(crate) fn reset_cached_messaging_connections(&self) {
+        self.inner.reset_cached_messaging_connections();
+    }
+
     /// Opens the P0 network gate. The shared UI calls it once Home is on
     /// screen; init, onboarding and the locked state never reach the network.
     pub async fn network_enable(&self) -> Result<NetworkEnableResponse, CommandError> {
@@ -1842,6 +1849,7 @@ impl CoreState {
         .await
         .map_err(|_| error::internal())??;
         if response.enabled {
+            self.inner.reset_cached_messaging_connections();
             self.inner.resume_messaging();
             // Gate just opened: retry any pending unregister first, then the
             // idempotent registration sync while every condition holds. Run it
@@ -2215,11 +2223,9 @@ impl CoreState {
                 }
             };
             self.reset_app_badge_for_login().await?;
-            if let Err(error) = self
-                .inner
-                .session()
-                .and_then(|session| session.network_enable())
-            {
+            if let Err(error) = self.inner.enable_network_gate_for_session_login() {
+                // The gate refused to open (vault locked) or errored: report the
+                // real cause, never let the kernel turn it into a NETWORK.
                 force_invalidate_lock_async(&self.inner).await;
                 return Err(error);
             }
@@ -3846,6 +3852,17 @@ impl CoreInner {
         self.session()?.network_enable()
     }
 
+    /// Gate-path network open for `session_login`: the only place allowed to
+    /// open the gate while invalidated. A refused enable reports `VaultLocked`,
+    /// never letting the closed gate surface later as a misleading `NETWORK`.
+    fn enable_network_gate_for_session_login(&self) -> Result<(), CommandError> {
+        match self.session()?.network_enable() {
+            Ok(response) if response.enabled => Ok(()),
+            Ok(_) => Err(CommandError::new(ErrorCode::VaultLocked)),
+            Err(error) => Err(error),
+        }
+    }
+
     fn unlock(&self, password: &str) -> Result<VaultStatus, CommandError> {
         // Share `lock_ops` with init's re-assert and `lock_with_reason`: a
         // successful unlock starts a fresh interval, so the held soft lock and
@@ -4593,6 +4610,7 @@ impl CoreInner {
                 Ok(_) => {
                     self.set_app_active(true);
                     emit_active();
+                    self.wake_messaging_ws();
                     self.settle_foreground_hold(Some(hold_id), true);
                 }
                 Err(error) => {
@@ -4734,6 +4752,9 @@ impl CoreInner {
                     // A hard lock already stopped the supervisor and closed the
                     // gate; only an unlocked vault reconnects.
                     self.resume_messaging_if_unlocked();
+                    // If a supervisor survived in its reconnect backoff, cut
+                    // the wait short now that the app is in front again.
+                    self.wake_messaging_ws();
                 }
                 // Periodic cache cleanup keeps its main path on resume; the
                 // startup pass already ran once for this process.
@@ -5308,10 +5329,13 @@ impl CoreInner {
             return;
         }
         let (shutdown, receiver) = watch::channel(false);
+        let (wake, wake_receiver) = watch::channel(0u64);
         let mine = shutdown.clone();
         let inner = Arc::downgrade(self);
         let task = tauri::async_runtime::spawn(async move {
-            service.run_websocket(receiver).await;
+            service
+                .run_websocket_with_wake(receiver, wake_receiver)
+                .await;
             // Terminal close codes end the loop on their own; release the
             // slot so the next Home visit can reconnect.
             if let Some(inner) = inner.upgrade() {
@@ -5326,8 +5350,28 @@ impl CoreInner {
         });
         *slot = Some(MessagingWs {
             shutdown,
+            wake,
             _task: task,
         });
+    }
+
+    /// Interrupts the supervisor's reconnect backoff after a foreground edge.
+    /// Guarded so a lock, closed network gate or terminal invalidation never
+    /// wakes a dead session.
+    fn wake_messaging_ws(&self) {
+        if self.session_invalidation_active() || !self.is_unlocked() {
+            return;
+        }
+        let Ok(session) = self.session() else {
+            return;
+        };
+        if !session.network_enabled() {
+            return;
+        }
+        self.reset_cached_messaging_connections();
+        if let Some(ws) = lock(&self.ws).as_ref() {
+            ws.wake.send_modify(|value| *value = value.wrapping_add(1));
+        }
     }
 
     /// Signals the supervisor to stop and lets it exit on its own; never blocks
@@ -8435,8 +8479,10 @@ mod tests {
     #[tokio::test]
     async fn a_running_supervisor_slot_blocks_a_restart_and_a_finished_one_does_not() {
         let (shutdown, _receiver) = watch::channel(false);
+        let (wake, _wake_receiver) = watch::channel(0u64);
         let live = MessagingWs {
             shutdown,
+            wake,
             _task: tauri::async_runtime::spawn(std::future::pending::<()>()),
         };
         assert!(
@@ -8447,8 +8493,10 @@ mod tests {
         live._task.abort();
 
         let (shutdown, _receiver) = watch::channel(false);
+        let (wake, _wake_receiver) = watch::channel(0u64);
         let done = MessagingWs {
             shutdown,
+            wake,
             _task: tauri::async_runtime::spawn(async {}),
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -14153,6 +14201,28 @@ mod tests {
             lock(&state.inner.force_invalidate_calls).as_slice(),
             &[4409]
         );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn gate_session_login_network_open_reports_vault_locked_when_gate_closed() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state, _events) = invalidation_shell("gate-login-network-open");
+        let session = state.inner.session().expect("session");
+        session.lock().expect("lock closes the network gate");
+        let error = state
+            .inner
+            .enable_network_gate_for_session_login()
+            .expect_err("locked vault refuses the gate");
+        assert_eq!(error.code, ErrorCode::VaultLocked);
+        assert!(!session.network_enabled(), "the gate stays closed");
+
+        state.inner.unlock(PASSWORD).expect("unlock");
+        state
+            .inner
+            .enable_network_gate_for_session_login()
+            .expect("unlocked gate login opens the network");
+        assert!(session.network_enabled());
         teardown_shell_state(&state, &dir);
     }
 

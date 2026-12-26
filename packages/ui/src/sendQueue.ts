@@ -1219,29 +1219,33 @@ export class SendQueue {
         claimed.add(other.rowId);
       }
     }
-    const candidates = messages.filter(
-      (row) =>
-        row.direction === "out" &&
-        (row.status === "failed" || row.status === "expired") &&
-        !claimed.has(row.id),
+    const outbound = messages.filter(
+      (row) => row.direction === "out" && !claimed.has(row.id),
     );
     if (item.clientId) {
-      const exact = candidates.find(
-        (row) => row.clientId === item.clientId,
+      const exact = outbound.find(
+        (row) =>
+          row.clientId === item.clientId &&
+          row.status !== "sending",
       );
       if (exact) {
+        // A sent/delivered row means the server already took this send and
+        // the receipt healed a locally failed item; the row owns it now.
         return exact;
       }
     }
-    // A row carrying another send's client id can never be ours; older rows
-    // without one fall through to the content heuristics.
-    const unclaimed = candidates.filter(
-      (row) => !item.clientId || !row.clientId,
+    // Content heuristics only claim failed/expired rows without a client id:
+    // a row carrying another send's id can never be ours, and a normal
+    // sent/delivered row must never be guessed at by text or timestamp.
+    const candidates = outbound.filter(
+      (row) =>
+        (row.status === "failed" || row.status === "expired") &&
+        (!item.clientId || !row.clientId),
     );
     if (item.kind === "text") {
       const text = item.text ?? "";
       return (
-        unclaimed.find(
+        candidates.find(
           (row) =>
             (row.text ?? "") === text &&
             Math.abs((row.sentAt ?? 0) - item.createdAt) <=
@@ -1251,7 +1255,7 @@ export class SendQueue {
     }
     if (item.mediaId) {
       return (
-        unclaimed.find((row) =>
+        candidates.find((row) =>
           (row.attachments ?? []).some(
             (attachment) => attachment.mediaId === item.mediaId,
           ),

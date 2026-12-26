@@ -97,8 +97,8 @@ test("MessageStatusIcon renders five inline SVG glyphs with shared geometry attr
   assert.doesNotMatch(icon, /<text|✓|✔|⏳|❗/);
 
   const sending = stateSlice('case "sending":', 'case "sent":');
-  assert.match(sending, /<circle cx="8" cy="8" r="5\.6" \/>/);
-  assert.match(sending, /<path d="M8 5\.1V8\.2l2 1\.2" \/>/);
+  assert.match(sending, /<circle cx="8" cy="8" r="5\.5" strokeOpacity="0\.28" \/>/);
+  assert.match(sending, /<path d="M13\.5 8A5\.5 5\.5 0 1 1 8 2\.5" \/>/);
 
   const sent = stateSlice('case "sent":', 'case "delivered":');
   assert.match(sent, /<path d="M5\.2 9\.2l2\.2 2\.2L10\.8 5\.8" \/>/);
@@ -109,9 +109,12 @@ test("MessageStatusIcon renders five inline SVG glyphs with shared geometry attr
   assert.doesNotMatch(delivered, /#|cyan|blue|var\(--accent/i);
 
   const failed = stateSlice('case "failed":', 'case "expired":');
-  assert.match(failed, /<circle cx="8" cy="8" r="5\.7" \/>/);
-  assert.match(failed, /<path d="M8 4\.9v4\.2" \/>/);
-  assert.match(failed, /<path d="M8 11\.4h\.01" \/>/);
+  assert.match(
+    failed,
+    /<circle cx="8" cy="8" r="6\.5" fill="currentColor" stroke="none" \/>/,
+  );
+  assert.match(failed, /<path d="M8 4\.6v4\.2" stroke="#fff" \/>/);
+  assert.match(failed, /<path d="M8 11\.2h\.01" stroke="#fff" \/>/);
 
   const expired = stateSlice('case "expired":', "default:");
   assert.match(expired, /<circle cx="8" cy="8" r="5\.3" \/>/);
@@ -253,7 +256,7 @@ test("committed bubbles expose one accessible status and text only for failed/ex
   assert.match(chat, /<MessageStatusIcon status=\{message\.status\} \/>/);
   assert.match(
     chat,
-    /\{failed \|\| message\.status === "expired" \? \(\s*<span className="status-text">\s*\{statusLabel\(message\.status\)\}\s*<\/span>\s*\) : null\}/,
+    /\{failed \|\| message\.status === "expired" \? \(\s*<span className="status-text">\s*\{statusLabel\(message\.status\)\}\s*<\/span>\s*\) : null\}\s*<MessageStatusIcon status=\{message\.status\} \/>/,
   );
   // The aria label and visible copy share the existing flat keys.
   for (const key of ["sending", "sent", "delivered", "failed", "expired"] as const) {
@@ -340,7 +343,7 @@ test("OutboxBubble renders the shared icon, label and wrap tiers from status", (
   );
   assert.match(
     bubble,
-    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<span className="status-text">\{model\.label\}<\/span>\s*<\/span>\s*\) : null\}/,
+    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*\{model\.status !== "sending" \? \(\s*<span className="status-text">\{model\.label\}<\/span>\s*\) : null\}\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<\/span>\s*\) : null\}/,
   );
   assert.match(bubble, /model\.retryable && onRetry/);
   const retry = bubble.slice(bubble.indexOf("msg-retry"));

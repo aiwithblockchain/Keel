@@ -197,6 +197,29 @@ test("a failed item owns a stale sending row and yields to a failed row", () => 
   );
 });
 
+test("a self-healed delivered row takes over from a failed item", () => {
+  const failed = outboxItem({
+    to: "kl1a",
+    kind: "text",
+    clientId: "client-9",
+    state: "failed",
+    errorCode: "NETWORK",
+  });
+  const healed = [
+    messageRow({
+      id: "m-9",
+      address: "kl1a",
+      clientId: "client-9",
+      status: "delivered",
+    }),
+  ];
+  assert.equal(visibleOutboxItems([failed], healed).length, 0);
+  assert.deepEqual(
+    visibleThreadMessages([failed], healed).map((row) => row.id),
+    ["m-9"],
+  );
+});
+
 test("rows from another conversation never hide an item", () => {
   const text = outboxItem({
     to: "kl1a",
@@ -460,15 +483,22 @@ test("OutboxBubble wires status, retry and the image preview callback", () => {
   );
   assert.match(
     bubbleSource,
-    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<span className="status-text">\{model\.label\}<\/span>\s*<\/span>\s*\) : null\}/,
+    /\{model\.status \? \(\s*<span\s+className=\{statusClass\}\s+role="img"\s+aria-label=\{model\.label\}\s*>\s*\{model\.status !== "sending" \? \(\s*<span className="status-text">\{model\.label\}<\/span>\s*\) : null\}\s*<MessageStatusIcon status=\{model\.status\} \/>\s*<\/span>\s*\) : null\}/,
   );
   assert.match(bubbleSource, /model\.retryable && onRetry/);
+  assert.match(
+    bubbleSource,
+    /<div className="msg-line">\s*\{model\.retryable && onRetry \? \(\s*<button\s+className="ghost msg-retry"/,
+  );
   assert.match(bubbleSource, /onRetry\(item\.id\)/);
   assert.match(bubbleSource, /disabled=\{retrying\}/);
   assert.match(bubbleSource, /aria-busy=\{retrying \? true : undefined\}/);
   assert.match(bubbleSource, /\{retrying \? "…" : t\.retry\}/);
   assert.match(bubbleSource, /if \(!retrying\)/);
   assert.match(bubbleSource, /onOpenImage\?\.\(item\)/);
+  assert.match(bubbleSource, /showTime = true/);
+  assert.match(bubbleSource, /\{\(showTime \|\| model\.status\) \? \(/);
+  assert.match(bubbleSource, /\{showTime \? \(\s*<span className="msg-time">/);
   assert.match(bubbleSource, /formatMessageTime\(item\.createdAt, locale\)/);
   assert.doesNotMatch(bubbleSource, /model\.failed/);
 });

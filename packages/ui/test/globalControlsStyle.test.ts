@@ -52,6 +52,27 @@ test("composer input adds no inner focus frame inside the pill", () => {
   assert.match(focus, /outline:\s*none;/);
 });
 
+test("composer pill is borderless and the mic glyph is 22px", () => {
+  const pill = ruleBody(".composer-pill");
+  assert.match(pill, /border:\s*none;/);
+  assert.doesNotMatch(pill, /border:\s*1px/);
+  const mic = ruleBody(".composer-mic svg");
+  assert.match(mic, /width:\s*22px;/);
+  assert.match(mic, /height:\s*22px;/);
+});
+
+test("composer plus is a 24px rounded-cap SVG", () => {
+  const plus = ruleBody(".composer-plus svg");
+  assert.match(plus, /width:\s*24px;/);
+  assert.match(plus, /height:\s*24px;/);
+});
+
+test("composer send SVG is 26px", () => {
+  const send = ruleBody(".send svg");
+  assert.match(send, /width:\s*26px;/);
+  assert.match(send, /height:\s*26px;/);
+});
+
 test("profile nickname input follows the global borderless 6px field style", () => {
   const profile = ruleBody(".profile-input");
   assert.match(profile, /border:\s*0;/);

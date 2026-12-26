@@ -43,6 +43,7 @@ import {
   membershipProductsView,
 } from "./membershipPurchase.ts";
 import { membershipPhase, membershipTopState } from "./membershipState.ts";
+import { PasswordInput } from "./PasswordInput.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
   reconcileWeakPromptKind,
@@ -2473,9 +2474,9 @@ export function SettingsScreen({
               <label htmlFor="keel-current-password">
                 {t.settings.currentPasswordLabel}
               </label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-current-password"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -2498,9 +2499,9 @@ export function SettingsScreen({
               <label htmlFor="keel-new-password">
                 {t.settings.newPasswordLabel}
               </label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-new-password"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -2528,9 +2529,9 @@ export function SettingsScreen({
               <label htmlFor="keel-confirm-password">
                 {t.settings.confirmPasswordLabel}
               </label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-confirm-password"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -2636,9 +2637,9 @@ export function SettingsScreen({
               <label htmlFor="keel-bio-password">
                 {t.settings.passwordLabel}
               </label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-bio-password"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -2709,9 +2710,9 @@ export function SettingsScreen({
               <label htmlFor="keel-duress-current-password">
                 {t.settings.currentPasswordLabel}
               </label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-duress-current-password"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -2734,9 +2735,9 @@ export function SettingsScreen({
                   <label htmlFor="keel-duress-password">
                     {t.settings.duressLabel}
                   </label>
-                  <input
+                  <PasswordInput
+                    t={t}
                     id="keel-duress-password"
-                    type="password"
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
@@ -2750,9 +2751,9 @@ export function SettingsScreen({
                   <label htmlFor="keel-duress-confirm">
                     {t.settings.duressConfirmLabel}
                   </label>
-                  <input
+                  <PasswordInput
+                    t={t}
                     id="keel-duress-confirm"
-                    type="password"
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}

@@ -68,7 +68,7 @@ pub async fn request_json(
     bearer: Option<&str>,
     body: Option<&Value>,
 ) -> Result<Vec<u8>, TransportError> {
-    request_json_with(transport, method, url, bearer, body, None).await
+    request_json_with(transport, method, url, bearer, body, None, false).await
 }
 
 /// Same as [`request_json`] with a whole-request deadline override.
@@ -80,7 +80,32 @@ pub async fn request_json_with_deadline(
     body: Option<&Value>,
     deadline: Duration,
 ) -> Result<Vec<u8>, TransportError> {
-    request_json_with(transport, method, url, bearer, body, Some(deadline)).await
+    request_json_with(transport, method, url, bearer, body, Some(deadline), false).await
+}
+
+/// Same as [`request_json`] for idempotent requests: the transport may retry
+/// once on a fresh connection after a transport failure.
+pub async fn request_json_retryable(
+    transport: &dyn HttpTransport,
+    method: HttpMethod,
+    url: String,
+    bearer: Option<&str>,
+    body: Option<&Value>,
+) -> Result<Vec<u8>, TransportError> {
+    request_json_with(transport, method, url, bearer, body, None, true).await
+}
+
+/// Same as [`request_json_with_deadline`] for idempotent requests: the
+/// transport may retry once on a fresh connection after a transport failure.
+pub async fn request_json_with_deadline_retryable(
+    transport: &dyn HttpTransport,
+    method: HttpMethod,
+    url: String,
+    bearer: Option<&str>,
+    body: Option<&Value>,
+    deadline: Duration,
+) -> Result<Vec<u8>, TransportError> {
+    request_json_with(transport, method, url, bearer, body, Some(deadline), true).await
 }
 
 async fn request_json_with(
@@ -90,6 +115,7 @@ async fn request_json_with(
     bearer: Option<&str>,
     body: Option<&Value>,
     deadline: Option<Duration>,
+    retry_transport_failure: bool,
 ) -> Result<Vec<u8>, TransportError> {
     let body = match body {
         Some(value) => Some(serde_json::to_vec(value).map_err(|_| TransportError::Protocol)?),
@@ -107,6 +133,9 @@ async fn request_json_with(
         class: RequestClass::Json,
         deadline,
         follow_redirects: true,
+        // GET is idempotent by HTTP semantics; callers of other methods must
+        // opt in explicitly.
+        retry_transport_failure: retry_transport_failure || matches!(method, HttpMethod::Get),
     };
     let track_membership = is_membership_appstore_url(&request.url);
     let response = match transport.send(request).await {
@@ -228,6 +257,7 @@ pub async fn request_raw(
         class,
         deadline: None,
         follow_redirects: true,
+        retry_transport_failure: false,
     };
     let response = transport.send(request).await?;
     if !(200..=299).contains(&response.status) {
@@ -369,6 +399,51 @@ mod tests {
             header_value(headers, PLATFORM_HEADER),
             Some(client_platform())
         );
+    }
+
+    #[tokio::test]
+    async fn get_requests_are_retryable_but_post_is_not_by_default() {
+        let mock = MockHttp::new();
+        mock.push(200, b"{}".to_vec());
+        request_json(
+            &mock,
+            HttpMethod::Get,
+            "https://example.test/v1/membership".into(),
+            None,
+            None,
+        )
+        .await
+        .expect("response");
+        mock.push(200, b"{}".to_vec());
+        request_json(
+            &mock,
+            HttpMethod::Post,
+            "https://example.test/v1/report".into(),
+            None,
+            None,
+        )
+        .await
+        .expect("response");
+        let requests = mock.requests();
+        assert!(requests[0].retry_transport_failure);
+        assert!(!requests[1].retry_transport_failure);
+    }
+
+    #[tokio::test]
+    async fn retryable_deadline_requests_opt_post_in() {
+        let mock = MockHttp::new();
+        mock.push(200, b"{}".to_vec());
+        request_json_with_deadline_retryable(
+            &mock,
+            HttpMethod::Post,
+            "https://example.test/v1/messages/status".into(),
+            None,
+            None,
+            Duration::from_secs(15),
+        )
+        .await
+        .expect("response");
+        assert!(mock.requests()[0].retry_transport_failure);
     }
 
     #[tokio::test]

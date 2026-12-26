@@ -2097,6 +2097,7 @@ impl CoreState {
         // earlier would have seen a closed gate and exited at once, so the WS
         // is (re)connected here. Idempotent per Home visit.
         if response.enabled {
+            self.inner.reset_cached_messaging_connections();
             self.inner.resume_messaging();
             // Gate just opened: retry any pending unregister first, then the
             // idempotent registration sync while every condition holds. Run it
@@ -2120,7 +2121,17 @@ impl CoreState {
     /// the shared UI calls it only from its three unlocked triggers.
     pub async fn network_probe(&self) -> Result<NetworkProbeResponse, CommandError> {
         let base_url = self.inner.messaging_base_url()?;
-        Ok(keel_session::messaging::probe::network_probe(&base_url).await)
+        let response = keel_session::messaging::probe::network_probe(&base_url).await;
+        if response.reachable {
+            self.inner.reset_cached_messaging_connections();
+        }
+        Ok(response)
+    }
+
+    /// Drops cached idle HTTP pools; called on foreground wake, network gate
+    /// open and a reachable probe so the next request opens a fresh connection.
+    pub(crate) fn reset_cached_messaging_connections(&self) {
+        self.inner.reset_cached_messaging_connections();
     }
 
     pub async fn status(&self) -> Result<VaultStatus, CommandError> {
@@ -5078,6 +5089,19 @@ impl CoreInner {
         self.messaging_with_origin(ReadyOrigin::Unlock)
     }
 
+    /// Drops cached idle HTTP pools. Sockets opened before a network change
+    /// can hang until the read timeout; rebuilding the pools makes the next
+    /// request open a fresh connection.
+    fn reset_cached_messaging_connections(&self) {
+        let service = {
+            let slot = lock(&self.messaging);
+            slot.as_ref().cloned()
+        };
+        if let Some(service) = service {
+            service.transport().reset_connections();
+        }
+    }
+
     /// The account-delete preflight needs a service while an interrupted erase
     /// is being repaired. The fenced entrance still refuses while the erase
     /// latch is set (`EraseLatched` fails closed); local-only deletion never
@@ -5309,6 +5333,7 @@ impl CoreInner {
         if !session.network_enabled() {
             return;
         }
+        self.reset_cached_messaging_connections();
         if let Some(ws) = lock(&self.ws).as_ref() {
             ws.wake.send_modify(|value| *value = value.wrapping_add(1));
         }

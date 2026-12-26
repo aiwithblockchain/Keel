@@ -7,6 +7,7 @@ import { displayAddress } from "./chats.ts";
 import { validateNickname } from "./avatar.ts";
 import { isAllowedWordCount, invalidWordPositions } from "./bip39.ts";
 import type { Strings } from "./i18n.ts";
+import { PasswordInput } from "./PasswordInput.tsx";
 import {
   cancelsPreviewOnBack,
   cancelsPreviewOnUnmount,
@@ -955,9 +956,9 @@ export function Onboarding({
             <p className="ob-lede">{copy.password.lede(MIN_PASSWORD_CHARS)}</p>
             <div className="field">
               <label htmlFor="keel-password">{copy.password.label}</label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-password"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -968,9 +969,9 @@ export function Onboarding({
             </div>
             <div className="field">
               <label htmlFor="keel-password2">{copy.password.confirmLabel}</label>
-              <input
+              <PasswordInput
+                t={t}
                 id="keel-password2"
-                type="password"
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}

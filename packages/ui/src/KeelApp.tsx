@@ -74,7 +74,6 @@ import {
   notifyNetworkReady,
   registerNetworkPermission,
   subscribeNetworkFailure,
-  type NetworkAutoPromptStore,
 } from "./networkPermission.ts";
 import { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
 import {
@@ -179,40 +178,6 @@ const RESUME_STATUS_DELAY_MS = 1500;
  * the shell never reports readiness.
  */
 const UI_EVENTS_READY_TIMEOUT_MS = 1000;
-
-const NETWORK_AUTO_PROMPT_KEY = "keel.networkAutoPrompt.v1";
-
-function createLocalNetworkAutoPromptStore(): NetworkAutoPromptStore {
-  let storage: Storage | null = null;
-  try {
-    storage = globalThis.localStorage ?? null;
-  } catch {
-    storage = null;
-  }
-  return {
-    spent() {
-      try {
-        return storage?.getItem(NETWORK_AUTO_PROMPT_KEY) === "1";
-      } catch {
-        return false;
-      }
-    },
-    spend() {
-      try {
-        storage?.setItem(NETWORK_AUTO_PROMPT_KEY, "1");
-      } catch {
-        // Storage failures degrade to the in-memory process guard.
-      }
-    },
-    clear() {
-      try {
-        storage?.removeItem(NETWORK_AUTO_PROMPT_KEY);
-      } catch {
-        // Storage failures degrade to the in-memory process guard.
-      }
-    },
-  };
-}
 
 /**
  * The nearest ancestor that can scroll vertically, or null. SVG and other
@@ -497,7 +462,6 @@ export function KeelApp({
             return null;
           }
         },
-        autoPromptStore: createLocalNetworkAutoPromptStore(),
         onReady: notifyNetworkReady,
       }),
     [core],
@@ -545,9 +509,12 @@ export function KeelApp({
           }
         },
         onConnected: () => resumeOutbox("network"),
-        onProbeOnline: () => resumeOutbox("network"),
+        onProbeOnline: () => {
+          resumeOutbox("network");
+          networkPermission.markReady();
+        },
       }),
-    [core, networkProbe],
+    [core, networkProbe, networkPermission],
   );
   const connectionView: ConnectionView = useSyncExternalStore(
     connectionMonitor.subscribe,
@@ -1908,11 +1875,16 @@ export function KeelApp({
   // never shares the screen with the network-failed notice. It also waits for
   // `settled`: a cold-start seed can still hold the previous offline state
   // while the stream is reconnecting, and that seed must not flash the banner
-  // before the first live event (or the 4 s silence window).
-  const banner = connectionBanner(connectionView);
+  // before the first live event (or the 4 s silence window). A failed
+  // automatic probe is its own offline judgment: the banner is the first
+  // surface and tapping it opens the neutral dialog.
+  const networkBlocked =
+    networkPermissionView.state === "blocked" &&
+    connectionView.state !== "connected";
+  const banner = connectionBanner(connectionView) || networkBlocked;
   const bannerVisible =
     banner &&
-    connectionView.settled === true &&
+    (connectionView.settled === true || networkBlocked) &&
     !sessionInvalidated &&
     !deleteGateBlocking &&
     !locked &&
@@ -2048,7 +2020,8 @@ export function KeelApp({
   function canStartPull(): boolean {
     return (
       bannerVisible &&
-      pullRetryEnabled(connectionView) &&
+      (pullRetryEnabled(connectionView) ||
+        (networkBlocked && connectionView.closeCode === undefined)) &&
       atTopOf(pullScrollRef.current)
     );
   }
@@ -2538,35 +2511,41 @@ export function KeelApp({
         }`;
         return (
           <div className={bannerClass} role="status">
-            <svg
-              className={spinning ? "banner-spinner" : undefined}
-              viewBox={spinning ? "0 0 18 18" : "0 0 24 24"}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={2}
-              strokeLinecap="round"
-              aria-hidden="true"
+            <button
+              className="connection-banner-trigger"
+              type="button"
+              onClick={() => networkPermission.open()}
             >
-              {spinning ? (
-                <circle
-                  cx={9}
-                  cy={9}
-                  r={7}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                  strokeLinecap="round"
-                  strokeDasharray="30 14"
-                />
-              ) : (
-                <>
-                  <path d="M12 3l9 16H3z" />
-                  <path d="M12 10v4" />
-                  <path d="M12 17h.01" />
-                </>
-              )}
-            </svg>
-            <span>{label}</span>
+              <svg
+                className={spinning ? "banner-spinner" : undefined}
+                viewBox={spinning ? "0 0 18 18" : "0 0 24 24"}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                {spinning ? (
+                  <circle
+                    cx={9}
+                    cy={9}
+                    r={7}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                    strokeDasharray="30 14"
+                  />
+                ) : (
+                  <>
+                    <path d="M12 3l9 16H3z" />
+                    <path d="M12 10v4" />
+                    <path d="M12 17h.01" />
+                  </>
+                )}
+              </svg>
+              <span>{label}</span>
+            </button>
           </div>
         );
       })()}

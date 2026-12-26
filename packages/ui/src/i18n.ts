@@ -35,6 +35,8 @@ export interface Strings {
   close: string;
   continue: string;
   retry: string;
+  showPassword: string;
+  hidePassword: string;
 
   /** Live-connection banner above the tab shell. */
   connection: {
@@ -940,6 +942,8 @@ const en: Strings = {
   close: "Close",
   continue: "Continue",
   retry: "Retry",
+  showPassword: "Show password",
+  hidePassword: "Hide password",
   connection: {
     offline: "Can't connect. Pull to reconnect",
     offlineTerminal: "Can't connect",
@@ -2041,6 +2045,8 @@ const zhHans: Strings = {
   close: "关闭",
   continue: "继续",
   retry: "重试",
+  showPassword: "显示密码",
+  hidePassword: "隐藏密码",
   connection: {
     offline: "无法连接网络，下拉重连",
     offlineTerminal: "无法连接网络",

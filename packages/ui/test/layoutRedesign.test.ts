@@ -737,7 +737,7 @@ test("Settings root values and the permission center stay narrow", () => {
 test("Settings rows keep readable type sizes", () => {
   assert.match(
     styles,
-    /\.settings-row > span:first-child \{[^}]*font-size: 17px;[^}]*font-weight: 600;/,
+    /\.settings-row > span:first-child \{[^}]*font-size: 17px;[^}]*font-weight: 500;/,
   );
   assert.match(styles, /\.settings-value \{[^}]*font-size: 17px;/);
   assert.match(styles, /\.settings-group-head \{[^}]*font-size: 13px;/);

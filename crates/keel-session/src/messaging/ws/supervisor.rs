@@ -214,8 +214,16 @@ impl MessagingService {
                 // cleared the session; a second emit could race the UI's
                 // logout handling and would show the stop twice.
                 SessionEnd::StopNotified(_) => return,
-                SessionEnd::Retry => backoff_delay(attempt),
-                SessionEnd::RetryAfter(ms) => backoff_delay(attempt).max(Duration::from_millis(ms)),
+                SessionEnd::Retry => {
+                    // A dropped session usually means the network path changed;
+                    // idle HTTP connections from before the drop may be dead.
+                    self.transport().reset_connections();
+                    backoff_delay(attempt)
+                }
+                SessionEnd::RetryAfter(ms) => {
+                    self.transport().reset_connections();
+                    backoff_delay(attempt).max(Duration::from_millis(ms))
+                }
             };
             if !progressed {
                 failed_sessions = failed_sessions.saturating_add(1);
@@ -333,7 +341,19 @@ impl MessagingService {
             // cannot fix it.
             Err(_) => return (SessionEnd::Stop(WS_CLOSE_INTERNAL), false),
         };
-        let mut connection = match connector.connect(url).await {
+        let connect = connector.connect(url);
+        tokio::pin!(connect);
+        let connected = tokio::select! {
+            biased;
+            _ = shutdown.changed() => {
+                keel_core::log::write(format_args!(
+                    "keel-messaging: ws connect cancelled by stop"
+                ));
+                return (SessionEnd::Stop(WS_CLOSE_NORMAL), false);
+            }
+            result = &mut connect => result,
+        };
+        let mut connection = match connected {
             Ok(connection) => connection,
             Err(error) => {
                 keel_core::log::write(format_args!(
@@ -966,11 +986,23 @@ impl MessagingService {
                             // terminal stop; never fabricate one here.
                             SessionEnd::StopNotified(code)
                         }
-                        Err(_) => {
+                        Err(error) if error.code == ErrorCode::AuthFailed => {
+                            // The credential itself is dead (refresh 401 is
+                            // handled above; local invalid/legacy credentials
+                            // land here): the session is over.
                             if self.publish_terminal_stop_once(code) {
                                 self.end_session();
                             }
                             SessionEnd::StopNotified(code)
+                        }
+                        Err(_) => {
+                            // A transient refresh failure (timeout, offline,
+                            // 5xx) proves nothing about the credential. Keep the
+                            // session and retry with backoff instead of turning
+                            // a network blip into a terminal 4401.
+                            *auth_retry_used = false;
+                            self.discard_access_token();
+                            SessionEnd::Retry
                         }
                     }
                 }
@@ -1219,6 +1251,14 @@ mod tests {
     }
 
     fn harness(name: &str, network: bool) -> Harness {
+        harness_with_connector(name, network, None)
+    }
+
+    fn harness_with_connector(
+        name: &str,
+        network: bool,
+        connector: Option<Arc<dyn super::super::conn::WsConnector>>,
+    ) -> Harness {
         let dir = TestDir::new(name);
         let vault = Arc::new(VaultSession::new(
             FileStore::new(dir.path().join("keystore.v1")),
@@ -1261,7 +1301,9 @@ mod tests {
             Arc::clone(&events) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service")
-        .with_ws_connector(Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>);
+        .with_ws_connector(connector.unwrap_or_else(|| {
+            Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>
+        }));
         Harness {
             vault,
             service,
@@ -2590,6 +2632,73 @@ mod tests {
         let frames = sent_frames(&second);
         assert_eq!(frames[0]["data"]["accessToken"].as_str(), Some("access-2"));
         assert!(harness.service.session_status().expect("status").logged_in);
+    }
+
+    #[tokio::test]
+    async fn a_4401_close_with_transient_refresh_failure_retries_without_logging_out() {
+        let harness = harness("4401-refresh-transient", true);
+        login(&harness).await;
+        // The forced refresh hits a flaky link; the next attempt succeeds.
+        harness.http.push_error(TransportError::Offline);
+        harness.http.push(
+            200,
+            credentials(&own_address(&harness), "access-2", "refresh-2"),
+        );
+
+        let first = MockWs::new();
+        first.queue_close(4401);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&json!({
+            "type": "auth_ok", "v": 1, "data": {"accessExpiresAt": FAR_FUTURE},
+        }));
+        second.queue_json(&json!({
+            "type": "resume_done", "v": 1, "data": {"lastSeq": 0, "hasMore": false},
+        }));
+        second.queue_close(1000);
+        harness.ws.push(Arc::clone(&second));
+
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        let stopper = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while resumes(&second).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "no post-recovery resume"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = sender.send(true);
+        };
+        let ((), ()) = tokio::join!(run, stopper);
+
+        let requests = harness.http.requests();
+        assert_eq!(
+            requests.len(),
+            4,
+            "challenge, verify, failed refresh, successful refresh"
+        );
+        assert_eq!(requests[2].url, "https://api.test/v1/auth/refresh");
+        assert_eq!(requests[3].url, "https://api.test/v1/auth/refresh");
+        let frames = sent_frames(&second);
+        assert_eq!(frames[0]["data"]["accessToken"].as_str(), Some("access-2"));
+        assert!(
+            harness.service.session_status().expect("status").logged_in,
+            "a transient refresh failure must not log the session out"
+        );
+        assert_eq!(harness.service.terminal_stop_code(), None);
+        assert!(
+            !harness.events.events().iter().any(|event| matches!(
+                event,
+                MessagingEvent::WsStatus(payload)
+                    if payload.state == WsConnectionState::Stopped
+                        && payload.close_code == Some(4401)
+            )),
+            "a transient refresh failure must not publish a terminal 4401 stop"
+        );
     }
 
     #[tokio::test]
@@ -4299,5 +4408,38 @@ mod tests {
             let _ = shutdown.send(true);
         };
         tokio::join!(run, driver);
+    }
+
+    struct HangingConnector;
+
+    impl super::super::conn::WsConnector for HangingConnector {
+        fn connect<'a>(
+            &'a self,
+            _url: String,
+        ) -> super::super::conn::WsFuture<
+            'a,
+            Result<Box<dyn super::super::conn::WsConnection>, TransportError>,
+        > {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_an_in_flight_ws_connect() {
+        let harness =
+            harness_with_connector("connect-cancel", true, Some(Arc::new(HangingConnector)));
+        login(&harness).await;
+
+        let (stop, receiver) = tokio::sync::watch::channel(false);
+        let run = harness.service.run_websocket(receiver);
+        tokio::pin!(run);
+        tokio::select! {
+            _ = &mut run => panic!("supervisor should still be waiting on connect"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        let _ = stop.send(true);
+        tokio::time::timeout(Duration::from_secs(2), &mut run)
+            .await
+            .expect("stop must interrupt an in-flight connect");
     }
 }

@@ -215,8 +215,8 @@
 | Title1 | 28px | 400 / 700 | 引导页标题（`.ob-title`）、会话结束页 `h1`、会员卡标题（`.membership-title`），均 700 |
 | Title2 | 22px | 400 / 700 | 锁定页 `h1`、联系人名（`.contact-name`）、权限引导 `h1`、方案价格（`.plan-price`）、当前方案名（`.membership-current-plan`），均 700 |
 | Title3 | 20px | 400 / 600 | 页头 `h1`（`.chats-head h1` / `.settings-head h1`）、对话框 / sheet 标题、导出页头、扫码页头、账户名、普通页 `h2`，均 600 |
-| Headline | 17px | 600 | 设置行主标签、聊天气泡、列表项名（`.convo-name`）、聊天页标题、主按钮、权限名、空状态标题、dock 选项标题 |
-| Body | 17px | 400 / 600 | 页面正文、`.msg` 气泡、会员 lede、锁定页副标题、次按钮（400）、文字按钮 `.ghost`（400）、设置值、表单正文 |
+| Headline | 17px | 600 | 聊天气泡、列表项名（`.convo-name`）、聊天页标题、主按钮、权限名、空状态标题、dock 选项标题 |
+| Body | 17px | 400 / 500 / 600 | 页面正文、`.msg` 气泡、会员 lede、锁定页副标题、次按钮（400）、文字按钮 `.ghost`（400）、设置行主标签（500）、设置值、表单正文 |
 | Callout | 16px | 400 / 600 | 输入控件（`input` / `textarea` / `select` / `.profile-input` / `.composer-input`）、锁定页占位 |
 | Subheadline | 15px | 400 / 600 | 辅助说明（`.choice span`、会员方案说明、同步副标题、错误卡正文）、小号操作按钮 / 链接、桌面侧栏 tab、会话列表预览、导出单词（`.export-word`，窄屏 14.5px 保 3 列） |
 | Footnote | 13px | 400 / 600 | 字段标签、通用说明 / 提示条 / 对话框正文、地址与 URL 辅助、小标签、小组件副标题、设置分组标题（`13px 600` 大写） |
@@ -226,7 +226,7 @@
 规则：
 
 - 标题层级按 iOS 规范：Title1 / Title2 用 `font-weight: 700`；Title3 / Headline 用 `600`；不要用 650 / 800 / 900 等非规范字重。
-- 图标字形（`.send` 20px、`.composer-plus .icon-glyph` 21px、`.settings-chevron` / `.dock-* .chev` 18–20px、`.icon-btn` 16–22px、`.consent .box` / `.report-check .box` 等）保留原尺寸，不随文本阶梯放大。
+- 图标字形（`.send svg` 26px、`.composer-plus svg` 24px（圆头描边 SVG 图标）、`.settings-chevron` / `.dock-* .chev` 18–20px、`.icon-btn` 16–22px、`.consent .box` / `.report-check .box` 等）保留原尺寸，不随文本阶梯放大。
 - 导出助记词 `.export-word` 维持 15px（375/390px 三列时 14.5px），避免窄屏单列放不下 8 字母单词。
 - 标题尽量单行省略（`white-space: nowrap; text-overflow: ellipsis`），但**联系人页长昵称允许折行、不截断**（`ui.md` 方案 A）。
 - 中文与英文共用同一字号阶梯，不出现英文大中文小。
@@ -244,7 +244,7 @@
 | 页头 `.chats-head` / `.settings-head` | `padding: 12px 16px`，`min-height: 56px`，`gap: 10px` |
 | 聊天页头 `.chat-head` | `padding: 7px 16px`，`gap: 10px` |
 | 设置卡 `.settings-card` | 外边距 `margin-bottom: 18px`；卡内行 `padding: 16px 16px`，`gap: 14px` |
-| 聊天气泡列表 | 容器 `padding: 14px 16px 8px`，消息间距 `gap: 12px` |
+| 聊天气泡列表 | 容器 `padding: 14px 16px 8px`，消息间距 `gap: 16px` |
 | composer | `padding: 10px 12px`，元素 `gap: 8px` |
 | 锁定页 | 左右 `padding: 0 24px`；表单宽 `min(302px, 100%)`，纵向 `gap: 14px` |
 | 会员页 `.membership-page` | `padding: 16px 16px 44px`，`gap: 14px` |
@@ -351,12 +351,12 @@
 - 复选框/单选框保留原生尺寸与外观，`accent-color: var(--accent)`。
 - 地址、密钥、URL 等允许选中与长按复制（四类选择例外）；其余界面禁止选中。
 - 锁定页输入框复用全局无边框 / 6px / `--input-bg` 基础样式，仅叠加锁定页覆盖：`48px` 高、`padding: 0 16px`、文字与占位居中、占位 16px `--lock-placeholder`、聚焦内嵌 1px `--lock-focus-ring` 环。
-- 例外：聊天 composer 外层 `.composer-pill` 仍是 24px 圆角 + `1px solid var(--control-border)` 的胶囊容器，内部 `.composer-input` 透明无边框；其底色跟随 `--input-bg`（浅色 `#EDEEEF`）。
+- 例外：聊天 composer 外层 `.composer-pill` 为无边框 24px 圆角胶囊容器（`--input-bg`，浅色 `#EDEEEF`），内部 `.composer-input` 透明无边框。
 
 ### 6.5 卡片与列表行
 
 - 设置分组 `.settings-card`：`1px solid var(--line)`、14px 圆角、`--surface` 底、`overflow: hidden`、`margin-bottom: 18px`；分组标题在卡外。
-- 设置行 `.settings-row`：左右 `16px`、上下 `16px`、`gap: 14px`、行间 `border-bottom: 1px solid var(--line)`（最后一行无）；主标签 17px 600，右侧值 17px `--text-muted`（最长 150px 单行省略），可进入行在右侧显示 `--accent-ink` 的 chevron（20px）。
+- 设置行 `.settings-row`：左右 `16px`、上下 `16px`、`gap: 14px`、行间 `border-bottom: 1px solid var(--line)`（最后一行无）；主标签 17px 500，右侧值 17px `--text-muted`（最长 150px 单行省略），可进入行在右侧显示 `--accent-ink` 的 chevron（20px）。
 - 危险行 `.settings-row.danger`：标签与 chevron 用 `--danger`，值仍保持 muted。
 - 会员值/日期用 `--warn-ink`（600）；普通值不能染成强调色。
 - 会话列表行 `.convo`：`padding: 14px 16px`、`gap: 12px`、行高约 76px，主区 `.convo-main` 间距 1px；头像 `.avatar` 48px 圆形无描边；右侧时间 `.convo-meta .tiny` 12px 等宽数字，颜色与锁定页副标题一致（`--lock-subtitle`：深色 `var(--text-muted)`、浅色 `#767A82`）；`.chats-list` 用 `margin-top: -16px` 抵消滚动区内边距，首行与后续行等高并紧贴页头/原生导航栏；行分隔线用 `.convo::after` 绝对定位（`left: 76px` = 16px 内边距 + 48px 头像 + 12px gap，`right: 0`，`height: 1px`，`--convo-separator`；浅色 `#F1F1F2`，深色沿用 `--line`），起点与 `.convo-name-text` 左缘对齐；左滑动作面板与确认弹层遵循 `ui.md` §2.11 与 `chats-swipe-actions-*` 文档。
@@ -375,16 +375,16 @@
 
 ### 6.7 聊天页
 
-- **消息行与气泡**：外层 `.msg-row`（`max-width: 78%`、`display: flex; flex-direction: column`）负责左右对齐与连续消息间距 `.msg-row.grouped { margin-top: -8px }`；气泡 `.msg` 占满行宽上限、`padding: 10px 12px 8px`、16px 圆角、17px / 1.45、气泡内 `gap: 0`，尾部角 6px（自己的右下、对方左下）；文本/图片/语音与发件箱气泡共用。
+- **消息行与气泡**：外层 `.msg-row`（`max-width: 78%`、`display: flex; flex-direction: column`）负责左右对齐与连续消息间距 `.msg-row.grouped { margin-top: -4px }`（实际间距 12px，普通组间 16px）；气泡 `.msg` 占满行宽上限、`padding: 10px 12px 8px`、16px 圆角、17px / 1.45、气泡内 `gap: 0`，尾部角 6px（自己的右下、对方左下）；文本/图片/语音与发件箱气泡共用。
   - 对方 `.msg.them`：`--msg-them-bg` 底（深色 `--surface-2`、浅色 `#EDEEEF`），无边框。
   - 自己 `.msg.me`：`--msg-me-bg` 底（深色与浅色均为 `#54EFD1`），文字与语音控件用 `--on-accent`（深色海军蓝），无边框。
   - 系统行 `.msg.system`：居中、13px、`--text-faint`、透明无边框、不可交互，时间留在行内 `.foot`。
-- **气泡外时间 `.msg-meta`**：在气泡下方、气泡外部显示时间（自己的气泡后附带 `.msg-status` 送达/失败状态），11px、`--text-muted`、`gap: 4px`、`margin-top: 4px`、时间 `.msg-time` 不换行；对方行 `.msg-row.them .msg-meta` 左对齐（气泡左下角），自己行右对齐（气泡右下角）。失败消息的 Retry 按钮位于 `.msg-meta` 之后。
-- **消息状态 `.msg-status`**：14×14 图标（`MessageStatusIcon`，16 viewBox，stroke 1.75）+ 可选文字；`sending` 旋转、`sent` 单勾、`delivered` 双勾、`failed` 用 `--msg-status-failed-ink`（600）、`expired` 用 `--msg-status-expired-ink`；`wrap` 版最大宽度 `min(190px, calc(100% - 34px))`。
+- **气泡外时间 `.msg-meta`**：在气泡下方、气泡外部显示时间（自己的气泡后附带 `.msg-status` 送达/失败状态），11px、`--text-muted`、`gap: 4px`、`margin-top: 4px`、时间 `.msg-time` 不换行；仅连续同发件人一组的最后一条（`tail`）显示时间，前面的连续消息不显示时间（自己的状态图标仍逐条保留），无内容的 `.msg-meta` 不渲染；发件箱连续气泡同样仅在最后一条显示时间；对方行 `.msg-row.them .msg-meta` 左对齐（气泡左下角），自己行右对齐（气泡右下角）。失败消息的 Retry 按钮位于气泡左侧、与该气泡垂直居中（`.msg-line` 横向 flex、`align-items: center`、`gap: 8px`；重试按钮 44×44 命中区）。
+- **消息状态 `.msg-status`**：14×14 图标固定在最右侧位置（`MessageStatusIcon`，16 viewBox，stroke 1.75）；发送阶段（`sending`）仅显示环形 loading（淡色轨道 + 弧线）旋转、不显示状态文字，`sent` 单勾、`delivered` 双勾、`failed` 为红色实心圆底（`fill="currentColor"`）+ 白色感叹号 `!` 并用 `--msg-status-failed-ink`（600）、`expired` 用 `--msg-status-expired-ink`；失败/过期时状态文字放在图标之前；`wrap` 版最大宽度 `min(190px, calc(100% - 34px))`。
 - **系统提示条 `.notice`**：`margin: 8px 16px 0`、`padding: 8px 10px`、10px 圆角、`--surface` 底、13px muted；`.pending` 用 `--accent-dim` 底 + `--accent-ink`。
 - **连接横幅 `.connection-banner`**：固定红色一行，`min-height: 52px`、`padding: 10px 16px`、`--danger-bg` 底、`--danger-border` 下边、`--danger-ink` 字 17px 600；armed 态用 `--danger-bg-armed`；无按钮/倒计时/动画（spinner 除外）。
   - **位置**：iOS 原生导航栏可见时位于原生页头下方（`.keel-app` 预留 `--keel-native-nav-h`）；Android、桌面与 iOS 回退等 Web 页头平台由 `html:not(.keel-native-nav-visible)` 规则把横幅绝对定位在页头正下方——`.chats-head` / `.settings-head` 下 57px（56px + 1px 边），`.chat-head` 下 53px（52px + 1px 边），`.content > .chats-head` 下 73px（内容区内 16px 缩进），`z-index: 6` 高于 `.tab-overlay`（5）避免聊天/新建等覆盖层挡住横幅。页头同时增加横幅高度（52px）的底部内边距让位（`.chat-head` 为 `calc(7px + 52px)`），内容从横幅下方开始，不遮挡。
-- **composer**：`padding: 10px 12px`、上分隔线；输入胶囊 `border-radius: 24px`、`--input-bg`（浅色 `#EDEEEF`）、`1px solid var(--control-border)`、聚焦 `--focus-ring`；输入区 16px、`min-height: 44px`、`max-height: 132px`，且 `.composer-input:focus` 不带内嵌 `box-shadow`/`outline`，聚焦时只保留胶囊边框变化；加号/麦克风 38px（胶囊内麦克风 44px），发送 44px 圆 `--accent`；录音态 `.rec-panel` 16px 圆角、`--accent-dim` 底、`--accent-border-strong` 边。
+- **composer**：`padding: 10px 12px`、上分隔线；输入胶囊 `border-radius: 24px`、`--input-bg`（浅色 `#EDEEEF`）、**无边框**；输入区 16px、`min-height: 44px`、`max-height: 132px`，且 `.composer-input:focus` 不带内嵌 `box-shadow`/`outline`；加号/麦克风 36px（胶囊内麦克风 44px，麦克风图标 22px），加号按钮边框 2px、用 24px 圆头描边 SVG（`stroke-linecap: round`）、`--text`（浅色即主题黑 `#0B1220`）且 members-only 不再降低不透明度、边框保持实线，发送 42px 圆 `--accent`（`::after` 命中区 44px）、内部 26px 圆头描边 SVG（长竖线 + 窄箭头）；麦克风 members-only 不再画虚线边框/轮廓；录音态 `.rec-panel` 16px 圆角、`--accent-dim` 底、`--accent-border-strong` 边；语音路由按钮 `.voice-route` 无边框无底色、图标 22px（触控仍 ≥44px）。
 - **新消息提示 `.new-messages`**：胶囊、`min-height: 44px`、`--surface-2` 底、`--accent-ink` 字 13px、`0 4px 14px var(--shadow)`。
 - **Quiet Dock / 附件菜单 / 消息操作**：沿用底部 sheet 与 `.dock-*` 组件；具体交互见 `ui.md` §2.15 与 `prototype.md` §4.9。
 
@@ -620,3 +620,19 @@ cd client/android/scripts/acceptance && KEEL_SERIAL=emulator-5554 ./run.sh 01
 | 2026-12-24 | 修订 12 | 聊天页头：头像+昵称+短地址整块改为紧跟返回键左对齐（取消绝对定位居中，`padding: 7px 16px` 保持 52px+1px 行高）；修复 Android 离线时页头变高：`.connection-banner`/`.network-notice` `z-index` 4→6 高于 `.tab-overlay`（5）使其可见，`chat-head` 底部留白改为 `calc(7px + 52px)` / `calc(7px + 61px)` 与 53px 头高对齐；同步 `layoutRedesign.test.ts`、`connection.test.ts` 与本文 §5、§6.7、§6.6 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、`packages/ui/test/connection.test.ts`、本文 |
 | 2026-12-24 | 修订 13 | iOS 原生导航栏同步聊天页头像与左对齐：`nativeChrome.ts` 在 `nav` 增加 `hasAvatar`/`avatar`（`.chat-avatar img` 经 canvas 转 64×64 PNG data URL，加载完成后重新上报）；`NativeChromeBridge.mm` 新增 `KeelNavTitleView`（32pt 圆头像 + 17pt 600 昵称 + 13pt 等宽短地址）并作为聊天页 `titleView`，左右各预留 60pt 车道实现紧跟返回键左对齐，其他页面清空 `titleView` 保持系统居中；同步 `nativeChrome.test.ts` 与本文 §6.7、§9 | `packages/ui/src/nativeChrome.ts`、`client/ios/src-tauri/gen/apple/Sources/keel-ios/NativeChromeBridge.mm`、`packages/ui/test/nativeChrome.test.ts`、本文 |
 | 2026-12-24 | 修订 14 | 暗色模式右侧（自己）气泡底统一为浅色同款 `--msg-me-bg: #54EFD1`，`.msg.me` 文字与语音播放/进度/时间改用 `--on-accent` 保证对比度；同步 `contrast.test.ts`（深色 `--on-accent`/`--msg-me-bg` = 13.06）与本文 §3.2、§6.7 | `packages/ui/src/styles.css`、`packages/ui/test/contrast.test.ts`、本文 |
+| 2026-12-25 | 修订 15 | 设置页行主标签字重 600→500（17px 不变），降低左侧标题视觉重量；同步 `layoutRedesign.test.ts` 与本文 §4.2、§6.5 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、本文 |
+| 2026-12-25 | 修订 16 | composer 输入胶囊 `.composer-pill` 去掉边框与聚焦边框；麦克风图标 16px→22px；语音路由按钮 `.voice-route` 去掉外边框与底色、图标 18px→22px（自己气泡内改用 `--on-accent`）；同步 `globalControlsStyle.test.ts`、`voiceUi.test.ts` 与本文 §6.4、§6.7 | `packages/ui/src/styles.css`、`packages/ui/test/globalControlsStyle.test.ts`、`packages/ui/test/voiceUi.test.ts`、本文 |
+| 2026-12-25 | 修订 17 | 麦克风 members-only 去掉虚线边框/轮廓；左侧加号 members-only 不再降低不透明度（`--text`，浅色即主题黑 `#0B1220`）；Android 发送与加号图标 24px；同步 `chatQuietDock.test.ts`、`globalControlsStyle.test.ts` 与本文 §4.2、§6.7 | `packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/globalControlsStyle.test.ts`、本文 |
+| 2026-12-25 | 修订 18 | 加号图标 21px→24px（iOS 同步放大，各平台统一）；加号 members-only 边框由虚线改为实线；同步 `chatQuietDock.test.ts`、`globalControlsStyle.test.ts` 与本文 §4.2、§6.7 | `packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/globalControlsStyle.test.ts`、本文 |
+| 2026-12-25 | 修订 19 | 加号改为 26px 圆头描边 SVG（`PlusIcon`，`stroke-linecap: round`），放大其相对 38px 按钮的比例；移除字符 `+` 与 Android 加号字号覆盖；同步 `chatQuietDock.test.ts`、`globalControlsStyle.test.ts` 与本文 §4.2、§6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/globalControlsStyle.test.ts`、本文 |
+| 2026-12-25 | 修订 20 | 发送按钮 `↑` 字符改为 30px 圆头描边 SVG（`SendIcon`，`stroke-linecap/linejoin: round`），与 38px 加号按钮内 26px SVG 保持相同占圆比例（均约 68%）；移除 `.send` 字号与 Android 字号覆盖；同步 `chatQuietDock.test.ts`、`globalControlsStyle.test.ts` 与本文 §4.2、§6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/globalControlsStyle.test.ts`、本文 |
+| 2026-12-25 | 修订 21 | 发送图标 30px→26px（与加号统一 26px 圆头描边 SVG 尺寸），修正发送图标在 44px 圆内过大的问题；同步 `globalControlsStyle.test.ts` 与本文 §4.2、§6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/globalControlsStyle.test.ts`、本文 |
+| 2026-12-25 | 修订 22 | 加号按钮 38→36px、发送圆钮 44→42px（各缩 2px，发送用 `.send::after` 保持 44px 命中区，加号命中区 44/48px 不变）；同步 `chatQuietDock.test.ts` 与本文 §6.7 | `packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、本文 |
+| 2026-12-25 | 修订 23 | 加号按钮边框加粗到 2px；发送箭头改为更长竖线 + 更窄箭头（`M12 20V4M6.5 9.5 12 4l5.5 5.5`，竖线 16 单位）；同步 `chatQuietDock.test.ts` 与本文 §6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、本文 |
+| 2026-12-25 | 修订 24 | 加号 SVG 图标 26→24px（在现有基础上 -2px），发送图标保持 26px；同步 `globalControlsStyle.test.ts` 与本文 §4.2、§6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/globalControlsStyle.test.ts`、本文 |
+| 2026-12-25 | 修订 25 | 连续同发件人消息仅最后一条（`tail`）显示时间，前面连续消息隐藏时间并省略空 `.msg-meta`；发件箱连续气泡同样仅最后一条显示时间；同步 `chatQuietDock.test.ts`、`outbox.test.ts` 与本文 §6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/OutboxBubble.tsx`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/outbox.test.ts`、本文 |
+| 2026-12-25 | 修订 26 | 重试按钮移至气泡左侧并垂直居中：新增 `.msg-line` 横向 flex 容器包裹重试按钮与气泡（`align-items: center`、`gap: 8px`），`.msg-retry` 改为 `align-self: center; margin: 0`；同步 `chatQuietDock.test.ts`、`outbox.test.ts` 与本文 §6.7 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/OutboxBubble.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/outbox.test.ts`、本文 |
+| 2026-12-25 | 修订 27 | 加大泡泡间距：`.messages` `gap: 12px→16px`，连续同发件人 `.msg-row.grouped` `margin-top: -8px→-4px`（连续气泡实际间距 4→12px，组间 12→16px）；同步 `chatQuietDock.test.ts` 与本文 §5、§6.7 | `packages/ui/src/styles.css`、`packages/ui/test/chatQuietDock.test.ts`、本文 |
+| 2026-12-25 | 修订 28 | 消息状态图标统一固定在最右侧：`sending` 改为环形 loading（淡轨道 + 弧线旋转），`failed` 改为感叹号 `!`（去圆圈），状态文字移到图标前；同步 `messageStatusIcon.test.ts`、`chatQuietDock.test.ts`、`outbox.test.ts` 与本文 §6.7 | `packages/ui/src/MessageStatusIcon.tsx`、`packages/ui/src/ChatScreen.tsx`、`packages/ui/src/OutboxBubble.tsx`、`packages/ui/test/messageStatusIcon.test.ts`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/outbox.test.ts`、本文 |
+| 2026-12-25 | 修订 29 | 发件箱发送阶段（`model.status === "sending"`）隐藏状态文字，仅保留环形 loading 图标；失败/过期仍显示状态文字；同步 `outbox.test.ts`、`messageStatusIcon.test.ts` 与本文 §6.7 | `packages/ui/src/OutboxBubble.tsx`、`packages/ui/test/outbox.test.ts`、`packages/ui/test/messageStatusIcon.test.ts`、本文 |
+| 2026-12-25 | 修订 30 | 发送失败图标改为红色实心圆底（`fill="currentColor"`）+ 白色感叹号（`stroke="#fff"`）；同步 `messageStatusIcon.test.ts` 与本文 §6.7 | `packages/ui/src/MessageStatusIcon.tsx`、`packages/ui/test/messageStatusIcon.test.ts`、本文 |

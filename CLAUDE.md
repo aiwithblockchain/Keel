@@ -19,6 +19,7 @@
 - 先不推送远端；未经用户明确指示不执行 `git push`。
 - 安全相关失败必须失败关闭；助记词预览期间保留 `FLAG_SECURE`。
 - **编译与测试由主 PM 执行（2026-12-12 用户授权）**：`cargo test`、`npm test`、typecheck、构建等命令由主 PM 直接运行，不再把命令转用户等待；测试范围按改动收敛（定向测试），全面回归留到上线前统一做。
+- **iOS 构建禁止用 `skip-rust-build` 绕过 Rust 编译（2026-12-25）**：不得把 `project.pbxproj` 的 `Build Rust Code` 临时改成 `echo skip-rust-build` 后直接 `xcodebuild`，否则 Xcode 会直接链接 `client/ios/src-tauri/gen/apple/Externals/arm64/<configuration>/libapp.a`，容易混装旧 Rust 内核（新版本号/Swift 壳 + 旧内核）。曾因旧内核不认已被迁移到 schema v11 的 `messages.db`，真机报 `UnsupportedSchema(11)` → `INTERNAL`，聊天页显示「会话加载失败 · 错误编号 INTERNAL」。真机构建必须走正常 `tauri ios build`（`npm run tauri:ios:debug:device` / `ios-archive.sh`），由 `Build Rust Code` 完成 Rust 编译；如确需绕过，必须先手动 cargo 构建并覆盖对应的 `libapp.a`，再校验新库已生效（如 `strings .../libapp.a | grep local_blocks` 与构建产物时间/哈希一致）。
 - **验收由平台 PM 自动执行**：APK/iOS 构建、模拟器/真机安装启动、XCUITest、设备与容器检查等验收类命令，由平台 PM 派子 agent 直接运行并回报（跨会话消息被阻塞时先结束回合）。报告写明设备 serial 或 UDID、系统版本与结果，按设备分开列。
 - **验证命令由主 PM 下发**：用户 2026-12-12 已授权——主 PM 直接下发验证/放行命令，平台会话按主 PM 的放行执行，不必再等用户本人逐项确认。
 - **设备口径**：iOS 优先模拟器，Android 优先真机；派发时写明设备 serial，报告按设备分开列。

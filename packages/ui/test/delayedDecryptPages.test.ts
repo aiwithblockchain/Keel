@@ -576,7 +576,10 @@ test("ChatScreen has one MessageBodyGate and keeps bubble handlers inside it", (
   const mapStart = chat.indexOf("{shownMessages.map((message, messageIndex) => {");
   const gateStart = chat.indexOf("<MessageBodyGate", mapStart);
   const gateEnd = chat.indexOf("</MessageBodyGate>", gateStart);
-  const mapEnd = chat.indexOf("{visibleOutboxItems(outboxItems, messages).map((item) => (", gateEnd);
+  const mapEnd = chat.indexOf(
+    "{visibleOutboxItems(outboxItems, messages).map((item, index, items) => (",
+    gateEnd,
+  );
   assert.ok(mapStart > 0 && gateStart > mapStart && gateEnd > gateStart && mapEnd > gateEnd);
   const beforeGate = chat.slice(mapStart, gateStart);
   const gateBlock = chat.slice(gateStart, gateEnd);
@@ -634,7 +637,8 @@ test("ChatScreen has one MessageBodyGate and keeps bubble handlers inside it", (
   assert.ok(!afterGate.includes("<MessageText"));
   assert.ok(!afterGate.includes("<MessageBodyGate"));
   assert.match(afterGate, /<div className="msg-meta">/);
-  assert.match(afterGate, /className="ghost msg-retry"/);
+  assert.match(gateBlock, /<div className="msg-line">/);
+  assert.match(gateBlock, /className="ghost msg-retry"/);
 
   // System rows stay outside the Gate; the outbox stays outside too.
   const systemStart = mapStart;

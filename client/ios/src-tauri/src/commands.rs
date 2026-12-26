@@ -82,11 +82,19 @@ pub async fn network_enable(
 
 /// Forwards the kernel's read-only reachability probe. No vault, database or
 /// network gate is touched; the base URL comes from the same build-stamped
-/// setting the messaging service uses.
+/// setting the messaging service uses. A reachable result also drops cached
+/// idle pools, which may predate a network path change the probe just proved
+/// usable.
 #[tauri::command]
-pub async fn network_probe() -> Result<NetworkProbeResponse, CommandError> {
+pub async fn network_probe(
+    state: State<'_, CoreState>,
+) -> Result<NetworkProbeResponse, CommandError> {
     let base_url = crate::messaging::messaging_base_url()?;
-    Ok(keel_session::messaging::probe::network_probe(&base_url).await)
+    let response = keel_session::messaging::probe::network_probe(&base_url).await;
+    if response.reachable {
+        state.reset_cached_messaging_connections();
+    }
+    Ok(response)
 }
 
 #[tauri::command]

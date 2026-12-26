@@ -14,34 +14,6 @@ function read(file: string): string {
   return readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
 }
 
-function createPromptStore(initial = false) {
-  let spent = initial;
-  const calls = { spent: 0, spend: 0, clear: 0 };
-  return {
-    store: {
-      spent() {
-        calls.spent += 1;
-        return spent;
-      },
-      spend() {
-        calls.spend += 1;
-        spent = true;
-      },
-      clear() {
-        calls.clear += 1;
-        spent = false;
-      },
-    },
-    calls,
-    get spent() {
-      return spent;
-    },
-    setSpent(value: boolean) {
-      spent = value;
-    },
-  };
-}
-
 function deferredProbe() {
   const resolvers: Array<(reachable: boolean) => void> = [];
   const calls = { count: 0 };
@@ -83,14 +55,21 @@ test("a reachable probe turns ready and fires one bootstrap", async () => {
   assert.equal(ready, 1);
 });
 
-test("a failed first check opens the neutral dialog once and Later keeps the judgment", async () => {
+test("a failed first check stays on the banner and opens the dialog only on open()", async () => {
   const machine = createNetworkPermission({ probe: async () => false });
   await machine.start();
-  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  machine.dismiss();
   assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
-  // The automatic prompt is spent for this process.
+  // Automatic checks never open the dialog on their own.
   await machine.start();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  // Tapping the offline banner opens the neutral dialog.
+  machine.open();
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  // A repeated tap while open keeps the same dialog.
+  machine.open();
+  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  // Later keeps the failed judgment and hides the dialog again.
+  machine.dismiss();
   assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
   // An explicit Retry may show it again.
   await machine.retry();
@@ -107,6 +86,8 @@ test("Retry closes the dialog on success and reruns the bootstrap", async () => 
     },
   });
   await machine.start();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  machine.open();
   assert.equal(machine.getView().dialogOpen, true);
   reachable = true;
   await machine.retry();
@@ -143,8 +124,7 @@ test("the settings return recheck is silent and only for failed states", async (
   assert.deepEqual(waits, []);
 
   await machine.start();
-  assert.equal(machine.getView().dialogOpen, true);
-  machine.dismiss();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
 
   // A failed recheck keeps the judgment and never reopens the dialog.
   await machine.onAppActive();
@@ -171,6 +151,8 @@ test("the foreground recheck ignores the prompting state", async () => {
     },
   });
   await machine.start();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  machine.open();
   assert.equal(machine.getView().dialogOpen, true);
   const probesAfterStart = probes;
   await machine.onAppActive();
@@ -179,7 +161,7 @@ test("the foreground recheck ignores the prompting state", async () => {
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
 });
 
-test("a lock discards a probe in flight and keeps the prompt spent", async () => {
+test("a lock discards a probe in flight and the next unlock settles blocked", async () => {
   const gate = deferredProbe();
   let calls = 0;
   const machine = createNetworkPermission({
@@ -196,23 +178,26 @@ test("a lock discards a probe in flight and keeps the prompt spent", async () =>
   // The late failure must not resurrect the dialog after the lock.
   assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
 
-  // The prompt was never shown before the lock, so the next unlock may show
-  // it once; after that the process never auto-prompts again.
+  // The next unlock re-judges and shows only the banner; the lock reset the
+  // judgment, so the dialog opens only when asked.
   await machine.start();
-  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  machine.open();
   machine.dismiss();
   machine.reset();
   await machine.start();
   assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
 });
 
-test("a real NETWORK failure after ready re-judges without stacking dialogs", async () => {
+test("a real NETWORK failure after ready re-judges without opening the dialog", async () => {
   let fail = false;
   const machine = createNetworkPermission({ probe: async () => !fail });
   await machine.start();
   assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
   fail = true;
   await machine.noteNetworkFailure();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  machine.open();
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
   await machine.noteNetworkFailure();
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
@@ -221,122 +206,35 @@ test("a real NETWORK failure after ready re-judges without stacking dialogs", as
 test("a business success marks ready and closes the dialog", async () => {
   const machine = createNetworkPermission({ probe: async () => false });
   await machine.start();
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
+  machine.open();
   assert.equal(machine.getView().dialogOpen, true);
   machine.markReady();
   assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
 });
 
-test("a persisted auto-prompt marker survives reset and process restart", async () => {
-  const state = createPromptStore(false);
-  const first = createNetworkPermission({
-    probe: async () => false,
-    autoPromptStore: state.store,
-  });
-  await first.start();
-  assert.deepEqual(first.getView(), { state: "prompting", dialogOpen: true });
-  assert.equal(state.spent, true);
-  assert.equal(state.calls.spend, 1);
-  first.dismiss();
-  first.reset();
-  await first.start();
-  assert.deepEqual(first.getView(), { state: "blocked", dialogOpen: false });
-  assert.equal(state.calls.spend, 1);
-
-  const second = createNetworkPermission({
-    probe: async () => false,
-    autoPromptStore: state.store,
-  });
-  await second.start();
-  assert.deepEqual(second.getView(), { state: "blocked", dialogOpen: false });
-  assert.equal(state.calls.spend, 1);
-  await second.retry();
-  assert.deepEqual(second.getView(), { state: "prompting", dialogOpen: true });
-  assert.equal(state.calls.spend, 1, "Retry never spends the auto marker");
-});
-
-test("markReady is ignored while suspended and leaves the persisted marker intact", async () => {
-  const state = createPromptStore(true);
+test("open() is ignored while suspended and markReady is ignored too", async () => {
   let ready = 0;
   const machine = createNetworkPermission({
     probe: async () => false,
-    autoPromptStore: state.store,
     onReady: () => {
       ready += 1;
     },
   });
   machine.suspend();
-  const clearsBefore = state.calls.clear;
+  machine.open();
   machine.markReady();
   assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
-  assert.equal(state.spent, true);
-  assert.equal(state.calls.clear, clearsBefore);
   assert.equal(ready, 0);
 
   machine.resume();
   await machine.start();
   assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
-  assert.equal(state.calls.spend, 0);
-  assert.equal(state.spent, true);
-});
-
-test("reachable probes and markReady keep the persisted auto-prompt marker spent", async () => {
-  const state = createPromptStore(true);
-  const machine = createNetworkPermission({
-    probe: async () => true,
-    autoPromptStore: state.store,
-  });
-  await machine.start();
-  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
-  assert.equal(state.spent, true);
-  assert.equal(state.calls.clear, 0);
-
-  machine.markReady();
-  assert.equal(state.spent, true);
-  assert.equal(state.calls.clear, 0);
-
-  // A later process with a failed probe stays silent once the marker was spent.
-  const restarted = createNetworkPermission({
-    probe: async () => false,
-    autoPromptStore: state.store,
-  });
-  await restarted.start();
-  assert.deepEqual(restarted.getView(), { state: "blocked", dialogOpen: false });
-  assert.equal(state.calls.spend, 0);
-});
-
-test("a throwing auto-prompt store degrades to the in-memory guard", async () => {
-  let storeCalls = 0;
-  const store = {
-    spent() {
-      storeCalls += 1;
-      throw new Error("read blocked");
-    },
-    spend() {
-      storeCalls += 1;
-      throw new Error("write blocked");
-    },
-    clear() {
-      storeCalls += 1;
-      throw new Error("remove blocked");
-    },
-  };
-  const machine = createNetworkPermission({
-    probe: async () => false,
-    autoPromptStore: store,
-  });
-  await machine.start();
+  machine.open();
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  machine.dismiss();
-  machine.reset();
-  await machine.start();
-  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
-  machine.markReady();
-  assert.deepEqual(machine.getView(), { state: "ready", dialogOpen: false });
-  assert.ok(storeCalls > 0);
 });
 
-test("suspend pauses probes and never spends the auto marker while the guide is active", async () => {
-  const state = createPromptStore(false);
+test("suspend pauses probes while the guide is active", async () => {
   let probes = 0;
   let ready = 0;
   const machine = createNetworkPermission({
@@ -344,7 +242,6 @@ test("suspend pauses probes and never spends the auto marker while the guide is 
       probes += 1;
       return false;
     },
-    autoPromptStore: state.store,
     onReady: () => {
       ready += 1;
     },
@@ -357,15 +254,11 @@ test("suspend pauses probes and never spends the auto marker while the guide is 
   assert.equal(probes, 0);
   assert.equal(ready, 0);
   assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
-  assert.equal(state.calls.spend, 0);
-  assert.equal(state.spent, false);
 
   machine.resume();
   await machine.start();
-  assert.equal(probes, 2, "a failed automatic probe is confirmed once before prompting");
-  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  assert.equal(state.spent, true);
-  assert.equal(state.calls.spend, 1);
+  assert.equal(probes, 2, "a failed automatic probe is confirmed once");
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
 });
 
 test("a transient automatic probe failure is confirmed without flashing the dialog", async () => {
@@ -403,13 +296,11 @@ test("a recovered confirmation probe turns ready without ever opening the dialog
   assert.equal(ready, 1);
 });
 
-test("suspend invalidates an in-flight probe without publishing or spending", async () => {
+test("suspend invalidates an in-flight probe without publishing", async () => {
   const gate = deferredProbe();
-  const state = createPromptStore(false);
   let ready = 0;
   const machine = createNetworkPermission({
     probe: gate.probe,
-    autoPromptStore: state.store,
     onReady: () => {
       ready += 1;
     },
@@ -422,8 +313,6 @@ test("suspend invalidates an in-flight probe without publishing or spending", as
   await started;
   assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
   assert.equal(ready, 0);
-  assert.equal(state.calls.spend, 0);
-  assert.equal(state.spent, false);
 
   machine.resume();
   const next = machine.start();
@@ -434,28 +323,19 @@ test("suspend invalidates an in-flight probe without publishing or spending", as
   }
   gate.resolve(false);
   await next;
-  assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  assert.equal(state.spent, true);
+  assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
 });
 
-test("suspend after a spent auto prompt preserves the persisted marker and leaves restart eligible", async () => {
-  const state = createPromptStore(false);
-  const machine = createNetworkPermission({
-    probe: async () => false,
-    autoPromptStore: state.store,
-  });
+test("suspend hides an open dialog and resume leaves the banner path", async () => {
+  const machine = createNetworkPermission({ probe: async () => false });
   await machine.start();
+  machine.open();
   assert.deepEqual(machine.getView(), { state: "prompting", dialogOpen: true });
-  assert.equal(state.spent, true);
   machine.suspend();
   assert.deepEqual(machine.getView(), { state: "unknown", dialogOpen: false });
-  assert.equal(state.spent, true);
-  assert.equal(state.calls.spend, 1);
   machine.resume();
   await machine.start();
   assert.deepEqual(machine.getView(), { state: "blocked", dialogOpen: false });
-  assert.equal(state.calls.spend, 1);
-  assert.equal(state.spent, true);
 });
 
 test("retryNetworkPermission reports the probe conclusion", async () => {
@@ -521,9 +401,9 @@ test("a probe error is unknown, not unreachable", async () => {
 test("an automatic check never drifts after it settles", async () => {
   const blocked = createNetworkPermission({ probe: async () => false });
   await blocked.start();
-  assert.deepEqual(blocked.getView(), { state: "prompting", dialogOpen: true });
+  assert.deepEqual(blocked.getView(), { state: "blocked", dialogOpen: false });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(blocked.getView(), { state: "prompting", dialogOpen: true });
+  assert.deepEqual(blocked.getView(), { state: "blocked", dialogOpen: false });
 
   let ready = 0;
   const reachable = createNetworkPermission({
@@ -673,30 +553,18 @@ test("opening settings awaits the bridge and dismisses only when it opens", () =
   assert.match(dialog, /onClick=\{\(\) => void openSettings\(\)\}/);
 });
 
-test("KeelApp injects a localStorage-backed auto-prompt marker with safe fallbacks", () => {
+test("the offline banner is the click target that opens the neutral dialog", () => {
   const keel = read("KeelApp.tsx");
+  assert.doesNotMatch(keel, /NETWORK_AUTO_PROMPT_KEY|autoPromptStore/);
+  assert.doesNotMatch(keel, /createLocalNetworkAutoPromptStore/);
+  assert.match(keel, /className="connection-banner-trigger"/);
+  assert.match(keel, /onClick=\{\(\) => networkPermission\.open\(\)\}/);
+  // A failed automatic judgment keeps the banner up before any dialog.
   assert.match(
     keel,
-    /const NETWORK_AUTO_PROMPT_KEY = "keel\.networkAutoPrompt\.v1";/,
+    /const networkBlocked =\s*networkPermissionView\.state === "blocked" &&\s*connectionView\.state !== "connected";/,
   );
-  assert.match(
-    keel,
-    /function createLocalNetworkAutoPromptStore\(\): NetworkAutoPromptStore \{/,
-  );
-  assert.match(keel, /globalThis\.localStorage/);
-  assert.match(keel, /storage\?\.getItem\(NETWORK_AUTO_PROMPT_KEY\) === "1"/);
-  assert.match(keel, /storage\?\.setItem\(NETWORK_AUTO_PROMPT_KEY, "1"\)/);
-  assert.match(keel, /storage\?\.removeItem\(NETWORK_AUTO_PROMPT_KEY\)/);
-  assert.match(keel, /autoPromptStore: createLocalNetworkAutoPromptStore\(\)/);
-  const fnStart = keel.indexOf("function createLocalNetworkAutoPromptStore");
-  const fn = keel.slice(fnStart, fnStart + 950);
-  assert.match(
-    fn,
-    /try \{\s*storage = globalThis\.localStorage \?\? null;\s*\} catch \{\s*storage = null;\s*\}/,
-  );
-  assert.match(fn, /spent\(\) \{\s*try \{[\s\S]*?return false;\s*\}\s*\}/);
-  assert.match(fn, /spend\(\) \{\s*try \{[\s\S]*?\} catch \{/);
-  assert.match(fn, /clear\(\) \{\s*try \{[\s\S]*?\} catch \{/);
+  assert.match(keel, /const banner = connectionBanner\(connectionView\) \|\| networkBlocked;/);
 });
 
 test("the network dialog keeps platform shape, button order and back handling", () => {

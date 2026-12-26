@@ -1038,6 +1038,8 @@ test("fixed surface tokens keep AA contrast on their dark backdrops", () => {
 });
 
 const HARDCODED_COLOR_ALLOWLIST: Record<string, number> = {
+  // Status glyph draws its exclamation mark over a currentColor danger disc.
+  "MessageStatusIcon.tsx": 2,
   // Dev-only synthetic media placeholder SVG used by the browser dev shell.
   "devMediaAdapter.ts": 5,
 };

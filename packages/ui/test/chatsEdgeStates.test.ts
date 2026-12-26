@@ -477,7 +477,7 @@ test("the offline banner keeps the existing global connection-banner spec", () =
   const banner = styles.match(/\.connection-banner \{[^}]*\}/)?.[0] ?? "";
   assert.match(banner, /min-height: 52px;/);
   assert.match(banner, /font-size: 17px;/);
-  assert.match(banner, /font-weight: 600;/);
+  assert.match(banner, /font-weight: 400;/);
   assert.match(keelApp, /const bannerClass = `connection-banner/);
   assert.equal(
     STRINGS.en.connection.offline,

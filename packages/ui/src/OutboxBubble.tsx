@@ -25,6 +25,7 @@ export function OutboxBubble({
   retrying = false,
   onOpenImage,
   renderText,
+  showTime = true,
 }: {
   item: OutboxItem;
   t: Strings;
@@ -36,6 +37,7 @@ export function OutboxBubble({
   onOpenImage?: (item: OutboxItem) => void;
   /** Optional body/caption renderer (shared message-link recognition). */
   renderText?: (text: string) => ReactNode;
+  showTime?: boolean;
 }) {
   const model = outboxBubbleModel(item, t.chat);
   const statusWrap =
@@ -58,6 +60,22 @@ export function OutboxBubble({
       className={`msg-row me outbox-row outbox-${item.kind}`}
       data-outbox-state={item.state}
     >
+      <div className="msg-line">
+      {model.retryable && onRetry ? (
+        <button
+          className="ghost msg-retry"
+          type="button"
+          disabled={retrying}
+          aria-busy={retrying ? true : undefined}
+          onClick={() => {
+            if (!retrying) {
+              onRetry(item.id);
+            }
+          }}
+        >
+          {retrying ? "…" : t.retry}
+        </button>
+      ) : null}
       <div className={`msg me outbox-bubble outbox-${item.kind}`}>
         {item.kind === "text" ? (
           renderText ? (
@@ -104,35 +122,27 @@ export function OutboxBubble({
           </div>
         ) : null}
       </div>
-      <div className="msg-meta">
-        <span className="msg-time">
-          {formatMessageTime(item.createdAt, locale)}
-        </span>
-        {model.status ? (
-          <span
-            className={statusClass}
-            role="img"
-            aria-label={model.label}
-          >
-            <MessageStatusIcon status={model.status} />
-            <span className="status-text">{model.label}</span>
-          </span>
-        ) : null}
       </div>
-      {model.retryable && onRetry ? (
-        <button
-          className="ghost msg-retry"
-          type="button"
-          disabled={retrying}
-          aria-busy={retrying ? true : undefined}
-          onClick={() => {
-            if (!retrying) {
-              onRetry(item.id);
-            }
-          }}
-        >
-          {retrying ? "…" : t.retry}
-        </button>
+      {(showTime || model.status) ? (
+        <div className="msg-meta">
+          {showTime ? (
+            <span className="msg-time">
+              {formatMessageTime(item.createdAt, locale)}
+            </span>
+          ) : null}
+          {model.status ? (
+            <span
+              className={statusClass}
+              role="img"
+              aria-label={model.label}
+            >
+              {model.status !== "sending" ? (
+                <span className="status-text">{model.label}</span>
+              ) : null}
+              <MessageStatusIcon status={model.status} />
+            </span>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

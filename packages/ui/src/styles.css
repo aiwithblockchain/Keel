@@ -520,20 +520,42 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 /* Live-connection banner: one fixed red line above the page body. The page
-   pull swaps the copy and the armed tier deepens the background; the banner
-   itself never moves and carries no button, countdown or animation. */
+   pull swaps the copy and the armed tier deepens the background; tapping the
+   banner opens the neutral "can't connect" dialog, while the banner itself
+   never moves and carries no countdown or entrance animation. */
 .connection-banner {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 52px;
-  padding: 10px 16px;
+  padding: 0;
   background: var(--danger-bg);
   border-bottom: 1px solid var(--danger-border);
   color: var(--danger-ink);
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 400;
   line-height: 1.25;
+}
+
+.connection-banner-trigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  padding: 10px 16px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.connection-banner-trigger:active {
+  opacity: 0.72;
 }
 
 .connection-banner.is-armed {
@@ -845,6 +867,41 @@ html.keel-keyboard-open .content.new-chat {
   color: var(--text-muted);
 }
 
+.password-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input > input {
+  padding-right: 46px;
+}
+
+.password-input-toggle {
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  opacity: 0.5;
+}
+
+.password-input-toggle[aria-pressed="true"] {
+  color: var(--text);
+}
+
+.password-input-toggle svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
 .word-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1079,6 +1136,10 @@ html.keel-keyboard-open .content.new-chat {
   height: 48px;
   padding: 0 16px;
   text-align: center;
+}
+
+.lock-main .password-input > input {
+  padding: 0 46px;
 }
 
 .lock-main input::placeholder {
@@ -1638,7 +1699,7 @@ html.keel-keyboard-open .lock-top {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .settings-value {
@@ -3246,7 +3307,7 @@ button.perm-row:focus-visible {
   padding: 14px 16px 8px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
 .chat-empty {
@@ -3271,7 +3332,26 @@ button.perm-row:focus-visible {
 }
 
 .msg-row.grouped {
-  margin-top: -8px;
+  margin-top: -4px;
+}
+
+.msg-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.msg-row.them .msg-line {
+  justify-content: flex-start;
+}
+
+.msg-row.me .msg-line {
+  justify-content: flex-end;
+}
+
+.msg-line > .msg {
+  min-width: 0;
 }
 
 .msg {
@@ -3324,8 +3404,14 @@ button.perm-row:focus-visible {
 }
 
 .msg.me .msg-voice-play,
-.msg.me .msg-voice-time {
+.msg.me .msg-voice-time,
+.msg.me .voice-route {
   color: var(--on-accent);
+}
+
+.msg.me .voice-route[aria-pressed="true"] {
+  color: var(--msg-me-bg);
+  background: var(--on-accent);
 }
 
 .msg.me .msg-voice-bar > span {
@@ -3474,11 +3560,12 @@ button.perm-row:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   min-height: 44px;
   min-width: 44px;
   padding: 0 8px;
-  margin: 0 0 0 auto;
-  align-self: flex-end;
+  margin: 0;
+  align-self: center;
   font-size: 13px;
   color: var(--accent-ink);
 }
@@ -3521,14 +3608,9 @@ html.keel-keyboard-open .composer {
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  border: 1px solid var(--control-border);
+  border: none;
   border-radius: 24px;
   background: var(--input-bg);
-  transition: border-color 0.15s;
-}
-
-.composer-pill:focus-within {
-  border-color: var(--focus-ring);
 }
 
 .composer-pill.disabled {
@@ -3565,8 +3647,8 @@ html.keel-keyboard-open .composer {
 .composer-mic {
   position: relative;
   flex: 0 0 auto;
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border: 1px solid var(--control-border);
   border-radius: 999px;
   background: var(--surface);
@@ -3578,6 +3660,8 @@ html.keel-keyboard-open .composer {
 
 .composer-plus {
   margin-bottom: 3px;
+  border-width: 2px;
+  color: var(--text);
 }
 
 .composer-plus::after,
@@ -3591,16 +3675,15 @@ html.keel-keyboard-open .composer {
   inset: 0;
 }
 
-.composer-plus .icon-glyph {
-  font-size: 21px;
-  line-height: 1;
-  font-weight: 400;
-  color: var(--text);
+.composer-plus svg {
+  width: 24px;
+  height: 24px;
+  display: block;
 }
 
 .composer-mic svg {
-  width: 16px;
-  height: 16px;
+  width: 22px;
+  height: 22px;
   display: block;
 }
 
@@ -3620,16 +3703,12 @@ html.keel-keyboard-open .composer {
   pointer-events: none;
 }
 
-.composer-plus.members-only,
-.composer-mic.members-only {
-  opacity: 0.55;
-  border-style: dashed;
+.composer-plus.members-only {
+  border-style: solid;
 }
 
-.composer-pill .composer-mic.members-only {
-  border-radius: 999px;
-  outline: 1px dashed var(--border-control);
-  outline-offset: -4px;
+.composer-mic.members-only {
+  opacity: 0.55;
 }
 
 .composer-plus.disabled.members-only,
@@ -3652,37 +3731,45 @@ html.keel-keyboard-open .composer {
 
 .composer .send {
   flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 20px;
-  font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .send {
+  position: relative;
   flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 20px;
-  font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.send::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+}
+
+.send svg {
+  width: 26px;
+  height: 26px;
+  display: block;
 }
 
 .send.disabled,
 .composer .send.disabled {
   background: var(--surface-2);
   color: var(--text-muted);
-  pointer-events: none;
 }
 
 .composer.recording {
@@ -5011,10 +5098,6 @@ button.msg-voice-play:disabled {
   white-space: nowrap;
 }
 
-.outbox-row .msg-retry {
-  margin-top: 2px;
-}
-
 .outbox-bubble .msg-media-skeleton {
   width: 220px;
   max-width: min(68vw, 260px);
@@ -6315,9 +6398,9 @@ html.scanning .tabbar {
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid var(--border-control);
+  border: none;
   border-radius: 50%;
-  background: var(--surface);
+  background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   touch-action: manipulation;
@@ -6336,8 +6419,8 @@ html.scanning .tabbar {
 }
 
 .voice-route svg {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   display: block;
 }
 
