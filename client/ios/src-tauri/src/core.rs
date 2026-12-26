@@ -2215,6 +2215,15 @@ impl CoreState {
                     }
                 }
             }
+            // Failed-closed preflight: an invalidation-gate recovery must not
+            // reach `open_ready(NewLogin)` with a stale stored refresh token,
+            // or the kernel would run the NextLogin cleanup before the server
+            // verifies this login. Clear it first; a failed clear keeps the
+            // marker and gate, relocks, and never builds a service.
+            if self.inner.messaging_token_store().clear().is_err() {
+                force_invalidate_lock_async(&self.inner).await;
+                return Err(error::internal());
+            }
             let service = match self.inner.messaging() {
                 Ok(service) => service,
                 Err(error) => {
@@ -5080,6 +5089,21 @@ impl CoreInner {
         self.messaging_for_remediation()
     }
 
+    /// Refresh-token store shared by the messaging build and the gate-active
+    /// `session_login` preflight clear. Both must select the same store so a
+    /// failed-closed clear cannot leave behind the credential `open_ready`
+    /// would otherwise observe.
+    fn messaging_token_store(&self) -> Arc<dyn RefreshTokenStore> {
+        #[cfg(test)]
+        if let Some(tokens) = lock(&self.test_messaging_ports)
+            .as_ref()
+            .map(|ports| Arc::clone(&ports.tokens))
+        {
+            return tokens;
+        }
+        crate::keychain::refresh_token_store()
+    }
+
     /// Gate-free service access used only by the account-delete command. That
     /// command is itself the remediation for an incomplete or suspicious
     /// erase, so the normal fail-closed gate must not trap the user inside it.
@@ -5114,27 +5138,26 @@ impl CoreInner {
         #[cfg(test)]
         let injected_ports = {
             let guard = lock(&self.test_messaging_ports);
-            guard.as_ref().map(|ports| {
-                (
-                    Arc::clone(&ports.http),
-                    Arc::clone(&ports.tokens),
-                    ports.ws.as_ref().map(Arc::clone),
-                )
-            })
+            guard
+                .as_ref()
+                .map(|ports| (Arc::clone(&ports.http), ports.ws.as_ref().map(Arc::clone)))
         };
         #[cfg(test)]
-        let (http, tokens, test_ws) = match injected_ports {
-            Some((http, tokens, ws)) => (http, tokens, ws),
-            None => {
-                let http: Arc<dyn HttpTransport> = match ReqwestTransport::new() {
-                    Ok(http) => Arc::new(http),
-                    Err(_) => {
-                        log_warn("messaging HTTP transport unavailable; messaging stays closed");
-                        *slot = None;
-                        return Err(error::internal());
-                    }
-                };
-                (http, crate::keychain::refresh_token_store(), None)
+        let (http, tokens, test_ws) = {
+            let tokens = self.messaging_token_store();
+            match injected_ports {
+                Some((http, ws)) => (http, tokens, ws),
+                None => {
+                    let http: Arc<dyn HttpTransport> = match ReqwestTransport::new() {
+                        Ok(http) => Arc::new(http),
+                        Err(_) => {
+                            log_warn("messaging HTTP transport unavailable; messaging stays closed");
+                            *slot = None;
+                            return Err(error::internal());
+                        }
+                    };
+                    (http, tokens, None)
+                }
             }
         };
         #[cfg(not(test))]
@@ -5147,7 +5170,7 @@ impl CoreInner {
                     return Err(error::internal());
                 }
             };
-            (http, crate::keychain::refresh_token_store())
+            (http, self.messaging_token_store())
         };
         let settings = match self.settings_store() {
             Ok(store) => store,
@@ -11851,6 +11874,7 @@ mod tests {
     struct FlakyTokenStore {
         inner: MemoryTokenStore,
         fail_next_clear: AtomicBool,
+        fail_clear_persistently: AtomicBool,
     }
 
     impl FlakyTokenStore {
@@ -11858,11 +11882,22 @@ mod tests {
             Self {
                 inner: MemoryTokenStore::new(),
                 fail_next_clear: AtomicBool::new(false),
+                fail_clear_persistently: AtomicBool::new(false),
             }
         }
 
         fn fail_next_clear(&self) {
             self.fail_next_clear.store(true, Ordering::SeqCst);
+        }
+
+        /// Keeps failing every `clear()` (including the kernel lock hook's
+        /// retry inside `force_invalidate_lock`) until reset.
+        fn fail_clear_persistently(&self) {
+            self.fail_clear_persistently.store(true, Ordering::SeqCst);
+        }
+
+        fn clear_failure_reset(&self) {
+            self.fail_clear_persistently.store(false, Ordering::SeqCst);
         }
     }
 
@@ -11876,7 +11911,9 @@ mod tests {
         }
 
         fn clear(&self) -> Result<(), TokenError> {
-            if self.fail_next_clear.swap(false, Ordering::SeqCst) {
+            if self.fail_clear_persistently.load(Ordering::SeqCst)
+                || self.fail_next_clear.swap(false, Ordering::SeqCst)
+            {
                 Err(TokenError::Storage)
             } else {
                 self.inner.clear()
@@ -13077,6 +13114,427 @@ mod tests {
         assert!(state.inner.webview_clear_calls().is_empty());
         state.finish_next_login_webkit_clear();
         assert_eq!(state.inner.webview_clear_calls(), vec!["next-login"]);
+        teardown_shell_state(&state, &dir);
+    }
+
+    // --- NextLogin cold-start fix (rev3 §2.1/§4.2): a cold start with a valid
+    // stored refresh credential clears locally inside `open_ready(NewLogin)`
+    // without any online verification; the gate-active recovery login clears a
+    // stale token fail-closed before building the service.
+
+    fn valid_refresh_credential(address: &str) -> RefreshCredential {
+        RefreshCredential {
+            token: Zeroizing::new("refresh-valid".to_owned()),
+            address: address.to_owned(),
+            refresh_expires_at: FAR_FUTURE_MS,
+        }
+    }
+
+    fn auth_flow_requests(http: &MockHttp) -> Vec<String> {
+        http.requests()
+            .into_iter()
+            .map(|request| request.url)
+            .filter(|url| {
+                url.contains("/v1/auth/challenge")
+                    || url.contains("/v1/auth/verify")
+                    || url.contains("/login")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cold_start_next_login_valid_credential_clears_once() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, state) = imported_shell_state("nl3-coldstart-valid-cred");
+        set_message_expiry(&state.inner, Some(0));
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        tokens
+            .store(valid_refresh_credential(&address).encode().as_str())
+            .expect("stored refresh credential");
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        let db_path = state.inner.messaging_db_path().expect("db path");
+        {
+            let seed = MessageDb::open(&db_path).expect("seed db");
+            seed_message_row(&seed, "cs-1", &address, 1, None);
+            seed_message_row(&seed, "cs-2", &address, 2, None);
+        }
+        state.inner.messaging_events.clear_recorded_events();
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+
+        // A failed first build (locked vault) preserves the generation.
+        let locked_error = state
+            .inner
+            .messaging()
+            .err()
+            .expect("locked vault refuses the build");
+        assert_eq!(locked_error.code, ErrorCode::VaultLocked);
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+        assert!(lock(&state.inner.messaging).is_none());
+
+        state.inner.unlock(PASSWORD).expect("unlock");
+        let service = state.inner.messaging().expect("cold-start build");
+        assert!(service.db().is_open());
+        assert_eq!(
+            state.inner.login_boundary_gen.load(Ordering::SeqCst),
+            0,
+            "the successful build consumes the boundary once"
+        );
+        assert_eq!(
+            lock(&state.inner.open_ready_calls).as_slice(),
+            &[LoginBoundary::NewLogin, LoginBoundary::NewLogin]
+        );
+        assert_eq!(message_state(service.db(), "cs-1"), (true, true));
+        assert_eq!(message_state(service.db(), "cs-2"), (true, true));
+        let events = expired_event_ids(&state.inner.messaging_events.recorded_events());
+        assert!(
+            events
+                .iter()
+                .any(|(message_ids, _)| message_ids.contains(&"cs-1".to_owned())
+                    && message_ids.contains(&"cs-2".to_owned())),
+            "the cold-start NextLogin cleanup emits its expired event"
+        );
+        assert!(
+            auth_flow_requests(&http).is_empty(),
+            "a valid stored credential cold start must not verify online"
+        );
+        match decode_refresh_credential(
+            tokens
+                .load()
+                .expect("load")
+                .expect("credential")
+                .as_str(),
+        ) {
+            CredentialState::Valid(credential) => assert_eq!(
+                credential.token.as_str(),
+                "refresh-valid",
+                "no session_login exchanged the stored credential"
+            ),
+            _ => panic!("the stored credential must stay valid"),
+        }
+
+        let cached = state.inner.messaging().expect("cache hit");
+        assert!(Arc::ptr_eq(&service, &cached));
+        assert_eq!(lock(&state.inner.open_ready_calls).len(), 2);
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn resume_after_same_process_lock_keeps_new_messages() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, state) = imported_shell_state("nl3-resume-keeps");
+        set_message_expiry(&state.inner, Some(0));
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        tokens
+            .store(valid_refresh_credential(&address).encode().as_str())
+            .expect("stored refresh credential");
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            None,
+        );
+        let db_path = state.inner.messaging_db_path().expect("db path");
+        {
+            let seed = MessageDb::open(&db_path).expect("seed db");
+            seed_message_row(&seed, "rs-old", &address, 1, None);
+        }
+        let first = state.inner.messaging().expect("cold-start build");
+        assert_eq!(message_state(first.db(), "rs-old"), (true, true));
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+
+        seed_message_row(first.db(), "rs-new", &address, 2, None);
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        state.inner.unlock(PASSWORD).expect("unlock");
+        let resumed = state.inner.messaging().expect("resume build");
+        assert!(!Arc::ptr_eq(&first, &resumed));
+        assert_eq!(
+            lock(&state.inner.open_ready_calls).as_slice(),
+            &[LoginBoundary::NewLogin, LoginBoundary::Resume]
+        );
+        assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            message_state(resumed.db(), "rs-new"),
+            (false, false),
+            "a same-process lock/unlock Resume never clears new messages"
+        );
+        assert_eq!(message_state(resumed.db(), "rs-old"), (true, true));
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn cold_start_next_login_webkit_pending_not_executed_until_session_login() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("nl3-coldstart-webkit");
+        set_message_expiry(&state.inner, Some(0));
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        tokens
+            .store(valid_refresh_credential(&address).encode().as_str())
+            .expect("stored refresh credential");
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        let db_path = state.inner.messaging_db_path().expect("db path");
+        {
+            let seed = MessageDb::open(&db_path).expect("seed db");
+            seed_message_row(&seed, "wk-1", &address, 1, None);
+        }
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        state.inner.unlock(PASSWORD).expect("unlock");
+        let service = state.inner.messaging().expect("cold-start build");
+        assert_eq!(message_state(service.db(), "wk-1"), (true, true));
+        assert!(
+            state
+                .inner
+                .next_login_webkit_clear_pending
+                .load(Ordering::SeqCst),
+            "the cold start arms the deferred WebView clear"
+        );
+        assert!(
+            state.inner.webview_clear_calls().is_empty(),
+            "the cold start must not clear WebView data itself"
+        );
+        // `state.session_login` requires the network gate opened; the real
+        // unlock tail (`resume_after_unlock`) does this before any login.
+        state
+            .inner
+            .session()
+            .expect("session")
+            .network_enable()
+            .expect("network enable");
+
+        push_login_responses(&http, &address);
+        let status = state.session_login().await.expect("explicit login");
+        assert!(status.logged_in);
+        assert_eq!(
+            state.inner.webview_clear_calls(),
+            vec!["next-login"],
+            "only a successful explicit session_login runs the deferred clear, once"
+        );
+        assert!(
+            !state
+                .inner
+                .next_login_webkit_clear_pending
+                .load(Ordering::SeqCst)
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn gate_active_login_clears_stale_token_before_open_ready() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state, _events, http, tokens, _ws, address) =
+            invalidation_login_shell("nl3-gate-stale-token");
+        set_message_expiry(&state.inner, Some(0));
+        tokens
+            .store(valid_refresh_credential(&address).encode().as_str())
+            .expect("stale credential");
+        let db_path = state.inner.messaging_db_path().expect("db path");
+        {
+            let seed = MessageDb::open(&db_path).expect("seed db");
+            seed_message_row(&seed, "gt-1", &address, 1, None);
+        }
+        write_invalidation_marker(&dir, None, 4409);
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        state.unlock(PASSWORD.to_owned()).await.expect("unlock");
+        assert!(state.inner.session_invalidation_active());
+        assert!(lock(&state.inner.open_ready_calls).is_empty());
+
+        http.push_error(TransportError::Offline);
+        let offline = state
+            .session_login()
+            .await
+            .expect_err("offline recovery login fails");
+        assert_eq!(offline.code, ErrorCode::Network);
+        assert!(
+            tokens.load().expect("load token").is_none(),
+            "the stale token is cleared before any verification or build"
+        );
+        assert_eq!(
+            lock(&state.inner.open_ready_calls).as_slice(),
+            &[LoginBoundary::NewLogin],
+            "the gate build saw no stored token so open_ready skipped cleanup"
+        );
+        assert!(lock(&state.inner.messaging).is_none());
+        assert!(lock(&state.inner.ws).is_none());
+        assert!(state.inner.session_invalidation_active());
+        assert!(matches!(
+            state.inner.read_session_invalidation_marker(),
+            SessionInvalidationMarkerState::Valid(SessionInvalidationMarker {
+                close_code: 4409,
+                ..
+            })
+        ));
+        assert!(matches!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        ));
+        {
+            let check = MessageDb::open(&db_path).expect("check db");
+            assert_eq!(
+                message_state(&check, "gt-1"),
+                (false, false),
+                "a failed verification keeps the local message"
+            );
+        }
+
+        state.unlock(PASSWORD.to_owned()).await.expect("fresh unlock");
+        push_login_responses(&http, &address);
+        let status = state
+            .session_login()
+            .await
+            .expect("online recovery login succeeds");
+        assert!(status.logged_in);
+        assert!(!state.inner.session_invalidation_active());
+        assert!(matches!(
+            state.inner.read_session_invalidation_marker(),
+            SessionInvalidationMarkerState::Missing
+        ));
+        assert_eq!(
+            lock(&state.inner.open_ready_calls).as_slice(),
+            &[LoginBoundary::NewLogin, LoginBoundary::NewLogin]
+        );
+        {
+            let check = MessageDb::open(&db_path).expect("check db");
+            assert_eq!(
+                message_state(&check, "gt-1"),
+                (true, true),
+                "the verified recovery login clears through the deferred path"
+            );
+        }
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn gate_active_login_token_clear_failure_blocks_without_cleanup() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state, _events) = invalidation_shell("nl3-gate-clear-fail");
+        set_message_expiry(&state.inner, Some(0));
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(FlakyTokenStore::new());
+        tokens
+            .store(valid_refresh_credential(&address).encode().as_str())
+            .expect("stale credential");
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        let db_path = state.inner.messaging_db_path().expect("db path");
+        {
+            let seed = MessageDb::open(&db_path).expect("seed db");
+            seed_message_row(&seed, "gf-1", &address, 1, None);
+        }
+        write_invalidation_marker(&dir, None, 4409);
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        state.unlock(PASSWORD.to_owned()).await.expect("unlock");
+        // The failure persists through `force_invalidate_lock`'s kernel hook
+        // retry, so the stale token stays and the test can assert it.
+        tokens.fail_clear_persistently();
+        let error = state
+            .session_login()
+            .await
+            .expect_err("preflight clear failure fails closed");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(
+            lock(&state.inner.open_ready_calls).is_empty(),
+            "no service is built before the stale token clear succeeds"
+        );
+        assert!(lock(&state.inner.messaging).is_none());
+        assert!(lock(&state.inner.ws).is_none());
+        assert!(state.inner.webview_clear_calls().is_empty());
+        assert!(state.inner.session_invalidation_active());
+        assert!(matches!(
+            state.inner.read_session_invalidation_marker(),
+            SessionInvalidationMarkerState::Valid(SessionInvalidationMarker {
+                close_code: 4409,
+                ..
+            })
+        ));
+        assert!(matches!(
+            state.inner.vault_status().expect("status").state,
+            VaultState::Locked
+        ));
+        assert_eq!(
+            lock(&state.inner.force_invalidate_calls).as_slice(),
+            &[4409]
+        );
+        assert_eq!(
+            state
+                .inner
+                .invalidation
+                .fresh_unlock_verified_epoch
+                .load(Ordering::SeqCst),
+            0
+        );
+        assert!(
+            tokens.load().expect("load token").is_some(),
+            "the persistent failure keeps the stale token"
+        );
+        {
+            let check = MessageDb::open(&db_path).expect("check db");
+            assert_eq!(
+                message_state(&check, "gf-1"),
+                (false, false),
+                "no cleanup happens when the clear fails"
+            );
+        }
+        let retry = state
+            .session_login()
+            .await
+            .expect_err("retry needs a fresh unlock");
+        assert_eq!(retry.code, ErrorCode::VaultLocked);
+        assert!(lock(&state.inner.open_ready_calls).is_empty());
+
+        tokens.clear_failure_reset();
+        state.unlock(PASSWORD.to_owned()).await.expect("fresh unlock");
+        push_login_responses(&http, &address);
+        let status = state.session_login().await.expect("recovery login");
+        assert!(status.logged_in);
+        assert!(!state.inner.session_invalidation_active());
+        assert_eq!(
+            lock(&state.inner.open_ready_calls).as_slice(),
+            &[LoginBoundary::NewLogin]
+        );
+        {
+            let check = MessageDb::open(&db_path).expect("check db");
+            assert_eq!(message_state(&check, "gf-1"), (true, true));
+        }
         teardown_shell_state(&state, &dir);
     }
 

@@ -5023,6 +5023,15 @@ impl CoreInner {
             let _ = self.force_invalidate_lock();
             return Err(CommandError::new(ErrorCode::VaultLocked));
         }
+        // Gate-active recovery must fail closed on stale credentials before
+        // the caller can build a NewLogin service: a leftover refresh token
+        // would let open_ready(NewLogin) clean local messages before the server
+        // verifies this login. A failed clear keeps the marker/gate, relocks
+        // and returns INTERNAL without opening the service or network.
+        if self.token_store().clear().is_err() {
+            let _ = self.force_invalidate_lock();
+            return Err(error::internal());
+        }
         Ok(true)
     }
 
@@ -15352,6 +15361,117 @@ mod tests {
         }
     }
 
+    fn nl2_write_expiry_settings(dir: &Path, secs: u64) {
+        let value = format!(
+            r#"{{"autoDecryptMessages":true,"autoLockMinutes":60,"messageExpirySecs":{secs}}}"#
+        );
+        write_file(&dir.join(SETTINGS_FILE), value.as_bytes());
+    }
+
+    fn nl2_store_valid_credential(tokens: &Nl2TokenStore, address: &str) {
+        let credential = RefreshCredential {
+            token: Zeroizing::new("refresh-synthetic-old".to_owned()),
+            address: address.to_owned(),
+            refresh_expires_at: NL2_FAR_FUTURE,
+        };
+        tokens
+            .store(credential.encode().as_str())
+            .expect("store synthetic credential");
+    }
+
+    fn nl2_token_present(tokens: &Nl2TokenStore) -> bool {
+        tokens.load().expect("load synthetic token").is_some()
+    }
+
+    fn nl2_open_message_db(inner: &CoreInner) -> MessageDb {
+        MessageDb::open(inner.messaging_db_path().expect("db path")).expect("open message db")
+    }
+
+    fn nl2_seed_one(
+        db: &MessageDb,
+        dir: &Path,
+        peer: &str,
+        message_id: &str,
+        media_id: &str,
+        local_seq: i64,
+    ) -> (PathBuf, PathBuf) {
+        nl2_seed_message(db, dir, peer, message_id, Some(media_id), local_seq, None)
+            .expect("seed message")
+    }
+
+    fn nl2_locked_cold_state(
+        name: &str,
+    ) -> (
+        PathBuf,
+        CoreState,
+        Arc<CoreInner>,
+        Arc<MockHttp>,
+        Arc<Nl2TokenStore>,
+        Arc<Nl2WsConnector>,
+        String,
+    ) {
+        let (dir, state, http, tokens, ws) = nl2_state(name);
+        let address = locked_vault_fixture(&dir);
+        let inner = Arc::clone(&state.inner);
+        (dir, state, inner, http, tokens, ws, address)
+    }
+
+    fn nl2_gate_fixture(
+        name: &str,
+        close_code: u16,
+    ) -> (
+        PathBuf,
+        CoreState,
+        Arc<CoreInner>,
+        Arc<MockHttp>,
+        Arc<Nl2TokenStore>,
+        Arc<Nl2WsConnector>,
+        String,
+    ) {
+        let (dir, state, inner, http, tokens, ws, address) = nl2_locked_cold_state(name);
+        write_marker_file(&dir, Some(&account_tag(&address)), close_code);
+        nl2_write_expiry_settings(&dir, 0);
+        nl2_store_valid_credential(&tokens, &address);
+        (dir, state, inner, http, tokens, ws, address)
+    }
+
+    fn nl2_assert_no_auth_requests(http: &MockHttp) {
+        for request in http.requests() {
+            assert!(
+                !request.url.contains("/v1/auth/challenge")
+                    && !request.url.contains("/v1/auth/verify")
+                    && !request.url.contains("/v1/auth/login"),
+                "unexpected auth login request: {}",
+                request.url
+            );
+        }
+    }
+
+    fn nl2_assert_no_expired_events(inner: &CoreInner) {
+        assert!(!nl2_sink_events(inner).iter().any(|event| matches!(
+            event,
+            RecordedSinkEvent::MessagesExpired { .. }
+        )));
+    }
+
+    fn nl2_assert_message_cleaned(
+        inner: &CoreInner,
+        db: &MessageDb,
+        message_id: &str,
+        media_id: &str,
+        ciphertext: &Path,
+        received: &Path,
+    ) {
+        assert!(!ciphertext.exists(), "ciphertext removed");
+        assert!(
+            nl2_wait_until(Duration::from_secs(2), || !received.exists()),
+            "received copy removed"
+        );
+        assert!(nl2_message_content_cleared(db, message_id));
+        assert_eq!(nl2_media_object_count(db), 0);
+        nl2_assert_expired_event(&nl2_sink_events(inner), message_id, media_id);
+    }
+
     fn nl2_wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
@@ -15586,6 +15706,380 @@ mod tests {
         drop(service);
         nl2_shutdown(&inner);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nl2_cold_start_valid_credential_clears_once_without_login_network() {
+        tauri::async_runtime::block_on(async {
+            let (dir, state, inner, http, tokens, _ws, address) =
+                nl2_locked_cold_state("nl2-cold-valid-cred");
+            nl2_write_expiry_settings(&dir, 0);
+            nl2_store_valid_credential(&tokens, &address);
+            let (ciphertext, received) = {
+                let db = nl2_open_message_db(&inner);
+                nl2_seed_one(&db, &dir, &address, "m-cold-1", "media-cold-1", 1)
+            };
+            inner.messaging_events.clear_recorded_events();
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 1);
+
+            let unlocked = state
+                .unlock(PASSWORD.to_string())
+                .await
+                .expect("cold unlock");
+            assert!(matches!(unlocked.state, VaultState::Unlocked));
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).as_slice(),
+                &[LoginBoundary::NewLogin]
+            );
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            assert!(
+                nl2_token_present(&tokens),
+                "local cleanup keeps the stored credential"
+            );
+
+            let service = inner.messaging().expect("cached service");
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).len(),
+                1,
+                "cache hit must not rerun open_ready or consume another CAS"
+            );
+            nl2_assert_message_cleaned(
+                &inner,
+                service.db(),
+                "m-cold-1",
+                "media-cold-1",
+                &ciphertext,
+                &received,
+            );
+            nl2_assert_no_auth_requests(&http);
+            drop(service);
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn nl2_same_process_lock_unlock_resume_keeps_new_messages() {
+        tauri::async_runtime::block_on(async {
+            let (dir, state, inner, http, tokens, _ws, address) =
+                nl2_locked_cold_state("nl2-resume-keeps");
+            nl2_write_expiry_settings(&dir, 0);
+            nl2_store_valid_credential(&tokens, &address);
+            let (old_cipher, old_received) = {
+                let db = nl2_open_message_db(&inner);
+                nl2_seed_one(&db, &dir, &address, "m-old-1", "media-old-1", 1)
+            };
+            inner.messaging_events.clear_recorded_events();
+            state
+                .unlock(PASSWORD.to_string())
+                .await
+                .expect("cold unlock");
+            let service = inner.messaging().expect("cold-start service");
+            nl2_assert_message_cleaned(
+                &inner,
+                service.db(),
+                "m-old-1",
+                "media-old-1",
+                &old_cipher,
+                &old_received,
+            );
+            inner.messaging_events.clear_recorded_events();
+
+            let (new_cipher, new_received) =
+                nl2_seed_one(service.db(), &dir, &address, "m-new-1", "media-new-1", 2);
+            drop(service);
+            inner
+                .lock_with_reason(VaultLockReason::Manual)
+                .expect("manual lock");
+            assert!(
+                nl2_token_present(&tokens),
+                "ordinary lock keeps the refresh credential"
+            );
+
+            let unlocked = state
+                .unlock(PASSWORD.to_string())
+                .await
+                .expect("resume unlock");
+            assert!(matches!(unlocked.state, VaultState::Unlocked));
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).as_slice(),
+                &[LoginBoundary::NewLogin, LoginBoundary::Resume]
+            );
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            let resumed = inner.messaging().expect("resumed service");
+            assert!(nl2_message_alive(resumed.db(), "m-new-1"));
+            assert_eq!(nl2_media_object_count(resumed.db()), 1);
+            assert!(new_cipher.exists(), "Resume keeps ciphertext");
+            assert!(new_received.exists(), "Resume keeps the received copy");
+            nl2_assert_no_expired_events(&inner);
+            nl2_assert_no_auth_requests(&http);
+            drop(resumed);
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn nl2_gate_active_valid_credential_clears_stale_token_and_defers_cleanup() {
+        tauri::async_runtime::block_on(async {
+            for close_code in [4409u16, 4401, 4403] {
+                let (dir, state, inner, http, tokens, _ws, address) =
+                    nl2_gate_fixture(&format!("nl2-gate-{close_code}"), close_code);
+                let marker_path = invalidation_marker_path_for(&dir);
+                let (ciphertext, received) = {
+                    let db = nl2_open_message_db(&inner);
+                    nl2_seed_one(&db, &dir, &address, "m-gate-1", "media-gate-1", 1)
+                };
+                inner.messaging_events.clear_recorded_events();
+
+                let unlocked = state
+                    .unlock(PASSWORD.to_string())
+                    .await
+                    .expect("gate unlock");
+                assert!(matches!(unlocked.state, VaultState::Unlocked));
+                assert!(inner.session_invalidation_active());
+                assert!(
+                    lock(&inner.messaging).is_none(),
+                    "gate unlock must not build a service"
+                );
+                assert!(lock(&inner.open_ready_boundaries).is_empty());
+                assert!(inner.fresh_unlock_proof_valid());
+                assert!(
+                    nl2_token_present(&tokens),
+                    "unlock alone keeps the stale token"
+                );
+                {
+                    let db = nl2_open_message_db(&inner);
+                    assert!(nl2_message_alive(&db, "m-gate-1"));
+                }
+
+                http.push_error(TransportError::Offline);
+                let err = state
+                    .session_login()
+                    .await
+                    .expect_err("offline login must fail");
+                assert_eq!(err.code, ErrorCode::Network, "close_code={close_code}");
+                assert!(
+                    !nl2_token_present(&tokens),
+                    "stale token cleared before network verification"
+                );
+                assert!(inner.session_invalidation_active());
+                assert!(marker_path.exists(), "marker preserved");
+                assert_eq!(
+                    inner.vault_status().expect("status").state,
+                    VaultState::Locked
+                );
+                assert!(lock(&inner.messaging).is_none());
+                assert!(!inner.fresh_unlock_proof_valid());
+                assert_eq!(
+                    lock(&inner.open_ready_boundaries).last(),
+                    Some(&LoginBoundary::NewLogin)
+                );
+                assert!(
+                    ciphertext.exists(),
+                    "offline failure must keep the message ciphertext"
+                );
+                {
+                    let db = nl2_open_message_db(&inner);
+                    assert!(nl2_message_alive(&db, "m-gate-1"));
+                    assert_eq!(nl2_media_object_count(&db), 1);
+                }
+                nl2_assert_no_expired_events(&inner);
+
+                let unlocked = state
+                    .unlock(PASSWORD.to_string())
+                    .await
+                    .expect("fresh unlock for online login");
+                assert!(matches!(unlocked.state, VaultState::Unlocked));
+                assert!(inner.fresh_unlock_proof_valid());
+                assert!(lock(&inner.messaging).is_none());
+
+                nl2_push_login(&http, &address);
+                let status = state
+                    .session_login()
+                    .await
+                    .expect("online recovery login");
+                assert!(status.logged_in, "close_code={close_code}");
+                assert!(!inner.session_invalidation_active());
+                assert!(!marker_path.exists(), "marker removed after login");
+                assert_eq!(
+                    inner.vault_status().expect("status").state,
+                    VaultState::Unlocked
+                );
+                assert!(nl2_token_present(&tokens), "new credential stored");
+                let service = inner.messaging().expect("rebuilt service");
+                nl2_assert_message_cleaned(
+                    &inner,
+                    service.db(),
+                    "m-gate-1",
+                    "media-gate-1",
+                    &ciphertext,
+                    &received,
+                );
+                drop(service);
+                nl2_shutdown(&inner);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        });
+    }
+
+    #[test]
+    fn nl2_gate_active_token_clear_failure_blocks_without_cleanup() {
+        tauri::async_runtime::block_on(async {
+            let (dir, state, inner, http, tokens, _ws, address) =
+                nl2_gate_fixture("nl2-gate-clear-fail", 4409);
+            let marker_path = invalidation_marker_path_for(&dir);
+            let (ciphertext, _received) = {
+                let db = nl2_open_message_db(&inner);
+                nl2_seed_one(&db, &dir, &address, "m-fail-1", "media-fail-1", 1)
+            };
+            inner.messaging_events.clear_recorded_events();
+            let unlocked = state
+                .unlock(PASSWORD.to_string())
+                .await
+                .expect("gate unlock");
+            assert!(matches!(unlocked.state, VaultState::Unlocked));
+            assert!(inner.fresh_unlock_proof_valid());
+            tokens.set_fail_clear(true);
+
+            let err = state
+                .session_login()
+                .await
+                .expect_err("clear failure must block login");
+            assert_eq!(err.code, ErrorCode::Internal);
+            assert!(
+                http.requests().is_empty(),
+                "no network request before token clear succeeds"
+            );
+            assert!(lock(&inner.messaging).is_none(), "no service build");
+            assert!(lock(&inner.open_ready_boundaries).is_empty());
+            assert!(inner.session_invalidation_active());
+            assert!(marker_path.exists(), "marker preserved");
+            assert_eq!(
+                inner.vault_status().expect("status").state,
+                VaultState::Locked
+            );
+            assert!(!inner.fresh_unlock_proof_valid(), "proof consumed");
+            assert!(
+                nl2_token_present(&tokens),
+                "persistent clear failure keeps the token"
+            );
+            assert!(ciphertext.exists());
+            {
+                let db = nl2_open_message_db(&inner);
+                assert!(nl2_message_alive(&db, "m-fail-1"));
+                assert_eq!(nl2_media_object_count(&db), 1);
+            }
+            nl2_assert_no_expired_events(&inner);
+
+            let retry = state
+                .session_login()
+                .await
+                .expect_err("a fresh unlock is required");
+            assert_eq!(retry.code, ErrorCode::VaultLocked);
+            assert!(lock(&inner.messaging).is_none());
+            assert!(lock(&inner.open_ready_boundaries).is_empty());
+            assert!(marker_path.exists());
+            assert!(nl2_token_present(&tokens));
+            {
+                let db = nl2_open_message_db(&inner);
+                assert!(nl2_message_alive(&db, "m-fail-1"));
+            }
+
+            tokens.set_fail_clear(false);
+            let unlocked = state
+                .unlock(PASSWORD.to_string())
+                .await
+                .expect("fresh unlock after failure");
+            assert!(matches!(unlocked.state, VaultState::Unlocked));
+            assert!(inner.fresh_unlock_proof_valid());
+            assert!(
+                lock(&inner.messaging).is_none(),
+                "unlock under the gate still does not build"
+            );
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn nl2_cold_start_nonzero_and_corrupt_settings_skip_cleanup() {
+        tauri::async_runtime::block_on(async {
+            let (dir, state, inner, http, tokens, _ws, address) =
+                nl2_locked_cold_state("nl2-cold-nonzero");
+            nl2_write_expiry_settings(&dir, 3600);
+            nl2_store_valid_credential(&tokens, &address);
+            let (ciphertext, received) = {
+                let db = nl2_open_message_db(&inner);
+                nl2_seed_one(&db, &dir, &address, "m-nonzero-1", "media-nonzero-1", 1)
+            };
+            inner.messaging_events.clear_recorded_events();
+            let unlocked = state
+                .unlock(PASSWORD.to_string())
+                .await
+                .expect("cold unlock");
+            assert!(matches!(unlocked.state, VaultState::Unlocked));
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).as_slice(),
+                &[LoginBoundary::NewLogin]
+            );
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            let service = inner.messaging().expect("service");
+            assert!(nl2_message_alive(service.db(), "m-nonzero-1"));
+            assert_eq!(nl2_media_object_count(service.db()), 1);
+            assert!(ciphertext.exists());
+            assert!(received.exists());
+            assert!(nl2_token_present(&tokens));
+            nl2_assert_no_expired_events(&inner);
+            nl2_assert_no_auth_requests(&http);
+            drop(service);
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&dir);
+
+            let (dir, state, inner, http, tokens, _ws, address) =
+                nl2_locked_cold_state("nl2-cold-corrupt");
+            let corrupt = br#"{"autoDecryptMessages":true,"autoLockMinutes":null}"#;
+            let settings_path = write_file(&dir.join(SETTINGS_FILE), corrupt);
+            nl2_store_valid_credential(&tokens, &address);
+            let (ciphertext, received) = {
+                let db = nl2_open_message_db(&inner);
+                nl2_seed_one(&db, &dir, &address, "m-corrupt-1", "media-corrupt-1", 1)
+            };
+            inner.messaging_events.clear_recorded_events();
+            let unlocked = state
+                .unlock(PASSWORD.to_string())
+                .await
+                .expect("cold unlock with corrupt settings");
+            assert!(matches!(unlocked.state, VaultState::Unlocked));
+            assert_eq!(
+                lock(&inner.open_ready_boundaries).as_slice(),
+                &[LoginBoundary::NewLogin]
+            );
+            assert_eq!(inner.login_boundary_gen.load(Ordering::SeqCst), 0);
+            assert!(
+                inner
+                    .settings_store()
+                    .expect("settings store")
+                    .settings_get_result()
+                    .is_err(),
+                "corrupt settings remain fail-closed"
+            );
+            let service = inner.messaging().expect("service");
+            assert!(nl2_message_alive(service.db(), "m-corrupt-1"));
+            assert_eq!(nl2_media_object_count(service.db()), 1);
+            assert!(ciphertext.exists());
+            assert!(received.exists());
+            assert!(nl2_token_present(&tokens));
+            nl2_assert_no_expired_events(&inner);
+            nl2_assert_no_auth_requests(&http);
+            assert_eq!(
+                std::fs::read(&settings_path).expect("read settings"),
+                corrupt
+            );
+            drop(service);
+            nl2_shutdown(&inner);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 
     #[test]

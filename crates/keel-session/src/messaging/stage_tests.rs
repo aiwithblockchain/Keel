@@ -27,6 +27,7 @@ use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
 use super::http;
 use super::messages::{InboundFailure, TerminalReason};
+use super::tokens::RefreshTokenStore;
 use super::profile::effective_avatar;
 use super::rows;
 use super::transport::{HttpRequest, HttpResponse, HttpTransport, MockHttp};
@@ -9872,6 +9873,25 @@ fn open_boundary_service(
     events: Arc<dyn MessagingEventSink>,
     settings: Option<Arc<crate::SettingsStore>>,
 ) -> Result<MessagingService, keel_contracts::error::CommandError> {
+    open_boundary_service_with_tokens(
+        harness,
+        boundary,
+        clock,
+        events,
+        settings,
+        Arc::new(super::tokens::MemoryTokenStore::new())
+            as Arc<dyn super::tokens::RefreshTokenStore>,
+    )
+}
+
+fn open_boundary_service_with_tokens(
+    harness: &Harness,
+    boundary: LoginBoundary,
+    clock: Arc<dyn super::clock::Clock>,
+    events: Arc<dyn MessagingEventSink>,
+    settings: Option<Arc<crate::SettingsStore>>,
+    tokens: Arc<dyn super::tokens::RefreshTokenStore>,
+) -> Result<MessagingService, keel_contracts::error::CommandError> {
     let settings = settings.unwrap_or_else(|| {
         Arc::new(
             crate::SettingsStore::open(harness._dir.path().join("settings.json"), 60)
@@ -9883,8 +9903,7 @@ fn open_boundary_service(
         harness._dir.path().join("messages.db"),
         "https://api.test",
         Arc::clone(&harness.mock) as Arc<dyn HttpTransport>,
-        Arc::new(super::tokens::MemoryTokenStore::new())
-            as Arc<dyn super::tokens::RefreshTokenStore>,
+        tokens,
         clock,
         Arc::clone(&harness.gate),
         ReadyOrigin::CommitOrImport,
@@ -9892,6 +9911,97 @@ fn open_boundary_service(
         settings,
         events,
     )
+}
+
+/// Encode a version-1 refresh credential for the given address (non-sensitive
+/// test fixture token; never logged).
+fn encoded_refresh_credential(address: &str, refresh_expires_at: u64) -> String {
+    super::tokens::RefreshCredential {
+        token: zeroize::Zeroizing::new("refresh-valid".to_owned()),
+        address: address.to_owned(),
+        refresh_expires_at,
+    }
+    .encode()
+    .to_string()
+}
+
+/// Unexpired credential for the harness's own vault address. Uses
+/// [`FAR_FUTURE`] so it stays valid under both `ManualClock` (1.7e12 ms) and
+/// `SystemClock` (real wall clock).
+fn valid_own_credential(harness: &Harness) -> String {
+    encoded_refresh_credential(&own_address(harness), FAR_FUTURE)
+}
+
+/// Refresh token store with controllable load/clear failures and a
+/// pre-populated slot, shared by the cold-start NextLogin tests.
+struct FlakyTokenStore {
+    inner: super::tokens::MemoryTokenStore,
+    fail_load: std::sync::atomic::AtomicBool,
+    fail_clear: std::sync::atomic::AtomicBool,
+}
+
+impl FlakyTokenStore {
+    fn new() -> Self {
+        Self {
+            inner: super::tokens::MemoryTokenStore::new(),
+            fail_load: std::sync::atomic::AtomicBool::new(false),
+            fail_clear: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn store_raw(&self, encoded: &str) {
+        self.inner.store(encoded).expect("seed token store");
+    }
+
+    fn set_fail_load(&self, fail: bool) {
+        self.fail_load.store(fail, Ordering::SeqCst);
+    }
+
+    fn has_token(&self) -> bool {
+        self.inner.load().expect("load").is_some()
+    }
+}
+
+impl super::tokens::RefreshTokenStore for FlakyTokenStore {
+    fn load(
+        &self,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, super::tokens::TokenError> {
+        if self.fail_load.load(Ordering::SeqCst) {
+            return Err(super::tokens::TokenError::Storage);
+        }
+        self.inner.load()
+    }
+
+    fn store(&self, token: &str) -> Result<(), super::tokens::TokenError> {
+        self.inner.store(token)
+    }
+
+    fn clear(&self) -> Result<(), super::tokens::TokenError> {
+        if self.fail_clear.load(Ordering::SeqCst) {
+            return Err(super::tokens::TokenError::Storage);
+        }
+        self.inner.clear()
+    }
+}
+
+/// URLs of any auth-flow requests seen by the mock (challenge/verify/login).
+fn auth_request_urls(mock: &MockHttp) -> Vec<String> {
+    mock.requests()
+        .into_iter()
+        .map(|request| request.url)
+        .filter(|url| url.contains("/v1/auth/"))
+        .collect()
+}
+
+fn set_expire_at(db: &Arc<super::db::MessageDb>, id: &str, expire_at: i64) {
+    db.with_connection(|connection| {
+        connection.execute(
+            "UPDATE messages SET expire_at = ?1 WHERE id = ?2",
+            rusqlite::params![expire_at, id],
+        )?;
+        Ok(())
+    })
+    .expect("set expire_at");
 }
 
 fn message_count_where(db: &Arc<super::db::MessageDb>, sql: &str) -> i64 {
@@ -10987,6 +11097,973 @@ fn next_login_lock_hook_between_batches_aborts_and_emits_once() {
         )
         .expect("remaining");
     assert_eq!(remaining, 1);
+}
+
+#[tokio::test]
+async fn cold_start_new_login_valid_credential_clears_before_first_open() {
+    let now_ms = 1_700_000_000_000u64;
+    let clock = ManualClock::new(now_ms);
+    let harness = harness_with_clock(
+        "nl-coldstart-valid",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer1) = peer();
+    let (_, peer2) = peer_with([0x33; 16]);
+    let (_, peer3) = peer_with([0x55; 16]);
+    let db = Arc::clone(harness.service.db());
+    harness
+        .service
+        .set_relation(&peer1, "accepted", None, None)
+        .expect("accept peer1");
+    harness
+        .service
+        .set_relation(&peer2, "accepted", None, None)
+        .expect("accept peer2");
+    set_local_block_direct(&harness, &peer3, 50, true);
+    harness
+        .service
+        .conversation_pin_set(&peer1, true)
+        .expect("pin");
+    harness
+        .service
+        .conversation_marked_unread_set(&peer1, true)
+        .expect("mark unread pin");
+    harness
+        .service
+        .conversation_fold_set(&peer2, true)
+        .expect("fold");
+    harness
+        .service
+        .conversation_marked_unread_set(&peer2, true)
+        .expect("mark unread fold");
+    db.with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO peer_profiles (peer, nickname, avatar_id, updated_at) VALUES (?1, 'Nova', 7, 123)",
+            [&peer1],
+        )?;
+        connection.execute(
+            "INSERT INTO contact_notes (peer, note, updated_at) VALUES (?1, 'local note', 123)",
+            [&peer1],
+        )?;
+        connection.execute(
+            "INSERT OR REPLACE INTO sync_state (scope, last_applied_seq) VALUES (?1, 42)",
+            [rows::SCOPE_INBOUND],
+        )?;
+        Ok(())
+    })
+    .expect("metadata");
+
+    insert_nl_message(&db, "nl-in", &peer1, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "nl-out-sending", &peer1, rows::DIRECTION_OUT, 1, "sending", 2, 0, None, None, true);
+    insert_nl_message(&db, "nl-out-failed", &peer1, rows::DIRECTION_OUT, 1, "failed", 3, 0, None, Some("terminal"), true);
+    insert_nl_message(&db, "nl-media", &peer1, rows::DIRECTION_IN, 2, "delivered", 4, 1, None, None, true);
+    insert_nl_message(&db, "nl-placeholder", &peer2, rows::DIRECTION_IN, 2, "delivered", 5, 0, Some("undecryptable"), None, false);
+    insert_nl_message(&db, "nl-in-2", &peer2, rows::DIRECTION_IN, 1, "delivered", 6, 1, None, None, true);
+    insert_nl_message(&db, "nl-blocked", &peer3, rows::DIRECTION_OUT, 1, "failed", 7, 0, None, Some("network"), true);
+    let ciphertext_rel = "recv/nl-media.ct";
+    insert_nl_media(&db, "nl-media", "nl-media", &peer1, rows::DIRECTION_IN, Some(ciphertext_rel));
+    let ciphertext_path = harness._dir.path().join("media-objects").join(ciphertext_rel);
+    std::fs::create_dir_all(ciphertext_path.parent().expect("parent")).expect("media dir");
+    std::fs::write(&ciphertext_path, b"ciphertext").expect("write ciphertext");
+    let all_ids = [
+        "nl-in",
+        "nl-out-sending",
+        "nl-out-failed",
+        "nl-media",
+        "nl-placeholder",
+        "nl-in-2",
+        "nl-blocked",
+    ];
+
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    let events = Collector::new();
+    // No session_login: open_ready(NewLogin) clears with the stored credential.
+    let service = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("cold start with a valid stored credential clears before first open");
+    let new_db = Arc::clone(service.db());
+    assert!(new_db.is_open());
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0,
+        "all surviving rows are tombstoned before the service is returned"
+    );
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        7
+    );
+    assert_eq!(
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE envelope IS NOT NULL OR local_blob IS NOT NULL \
+             OR nonce IS NOT NULL OR unread != 0 OR inbound_placeholder IS NOT NULL \
+             OR failure_kind IS NOT NULL"
+        ),
+        0,
+        "tombstones drop ciphertext, unread and placeholder fields"
+    );
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM media_objects"),
+        0
+    );
+    assert!(!ciphertext_path.exists(), "Phase B removes registered ciphertext");
+    let expired = expired_events_in(&events.events());
+    assert_eq!(expired.len(), 1, "one committed batch emits one event");
+    let mut emitted_ids = expired[0].message_ids.clone();
+    emitted_ids.sort();
+    let mut expected_ids: Vec<String> = all_ids.iter().map(|id| (*id).to_owned()).collect();
+    expected_ids.sort();
+    assert_eq!(emitted_ids, expected_ids);
+    assert_eq!(expired[0].media_ids, vec!["nl-media".to_owned()]);
+    assert!(
+        auth_request_urls(&harness.mock).is_empty(),
+        "cold-start cleanup never calls challenge/verify/login"
+    );
+    // marked_unread is cleared; pin/fold and every metadata table survive.
+    let prefs: Vec<(String, i64, i64, i64)> = new_db
+        .with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT peer, pinned, folded, marked_unread FROM conversation_prefs ORDER BY peer",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .expect("prefs");
+    assert!(prefs.iter().any(|(peer, pinned, folded, unread)| peer == &peer1
+        && *pinned == 1
+        && *folded == 0
+        && *unread == 0));
+    assert!(prefs.iter().any(|(peer, pinned, folded, unread)| peer == &peer2
+        && *pinned == 0
+        && *folded == 1
+        && *unread == 0));
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM relations WHERE relation = 'accepted'"),
+        2
+    );
+    let (nickname, note, cursor): (Option<String>, Option<String>, i64) = new_db
+        .with_connection(|connection| {
+            let nickname = connection.query_row(
+                "SELECT nickname FROM peer_profiles WHERE peer = ?1",
+                [&peer1],
+                |row| row.get(0),
+            )?;
+            let note = connection.query_row(
+                "SELECT note FROM contact_notes WHERE peer = ?1",
+                [&peer1],
+                |row| row.get(0),
+            )?;
+            let cursor = connection.query_row(
+                "SELECT last_applied_seq FROM sync_state WHERE scope = ?1",
+                [rows::SCOPE_INBOUND],
+                |row| row.get(0),
+            )?;
+            Ok((nickname, note, cursor))
+        })
+        .expect("metadata preserved");
+    assert_eq!(
+        (nickname, note, cursor),
+        (Some("Nova".into()), Some("local note".into()), 42)
+    );
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM local_blocks WHERE blocked_at = 50"),
+        1
+    );
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM block_cleanup_pending"),
+        1
+    );
+    assert_eq!(
+        service.settings_store().settings_get().message_expiry_secs,
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn cold_start_new_login_offline_valid_credential_still_clears() {
+    let now_ms = 1_700_000_000_000u64;
+    let clock = ManualClock::new(now_ms);
+    let harness = harness_with_clock(
+        "nl-coldstart-offline",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "nl-off-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "nl-off-2", &peer, rows::DIRECTION_OUT, 1, "failed", 2, 0, None, Some("network"), true);
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    let encoded = valid_own_credential(&harness);
+    store.store_raw(&encoded);
+    match super::tokens::decode(&encoded) {
+        super::tokens::CredentialState::Valid(credential) => {
+            assert!(credential.refresh_expires_at > now_ms, "fixture is unexpired");
+        }
+        _ => panic!("fixture must decode as a current credential"),
+    }
+    assert!(!harness.vault.network_enabled());
+    let events = Collector::new();
+    let service = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("offline cold start still clears from the local credential");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0
+    );
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        2
+    );
+    assert_eq!(expired_events_in(&events.events()).len(), 1);
+    assert!(auth_request_urls(&harness.mock).is_empty(), "offline cleanup never calls challenge/verify/login");
+}
+
+#[tokio::test]
+async fn resume_with_valid_credential_and_zero_never_clears_next_login() {
+    let harness = harness("nl-resume-valid", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "nl-res-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "nl-res-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    for attempt in 0..2 {
+        let events = Collector::new();
+        let service = open_boundary_service_with_tokens(
+            &harness,
+            LoginBoundary::Resume,
+            Arc::new(super::clock::SystemClock::new()),
+            Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+            None,
+            Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+        )
+        .expect("Resume build");
+        assert_eq!(
+            message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+            2,
+            "Resume attempt {attempt} never runs NextLogin cleanup"
+        );
+        assert!(expired_events_in(&events.events()).is_empty());
+        service.db().close();
+    }
+    assert!(auth_request_urls(&harness.mock).is_empty());
+}
+
+async fn assert_new_login_skips_and_defers(name: &str, stored: impl FnOnce(&Harness) -> String) {
+    let harness = harness(name, false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "skip-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "skip-2", &peer, rows::DIRECTION_IN, 2, "delivered", 2, 1, None, None, true);
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&stored(&harness));
+    let events = Collector::new();
+    let service = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("open_ready skips without a usable stored credential");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        2,
+        "{name}: rows survive open_ready"
+    );
+    assert!(expired_events_in(&events.events()).is_empty(), "{name}: no open-time cleanup event");
+    assert!(auth_request_urls(&harness.mock).is_empty(), "{name}: open_ready never talks to /v1/auth");
+    harness.vault.network_enable().expect("enable network for login");
+    login_service(&harness, &service).await;
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0,
+        "{name}: verified session_login runs the deferred cleanup"
+    );
+    assert_eq!(expired_events_in(&events.events()).len(), 1, "{name}: deferred cleanup emits once");
+}
+
+#[tokio::test]
+async fn new_login_legacy_unsupported_mismatch_expired_skip_and_defer() {
+    assert_new_login_skips_and_defers("nl-skip-legacy", |_| "legacy-bare-token".to_owned()).await;
+    assert_new_login_skips_and_defers("nl-skip-unsupported", |harness| {
+        format!(
+            "{{\"v\":2,\"token\":\"future\",\"address\":\"{}\",\"refreshExpiresAt\":{FAR_FUTURE}}}",
+            own_address(harness)
+        )
+    })
+    .await;
+    assert_new_login_skips_and_defers("nl-skip-mismatch", |_| {
+        let (_, other) = peer();
+        encoded_refresh_credential(&other, FAR_FUTURE)
+    })
+    .await;
+    assert_new_login_skips_and_defers("nl-skip-expired", |harness| {
+        encoded_refresh_credential(&own_address(harness), 1)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn new_login_no_token_ok_defers_to_verified_login() {
+    let harness = harness("nl-no-token-defer", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "nl-no-token", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let events = Collector::new();
+    let service = open_boundary_service(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+    )
+    .expect("empty token store opens without cleanup");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        1
+    );
+    assert!(expired_events_in(&events.events()).is_empty());
+    assert!(auth_request_urls(&harness.mock).is_empty());
+    harness.vault.network_enable().expect("enable network for login");
+    login_service(&harness, &service).await;
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0
+    );
+    assert_eq!(expired_events_in(&events.events()).len(), 1);
+}
+
+#[tokio::test]
+async fn new_login_settings_read_failed_skips_without_delete() {
+    let harness = harness("nl-settings-read-failed", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "nl-bad-settings-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "nl-bad-settings-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let settings_path = harness._dir.path().join("settings.json");
+    let corrupt = b"{not-json".to_vec();
+    std::fs::write(&settings_path, &corrupt).expect("corrupt settings file");
+    let settings = Arc::new(
+        crate::SettingsStore::open(settings_path.as_path(), 60).expect("open corrupt settings"),
+    );
+    assert!(settings.settings_get_result().is_err(), "fixture is read_failed");
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    let events = Collector::new();
+    let service = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        Some(Arc::clone(&settings)),
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("read_failed settings skip cleanup without blocking open_ready");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        2,
+        "read_failed settings never delete messages"
+    );
+    assert!(expired_events_in(&events.events()).is_empty());
+    assert_eq!(
+        std::fs::read(&settings_path).expect("settings file"),
+        corrupt,
+        "read_failed settings file is never rewritten"
+    );
+    assert!(settings.settings_get_result().is_err());
+    assert!(auth_request_urls(&harness.mock).is_empty());
+}
+
+#[tokio::test]
+async fn new_login_setting_none_skips() {
+    let harness = harness("nl-setting-none", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "nl-none-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    let events = Collector::new();
+    let service = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("setting None skips NextLogin cleanup");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        1,
+        "a valid credential with setting None deletes nothing"
+    );
+    assert!(expired_events_in(&events.events()).is_empty());
+    assert!(auth_request_urls(&harness.mock).is_empty());
+    harness.vault.network_enable().expect("enable network for login");
+    login_service(&harness, &service).await;
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        1,
+        "deferred post-login cleanup also respects setting None"
+    );
+}
+
+#[tokio::test]
+async fn new_login_token_read_error_fails_closed_and_retries() {
+    #[cfg(debug_assertions)]
+    struct LogRestore(Option<keel_core::log::LogSink>);
+    #[cfg(debug_assertions)]
+    impl Drop for LogRestore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(sink) => {
+                    keel_core::log::set_sink(sink);
+                }
+                None => {
+                    keel_core::log::clear_sink();
+                }
+            }
+        }
+    }
+
+    let harness = harness("nl-token-read-fail", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "nl-read-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "nl-read-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    store.set_fail_load(true);
+    #[cfg(debug_assertions)]
+    let cleanup_lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        #[cfg(debug_assertions)]
+        let _serial = super::LOG_SINK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        #[cfg(debug_assertions)]
+        let _restore = {
+            let lines = Arc::clone(&cleanup_lines);
+            LogRestore(keel_core::log::set_sink(Arc::new(move |line: &str| {
+                if line.contains("\"m\":\"cleanup\"") {
+                    lines
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(line.to_owned());
+                }
+            })))
+        };
+        let events = Collector::new();
+        let error = open_boundary_service_with_tokens(
+            &harness,
+            LoginBoundary::NewLogin,
+            Arc::new(super::clock::SystemClock::new()),
+            Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+            None,
+            Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+        )
+        .err()
+        .expect("token read error must fail closed");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(
+            expired_events_in(&events.events()).is_empty(),
+            "fail-closed emits no cleanup event"
+        );
+        #[cfg(debug_assertions)]
+        {
+            let lines = cleanup_lines
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("\"stage\":\"startup_session_probe_failed\"")),
+                "fail-closed logs its dedicated probe stage: {lines:?}"
+            );
+            assert!(
+                !lines
+                    .iter()
+                    .any(|line| line.contains("\"stage\":\"startup_a_failed\"")),
+                "a probe failure is not reported as a Phase A failure: {lines:?}"
+            );
+        }
+    }
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
+    let alive: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("alive");
+    let deleted: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("deleted");
+    drop(raw);
+    assert_eq!((alive, deleted), (2, 0), "fail-closed deletes nothing");
+    assert!(store.has_token(), "a token read failure keeps the stored credential");
+
+    // Retry (the shell keeps the login boundary when open_ready returns Err).
+    store.set_fail_load(false);
+    let events = Collector::new();
+    let service = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("retry succeeds once the token store recovers");
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0
+    );
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        2
+    );
+    assert_eq!(expired_events_in(&events.events()).len(), 1);
+}
+
+#[tokio::test]
+async fn cold_start_next_login_snapshot_zero_ignores_mid_cleanup_setting_change() {
+    let harness = harness("nl-coldstart-snapshot", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    for index in 0..201i64 {
+        insert_nl_message(
+            &db,
+            &format!("nl-cs-snap-{index}"),
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            index + 1,
+            1,
+            None,
+            None,
+            true,
+        );
+    }
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let settings = Arc::new(
+        crate::SettingsStore::open(harness._dir.path().join("settings.json"), 60)
+            .expect("settings"),
+    );
+    let hook_settings = Arc::clone(&settings);
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook_done = Arc::clone(&done);
+    let hooked = HookedCollector::new(move |event| {
+        if matches!(event, MessagingEvent::MessagesExpired(_))
+            && !hook_done.swap(true, Ordering::SeqCst)
+        {
+            let patch = SettingsPatch {
+                auto_decrypt_messages: None,
+                auto_lock_minutes: None,
+                message_expiry_secs: Some(None),
+                cache_cleanup_interval: None,
+            };
+            hook_settings
+                .settings_update(SettingsUpdateRequest { patch })
+                .expect("clear setting mid-cleanup");
+        }
+    });
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    let service = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&hooked) as Arc<dyn MessagingEventSink>,
+        Some(Arc::clone(&settings)),
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("snapshot Some(0) cleans the whole run");
+    let new_db = Arc::clone(service.db());
+    assert_eq!(
+        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        201,
+        "the snapshot Some(0) governs the whole cleanup even after settings change"
+    );
+    assert_eq!(expired_events_in(&hooked.events()).len(), 2);
+    assert_eq!(
+        settings.settings_get().message_expiry_secs,
+        None,
+        "concurrent settings update persisted"
+    );
+    insert_nl_message(&new_db, "nl-cs-after-change", &peer, rows::DIRECTION_IN, 1, "delivered", 202, 1, None, None, true);
+    new_db.close();
+
+    // Next cold start uses the new value (None): the new row survives.
+    let events = Collector::new();
+    let restarted = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        Some(Arc::clone(&settings)),
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("next start with setting None");
+    assert_eq!(
+        message_count_where(restarted.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        1,
+        "setting None no longer runs NextLogin cleanup"
+    );
+    assert!(expired_events_in(&events.events()).is_empty());
+    let patch = SettingsPatch {
+        auto_decrypt_messages: None,
+        auto_lock_minutes: None,
+        message_expiry_secs: Some(Some(0)),
+        cache_cleanup_interval: None,
+    };
+    settings
+        .settings_update(SettingsUpdateRequest { patch })
+        .expect("set expiry back to 0");
+    insert_nl_message(restarted.db(), "nl-cs-after-zero-again", &peer, rows::DIRECTION_IN, 1, "delivered", 203, 1, None, None, true);
+    restarted.db().close();
+
+    // Setting back to 0 cleans the remaining rows on the next NewLogin.
+    let events = Collector::new();
+    let again = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        Some(Arc::clone(&settings)),
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("config back to 0 cleans on the next boundary");
+    assert_eq!(
+        message_count_where(again.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0
+    );
+    let again_events = expired_events_in(&events.events());
+    assert_eq!(again_events.len(), 1);
+    let mut ids = again_events[0].message_ids.clone();
+    ids.sort();
+    assert_eq!(
+        ids,
+        vec!["nl-cs-after-change".to_owned(), "nl-cs-after-zero-again".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn cold_start_next_login_abort_fails_closed_and_preserves_b1() {
+    let harness = harness("nl-coldstart-abort-b1", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    // One row is already wall-clock expired: B1 commits and emits it before the
+    // NextLogin cleanup starts.
+    insert_nl_message(&db, "nl-b1-expired", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    set_expire_at(&db, "nl-b1-expired", 1);
+    for index in 0..201i64 {
+        insert_nl_message(
+            &db,
+            &format!("nl-cs-abort-{index}"),
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            index + 2,
+            1,
+            None,
+            None,
+            true,
+        );
+    }
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let gate = Arc::clone(&harness.gate);
+    let seen = Arc::new(AtomicU64::new(0));
+    let hook_seen = Arc::clone(&seen);
+    let hooked = HookedCollector::new(move |event| {
+        if matches!(event, MessagingEvent::MessagesExpired(_)) {
+            // Event 1 is B1; event 2 is the first committed NextLogin batch.
+            if hook_seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                let lease = gate.maintenance_lease().expect("lease between batches");
+                lease.bump_epoch();
+                drop(lease);
+            }
+        }
+    });
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    let error = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&hooked) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .err()
+    .expect("epoch move between NextLogin batches fails closed");
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    let events = expired_events_in(&hooked.events());
+    assert_eq!(events.len(), 2, "B1 event and the first NextLogin batch event each emitted once");
+    assert_eq!(events[0].message_ids, vec!["nl-b1-expired".to_owned()]);
+    assert_eq!(events[1].message_ids.len(), 200);
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
+    let deleted: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("deleted");
+    let remaining: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("remaining");
+    drop(raw);
+    assert_eq!(deleted, 201, "B1 batch + first NextLogin batch stay tombstoned");
+    assert_eq!(remaining, 1, "the uncommitted batch is preserved");
+    assert!(store.has_token(), "epoch abort does not clear the credential");
+
+    // Retry (the shell keeps the login boundary): only the remaining row is
+    // cleared, and already-committed rows are never emitted again.
+    let events = Collector::new();
+    let retry = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("retry clears the remainder");
+    assert_eq!(
+        message_count_where(retry.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0
+    );
+    let retry_events = expired_events_in(&events.events());
+    assert_eq!(retry_events.len(), 1);
+    assert_eq!(retry_events[0].message_ids, vec!["nl-cs-abort-200".to_owned()]);
+}
+
+#[test]
+fn cold_start_lock_hook_after_snapshot_before_first_batch() {
+    let harness = harness("nl-coldstart-lock-race", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    for index in 0..3i64 {
+        insert_nl_message(
+            &db,
+            &format!("nl-cs-lock-{index}"),
+            &peer,
+            rows::DIRECTION_IN,
+            1,
+            "delivered",
+            index + 1,
+            1,
+            None,
+            None,
+            true,
+        );
+    }
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    let vault = Arc::clone(&harness.vault);
+    super::arm_next_login_after_snapshot_hook(move || {
+        vault.lock().expect("lock after snapshot");
+    });
+    let events = Collector::new();
+    let error = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .err()
+    .expect("lock after snapshot aborts the cold-start cleanup");
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    assert!(!harness.vault.is_unlocked(), "vault stays locked");
+    assert!(
+        expired_events_in(&events.events()).is_empty(),
+        "lock before the first batch emits no NextLogin event"
+    );
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
+    let alive: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("alive");
+    let deleted: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("deleted");
+    drop(raw);
+    assert_eq!((alive, deleted), (3, 0), "no row was tombstoned");
+
+    harness.vault.unlock(PASSWORD).expect("unlock");
+    let resume_events = Collector::new();
+    let resumed = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::Resume,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&resume_events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("Resume after unlock opens with the closed DB replaced");
+    assert!(resumed.db().is_open());
+    assert_eq!(
+        message_count_where(resumed.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        3,
+        "Resume never clears the preserved rows"
+    );
+    assert!(expired_events_in(&resume_events.events()).is_empty());
+}
+
+#[test]
+fn cold_start_locked_vault_with_valid_credential_returns_vault_locked() {
+    let harness = harness("nl-coldstart-vault-locked", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "nl-locked-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "nl-locked-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    harness.vault.lock().expect("lock vault before open_ready");
+    let events = Collector::new();
+    let error = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .err()
+    .expect("locked vault refuses the build");
+    assert_eq!(error.code, ErrorCode::VaultLocked);
+    assert!(expired_events_in(&events.events()).is_empty());
+    assert!(auth_request_urls(&harness.mock).is_empty());
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
+    let alive: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("alive");
+    drop(raw);
+    assert_eq!(alive, 2, "a locked vault never cleans messages");
+}
+
+#[tokio::test]
+async fn cold_start_cleanup_then_explicit_session_login_no_duplicate() {
+    let harness = harness("nl-coldstart-then-login", false);
+    let (_, peer) = peer();
+    let db = Arc::clone(harness.service.db());
+    insert_nl_message(&db, "nl-dup-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(&db, "nl-dup-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    set_message_expiry(&harness, Some(0));
+    db.close();
+    let store = Arc::new(FlakyTokenStore::new());
+    store.store_raw(&valid_own_credential(&harness));
+    let events = Collector::new();
+    let service = open_boundary_service_with_tokens(
+        &harness,
+        LoginBoundary::NewLogin,
+        Arc::new(super::clock::SystemClock::new()),
+        Arc::clone(&events) as Arc<dyn MessagingEventSink>,
+        None,
+        Arc::clone(&store) as Arc<dyn RefreshTokenStore>,
+    )
+    .expect("cold start clears");
+    assert_eq!(expired_events_in(&events.events()).len(), 1);
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0
+    );
+
+    // An explicit verified login afterwards re-runs the deferred cleanup loop,
+    // which is a no-op while no live rows exist: no duplicate event.
+    harness.vault.network_enable().expect("enable network for login");
+    login_service(&harness, &service).await;
+    assert!(service.session_status().expect("status").logged_in);
+    assert_eq!(
+        expired_events_in(&events.events()).len(),
+        1,
+        "an empty deferred cleanup emits no duplicate event"
+    );
+
+    // Existing deferred semantics: a row inserted by direct API after the
+    // open-time cleanup is cleared by the next explicit verified login.
+    insert_nl_message(service.db(), "nl-after-open", &peer, rows::DIRECTION_IN, 1, "delivered", 3, 1, None, None, true);
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        1
+    );
+    login_service(&harness, &service).await;
+    assert_eq!(
+        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        0,
+        "explicit session_login keeps its existing deferred cleanup behavior"
+    );
+    let all_events = expired_events_in(&events.events());
+    assert_eq!(all_events.len(), 2);
+    assert_eq!(all_events[1].message_ids, vec!["nl-after-open".to_owned()]);
 }
 
 fn nl_media_fixture(harness: &Harness, id: &str, media_id: &str) -> (PathBuf, PathBuf) {

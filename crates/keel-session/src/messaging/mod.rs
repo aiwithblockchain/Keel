@@ -194,6 +194,8 @@ thread_local! {
         const { std::cell::Cell::new(false) };
     static CLEANUP_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static NEXT_LOGIN_AFTER_SNAPSHOT_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
     static BACKPARSE_DECRYPT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -211,6 +213,23 @@ fn run_cleanup_test_hook() {
 #[cfg(test)]
 pub(crate) fn arm_cleanup_test_hook(hook: impl FnOnce() + 'static) {
     CLEANUP_TEST_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// One-shot thread-local hook run in `open_ready(NewLogin)` after the outer
+/// storage lease is released (and the B1 batch finished) but before the
+/// cold-start NextLogin cleanup takes its first batch lease. Tests use it to
+/// inject a `vault.lock()` race; release builds exclude it entirely.
+#[cfg(test)]
+fn run_next_login_after_snapshot_hook() {
+    let hook = NEXT_LOGIN_AFTER_SNAPSHOT_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn arm_next_login_after_snapshot_hook(hook: impl FnOnce() + 'static) {
+    NEXT_LOGIN_AFTER_SNAPSHOT_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
 
 #[cfg(test)]
@@ -771,8 +790,10 @@ impl MessagingService {
     /// Shared NextLogin full local cleanup loop (setting 0). Every batch takes
     /// and releases its own lease around Phase A, then runs Phase B and emits
     /// the committed batch's event lock-free. `fail_closed` selects the
-    /// pre-login error path (closes the database); the deferred post-login
-    /// path only logs and stops without touching the live login or database.
+    /// pre-login error path (cold-start `open_ready` with a valid stored
+    /// credential: closes the database and returns the error so the shell
+    /// keeps the login boundary and retries); the deferred post-login path
+    /// only logs and stops without touching the live login or database.
     /// Stops at the next epoch/cancel/session-epoch boundary without deleting
     /// further rows.
     fn run_boundary_cleanup(&self, fail_closed: bool) -> Result<(), CommandError> {
@@ -848,8 +869,9 @@ impl MessagingService {
     }
 
     /// Test-only fail-closed form of the NextLogin full cleanup loop; the
-    /// production path runs the deferred best-effort cleanup from
-    /// [`Self::run_post_login_boundary_cleanup`].
+    /// production paths run it from `open_ready(NewLogin)` with a valid stored
+    /// credential and from [`Self::run_post_login_boundary_cleanup`] after a
+    /// verified login.
     #[cfg(test)]
     fn run_login_boundary_cleanup(&self) -> Result<(), CommandError> {
         self.run_boundary_cleanup(true)
@@ -1285,14 +1307,36 @@ fn register_messaging_lock_hook(
 }
 
 /// Why a new service is being opened: a login boundary (cold start, logout /
-/// session invalidation then login) marks that the deferred NextLogin cleanup
-/// is owed after the next verified `session_login` when the setting is 0;
-/// Resume (locks, soft lock) never owes it. `open_ready` itself only runs the
-/// wall-clock startup cleanup for either boundary.
+/// session invalidation then login) marks a new login boundary; Resume
+/// (locks, soft lock) never owes NextLogin cleanup. On NewLogin, `open_ready`
+/// either runs the NextLogin full local cleanup itself (setting 0 + a locally
+/// valid stored refresh credential) before returning the service, or defers
+/// it to the next verified `session_login` when no valid credential is stored
+/// (or the setting is not 0). WebView browsing data is never handled here:
+/// per the 2026-12-21 WebView clear design (D39) it is cleared only after an
+/// explicit `session_login` succeeds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginBoundary {
     NewLogin,
     Resume,
+}
+
+/// Once-per-open snapshot deciding whether `open_ready(NewLogin)` runs the
+/// NextLogin full local cleanup before returning the service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NextLoginOpenDecision {
+    /// Not a NextLogin cleanup (Resume, setting not 0 / unreadable, or no
+    /// locally valid stored credential): keep rows and let the deferred
+    /// post-login cleanup handle a later verified `session_login`.
+    Skip,
+    /// Setting is 0 and a locally valid stored credential exists (no network
+    /// verification): run the fail-closed cleanup after B1 and the outer lease
+    /// release, before the service is returned.
+    Clear,
+    /// The token store could not be read while the setting is 0: the
+    /// credential state is unknown, so fail closed — close the DB, keep the
+    /// boundary unconsumed (the shell retries) and delete nothing.
+    FailClosed,
 }
 
 /// Why the service is being built (design §5.2).
@@ -1550,6 +1594,29 @@ impl MessagingService {
     ///
     /// The parameter list is fixed by the kernel review; introducing a
     /// builder or parameter struct would change the P1b shell call sites.
+    ///
+    /// NextLogin (setting 0) on `LoginBoundary::NewLogin`: a cold-start first
+    /// unlock can already hold a valid refresh credential in the platform
+    /// store (Keychain/Keystore survives process death), so the UI skips
+    /// `session_login` and the deferred post-login cleanup would never fire.
+    /// After assembling and re-probing the vault (under the outer lease), the
+    /// service snapshots once: setting `messageExpirySecs == Some(0)` plus a
+    /// locally valid stored credential (checked offline by
+    /// `session_status()`: vault address matches, credential decodes as
+    /// current, refresh expiry is in the future) means `Clear` — after the B1
+    /// wall-clock startup batch and the outer lease release, the full
+    /// NextLogin cleanup runs fail-closed before the service is returned. A
+    /// token-store read error (`session_status()` Err) is `FailClosed`: the DB
+    /// is closed, the boundary is not consumed and `Err` is returned so the
+    /// shell retries. A settings read failure or a non-0 setting is `Skip`:
+    /// no rows are deleted and the service opens normally. Without a locally
+    /// valid stored credential the decision is `Skip` too, leaving the
+    /// deferred `session_login` cleanup as the fallback. `Resume` never runs
+    /// the NextLogin cleanup. The snapshot calls `session_status()`, which
+    /// probes the vault slot (lease -> slot, same as `is_unlocked`) and may
+    /// best-effort clear an unusable (Legacy / other-address) credential; it
+    /// never touches the network. WebView browsing data is out of scope here
+    /// (D39: cleared only after an explicit `session_login` succeeds).
     #[allow(clippy::too_many_arguments)]
     pub fn open_ready(
         vault: Arc<VaultSession>,
@@ -1564,7 +1631,7 @@ impl MessagingService {
         settings: Arc<SettingsStore>,
         events: Arc<dyn MessagingEventSink>,
     ) -> Result<Self, CommandError> {
-        let _ = (origin, login_boundary);
+        let _ = origin;
         let base_url: String = base_url.into();
         let base_url = ws::frame::http_base_url(&base_url, cfg!(debug_assertions))
             .map_err(|_| CommandError::new(ErrorCode::InvalidInput))?;
@@ -1599,10 +1666,40 @@ impl MessagingService {
             service.db().close();
             return Err(CommandError::new(ErrorCode::VaultLocked));
         }
+        // Snapshot the NextLogin decision once, under the outer lease and
+        // after the vault re-probe: `Clear` only when the setting is 0 and a
+        // locally valid stored credential exists (offline; no network); a
+        // token-store read error is `FailClosed`; settings read failure,
+        // non-0 settings, no/expired/unusable credential and every `Resume`
+        // build are `Skip`. `session_status()` is read-only apart from
+        // best-effort clearing of unusable credentials and never takes the
+        // storage fence (lease -> vault slot only, like `is_unlocked`).
+        let decision = if matches!(login_boundary, LoginBoundary::NewLogin) {
+            match service.settings_store().settings_get_result() {
+                Ok(settings) if settings.message_expiry_secs == Some(0) => {
+                    match service.session_status() {
+                        Ok(status) if status.logged_in => NextLoginOpenDecision::Clear,
+                        Ok(_) => NextLoginOpenDecision::Skip,
+                        Err(_) => NextLoginOpenDecision::FailClosed,
+                    }
+                }
+                _ => NextLoginOpenDecision::Skip,
+            }
+        } else {
+            NextLoginOpenDecision::Skip
+        };
+        if matches!(decision, NextLoginOpenDecision::FailClosed) {
+            service.db().close();
+            drop(lease);
+            log_cleanup_failure("startup_session_probe_failed", 1);
+            return Err(internal_error());
+        }
         // Wall-clock expiry cleanup runs for every boundary, including
-        // NewLogin. The full local NextLogin cleanup (setting 0) is deferred
-        // to session_login after a verified login stores credentials, so a
-        // lock/4409 build never deletes messages before the user re-logs in.
+        // NewLogin. The full local NextLogin cleanup (setting 0) either runs
+        // below after the outer lease release (valid stored credential) or is
+        // deferred to session_login after a verified login stores credentials
+        // when no locally valid credential exists, so a lock/4409 build never
+        // deletes messages before the user re-logs in.
         let startup_batch = match service.run_startup_phase_a() {
             Ok(batch) => batch,
             Err(_) => {
@@ -1615,6 +1712,17 @@ impl MessagingService {
         drop(lease);
         if let Some(batch) = startup_batch {
             service.finish_startup_batch(batch);
+        }
+        // Cold-start first unlock with a valid stored credential: the UI will
+        // skip `session_login`, so finish the NextLogin cleanup now, before
+        // the service is handed to the shell (no chat/sync command has run
+        // yet). The outer lease is already released; every batch takes its
+        // own maintenance lease. Fail-closed: on abort the database is closed
+        // and `Err` is returned without starting the expiry worker.
+        if matches!(decision, NextLoginOpenDecision::Clear) {
+            #[cfg(test)]
+            run_next_login_after_snapshot_hook();
+            service.run_boundary_cleanup(true)?;
         }
         spawn_expiry_worker(&service);
         Ok(service)
