@@ -812,11 +812,6 @@ html.keel-keyboard-open .content.new-chat {
   pointer-events: none;
 }
 
-.primary.account-confirm-danger {
-  background: var(--danger);
-  color: var(--on-danger);
-}
-
 .ghost.disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -2068,54 +2063,141 @@ html.keel-keyboard-open .lock-top {
   font-size: 17px;
 }
 
-/* Isolate the form from the host .account-page flex gap: the steps use their
-   own margins (20px; 12px before the offline note). */
-.account-flow {
-  display: block;
+/* Account deletion wizard: one task per page. .account-wizard is the only
+   in-flow child of .account-page, so the host flex gap does not stack. */
+.account-wizard {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
   min-width: 0;
 }
 
-.account-offline-note {
-  margin-top: 12px;
+.account-wizard-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 2px;
 }
 
-.account-flow-step {
+.account-wizard-progress-text {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-wizard-progress-bars {
+  flex: 1;
+  min-width: 120px;
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.account-wizard-progress-bars li {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+
+.account-wizard-progress-bars li.on {
+  background: var(--accent-ink);
+}
+
+.account-wizard-page {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-top: 20px;
+  gap: 18px;
+  min-width: 0;
 }
 
-.account-flow-step .field {
+.account-wizard-title {
   margin: 0;
+  color: var(--text);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
 }
 
-.account-step-heading {
+.account-wizard-title:focus {
+  outline: none;
+}
+
+.account-wizard-note,
+.account-wizard-requirement {
   margin: 0;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--text);
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.35;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-.account-step-num {
+.account-wizard-icon {
   flex: none;
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--accent-border);
-  border-radius: 999px;
-  background: var(--accent-dim);
-  color: var(--accent-ink);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.account-wizard-error {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: 12px;
+  background: var(--danger-bg-soft);
+  color: var(--danger-ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.account-wizard-error .account-wizard-icon {
+  color: var(--danger-ink);
+}
+
+.account-wizard-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+}
+
+.account-wizard-field .field {
+  margin: 0;
+}
+
+.account-wizard-field label {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.account-wizard .password-input > input {
+  min-height: 52px;
+  padding: 14px 46px 14px 14px;
+  border-radius: 14px;
+  font-size: 17px;
+}
+
+.account-wizard .password-input-toggle {
+  right: 4px;
+  border-radius: 12px;
 }
 
 .account-field-label {
@@ -2133,12 +2215,6 @@ html.keel-keyboard-open .lock-top {
   font-size: 12px;
   font-weight: 600;
   line-height: 1.5;
-}
-
-.account-password-hint {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
 }
 
 .account-choice {
@@ -2259,45 +2335,127 @@ html.keel-keyboard-open .lock-top {
   cursor: pointer;
 }
 
-.account-flow-note {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 14px;
-  line-height: 1.55;
-}
-
-.account-requirement {
-  margin: 0;
+.account-wizard-scope {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  flex-direction: column;
+  gap: 3px;
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: 12px;
   background: var(--surface);
+  min-width: 0;
+}
+
+.account-wizard-scope-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.account-wizard-scope-value {
   color: var(--text);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 600;
   line-height: 1.45;
 }
 
-.account-requirement.ready {
-  border-color: var(--accent-border);
-  background: var(--accent-dim);
-  color: var(--accent-ink);
+.account-wizard-consequences {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--text-body);
+  font-size: 16px;
+  line-height: 1.5;
 }
 
-.account-requirement-icon {
-  flex: none;
-  display: block;
-  width: 16px;
-  height: 16px;
-  margin-top: 2px;
+.account-wizard-consequences li::marker {
   color: var(--text-muted);
 }
 
-.account-requirement.ready .account-requirement-icon {
-  color: var(--accent-ink);
+.account-wizard-confirm-body {
+  margin: 0;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.account-wizard-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.account-wizard-primary,
+.account-wizard-danger,
+.account-wizard-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  border-radius: 14px;
+  font-family: inherit;
+  text-align: center;
+  line-height: 1.3;
+  transition: filter 120ms ease;
+}
+
+.account-wizard-primary {
+  min-height: 52px;
+  padding: 13px 16px;
+  border: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.account-wizard-danger {
+  min-height: 52px;
+  padding: 13px 16px;
+  border: 0;
+  background: var(--danger);
+  color: var(--on-danger);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.account-wizard-secondary {
+  min-height: 50px;
+  padding: 12px 16px;
+  background: transparent;
+  border: 1px solid var(--text-faint);
+  color: var(--text);
+  font-size: 15.5px;
+  font-weight: 500;
+}
+
+.account-wizard-primary:not(:disabled):active,
+.account-wizard-danger:not(:disabled):active,
+.account-wizard-secondary:not(:disabled):active {
+  filter: brightness(0.92);
+}
+
+.account-wizard-primary:disabled,
+.account-wizard-danger:disabled {
+  opacity: 0.78;
+  cursor: default;
+}
+
+.account-wizard-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.account-wizard-primary:focus-visible,
+.account-wizard-danger:focus-visible,
+.account-wizard-secondary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .account-progress {
@@ -2381,32 +2539,6 @@ html.keel-keyboard-open .lock-top {
 .account-manage {
   min-height: 44px;
   width: 100%;
-}
-
-.account-confirm-scope {
-  margin: 0 0 8px;
-  display: inline-flex;
-  align-self: flex-start;
-  padding: 4px 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  font-size: 13px;
-  color: var(--text);
-  background: var(--surface);
-}
-
-.account-confirm-warn {
-  margin: 10px 0 4px;
-  padding: 8px 10px;
-  border: 1px solid var(--warn);
-  border-radius: 10px;
-  background: var(--warn-dim);
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.45;
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
 }
 
 .account-sub-prompt p {
@@ -2530,6 +2662,12 @@ html.keel-platform-android .account-gate .settings-actions button {
 @media (prefers-reduced-motion: reduce) {
   .account-spinner {
     animation: none;
+  }
+
+  .account-wizard-primary,
+  .account-wizard-danger,
+  .account-wizard-secondary {
+    transition: none;
   }
 }
 

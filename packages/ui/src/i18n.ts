@@ -687,6 +687,7 @@ export interface Strings {
     deleteTitle: string;
     consequences: string[];
     consequenceSubscription: string;
+    consequenceServer: string[];
     subWarningTitle: string;
     subWarningBody: (store: string) => string;
     subWarningNote: string;
@@ -720,18 +721,17 @@ export interface Strings {
     offlineServerChoiceNote: string;
     stepScope: string;
     stepVerify: string;
-    stepDelete: string;
+    stepReview: string;
+    stepProgress: (current: number, total: number) => string;
+    next: string;
+    previous: string;
     required: string;
     passwordHint: string;
-    flowLocal: string;
-    flowServer: string;
-    needBoth: string;
-    needPassword: string;
     needAgree: string;
-    ready: string;
     deleteLocal: string;
     deleteEverywhere: string;
     confirmTitle: string;
+    confirmTitleLocal: string;
     confirmBody: (server: boolean) => string;
     confirmDeleteAnyway: string;
     confirm: string;
@@ -1731,6 +1731,10 @@ const en: Strings = {
     ],
     consequenceSubscription:
       "Deleting won’t cancel store auto-renewal; cancel it in the App Store or Google Play.",
+    consequenceServer: [
+      "The server account, membership and subscription binding will be deleted.",
+      "Keys, wallet, chats and local data on this device will also be deleted and can’t be restored.",
+    ],
     subWarningTitle: "Deleting won’t cancel auto-renewal",
     subWarningBody: (store) =>
       `Your membership renews through ${store}; deleting your account or local data won’t stop the charges.`,
@@ -1778,21 +1782,18 @@ const en: Strings = {
     offlineServerChoiceNote:
       "Offline — reconnect to delete the server account.",
     stepScope: "Choose what to delete",
-    stepVerify: "Enter password and confirm",
-    stepDelete: "Confirm and delete",
+    stepVerify: "Enter password",
+    stepReview: "Review before deleting",
+    stepProgress: (current, total) => `Step ${current} of ${total}`,
+    next: "Next",
+    previous: "Back",
     required: "Required",
-    passwordHint: "Enter your password to enable the delete button below.",
-    flowLocal:
-      "Tapping the button below opens a final confirmation. Confirming deletes local data immediately; you can’t go back.",
-    flowServer:
-      "Tapping the button below first offers subscription management; choose “Not now” to continue to a final confirmation. Confirming starts deleting your account immediately; you can’t go back.",
-    needBoth: "Still needed: enter your password and check “I understand”.",
-    needPassword: "Still needed: enter your password.",
-    needAgree: "Still needed: check “I understand”.",
-    ready: "Ready. Tap the button below to continue.",
+    passwordHint: "Enter your password to continue.",
+    needAgree: "Check “I understand” to continue.",
     deleteLocal: "Delete local data",
     deleteEverywhere: "Delete account",
     confirmTitle: "Delete this account?",
+    confirmTitleLocal: "Delete local data?",
     confirmBody: (server) =>
       server
         ? "The server account, membership and subscription binding will be permanently deleted. Deletion starts immediately and you can’t go back."
@@ -2817,6 +2818,10 @@ const zhHans: Strings = {
     ],
     consequenceSubscription:
       "删除不会取消商店自动续订；如需取消，请到 App Store / Google Play 操作。",
+    consequenceServer: [
+      "服务端账号、会员与订阅绑定将被删除。",
+      "本机密钥、钱包、聊天与本地数据也将被删除，且不可恢复。",
+    ],
     subWarningTitle: "删除不会取消自动续订",
     subWarningBody: (store) =>
       `你的会员由 ${store} 自动续订；删除账号或本机数据都不会停止扣费。`,
@@ -2863,21 +2868,18 @@ const zhHans: Strings = {
     offlineServerChoiceNote:
       "当前离线，联网后才能删除服务端账号。",
     stepScope: "选择删除范围",
-    stepVerify: "输入密码并确认",
-    stepDelete: "最终确认并删除",
+    stepVerify: "输入密码",
+    stepReview: "确认删除后果",
+    stepProgress: (current, total) => `步骤 ${current} / ${total}`,
+    next: "下一步",
+    previous: "上一步",
     required: "必填",
-    passwordHint: "需要输入密码，下方的删除按钮才会启用。",
-    flowLocal:
-      "点击下方按钮后会弹出最终确认；确认后立即删除本机数据，期间不可返回。",
-    flowServer:
-      "点击下方按钮后先提示是否管理订阅；选择「不去」后再弹出最终确认，确认后立即开始删除账号，期间不可返回。",
-    needBoth: "还需完成：输入密码并勾选「我明白」。",
-    needPassword: "还需完成：输入密码。",
-    needAgree: "还需完成：勾选「我明白」。",
-    ready: "条件已满足，点击下方按钮继续。",
+    passwordHint: "输入密码后可继续。",
+    needAgree: "勾选「我明白」后可继续。",
     deleteLocal: "删除本机数据",
     deleteEverywhere: "删除账号",
     confirmTitle: "确认删除账号？",
+    confirmTitleLocal: "确认删除本机数据？",
     confirmBody: (server) =>
       server
         ? "服务端账号、会员与订阅绑定将被删除，且无法恢复。确认后会立即开始删除，期间不可返回。"

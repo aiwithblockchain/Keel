@@ -1088,7 +1088,7 @@ test("the deletion page implements two-phase polling, progress, errors and retry
   assert.match(deletion, /\.accountDeleteStatus\(\)[\s\S]*?\.then\(\(status\) =>/);
 });
 
-test("deletion page keeps copy minimal and shows the subscription prompt only on delete click", () => {
+test("deletion page keeps copy minimal and shows the subscription prompt only on review next", () => {
   assert.match(deletion, /t\.account\.consequenceSubscription/);
   // The persistent subscription card and manage entry are gone from the form.
   assert.ok(!deletion.includes("accountDeletionHasSubscriptionRisk"));
@@ -1096,44 +1096,65 @@ test("deletion page keeps copy minimal and shows the subscription prompt only on
   assert.ok(!deletion.includes("subWarningBody"));
   assert.ok(!deletion.includes("subAfterDelete"));
   assert.ok(!deletion.includes("account-manage"));
-  const formStart = deletion.indexOf('        <ul className="account-consequences">');
-  const formEnd = deletion.indexOf("{confirming ? (");
-  assert.ok(formStart > 0 && formEnd > formStart);
-  const formBlock = deletion.slice(formStart, formEnd);
-  assert.ok(!formBlock.includes("account-sub-card"));
-  assert.ok(!formBlock.includes("account-manage"));
-  assert.ok(!formBlock.includes("cancelPromptOpen"));
+  const wizardStart = deletion.indexOf('<div className="account-wizard">');
+  const promptStart = deletion.indexOf("{cancelPromptOpen ? (");
+  assert.ok(wizardStart > 0 && promptStart > wizardStart);
+  const wizardBlock = deletion.slice(wizardStart, promptStart);
+  assert.ok(!wizardBlock.includes("account-sub-card"));
+  assert.ok(!wizardBlock.includes("account-manage"));
+  assert.ok(!wizardBlock.includes("cancelPromptOpen"));
   // Two large selectable radio cards with visible selected state.
   assert.match(
-    formBlock,
+    wizardBlock,
     /className=\{`account-radio\$\{!wantServer \? " selected" : ""\}`\}/,
   );
   assert.match(
-    formBlock,
+    wizardBlock,
     /className=\{`account-radio\$\{wantServer \? " selected" : ""\}`\}/,
   );
-  assert.match(formBlock, /type="radio"/);
-  assert.match(formBlock, /t\.account\.choiceLocalNote/);
-  assert.match(formBlock, /t\.account\.choiceServerNote/);
-  // Scope switch only changes state; it never opens the prompt.
+  assert.match(wizardBlock, /type="radio"/);
+  assert.match(wizardBlock, /t\.account\.choiceLocalNote/);
+  assert.match(wizardBlock, /t\.account\.choiceServerNote/);
+  // Scope changes clear the acknowledgment only when the scope really changes;
+  // the handler never opens the subscription prompt.
   assert.match(
     deletion,
-    /function handleScopeChange\(server: boolean\) \{\s*setWantServer\(server\);\s*\}/,
+    /function handleScopeChange\(server: boolean\) \{\s*if \(server === wantServer\) \{\s*return;\s*\}\s*setWantServer\(server\);\s*setUnderstood\(false\);\s*\}/,
   );
-  // The prompt opens only when the actual delete button is clicked with the
-  // server scope selected; local scope goes straight to final confirmation.
+  const scopeChangeStart = deletion.indexOf("function handleScopeChange");
+  const scopeChangeEnd = deletion.indexOf(
+    "function handleScopeNext",
+    scopeChangeStart,
+  );
+  assert.ok(scopeChangeStart > 0 && scopeChangeEnd > scopeChangeStart);
+  const scopeChangeBlock = deletion.slice(scopeChangeStart, scopeChangeEnd);
+  assert.ok(!scopeChangeBlock.includes("setCancelPromptOpen"));
+  // Page 3 review next: local goes straight to final confirmation; server opens
+  // the subscription prompt first.
   assert.match(
     deletion,
-    /function handleDeleteClick\(\) \{\s*if \(!password\.trim\(\) \|\| !understood \|\| phase !== "form"\) \{\s*return;\s*\}\s*if \(wantServer\) \{\s*setCancelPromptError\(""\);\s*setCancelPromptOpen\(true\);\s*return;\s*\}\s*openConfirm\(\);\s*\}/,
+    /function handleReviewNext\(\) \{\s*if \(!password\.trim\(\) \|\| !understood \|\| phase !== "form"\) \{\s*return;\s*\}\s*if \(wantServer\) \{\s*setCancelPromptError\(""\);\s*setCancelPromptOpen\(true\);\s*return;\s*\}\s*openConfirm\(\);\s*\}/,
   );
+  const reviewStart = deletion.indexOf("{wizardStep === 3 ? (");
+  const reviewEnd = deletion.indexOf("{wizardStep === 4 ? (", reviewStart);
+  assert.ok(reviewStart > 0 && reviewEnd > reviewStart);
+  const reviewBlock = deletion.slice(reviewStart, reviewEnd);
+  assert.match(reviewBlock, /onClick=\{handleReviewNext\}/);
+  // Enter on page 2 only advances to review; it never requires the checkbox
+  // and never opens the prompt or deletes.
   assert.match(
     deletion,
-    /onClick=\{handleDeleteClick\}[\s\S]*?wantServer \? t\.account\.deleteEverywhere : t\.account\.deleteLocal/,
+    /if \(\s*event\.key === "Enter" &&\s*password\.trim\(\) &&\s*phase === "form" &&\s*formStep === "password"\s*\) \{\s*handlePasswordNext\(\);\s*\}/,
   );
-  assert.match(
-    deletion,
-    /if \(event\.key === "Enter" && password\.trim\(\) && understood\) \{\s*handleDeleteClick\(\);/,
-  );
+  assert.ok(!deletion.includes("handleDeleteClick"));
+  const enterStart = deletion.indexOf('event.key === "Enter"');
+  const enterEnd = deletion.indexOf("}}", enterStart);
+  assert.ok(enterStart > 0 && enterEnd > enterStart);
+  const enterBlock = deletion.slice(enterStart, enterEnd);
+  assert.ok(!enterBlock.includes("handleReviewNext"));
+  assert.ok(!enterBlock.includes("understood"));
+  // Manage-subscription path is unchanged: success closes the prompt and stays
+  // on page 3; failure stays in the prompt; Not now continues to page 4.
   assert.match(
     deletion,
     /await openMembershipManagement\(\{ purchases: platform\.purchases \}\);\s*setCancelPromptOpening\(false\);\s*closeCancelPrompt\(\);/,
@@ -1179,152 +1200,230 @@ test("deletion page keeps copy minimal and shows the subscription prompt only on
     deletion,
     /onClick=\{continueAfterCancelPrompt\}[\s\S]*?t\.account\.cancelSubPromptLater/,
   );
-  // Confirmation sheet keeps the safety gate but drops the old subscription
-  // warning and fixed cancel note; it has no manage-subscription secondary action.
-  const confirmStart = deletion.indexOf("{confirming ? (");
-  const promptStart = deletion.indexOf("{cancelPromptOpen ? (");
-  assert.ok(confirmStart > 0 && promptStart > confirmStart);
-  const confirmBlock = deletion.slice(confirmStart, promptStart);
-  assert.match(confirmBlock, /t\.account\.confirmTitle/);
-  assert.match(confirmBlock, /t\.account\.confirmBody\(submittedServer\)/);
-  assert.match(confirmBlock, /t\.account\.confirm\b/);
-  assert.ok(!confirmBlock.includes("confirmDeleteAnyway"));
-  assert.ok(!confirmBlock.includes("subAfterDelete"));
-  assert.ok(!confirmBlock.includes("subManage"));
-  assert.ok(!confirmBlock.includes("account-confirm-warn"));
-  assert.match(confirmBlock, /submittedServer\s*\?\s*t\.account\.deleteEverywhere\s*:\s*t\.account\.deleteLocal/);
-  // Vera P2-1/P2-2: backdrop click closes without deleting; confirm action is danger-styled.
-  assert.match(
-    confirmBlock,
-    /onClick=\{\(event\) => \{\s*if \(event\.target === event\.currentTarget\) \{\s*closeConfirm\(\);\s*\}\s*\}\}/,
-  );
-  assert.match(confirmBlock, /className="primary account-confirm-danger"/);
-  assert.match(
-    styles,
-    /\.primary\.account-confirm-danger \{[\s\S]*?background: var\(--danger\);[\s\S]*?color: var\(--on-danger\);/,
-  );
-  assert.match(styles, /--on-danger: #0b1220;/);
-  assert.match(styles, /--on-danger: #FFFFFF;/);
+  // The old confirm sheet and its focus trap are gone; the subscription prompt
+  // is the only dialog left.
+  assert.ok(!deletion.includes("useDialogFocus(confirming"));
+  assert.ok(!deletion.includes("dialogRef"));
+  assert.ok(!deletion.includes("account-confirm-danger"));
+  assert.ok(!deletion.includes("account-confirm-cancel"));
+  assert.equal((deletion.match(/role="dialog"/g) ?? []).length, 1);
+  assert.match(deletion, /aria-modal="true"/);
+  assert.match(deletion, /aria-labelledby="keel-account-delete-cancel-sub-title"/);
   assert.match(deletion, /t\.account\.understandServer/);
   assert.match(deletion, /t\.account\.understandLocal/);
   assert.match(deletion, /t\.account\.offlineServerChoiceNote/);
 });
 
-test("deletion form presents a numbered flow, explicit requirements and live disabled reasons", () => {
-  const formStart = deletion.indexOf('        <ul className="account-consequences">');
-  const formEnd = deletion.indexOf("{confirming ? (");
-  assert.ok(formStart > 0 && formEnd > formStart);
-  const form = deletion.slice(formStart, formEnd);
-
-  // The form is wrapped in one block container so it never inherits the host
-  // .account-page flex gap (18px) between the list, offline note and steps.
+test("deletion wizard uses four pages, gated steps, snapshot final page and explicit focus management", () => {
+  // Pure view state; wizardStep is derived from formStep + confirming (page 4).
+  assert.match(deletion, /type FormStep = "scope" \| "password" \| "review";/);
   assert.match(
     deletion,
-    /return \(\s*<>\s*<div className="account-flow">\s*<ul className="account-consequences">/,
+    /const \[formStep, setFormStep\] = useState<FormStep>\("scope"\);/,
   );
   assert.match(
     deletion,
-    /<\/section>\s*<\/div>\s*\{confirming \? \(/,
+    /const wizardStep = confirming\s*\?\s*4\s*:\s*formStep === "scope"\s*\?\s*1\s*:\s*formStep === "password"\s*\?\s*2\s*:\s*3;/,
   );
-
-  // Three numbered steps keep the existing consequences first and add only a
-  // spacing class to the offline note.
+  // Single in-flow wizard container prevents host .account-page gap stacking.
   assert.match(
-    form,
-    /className="hint account-offline-note" role="status">\s*\{t\.account\.offlineNote\}/,
+    deletion,
+    /return \(\s*<>\s*<div className="account-wizard">\s*<div className="account-wizard-progress">/,
   );
+  assert.match(deletion, /<\/section>\s*<\/div>\s*\{cancelPromptOpen \? \(/);
+  const wizardStart = deletion.indexOf('<div className="account-wizard">');
+  const wizardEnd = deletion.indexOf("{cancelPromptOpen ? (");
+  assert.ok(wizardStart > 0 && wizardEnd > wizardStart);
+  const wizardBlock = deletion.slice(wizardStart, wizardEnd);
+  // Progress text + 4 bars; H2 has the progress text as description.
   assert.match(
-    form,
-    /<h2\s+id="keel-account-delete-step-scope"\s+className="account-step-heading"\s*>\s*<span className="account-step-num">1<\/span>\{" "\}\s*\{t\.account\.stepScope\}\s*<\/h2>/,
-  );
-  assert.match(
-    form,
-    /<h2\s+id="keel-account-delete-step-verify"\s+className="account-step-heading"\s*>\s*<span className="account-step-num">2<\/span>\{" "\}\s*\{t\.account\.stepVerify\}\s*<\/h2>/,
-  );
-  assert.match(
-    form,
-    /<h2\s+id="keel-account-delete-step-delete"\s+className="account-step-heading"\s*>\s*<span className="account-step-num">3<\/span>\{" "\}\s*\{t\.account\.stepDelete\}\s*<\/h2>/,
-  );
-  assert.equal(
-    (form.match(/className="account-flow-step"/g) ?? []).length,
-    3,
+    deletion,
+    /id="keel-account-delete-wizard-progress"\s+className="account-wizard-progress-text"\s*>\s*\{t\.account\.stepProgress\(wizardStep, 4\)\}/,
   );
   assert.match(
-    form,
+    deletion,
+    /<ol className="account-wizard-progress-bars" aria-hidden="true">\s*\{\[1, 2, 3, 4\]\.map\(\(step\) => \(/,
+  );
+  assert.match(
+    deletion,
+    /<h2\s+id="keel-account-delete-wizard-title"\s+ref=\{titleRef\}\s+tabIndex=\{-1\}\s+className="account-wizard-title"\s+aria-describedby="keel-account-delete-wizard-progress"\s*>\s*\{wizardTitle\}\s*<\/h2>/,
+  );
+  // Step changes (and first mount) compare the previous step, focus the H2 and
+  // scroll the nearest scrollable ancestor; StrictMode safe, no .content assumption.
+  assert.match(
+    deletion,
+    /const previousStepRef = useRef<number \| null>\(null\);/,
+  );
+  assert.match(
+    deletion,
+    /if \(phase !== "form"\) \{\s*return;\s*\}\s*if \(previousStepRef\.current === wizardStep\) \{\s*return;\s*\}\s*previousStepRef\.current = wizardStep;/,
+  );
+  assert.match(
+    deletion,
+    /let scroller: HTMLElement \| null = titleRef\.current\?\.parentElement \?\? null;/,
+  );
+  assert.match(
+    deletion,
+    /if \(overflowY === "auto" \|\| overflowY === "scroll"\) \{\s*break;\s*\}/,
+  );
+  assert.match(
+    deletion,
+    /if \(scroller\) \{\s*scroller\.scrollTo\(\{ top: 0 \}\);\s*\} else \{\s*titleRef\.current\?\.scrollIntoView\(\{ block: "start" \}\);\s*\}/,
+  );
+  assert.match(
+    deletion,
+    /titleRef\.current\?\.focus\(\{ preventScroll: true \}\);/,
+  );
+  assert.match(
+    deletion,
+    /function closeConfirm\(\) \{\s*setConfirming\(false\);\s*\}/,
+  );
+  // Four page branches.
+  assert.match(deletion, /\{wizardStep === 1 \? \(/);
+  assert.match(deletion, /\{wizardStep === 2 \? \(/);
+  assert.match(deletion, /\{wizardStep === 3 \? \(/);
+  assert.match(deletion, /\{wizardStep === 4 \? \(/);
+  // Page 1: offline notes, guard in both handler and disabled button; Next/Cancel.
+  assert.match(
+    wizardBlock,
+    /id="keel-account-delete-offline-note"\s+className="account-wizard-note"\s+role="status"\s*>\s*<WizardIcon tone="info" \/>\s*<span>\{t\.account\.offlineNote\}<\/span>/,
+  );
+  assert.match(
+    wizardBlock,
+    /id="keel-account-delete-offline-server-note"[\s\S]*?\{t\.account\.offlineServerChoiceNote\}/,
+  );
+  assert.match(
+    deletion,
+    /function handleScopeNext\(\) \{\s*if \(!online && wantServer\) \{\s*return;\s*\}\s*setFormStep\("password"\);\s*\}/,
+  );
+  assert.match(deletion, /const scopeNextDisabled = !online && wantServer;/);
+  assert.match(
+    wizardBlock,
     /<fieldset className="account-choice">\s*<legend className="sr-only">\{t\.account\.choiceLegend\}<\/legend>/,
   );
-
-  // Step 2: required badge + password hint wired to the input.
   assert.match(
-    form,
+    wizardBlock,
+    /disabled=\{scopeNextDisabled\}\s+aria-describedby=\{\s*scopeNextDisabled\s*\?\s*"keel-account-delete-offline-server-note"\s*:\s*undefined\s*\}\s+onClick=\{handleScopeNext\}/,
+  );
+  assert.match(
+    wizardBlock,
+    /<button\s+className="account-wizard-secondary"\s+type="button"\s+onClick=\{onBack\}\s*>\s*\{t\.account\.cancel\}/,
+  );
+  // Page 2: required badge, conditional hint/error, conditional aria-describedby.
+  assert.match(
+    wizardBlock,
     /<div className="account-field-label">\s*<label htmlFor="keel-account-delete-password">\s*\{t\.account\.passwordLabel\}\s*<\/label>\s*<span className="account-required">\{t\.account\.required\}<\/span>\s*<\/div>/,
   );
   assert.match(
-    form,
-    /<PasswordInput[\s\S]*?id="keel-account-delete-password"[\s\S]*?aria-required="true"[\s\S]*?aria-describedby="keel-account-delete-password-hint"[\s\S]*?onKeyDown=\{/,
+    deletion,
+    /const passwordRequirementId = formError\s*\?\s*"keel-account-delete-password-error"\s*:\s*hasPassword\s*\?\s*undefined\s*:\s*"keel-account-delete-password-hint";/,
   );
   assert.match(
-    form,
-    /<p\s+id="keel-account-delete-password-hint"\s+className="hint account-password-hint"\s*>\s*\{t\.account\.passwordHint\}\s*<\/p>/,
-  );
-
-  // Step 2: acknowledgment stays a native controlled checkbox, now exposed as
-  // a full-row card with a checked modifier.
-  assert.ok(
-    form.includes('className={`account-understand${understood ? " checked" : ""}`}'),
+    wizardBlock,
+    /<PasswordInput[\s\S]*?aria-required="true"\s+aria-describedby=\{passwordRequirementId\}/,
   );
   assert.match(
-    form,
-    /<label className=\{`account-understand\$\{understood \? " checked" : ""\}`\}>\s*<input\s+type="checkbox"\s+aria-required="true"\s+checked=\{understood\}\s+onChange=\{\(event\) => setUnderstood\(event\.target\.checked\)\}\s*\/>\s*<span>\s*\{wantServer\s*\?\s*t\.account\.understandServer\s*:\s*t\.account\.understandLocal\}\s*<\/span>\s*<\/label>/,
+    wizardBlock,
+    /onChange=\{\(event\) => \{\s*setPassword\(event\.target\.value\);\s*if \(formError\) \{\s*setFormError\(""\);\s*\}\s*\}\}/,
   );
-
-  // Step 3: scope-dependent flow note previews the existing branches.
   assert.match(
-    form,
-    /<p className="account-flow-note">\s*\{wantServer \? t\.account\.flowServer : t\.account\.flowLocal\}\s*<\/p>/,
+    wizardBlock,
+    /\{!hasPassword && !formError \? \(\s*<p\s+id="keel-account-delete-password-hint"\s+className="account-wizard-requirement"\s+role="status"\s+aria-live="polite"\s+aria-atomic="true"\s*>\s*<WizardIcon tone="info" \/>\s*<span>\{t\.account\.passwordHint\}<\/span>\s*<\/p>\s*\) : null\}/,
   );
-
-  // Requirement text is derived only from password + acknowledgment, never
-  // from the selected scope.
-  const derivedStart = deletion.indexOf(
-    "  const hasPassword = password.trim().length > 0;",
-  );
-  const derivedEnd = deletion.indexOf("  return (", derivedStart);
-  assert.ok(derivedStart > 0 && derivedEnd > derivedStart);
-  const derived = deletion.slice(derivedStart, derivedEnd);
   assert.match(
-    derived,
-    /const hasPassword = password\.trim\(\)\.length > 0;\s*const canDelete = hasPassword && understood;\s*const requirementText = canDelete\s*\?\s*t\.account\.ready\s*:\s*hasPassword\s*\?\s*t\.account\.needAgree\s*:\s*understood\s*\?\s*t\.account\.needPassword\s*:\s*t\.account\.needBoth;/,
+    wizardBlock,
+    /\{formError \? \(\s*<p\s+id="keel-account-delete-password-error"\s+className="account-wizard-error"\s+role="alert"\s*>\s*<WizardIcon tone="alert" \/>\s*<span>\s*\{formError\} \{t\.account\.retryHint\}\s*<\/span>\s*<\/p>\s*\) : null\}/,
   );
-  assert.ok(!derived.includes("wantServer"));
-  assert.match(form, /<RequirementIcon ready=\{canDelete\} \/>/);
-  assert.match(deletion, /function RequirementIcon\(\{ ready \}: \{ ready: boolean \}\)/);
+  assert.match(
+    wizardBlock,
+    /disabled=\{!password\.trim\(\) \|\| retrying\}\s+aria-describedby=\{\s*!password\.trim\(\) \|\| retrying\s*\?\s*passwordRequirementId\s*:\s*undefined\s*\}\s+onClick=\{handlePasswordNext\}/,
+  );
+  assert.match(
+    wizardBlock,
+    /onClick=\{\(\) => setFormStep\("scope"\)\}\s*>\s*\{t\.account\.previous\}/,
+  );
+  // Page 3: summary + scope consequences + checkbox + hint + Next/Back.
   assert.match(
     deletion,
-    /className="account-requirement-icon"[\s\S]*?aria-hidden="true"[\s\S]*?focusable="false"/,
+    /const wizardConsequences = wantServer\s*\?\s*t\.account\.consequenceServer\s*:\s*t\.account\.consequences;/,
   );
   assert.match(
-    form,
-    /<p\s+id="keel-account-delete-status"\s+className=\{`account-requirement\$\{canDelete \? " ready" : ""\}`\}\s+role="status"\s+aria-live="polite"\s+aria-atomic="true"\s*>\s*<RequirementIcon ready=\{canDelete\} \/>\s*<span>\{requirementText\}<\/span>\s*<\/p>/,
+    wizardBlock,
+    /\{wizardConsequences\.map\(\(line\) => \(\s*<li key=\{line\}>\{line\}<\/li>\s*\)\)\}\s*<li>\{t\.account\.consequenceSubscription\}<\/li>/,
   );
-
-  // Disabled gate expression is unchanged; aria-describedby only explains the
-  // unmet requirement and is removed once the button is ready.
+  assert.match(wizardBlock, /<ul className="account-wizard-consequences">/);
   assert.match(
-    form,
-    /disabled=\{!password\.trim\(\) \|\| !understood \|\| retrying\}\s+aria-describedby=\{\s*canDelete \? undefined : "keel-account-delete-status"\s*\}\s+onClick=\{handleDeleteClick\}/,
+    wizardBlock,
+    /<input\s+type="checkbox"\s+aria-required="true"\s+aria-describedby=\{reviewRequirementId\}\s+checked=\{understood\}\s+onChange=\{\(event\) => setUnderstood\(event\.target\.checked\)\}/,
   );
   assert.match(
     deletion,
-    /disabled=\{!password\.trim\(\) \|\| !understood \|\| retrying\}\s+aria-describedby=\{\s*canDelete \? undefined : "keel-account-delete-status"\s*\}\s+onClick=\{handleDeleteClick\}/,
-    "the native disabled gate stays the only interaction guard",
+    /const reviewRequirementId = understood\s*\?\s*undefined\s*:\s*"keel-account-delete-review-requirement";/,
   );
-  assert.ok(!form.includes("aria-disabled"));
-  // Error stays above the requirement status and actions inside step 3.
-  const errorAt = form.indexOf("formError ? (");
-  const statusAt = form.indexOf('id="keel-account-delete-status"');
-  const actionsAt = form.indexOf('className="settings-actions page-actions"');
-  assert.ok(errorAt > 0 && statusAt > errorAt && actionsAt > statusAt);
+  assert.match(
+    wizardBlock,
+    /\{!understood \? \(\s*<p\s+id="keel-account-delete-review-requirement"\s+className="account-wizard-requirement"\s+role="status"\s+aria-live="polite"\s+aria-atomic="true"\s*>\s*<WizardIcon tone="info" \/>\s*<span>\{t\.account\.needAgree\}<\/span>\s*<\/p>\s*\) : null\}/,
+  );
+  assert.match(
+    wizardBlock,
+    /ref=\{deleteButtonRef\}\s+className="account-wizard-primary"\s+type="button"\s+disabled=\{reviewNextDisabled\}\s+aria-describedby=\{\s*reviewNextDisabled \? reviewRequirementId : undefined\s*\}\s+onClick=\{handleReviewNext\}/,
+  );
+  assert.match(deletion, /const reviewNextDisabled = !understood \|\| retrying;/);
+  assert.match(
+    wizardBlock,
+    /onClick=\{\(\) => setFormStep\("password"\)\}\s*>\s*\{t\.account\.previous\}/,
+  );
+  // Page 4: title / summary / body / danger button all read submittedServer snapshot.
+  assert.match(
+    deletion,
+    /const wizardTitle =\s*wizardStep === 4\s*\?\s*submittedServer\s*\?\s*t\.account\.confirmTitle\s*:\s*t\.account\.confirmTitleLocal\s*:\s*wizardStep === 1\s*\?\s*t\.account\.stepScope\s*:\s*wizardStep === 2\s*\?\s*t\.account\.stepVerify\s*:\s*t\.account\.stepReview;/,
+  );
+  assert.match(
+    wizardBlock,
+    /\{submittedServer\s*\?\s*t\.account\.choiceServer\s*:\s*t\.account\.choiceLocal\}/,
+  );
+  assert.match(wizardBlock, /\{t\.account\.confirmBody\(submittedServer\)\}/);
+  assert.match(
+    wizardBlock,
+    /className="account-wizard-danger"\s+type="button"\s+disabled=\{retrying\}\s+onClick=\{\(\) => void submit\(\)\}\s*>\s*\{submittedServer\s*\?\s*t\.account\.deleteEverywhere\s*:\s*t\.account\.deleteLocal\}/,
+  );
+  assert.match(
+    wizardBlock,
+    /<button\s+className="account-wizard-secondary"\s+type="button"\s+onClick=\{closeConfirm\}\s*>\s*\{t\.account\.previous\}/,
+  );
+  // deleteButtonRef belongs to page 3 only (focus return from the prompt); the
+  // danger button is never auto-focused through it.
+  assert.equal(
+    (wizardBlock.match(/ref=\{deleteButtonRef\}/g) ?? []).length,
+    1,
+  );
+  // Back model: prompt -> page 4 -> progress/error/done -> page 3 -> page 2 -> page 1 -> parent.
+  assert.match(
+    deletion,
+    /if \(cancelPromptOpen\) \{\s*closeCancelPrompt\(\);\s*return true;\s*\}\s*if \(confirming\) \{\s*closeConfirm\(\);\s*return true;\s*\}\s*if \(phase === "progress" \|\| phase === "error" \|\| phase === "done"\) \{\s*return true;\s*\}\s*if \(formStep === "review"\) \{\s*setFormStep\("password"\);\s*return true;\s*\}\s*if \(formStep === "password"\) \{\s*setFormStep\("scope"\);\s*return true;\s*\}\s*return false;/,
+  );
+  assert.match(
+    deletion,
+    /\}, \[backRef, confirming, cancelPromptOpen, formStep, phase\]\);/,
+  );
+  // Failure in submit/retrySubmit returns to page 2 (password) with a cleared password.
+  assert.equal(
+    (
+      deletion.match(
+        /setPhase\("form"\);\s*setFormStep\("password"\);\s*setPassword\(""\);/g,
+      ) ?? []
+    ).length,
+    3,
+  );
+  // Existing error pages for network/rate-limit/internal remain unchanged.
+  assert.equal(
+    (
+      deletion.match(
+        /code === "NETWORK" \|\| code === "RATE_LIMITED" \|\| code === "INTERNAL"/g,
+      ) ?? []
+    ).length,
+    2,
+  );
 });
 
 test("root gate has priority, recovery, back/overlay blocking and reset clearing", () => {
@@ -1739,14 +1838,16 @@ test("account deletion copy is symmetric, complete and has no 7-day reminder", (
     const b = zh[key];
     assert.equal(typeof a, typeof b, `${key} parity`);
     if (typeof a === "function") {
-      assert.ok(
-        (a as (arg: string | boolean) => string)("App Store").length > 0,
-        `${key} en`,
-      );
-      assert.ok(
-        (b as (arg: string | boolean) => string)("App Store").length > 0,
-        `${key} zh`,
-      );
+      const aText =
+        key === "stepProgress"
+          ? (a as (current: number, total: number) => string)(2, 4)
+          : (a as (arg: string | boolean) => string)("App Store");
+      const bText =
+        key === "stepProgress"
+          ? (b as (current: number, total: number) => string)(2, 4)
+          : (b as (arg: string | boolean) => string)("App Store");
+      assert.ok(aText.length > 0, `${key} en`);
+      assert.ok(bText.length > 0, `${key} zh`);
     } else {
       assert.ok(String(a).length > 0, `${key} en non-empty`);
       assert.ok(String(b).length > 0, `${key} zh non-empty`);
@@ -1859,61 +1960,67 @@ test("account deletion copy is symmetric, complete and has no 7-day reminder", (
   assert.ok(!i18nSource.includes("localEraseRetry"));
   assert.match(en.offlineServerChoiceNote, /reconnect/i);
   assert.match(zh.offlineServerChoiceNote, /联网/);
-  // Flow redesign copy: step titles, required badge, password hint, dynamic
-  // flow preview and the four requirement states stay symmetric and concise.
+  // Wizard redesign copy: per-page titles, progress, buttons, short hints and
+  // server consequences stay symmetric and concise; single-page keys are gone.
   assert.equal(en.stepScope, "Choose what to delete");
   assert.equal(zh.stepScope, "选择删除范围");
-  assert.equal(en.stepVerify, "Enter password and confirm");
-  assert.equal(zh.stepVerify, "输入密码并确认");
-  assert.equal(en.stepDelete, "Confirm and delete");
-  assert.equal(zh.stepDelete, "最终确认并删除");
+  assert.equal(en.stepVerify, "Enter password");
+  assert.equal(zh.stepVerify, "输入密码");
+  assert.equal(en.stepReview, "Review before deleting");
+  assert.equal(zh.stepReview, "确认删除后果");
+  assert.equal(en.stepProgress(2, 4), "Step 2 of 4");
+  assert.equal(zh.stepProgress(2, 4), "步骤 2 / 4");
+  assert.equal(en.next, "Next");
+  assert.equal(zh.next, "下一步");
+  assert.equal(en.previous, "Back");
+  assert.equal(zh.previous, "上一步");
   assert.equal(en.required, "Required");
   assert.equal(zh.required, "必填");
-  assert.equal(
-    en.passwordHint,
-    "Enter your password to enable the delete button below.",
-  );
-  assert.equal(zh.passwordHint, "需要输入密码，下方的删除按钮才会启用。");
-  assert.match(en.flowLocal, /final confirmation/i);
-  assert.match(en.flowLocal, /can’t go back/i);
-  assert.match(zh.flowLocal, /最终确认/);
-  assert.match(zh.flowLocal, /不可返回/);
-  assert.match(en.flowServer, /choose “Not now”/);
-  assert.match(en.flowServer, /starts deleting your account/i);
-  assert.match(zh.flowServer, /选择「不去」/);
-  assert.match(zh.flowServer, /立即开始删除账号/);
-  assert.doesNotMatch(en.flowServer, /\btick\b/i);
-  assert.equal(
-    en.needBoth,
-    "Still needed: enter your password and check “I understand”.",
-  );
-  assert.equal(zh.needBoth, "还需完成：输入密码并勾选「我明白」。");
-  assert.equal(en.needPassword, "Still needed: enter your password.");
-  assert.equal(zh.needPassword, "还需完成：输入密码。");
-  assert.equal(en.needAgree, "Still needed: check “I understand”.");
-  assert.equal(zh.needAgree, "还需完成：勾选「我明白」。");
-  assert.equal(en.ready, "Ready. Tap the button below to continue.");
-  assert.equal(zh.ready, "条件已满足，点击下方按钮继续。");
+  assert.equal(en.passwordHint, "Enter your password to continue.");
+  assert.equal(zh.passwordHint, "输入密码后可继续。");
+  assert.equal(en.needAgree, "Check “I understand” to continue.");
+  assert.equal(zh.needAgree, "勾选「我明白」后可继续。");
+  assert.equal(en.confirmTitle, "Delete this account?");
+  assert.equal(zh.confirmTitle, "确认删除账号？");
+  assert.equal(en.confirmTitleLocal, "Delete local data?");
+  assert.equal(zh.confirmTitleLocal, "确认删除本机数据？");
+  assert.deepEqual(en.consequenceServer, [
+    "The server account, membership and subscription binding will be deleted.",
+    "Keys, wallet, chats and local data on this device will also be deleted and can’t be restored.",
+  ]);
+  assert.deepEqual(zh.consequenceServer, [
+    "服务端账号、会员与订阅绑定将被删除。",
+    "本机密钥、钱包、聊天与本地数据也将被删除，且不可恢复。",
+  ]);
   for (const key of [
     "stepScope",
     "stepVerify",
-    "stepDelete",
+    "stepReview",
+    "next",
+    "previous",
     "required",
     "passwordHint",
-    "flowLocal",
-    "flowServer",
-    "needBoth",
-    "needPassword",
     "needAgree",
-    "ready",
+    "confirmTitleLocal",
   ] as const) {
     assert.ok(String(en[key]).length > 0, `${key} en non-empty`);
     assert.ok(String(zh[key]).length > 0, `${key} zh non-empty`);
   }
-  assert.ok(en.flowLocal.length < 150);
-  assert.ok(zh.flowLocal.length < 60);
-  assert.ok(en.flowServer.length < 210);
-  assert.ok(zh.flowServer.length < 80);
+  for (const key of [
+    "stepDelete",
+    "flowLocal",
+    "flowServer",
+    "needBoth",
+    "needPassword",
+    "ready",
+  ]) {
+    assert.ok(!(key in en), `${key} removed from en`);
+    assert.ok(!(key in zh), `${key} removed from zh`);
+  }
+  assert.ok(en.stepProgress(4, 4).length < 20);
+  assert.ok(zh.stepProgress(4, 4).length < 16);
+  assert.ok(en.consequenceServer.every((line) => line.length < 120));
+  assert.ok(zh.consequenceServer.every((line) => line.length < 40));
   // Q3 logout copy in both locales.
   assert.match(
     STRINGS.en.settings.logoutConfirmBody,
@@ -1963,12 +2070,16 @@ test("deletion CSS uses semantic tokens, reduced motion and mobile touch targets
     /html\.keel-platform-android \.account-manage,[\s\S]*?min-height: 48px;/,
   );
   assert.match(styles, /\.account-gate \{[\s\S]*?flex: 1;[\s\S]*?min-height: 0;/);
-  // Dialog a11y attributes and focus management.
+  // Dialog a11y attributes and focus management: only the subscription prompt
+  // remains a dialog; page 4 is a regular wizard step focused on its H2.
   assert.match(deletion, /role="dialog"/);
   assert.match(deletion, /aria-modal="true"/);
-  assert.match(deletion, /aria-labelledby="keel-account-delete-confirm-title"/);
   assert.match(deletion, /aria-labelledby="keel-account-delete-cancel-sub-title"/);
-  assert.match(deletion, /useDialogFocus\(confirming, dialogRef, closeConfirm, "\.account-confirm-cancel"\)/);
+  assert.ok(!deletion.includes("keel-account-delete-confirm-title"));
+  assert.match(
+    deletion,
+    /useDialogFocus\(cancelPromptOpen, promptDialogRef, \(\) => closeCancelPrompt\(\)\)/,
+  );
   assert.match(deletion, /deleteButtonRef\.current\?\.focus\(\)/);
   // Bug 4: the two scope choices are large cards with a prominent radio mark.
   assert.match(styles, /\.account-radio \{[\s\S]*?min-height: 68px;/);
@@ -1977,25 +2088,6 @@ test("deletion CSS uses semantic tokens, reduced motion and mobile touch targets
     /\.account-radio input\[type="radio"\] \{[\s\S]*?width: 26px;[\s\S]*?height: 26px;/,
   );
   assert.match(styles, /\.account-radio\.selected \{[\s\S]*?border-color: var\(--accent\);/);
-  // Flow redesign: numbered steps, required badge, checkbox card and live
-  // requirement bar use semantic tokens and meet touch-target minimums.
-  const flowStart = styles.indexOf(".account-flow-step {");
-  const shellStart = styles.indexOf(".account-progress {", flowStart);
-  assert.ok(flowStart > 0 && shellStart > flowStart);
-  const flowCss = styles.slice(flowStart, shellStart);
-  assert.doesNotMatch(flowCss, /#[0-9a-f]{3,8}\b|rgba?\(/i);
-  assert.match(
-    styles,
-    /\.account-flow \{\s*display: block;\s*min-width: 0;\s*\}/,
-  );
-  assert.match(
-    styles,
-    /\.account-flow-step \{[\s\S]*?gap: 12px;[\s\S]*?margin-top: 20px;/,
-  );
-  assert.match(
-    styles,
-    /\.account-step-num \{[\s\S]*?width: 24px;[\s\S]*?height: 24px;[\s\S]*?background: var\(--accent-dim\);[\s\S]*?color: var\(--accent-ink\);/,
-  );
   assert.match(styles, /\.account-required \{[\s\S]*?font-size: 12px;/);
   assert.match(
     styles,
@@ -2009,12 +2101,106 @@ test("deletion CSS uses semantic tokens, reduced motion and mobile touch targets
     styles,
     /\.account-understand input\[type="checkbox"\] \{[\s\S]*?width: 20px;[\s\S]*?height: 20px;/,
   );
+  // Wizard redesign: one in-flow shell, progress bars, page title, scope card,
+  // short hints, error banner and 52/50px full-width buttons use semantic tokens.
+  const wizardStart = styles.indexOf(".account-wizard {");
+  const progressStart = styles.indexOf(".account-progress {", wizardStart);
+  assert.ok(wizardStart > 0 && progressStart > wizardStart);
+  const wizardCss = styles.slice(wizardStart, progressStart);
+  assert.doesNotMatch(wizardCss, /#[0-9a-f]{3,8}\b|rgba?\(/i);
   assert.match(
     styles,
-    /\.account-requirement \{[\s\S]*?border: 1px solid var\(--line\);[\s\S]*?color: var\(--text\);/,
+    /\.account-wizard \{\s*display: flex;\s*flex-direction: column;\s*gap: 18px;\s*min-width: 0;\s*\}/,
   );
   assert.match(
     styles,
-    /\.account-requirement\.ready \{[\s\S]*?border-color: var\(--accent-border\);[\s\S]*?background: var\(--accent-dim\);[\s\S]*?color: var\(--accent-ink\);/,
+    /\.account-wizard-progress-text \{[\s\S]*?color: var\(--text-muted\);[\s\S]*?font-size: 13px;[\s\S]*?font-weight: 600;/,
   );
+  assert.match(
+    styles,
+    /\.account-wizard-progress-bars li \{\s*flex: 1;\s*height: 4px;[\s\S]*?background: var\(--line-strong\);/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-progress-bars li\.on \{\s*background: var\(--accent-ink\);\s*\}/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-page \{[\s\S]*?gap: 18px;[\s\S]*?min-width: 0;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-title \{[\s\S]*?font-size: 26px;[\s\S]*?font-weight: 700;[\s\S]*?text-wrap: balance;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-note,\s*\.account-wizard-requirement \{[\s\S]*?font-size: 14px;[\s\S]*?color: var\(--text-muted\);/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-icon \{[\s\S]*?width: 16px;[\s\S]*?height: 16px;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-error \{[\s\S]*?border: 1px solid var\(--danger-border\);[\s\S]*?background: var\(--danger-bg-soft\);[\s\S]*?color: var\(--danger-ink\);/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard \.password-input > input \{[\s\S]*?min-height: 52px;[\s\S]*?border-radius: 14px;[\s\S]*?font-size: 17px;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-scope \{[\s\S]*?border: 1px solid var\(--line-strong\);[\s\S]*?border-radius: 12px;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-consequences \{[\s\S]*?font-size: 16px;[\s\S]*?line-height: 1\.5;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-actions \{[\s\S]*?gap: 12px;[\s\S]*?margin-top: 6px;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-primary \{[\s\S]*?min-height: 52px;[\s\S]*?background: var\(--accent\);[\s\S]*?color: var\(--on-accent\);[\s\S]*?font-size: 16px;[\s\S]*?font-weight: 600;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-danger \{[\s\S]*?min-height: 52px;[\s\S]*?background: var\(--danger\);[\s\S]*?color: var\(--on-danger\);[\s\S]*?font-size: 16px;[\s\S]*?font-weight: 600;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-secondary \{[\s\S]*?min-height: 50px;[\s\S]*?border: 1px solid var\(--text-faint\);[\s\S]*?font-size: 15\.5px;[\s\S]*?font-weight: 500;/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-primary:disabled,\s*\.account-wizard-danger:disabled \{\s*opacity: 0\.78;\s*cursor: default;\s*\}/,
+  );
+  assert.match(
+    styles,
+    /\.account-wizard-primary:focus-visible,\s*\.account-wizard-danger:focus-visible,\s*\.account-wizard-secondary:focus-visible \{\s*outline: 2px solid var\(--focus-ring\);\s*outline-offset: 2px;\s*\}/,
+  );
+  assert.match(
+    styles,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.account-spinner \{\s*animation: none;\s*\}\s*\.account-wizard-primary,\s*\.account-wizard-danger,\s*\.account-wizard-secondary \{\s*transition: none;\s*\}\s*\}/,
+  );
+  assert.match(styles, /--on-danger: #0b1220;/);
+  assert.match(styles, /--on-danger: #FFFFFF;/);
+  // Old single-page and confirm-sheet rules are removed.
+  for (const oldRule of [
+    ".account-flow {",
+    ".account-flow-step {",
+    ".account-step-heading {",
+    ".account-step-num {",
+    ".account-password-hint {",
+    ".account-flow-note {",
+    ".account-requirement {",
+    ".account-requirement.ready {",
+    ".account-requirement-icon {",
+    ".account-confirm-scope {",
+    ".account-confirm-warn {",
+    ".primary.account-confirm-danger {",
+  ]) {
+    assert.ok(!styles.includes(oldRule), `old CSS removed: ${oldRule}`);
+  }
 });

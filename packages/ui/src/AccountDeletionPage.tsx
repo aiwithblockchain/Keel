@@ -37,6 +37,7 @@ import type { VaultCoreClient } from "./types.ts";
 import { clearVoicePlayed } from "./voicePlayed.ts";
 
 type Phase = "form" | "progress" | "error" | "done";
+type FormStep = "scope" | "password" | "review";
 type PromptError = "" | "openFailed" | "unavailable" | "offline";
 
 type DeleteError = {
@@ -273,10 +274,10 @@ function DeletionErrorView({
   );
 }
 
-function RequirementIcon({ ready }: { ready: boolean }) {
+function WizardIcon({ tone }: { tone: "info" | "alert" }) {
   return (
     <svg
-      className="account-requirement-icon"
+      className="account-wizard-icon"
       viewBox="0 0 24 24"
       width="16"
       height="16"
@@ -288,11 +289,15 @@ function RequirementIcon({ ready }: { ready: boolean }) {
       aria-hidden="true"
       focusable="false"
     >
-      <circle cx="12" cy="12" r="9" />
-      {ready ? (
-        <path d="M8.4 12.2l2.4 2.4 4.8-5" />
+      {tone === "alert" ? (
+        <>
+          <path d="M12 3.8L2.8 19.2h18.4L12 3.8z" />
+          <path d="M12 9.5v4.2" />
+          <path d="M12 16.8h.01" />
+        </>
       ) : (
         <>
+          <circle cx="12" cy="12" r="9" />
           <path d="M12 10.5v5" />
           <path d="M12 7.6h.01" />
         </>
@@ -326,6 +331,7 @@ export function AccountDeletionPage({
 }) {
   const platform = usePlatform();
   const [phase, setPhase] = useState<Phase>("form");
+  const [formStep, setFormStep] = useState<FormStep>("scope");
   const [password, setPassword] = useState("");
   const [understood, setUnderstood] = useState(false);
   const [wantServer, setWantServer] = useState(false);
@@ -343,9 +349,17 @@ export function AccountDeletionPage({
   const [deleteError, setDeleteError] = useState<DeleteError | null>(null);
   const [retrying, setRetrying] = useState(false);
 
-  const dialogRef = useRef<HTMLDivElement | null>(null);
   const promptDialogRef = useRef<HTMLDivElement | null>(null);
   const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const previousStepRef = useRef<number | null>(null);
+  const wizardStep = confirming
+    ? 4
+    : formStep === "scope"
+      ? 1
+      : formStep === "password"
+        ? 2
+        : 3;
   // A Confirmed-marker retry through account_delete erases local data and
   // clears both markers while returning an alreadyAccepted receipt; the next
   // status read is legitimately `none` and completes the flow.
@@ -365,7 +379,6 @@ export function AccountDeletionPage({
 
   function closeConfirm() {
     setConfirming(false);
-    deleteButtonRef.current?.focus();
   }
 
   function closeCancelPrompt() {
@@ -375,8 +388,31 @@ export function AccountDeletionPage({
     deleteButtonRef.current?.focus();
   }
 
-  useDialogFocus(confirming, dialogRef, closeConfirm, ".account-confirm-cancel");
   useDialogFocus(cancelPromptOpen, promptDialogRef, () => closeCancelPrompt());
+
+  useEffect(() => {
+    if (phase !== "form") {
+      return;
+    }
+    if (previousStepRef.current === wizardStep) {
+      return;
+    }
+    previousStepRef.current = wizardStep;
+    let scroller: HTMLElement | null = titleRef.current?.parentElement ?? null;
+    while (scroller) {
+      const overflowY = getComputedStyle(scroller).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll") {
+        break;
+      }
+      scroller = scroller.parentElement;
+    }
+    if (scroller) {
+      scroller.scrollTo({ top: 0 });
+    } else {
+      titleRef.current?.scrollIntoView({ block: "start" });
+    }
+    titleRef.current?.focus({ preventScroll: true });
+  }, [phase, wizardStep]);
 
   useEffect(() => {
     function update() {
@@ -391,18 +427,27 @@ export function AccountDeletionPage({
   }, []);
 
   // The system back key closes a dialog first; a deletion in flight or its
-  // error screen cannot be left. The form falls through to the account page.
+  // error screen cannot be left. The wizard steps back one page at a time and
+  // page 1 falls through to the account page.
   useEffect(() => {
     backRef.current = () => {
-      if (confirming) {
-        closeConfirm();
-        return true;
-      }
       if (cancelPromptOpen) {
         closeCancelPrompt();
         return true;
       }
+      if (confirming) {
+        closeConfirm();
+        return true;
+      }
       if (phase === "progress" || phase === "error" || phase === "done") {
+        return true;
+      }
+      if (formStep === "review") {
+        setFormStep("password");
+        return true;
+      }
+      if (formStep === "password") {
+        setFormStep("scope");
         return true;
       }
       return false;
@@ -410,10 +455,28 @@ export function AccountDeletionPage({
     return () => {
       backRef.current = null;
     };
-  }, [backRef, confirming, cancelPromptOpen, phase]);
+  }, [backRef, confirming, cancelPromptOpen, formStep, phase]);
 
   function handleScopeChange(server: boolean) {
+    if (server === wantServer) {
+      return;
+    }
     setWantServer(server);
+    setUnderstood(false);
+  }
+
+  function handleScopeNext() {
+    if (!online && wantServer) {
+      return;
+    }
+    setFormStep("password");
+  }
+
+  function handlePasswordNext() {
+    if (!password.trim() || phase !== "form" || formStep !== "password") {
+      return;
+    }
+    setFormStep("review");
   }
 
   async function openCancelPromptManagement() {
@@ -448,7 +511,7 @@ export function AccountDeletionPage({
     setConfirming(true);
   }
 
-  function handleDeleteClick() {
+  function handleReviewNext() {
     if (!password.trim() || !understood || phase !== "form") {
       return;
     }
@@ -542,6 +605,7 @@ export function AccountDeletionPage({
         // Close-fail: local-only deletion did not start, back to the form.
         setRetrying(false);
         setPhase("form");
+        setFormStep("password");
         setPassword("");
         setFormError(deletionErrorText(failure as CommandError, t));
       }
@@ -570,6 +634,7 @@ export function AccountDeletionPage({
         return;
       }
       setPhase("form");
+      setFormStep("password");
       setPassword("");
       setFormError(deletionErrorText(failure as CommandError, t));
     }
@@ -602,6 +667,7 @@ export function AccountDeletionPage({
       }
       setDeleteError(null);
       setPhase("form");
+      setFormStep("password");
       setPassword("");
       setFormError(deletionErrorText(failure as CommandError, t));
     }
@@ -721,237 +787,339 @@ export function AccountDeletionPage({
   }
 
   const hasPassword = password.trim().length > 0;
-  const canDelete = hasPassword && understood;
-  const requirementText = canDelete
-    ? t.account.ready
+  const passwordRequirementId = formError
+    ? "keel-account-delete-password-error"
     : hasPassword
-      ? t.account.needAgree
-      : understood
-        ? t.account.needPassword
-        : t.account.needBoth;
+      ? undefined
+      : "keel-account-delete-password-hint";
+  const reviewRequirementId = understood
+    ? undefined
+    : "keel-account-delete-review-requirement";
+  const scopeNextDisabled = !online && wantServer;
+  const reviewNextDisabled = !understood || retrying;
+  const wizardTitle =
+    wizardStep === 4
+      ? submittedServer
+        ? t.account.confirmTitle
+        : t.account.confirmTitleLocal
+      : wizardStep === 1
+        ? t.account.stepScope
+        : wizardStep === 2
+          ? t.account.stepVerify
+          : t.account.stepReview;
+  const wizardConsequences = wantServer
+    ? t.account.consequenceServer
+    : t.account.consequences;
 
   return (
     <>
-      <div className="account-flow">
-        <ul className="account-consequences">
-          {t.account.consequences.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-          <li>{t.account.consequenceSubscription}</li>
-        </ul>
-
-        {!online ? (
-          <p className="hint account-offline-note" role="status">
-            {t.account.offlineNote}
-          </p>
-        ) : null}
+      <div className="account-wizard">
+        <div className="account-wizard-progress">
+          <span
+            id="keel-account-delete-wizard-progress"
+            className="account-wizard-progress-text"
+          >
+            {t.account.stepProgress(wizardStep, 4)}
+          </span>
+          <ol className="account-wizard-progress-bars" aria-hidden="true">
+            {[1, 2, 3, 4].map((step) => (
+              <li
+                key={step}
+                className={step <= wizardStep ? "on" : undefined}
+              />
+            ))}
+          </ol>
+        </div>
 
         <section
-          className="account-flow-step"
-          aria-labelledby="keel-account-delete-step-scope"
+          className="account-wizard-page"
+          aria-labelledby="keel-account-delete-wizard-title"
         >
           <h2
-            id="keel-account-delete-step-scope"
-            className="account-step-heading"
+            id="keel-account-delete-wizard-title"
+            ref={titleRef}
+            tabIndex={-1}
+            className="account-wizard-title"
+            aria-describedby="keel-account-delete-wizard-progress"
           >
-            <span className="account-step-num">1</span>{" "}
-            {t.account.stepScope}
+            {wizardTitle}
           </h2>
-          <fieldset className="account-choice">
-            <legend className="sr-only">{t.account.choiceLegend}</legend>
-            <label className={`account-radio${!wantServer ? " selected" : ""}`}>
-              <input
-                type="radio"
-                name="keel-account-delete-scope"
-                checked={!wantServer}
-                onChange={() => handleScopeChange(false)}
-              />
-              <span className="account-radio-copy">
-                <span className="account-radio-title">
-                  {t.account.choiceLocal}
-                </span>
-                <span className="hint">{t.account.choiceLocalNote}</span>
-              </span>
-            </label>
-            <label className={`account-radio${wantServer ? " selected" : ""}`}>
-              <input
-                type="radio"
-                name="keel-account-delete-scope"
-                checked={wantServer}
-                onChange={() => handleScopeChange(true)}
-              />
-              <span className="account-radio-copy">
-                <span className="account-radio-title">
-                  {t.account.choiceServer}
-                </span>
-                <span className="hint">{t.account.choiceServerNote}</span>
-              </span>
-            </label>
-          </fieldset>
-          {!online && wantServer ? (
-            <p className="hint" role="status">
-              {t.account.offlineServerChoiceNote}
-            </p>
+
+          {wizardStep === 1 ? (
+            <>
+              {!online ? (
+                <p
+                  id="keel-account-delete-offline-note"
+                  className="account-wizard-note"
+                  role="status"
+                >
+                  <WizardIcon tone="info" />
+                  <span>{t.account.offlineNote}</span>
+                </p>
+              ) : null}
+              <fieldset className="account-choice">
+                <legend className="sr-only">{t.account.choiceLegend}</legend>
+                <label
+                  className={`account-radio${!wantServer ? " selected" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name="keel-account-delete-scope"
+                    checked={!wantServer}
+                    onChange={() => handleScopeChange(false)}
+                  />
+                  <span className="account-radio-copy">
+                    <span className="account-radio-title">
+                      {t.account.choiceLocal}
+                    </span>
+                    <span className="hint">{t.account.choiceLocalNote}</span>
+                  </span>
+                </label>
+                <label
+                  className={`account-radio${wantServer ? " selected" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name="keel-account-delete-scope"
+                    checked={wantServer}
+                    onChange={() => handleScopeChange(true)}
+                  />
+                  <span className="account-radio-copy">
+                    <span className="account-radio-title">
+                      {t.account.choiceServer}
+                    </span>
+                    <span className="hint">{t.account.choiceServerNote}</span>
+                  </span>
+                </label>
+              </fieldset>
+              {!online && wantServer ? (
+                <p
+                  id="keel-account-delete-offline-server-note"
+                  className="account-wizard-note"
+                  role="status"
+                >
+                  <WizardIcon tone="info" />
+                  <span>{t.account.offlineServerChoiceNote}</span>
+                </p>
+              ) : null}
+              <div className="account-wizard-actions">
+                <button
+                  className="account-wizard-primary"
+                  type="button"
+                  disabled={scopeNextDisabled}
+                  aria-describedby={
+                    scopeNextDisabled
+                      ? "keel-account-delete-offline-server-note"
+                      : undefined
+                  }
+                  onClick={handleScopeNext}
+                >
+                  {t.account.next}
+                </button>
+                <button
+                  className="account-wizard-secondary"
+                  type="button"
+                  onClick={onBack}
+                >
+                  {t.account.cancel}
+                </button>
+              </div>
+            </>
           ) : null}
-        </section>
 
-        <section
-          className="account-flow-step"
-          aria-labelledby="keel-account-delete-step-verify"
-        >
-          <h2
-            id="keel-account-delete-step-verify"
-            className="account-step-heading"
-          >
-            <span className="account-step-num">2</span>{" "}
-            {t.account.stepVerify}
-          </h2>
-          <div className="field">
-            <div className="account-field-label">
-              <label htmlFor="keel-account-delete-password">
-                {t.account.passwordLabel}
+          {wizardStep === 2 ? (
+            <>
+              <div className="account-wizard-field">
+                <div className="account-field-label">
+                  <label htmlFor="keel-account-delete-password">
+                    {t.account.passwordLabel}
+                  </label>
+                  <span className="account-required">{t.account.required}</span>
+                </div>
+                <PasswordInput
+                  t={t}
+                  id="keel-account-delete-password"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={password}
+                  placeholder={t.account.passwordPlaceholder}
+                  autoComplete="off"
+                  aria-required="true"
+                  aria-describedby={passwordRequirementId}
+                  onChange={(event) => {
+                    setPassword(event.target.value);
+                    if (formError) {
+                      setFormError("");
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      password.trim() &&
+                      phase === "form" &&
+                      formStep === "password"
+                    ) {
+                      handlePasswordNext();
+                    }
+                  }}
+                />
+                {!hasPassword && !formError ? (
+                  <p
+                    id="keel-account-delete-password-hint"
+                    className="account-wizard-requirement"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                  >
+                    <WizardIcon tone="info" />
+                    <span>{t.account.passwordHint}</span>
+                  </p>
+                ) : null}
+                {formError ? (
+                  <p
+                    id="keel-account-delete-password-error"
+                    className="account-wizard-error"
+                    role="alert"
+                  >
+                    <WizardIcon tone="alert" />
+                    <span>
+                      {formError} {t.account.retryHint}
+                    </span>
+                  </p>
+                ) : null}
+              </div>
+              <div className="account-wizard-actions">
+                <button
+                  className="account-wizard-primary"
+                  type="button"
+                  disabled={!password.trim() || retrying}
+                  aria-describedby={
+                    !password.trim() || retrying
+                      ? passwordRequirementId
+                      : undefined
+                  }
+                  onClick={handlePasswordNext}
+                >
+                  {t.account.next}
+                </button>
+                <button
+                  className="account-wizard-secondary"
+                  type="button"
+                  onClick={() => setFormStep("scope")}
+                >
+                  {t.account.previous}
+                </button>
+              </div>
+            </>
+          ) : null}
+
+          {wizardStep === 3 ? (
+            <>
+              <div className="account-wizard-scope">
+                <span className="account-wizard-scope-label">
+                  {t.account.choiceLegend}
+                </span>
+                <span className="account-wizard-scope-value">
+                  {wantServer ? t.account.choiceServer : t.account.choiceLocal}
+                </span>
+              </div>
+              <ul className="account-wizard-consequences">
+                {wizardConsequences.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+                <li>{t.account.consequenceSubscription}</li>
+              </ul>
+              <label
+                className={`account-understand${understood ? " checked" : ""}`}
+              >
+                <input
+                  type="checkbox"
+                  aria-required="true"
+                  aria-describedby={reviewRequirementId}
+                  checked={understood}
+                  onChange={(event) => setUnderstood(event.target.checked)}
+                />
+                <span>
+                  {wantServer
+                    ? t.account.understandServer
+                    : t.account.understandLocal}
+                </span>
               </label>
-              <span className="account-required">{t.account.required}</span>
-            </div>
-            <PasswordInput
-              t={t}
-              id="keel-account-delete-password"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={password}
-              placeholder={t.account.passwordPlaceholder}
-              autoComplete="off"
-              aria-required="true"
-              aria-describedby="keel-account-delete-password-hint"
-              onChange={(event) => setPassword(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && password.trim() && understood) {
-                  handleDeleteClick();
-                }
-              }}
-            />
-            <p
-              id="keel-account-delete-password-hint"
-              className="hint account-password-hint"
-            >
-              {t.account.passwordHint}
-            </p>
-          </div>
-          <label className={`account-understand${understood ? " checked" : ""}`}>
-            <input
-              type="checkbox"
-              aria-required="true"
-              checked={understood}
-              onChange={(event) => setUnderstood(event.target.checked)}
-            />
-            <span>
-              {wantServer
-                ? t.account.understandServer
-                : t.account.understandLocal}
-            </span>
-          </label>
-        </section>
-
-        <section
-          className="account-flow-step"
-          aria-labelledby="keel-account-delete-step-delete"
-        >
-          <h2
-            id="keel-account-delete-step-delete"
-            className="account-step-heading"
-          >
-            <span className="account-step-num">3</span>{" "}
-            {t.account.stepDelete}
-          </h2>
-          <p className="account-flow-note">
-            {wantServer ? t.account.flowServer : t.account.flowLocal}
-          </p>
-
-          {formError ? (
-            <p className="lock-error" role="alert">
-              {formError} {t.account.retryHint}
-            </p>
+              {!understood ? (
+                <p
+                  id="keel-account-delete-review-requirement"
+                  className="account-wizard-requirement"
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  <WizardIcon tone="info" />
+                  <span>{t.account.needAgree}</span>
+                </p>
+              ) : null}
+              <div className="account-wizard-actions">
+                <button
+                  ref={deleteButtonRef}
+                  className="account-wizard-primary"
+                  type="button"
+                  disabled={reviewNextDisabled}
+                  aria-describedby={
+                    reviewNextDisabled ? reviewRequirementId : undefined
+                  }
+                  onClick={handleReviewNext}
+                >
+                  {t.account.next}
+                </button>
+                <button
+                  className="account-wizard-secondary"
+                  type="button"
+                  onClick={() => setFormStep("password")}
+                >
+                  {t.account.previous}
+                </button>
+              </div>
+            </>
           ) : null}
 
-          <p
-            id="keel-account-delete-status"
-            className={`account-requirement${canDelete ? " ready" : ""}`}
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-          >
-            <RequirementIcon ready={canDelete} />
-            <span>{requirementText}</span>
-          </p>
-
-          <div className="settings-actions page-actions">
-            <button
-              ref={deleteButtonRef}
-              className="primary"
-              type="button"
-              disabled={!password.trim() || !understood || retrying}
-              aria-describedby={
-                canDelete ? undefined : "keel-account-delete-status"
-              }
-              onClick={handleDeleteClick}
-            >
-              {wantServer ? t.account.deleteEverywhere : t.account.deleteLocal}
-            </button>
-            <button className="secondary" type="button" onClick={onBack}>
-              {t.account.cancel}
-            </button>
-          </div>
+          {wizardStep === 4 ? (
+            <>
+              <div className="account-wizard-scope">
+                <span className="account-wizard-scope-label">
+                  {t.account.choiceLegend}
+                </span>
+                <span className="account-wizard-scope-value">
+                  {submittedServer
+                    ? t.account.choiceServer
+                    : t.account.choiceLocal}
+                </span>
+              </div>
+              <p className="account-wizard-confirm-body">
+                {t.account.confirmBody(submittedServer)}
+              </p>
+              <div className="account-wizard-actions">
+                <button
+                  className="account-wizard-danger"
+                  type="button"
+                  disabled={retrying}
+                  onClick={() => void submit()}
+                >
+                  {submittedServer
+                    ? t.account.deleteEverywhere
+                    : t.account.deleteLocal}
+                </button>
+                <button
+                  className="account-wizard-secondary"
+                  type="button"
+                  onClick={closeConfirm}
+                >
+                  {t.account.previous}
+                </button>
+              </div>
+            </>
+          ) : null}
         </section>
       </div>
-
-      {confirming ? (
-        <div
-          className="sheet-wrap show"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="keel-account-delete-confirm-title"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              closeConfirm();
-            }
-          }}
-        >
-          <div
-            className="sheet"
-            ref={dialogRef}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="sheet-head">
-              <h2 id="keel-account-delete-confirm-title">
-                {t.account.confirmTitle}
-              </h2>
-            </div>
-            <p className="account-confirm-scope">
-              {submittedServer
-                ? t.account.deleteEverywhere
-                : t.account.deleteLocal}
-            </p>
-            <p className="hint">{t.account.confirmBody(submittedServer)}</p>
-            <div className="settings-actions">
-              <button
-                className="primary account-confirm-danger"
-                type="button"
-                onClick={() => void submit()}
-              >
-                {t.account.confirm}
-              </button>
-              <button
-                className="secondary account-confirm-cancel"
-                type="button"
-                onClick={closeConfirm}
-              >
-                {t.account.cancel}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
 
       {cancelPromptOpen ? (
         <div

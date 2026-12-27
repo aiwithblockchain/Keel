@@ -903,10 +903,10 @@ test("page action rows use a full-width secondary Cancel", () => {
     /\.settings-actions\.page-actions > \.secondary\s*\{[\s\S]*?width:\s*100%;/,
   );
   assert.doesNotMatch(styles, /\.settings-actions\.page-actions > \.ghost/);
-  // The delete page's own action row takes the same Cancel.
+  // The delete page's own action row takes its wizard-scoped Cancel.
   assert.match(
     deletion,
-    /className="secondary" type="button" onClick=\{onBack\}/,
+    /className="account-wizard-secondary"\s+type="button"\s+onClick=\{onBack\}/,
   );
 });
 

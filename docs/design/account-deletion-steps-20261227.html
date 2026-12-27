@@ -1,0 +1,1107 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 删除账号页分步骤分页重设计高保真（2026-12-27）</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0B1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --sheet-bg: #0B1220;
+    --input-bg: rgba(233, 244, 242, 0.055);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --text: #E9F4F2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --accent: #5EEAD4;
+    --accent-ink: #5EEAD4;
+    --on-accent: #0B1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --danger: #F87171;
+    --on-danger: #0B1220;
+    --danger-ink: #F87171;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --warn: #E8B86D;
+    --warn-ink: #E8B86D;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --focus-ring: #5EEAD4;
+    --scrim: rgba(11, 18, 32, 0.68);
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+  }
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg: #FFFFFF;
+    --surface: #FFFFFF;
+    --surface-2: #E9F1EF;
+    --sheet-bg: #FFFFFF;
+    --input-bg: #EDEEEF;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --text: #0B1220;
+    --text-body: #1F2A33;
+    --text-muted: #52616B;
+    --text-faint: #5F6E78;
+    --accent: #5EEAD4;
+    --accent-ink: #0B6E66;
+    --on-accent: #0B1220;
+    --accent-dim: #E3F3F0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --danger: #B42318;
+    --on-danger: #FFFFFF;
+    --danger-ink: #B42318;
+    --danger-bg: #FDECEA;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --warn: #E8B86D;
+    --warn-ink: #8A5A0B;
+    --warn-dim: #F7EBD6;
+    --focus-ring: #0B6E66;
+    --scrim: rgba(11, 18, 32, 0.42);
+    --shadow: 0 20px 60px rgba(11, 18, 32, 0.16);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  [hidden] { display: none !important; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  html[data-lang="zh"] .en { display: none; }
+  html[data-lang="en"] .zh { display: none; }
+  header {
+    position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px);
+  }
+  header strong { font-size: 14px; }
+  header .meta { font-size: 12px; color: var(--text-muted); margin-right: auto; }
+  .group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+  .group button, .state-tabs button, .tab-shot {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 999px; padding: 6px 11px; font: inherit; font-size: 12px; cursor: pointer; min-height: 34px;
+  }
+  .group button[aria-pressed="true"], .state-tabs button[aria-selected="true"] {
+    border-color: var(--accent-ink); color: var(--accent-ink); background: var(--accent-dim); font-weight: 650;
+  }
+  .toolbar { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
+  .hero h1 { margin: 0 0 10px; font-size: 30px; line-height: 1.22; letter-spacing: -0.01em; }
+  .hero p { margin: 0; max-width: 920px; color: var(--text-body); font-size: 14px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .pill { border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; font-size: 11px; color: var(--text-muted); }
+  .pill.signal { border-color: var(--accent-border); color: var(--accent-ink); background: var(--accent-dim); }
+  .pill.danger { border-color: var(--danger-border); color: var(--danger-ink); background: var(--danger-bg); }
+  .state-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0; }
+  .layout { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 30px; align-items: start; }
+  @media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .mock-badge { font-size: 11px; color: var(--text-muted); border: 1px dashed var(--line-strong); border-radius: 999px; padding: 4px 10px; }
+  .phone {
+    width: 392px; max-width: 100%; border-radius: 46px; padding: 9px;
+    background: var(--surface-2); border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .screen {
+    width: 100%; height: 844px; background: var(--bg); border-radius: 37px; overflow: hidden;
+    position: relative; display: flex; flex-direction: column;
+  }
+  .statusbar { height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 12px; font-weight: 650; }
+  .statusbar .island { width: 92px; height: 24px; background: #05070d; border-radius: 999px; }
+  html[data-theme="light"] .statusbar .island { background: #0B1220; }
+  .status-right { display: flex; align-items: center; gap: 6px; color: var(--text-muted); }
+  .status-right .bars { display: flex; align-items: flex-end; gap: 2px; height: 10px; }
+  .status-right .bars i { display: block; width: 2.5px; background: currentColor; border-radius: 1px; }
+  .status-right .bars i:nth-child(1) { height: 4px; } .status-right .bars i:nth-child(2) { height: 6px; }
+  .status-right .bars i:nth-child(3) { height: 8px; } .status-right .bars i:nth-child(4) { height: 10px; }
+  .status-right .batt { width: 20px; height: 10px; border: 1px solid currentColor; border-radius: 3px; padding: 1px; }
+  .status-right .batt i { display: block; width: 70%; height: 100%; background: currentColor; border-radius: 1px; }
+  .settings-head {
+    position: relative; flex: none; display: flex; align-items: center; min-height: 56px;
+    padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--bg);
+  }
+  .back { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; color: var(--text-body); }
+  .back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .settings-head h1 {
+    position: absolute; left: 50%; transform: translateX(-50%); margin: 0;
+    max-width: calc(100% - 112px); font-size: 20px; line-height: 1.2; font-weight: 600;
+    text-align: center; white-space: nowrap; pointer-events: none;
+  }
+  .content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 16px 28px; }
+  .content::-webkit-scrollbar { width: 0; }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  /* Wizard shell (new) */
+  .wizard { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  .wizard-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 2px; }
+  .wizard-progress-text {
+    font-size: 13px; font-weight: 600; letter-spacing: 0.02em; line-height: 1.4;
+    color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .wizard-progress-bars { display: flex; flex: 1; gap: 6px; min-width: 120px; margin: 0; padding: 0; list-style: none; }
+  .wizard-progress-bars li { flex: 1; height: 4px; border-radius: 999px; background: var(--line-strong); }
+  .wizard-progress-bars li.on { background: var(--accent-ink); }
+  .wizard-page { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  .wizard-title {
+    margin: 0; font-size: 26px; line-height: 1.25; font-weight: 700; letter-spacing: -0.01em;
+    color: var(--text); text-wrap: balance;
+  }
+  .wizard-title:focus { outline: none; }
+  .wizard-body { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  .wizard-note, .wizard-requirement {
+    margin: 0; display: flex; align-items: flex-start; gap: 8px;
+    font-size: 14px; line-height: 1.5; color: var(--text-muted);
+  }
+  .wizard-icon { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--text-muted); display: inline-flex; }
+  .wizard-icon svg { width: 16px; height: 16px; display: block; }
+  .wizard-error {
+    margin: 0; display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px;
+    border: 1px solid var(--danger-border); border-radius: 12px; background: var(--danger-bg);
+    color: var(--danger-ink); font-size: 13.5px; line-height: 1.5; font-weight: 500;
+  }
+  .wizard-error svg { flex: none; width: 16px; height: 16px; margin-top: 2px; display: block; }
+  .account-choice {
+    border: 0; border-radius: 0; padding: 0; margin: 0; min-width: 0;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .account-radio {
+    display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 14px 16px;
+    border: 1.5px solid var(--line); border-radius: 14px; background: var(--surface); cursor: pointer;
+    transition: border-color .15s ease, background-color .15s ease;
+  }
+  .account-radio input[type="radio"] {
+    -webkit-appearance: none; appearance: none; flex: 0 0 auto; width: 26px; height: 26px; margin: 0; padding: 0;
+    border: 2px solid var(--line-strong); border-radius: 50%; background: var(--surface); position: relative;
+  }
+  .account-radio input[type="radio"]::after {
+    content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--accent);
+    transform: scale(0); transition: transform .12s ease;
+  }
+  .account-radio input[type="radio"]:checked { border-color: var(--accent); }
+  .account-radio input[type="radio"]:checked::after { transform: scale(1); }
+  .account-radio input[type="radio"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .account-radio.selected { border-color: var(--accent); background: var(--accent-dim); }
+  .account-radio-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .account-radio-title { font-size: 17px; font-weight: 600; line-height: 1.35; color: var(--text); }
+  .hint { font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+  .account-radio .hint { display: block; margin: 0; font-size: 13px; line-height: 1.4; }
+  .wizard-field { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+  .account-field-label { display: flex; align-items: center; gap: 8px; }
+  .wizard-field label { font-size: 15px; font-weight: 600; color: var(--text); }
+  .account-required {
+    padding: 1px 6px; border: 1px solid var(--accent-border); border-radius: 999px;
+    background: var(--accent-dim); color: var(--accent-ink);
+    font-size: 12px; font-weight: 600; line-height: 1.5;
+  }
+  .password-input { position: relative; display: flex; align-items: center; }
+  .password-input > input {
+    font: inherit; color: var(--text); background: var(--input-bg); border: 0; border-radius: 14px;
+    padding: 14px 46px 14px 14px; min-height: 52px; width: 100%; font-size: 17px; outline: none;
+  }
+  .password-input > input::placeholder { color: var(--text-muted); }
+  .password-input > input:focus { box-shadow: 0 0 0 1px var(--focus-ring) inset; }
+  .password-input-toggle {
+    position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 44px; height: 44px; border-radius: 12px; color: var(--text-muted); opacity: 0.72;
+    background: none; border: 0; padding: 0; cursor: pointer;
+  }
+  .password-input-toggle[aria-pressed="true"] { color: var(--text); opacity: 0.9; }
+  .password-input-toggle svg { display: block; width: 20px; height: 20px; fill: currentColor; }
+  .password-input-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .wizard-scope {
+    display: flex; flex-direction: column; gap: 3px; padding: 10px 12px;
+    border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); min-width: 0;
+  }
+  .wizard-scope-label { font-size: 12px; font-weight: 600; line-height: 1.4; color: var(--text-muted); }
+  .wizard-scope-value { font-size: 15px; font-weight: 600; line-height: 1.45; color: var(--text); }
+  .wizard-consequences {
+    margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px;
+    font-size: 16px; line-height: 1.5; color: var(--text-body);
+  }
+  .wizard-consequences li::marker { color: var(--text-muted); }
+  .account-understand {
+    margin: 0; min-height: 48px; padding: 12px 14px; display: flex; align-items: flex-start; gap: 10px;
+    border: 1.5px solid var(--line-strong); border-radius: 14px; background: var(--surface);
+    color: var(--text); font-size: 17px; line-height: 1.45; cursor: pointer;
+  }
+  .account-understand.checked { border-color: var(--accent); background: var(--accent-dim); }
+  .account-understand input[type="checkbox"] {
+    flex: none; width: 20px; height: 20px; margin: 2px 0 0; padding: 0;
+    accent-color: var(--accent); cursor: pointer;
+  }
+  .account-understand input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .wizard-confirm-body { margin: 0; font-size: 16px; line-height: 1.55; color: var(--text); }
+  .wizard-actions { display: flex; flex-direction: column; gap: 12px; margin-top: 6px; }
+  .wizard-primary, .wizard-danger, .wizard-secondary {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
+    border-radius: 14px; font: inherit; text-align: center; line-height: 1.3;
+    transition: filter 120ms ease; cursor: pointer;
+  }
+  .wizard-primary {
+    min-height: 52px; padding: 13px 16px; border: 0; background: var(--accent); color: var(--on-accent);
+    font-size: 16px; font-weight: 600;
+  }
+  .wizard-danger {
+    min-height: 52px; padding: 13px 16px; border: 0; background: var(--danger); color: var(--on-danger);
+    font-size: 16px; font-weight: 600;
+  }
+  .wizard-secondary {
+    min-height: 50px; padding: 12px 16px; background: transparent; border: 1px solid var(--text-faint);
+    color: var(--text); font-size: 15.5px; font-weight: 500;
+  }
+  .wizard-primary:not(:disabled):active, .wizard-danger:not(:disabled):active, .wizard-secondary:not(:disabled):active { filter: brightness(0.92); }
+  .wizard-primary:disabled, .wizard-danger:disabled { opacity: 0.78; cursor: default; }
+  .wizard-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+  .wizard-primary:focus-visible, .wizard-danger:focus-visible, .wizard-secondary:focus-visible {
+    outline: 2px solid var(--focus-ring); outline-offset: 2px;
+  }
+  /* Existing progress / sheet visuals (kept for continuity) */
+  .lock-error { margin: 0; font-size: 13px; color: var(--accent-ink); line-height: 1.5; text-align: center; }
+  .settings-actions { display: flex; flex-direction: column; gap: 8px; }
+  .primary, .secondary {
+    display: flex; align-items: center; justify-content: center; width: 100%;
+    border-radius: 6px; font: inherit; font-size: 17px; white-space: normal;
+  }
+  .primary { padding: 13px 16px; background: var(--accent); color: var(--on-accent); font-weight: 600; border: 0; min-height: 48px; cursor: pointer; }
+  .secondary { padding: 12px 16px; border: 1px solid var(--line-strong); color: var(--text); background: transparent; min-height: 44px; cursor: pointer; }
+  .primary:disabled { opacity: 0.45; cursor: not-allowed; }
+  .primary:not(:disabled):active, .secondary:not(:disabled):active { filter: brightness(0.92); }
+  .primary:focus-visible, .secondary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .account-progress { display: flex; flex-direction: column; gap: 10px; padding-top: 8px; }
+  .progress-content { display: flex; flex-direction: column; gap: 12px; max-width: 34em; }
+  .progress-head { display: flex; align-items: center; gap: 10px; }
+  .progress-head h2 { margin: 0; font-size: 20px; line-height: 1.35; color: var(--text); font-weight: 600; }
+  .account-spinner {
+    width: 22px; height: 22px; flex: 0 0 auto; border-radius: 999px;
+    border: 2px solid var(--line-strong); border-top-color: var(--accent);
+    animation: account-spin 0.9s linear infinite;
+  }
+  @keyframes account-spin { to { transform: rotate(360deg); } }
+  .account-steps { display: flex; flex-direction: column; gap: 8px; margin: 2px 0; }
+  .account-step { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 14px; }
+  .account-step.active { color: var(--text); font-weight: 600; }
+  .account-step .dot { width: 8px; height: 8px; border-radius: 999px; background: currentColor; display: inline-block; }
+  .account-step:not(.active) .dot { opacity: 0.35; }
+  .account-sub-card {
+    border: 1px solid var(--warn); border-radius: 12px; padding: 12px; background: var(--warn-dim);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .account-sub-head { display: flex; align-items: center; gap: 8px; }
+  .account-sub-head h3 { margin: 0; font-size: 17px; line-height: 1.35; color: var(--text); font-weight: 600; }
+  .account-sub-card p { margin: 0; color: var(--text-body); font-size: 15px; line-height: 1.5; }
+  .account-sub-icon {
+    width: 20px; height: 20px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: var(--on-accent);
+  }
+  .sheet-wrap { position: absolute; inset: 0; z-index: 30; display: none; align-items: flex-end; background: var(--scrim); }
+  .sheet-wrap.show { display: flex; }
+  .sheet {
+    width: 100%; max-height: 82%; overflow-y: auto; overscroll-behavior: contain;
+    background: var(--sheet-bg); border-top: 1px solid var(--line-strong);
+    border-radius: 20px 20px 0 0; padding: 16px 16px 34px;
+    animation: sheet-up .2s ease-out;
+  }
+  @keyframes sheet-up { from { transform: translateY(14px); opacity: .7; } to { transform: none; opacity: 1; } }
+  .sheet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .sheet-head h2 { margin: 0; font-size: 20px; line-height: 1.35; font-weight: 600; color: var(--text); }
+  .account-sub-prompt p { margin: 0 0 8px; font-size: 15px; line-height: 1.5; color: var(--text-body); }
+  .account-sub-prompt .lock-error { margin-bottom: 8px; }
+  .home-indicator {
+    position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+    width: 126px; height: 4px; border-radius: 999px; background: var(--text); opacity: .36; z-index: 31; pointer-events: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sheet, .account-radio, .account-radio input[type="radio"]::after { animation: none; transition: none; }
+    .account-spinner { animation: none; }
+    .wizard-primary, .wizard-danger, .wizard-secondary { transition: none; }
+  }
+  /* Spec panel */
+  .spec-panel { display: flex; flex-direction: column; gap: 14px; }
+  .rule-card {
+    border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px;
+    background: color-mix(in srgb, var(--surface-2) 42%, transparent);
+  }
+  .rule-card h3 { margin: 0 0 8px; font-size: 14px; }
+  .rule-card p, .rule-card li { font-size: 12.5px; color: var(--text-body); }
+  .rule-card p { margin: 0 0 6px; }
+  .rule-card ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+  .rule-card code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px;
+  }
+  .rule-card.accent { border-color: var(--accent-border); background: var(--accent-dim); }
+  .rule-card.accent h3 { color: var(--accent-ink); }
+  .state-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+  .state-table th, .state-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--text-body); vertical-align: top; }
+  .state-table th { color: var(--text-muted); font-weight: 600; }
+  .state-table tr:last-child td { border-bottom: 0; }
+  .state-table code { font-size: 11px; }
+  .flow { display: grid; grid-template-columns: 1fr; gap: 7px; margin-top: 8px; }
+  .flow-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text-body); }
+  .flow-key {
+    min-width: 82px; flex: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px;
+    font-size: 11px; color: var(--text-muted); text-align: center; background: var(--surface-2);
+  }
+  .flow-row.hot .flow-key { border-color: var(--accent-border); color: var(--accent-ink); background: var(--accent-dim); }
+  footer { margin-top: 36px; font-size: 11px; color: var(--text-faint); }
+</style>
+</head>
+<body>
+<header>
+  <strong>Keel · 删除账号页分步骤分页重设计</strong>
+  <span class="meta"><span class="zh">高保真 · 2026-12-27 · 390×844 · 不含实现代码</span><span class="en">Hi-fi · 2026-12-27 · 390×844 · no implementation code</span></span>
+  <div class="toolbar">
+    <div class="group" role="group" aria-label="主题 / Theme">
+      <span><span class="zh">主题</span><span class="en">Theme</span></span>
+      <button type="button" data-set-theme="dark" aria-pressed="true"><span class="zh">深色</span><span class="en">Dark</span></button>
+      <button type="button" data-set-theme="light" aria-pressed="false"><span class="zh">浅色</span><span class="en">Light</span></button>
+    </div>
+    <div class="group" role="group" aria-label="语言 / Language">
+      <span><span class="zh">语言</span><span class="en">Lang</span></span>
+      <button type="button" data-set-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">四页分步：一页只做一件事，最后郑重确认</span><span class="en">Four pages, one task each, ending in a deliberate confirmation</span></h1>
+    <p><span class="zh">回应 0.3.71 真机反馈「信息罗列、一堆文字描述」：把单页编号 3 步改为四页向导——① 选择删除范围 → ② 输入密码 → ③ 确认删除后果 → ④ 最终确认。每页只有一个主任务和一句短提示；最终确认从底部 sheet 升级为独立第 4 页，危险色只出现在第 4 页主按钮。安全门禁、订阅提示、失败关闭与进度/错误期间返回拦截全部保留。点高保真内的按钮可走完整交互，上方标签可切换 14 个关键状态。</span><span class="en">Answering the 0.3.71 on-device feedback about “everything listed at once and too much text”: the single-page numbered flow becomes a four-page wizard — 1 choose scope, 2 enter password, 3 review consequences, 4 final confirmation. Each page has one task and at most one short hint; final confirmation moves from a bottom sheet to its own page 4, with the danger color appearing only on its primary button. All safety gates, the subscription prompt, fail-closed behavior and back interception during progress/error stay intact. The wizard inside the phone is fully interactive; the tabs above switch 14 key states.</span></p>
+    <div class="pills">
+      <span class="pill signal"><span class="zh">四页向导</span><span class="en">4-step wizard</span></span>
+      <span class="pill signal"><span class="zh">步骤 X / 4</span><span class="en">Step X of 4</span></span>
+      <span class="pill danger"><span class="zh">最终确认独立第 4 页</span><span class="en">Final confirmation on page 4</span></span>
+      <span class="pill"><span class="zh">订阅提示 sheet 保留</span><span class="en">Subscription prompt kept</span></span>
+      <span class="pill"><span class="zh">返回拦截不变</span><span class="en">Back interception unchanged</span></span>
+    </div>
+  </section>
+
+  <div class="state-tabs" role="tablist" aria-label="状态 / State" id="stateTabs">
+    <button type="button" role="tab" data-state="s1-online" aria-selected="true"><span class="zh">步骤 1 · 在线</span><span class="en">Step 1 · online</span></button>
+    <button type="button" role="tab" data-state="s1-offline" aria-selected="false"><span class="zh">步骤 1 · 离线选服务端</span><span class="en">Step 1 · offline + server</span></button>
+    <button type="button" role="tab" data-state="s2-empty" aria-selected="false"><span class="zh">步骤 2 · 空密码</span><span class="en">Step 2 · empty</span></button>
+    <button type="button" role="tab" data-state="s2-filled" aria-selected="false"><span class="zh">步骤 2 · 已输入</span><span class="en">Step 2 · filled</span></button>
+    <button type="button" role="tab" data-state="s2-error" aria-selected="false"><span class="zh">步骤 2 · 密码错误</span><span class="en">Step 2 · error</span></button>
+    <button type="button" role="tab" data-state="s3-local" aria-selected="false"><span class="zh">步骤 3 · 本机未勾选</span><span class="en">Step 3 · local</span></button>
+    <button type="button" role="tab" data-state="s3-server" aria-selected="false"><span class="zh">步骤 3 · 服务端未勾选</span><span class="en">Step 3 · server</span></button>
+    <button type="button" role="tab" data-state="prompt" aria-selected="false"><span class="zh">订阅提示</span><span class="en">Prompt</span></button>
+    <button type="button" role="tab" data-state="prompt-failed" aria-selected="false"><span class="zh">订阅提示 · 打开失败</span><span class="en">Prompt · open failed</span></button>
+    <button type="button" role="tab" data-state="prompt-unavailable" aria-selected="false"><span class="zh">订阅提示 · 设备不支持</span><span class="en">Prompt · unavailable</span></button>
+    <button type="button" role="tab" data-state="s4-server" aria-selected="false"><span class="zh">步骤 4 · 最终确认（服务端）</span><span class="en">Step 4 · server</span></button>
+    <button type="button" role="tab" data-state="s4-local" aria-selected="false"><span class="zh">步骤 4 · 最终确认（本机）</span><span class="en">Step 4 · local</span></button>
+    <button type="button" role="tab" data-state="progress-server" aria-selected="false"><span class="zh">进度 · 服务端</span><span class="en">Progress · server</span></button>
+    <button type="button" role="tab" data-state="progress-local" aria-selected="false"><span class="zh">进度 · 本机</span><span class="en">Progress · local</span></button>
+  </div>
+
+  <div class="layout">
+    <div class="phone-wrap">
+      <div class="mock-badge"><span class="zh">390×844 模拟屏 · 可交互高保真</span><span class="en">390×844 mock screen · interactive hi-fi</span></div>
+      <div class="phone">
+        <div class="screen" id="screen">
+          <div class="statusbar" aria-hidden="true">
+            <span>9:41</span><span class="island"></span>
+            <span class="status-right"><span class="bars"><i></i><i></i><i></i><i></i></span><span class="batt"><i></i></span></span>
+          </div>
+          <div class="settings-head">
+            <span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span>
+            <h1 data-i18n="deleteTitle">删除账号</h1>
+          </div>
+          <div class="content" id="content">
+            <div class="wizard" id="wizard">
+              <div class="wizard-progress">
+                <span class="wizard-progress-text" id="wizard-progress-text"></span>
+                <ol class="wizard-progress-bars" id="progressBars" aria-hidden="true"></ol>
+              </div>
+              <section class="wizard-page" aria-labelledby="wizard-title">
+                <h2 class="wizard-title" id="wizard-title" tabindex="-1" aria-describedby="wizard-progress-text"></h2>
+                <div class="wizard-body" id="pageBody"></div>
+                <div class="wizard-actions" id="wizardActions"></div>
+              </section>
+            </div>
+
+            <div class="account-progress" id="progressView" hidden>
+              <div class="progress-content">
+                <div class="progress-head">
+                  <span class="account-spinner" aria-hidden="true"></span>
+                  <h2 id="progressTitle"></h2>
+                </div>
+                <p class="hint" id="progressBody"></p>
+                <div class="account-steps" id="progressSteps">
+                  <div class="account-step active"><span class="dot" aria-hidden="true"></span><span data-i18n="progressServerTitle"></span></div>
+                  <div class="account-step"><span class="dot" aria-hidden="true"></span><span data-i18n="progressLocalTitle"></span></div>
+                </div>
+                <p class="hint" data-i18n="progressNote"></p>
+                <div class="account-sub-card">
+                  <div class="account-sub-head">
+                    <span class="account-sub-icon" aria-hidden="true">!</span>
+                    <h3 data-i18n="subWarningTitle"></h3>
+                  </div>
+                  <p data-i18n="progressSubscriptionNote"></p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sheet-wrap" id="promptBackdrop" role="dialog" aria-modal="true" aria-labelledby="promptTitle" hidden>
+            <div class="sheet account-sub-prompt">
+              <div class="sheet-head"><h2 id="promptTitle" data-i18n="cancelSubPromptTitle"></h2></div>
+              <p data-i18n="cancelSubPromptBody"></p>
+              <p class="lock-error" id="promptError" role="alert" hidden></p>
+              <div class="settings-actions">
+                <button class="primary" id="promptManage" type="button"></button>
+                <button class="secondary" id="promptLater" type="button" data-i18n="cancelSubPromptLater"></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="home-indicator" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="spec-panel">
+      <div class="rule-card accent">
+        <h3><span class="zh">这次解决的 3 件事</span><span class="en">What this fixes</span></h3>
+        <ul>
+          <li><span class="zh"><strong>信息不再罗列</strong>：范围、密码、后果确认、最终确认拆成四页，每页只放一个主任务；长流程说明和下阶段预告不再堆在同一屏。</span><span class="en"><strong>No more wall of content</strong>: scope, password, consequence review and final confirmation move to four pages, one primary task each; long process notes and previews are no longer stacked on one screen.</span></li>
+          <li><span class="zh"><strong>更郑重</strong>：第 3 页先列清删除后果并勾选；第 4 页独占危险色主按钮，默认焦点在标题、不落危险按钮；上一步/返回不删除。</span><span class="en"><strong>More deliberate</strong>: page 3 lists consequences and the acknowledgment; page 4 owns the only danger button, default focus sits on the title rather than the danger button, and Back never deletes.</span></li>
+          <li><span class="zh"><strong>操作简洁</strong>：固定主按钮「下一步」+ 次按钮「上一步」（第 1 页为「取消」）；每页最多一句条件提示，条件满足即消失，满足后不再显示「已满足」。</span><span class="en"><strong>Simpler flow</strong>: consistent Next + Back buttons (Cancel on page 1); at most one short hint per page that disappears once satisfied — no “ready” line.</span></li>
+        </ul>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">四页一览</span><span class="en">Four pages at a glance</span></h3>
+        <table class="state-table">
+          <thead><tr><th><span class="zh">页</span><span class="en">Page</span></th><th><span class="zh">标题</span><span class="en">Title</span></th><th><span class="zh">主按钮</span><span class="en">Primary</span></th><th><span class="zh">次按钮</span><span class="en">Secondary</span></th><th><span class="zh">进入下一页条件</span><span class="en">Next requires</span></th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td><span class="zh">选择删除范围</span><span class="en">Choose what to delete</span></td><td><code>next</code></td><td><code>cancel</code></td><td><span class="zh">在线，或离线时选本机</span><span class="en">Online, or local when offline</span></td></tr>
+            <tr><td>2</td><td><span class="zh">输入密码</span><span class="en">Enter password</span></td><td><code>next</code></td><td><code>previous</code></td><td><span class="zh"><code>password.trim()</code> 非空</span><span class="en"><code>password.trim()</code> non-empty</span></td></tr>
+            <tr><td>3</td><td><span class="zh">确认删除后果</span><span class="en">Review before deleting</span></td><td><code>next</code></td><td><code>previous</code></td><td><span class="zh"><code>understood</code>；服务端先弹订阅提示</span><span class="en"><code>understood</code>; server opens prompt first</span></td></tr>
+            <tr><td>4</td><td><span class="zh">确认删除本机数据？/ 确认删除账号？</span><span class="en">Delete local data? / Delete this account?</span></td><td><code>deleteLocal</code> / <code>deleteEverywhere</code></td><td><code>previous</code></td><td><span class="zh">点击危险按钮 → 既有 submit()</span><span class="en">Danger button → existing submit()</span></td></tr>
+          </tbody>
+        </table>
+        <p style="margin-top:8px"><span class="zh">第 1 页在线时范围已有默认值（仅本机），所以「下一步」始终可用；离线且选服务端时禁用并显示既有离线提示。</span><span class="en">On page 1 online, a default scope (local) is already selected so Next is always available; offline with server selected, Next is disabled with the existing offline note.</span></p>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">返回 / 取消行为</span><span class="en">Back / cancel behavior</span></h3>
+        <table class="state-table">
+          <thead><tr><th><span class="zh">位置</span><span class="en">Where</span></th><th><span class="zh">顶栏 / 系统返回</span><span class="en">Header / system back</span></th><th><span class="zh">页面按钮</span><span class="en">On-screen button</span></th></tr></thead>
+          <tbody>
+            <tr><td><span class="zh">第 1 页</span><span class="en">Page 1</span></td><td><span class="zh">交还父级，离开删除页</span><span class="en">To parent, leaves deletion page</span></td><td><span class="zh">「取消」= 同上</span><span class="en">Cancel = same</span></td></tr>
+            <tr><td><span class="zh">第 2 页</span><span class="en">Page 2</span></td><td><span class="zh">回第 1 页，密码保留</span><span class="en">Back to page 1, password kept</span></td><td><span class="zh">「上一步」= 同上</span><span class="en">Back = same</span></td></tr>
+            <tr><td><span class="zh">第 3 页</span><span class="en">Page 3</span></td><td><span class="zh">回第 2 页，勾选保留</span><span class="en">Back to page 2, checkbox kept</span></td><td><span class="zh">「上一步」= 同上</span><span class="en">Back = same</span></td></tr>
+            <tr><td><span class="zh">第 3 页 + 订阅提示</span><span class="en">Page 3 + prompt</span></td><td><span class="zh">关提示回第 3 页，焦点回主按钮</span><span class="en">Closes prompt to page 3, focus returns to primary</span></td><td><span class="zh">管理订阅成功 = 留第 3 页；「不去」= 第 4 页</span><span class="en">Manage succeeds = stay page 3; Not now = page 4</span></td></tr>
+            <tr><td><span class="zh">第 4 页</span><span class="en">Page 4</span></td><td><span class="zh">回第 3 页，不删除</span><span class="en">Back to page 3, no deletion</span></td><td><span class="zh">「上一步」= 同上</span><span class="en">Back = same</span></td></tr>
+            <tr><td><span class="zh">进度 / 错误 / 完成</span><span class="en">Progress / error / done</span></td><td><span class="zh">拦截（<code>return true</code>）</span><span class="en">Intercepted (<code>return true</code>)</span></td><td><span class="zh">沿用既有界面</span><span class="en">Existing UI</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">状态派生（只加视图状态）</span><span class="en">State derivation (view state only)</span></h3>
+        <ul>
+          <li><span class="zh">新增 <code>formStep</code>：<code>"scope" | "password" | "review"</code>；第 4 页复用既有 <code>confirming === true</code>；不改 <code>phase</code> 与 <code>accountDeletion.ts</code>。</span><span class="en">Adds <code>formStep</code>: <code>"scope" | "password" | "review"</code>; page 4 reuses existing <code>confirming === true</code>; <code>phase</code> and <code>accountDeletion.ts</code> untouched.</span></li>
+          <li><span class="zh">进入第 3 页门槛与订阅提示不变；<code>openConfirm()</code> 写入 <code>submittedServer</code> 快照，第 4 页标题/摘要/正文/按钮全读快照，无范围控件。</span><span class="en">The page-3 gate and subscription prompt stay; <code>openConfirm()</code> snapshots <code>submittedServer</code>; page 4 title, summary, body and button all read the snapshot with no scope controls.</span></li>
+          <li><span class="zh">提交失败回表单时补 <code>setFormStep("password")</code>：固定落第 2 页，密码清空、显示错误条，范围与勾选保留。</span><span class="en">On submit failure back to form, add <code>setFormStep("password")</code>: always lands on page 2 with the password cleared, error banner shown, scope and checkbox kept.</span></li>
+          <li><span class="zh">第 2 页密码框回车只前进到第 3 页，不再直接触发删除 / 订阅提示。</span><span class="en">Enter in the page-2 password field only advances to page 3; it no longer triggers delete or the subscription prompt.</span></li>
+          <li><span class="zh">范围真正变化时清空已勾选（<code>setUnderstood(false)</code>），需按新范围文案重新勾选；不清空密码、不弹提示。</span><span class="en">Changing scope clears the acknowledgment (<code>setUnderstood(false)</code>) so it must be re-checked under the new scope’s wording; the password stays and no prompt opens.</span></li>
+        </ul>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">安全门禁不变</span><span class="en">Safety gates unchanged</span></h3>
+        <ul>
+          <li><span class="zh"><strong>密码必填</strong>：第 2 页主按钮禁用 + 守卫；不可跳过第 2 页。</span><span class="en"><strong>Required password</strong>: page-2 primary disabled + guard; page 2 cannot be skipped.</span></li>
+          <li><span class="zh"><strong>确认勾选</strong>：第 3 页主按钮 <code>disabled={!understood || retrying}</code>；进入第 4 页前必经该守卫。</span><span class="en"><strong>Acknowledgment</strong>: page-3 primary <code>disabled={!understood || retrying}</code>; the guard is unavoidable before page 4.</span></li>
+          <li><span class="zh"><strong>最终确认</strong>：独立第 4 页（原确认 sheet 移除）；危险色仅第 4 页主按钮；默认焦点在页面标题；返回/上一步不删除。</span><span class="en"><strong>Final confirmation</strong>: dedicated page 4 (old confirm sheet removed); danger color only on page 4 primary; default focus on the page title; Back never deletes.</span></li>
+          <li><span class="zh"><strong>服务端订阅提示</strong>：第 3 页主按钮（服务端范围）仍先弹既有 sheet；「不去」才到第 4 页；管理订阅成功留在第 3 页；失败 / 离线 / 无 purchases 不降级。</span><span class="en"><strong>Server subscription prompt</strong>: page-3 primary (server scope) still opens the existing sheet first; only “Not now” reaches page 4; successful Manage stays on page 3; failure / offline / no purchases never downgrade.</span></li>
+          <li><span class="zh"><strong>范围不可偷换 / 失败关闭 / 返回拦截</strong>：<code>submittedServer</code> 快照贯穿页 4 与提交；全部失败路径与进度/错误/完成拦截原样保留。</span><span class="en"><strong>Scope snapshot / fail-closed / back interception</strong>: <code>submittedServer</code> governs page 4 and submit; every failure path and progress/error/done interception stays intact.</span></li>
+        </ul>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">焦点、滚动与视觉</span><span class="en">Focus, scroll and visuals</span></h3>
+        <ul>
+          <li><span class="zh">进入删除页（含首次挂载）与每次切页都滚动到页首并聚焦新页 H2（<code>aria-describedby</code> 关联进度文本，读屏读出「标题，步骤 X / 4」）；用上一次 <code>wizardStep</code> 比较兼容 StrictMode。第 4 页「上一步」回第 3 页同样聚焦标题；订阅提示关闭后焦点回第 3 页主按钮。</span><span class="en">Entering the deletion page (including first mount) and every page change scroll to top and focus the new H2 (with <code>aria-describedby</code> pointing at the progress text so “title, Step X of 4” is read); comparing the previous <code>wizardStep</code> keeps StrictMode safe. Back from page 4 focuses the page-3 title the same way; closing the prompt returns focus to the page-3 primary.</span></li>
+          <li><span class="zh">滚动复位查找最近可滚动祖先（不假定一定有 <code>.content</code>，兼容 KeelApp terms-stale 宿主）；找不到时退回 <code>scrollIntoView</code>，不抛错。</span><span class="en">Scroll reset finds the nearest scrollable ancestor (never assumes <code>.content</code>, compatible with the KeelApp terms-stale host); falls back to <code>scrollIntoView</code> without throwing.</span></li>
+          <li><span class="zh">进度：文本「步骤 X / 4」+ 4 段 4px 条（已到达 <code>--accent-ink</code>，未到达 <code>--line-strong</code>），进度条 <code>aria-hidden</code>，步数由文本承载。</span><span class="en">Progress: “Step X of 4” text + four 4px bars (reached <code>--accent-ink</code>, remaining <code>--line-strong</code>); bars are <code>aria-hidden</code>, the text carries the step count.</span></li>
+          <li><span class="zh">主按钮 52px / 危险按钮 52px / 次按钮 50px，圆角 14 与 TermsGate 一致；提示用 14px <code>--text-muted</code> + 16px 内联 SVG 图标；页面切换无动画，<code>prefers-reduced-motion</code> 下按钮无过渡。</span><span class="en">Primary 52px / danger 52px / secondary 50px, radius 14 matching TermsGate; hints use 14px <code>--text-muted</code> + 16px inline SVG; no page-change animation, button transitions off under <code>prefers-reduced-motion</code>.</span></li>
+        </ul>
+      </div>
+    </aside>
+  </div>
+
+  <footer><span class="zh">仅设计高保真：不包含实现代码，不修改主树。实际实现使用应用既有 token（浅色页底为 #FFFFFF），按钮圆角与 TermsGate 一致（14px），订阅提示与进度页沿用既有样式。配套规格 docs/design/account-deletion-steps-20261227.md 与文案表 docs/design/account-deletion-steps-copy-20261227.md。</span><span class="en">Design hi-fi only: no implementation code, no main-tree changes. Production uses existing app tokens (light page background #FFFFFF), button radius 14px matching TermsGate, and existing styles for the subscription prompt and progress screen. See docs/design/account-deletion-steps-20261227.md and docs/design/account-deletion-steps-copy-20261227.md.</span></footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var I18N = {
+    zh: {
+      deleteTitle: "删除账号",
+      stepScope: "选择删除范围",
+      stepVerify: "输入密码",
+      stepReview: "确认删除后果",
+      confirmTitle: "确认删除账号？",
+      confirmTitleLocal: "确认删除本机数据？",
+      stepProgress: function (current, total) { return "步骤 " + current + " / " + total; },
+      next: "下一步",
+      previous: "上一步",
+      cancel: "取消",
+      required: "必填",
+      passwordLabel: "密码",
+      passwordPlaceholder: "密码",
+      passwordHint: "输入密码后可继续。",
+      needAgree: "勾选「我明白」后可继续。",
+      showPassword: "显示密码",
+      hidePassword: "隐藏密码",
+      errorInvalid: "此密码无法使用。",
+      retryHint: "重新输入密码后再试。",
+      choiceLegend: "删除范围",
+      choiceLocal: "仅删除本机数据",
+      choiceLocalNote: "保留服务端账号与会员",
+      choiceServer: "同时删除服务端账号",
+      choiceServerNote: "含会员与订阅绑定；删除前会提示管理订阅",
+      offlineNote: "当前离线，仅可删除本机数据。",
+      offlineServerChoiceNote: "当前离线，联网后才能删除服务端账号。",
+      consequences: [
+        "本机密钥、钱包、聊天与本地数据将被删除。",
+        "此操作不可恢复，只能通过助记词重新导入。"
+      ],
+      consequenceServer: [
+        "服务端账号、会员与订阅绑定将被删除。",
+        "本机密钥、钱包、聊天与本地数据也将被删除，且不可恢复。"
+      ],
+      consequenceSubscription: "删除不会取消商店自动续订；如需取消，请到 App Store / Google Play 操作。",
+      understandLocal: "我明白本机数据删除后不可恢复，且不会取消自动续订。",
+      understandServer: "我明白服务端账号删除后不可恢复，且不会取消自动续订。",
+      deleteLocal: "删除本机数据",
+      deleteEverywhere: "删除账号",
+      confirmBodyLocal: "本机数据将立即删除且不可恢复；服务端账号与会员保留。",
+      confirmBodyServer: "服务端账号、会员与订阅绑定将被删除，且无法恢复。确认后会立即开始删除，期间不可返回。",
+      cancelSubPromptTitle: "要管理订阅吗？",
+      cancelSubPromptBody: "删除账号不会取消自动续订。你可以先前往系统订阅管理取消。",
+      cancelSubPromptNow: "管理订阅",
+      cancelSubPromptLater: "不去",
+      cancelSubPromptOpenFailed: "无法打开订阅管理，请在系统设置中取消。",
+      cancelSubPromptRetry: "重试",
+      cancelSubPromptUnavailable: "此设备无法打开订阅管理，请在系统设置中取消。",
+      progressServerTitle: "服务器数据正在删除…",
+      progressServerBody: "正在等待服务器确认删除完成。请保持应用打开并停留在本页面；删除期间不能返回、重新登录、恢复购买或再次订阅。",
+      progressLocalTitle: "本地数据正在擦除…",
+      progressLocalOnlyTitle: "正在仅删除本机数据…",
+      progressLocalOnlyBody: "正在擦除本机上的本地数据，本次仅在本机删除、不涉及服务器数据；服务端账号与会员保留，删除不会取消自动续订。",
+      progressNote: "请保持应用打开并停留在进度页。删除期间不能返回、重新登录、恢复购买或再次订阅。未取消的自动续订仍会扣费，请到商店取消。",
+      progressSubscriptionNote: "未取消的自动续订仍会继续扣费，请在商店中取消。",
+      subWarningTitle: "删除不会取消自动续订"
+    },
+    en: {
+      deleteTitle: "Delete account",
+      stepScope: "Choose what to delete",
+      stepVerify: "Enter password",
+      stepReview: "Review before deleting",
+      confirmTitle: "Delete this account?",
+      confirmTitleLocal: "Delete local data?",
+      stepProgress: function (current, total) { return "Step " + current + " of " + total; },
+      next: "Next",
+      previous: "Back",
+      cancel: "Cancel",
+      required: "Required",
+      passwordLabel: "Password",
+      passwordPlaceholder: "Password",
+      passwordHint: "Enter your password to continue.",
+      needAgree: "Check “I understand” to continue.",
+      showPassword: "Show password",
+      hidePassword: "Hide password",
+      errorInvalid: "That password can’t be used here.",
+      retryHint: "Enter your password and try again.",
+      choiceLegend: "What to delete",
+      choiceLocal: "Delete from this device only",
+      choiceLocalNote: "Keeps your server account and membership",
+      choiceServer: "Also delete my server account",
+      choiceServerNote: "Includes membership and subscription binding; prompts to manage subscription first",
+      offlineNote: "Offline — only local deletion is available.",
+      offlineServerChoiceNote: "Offline — reconnect to delete the server account.",
+      consequences: [
+        "Keys, wallet, chats and local data on this device will be deleted.",
+        "This can’t be undone. The only way back is importing your recovery phrase."
+      ],
+      consequenceServer: [
+        "The server account, membership and subscription binding will be deleted.",
+        "Keys, wallet, chats and local data on this device will also be deleted and can’t be restored."
+      ],
+      consequenceSubscription: "Deleting won’t cancel store auto-renewal; cancel it in the App Store or Google Play.",
+      understandLocal: "I understand local data can’t be restored and auto-renewal isn’t cancelled.",
+      understandServer: "I understand server account deletion can’t be undone and doesn’t cancel auto-renewal.",
+      deleteLocal: "Delete local data",
+      deleteEverywhere: "Delete account",
+      confirmBodyLocal: "Local data will be erased now and can’t be restored. The server account and membership stay.",
+      confirmBodyServer: "The server account, membership and subscription binding will be permanently deleted. Deletion starts immediately and you can’t go back.",
+      cancelSubPromptTitle: "Manage your subscription first?",
+      cancelSubPromptBody: "Deleting your account won’t cancel auto-renewal. You can manage or cancel it in the system subscription settings first.",
+      cancelSubPromptNow: "Manage subscription",
+      cancelSubPromptLater: "Not now",
+      cancelSubPromptOpenFailed: "Couldn’t open subscription settings. Cancel in your system settings.",
+      cancelSubPromptRetry: "Try again",
+      cancelSubPromptUnavailable: "Subscription settings can’t be opened on this device. Cancel in your system settings.",
+      progressServerTitle: "Deleting server data…",
+      progressServerBody: "Waiting for the server to confirm deletion. Keep the app open on this screen; you can’t go back, sign in, restore purchases or subscribe again while deletion is in progress.",
+      progressLocalTitle: "Erasing local data…",
+      progressLocalOnlyTitle: "Deleting from this device only…",
+      progressLocalOnlyBody: "Erasing local data on this device now. This deletion is local-only and doesn’t touch server data: the server account and membership stay, and auto-renewal isn’t cancelled.",
+      progressNote: "Keep the app open on this screen until deletion finishes. You can’t go back, sign in, restore purchases or subscribe again while deletion is in progress. Any uncancelled auto-renewal keeps charging; cancel it in the store.",
+      progressSubscriptionNote: "Any uncancelled auto-renewal keeps charging; cancel it in the store.",
+      subWarningTitle: "Deleting won’t cancel auto-renewal"
+    }
+  };
+
+  var EYE = '<path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zm0 12.5c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/>';
+  var EYE_OFF = '<path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/>';
+  var ICON_INFO = '<span class="wizard-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 10.5v5"/><path d="M12 7.6h.01"/></svg></span>';
+  var ICON_ALERT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3.8L2.8 19.2h18.4L12 3.8z"/><path d="M12 9.5v4.2"/><path d="M12 16.8h.01"/></svg>';
+
+  var root = document.documentElement;
+  var content = document.getElementById("content");
+  var wizard = document.getElementById("wizard");
+  var progressView = document.getElementById("progressView");
+  var pageBody = document.getElementById("pageBody");
+  var wizardActions = document.getElementById("wizardActions");
+  var wizardTitle = document.getElementById("wizard-title");
+  var promptBackdrop = document.getElementById("promptBackdrop");
+  var promptError = document.getElementById("promptError");
+  var promptManage = document.getElementById("promptManage");
+  var promptLater = document.getElementById("promptLater");
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll("#stateTabs button"));
+  var DEMO_PASSWORD = "keel-demo-pass";
+
+  var BASE_STATE = {
+    step: 1,
+    scope: "local",
+    password: "",
+    understood: false,
+    online: true,
+    submittedServer: false,
+    promptOpen: false,
+    promptMode: "normal",
+    formError: false,
+    view: "wizard",
+    showPassword: false
+  };
+
+  var PRESETS = {
+    "s1-online": { step: 1, scope: "local", online: true },
+    "s1-offline": { step: 1, scope: "server", online: false },
+    "s2-empty": { step: 2, scope: "server", password: "", formError: false },
+    "s2-filled": { step: 2, scope: "server", password: DEMO_PASSWORD },
+    "s2-error": { step: 2, scope: "server", password: "", formError: true },
+    "s3-local": { step: 3, scope: "local", password: DEMO_PASSWORD, understood: false },
+    "s3-server": { step: 3, scope: "server", password: DEMO_PASSWORD, understood: false },
+    "prompt": { step: 3, scope: "server", password: DEMO_PASSWORD, understood: true, promptOpen: true, promptMode: "normal" },
+    "prompt-failed": { step: 3, scope: "server", password: DEMO_PASSWORD, understood: true, promptOpen: true, promptMode: "failed" },
+    "prompt-unavailable": { step: 3, scope: "server", password: DEMO_PASSWORD, understood: true, promptOpen: true, promptMode: "unavailable" },
+    "s4-server": { step: 4, scope: "server", password: DEMO_PASSWORD, understood: true, submittedServer: true },
+    "s4-local": { step: 4, scope: "local", password: DEMO_PASSWORD, understood: true, submittedServer: false },
+    "progress-server": { view: "progress", step: 4, scope: "server", password: DEMO_PASSWORD, understood: true, submittedServer: true },
+    "progress-local": { view: "progress", step: 4, scope: "local", password: DEMO_PASSWORD, understood: true, submittedServer: false }
+  };
+
+  var state = {};
+  function resetState(overrides) {
+    state = {};
+    Object.keys(BASE_STATE).forEach(function (k) { state[k] = BASE_STATE[k]; });
+    Object.keys(overrides || {}).forEach(function (k) { state[k] = overrides[k]; });
+  }
+
+  function lang() { return root.dataset.lang || "zh"; }
+  function t(key) { return (I18N[lang()] && I18N[lang()][key]) || key; }
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch];
+    });
+  }
+
+  function applyStaticI18n() {
+    root.lang = lang() === "zh" ? "zh-Hans" : "en";
+    var nodes = document.querySelectorAll("[data-i18n]");
+    for (var i = 0; i < nodes.length; i++) {
+      var key = nodes[i].getAttribute("data-i18n");
+      nodes[i].textContent = t(key);
+    }
+  }
+
+  function renderProgress() {
+    var server = state.submittedServer;
+    document.getElementById("progressTitle").textContent = t(server ? "progressServerTitle" : "progressLocalOnlyTitle");
+    document.getElementById("progressBody").textContent = t(server ? "progressServerBody" : "progressLocalOnlyBody");
+    document.getElementById("progressSteps").hidden = !server;
+  }
+
+  function renderPrompt() {
+    promptBackdrop.hidden = !state.promptOpen;
+    promptBackdrop.classList.toggle("show", !!state.promptOpen);
+    if (!state.promptOpen) {
+      promptError.hidden = true;
+      promptError.textContent = "";
+      return;
+    }
+    if (state.promptMode === "failed") {
+      promptError.textContent = t("cancelSubPromptOpenFailed");
+      promptError.hidden = false;
+    } else if (state.promptMode === "unavailable") {
+      promptError.textContent = t("cancelSubPromptUnavailable");
+      promptError.hidden = false;
+    } else {
+      promptError.hidden = true;
+      promptError.textContent = "";
+    }
+    promptManage.disabled = state.promptMode === "unavailable";
+    promptManage.textContent = state.promptMode === "failed" ? t("cancelSubPromptRetry") : t("cancelSubPromptNow");
+  }
+
+  function renderWizard() {
+    var step = state.step;
+    document.getElementById("wizard-progress-text").textContent = t("stepProgress")(step, 4);
+    var bars = "";
+    for (var i = 1; i <= 4; i++) {
+      bars += '<li class="' + (i <= step ? "on" : "") + '"></li>';
+    }
+    document.getElementById("progressBars").innerHTML = bars;
+
+    if (step === 4) {
+      wizardTitle.textContent = state.submittedServer ? t("confirmTitle") : t("confirmTitleLocal");
+    } else if (step === 1) {
+      wizardTitle.textContent = t("stepScope");
+    } else if (step === 2) {
+      wizardTitle.textContent = t("stepVerify");
+    } else {
+      wizardTitle.textContent = t("stepReview");
+    }
+
+    if (step === 1) {
+      var topNote = !state.online
+        ? '<p class="wizard-note" id="offline-note" role="status">' + ICON_INFO + "<span>" + esc(t("offlineNote")) + "</span></p>"
+        : "";
+      var cards = '<fieldset class="account-choice">' +
+        '<legend class="sr-only">' + esc(t("choiceLegend")) + "</legend>" +
+        '<label class="account-radio' + (state.scope === "local" ? " selected" : "") + '">' +
+        '<input type="radio" name="wizard-scope" value="local"' + (state.scope === "local" ? " checked" : "") + " />" +
+        '<span class="account-radio-copy"><span class="account-radio-title">' + esc(t("choiceLocal")) + '</span><span class="hint">' + esc(t("choiceLocalNote")) + "</span></span></label>" +
+        '<label class="account-radio' + (state.scope === "server" ? " selected" : "") + '">' +
+        '<input type="radio" name="wizard-scope" value="server"' + (state.scope === "server" ? " checked" : "") + " />" +
+        '<span class="account-radio-copy"><span class="account-radio-title">' + esc(t("choiceServer")) + '</span><span class="hint">' + esc(t("choiceServerNote")) + "</span></span></label>" +
+        "</fieldset>";
+      var serverNote = !state.online && state.scope === "server"
+        ? '<p class="wizard-note" id="offline-server-note" role="status">' + ICON_INFO + "<span>" + esc(t("offlineServerChoiceNote")) + "</span></p>"
+        : "";
+      pageBody.innerHTML = topNote + cards + serverNote;
+      var disableNext = !state.online && state.scope === "server";
+      wizardActions.innerHTML =
+        '<button class="wizard-primary" type="button" data-action="next"' + (disableNext ? ' disabled aria-describedby="offline-server-note"' : "") + ">" + esc(t("next")) + "</button>" +
+        '<button class="wizard-secondary" type="button" data-action="cancel">' + esc(t("cancel")) + "</button>";
+      return;
+    }
+
+    if (step === 2) {
+      var hasPassword = !!state.password.trim();
+      var hintHidden = hasPassword || state.formError;
+      var describedBy = state.formError ? "wizard-password-error" : (hasPassword ? "" : "wizard-password-hint");
+      pageBody.innerHTML =
+        '<div class="wizard-field">' +
+        '<div class="account-field-label"><label for="wizard-password">' + esc(t("passwordLabel")) + '</label><span class="account-required">' + esc(t("required")) + "</span></div>" +
+        '<div class="password-input">' +
+        '<input id="wizard-password" type="' + (state.showPassword ? "text" : "password") + '" value="' + esc(state.password) + '" placeholder="' + esc(t("passwordPlaceholder")) + '" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-required="true"' + (describedBy ? ' aria-describedby="' + describedBy + '"' : "") + " />" +
+        '<button type="button" class="password-input-toggle" id="wizard-eye" data-action="toggle-pw" aria-label="' + esc(state.showPassword ? t("hidePassword") : t("showPassword")) + '" aria-pressed="' + (state.showPassword ? "true" : "false") + '"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + (state.showPassword ? EYE_OFF : EYE) + "</svg></button>" +
+        "</div>" +
+        '<p class="wizard-requirement" id="wizard-password-hint" role="status" aria-live="polite" aria-atomic="true"' + (hintHidden ? " hidden" : "") + ">" + ICON_INFO + "<span>" + esc(t("passwordHint")) + "</span></p>" +
+        '<p class="wizard-error" id="wizard-password-error" role="alert"' + (state.formError ? "" : " hidden") + ">" + ICON_ALERT + "<span>" + esc(t("errorInvalid")) + " " + esc(t("retryHint")) + "</span></p>" +
+        "</div>";
+      wizardActions.innerHTML =
+        '<button class="wizard-primary" type="button" data-action="next"' + (hasPassword ? "" : ' disabled aria-describedby="' + (state.formError ? "wizard-password-error" : "wizard-password-hint") + '"') + ">" + esc(t("next")) + "</button>" +
+        '<button class="wizard-secondary" type="button" data-action="back">' + esc(t("previous")) + "</button>";
+      return;
+    }
+
+    if (step === 3) {
+      var server = state.scope === "server";
+      var items = (server ? t("consequenceServer") : t("consequences")).concat([t("consequenceSubscription")]);
+      var list = items.map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("");
+      pageBody.innerHTML =
+        '<div class="wizard-scope"><span class="wizard-scope-label">' + esc(t("choiceLegend")) + '</span><span class="wizard-scope-value">' + esc(server ? t("choiceServer") : t("choiceLocal")) + "</span></div>" +
+        '<ul class="wizard-consequences">' + list + "</ul>" +
+        '<label class="account-understand' + (state.understood ? " checked" : "") + '" id="understand-card">' +
+        '<input type="checkbox" id="wizard-understand" aria-required="true"' + (state.understood ? "" : ' aria-describedby="wizard-review-hint"') + (state.understood ? " checked" : "") + " />" +
+        "<span>" + esc(t(server ? "understandServer" : "understandLocal")) + "</span></label>" +
+        '<p class="wizard-requirement" id="wizard-review-hint" role="status" aria-live="polite" aria-atomic="true"' + (state.understood ? " hidden" : "") + ">" + ICON_INFO + "<span>" + esc(t("needAgree")) + "</span></p>";
+      wizardActions.innerHTML =
+        '<button class="wizard-primary" type="button" data-action="next"' + (state.understood ? "" : ' disabled aria-describedby="wizard-review-hint"') + ">" + esc(t("next")) + "</button>" +
+        '<button class="wizard-secondary" type="button" data-action="back">' + esc(t("previous")) + "</button>";
+      return;
+    }
+
+    var submitted = state.submittedServer;
+    pageBody.innerHTML =
+      '<div class="wizard-scope"><span class="wizard-scope-label">' + esc(t("choiceLegend")) + '</span><span class="wizard-scope-value">' + esc(submitted ? t("choiceServer") : t("choiceLocal")) + "</span></div>" +
+      '<p class="wizard-confirm-body">' + esc(t(submitted ? "confirmBodyServer" : "confirmBodyLocal")) + "</p>";
+    wizardActions.innerHTML =
+      '<button class="wizard-danger" type="button" data-action="delete">' + esc(t(submitted ? "deleteEverywhere" : "deleteLocal")) + "</button>" +
+      '<button class="wizard-secondary" type="button" data-action="back">' + esc(t("previous")) + "</button>";
+  }
+
+  function render(opts) {
+    opts = opts || {};
+    applyStaticI18n();
+    if (state.view === "progress") {
+      wizard.hidden = true;
+      progressView.hidden = false;
+      renderProgress();
+    } else {
+      progressView.hidden = true;
+      wizard.hidden = false;
+      renderWizard();
+    }
+    renderPrompt();
+    if (opts.scroll !== false) {
+      content.scrollTop = 0;
+    }
+    if (opts.focusTitle && state.view === "wizard") {
+      wizardTitle.focus({ preventScroll: true });
+    }
+  }
+
+  function syncStep2() {
+    var input = document.getElementById("wizard-password");
+    if (!input) return;
+    state.password = input.value;
+    if (state.formError && state.password.trim()) state.formError = false;
+    var empty = !state.password.trim();
+    var hint = document.getElementById("wizard-password-hint");
+    var error = document.getElementById("wizard-password-error");
+    if (hint) hint.hidden = !(empty && !state.formError);
+    if (error) error.hidden = !state.formError;
+    var next = wizardActions.querySelector('[data-action="next"]');
+    if (next) {
+      next.disabled = empty;
+      if (empty) {
+        next.setAttribute("aria-describedby", state.formError ? "wizard-password-error" : "wizard-password-hint");
+      } else {
+        next.removeAttribute("aria-describedby");
+      }
+    }
+    if (state.formError) {
+      input.setAttribute("aria-describedby", "wizard-password-error");
+    } else if (empty) {
+      input.setAttribute("aria-describedby", "wizard-password-hint");
+    } else {
+      input.removeAttribute("aria-describedby");
+    }
+  }
+
+  function syncStep3() {
+    var box = document.getElementById("wizard-understand");
+    if (!box) return;
+    state.understood = box.checked;
+    var card = document.getElementById("understand-card");
+    if (card) card.classList.toggle("checked", state.understood);
+    var hint = document.getElementById("wizard-review-hint");
+    if (hint) hint.hidden = state.understood;
+    if (state.understood) box.removeAttribute("aria-describedby");
+    else box.setAttribute("aria-describedby", "wizard-review-hint");
+    var next = wizardActions.querySelector('[data-action="next"]');
+    if (next) {
+      next.disabled = !state.understood;
+      if (state.understood) next.removeAttribute("aria-describedby");
+      else next.setAttribute("aria-describedby", "wizard-review-hint");
+    }
+  }
+
+  function togglePassword() {
+    state.showPassword = !state.showPassword;
+    var input = document.getElementById("wizard-password");
+    if (!input) return;
+    input.type = state.showPassword ? "text" : "password";
+    var eye = document.getElementById("wizard-eye");
+    if (!eye) return;
+    eye.setAttribute("aria-pressed", state.showPassword ? "true" : "false");
+    eye.setAttribute("aria-label", state.showPassword ? t("hidePassword") : t("showPassword"));
+    eye.querySelector("svg").innerHTML = state.showPassword ? EYE_OFF : EYE;
+  }
+
+  function goStep(step) {
+    state.step = step;
+    render({ focusTitle: true });
+  }
+
+  function openStep4(server) {
+    state.promptOpen = false;
+    state.promptMode = "normal";
+    state.submittedServer = server;
+    state.step = 4;
+    render({ focusTitle: true });
+  }
+
+  function openPrompt() {
+    state.promptOpen = true;
+    state.promptMode = "normal";
+    render({ scroll: false });
+    if (!promptManage.disabled) promptManage.focus();
+    else promptLater.focus();
+  }
+
+  function closePrompt(focusPrimary) {
+    state.promptOpen = false;
+    state.promptMode = "normal";
+    renderPrompt();
+    if (focusPrimary) {
+      var next = wizardActions.querySelector('[data-action="next"]');
+      if (next) next.focus();
+    }
+  }
+
+  function changeScope(scope) {
+    if (scope !== state.scope) state.understood = false;
+    state.scope = scope;
+    render({ scroll: false });
+    var radio = pageBody.querySelector('input[name="wizard-scope"][value="' + scope + '"]');
+    if (radio) radio.focus({ preventScroll: true });
+  }
+
+  function handleAction(action) {
+    if (action === "next") {
+      if (state.step === 1) {
+        if (!state.online && state.scope === "server") return;
+        state.formError = false;
+        goStep(2);
+      } else if (state.step === 2) {
+        if (!state.password.trim()) return;
+        state.formError = false;
+        goStep(3);
+      } else if (state.step === 3) {
+        if (!state.understood) return;
+        if (state.scope === "server") openPrompt();
+        else openStep4(false);
+      }
+      return;
+    }
+    if (action === "back") {
+      if (state.step === 2) {
+        state.formError = false;
+        goStep(1);
+      } else if (state.step === 3) {
+        goStep(2);
+      } else if (state.step === 4) {
+        goStep(3);
+      }
+      return;
+    }
+    if (action === "cancel") {
+      return;
+    }
+    if (action === "toggle-pw") {
+      togglePassword();
+      return;
+    }
+    if (action === "delete") {
+      state.view = "progress";
+      render();
+    }
+  }
+
+  pageBody.addEventListener("change", function (event) {
+    var target = event.target;
+    if (target && target.name === "wizard-scope") {
+      changeScope(target.value);
+    } else if (target && target.id === "wizard-understand") {
+      syncStep3();
+    }
+  });
+
+  pageBody.addEventListener("input", function (event) {
+    if (event.target && event.target.id === "wizard-password") syncStep2();
+  });
+
+  pageBody.addEventListener("keydown", function (event) {
+    if (event.target && event.target.id === "wizard-password" && event.key === "Enter") {
+      event.preventDefault();
+      if (state.step === 2 && state.password.trim()) goStep(3);
+    }
+  });
+
+  wizard.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-action]");
+    if (!btn) return;
+    handleAction(btn.getAttribute("data-action"));
+  });
+
+  promptManage.addEventListener("click", function () {
+    if (state.promptMode === "unavailable") return;
+    state.promptMode = "failed";
+    renderPrompt();
+    promptManage.focus();
+  });
+
+  promptLater.addEventListener("click", function () {
+    openStep4(true);
+  });
+
+  promptBackdrop.addEventListener("click", function (event) {
+    if (event.target === promptBackdrop) closePrompt(true);
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && state.promptOpen) {
+      closePrompt(true);
+    }
+  });
+
+  function selectTab(id) {
+    tabButtons.forEach(function (btn) {
+      btn.setAttribute("aria-selected", btn.getAttribute("data-state") === id ? "true" : "false");
+    });
+  }
+
+  tabButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = btn.getAttribute("data-state");
+      resetState(PRESETS[id] || {});
+      selectTab(id);
+      render();
+    });
+  });
+
+  var themeButtons = Array.prototype.slice.call(document.querySelectorAll("[data-set-theme]"));
+  themeButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      root.dataset.theme = btn.getAttribute("data-set-theme");
+      themeButtons.forEach(function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
+      render({ scroll: false });
+    });
+  });
+
+  var langButtons = Array.prototype.slice.call(document.querySelectorAll("[data-set-lang]"));
+  langButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      root.dataset.lang = btn.getAttribute("data-set-lang");
+      langButtons.forEach(function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
+      render({ scroll: false });
+    });
+  });
+
+  resetState(PRESETS["s1-online"]);
+  selectTab("s1-online");
+  render({ focusTitle: true, scroll: false });
+})();
+</script>
+</body>
+</html>
