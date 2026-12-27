@@ -1,0 +1,1000 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel · 删除账号页流程重设计高保真（2026-12-27）</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0B1220;
+    --surface: rgba(233, 244, 242, 0.055);
+    --surface-2: rgba(233, 244, 242, 0.095);
+    --sheet-bg: #0B1220;
+    --input-bg: rgba(233, 244, 242, 0.055);
+    --line: rgba(233, 244, 242, 0.13);
+    --line-strong: rgba(233, 244, 242, 0.24);
+    --text: #E9F4F2;
+    --text-body: rgba(233, 244, 242, 0.84);
+    --text-muted: rgba(233, 244, 242, 0.58);
+    --text-faint: rgba(233, 244, 242, 0.4);
+    --accent: #5EEAD4;
+    --accent-ink: #5EEAD4;
+    --on-accent: #0B1220;
+    --accent-dim: rgba(94, 234, 212, 0.14);
+    --accent-border: rgba(94, 234, 212, 0.28);
+    --danger: #F87171;
+    --on-danger: #0B1220;
+    --danger-ink: #F87171;
+    --danger-bg: rgba(248, 113, 113, 0.12);
+    --danger-border: rgba(248, 113, 113, 0.35);
+    --warn: #E8B86D;
+    --warn-ink: #E8B86D;
+    --warn-dim: rgba(232, 184, 109, 0.14);
+    --focus-ring: #5EEAD4;
+    --scrim: rgba(11, 18, 32, 0.68);
+    --shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+  }
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg: #FFFFFF;
+    --surface: #FFFFFF;
+    --surface-2: #E9F1EF;
+    --sheet-bg: #FFFFFF;
+    --input-bg: #EDEEEF;
+    --line: rgba(11, 18, 32, 0.12);
+    --line-strong: rgba(11, 18, 32, 0.24);
+    --text: #0B1220;
+    --text-body: #1F2A33;
+    --text-muted: #52616B;
+    --text-faint: #5F6E78;
+    --accent: #5EEAD4;
+    --accent-ink: #0B6E66;
+    --on-accent: #0B1220;
+    --accent-dim: #E3F3F0;
+    --accent-border: rgba(11, 110, 102, 0.35);
+    --danger: #B42318;
+    --on-danger: #FFFFFF;
+    --danger-ink: #B42318;
+    --danger-bg: #FDECEA;
+    --danger-border: rgba(180, 35, 24, 0.35);
+    --warn: #E8B86D;
+    --warn-ink: #8A5A0B;
+    --warn-dim: #F7EBD6;
+    --focus-ring: #0B6E66;
+    --scrim: rgba(11, 18, 32, 0.42);
+    --shadow: 0 20px 60px rgba(11, 18, 32, 0.16);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  [hidden] { display: none !important; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
+    line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  html[data-lang="zh"] .en { display: none; }
+  html[data-lang="en"] .zh { display: none; }
+  header {
+    position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 12px 24px; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px);
+  }
+  header strong { font-size: 14px; }
+  header .meta { font-size: 12px; color: var(--text-muted); margin-right: auto; }
+  .group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
+  .group button, .state-tabs button {
+    border: 1px solid var(--line); background: transparent; color: var(--text-body);
+    border-radius: 999px; padding: 6px 11px; font: inherit; font-size: 12px; cursor: pointer; min-height: 34px;
+  }
+  .group button[aria-pressed="true"], .state-tabs button[aria-selected="true"] {
+    border-color: var(--accent-ink); color: var(--accent-ink); background: var(--accent-dim); font-weight: 650;
+  }
+  .toolbar { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 64px; }
+  .hero h1 { margin: 0 0 10px; font-size: 30px; line-height: 1.22; letter-spacing: -0.01em; }
+  .hero p { margin: 0; max-width: 920px; color: var(--text-body); font-size: 14px; }
+  .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .pill { border: 1px solid var(--line); border-radius: 999px; padding: 5px 11px; font-size: 11px; color: var(--text-muted); }
+  .pill.signal { border-color: var(--accent-border); color: var(--accent-ink); background: var(--accent-dim); }
+  .pill.danger { border-color: var(--danger-border); color: var(--danger-ink); background: var(--danger-bg); }
+  .state-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0; }
+  .layout { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 30px; align-items: start; }
+  @media (max-width: 920px) { .layout { grid-template-columns: 1fr; } }
+  .phone-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .mock-badge { font-size: 11px; color: var(--text-muted); border: 1px dashed var(--line-strong); border-radius: 999px; padding: 4px 10px; }
+  .phone {
+    width: 392px; max-width: 100%; border-radius: 46px; padding: 9px;
+    background: var(--surface-2); border: 1px solid var(--line); box-shadow: var(--shadow);
+  }
+  .screen {
+    width: 100%; height: 844px; background: var(--bg); border-radius: 37px; overflow: hidden;
+    position: relative; display: flex; flex-direction: column;
+  }
+  .statusbar { height: 44px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 12px; font-weight: 650; }
+  .statusbar .island { width: 92px; height: 24px; background: #05070d; border-radius: 999px; }
+  html[data-theme="light"] .statusbar .island { background: #0B1220; }
+  .status-right { display: flex; align-items: center; gap: 6px; color: var(--text-muted); }
+  .status-right .bars { display: flex; align-items: flex-end; gap: 2px; height: 10px; }
+  .status-right .bars i { display: block; width: 2.5px; background: currentColor; border-radius: 1px; }
+  .status-right .bars i:nth-child(1) { height: 4px; } .status-right .bars i:nth-child(2) { height: 6px; }
+  .status-right .bars i:nth-child(3) { height: 8px; } .status-right .bars i:nth-child(4) { height: 10px; }
+  .status-right .batt { width: 20px; height: 10px; border: 1px solid currentColor; border-radius: 3px; padding: 1px; }
+  .status-right .batt i { display: block; width: 70%; height: 100%; background: currentColor; border-radius: 1px; }
+  .settings-head {
+    position: relative; flex: none; display: flex; align-items: center; min-height: 56px;
+    padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--bg);
+  }
+  .back { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; color: var(--text-body); }
+  .back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .settings-head h1 {
+    position: absolute; left: 50%; transform: translateX(-50%); margin: 0;
+    max-width: calc(100% - 112px); font-size: 20px; line-height: 1.2; font-weight: 600;
+    text-align: center; white-space: nowrap; pointer-events: none;
+  }
+  .content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 16px 28px; }
+  .content::-webkit-scrollbar { width: 0; }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  .consequences {
+    margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px;
+    color: var(--text-muted); font-size: 17px; line-height: 1.45;
+  }
+  .hint { font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+  .offline-note { margin: 12px 0 0; }
+  .account-flow-step { display: flex; flex-direction: column; gap: 12px; margin-top: 20px; }
+  .account-step-heading {
+    margin: 0; display: flex; align-items: center; gap: 10px;
+    font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--text);
+  }
+  .account-step-num {
+    flex: none; width: 24px; height: 24px; border-radius: 999px; display: inline-flex;
+    align-items: center; justify-content: center; background: var(--accent-dim);
+    border: 1px solid var(--accent-border); color: var(--accent-ink);
+    font-size: 12px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+  }
+  .account-choice {
+    border: 0; border-radius: 0; padding: 0; margin: 0; min-width: 0;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .account-radio {
+    display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 14px 16px;
+    border: 1.5px solid var(--line); border-radius: 14px; background: var(--surface); cursor: pointer;
+    transition: border-color .15s ease, background-color .15s ease;
+  }
+  .account-radio input[type="radio"] {
+    -webkit-appearance: none; appearance: none; flex: 0 0 auto; width: 26px; height: 26px; margin: 0; padding: 0;
+    border: 2px solid var(--line-strong); border-radius: 50%; background: var(--surface); position: relative;
+  }
+  .account-radio input[type="radio"]::after {
+    content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--accent);
+    transform: scale(0); transition: transform .12s ease;
+  }
+  .account-radio input[type="radio"]:checked { border-color: var(--accent); }
+  .account-radio input[type="radio"]:checked::after { transform: scale(1); }
+  .account-radio input[type="radio"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .account-radio.selected { border-color: var(--accent); background: var(--accent-dim); }
+  .account-radio-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .account-radio-title { font-size: 17px; font-weight: 600; line-height: 1.35; color: var(--text); }
+  .account-radio .hint { display: block; margin: 0; font-size: 13px; line-height: 1.4; }
+  .field { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+  .account-field-label { display: flex; align-items: center; gap: 8px; }
+  .field label { font-size: 13px; color: var(--text-muted); }
+  .account-required {
+    padding: 1px 6px; border: 1px solid var(--accent-border); border-radius: 999px;
+    background: var(--accent-dim); color: var(--accent-ink);
+    font-size: 12px; font-weight: 600; line-height: 1.5;
+  }
+  .password-input { position: relative; display: flex; align-items: center; }
+  .password-input > input {
+    font: inherit; color: var(--text); background: var(--input-bg); border: 0; border-radius: 6px;
+    padding: 12px 46px 12px 14px; width: 100%; font-size: 16px; outline: none;
+  }
+  .password-input > input:focus { box-shadow: 0 0 0 1px var(--focus-ring) inset; }
+  .password-input-toggle {
+    position: absolute; top: 50%; right: 2px; transform: translateY(-50%);
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 44px; height: 44px; border-radius: 6px; color: var(--text-muted); opacity: 0.5;
+    background: none; border: 0; padding: 0; cursor: pointer;
+  }
+  .password-input-toggle[aria-pressed="true"] { color: var(--text); opacity: 0.85; }
+  .password-input-toggle svg { display: block; width: 20px; height: 20px; fill: currentColor; }
+  .password-input-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .account-password-hint { margin: 0; font-size: 13px; line-height: 1.45; }
+  .account-understand {
+    margin: 0; min-height: 48px; padding: 12px 14px; display: flex; align-items: flex-start; gap: 10px;
+    border: 1.5px solid var(--line-strong); border-radius: 14px; background: var(--surface);
+    color: var(--text); font-size: 17px; line-height: 1.45; cursor: pointer;
+  }
+  .account-understand.checked { border-color: var(--accent); background: var(--accent-dim); }
+  .account-understand input[type="checkbox"] {
+    flex: none; width: 20px; height: 20px; margin: 2px 0 0; padding: 0;
+    accent-color: var(--accent); cursor: pointer;
+  }
+  .account-understand input[type="checkbox"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .account-flow-note { margin: 0; font-size: 14px; line-height: 1.55; color: var(--text-muted); }
+  .account-requirement {
+    margin: 0; display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+    color: var(--text); font-size: 14px; font-weight: 500; line-height: 1.45;
+  }
+  .account-requirement.ready { border-color: var(--accent-border); background: var(--accent-dim); color: var(--accent-ink); }
+  .account-requirement-icon { flex: none; width: 16px; height: 16px; margin-top: 2px; display: inline-flex; color: var(--text-muted); }
+  .account-requirement.ready .account-requirement-icon { color: var(--accent-ink); }
+  .account-requirement-icon svg { width: 16px; height: 16px; display: block; }
+  .lock-error { margin: 0; font-size: 13px; color: var(--accent-ink); line-height: 1.5; text-align: center; }
+  .settings-actions { display: flex; flex-direction: column; gap: 8px; }
+  .settings-actions.page-actions { gap: 12px; }
+  .primary, .secondary {
+    display: flex; align-items: center; justify-content: center; width: 100%;
+    border-radius: 6px; font: inherit; font-size: 17px; white-space: normal;
+  }
+  .primary {
+    padding: 13px 16px; background: var(--accent); color: var(--on-accent); font-weight: 600; border: 0;
+    min-height: 48px; cursor: pointer;
+  }
+  .secondary {
+    padding: 12px 16px; border: 1px solid var(--line-strong); color: var(--text); background: transparent;
+    min-height: 44px; cursor: pointer;
+  }
+  .primary:disabled { opacity: 0.45; cursor: not-allowed; }
+  .primary:not(:disabled):active, .secondary:not(:disabled):active { filter: brightness(0.92); }
+  .primary:focus-visible, .secondary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .primary.account-confirm-danger { background: var(--danger); color: var(--on-danger); }
+  /* Progress view (existing production states, shown for flow continuity) */
+  .account-progress { display: flex; flex-direction: column; gap: 10px; padding-top: 8px; }
+  .progress-content { display: flex; flex-direction: column; gap: 12px; max-width: 34em; }
+  .progress-head { display: flex; align-items: center; gap: 10px; }
+  .progress-head h2 { margin: 0; font-size: 20px; line-height: 1.35; color: var(--text); font-weight: 600; }
+  .account-spinner {
+    width: 22px; height: 22px; flex: 0 0 auto; border-radius: 999px;
+    border: 2px solid var(--line-strong); border-top-color: var(--accent);
+    animation: account-spin 0.9s linear infinite;
+  }
+  @keyframes account-spin { to { transform: rotate(360deg); } }
+  .account-steps { display: flex; flex-direction: column; gap: 8px; margin: 2px 0; }
+  .account-step { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 14px; }
+  .account-step.active { color: var(--text); font-weight: 600; }
+  .account-step .dot { width: 8px; height: 8px; border-radius: 999px; background: currentColor; display: inline-block; }
+  .account-step:not(.active) .dot { opacity: 0.35; }
+  .account-sub-card {
+    border: 1px solid var(--warn); border-radius: 12px; padding: 12px; background: var(--warn-dim);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .account-sub-head { display: flex; align-items: center; gap: 8px; }
+  .account-sub-head h3 { margin: 0; font-size: 17px; line-height: 1.35; color: var(--text); font-weight: 600; }
+  .account-sub-card p { margin: 0; color: var(--text-body); font-size: 15px; line-height: 1.5; }
+  .account-sub-icon {
+    width: 20px; height: 20px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--warn); color: var(--on-accent);
+  }
+  /* Sheets (existing production structure) */
+  .sheet-wrap {
+    position: absolute; inset: 0; z-index: 30; display: none; align-items: flex-end;
+    background: var(--scrim);
+  }
+  .sheet-wrap.show { display: flex; }
+  .sheet {
+    width: 100%; max-height: 82%; overflow-y: auto; overscroll-behavior: contain;
+    background: var(--sheet-bg); border-top: 1px solid var(--line-strong);
+    border-radius: 20px 20px 0 0; padding: 16px 16px 34px;
+    animation: sheet-up .2s ease-out;
+  }
+  @keyframes sheet-up { from { transform: translateY(14px); opacity: .7; } to { transform: none; opacity: 1; } }
+  .sheet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .sheet-head h2 { margin: 0; font-size: 20px; line-height: 1.35; font-weight: 600; color: var(--text); }
+  .sheet .hint { margin: 0 0 14px; font-size: 15px; line-height: 1.55; color: var(--text-body); }
+  .account-confirm-scope {
+    margin: 0 0 8px; display: inline-flex; align-self: flex-start; padding: 4px 10px;
+    border: 1px solid var(--line-strong); border-radius: 999px; font-size: 13px;
+    color: var(--text); background: var(--surface);
+  }
+  .account-sub-prompt p { margin: 0 0 8px; font-size: 15px; line-height: 1.5; color: var(--text-body); }
+  .account-sub-prompt .lock-error { margin-bottom: 8px; }
+  .home-indicator {
+    position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+    width: 126px; height: 4px; border-radius: 999px; background: var(--text); opacity: .36; z-index: 31; pointer-events: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sheet, .account-radio, .account-radio input[type="radio"]::after { animation: none; transition: none; }
+    .account-spinner { animation: none; }
+  }
+  /* Spec panel */
+  .spec-panel { display: flex; flex-direction: column; gap: 14px; }
+  .rule-card {
+    border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px;
+    background: color-mix(in srgb, var(--surface-2) 42%, transparent);
+  }
+  .rule-card h3 { margin: 0 0 8px; font-size: 14px; }
+  .rule-card p, .rule-card li { font-size: 12.5px; color: var(--text-body); }
+  .rule-card p { margin: 0 0 6px; }
+  .rule-card ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+  .rule-card code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px;
+  }
+  .rule-card.accent { border-color: var(--accent-border); background: var(--accent-dim); }
+  .rule-card.accent h3 { color: var(--accent-ink); }
+  .state-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+  .state-table th, .state-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--text-body); vertical-align: top; }
+  .state-table th { color: var(--text-muted); font-weight: 600; }
+  .state-table tr:last-child td { border-bottom: 0; }
+  .state-table code { font-size: 11px; }
+  .flow { display: grid; grid-template-columns: 1fr; gap: 7px; margin-top: 8px; }
+  .flow-row { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text-body); }
+  .flow-key {
+    min-width: 96px; flex: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px;
+    font-size: 11px; color: var(--text-muted); text-align: center; background: var(--surface-2);
+  }
+  .flow-row.hot .flow-key { border-color: var(--accent-border); color: var(--accent-ink); background: var(--accent-dim); }
+  footer { margin-top: 36px; font-size: 11px; color: var(--text-faint); }
+</style>
+</head>
+<body>
+<header>
+  <strong>Keel · 删除账号页流程重设计</strong>
+  <span class="meta"><span class="zh">高保真 · 2026-12-27 · 390×844 · 不含实现代码</span><span class="en">Hi-fi · 2026-12-27 · 390×844 · no implementation code</span></span>
+  <div class="toolbar">
+    <div class="group" role="group" aria-label="主题 / Theme">
+      <span><span class="zh">主题</span><span class="en">Theme</span></span>
+      <button type="button" data-set-theme="dark" aria-pressed="true"><span class="zh">深色</span><span class="en">Dark</span></button>
+      <button type="button" data-set-theme="light" aria-pressed="false"><span class="zh">浅色</span><span class="en">Light</span></button>
+    </div>
+    <div class="group" role="group" aria-label="语言 / Language">
+      <span><span class="zh">语言</span><span class="en">Lang</span></span>
+      <button type="button" data-set-lang="zh" aria-pressed="true">中文</button>
+      <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <h1><span class="zh">三步看清删除流程：密码必填、禁用有因、确认前有预告</span><span class="en">Three clear steps: required password, a reason for the disabled button, and a preview before confirming</span></h1>
+    <p><span class="zh">删除账号页保留全部安全门禁，只重排信息层级：① 选择删除范围 → ② 输入密码并勾选确认 → ③ 最终确认并删除。密码带「必填」徽标和启用说明；勾选确认升级为整行卡片；主按钮上方的状态条实时写明还差什么，或提示可以继续；步骤 3 用一句话预告点击后的订阅提示、最终确认与不可返回。</span><span class="en">All safety gates stay intact. The page is reorganized into three numbered steps: choose scope, enter password and confirm, then confirm and delete. The password gets a Required badge and an enable hint, the acknowledgment becomes a full-row card, a live status line above the primary button says exactly what is still missing (or that it is ready), and step 3 previews the subscription prompt, final confirmation and no-going-back rule.</span></p>
+    <div class="pills">
+      <span class="pill signal"><span class="zh">编号三步 · 信息架构</span><span class="en">3 numbered steps</span></span>
+      <span class="pill"><span class="zh">必填徽标 + 密码提示</span><span class="en">Required badge + password hint</span></span>
+      <span class="pill signal"><span class="zh">禁用原因跟随输入实时更新</span><span class="en">Live disabled reason</span></span>
+      <span class="pill danger"><span class="zh">密码 / 勾选 / 最终确认 / 订阅提示 / 返回拦截不削弱</span><span class="en">All gates unchanged</span></span>
+    </div>
+  </section>
+
+  <div class="state-tabs" role="tablist" aria-label="状态 / State">
+    <button type="button" role="tab" data-set-state="empty" aria-selected="true"><span class="zh">未填写 · 还差两项</span><span class="en">Empty · both missing</span></button>
+    <button type="button" role="tab" data-set-state="password-only" aria-selected="false"><span class="zh">已输密码 · 还差勾选</span><span class="en">Password · check missing</span></button>
+    <button type="button" role="tab" data-set-state="agree-only" aria-selected="false"><span class="zh">已勾选 · 还差密码</span><span class="en">Ticked · password missing</span></button>
+    <button type="button" role="tab" data-set-state="ready" aria-selected="false"><span class="zh">条件齐备 · 服务端</span><span class="en">Ready · server</span></button>
+    <button type="button" role="tab" data-set-state="local" aria-selected="false"><span class="zh">条件齐备 · 本机</span><span class="en">Ready · local</span></button>
+    <button type="button" role="tab" data-set-state="offline" aria-selected="false"><span class="zh">离线提示</span><span class="en">Offline</span></button>
+    <button type="button" role="tab" data-set-state="form-error" aria-selected="false"><span class="zh">密码错误回到表单</span><span class="en">Password error · form</span></button>
+    <button type="button" role="tab" data-set-state="prompt" aria-selected="false"><span class="zh">点击删除 · 订阅提示</span><span class="en">Delete tap · prompt</span></button>
+    <button type="button" role="tab" data-set-state="prompt-failed" aria-selected="false"><span class="zh">订阅提示 · 打开失败</span><span class="en">Prompt · open failed</span></button>
+    <button type="button" role="tab" data-set-state="prompt-unavailable" aria-selected="false"><span class="zh">订阅提示 · 设备不支持</span><span class="en">Prompt · unavailable</span></button>
+    <button type="button" role="tab" data-set-state="confirm-server" aria-selected="false"><span class="zh">最终确认 · 服务端</span><span class="en">Confirm · server</span></button>
+    <button type="button" role="tab" data-set-state="confirm-local" aria-selected="false"><span class="zh">最终确认 · 本机</span><span class="en">Confirm · local</span></button>
+    <button type="button" role="tab" data-set-state="progress-server" aria-selected="false"><span class="zh">删除中 · 服务端</span><span class="en">Progress · server</span></button>
+    <button type="button" role="tab" data-set-state="progress-local" aria-selected="false"><span class="zh">删除中 · 本机</span><span class="en">Progress · local</span></button>
+  </div>
+
+  <div class="layout">
+    <div class="phone-wrap">
+      <span class="mock-badge"><span class="zh">示意界面 · 不含真实数据</span><span class="en">Illustrative UI · no real data</span></span>
+      <div class="phone">
+        <div class="screen" id="screen" data-view="form">
+          <div class="statusbar">
+            <span>14:20</span><span class="island" aria-hidden="true"></span>
+            <span class="status-right" aria-hidden="true"><span class="bars"><i></i><i></i><i></i><i></i></span><span class="batt"><i></i></span></span>
+          </div>
+          <div class="settings-head">
+            <span class="back" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span>
+            <h1 data-i18n="deleteTitle"></h1>
+          </div>
+          <div class="content" id="content">
+            <div id="formView">
+              <ul class="consequences">
+                <li data-i18n="cons1"></li>
+                <li data-i18n="cons2"></li>
+                <li data-i18n="cons3"></li>
+              </ul>
+              <p class="hint offline-note" id="offlineNote" role="status" data-i18n="offlineNote"></p>
+
+              <section class="account-flow-step" aria-labelledby="stepScopeTitle">
+                <h2 class="account-step-heading" id="stepScopeTitle"><span class="account-step-num">1</span> <span data-i18n="stepScope"></span></h2>
+                <fieldset class="account-choice">
+                  <legend class="sr-only" data-i18n="choiceLegend"></legend>
+                  <label class="account-radio" id="localCard">
+                    <input type="radio" name="keel-account-delete-scope" value="local" id="localRadio" />
+                    <span class="account-radio-copy">
+                      <span class="account-radio-title" data-i18n="choiceLocal"></span>
+                      <span class="hint" data-i18n="choiceLocalNote"></span>
+                    </span>
+                  </label>
+                  <label class="account-radio" id="serverCard">
+                    <input type="radio" name="keel-account-delete-scope" value="server" id="serverRadio" />
+                    <span class="account-radio-copy">
+                      <span class="account-radio-title" data-i18n="choiceServer"></span>
+                      <span class="hint" data-i18n="choiceServerNote"></span>
+                    </span>
+                  </label>
+                </fieldset>
+                <p class="hint offline-note" id="offlineServerNote" role="status" data-i18n="offlineServerChoiceNote"></p>
+              </section>
+
+              <section class="account-flow-step" aria-labelledby="stepVerifyTitle">
+                <h2 class="account-step-heading" id="stepVerifyTitle"><span class="account-step-num">2</span> <span data-i18n="stepVerify"></span></h2>
+                <div class="field">
+                  <div class="account-field-label">
+                    <label for="pw" data-i18n="passwordLabel"></label>
+                    <span class="account-required" data-i18n="required"></span>
+                  </div>
+                  <div class="password-input">
+                    <input id="pw" type="password" value="" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-required="true" aria-describedby="pwHint" />
+                    <button type="button" class="password-input-toggle" id="pwToggle" aria-label="显示密码" aria-pressed="false">
+                      <svg id="eyeIcon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zm0 12.5c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+                    </button>
+                  </div>
+                  <p class="hint account-password-hint" id="pwHint" data-i18n="passwordHint"></p>
+                </div>
+                <label class="account-understand" id="understandCard">
+                  <input type="checkbox" id="understand" aria-required="true" />
+                  <span id="understandText"></span>
+                </label>
+              </section>
+
+              <section class="account-flow-step" aria-labelledby="stepDeleteTitle">
+                <h2 class="account-step-heading" id="stepDeleteTitle"><span class="account-step-num">3</span> <span data-i18n="stepDelete"></span></h2>
+                <p class="account-flow-note" id="flowNote"></p>
+                <p class="lock-error" id="formError" role="alert" hidden></p>
+                <p class="account-requirement" id="requirement" role="status" aria-live="polite" aria-atomic="true">
+                  <span class="account-requirement-icon" id="reqIcon" aria-hidden="true"></span>
+                  <span id="requirementText"></span>
+                </p>
+                <div class="settings-actions page-actions">
+                  <button class="primary" id="deleteBtn" type="button" aria-describedby="requirement" disabled></button>
+                  <button class="secondary" id="cancelBtn" type="button" data-i18n="cancel"></button>
+                </div>
+              </section>
+            </div>
+
+            <div id="progressView" class="account-progress" hidden>
+              <div class="progress-content">
+                <div class="progress-head">
+                  <span class="account-spinner" aria-hidden="true"></span>
+                  <h2 id="progressTitle"></h2>
+                </div>
+                <p class="hint" id="progressBody"></p>
+                <div class="account-steps" id="progressSteps">
+                  <div class="account-step active"><span class="dot" aria-hidden="true"></span><span data-i18n="progressServerTitle"></span></div>
+                  <div class="account-step"><span class="dot" aria-hidden="true"></span><span data-i18n="progressLocalTitle"></span></div>
+                </div>
+                <p class="hint" data-i18n="progressNote"></p>
+                <div class="account-sub-card">
+                  <div class="account-sub-head">
+                    <span class="account-sub-icon" aria-hidden="true">!</span>
+                    <h3 data-i18n="subWarningTitle"></h3>
+                  </div>
+                  <p data-i18n="progressSubscriptionNote"></p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sheet-wrap" id="promptBackdrop" role="dialog" aria-modal="true" aria-labelledby="promptTitle">
+            <div class="sheet account-sub-prompt">
+              <div class="sheet-head"><h2 id="promptTitle" data-i18n="cancelSubPromptTitle"></h2></div>
+              <p data-i18n="cancelSubPromptBody"></p>
+              <p class="lock-error" id="promptError" role="alert" hidden></p>
+              <div class="settings-actions">
+                <button class="primary" id="promptManage" type="button"></button>
+                <button class="secondary" id="promptLater" type="button" data-i18n="cancelSubPromptLater"></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sheet-wrap" id="confirmBackdrop" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+            <div class="sheet">
+              <div class="sheet-head"><h2 id="confirmTitle" data-i18n="confirmTitle"></h2></div>
+              <p class="account-confirm-scope" id="confirmScope"></p>
+              <p class="hint" id="confirmBody"></p>
+              <div class="settings-actions">
+                <button class="primary account-confirm-danger" id="confirmDelete" type="button" data-i18n="confirm"></button>
+                <button class="secondary account-confirm-cancel" id="confirmCancel" type="button" data-i18n="cancel"></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="home-indicator" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="spec-panel">
+      <div class="rule-card accent">
+        <h3><span class="zh">这次解决的 3 件事</span><span class="en">What this fixes</span></h3>
+        <ul>
+          <li><span class="zh"><strong>看不清流程</strong>：表单改成 1 / 2 / 3 三步，第 3 步一句话预告点击后的订阅提示（服务端范围）、最终确认与不可返回。</span><span class="en"><strong>Unclear flow</strong>: the form becomes steps 1 / 2 / 3; step 3 previews the subscription prompt (server scope), final confirmation and no-going-back rule.</span></li>
+          <li><span class="zh"><strong>不知道要输密码</strong>：密码标签加「必填」徽标，输入框正下方写明「需要输入密码，下方的删除按钮才会启用。」</span><span class="en"><strong>Password requirement hidden</strong>: a Required badge on the label and a hint directly under the field explain that the delete button only enables after a password is entered.</span></li>
+          <li><span class="zh"><strong>灰按钮没原因</strong>：主按钮正上方的状态条实时写明还差密码 / 还差勾选 / 两者都差，或提示条件已满足。</span><span class="en"><strong>Silent disabled button</strong>: a live status line above the button states exactly what is missing, or that the form is ready.</span></li>
+        </ul>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">要求状态条（实时，不新增业务状态）</span><span class="en">Requirement status (derived, no new state)</span></h3>
+        <p><code>hasPassword = password.trim().length &gt; 0</code> · <code>canDelete = hasPassword &amp;&amp; understood</code></p>
+        <table class="state-table">
+          <thead><tr><th><span class="zh">密码</span><span class="en">Password</span></th><th><span class="zh">勾选</span><span class="en">Checked</span></th><th><span class="zh">状态条文案</span><span class="en">Status copy</span></th><th><span class="zh">按钮</span><span class="en">Button</span></th></tr></thead>
+          <tbody>
+            <tr><td><span class="zh">空</span><span class="en">Empty</span></td><td><span class="zh">否</span><span class="en">No</span></td><td><code>needBoth</code></td><td><span class="zh">禁用</span><span class="en">Disabled</span></td></tr>
+            <tr><td><span class="zh">空</span><span class="en">Empty</span></td><td><span class="zh">是</span><span class="en">Yes</span></td><td><code>needPassword</code></td><td><span class="zh">禁用</span><span class="en">Disabled</span></td></tr>
+            <tr><td><span class="zh">非空</span><span class="en">Filled</span></td><td><span class="zh">否</span><span class="en">No</span></td><td><code>needAgree</code></td><td><span class="zh">禁用</span><span class="en">Disabled</span></td></tr>
+            <tr><td><span class="zh">非空</span><span class="en">Filled</span></td><td><span class="zh">是</span><span class="en">Yes</span></td><td><code>ready</code></td><td><span class="zh">可用</span><span class="en">Enabled</span></td></tr>
+          </tbody>
+        </table>
+        <p style="margin-top:8px"><span class="zh">按钮禁用表达式保持 <code>!password.trim() || !understood || retrying</code>；状态条只读取同一组条件。</span><span class="en">The button's disabled expression stays <code>!password.trim() || !understood || retrying</code>; the status line only reads the same conditions.</span></p>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">完整流程（既有分支与阶段不变）</span><span class="en">Full flow (existing branches and phases unchanged)</span></h3>
+        <div class="flow">
+          <div class="flow-row"><span class="flow-key">1</span><span><span class="zh">选择删除范围（仅本机 / 同时删除服务端账号）——切换只改状态，不弹提示。</span><span class="en">Choose scope (local only / also server) — switching only changes state, no prompt.</span></span></div>
+          <div class="flow-row hot"><span class="flow-key">2</span><span><span class="zh">输入密码 + 勾选「我明白」——密码为空或未勾选时主按钮禁用，状态条说明原因。</span><span class="en">Enter password + check “I understand” — button disabled until both; status explains why.</span></span></div>
+          <div class="flow-row hot"><span class="flow-key">3</span><span><span class="zh">点击主按钮：本机 → 最终确认；服务端 → 先订阅提示（管理订阅 / 不去）→ 最终确认。</span><span class="en">Tap primary: local → final confirmation; server → subscription prompt (Manage / Not now) → final confirmation.</span></span></div>
+          <div class="flow-row"><span class="flow-key"><span class="zh">确认</span><span class="en">Confirm</span></span><span><span class="zh">最终确认 sheet 默认焦点在「取消」；遮罩 / 返回 / Esc 关闭不删除。</span><span class="en">Final confirmation focuses Cancel by default; backdrop / back / Esc closes without deleting.</span></span></div>
+          <div class="flow-row"><span class="flow-key"><span class="zh">进度</span><span class="en">Progress</span></span><span><span class="zh">服务端：等待服务器确认 → 擦除本地；本机：仅删除本机。期间不可返回。</span><span class="en">Server: wait for server then erase local; local: erase local only. No going back.</span></span></div>
+          <div class="flow-row"><span class="flow-key"><span class="zh">结束</span><span class="en">End</span></span><span><span class="zh">完成离开；失败停在未完成页，仅可重试检查状态。</span><span class="en">Done leaves the page; failure stays on the retry-only error screen.</span></span></div>
+        </div>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">安全门禁不变</span><span class="en">Safety gates unchanged</span></h3>
+        <ul>
+          <li><span class="zh">密码必填、勾选确认、主按钮 <code>disabled</code> 与 <code>handleDeleteClick</code> 守卫原样保留。</span><span class="en">Required password, acknowledgment, <code>disabled</code> expression and <code>handleDeleteClick</code> guards stay intact.</span></li>
+          <li><span class="zh">范围切换仍只调用 <code>setWantServer</code>；不新增取消订阅 / 购买 / 恢复 API。</span><span class="en">Scope switch still only calls <code>setWantServer</code>; no cancel / purchase / restore APIs added.</span></li>
+          <li><span class="zh">服务端范围仍先弹订阅提示；「不去」后才到最终确认；最终确认仅危险色「删除」执行。离线或设备不支持时管理按钮禁用，打开失败可重试。</span><span class="en">Server scope still shows the subscription prompt first; only “Not now” reaches final confirmation; only the danger Delete executes. Manage stays disabled offline or when the device can’t open settings; open failures can be retried.</span></li>
+          <li><span class="zh">进度 / 错误 / 完成期间返回拦截、后台恢复、焦点归还全部不变。</span><span class="en">Back interception during progress / error / done, foreground recovery and focus return are unchanged.</span></li>
+        </ul>
+      </div>
+
+      <div class="rule-card">
+        <h3><span class="zh">视觉与无障碍要点</span><span class="en">Visual & accessibility notes</span></h3>
+        <ul>
+          <li><span class="zh">只用语义 token；新增元素无动画，状态条用图标形状 + 文案 + 颜色三重表达。</span><span class="en">Semantic tokens only; new elements are static; the status line uses icon shape, wording and color.</span></li>
+          <li><span class="zh">状态条 <code>role="status" aria-live="polite"</code>；密码框用 <code>aria-describedby</code> 关联提示，主按钮仅在未满足时关联状态条（满足后移除，避免自指）；必填用 <code>aria-required</code>。</span><span class="en">Status line is <code>role="status" aria-live="polite"</code>; the password field references its hint via <code>aria-describedby</code>, and the primary button references the status only while unmet (removed once ready to avoid self-reference); required fields use <code>aria-required</code>.</span></li>
+          <li><span class="zh">勾选卡片高 48px、范围卡片 68px、主按钮 48px；200% 字号下允许自然换行，不固定高度、不截断。</span><span class="en">Acknowledgment card is 48px tall, scope cards 68px, primary button 48px; all copy wraps at 200% text without fixed heights or truncation.</span></li>
+        </ul>
+      </div>
+    </aside>
+  </div>
+
+  <footer><span class="zh">仅设计高保真：不包含实现代码，不修改主树。实际实现使用应用既有 token（浅色页底为 #FFFFFF），按钮圆角与既有 .primary / .secondary 一致。配套规格 docs/design/account-deletion-flow-20261227.md 与文案表 docs/design/account-deletion-flow-copy-20261227.md。</span><span class="en">Design hi-fi only: no implementation code, no main-tree changes. Production uses existing app tokens (light page background #FFFFFF) and the existing .primary / .secondary radius. See the spec and bilingual copy table in docs/design/account-deletion-flow-20261227*.</span></footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var I18N = {
+    zh: {
+      deleteTitle: "删除账号",
+      cons1: "本机密钥、钱包、聊天与本地数据将被删除。",
+      cons2: "此操作不可恢复，只能通过助记词重新导入。",
+      cons3: "删除不会取消商店自动续订；如需取消，请到 App Store / Google Play 操作。",
+      offlineNote: "当前离线，仅可删除本机数据。",
+      stepScope: "选择删除范围",
+      choiceLegend: "删除范围",
+      choiceLocal: "仅删除本机数据",
+      choiceLocalNote: "保留服务端账号与会员",
+      choiceServer: "同时删除服务端账号",
+      choiceServerNote: "含会员与订阅绑定；删除前会提示管理订阅",
+      offlineServerChoiceNote: "当前离线，联网后才能删除服务端账号。",
+      stepVerify: "输入密码并确认",
+      passwordLabel: "密码",
+      required: "必填",
+      passwordHint: "需要输入密码，下方的删除按钮才会启用。",
+      understandLocal: "我明白本机数据删除后不可恢复，且不会取消自动续订。",
+      understandServer: "我明白服务端账号删除后不可恢复，且不会取消自动续订。",
+      stepDelete: "最终确认并删除",
+      flowLocal: "点击下方按钮后会弹出最终确认；确认后立即删除本机数据，期间不可返回。",
+      flowServer: "点击下方按钮后先提示是否管理订阅；选择「不去」后再弹出最终确认，确认后立即开始删除账号，期间不可返回。",
+      errorInvalid: "此密码无法使用。",
+      retryHint: "重新输入密码后再试。",
+      needBoth: "还需完成：输入密码并勾选「我明白」。",
+      needPassword: "还需完成：输入密码。",
+      needAgree: "还需完成：勾选「我明白」。",
+      ready: "条件已满足，点击下方按钮继续。",
+      deleteLocal: "删除本机数据",
+      deleteEverywhere: "删除账号",
+      cancel: "取消",
+      showPassword: "显示密码",
+      hidePassword: "隐藏密码",
+      cancelSubPromptTitle: "要管理订阅吗？",
+      cancelSubPromptBody: "删除账号不会取消自动续订。你可以先前往系统订阅管理取消。",
+      cancelSubPromptNow: "管理订阅",
+      cancelSubPromptLater: "不去",
+      cancelSubPromptOpenFailed: "无法打开订阅管理，请在系统设置中取消。",
+      cancelSubPromptOffline: "当前离线，无法打开订阅管理。",
+      cancelSubPromptUnavailable: "此设备无法打开订阅管理，请在系统设置中取消。",
+      cancelSubPromptRetry: "重试",
+      confirmTitle: "确认删除账号？",
+      confirmBodyServer: "服务端账号、会员与订阅绑定将被删除，且无法恢复。确认后会立即开始删除，期间不可返回。",
+      confirmBodyLocal: "本机数据将立即删除且不可恢复；服务端账号与会员保留。",
+      confirm: "删除",
+      progressServerTitle: "服务器数据正在删除…",
+      progressServerBody: "正在等待服务器确认删除完成。请保持应用打开并停留在本页面；删除期间不能返回、重新登录、恢复购买或再次订阅。",
+      progressLocalTitle: "本地数据正在擦除…",
+      progressLocalOnlyTitle: "正在仅删除本机数据…",
+      progressLocalOnlyBody: "正在擦除本机上的本地数据，本次仅在本机删除、不涉及服务器数据；服务端账号与会员保留，删除不会取消自动续订。",
+      progressNote: "请保持应用打开并停留在进度页。删除期间不能返回、重新登录、恢复购买或再次订阅。未取消的自动续订仍会扣费，请到商店取消。",
+      progressSubscriptionNote: "未取消的自动续订仍会继续扣费，请在商店中取消。",
+      subWarningTitle: "删除不会取消自动续订"
+    },
+    en: {
+      deleteTitle: "Delete account",
+      cons1: "Keys, wallet, chats and local data on this device will be deleted.",
+      cons2: "This can’t be undone. The only way back is importing your recovery phrase.",
+      cons3: "Deleting won’t cancel store auto-renewal; cancel it in the App Store or Google Play.",
+      offlineNote: "Offline — only local deletion is available.",
+      stepScope: "Choose what to delete",
+      choiceLegend: "What to delete",
+      choiceLocal: "Delete from this device only",
+      choiceLocalNote: "Keeps your server account and membership",
+      choiceServer: "Also delete my server account",
+      choiceServerNote: "Includes membership and subscription binding; prompts to manage subscription first",
+      offlineServerChoiceNote: "Offline — reconnect to delete the server account.",
+      stepVerify: "Enter password and confirm",
+      passwordLabel: "Password",
+      required: "Required",
+      passwordHint: "Enter your password to enable the delete button below.",
+      understandLocal: "I understand local data can’t be restored and auto-renewal isn’t cancelled.",
+      understandServer: "I understand server account deletion can’t be undone and doesn’t cancel auto-renewal.",
+      stepDelete: "Confirm and delete",
+      flowLocal: "Tapping the button below opens a final confirmation. Confirming deletes local data immediately; you can’t go back.",
+      flowServer: "Tapping the button below first offers subscription management; choose “Not now” to continue to a final confirmation. Confirming starts deleting your account immediately; you can’t go back.",
+      errorInvalid: "That password can’t be used here.",
+      retryHint: "Enter your password and try again.",
+      needBoth: "Still needed: enter your password and check “I understand”.",
+      needPassword: "Still needed: enter your password.",
+      needAgree: "Still needed: check “I understand”.",
+      ready: "Ready. Tap the button below to continue.",
+      deleteLocal: "Delete local data",
+      deleteEverywhere: "Delete account",
+      cancel: "Cancel",
+      showPassword: "Show password",
+      hidePassword: "Hide password",
+      cancelSubPromptTitle: "Manage your subscription first?",
+      cancelSubPromptBody: "Deleting your account won’t cancel auto-renewal. You can manage or cancel it in the system subscription settings first.",
+      cancelSubPromptNow: "Manage subscription",
+      cancelSubPromptLater: "Not now",
+      cancelSubPromptOpenFailed: "Couldn’t open subscription settings. Cancel in your system settings.",
+      cancelSubPromptOffline: "You’re offline and subscription settings can’t be opened.",
+      cancelSubPromptUnavailable: "Subscription settings can’t be opened on this device. Cancel in your system settings.",
+      cancelSubPromptRetry: "Try again",
+      confirmTitle: "Delete this account?",
+      confirmBodyServer: "The server account, membership and subscription binding will be permanently deleted. Deletion starts immediately and you can’t go back.",
+      confirmBodyLocal: "Local data will be erased now and can’t be restored. The server account and membership stay.",
+      confirm: "Delete",
+      progressServerTitle: "Deleting server data…",
+      progressServerBody: "Waiting for the server to confirm deletion. Keep the app open on this screen; you can’t go back, sign in, restore purchases or subscribe again while deletion is in progress.",
+      progressLocalTitle: "Erasing local data…",
+      progressLocalOnlyTitle: "Deleting from this device only…",
+      progressLocalOnlyBody: "Erasing local data on this device now. This deletion is local-only and doesn’t touch server data: the server account and membership stay, and auto-renewal isn’t cancelled.",
+      progressNote: "Keep the app open on this screen until deletion finishes. You can’t go back, sign in, restore purchases or subscribe again while deletion is in progress. Any uncancelled auto-renewal keeps charging; cancel it in the store.",
+      progressSubscriptionNote: "Any uncancelled auto-renewal keeps charging; cancel it in the store.",
+      subWarningTitle: "Deleting won’t cancel auto-renewal"
+    }
+  };
+
+  var EYE = '<path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zm0 12.5c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/>';
+  var EYE_OFF = '<path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/>';
+  var INFO_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 10.5v5"/><path d="M12 7.6h.01"/></svg>';
+  var CHECK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M8.4 12.2l2.4 2.4 4.8-5"/></svg>';
+
+  var root = document.documentElement;
+  var screenEl = document.getElementById("screen");
+  var formView = document.getElementById("formView");
+  var progressView = document.getElementById("progressView");
+  var localCard = document.getElementById("localCard");
+  var serverCard = document.getElementById("serverCard");
+  var localRadio = document.getElementById("localRadio");
+  var serverRadio = document.getElementById("serverRadio");
+  var pw = document.getElementById("pw");
+  var pwToggle = document.getElementById("pwToggle");
+  var eyeIcon = document.getElementById("eyeIcon");
+  var understandCard = document.getElementById("understandCard");
+  var understand = document.getElementById("understand");
+  var understandText = document.getElementById("understandText");
+  var flowNote = document.getElementById("flowNote");
+  var formError = document.getElementById("formError");
+  var requirement = document.getElementById("requirement");
+  var reqIcon = document.getElementById("reqIcon");
+  var requirementText = document.getElementById("requirementText");
+  var deleteBtn = document.getElementById("deleteBtn");
+  var offlineNote = document.getElementById("offlineNote");
+  var offlineServerNote = document.getElementById("offlineServerNote");
+  var promptBackdrop = document.getElementById("promptBackdrop");
+  var promptError = document.getElementById("promptError");
+  var promptManage = document.getElementById("promptManage");
+  var promptLater = document.getElementById("promptLater");
+  var confirmBackdrop = document.getElementById("confirmBackdrop");
+  var confirmScope = document.getElementById("confirmScope");
+  var confirmBody = document.getElementById("confirmBody");
+  var confirmDelete = document.getElementById("confirmDelete");
+  var confirmCancel = document.getElementById("confirmCancel");
+  var progressTitle = document.getElementById("progressTitle");
+  var progressBody = document.getElementById("progressBody");
+  var progressSteps = document.getElementById("progressSteps");
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".state-tabs button"));
+
+  var state = {
+    scope: "server",
+    password: "",
+    understood: false,
+    online: true,
+    view: "form",
+    promptFailed: false,
+    promptUnavailable: false,
+    submittedServer: false,
+    formErrorKey: ""
+  };
+
+  function lang() { return root.dataset.lang || "zh"; }
+  function t(key) { return (I18N[lang()] && I18N[lang()][key]) || key; }
+
+  var PRESETS = {
+    "empty": { scope: "server", password: "", understood: false, online: true, view: "form", formErrorKey: "" },
+    "password-only": { scope: "server", password: "keel-demo-pass", understood: false, online: true, view: "form", formErrorKey: "" },
+    "agree-only": { scope: "server", password: "", understood: true, online: true, view: "form", formErrorKey: "" },
+    "ready": { scope: "server", password: "keel-demo-pass", understood: true, online: true, view: "form", formErrorKey: "" },
+    "local": { scope: "local", password: "keel-demo-pass", understood: true, online: true, view: "form", formErrorKey: "" },
+    "offline": { scope: "server", password: "", understood: false, online: false, view: "form", formErrorKey: "" },
+    "form-error": { scope: "server", password: "", understood: false, online: true, view: "form", formErrorKey: "errorInvalid" },
+    "prompt": { scope: "server", password: "keel-demo-pass", understood: true, online: true, view: "prompt", promptFailed: false, formErrorKey: "" },
+    "prompt-failed": { scope: "server", password: "keel-demo-pass", understood: true, online: true, view: "prompt", promptFailed: true, formErrorKey: "" },
+    "prompt-unavailable": { scope: "server", password: "keel-demo-pass", understood: true, online: true, view: "prompt", promptUnavailable: true, formErrorKey: "" },
+    "confirm-server": { scope: "server", password: "keel-demo-pass", understood: true, online: true, view: "confirm", submittedServer: true, formErrorKey: "" },
+    "confirm-local": { scope: "local", password: "keel-demo-pass", understood: true, online: true, view: "confirm", submittedServer: false, formErrorKey: "" },
+    "progress-server": { scope: "server", password: "keel-demo-pass", understood: true, online: true, view: "progress", submittedServer: true, formErrorKey: "" },
+    "progress-local": { scope: "local", password: "keel-demo-pass", understood: true, online: true, view: "progress", submittedServer: false, formErrorKey: "" }
+  };
+
+  function setSelectedTab(name) {
+    tabButtons.forEach(function (b) {
+      var on = b.dataset.setState === name;
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+  }
+  function clearSelectedTab() {
+    tabButtons.forEach(function (b) { b.setAttribute("aria-selected", "false"); });
+  }
+  function applyPreset(name) {
+    var p = PRESETS[name];
+    if (!p) return;
+    state.scope = p.scope;
+    state.password = p.password;
+    state.understood = p.understood;
+    state.online = p.online;
+    state.view = p.view;
+    state.promptFailed = !!p.promptFailed;
+    state.promptUnavailable = !!p.promptUnavailable;
+    state.submittedServer = p.submittedServer !== undefined ? p.submittedServer : (state.submittedServer || false);
+    state.formErrorKey = p.formErrorKey || "";
+    setSelectedTab(name);
+    render();
+  }
+
+  function render() {
+    var hasPw = state.password.trim().length > 0;
+    var canDelete = hasPw && state.understood;
+
+    screenEl.dataset.view = state.view;
+    formView.hidden = state.view !== "form";
+    progressView.hidden = state.view !== "progress";
+
+    if (pw.value !== state.password) pw.value = state.password;
+    pw.setAttribute("aria-label", t("passwordLabel"));
+    pwToggle.setAttribute("aria-label", pw.type === "password" ? t("showPassword") : t("hidePassword"));
+    eyeIcon.innerHTML = pw.type === "password" ? EYE : EYE_OFF;
+
+    localRadio.checked = state.scope === "local";
+    serverRadio.checked = state.scope === "server";
+    localCard.classList.toggle("selected", state.scope === "local");
+    serverCard.classList.toggle("selected", state.scope === "server");
+
+    understand.checked = state.understood;
+    understandCard.classList.toggle("checked", state.understood);
+    understandText.textContent = t(state.scope === "server" ? "understandServer" : "understandLocal");
+
+    flowNote.textContent = t(state.scope === "server" ? "flowServer" : "flowLocal");
+    deleteBtn.textContent = t(state.scope === "server" ? "deleteEverywhere" : "deleteLocal");
+    deleteBtn.disabled = !canDelete;
+    if (canDelete) {
+      deleteBtn.removeAttribute("aria-describedby");
+    } else {
+      deleteBtn.setAttribute("aria-describedby", "requirement");
+    }
+
+    var key = canDelete ? "ready" : hasPw ? "needAgree" : state.understood ? "needPassword" : "needBoth";
+    requirement.classList.toggle("ready", canDelete);
+    requirementText.textContent = t(key);
+    reqIcon.innerHTML = canDelete ? CHECK_SVG : INFO_SVG;
+
+    offlineNote.hidden = state.online;
+    offlineServerNote.hidden = state.online || state.scope !== "server";
+
+    formError.hidden = !state.formErrorKey;
+    if (state.formErrorKey) formError.textContent = t(state.formErrorKey) + " " + t("retryHint");
+
+    promptBackdrop.classList.toggle("show", state.view === "prompt");
+    confirmBackdrop.classList.toggle("show", state.view === "confirm");
+
+    promptError.hidden = !(state.promptFailed || state.promptUnavailable || (!state.online && state.view === "prompt"));
+    promptError.textContent = state.promptUnavailable
+      ? t("cancelSubPromptUnavailable")
+      : state.promptFailed
+        ? t("cancelSubPromptOpenFailed")
+        : (!state.online && state.view === "prompt")
+          ? t("cancelSubPromptOffline")
+          : "";
+    promptManage.textContent = state.promptFailed ? t("cancelSubPromptRetry") : t("cancelSubPromptNow");
+    promptManage.disabled = !state.online || state.promptUnavailable;
+
+    confirmScope.textContent = t(state.submittedServer ? "deleteEverywhere" : "deleteLocal");
+    confirmBody.textContent = t(state.submittedServer ? "confirmBodyServer" : "confirmBodyLocal");
+
+    var server = state.submittedServer;
+    progressTitle.textContent = t(server ? "progressServerTitle" : "progressLocalOnlyTitle");
+    progressBody.textContent = t(server ? "progressServerBody" : "progressLocalOnlyBody");
+    progressSteps.hidden = !server;
+  }
+
+  function applyI18n() {
+    root.lang = root.dataset.lang === "en" ? "en" : "zh-Hans";
+    var map = I18N[lang()];
+    document.querySelectorAll("[data-i18n]").forEach(function (el) {
+      var k = el.dataset.i18n;
+      if (map[k] !== undefined) el.textContent = map[k];
+    });
+    render();
+  }
+
+  function focusAfter(fn) {
+    setTimeout(function () { if (typeof fn === "function") fn(); }, 0);
+  }
+
+  document.querySelectorAll("[data-set-theme]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var theme = btn.dataset.setTheme;
+      root.dataset.theme = theme;
+      document.querySelectorAll("[data-set-theme]").forEach(function (b) {
+        b.setAttribute("aria-pressed", b.dataset.setTheme === theme ? "true" : "false");
+      });
+    });
+  });
+
+  document.querySelectorAll("[data-set-lang]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var next = btn.dataset.setLang;
+      root.dataset.lang = next;
+      document.querySelectorAll("[data-set-lang]").forEach(function (b) {
+        b.setAttribute("aria-pressed", b.dataset.setLang === next ? "true" : "false");
+      });
+      applyI18n();
+    });
+  });
+
+  tabButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () { applyPreset(btn.dataset.setState); });
+  });
+
+  pw.addEventListener("input", function (e) {
+    state.password = e.target.value;
+    state.formErrorKey = "";
+    state.view = "form";
+    clearSelectedTab();
+    render();
+  });
+  understand.addEventListener("change", function (e) {
+    state.understood = e.target.checked;
+    state.formErrorKey = "";
+    state.view = "form";
+    clearSelectedTab();
+    render();
+  });
+  localRadio.addEventListener("change", function () {
+    if (localRadio.checked) {
+      state.scope = "local";
+      state.view = "form";
+      clearSelectedTab();
+      render();
+    }
+  });
+  serverRadio.addEventListener("change", function () {
+    if (serverRadio.checked) {
+      state.scope = "server";
+      state.view = "form";
+      clearSelectedTab();
+      render();
+    }
+  });
+  pwToggle.addEventListener("click", function () {
+    var visible = pw.type === "text";
+    pw.type = visible ? "password" : "text";
+    pwToggle.setAttribute("aria-pressed", visible ? "false" : "true");
+    render();
+  });
+
+  deleteBtn.addEventListener("click", function () {
+    if (deleteBtn.disabled) return;
+    clearSelectedTab();
+    state.formErrorKey = "";
+    if (state.scope === "server") {
+      state.promptFailed = false;
+      state.promptUnavailable = false;
+      state.view = "prompt";
+      render();
+      focusAfter(function () { promptLater.focus(); });
+    } else {
+      state.submittedServer = false;
+      state.view = "confirm";
+      render();
+      focusAfter(function () { confirmCancel.focus(); });
+    }
+  });
+
+  promptManage.addEventListener("click", function () {
+    if (promptManage.disabled) return;
+    state.promptFailed = true;
+    render();
+  });
+  promptLater.addEventListener("click", function () {
+    state.promptFailed = false;
+    state.promptUnavailable = false;
+    state.submittedServer = true;
+    state.view = "confirm";
+    render();
+    focusAfter(function () { confirmCancel.focus(); });
+  });
+  promptBackdrop.addEventListener("click", function (e) {
+    if (e.target !== promptBackdrop) return;
+    state.view = "form";
+    state.promptFailed = false;
+    state.promptUnavailable = false;
+    render();
+    focusAfter(function () { if (!deleteBtn.disabled) deleteBtn.focus(); });
+  });
+
+  confirmCancel.addEventListener("click", function () {
+    state.view = "form";
+    render();
+    focusAfter(function () { if (!deleteBtn.disabled) deleteBtn.focus(); });
+  });
+  confirmBackdrop.addEventListener("click", function (e) {
+    if (e.target !== confirmBackdrop) return;
+    state.view = "form";
+    render();
+    focusAfter(function () { if (!deleteBtn.disabled) deleteBtn.focus(); });
+  });
+  confirmDelete.addEventListener("click", function () {
+    state.view = "progress";
+    render();
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    if (state.view === "prompt" || state.view === "confirm") {
+      state.view = "form";
+      state.promptFailed = false;
+      state.promptUnavailable = false;
+      render();
+      focusAfter(function () { if (!deleteBtn.disabled) deleteBtn.focus(); });
+    }
+  });
+
+  applyI18n();
+})();
+</script>
+</body>
+</html>

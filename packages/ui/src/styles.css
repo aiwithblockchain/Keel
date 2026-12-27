@@ -2068,23 +2068,88 @@ html.keel-keyboard-open .lock-top {
   font-size: 17px;
 }
 
+/* Isolate the form from the host .account-page flex gap: the steps use their
+   own margins (20px; 12px before the offline note). */
+.account-flow {
+  display: block;
+  min-width: 0;
+}
+
+.account-offline-note {
+  margin-top: 12px;
+}
+
+.account-flow-step {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.account-flow-step .field {
+  margin: 0;
+}
+
+.account-step-heading {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.account-step-num {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-field-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.account-required {
+  padding: 1px 6px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.account-password-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .account-choice {
   border: 0;
   border-radius: 0;
   padding: 0;
-  margin: 0 0 12px;
+  margin: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.account-choice legend {
-  padding: 0;
-  margin-bottom: 8px;
-  color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 600;
 }
 
 .account-radio {
@@ -2169,7 +2234,70 @@ html.keel-keyboard-open .lock-top {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  margin: 0;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
   font-size: 17px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.account-understand.checked {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.account-understand input[type="checkbox"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  cursor: pointer;
+}
+
+.account-flow-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.account-requirement {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.account-requirement.ready {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+}
+
+.account-requirement-icon {
+  flex: none;
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.account-requirement.ready .account-requirement-icon {
+  color: var(--accent-ink);
 }
 
 .account-progress {

@@ -1096,7 +1096,7 @@ test("deletion page keeps copy minimal and shows the subscription prompt only on
   assert.ok(!deletion.includes("subWarningBody"));
   assert.ok(!deletion.includes("subAfterDelete"));
   assert.ok(!deletion.includes("account-manage"));
-  const formStart = deletion.indexOf('      <ul className="account-consequences">');
+  const formStart = deletion.indexOf('        <ul className="account-consequences">');
   const formEnd = deletion.indexOf("{confirming ? (");
   assert.ok(formStart > 0 && formEnd > formStart);
   const formBlock = deletion.slice(formStart, formEnd);
@@ -1208,6 +1208,123 @@ test("deletion page keeps copy minimal and shows the subscription prompt only on
   assert.match(deletion, /t\.account\.understandServer/);
   assert.match(deletion, /t\.account\.understandLocal/);
   assert.match(deletion, /t\.account\.offlineServerChoiceNote/);
+});
+
+test("deletion form presents a numbered flow, explicit requirements and live disabled reasons", () => {
+  const formStart = deletion.indexOf('        <ul className="account-consequences">');
+  const formEnd = deletion.indexOf("{confirming ? (");
+  assert.ok(formStart > 0 && formEnd > formStart);
+  const form = deletion.slice(formStart, formEnd);
+
+  // The form is wrapped in one block container so it never inherits the host
+  // .account-page flex gap (18px) between the list, offline note and steps.
+  assert.match(
+    deletion,
+    /return \(\s*<>\s*<div className="account-flow">\s*<ul className="account-consequences">/,
+  );
+  assert.match(
+    deletion,
+    /<\/section>\s*<\/div>\s*\{confirming \? \(/,
+  );
+
+  // Three numbered steps keep the existing consequences first and add only a
+  // spacing class to the offline note.
+  assert.match(
+    form,
+    /className="hint account-offline-note" role="status">\s*\{t\.account\.offlineNote\}/,
+  );
+  assert.match(
+    form,
+    /<h2\s+id="keel-account-delete-step-scope"\s+className="account-step-heading"\s*>\s*<span className="account-step-num">1<\/span>\{" "\}\s*\{t\.account\.stepScope\}\s*<\/h2>/,
+  );
+  assert.match(
+    form,
+    /<h2\s+id="keel-account-delete-step-verify"\s+className="account-step-heading"\s*>\s*<span className="account-step-num">2<\/span>\{" "\}\s*\{t\.account\.stepVerify\}\s*<\/h2>/,
+  );
+  assert.match(
+    form,
+    /<h2\s+id="keel-account-delete-step-delete"\s+className="account-step-heading"\s*>\s*<span className="account-step-num">3<\/span>\{" "\}\s*\{t\.account\.stepDelete\}\s*<\/h2>/,
+  );
+  assert.equal(
+    (form.match(/className="account-flow-step"/g) ?? []).length,
+    3,
+  );
+  assert.match(
+    form,
+    /<fieldset className="account-choice">\s*<legend className="sr-only">\{t\.account\.choiceLegend\}<\/legend>/,
+  );
+
+  // Step 2: required badge + password hint wired to the input.
+  assert.match(
+    form,
+    /<div className="account-field-label">\s*<label htmlFor="keel-account-delete-password">\s*\{t\.account\.passwordLabel\}\s*<\/label>\s*<span className="account-required">\{t\.account\.required\}<\/span>\s*<\/div>/,
+  );
+  assert.match(
+    form,
+    /<PasswordInput[\s\S]*?id="keel-account-delete-password"[\s\S]*?aria-required="true"[\s\S]*?aria-describedby="keel-account-delete-password-hint"[\s\S]*?onKeyDown=\{/,
+  );
+  assert.match(
+    form,
+    /<p\s+id="keel-account-delete-password-hint"\s+className="hint account-password-hint"\s*>\s*\{t\.account\.passwordHint\}\s*<\/p>/,
+  );
+
+  // Step 2: acknowledgment stays a native controlled checkbox, now exposed as
+  // a full-row card with a checked modifier.
+  assert.ok(
+    form.includes('className={`account-understand${understood ? " checked" : ""}`}'),
+  );
+  assert.match(
+    form,
+    /<label className=\{`account-understand\$\{understood \? " checked" : ""\}`\}>\s*<input\s+type="checkbox"\s+aria-required="true"\s+checked=\{understood\}\s+onChange=\{\(event\) => setUnderstood\(event\.target\.checked\)\}\s*\/>\s*<span>\s*\{wantServer\s*\?\s*t\.account\.understandServer\s*:\s*t\.account\.understandLocal\}\s*<\/span>\s*<\/label>/,
+  );
+
+  // Step 3: scope-dependent flow note previews the existing branches.
+  assert.match(
+    form,
+    /<p className="account-flow-note">\s*\{wantServer \? t\.account\.flowServer : t\.account\.flowLocal\}\s*<\/p>/,
+  );
+
+  // Requirement text is derived only from password + acknowledgment, never
+  // from the selected scope.
+  const derivedStart = deletion.indexOf(
+    "  const hasPassword = password.trim().length > 0;",
+  );
+  const derivedEnd = deletion.indexOf("  return (", derivedStart);
+  assert.ok(derivedStart > 0 && derivedEnd > derivedStart);
+  const derived = deletion.slice(derivedStart, derivedEnd);
+  assert.match(
+    derived,
+    /const hasPassword = password\.trim\(\)\.length > 0;\s*const canDelete = hasPassword && understood;\s*const requirementText = canDelete\s*\?\s*t\.account\.ready\s*:\s*hasPassword\s*\?\s*t\.account\.needAgree\s*:\s*understood\s*\?\s*t\.account\.needPassword\s*:\s*t\.account\.needBoth;/,
+  );
+  assert.ok(!derived.includes("wantServer"));
+  assert.match(form, /<RequirementIcon ready=\{canDelete\} \/>/);
+  assert.match(deletion, /function RequirementIcon\(\{ ready \}: \{ ready: boolean \}\)/);
+  assert.match(
+    deletion,
+    /className="account-requirement-icon"[\s\S]*?aria-hidden="true"[\s\S]*?focusable="false"/,
+  );
+  assert.match(
+    form,
+    /<p\s+id="keel-account-delete-status"\s+className=\{`account-requirement\$\{canDelete \? " ready" : ""\}`\}\s+role="status"\s+aria-live="polite"\s+aria-atomic="true"\s*>\s*<RequirementIcon ready=\{canDelete\} \/>\s*<span>\{requirementText\}<\/span>\s*<\/p>/,
+  );
+
+  // Disabled gate expression is unchanged; aria-describedby only explains the
+  // unmet requirement and is removed once the button is ready.
+  assert.match(
+    form,
+    /disabled=\{!password\.trim\(\) \|\| !understood \|\| retrying\}\s+aria-describedby=\{\s*canDelete \? undefined : "keel-account-delete-status"\s*\}\s+onClick=\{handleDeleteClick\}/,
+  );
+  assert.match(
+    deletion,
+    /disabled=\{!password\.trim\(\) \|\| !understood \|\| retrying\}\s+aria-describedby=\{\s*canDelete \? undefined : "keel-account-delete-status"\s*\}\s+onClick=\{handleDeleteClick\}/,
+    "the native disabled gate stays the only interaction guard",
+  );
+  assert.ok(!form.includes("aria-disabled"));
+  // Error stays above the requirement status and actions inside step 3.
+  const errorAt = form.indexOf("formError ? (");
+  const statusAt = form.indexOf('id="keel-account-delete-status"');
+  const actionsAt = form.indexOf('className="settings-actions page-actions"');
+  assert.ok(errorAt > 0 && statusAt > errorAt && actionsAt > statusAt);
 });
 
 test("root gate has priority, recovery, back/overlay blocking and reset clearing", () => {
@@ -1742,6 +1859,61 @@ test("account deletion copy is symmetric, complete and has no 7-day reminder", (
   assert.ok(!i18nSource.includes("localEraseRetry"));
   assert.match(en.offlineServerChoiceNote, /reconnect/i);
   assert.match(zh.offlineServerChoiceNote, /联网/);
+  // Flow redesign copy: step titles, required badge, password hint, dynamic
+  // flow preview and the four requirement states stay symmetric and concise.
+  assert.equal(en.stepScope, "Choose what to delete");
+  assert.equal(zh.stepScope, "选择删除范围");
+  assert.equal(en.stepVerify, "Enter password and confirm");
+  assert.equal(zh.stepVerify, "输入密码并确认");
+  assert.equal(en.stepDelete, "Confirm and delete");
+  assert.equal(zh.stepDelete, "最终确认并删除");
+  assert.equal(en.required, "Required");
+  assert.equal(zh.required, "必填");
+  assert.equal(
+    en.passwordHint,
+    "Enter your password to enable the delete button below.",
+  );
+  assert.equal(zh.passwordHint, "需要输入密码，下方的删除按钮才会启用。");
+  assert.match(en.flowLocal, /final confirmation/i);
+  assert.match(en.flowLocal, /can’t go back/i);
+  assert.match(zh.flowLocal, /最终确认/);
+  assert.match(zh.flowLocal, /不可返回/);
+  assert.match(en.flowServer, /choose “Not now”/);
+  assert.match(en.flowServer, /starts deleting your account/i);
+  assert.match(zh.flowServer, /选择「不去」/);
+  assert.match(zh.flowServer, /立即开始删除账号/);
+  assert.doesNotMatch(en.flowServer, /\btick\b/i);
+  assert.equal(
+    en.needBoth,
+    "Still needed: enter your password and check “I understand”.",
+  );
+  assert.equal(zh.needBoth, "还需完成：输入密码并勾选「我明白」。");
+  assert.equal(en.needPassword, "Still needed: enter your password.");
+  assert.equal(zh.needPassword, "还需完成：输入密码。");
+  assert.equal(en.needAgree, "Still needed: check “I understand”.");
+  assert.equal(zh.needAgree, "还需完成：勾选「我明白」。");
+  assert.equal(en.ready, "Ready. Tap the button below to continue.");
+  assert.equal(zh.ready, "条件已满足，点击下方按钮继续。");
+  for (const key of [
+    "stepScope",
+    "stepVerify",
+    "stepDelete",
+    "required",
+    "passwordHint",
+    "flowLocal",
+    "flowServer",
+    "needBoth",
+    "needPassword",
+    "needAgree",
+    "ready",
+  ] as const) {
+    assert.ok(String(en[key]).length > 0, `${key} en non-empty`);
+    assert.ok(String(zh[key]).length > 0, `${key} zh non-empty`);
+  }
+  assert.ok(en.flowLocal.length < 150);
+  assert.ok(zh.flowLocal.length < 60);
+  assert.ok(en.flowServer.length < 210);
+  assert.ok(zh.flowServer.length < 80);
   // Q3 logout copy in both locales.
   assert.match(
     STRINGS.en.settings.logoutConfirmBody,
@@ -1805,4 +1977,44 @@ test("deletion CSS uses semantic tokens, reduced motion and mobile touch targets
     /\.account-radio input\[type="radio"\] \{[\s\S]*?width: 26px;[\s\S]*?height: 26px;/,
   );
   assert.match(styles, /\.account-radio\.selected \{[\s\S]*?border-color: var\(--accent\);/);
+  // Flow redesign: numbered steps, required badge, checkbox card and live
+  // requirement bar use semantic tokens and meet touch-target minimums.
+  const flowStart = styles.indexOf(".account-flow-step {");
+  const shellStart = styles.indexOf(".account-progress {", flowStart);
+  assert.ok(flowStart > 0 && shellStart > flowStart);
+  const flowCss = styles.slice(flowStart, shellStart);
+  assert.doesNotMatch(flowCss, /#[0-9a-f]{3,8}\b|rgba?\(/i);
+  assert.match(
+    styles,
+    /\.account-flow \{\s*display: block;\s*min-width: 0;\s*\}/,
+  );
+  assert.match(
+    styles,
+    /\.account-flow-step \{[\s\S]*?gap: 12px;[\s\S]*?margin-top: 20px;/,
+  );
+  assert.match(
+    styles,
+    /\.account-step-num \{[\s\S]*?width: 24px;[\s\S]*?height: 24px;[\s\S]*?background: var\(--accent-dim\);[\s\S]*?color: var\(--accent-ink\);/,
+  );
+  assert.match(styles, /\.account-required \{[\s\S]*?font-size: 12px;/);
+  assert.match(
+    styles,
+    /\.account-understand \{[\s\S]*?min-height: 48px;[\s\S]*?border: 1\.5px solid var\(--line-strong\);[\s\S]*?border-radius: 14px;/,
+  );
+  assert.match(
+    styles,
+    /\.account-understand\.checked \{[\s\S]*?border-color: var\(--accent\);[\s\S]*?background: var\(--accent-dim\);/,
+  );
+  assert.match(
+    styles,
+    /\.account-understand input\[type="checkbox"\] \{[\s\S]*?width: 20px;[\s\S]*?height: 20px;/,
+  );
+  assert.match(
+    styles,
+    /\.account-requirement \{[\s\S]*?border: 1px solid var\(--line\);[\s\S]*?color: var\(--text\);/,
+  );
+  assert.match(
+    styles,
+    /\.account-requirement\.ready \{[\s\S]*?border-color: var\(--accent-border\);[\s\S]*?background: var\(--accent-dim\);[\s\S]*?color: var\(--accent-ink\);/,
+  );
 });

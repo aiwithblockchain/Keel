@@ -718,6 +718,17 @@ export interface Strings {
     choiceServerNote: string;
     offlineNote: string;
     offlineServerChoiceNote: string;
+    stepScope: string;
+    stepVerify: string;
+    stepDelete: string;
+    required: string;
+    passwordHint: string;
+    flowLocal: string;
+    flowServer: string;
+    needBoth: string;
+    needPassword: string;
+    needAgree: string;
+    ready: string;
     deleteLocal: string;
     deleteEverywhere: string;
     confirmTitle: string;
@@ -1766,6 +1777,19 @@ const en: Strings = {
     offlineNote: "Offline — only local deletion is available.",
     offlineServerChoiceNote:
       "Offline — reconnect to delete the server account.",
+    stepScope: "Choose what to delete",
+    stepVerify: "Enter password and confirm",
+    stepDelete: "Confirm and delete",
+    required: "Required",
+    passwordHint: "Enter your password to enable the delete button below.",
+    flowLocal:
+      "Tapping the button below opens a final confirmation. Confirming deletes local data immediately; you can’t go back.",
+    flowServer:
+      "Tapping the button below first offers subscription management; choose “Not now” to continue to a final confirmation. Confirming starts deleting your account immediately; you can’t go back.",
+    needBoth: "Still needed: enter your password and check “I understand”.",
+    needPassword: "Still needed: enter your password.",
+    needAgree: "Still needed: check “I understand”.",
+    ready: "Ready. Tap the button below to continue.",
     deleteLocal: "Delete local data",
     deleteEverywhere: "Delete account",
     confirmTitle: "Delete this account?",
@@ -2838,6 +2862,19 @@ const zhHans: Strings = {
     offlineNote: "当前离线，仅可删除本机数据。",
     offlineServerChoiceNote:
       "当前离线，联网后才能删除服务端账号。",
+    stepScope: "选择删除范围",
+    stepVerify: "输入密码并确认",
+    stepDelete: "最终确认并删除",
+    required: "必填",
+    passwordHint: "需要输入密码，下方的删除按钮才会启用。",
+    flowLocal:
+      "点击下方按钮后会弹出最终确认；确认后立即删除本机数据，期间不可返回。",
+    flowServer:
+      "点击下方按钮后先提示是否管理订阅；选择「不去」后再弹出最终确认，确认后立即开始删除账号，期间不可返回。",
+    needBoth: "还需完成：输入密码并勾选「我明白」。",
+    needPassword: "还需完成：输入密码。",
+    needAgree: "还需完成：勾选「我明白」。",
+    ready: "条件已满足，点击下方按钮继续。",
     deleteLocal: "删除本机数据",
     deleteEverywhere: "删除账号",
     confirmTitle: "确认删除账号？",
