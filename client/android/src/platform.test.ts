@@ -568,6 +568,109 @@ test("setSystemBars swallows bridge errors and retries the tone later", () => {
   assert.deepEqual(calls, [true, true]);
 });
 
+test("presentPasteMenu forwards the caret anchor to the native bridge", () => {
+  const platform = createAndroidPlatform(createFakeEvents().events);
+  const calls: number[][] = [];
+  withFakeWindow(
+    {
+      keelPasteMenu: {
+        present: (...values: number[]) => {
+          calls.push(values);
+        },
+      },
+    },
+    () => {
+      platform.presentPasteMenu?.({
+        x: 16,
+        y: 120,
+        width: 2,
+        height: 23.2,
+        sourceX: 100,
+        sourceY: 132,
+      });
+    },
+  );
+  assert.deepEqual(calls, [[16, 120, 2, 23.2, 100, 132]]);
+});
+
+test("presentPasteMenu skips malformed anchors and unusable bridges", () => {
+  const platform = createAndroidPlatform(createFakeEvents().events);
+  const calls: number[][] = [];
+  withFakeWindow(
+    {
+      keelPasteMenu: {
+        present: (...values: number[]) => {
+          calls.push(values);
+        },
+      },
+    },
+    () => {
+      platform.presentPasteMenu?.({
+        x: Number.NaN,
+        y: 120,
+        width: 2,
+        height: 23,
+        sourceX: 10,
+        sourceY: 10,
+      });
+      platform.presentPasteMenu?.({
+        x: 16,
+        y: Number.POSITIVE_INFINITY,
+        width: 2,
+        height: 23,
+        sourceX: 10,
+        sourceY: 10,
+      });
+    },
+  );
+  assert.deepEqual(calls, []);
+  withFakeWindow(undefined, () => {
+    assert.doesNotThrow(() =>
+      platform.presentPasteMenu?.({
+        x: 16,
+        y: 120,
+        width: 2,
+        height: 23,
+        sourceX: 10,
+        sourceY: 10,
+      }),
+    );
+  });
+  withFakeWindow({ keelPasteMenu: { present: "not-a-function" } }, () => {
+    assert.doesNotThrow(() =>
+      platform.presentPasteMenu?.({
+        x: 16,
+        y: 120,
+        width: 2,
+        height: 23,
+        sourceX: 10,
+        sourceY: 10,
+      }),
+    );
+  });
+  withFakeWindow(
+    {
+      keelPasteMenu: {
+        present: () => {
+          throw new Error("bridge unavailable");
+        },
+      },
+    },
+    () => {
+      assert.doesNotThrow(() =>
+        platform.presentPasteMenu?.({
+          x: 16,
+          y: 120,
+          width: 2,
+          height: 23,
+          sourceX: 10,
+          sourceY: 10,
+        }),
+      );
+    },
+  );
+});
+
 async function withTauriInvoke<T>(
   handler: (cmd: string, args: Record<string, unknown>) => unknown,
   body: () => Promise<T>,

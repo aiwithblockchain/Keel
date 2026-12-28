@@ -235,7 +235,11 @@ test("SessionEndedScreen is a static, full-screen third screen without sensitive
   // Semantic-token styles, with the primary action above the safe area.
   assert.match(css, /\.ended-screen \{[^}]*display: flex;[^}]*flex-direction: column;/);
   assert.match(css, /\.ended-actions \{[^}]*margin-top: auto;/);
-  assert.match(css, /\.ended-error \{[^}]*border-color: var\(--danger-border\);/);
+  assert.match(
+    css,
+    /\.ended-error \{[^}]*border-color: var\(--danger-border\);[^}]*background: var\(--danger-alert-bg\);[^}]*color: var\(--danger-alert-ink\);/,
+  );
+  assert.match(css, /\.ended-error strong \{[^}]*color: var\(--danger-alert-ink\);/);
   assert.match(css, /\.ended-progress \{[^}]*display: flex;[^}]*align-items: center;/);
   assert.match(
     css,

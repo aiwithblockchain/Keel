@@ -405,6 +405,8 @@ static TOKEN_HOOK: Mutex<Option<TokenHook>> = Mutex::new(None);
 static PENDING_TOKEN_REFRESH: AtomicBool = AtomicBool::new(false);
 static PERMISSION_HOOK: Mutex<Option<PermissionHook>> = Mutex::new(None);
 static PENDING_PERMISSION_CHANGE: AtomicBool = AtomicBool::new(false);
+static WAKE_HOOK: Mutex<Option<WakeHook>> = Mutex::new(None);
+static PENDING_WAKE_HOOK: AtomicBool = AtomicBool::new(false);
 
 fn lock_wake() -> std::sync::MutexGuard<'static, WakeState> {
     WAKE_STATE
@@ -1060,8 +1062,47 @@ pub(crate) fn set_permission_change_hook(hook: Option<PermissionHook>) {
     replay_pending_permission_change(current.as_ref(), &PENDING_PERMISSION_CHANGE);
 }
 
+type WakeHook = Arc<dyn Fn() + Send + Sync + 'static>;
+
+fn route_wake_hook(hook: Option<&WakeHook>, pending: &AtomicBool) {
+    match hook {
+        Some(hook) => hook(),
+        None => {
+            pending.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+fn replay_pending_wake_hook(hook: Option<&WakeHook>, pending: &AtomicBool) {
+    if hook.is_some() && pending.swap(false, Ordering::SeqCst) {
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+/// Registers the shell's wake handler (the core WS nudge). A tap that arrived
+/// before setup finished is replayed once.
+pub(crate) fn set_wake_hook(hook: Option<WakeHook>) {
+    let current = {
+        let mut slot = WAKE_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = hook;
+        slot.clone()
+    };
+    replay_pending_wake_hook(current.as_ref(), &PENDING_WAKE_HOOK);
+}
+
 extern "C" fn on_native_wake(message_id: *const c_char) {
     let message_id = wake_message_id_from_native(message_id);
+    // The tap/foreground push proves a message is waiting on the server: nudge
+    // the supervisor before any WebView routing so a live socket resumes now.
+    let hook = WAKE_HOOK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    route_wake_hook(hook.as_ref(), &PENDING_WAKE_HOOK);
     // One mutex serializes pending/ready transitions (including reload reset)
     // so a wake cannot be stranded or consumed twice by a concurrent flush.
     let ready = {
@@ -1554,6 +1595,27 @@ mod tests {
         assert!(!result.ledger_ok, "missing state dir must be fail-closed");
         assert!(!app_badge_reset_pending(None));
         assert!(app_badge_display_pending(None) == false);
+    }
+
+    #[test]
+    fn wake_before_hook_is_replayed_once() {
+        let pending = AtomicBool::new(false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        route_wake_hook(None, &pending);
+        assert!(pending.load(Ordering::SeqCst));
+        let hook: WakeHook = {
+            let calls = Arc::clone(&calls);
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        replay_pending_wake_hook(Some(&hook), &pending);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!pending.load(Ordering::SeqCst));
+        replay_pending_wake_hook(Some(&hook), &pending);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no duplicate replay");
+        route_wake_hook(Some(&hook), &pending);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

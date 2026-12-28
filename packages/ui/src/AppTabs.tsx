@@ -1033,7 +1033,7 @@ export function AppTabs({
           core={core}
           t={t}
           onBack={() => pop("chats")}
-          onShareAddress={() => openShareAddress()}
+          ownAddress={address}
           onScanRequest={onScanRequest}
           scannedAddress={scannedAddress}
           onScannedConsumed={onScannedConsumed}

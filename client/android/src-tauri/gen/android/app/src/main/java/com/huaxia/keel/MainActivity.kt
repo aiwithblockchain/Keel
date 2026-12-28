@@ -73,6 +73,7 @@ class MainActivity : TauriActivity() {
     // uiMode selection while enabled). A recreated Activity remembers a fixed
     // dark surface instead of falling back.
     KeelSystemBars.attach(this)
+    KeelPasteMenu.attach(this)
     applySystemBars(
       KeelSystemBars.desiredDarkFor(
         uiMode = resources.configuration.uiMode,
@@ -141,6 +142,7 @@ class MainActivity : TauriActivity() {
     // effective theme as soon as they mount, and a recreated WebView gets the
     // interface again.
     KeelSystemBars.install(webView)
+    KeelPasteMenu.install(webView)
     // The shell publishes the navigation/gesture inset to CSS on this
     // instance; a recreated Activity re-binds the new WebView here.
     KeelPlatform.bindWebView(webView)
@@ -226,6 +228,7 @@ class MainActivity : TauriActivity() {
     // The outgoing instance can still receive the press while a recreate is in
     // flight; arm the shared guard from there too.
     if (isChangingConfigurations) KeelPlatform.armBackGuard()
+    KeelPasteMenu.dismiss()
     super.onPause()
   }
 
@@ -243,6 +246,7 @@ class MainActivity : TauriActivity() {
     backToken = null
     mainHandler.removeCallbacksAndMessages(null)
     KeelSystemBars.detach(this)
+    KeelPasteMenu.detach(this)
     KeelPlatform.detach(this)
     super.onDestroy()
   }

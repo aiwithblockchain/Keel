@@ -98,14 +98,15 @@
 
 .ended-error {
   border-color: var(--danger-border);
-  color: var(--text-body);
+  background: var(--danger-alert-bg);
+  color: var(--danger-alert-ink);
 }
 
 .ended-error strong {
   display: block;
   margin-bottom: 2px;
   font-size: 15px;
-  color: var(--text);
+  color: var(--danger-alert-ink);
 }
 
 .ended-error p {

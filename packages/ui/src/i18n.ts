@@ -485,17 +485,13 @@ export interface Strings {
 
   newChat: {
     title: string;
-    lede: string;
     addressLabel: string;
     addressPlaceholder: string;
     messageLabel: string;
     messagePlaceholder: string;
-    paste: string;
-    pasteEmpty: string;
-    pasteFailed: string;
+    next: string;
     sendRequest: string;
     requestNote: string;
-    shareAddress: string;
     checking: string;
     sending: string;
     invalidAddress: string;
@@ -506,15 +502,11 @@ export interface Strings {
     blockedOwn: string;
     hint: string;
     scan: string;
-    stepNavLabel: string;
-    stepFindAddress: string;
-    stepSendMessage: string;
-    stepCompleted: string;
+    scanSubtitle: string;
     required: string;
     toLabel: string;
     changeAddress: string;
     changeAddressAria: string;
-    continueHint: string;
     sendHint: string;
     sharePrompt: string;
     shareHint: string;
@@ -1520,18 +1512,14 @@ const en: Strings = {
   },
   newChat: {
     title: "New chat",
-    lede: "Paste, type or scan a Keel address.",
-    addressLabel: "Keel address",
-    addressPlaceholder: "KL1QYP…",
+    addressLabel: "My Keel address",
+    addressPlaceholder: "“Paste to recognize” or enter address",
     messageLabel: "First message",
     messagePlaceholder: "Say hello…",
-    paste: "Paste",
-    pasteEmpty: "The clipboard is empty.",
-    pasteFailed: "Couldn’t read the clipboard. Type the address instead.",
+    next: "Next",
     sendRequest: "Send request",
     requestNote:
       "Your first message is sent as a message request (text only). They need to accept before you can send more or add photos and voice.",
-    shareAddress: "Share your address",
     checking: "Checking address…",
     sending: "Sending…",
     invalidAddress: "That doesn’t look like a Keel address.",
@@ -1543,15 +1531,11 @@ const en: Strings = {
       "Not delivered. You blocked this person, so you can’t send a request. Unblock them to send again.",
     hint: "The app never guesses or auto-corrects an address.",
     scan: "Scan QR",
-    stepNavLabel: "New chat steps",
-    stepFindAddress: "Find address",
-    stepSendMessage: "Send message",
-    stepCompleted: "completed",
+    scanSubtitle: "Scan their QR code card",
     required: "Required",
     toLabel: "To",
     changeAddress: "Change",
     changeAddressAria: "Change address",
-    continueHint: "Enter a Keel address to continue.",
     sendHint: "Write a first message to enable Send request.",
     sharePrompt: "Don’t have their address?",
     shareHint: "Share yours so others can send you a request.",
@@ -2613,18 +2597,14 @@ const zhHans: Strings = {
   },
   newChat: {
     title: "新建聊天",
-    lede: "粘贴、输入或扫描 Keel 地址。",
-    addressLabel: "Keel 地址",
-    addressPlaceholder: "KL1QYP…",
+    addressLabel: "我的 Keel 地址",
+    addressPlaceholder: "「粘贴识别」或手动输入 Keel 地址",
     messageLabel: "第一条消息",
     messagePlaceholder: "打个招呼…",
-    paste: "粘贴",
-    pasteEmpty: "剪贴板为空。",
-    pasteFailed: "无法读取剪贴板，请手动输入地址。",
+    next: "下一步",
     sendRequest: "发送请求",
     requestNote:
       "第一条消息将作为消息请求发送（仅文字）。对方接受后，你才能继续发送或添加图片和语音。",
-    shareAddress: "分享你的地址",
     checking: "正在校验地址…",
     sending: "正在发送…",
     invalidAddress: "这不像一个有效的 Keel 地址。",
@@ -2636,15 +2616,11 @@ const zhHans: Strings = {
       "消息无法送达：你已拉黑对方，无法发送建立会话的请求。解除拉黑后可重新发送。",
     hint: "应用不会猜测或自动更正地址。",
     scan: "扫描二维码",
-    stepNavLabel: "新建聊天步骤",
-    stepFindAddress: "找到地址",
-    stepSendMessage: "发送消息",
-    stepCompleted: "已完成",
+    scanSubtitle: "扫描对方的二维码名片",
     required: "必填",
     toLabel: "发送给",
     changeAddress: "修改",
     changeAddressAria: "修改地址",
-    continueHint: "填写 Keel 地址后继续。",
     sendHint: "请先填写第一条消息，才能发送请求。",
     sharePrompt: "没有对方的地址？",
     shareHint: "分享你的地址，让别人可以向你发送请求。",

@@ -117,6 +117,8 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--danger-border": "rgba(180, 35, 24, 0.35)",
   "--danger-border-soft": "rgba(180, 35, 24, 0.35)",
   "--danger-border-strong": "rgba(180, 35, 24, 0.5)",
+  "--danger-alert-bg": "rgba(235, 46, 72, 0.1)",
+  "--danger-alert-ink": "#EB2E48",
   "--track-bg": "rgba(11, 18, 32, 0.12)",
   "--scrim": "rgba(11, 18, 32, 0.32)",
   "--scrim-dialog": "rgba(11, 18, 32, 0.32)",
@@ -309,6 +311,8 @@ test("legacy dark tokens keep their original values and dark semantics match the
     "--danger-bg-soft": "rgba(248, 113, 113, 0.1)",
     "--danger-border-soft": "rgba(244, 163, 163, 0.45)",
     "--danger-border-strong": "rgba(248, 113, 113, 0.5)",
+    "--danger-alert-bg": "rgba(235, 46, 72, 0.1)",
+    "--danger-alert-ink": "#EB2E48",
     "--track-bg": "rgba(233, 244, 242, 0.12)",
     "--scrim": "rgba(11, 18, 32, 0.72)",
     "--scrim-dialog": "rgba(11, 18, 32, 0.76)",
@@ -425,6 +429,23 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
     3.68,
   );
   assert.equal(rounded(contrastIn(lightBlock, "--focus-ring", "--surface")), 6.11);
+});
+
+test("danger alert tokens keep their approved palette as a documented AA exception", () => {
+  // 2026-12-28 user decision: keep #EB2E48 text on 10% #EB2E48 background even
+  // though it is below WCAG AA 4.5:1 (style guide §8.3). Pin the composited
+  // ratios so any palette drift surfaces instead of silently slipping past aaPairs.
+  for (const [map, expected] of [
+    [darkBlock, 4.19],
+    [lightBlock, 3.62],
+  ] as const) {
+    const ink = tokenColor(map, "--danger-alert-ink");
+    const alertBackground = composite(
+      tokenColor(map, "--danger-alert-bg"),
+      tokenColor(map, "--bg"),
+    );
+    assert.equal(rounded(contrastRatio(ink, alertBackground)), expected);
+  }
 });
 
 test("the pre-script media fallback carries the exact same light semantic tokens", () => {
@@ -584,7 +605,7 @@ test("all non-fixed rules in styles.css and membership.css use semantic tokens a
     ".connection-banner",
     ".new-messages",
     ".rec-panel",
-    ".new-chat-share svg",
+    ".new-chat-share-card",
     // Phase B1b surfaces.
     ".brand-mark",
     ".ob-actions",

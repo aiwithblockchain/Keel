@@ -333,20 +333,19 @@ test("Chats empty state offers New chat, never address/QR", () => {
       chats.indexOf("<strong>{t.chats.emptyTitle}</strong>"),
   );
   assert.ok(!chats.includes("fakeConversation"));
-  // New chat screen has no QR surface; the only uppercased address is the
-  // address-link prefill written into the editable field.
+  // New chat's share block shows the user's own QR + copyable address; the
+  // only other uppercased address is the link prefill in the editable field.
   assert.match(newChat, /displayAddress\(value\)/);
-  assert.ok(!newChat.includes("t.account.qrTitle"));
-  assert.ok(!newChat.includes("t.account.addressGroup"));
-  assert.ok(!newChat.includes("copyAddressText("));
-  assert.match(newChat, /className="ghost new-chat-share"/);
-  assert.match(newChat, /onClick=\{shareAddress\}/);
+  assert.match(newChat, /className="new-chat-share-card"/);
+  assert.match(newChat, /<AddressQr value=\{ownAddress\} \/>/);
+  assert.match(newChat, /displayAddress\(ownAddress\)/);
+  assert.match(newChat, /copyAddressText\(ownAddress\)/);
+  assert.ok(!newChat.includes("onShareAddress"));
 });
 
-test("New chat is a two-step wizard with stepper, hint slots and Send request", () => {
+test("New chat has no stepper; step 1 leads to step 2 with Send request", () => {
   assert.match(newChat, /id="keel-new-address"/);
   assert.match(newChat, /id="keel-first-message"/);
-  assert.match(newChat, /t\.newChat\.paste/);
   assert.match(newChat, /t\.newChat\.scan/);
   assert.match(newChat, /t\.newChat\.sharePrompt/);
   assert.match(newChat, /t\.newChat\.shareHint/);
@@ -359,38 +358,55 @@ test("New chat is a two-step wizard with stepper, hint slots and Send request", 
   assert.match(newChat, /const addressReady = address\.trim\(\)\.length > 0;/);
   assert.match(newChat, /const \[step, setStep\] = useState<1 \| 2>\(1\)/);
   assert.match(newChat, /const \[resolvedAddress, setResolvedAddress\] = useState\(""\)/);
-  assert.match(newChat, /aria-label=\{t\.newChat\.stepNavLabel\}/);
-  assert.match(newChat, /aria-current="step"/);
-  assert.match(newChat, /className="new-chat-step done"/);
-  assert.match(newChat, /t\.newChat\.stepCompleted/);
-  assert.match(newChat, /className="line" role="presentation" aria-hidden="true"/);
-  assert.match(newChat, /t\.newChat\.stepFindAddress/);
-  assert.match(newChat, /t\.newChat\.stepSendMessage/);
-  assert.match(newChat, /className="new-chat-req">\{t\.newChat\.required\}/);
-  // Step 1 Continue: empty address disabled; dynamic hint slot with reserved height.
+  // The old subtitle and paste button are gone; the address field keeps only
+  // an accessible name, with no visible title or required marker above it.
+  assert.ok(!newChat.includes("t.newChat.lede"));
+  assert.ok(!newChat.includes("new-chat-lede"));
+  assert.doesNotMatch(newChat, /t\.newChat\.paste/);
+  assert.doesNotMatch(newChat, /new-chat-actions/);
+  assert.doesNotMatch(newChat, /<label htmlFor="keel-new-address">/);
+  assert.doesNotMatch(newChat, /new-chat-address-title/);
+  assert.match(newChat, /aria-label=\{t\.newChat\.addressLabel\}/);
+  assert.equal(newChat.match(/className="new-chat-label"/g)?.length, 1);
+  assert.equal(newChat.match(/className="new-chat-req"/g)?.length, 1);
+  // The numbered 找到地址 / 发送消息 stepper is removed.
+  assert.ok(!newChat.includes("new-chat-steps"));
+  assert.ok(!newChat.includes("new-chat-step"));
+  assert.ok(!newChat.includes("stepNavLabel"));
+  assert.ok(!newChat.includes("stepFindAddress"));
+  assert.ok(!newChat.includes("stepSendMessage"));
+  assert.ok(!newChat.includes("stepCompleted"));
+  // Step 1 Next: embedded in the address field; empty address disabled.
+  assert.match(newChat, /className="new-chat-address-field"/);
+  assert.match(newChat, /className=\{`primary new-chat-next/);
+  // The address field is a wrapping, content-height textarea showing the
+  // complete address; Enter still advances and pasted line breaks are dropped.
+  assert.match(
+    newChat,
+    /<textarea\s+id="keel-new-address"[\s\S]{0,500}?rows=\{1\}/,
+  );
+  assert.match(
+    newChat,
+    /event\.target\.value\.replace\(\/\[\\r\\n\]\+\/g, ""\)/,
+  );
+  assert.match(
+    newChat,
+    /element\.style\.height = "auto";\s*element\.style\.height = `\$\{element\.scrollHeight\}px`;/,
+  );
   assert.match(newChat, /disabled=\{busy !== null \|\| !addressReady\}/);
   assert.match(newChat, /onClick=\{\(\) => void goNext\(\)\}/);
-  assert.match(newChat, /aria-describedby="keel-new-continue-hint"/);
   assert.match(
     newChat,
-    /\{busy === "checking" \? t\.newChat\.checking : t\.continue\}/,
+    /\{busy === "checking" \? t\.newChat\.checking : t\.newChat\.next\}/,
   );
-  assert.match(
-    newChat,
-    /className="new-chat-cta-hint"\s*id="keel-new-continue-hint"\s*hidden=\{addressReady\}/,
-  );
-  assert.match(newChat, /t\.newChat\.continueHint/);
+  assert.doesNotMatch(newChat, /t\.newChat\.continueHint/);
+  assert.doesNotMatch(newChat, /keel-new-continue-hint/);
   // Step 1 controls lock while the lookup is in flight.
   assert.match(
     newChat,
     /id="keel-new-address"[\s\S]{0,500}?disabled=\{busy !== null\}/,
   );
-  const pasteAt = newChat.indexOf("t.newChat.paste}");
   const scanAt = newChat.indexOf("t.newChat.scan}");
-  assert.match(
-    newChat.slice(newChat.lastIndexOf("<button", pasteAt), pasteAt),
-    /disabled=\{busy !== null\}/,
-  );
   assert.match(
     newChat.slice(newChat.lastIndexOf("<button", scanAt), scanAt),
     /disabled=\{busy !== null\}/,
@@ -414,19 +430,60 @@ test("New chat is a two-step wizard with stepper, hint slots and Send request", 
   assert.match(newChat, /className="new-chat-edit"/);
   assert.match(newChat, /aria-label=\{t\.newChat\.changeAddressAria\}/);
   assert.match(newChat, /\{t\.newChat\.changeAddress\}/);
-  // Step 1 substitution path: divider + prompt + hint + capsule share button.
+  // Step 1 substitution path: prompt + hint + own QR / address / copy.
   assert.match(newChat, /className="new-chat-share-block"/);
-  assert.match(newChat, /className="ghost new-chat-share"/);
-  assert.match(newChat, /<svg viewBox="0 0 24 24" aria-hidden="true"/);
-  // Share stays reachable only when no lookup is in flight.
+  assert.doesNotMatch(
+    newChat,
+    /className="new-chat-share-block"[\s\S]{0,80}className="divider"/,
+  );
+  assert.match(newChat, /className="new-chat-share-card"/);
+  assert.match(newChat, /className="qr-frame new-chat-share-qr"/);
   assert.match(
     newChat,
-    /function shareAddress\(\) \{\s*if \(busy\) \{\s*return;\s*\}\s*onShareAddress\?\.\(\);\s*\}/,
+    /<p className="new-chat-share-title">\s*\{t\.newChat\.addressLabel\}\s*<\/p>/,
+  );
+  const shareCardAt = newChat.indexOf('className="new-chat-share-card"');
+  const shareTitleAt = newChat.indexOf("new-chat-share-title");
+  const shareAddressAt = newChat.indexOf(
+    'className="new-chat-share-address mono"',
+  );
+  assert.ok(
+    shareCardAt > 0 &&
+      shareTitleAt > shareCardAt &&
+      shareAddressAt > shareTitleAt,
+    "the address title sits below the QR code and above the address text",
+  );
+  assert.match(newChat, /className="new-chat-share-address mono"/);
+  assert.match(
+    newChat,
+    /className="secondary new-chat-copy"[\s\S]{0,160}disabled=\{busy !== null\}[\s\S]{0,80}onClick=\{\(\) => void copyOwnAddress\(\)\}/,
+  );
+  assert.match(newChat, /t\.settings\.address\.copy/);
+  assert.match(newChat, /t\.settings\.address\.copied/);
+  assert.match(newChat, /copyNotice/);
+  // Scan QR sits on its own full-width row below the address field's Next button.
+  const nextAt = newChat.indexOf("new-chat-next");
+  const scanButtonAt = newChat.indexOf("new-chat-scan");
+  assert.ok(
+    nextAt > 0 && scanButtonAt > nextAt,
+    "Scan QR renders below the Next button inside the address field",
   );
   assert.match(
     newChat,
-    /className="ghost new-chat-share"[\s\S]{0,160}disabled=\{busy !== null\}[\s\S]{0,80}onClick=\{shareAddress\}/,
+    /className="new-chat-scan"[\s\S]{0,120}disabled=\{busy !== null\}[\s\S]{0,400}onScanRequest\?\.\(\)/,
   );
+  // The scan entry is a list row: icon, title, subtitle, chevron.
+  assert.match(newChat, /className="new-chat-scan-icon" aria-hidden="true">\s*<ScanFrameIcon \/>/);
+  assert.match(
+    newChat,
+    /className="new-chat-scan-title">\{t\.newChat\.scan\}<\/span>/,
+  );
+  assert.match(
+    newChat,
+    /className="new-chat-scan-sub">\s*\{t\.newChat\.scanSubtitle\}\s*<\/span>/,
+  );
+  assert.match(newChat, /className="new-chat-scan-chevron" aria-hidden="true">\s*›/);
+  assert.doesNotMatch(newChat, /onShareAddress/);
   // Errors replace helper in place / sit above CTA with alert semantics.
   assert.match(newChat, /role="alert"/);
   assert.match(newChat, /id="keel-new-address-error"/);
@@ -514,15 +571,55 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
     /<AvatarImage\s+id=\{conversation\.peerAvatarId\}\s+width=\{48\}\s+height=\{48\}/,
   );
   assert.match(styles, /\.new-chat \{[^}]*gap: 16px;/);
-  assert.match(styles, /\.new-chat-steps \{[^}]*display: flex;[^}]*align-items: center;[^}]*gap: 8px;/);
-  assert.match(styles, /\.new-chat-step\.active \.num \{[^}]*background: var\(--accent\);/);
-  assert.match(styles, /\.new-chat-step\.done \.num \{[^}]*color: var\(--accent-ink\);/);
   assert.match(styles, /\.new-chat-cta-hint \{[^}]*min-height: 18px;/);
   assert.match(styles, /\.new-chat-cta-hint\[hidden\] \{[^}]*display: block;\s*visibility: hidden;/);
   assert.match(styles, /\.new-chat-recipient \{[^}]*display: flex;[^}]*gap: 12px;[^}]*min-height: 56px;/);
-  assert.match(styles, /\.new-chat-share \{[^}]*width: auto;[^}]*min-height: 44px;[^}]*border-radius: 12px;[^}]*background: var\(--surface\);[^}]*font-size: 15px;/);
-  assert.match(styles, /\.new-chat-share svg \{[^}]*width: 16px;[^}]*height: 16px;[^}]*stroke: var\(--accent-ink\);/);
+  assert.match(
+    styles,
+    /\.new-chat-scan \{[^}]*display: flex;[^}]*align-items: center;[^}]*gap: 8px;[^}]*width: 100%;[^}]*min-height: 80px;[^}]*margin: 8px 0 32px;[^}]*padding: 18px 14px 18px 10px;[^}]*border-radius: 14px;/,
+  );
+  assert.match(
+    styles,
+    /\.new-chat-scan-icon \{[^}]*width: 28px;[^}]*height: 28px;[^}]*color: var\(--accent-ink\);/,
+  );
+  assert.match(styles, /\.new-chat-scan-sub \{[^}]*color: var\(--text-muted\);/);
+  assert.match(styles, /\.new-chat-scan-chevron \{[^}]*color: var\(--accent-ink\);/);
+  assert.match(
+    styles,
+    /\.new-chat-share-card \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*border: 0;[^}]*background: transparent;/,
+  );
+  assert.doesNotMatch(styles, /\.new-chat-share-block \.divider/);
+  assert.match(
+    styles,
+    /\.new-chat-share-qr \{[^}]*width: 220px;[^}]*height: 220px;[^}]*background: transparent;/,
+  );
+  assert.match(styles, /\.new-chat-share-address \{[^}]*word-break: break-all;/);
+  assert.match(
+    styles,
+    /\.new-chat-share-title \{[^}]*margin: 0;[^}]*font-size: 15px;[^}]*font-weight: 600;[^}]*line-height: 1\.4;[^}]*color: var\(--text\);/,
+  );
+  assert.match(styles, /\.new-chat input \{[^}]*background: var\(--input-bg\);/);
+  assert.match(styles, /\.new-chat input:focus \{[^}]*box-shadow: none;/);
+  assert.match(
+    styles,
+    /\.new-chat-address-field \{[^}]*display: flex;[^}]*align-items: center;[^}]*padding-right: 2px;[^}]*background: var\(--input-bg\);/,
+  );
+  assert.match(
+    styles,
+    /\.new-chat-address-field textarea \{[^}]*flex: 1 1 auto;[^}]*min-width: 0;[^}]*min-height: 0;[^}]*background: transparent;[^}]*overflow: hidden;[^}]*resize: none;[^}]*word-break: break-all;/,
+  );
+  assert.match(
+    styles,
+    /\.new-chat-address-field textarea:focus \{[^}]*box-shadow: none;/,
+  );
+  assert.match(
+    styles,
+    /\.new-chat \.new-chat-address-field \.new-chat-next \{[^}]*flex: 0 0 auto;[^}]*align-self: center;[^}]*width: auto;[^}]*height: 43px;[^}]*min-height: 43px;[^}]*padding: 0 12px;[^}]*font-size: 14px;[^}]*white-space: nowrap;/,
+  );
+  assert.match(styles, /\.new-chat-copy \{[^}]*width: 100%;[^}]*min-height: 44px;/);
   assert.match(styles, /\.new-chat-send \{\s*scroll-margin-bottom: 16px;/);
+  assert.ok(!styles.includes(".new-chat-steps"));
+  assert.ok(!styles.includes(".new-chat-step"));
 });
 
 test("New chat Step 1 lookup and Step 2 send keep their canonical and error semantics", () => {
@@ -544,7 +641,7 @@ test("New chat Step 1 lookup and Step 2 send keep their canonical and error sema
   assert.match(describe, /default:\s*return t\.newChat\.checkFailed;/);
 
   const startAt = newChat.indexOf("async function start()");
-  const stepsAt = newChat.indexOf("const steps = (");
+  const stepsAt = newChat.indexOf("const canSendRequest");
   assert.ok(startAt > 0 && stepsAt > startAt);
   const start = newChat.slice(startAt, stepsAt);
   assert.doesNotMatch(start, /directoryLookup/);
@@ -555,7 +652,7 @@ test("New chat Step 1 lookup and Step 2 send keep their canonical and error sema
   assert.match(start, /onOpenConversation\(to, "requested"\)/);
 
   const changeAt = newChat.indexOf("function changeAddress()");
-  const changeEnd = newChat.indexOf("async function paste()", changeAt);
+  const changeEnd = newChat.indexOf("function describeLookup(", changeAt);
   const change = newChat.slice(changeAt, changeEnd);
   assert.match(change, /if \(busy\) \{\s*return;/);
   assert.match(change, /setStep\(1\);/);
@@ -567,7 +664,7 @@ test("New chat Step 1 lookup and Step 2 send keep their canonical and error sema
   assert.match(newChat, /disabled=\{busy !== null\}/);
   assert.match(
     newChat,
-    /onChange=\{\(event\) => \{\s*setAddress\(event\.target\.value\);\s*setResolvedAddress\(""\);\s*setError\(""\);/,
+    /onChange=\{\(event\) => \{\s*setAddress\(\s*event\.target\.value\.replace\(\/\[\\r\\n\]\+\/g, ""\),\s*\);\s*setResolvedAddress\(""\);\s*setError\(""\);/,
   );
   assert.match(
     newChat,
@@ -739,14 +836,17 @@ test("Settings rows keep readable type sizes", () => {
     styles,
     /\.settings-row > span:first-child \{[^}]*font-size: 17px;[^}]*font-weight: 500;/,
   );
-  assert.match(styles, /\.settings-value \{[^}]*font-size: 17px;/);
+  assert.match(
+    styles,
+    /\.settings-value \{[^}]*color: var\(--settings-value\);[^}]*font-size: 15px;/,
+  );
   assert.match(styles, /\.settings-group-head \{[^}]*font-size: 13px;/);
   assert.match(styles, /\.settings-chevron \{[^}]*font-size: 20px;/);
   assert.match(styles, /\.perm-chevron > svg \{[^}]*width: 20px;[^}]*height: 20px;/);
 });
 
 test("Settings rows keep roomy height and card spacing", () => {
-  assert.match(styles, /\.settings-row \{[^}]*gap: 14px;[^}]*padding: 16px 16px;/);
+  assert.match(styles, /\.settings-row \{[^}]*gap: 6px;[^}]*padding: 16px 16px;/);
   assert.match(styles, /\.settings-card \{[^}]*margin-bottom: 18px;/);
   assert.match(styles, /\.settings-account \{[^}]*padding: 16px;[^}]*margin-bottom: 18px;/);
   assert.match(styles, /\.settings-group-head \{[^}]*padding: 0 4px 10px;/);
@@ -785,7 +885,6 @@ test("layout vocabulary is localized and old tab vocabulary is gone", () => {
     assert.ok(t.newChat.title.length > 0);
     assert.ok(t.newChat.sendRequest.length > 0);
     assert.ok(t.newChat.requestNote.length > 0);
-    assert.ok(t.newChat.shareAddress.length > 0);
     assert.ok(t.chats.requests.length > 0);
     assert.ok(!Object.prototype.hasOwnProperty.call(t.tabs, "new"));
     assert.ok(!Object.prototype.hasOwnProperty.call(t.chats, "new"));
@@ -798,6 +897,22 @@ test("layout vocabulary is localized and old tab vocabulary is gone", () => {
   assert.equal(en.chats.newChat, "New chat");
   assert.equal(en.newChat.sendRequest, "Send request");
   assert.equal(en.chats.requests, "Message requests");
+  assert.equal(
+    en.newChat.addressPlaceholder,
+    "“Paste to recognize” or enter address",
+  );
+  assert.equal(
+    zh.newChat.addressPlaceholder,
+    "「粘贴识别」或手动输入 Keel 地址",
+  );
+  assert.equal(en.newChat.next, "Next");
+  assert.equal(zh.newChat.next, "下一步");
+  assert.ok(!Object.prototype.hasOwnProperty.call(en.newChat, "paste"));
+  assert.ok(!Object.prototype.hasOwnProperty.call(zh.newChat, "paste"));
+  assert.ok(!Object.prototype.hasOwnProperty.call(en.newChat, "continueHint"));
+  assert.ok(!Object.prototype.hasOwnProperty.call(zh.newChat, "continueHint"));
+  assert.ok(!Object.prototype.hasOwnProperty.call(en.newChat, "lede"));
+  assert.ok(!Object.prototype.hasOwnProperty.call(zh.newChat, "lede"));
   assert.equal(zh.tabs.chats, "聊天");
   assert.equal(zh.tabs.settings, "设置");
   assert.equal(zh.newChat.sendRequest, "发送请求");

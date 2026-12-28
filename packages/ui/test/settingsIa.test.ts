@@ -757,20 +757,19 @@ test("the password page follows the three-page spec", () => {
     "current and confirm point at the error conditionally",
   );
 
-  // Save, then Cancel, in the shared page-actions row.
+  // Save alone in the shared page-actions row.
   const saveAt = branch.indexOf("{t.settings.save}");
-  const cancelAt = branch.indexOf("{t.settings.cancel}");
-  assert.ok(saveAt > 0 && cancelAt > saveAt, "Cancel follows Save");
-  assert.match(
-    branch,
-    /className="secondary"\s*type="button"\s*disabled=\{busy\}\s*onClick=\{backToSecurity\}/,
+  assert.ok(saveAt > 0, "Save is rendered");
+  assert.ok(
+    !branch.includes("{t.settings.cancel}"),
+    "the change-password page has no Cancel button",
   );
 
-  // Every input (and Cancel) is read-only while the change is in flight.
+  // Every input is read-only while the change is in flight.
   assert.equal(
     (branch.match(/disabled=\{busy\}/g) ?? []).length,
-    4,
-    "three inputs plus Cancel",
+    3,
+    "three inputs",
   );
 
   // Enter on any field and the Save button share one guard.

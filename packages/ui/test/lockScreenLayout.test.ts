@@ -38,7 +38,11 @@ test("lock screen builds on the global borderless 6px input and primary button",
   const input = cssBlock(".lock-main input");
   assert.match(input, /height:\s*48px;/);
   assert.match(input, /padding:\s*0 16px;/);
-  assert.match(input, /text-align:\s*center;/);
+  assert.match(input, /text-align:\s*left;/);
+  assert.match(
+    cssBlock(".lock-main .password-input > input"),
+    /padding:\s*0 46px 0 16px;/,
+  );
   assert.doesNotMatch(input, /border|border-radius|background/);
   assert.match(
     cssBlock(".lock-main input:focus"),

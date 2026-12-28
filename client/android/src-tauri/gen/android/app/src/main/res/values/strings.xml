@@ -3,4 +3,5 @@
     <string name="main_activity_title">"Keel"</string>
     <string name="KEEL_GENERIC_MSG_TITLE">New message</string>
     <string name="KEEL_GENERIC_MSG_BODY">Open Keel to check your messages.</string>
+    <string name="KEEL_PASTE_MENU_ACTION">Paste</string>
 </resources>

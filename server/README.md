@@ -8,7 +8,7 @@ Cloudflare Workers + D1 + Durable Objects 的服务端，对应消息 MVP 里程
 > **服务端签发 `iat`**）、verify（`{challengeId, sig}`、原子消费、secp256k1
 > low-S 验签、iat 与 challenge 记录逐字比对、首登 D1 batch、access/refresh 初始签发）、
 > refresh（单 batch「建行 → CAS → 标记旧 token 已用 → 写后继/access」、
-> `rotation_id` 赢家标记、30s 幂等窗、AES-256-GCM 独立 IV 密封后继、
+> `rotation_id` 赢家标记、10 分钟幂等窗、AES-256-GCM 独立 IV 密封后继、
 > 超窗/清理后重放/解密失败吊销 family、读时 + Cron 双重清理）、access token 校验、
 > directory（bech32m 严格校验、混合大小写 400、恒 200 查询、60 次/小时限流）、
 > messages（外层 CBOR 校验、D1 单批去重 + 每收件人 `serverSeq`、发送/收件限流、
@@ -41,13 +41,13 @@ Cloudflare Workers + D1 + Durable Objects 的服务端，对应消息 MVP 里程
 
 - 同一 D1 batch 的顺序（冻结稿 §4）：
   1. `INSERT INTO refresh_rotations (old_hash, rotation_id, idem_until)
-     VALUES (?, NULL, now+30) ON CONFLICT(old_hash) DO NOTHING` —— 建行必须带初值；
+     VALUES (?, NULL, now+600) ON CONFLICT(old_hash) DO NOTHING` —— 建行必须带初值；
   2. 条件 UPDATE CAS：`rotation_id IS NULL AND idem_until > now` 且 family 未吊销时，
      写入 `rotation_id`（胜者标记）、`family_id`、`new_hash`、`new_token_ct`、
      `new_token_iv`、`rotated_at`、`idem_until`；
   3. 同一批把旧 token hash 标记已用（`rotated_at`）；
   4. 以 `rotation_id = 本次生成的 id` 为条件写后继 refresh 行与 access 行。
-- 败者（含并发）读胜者行：30s 窗内解密返回同一后继；超窗、记录已被清理或解密/hash
+- 败者（含并发）读胜者行：10 分钟窗内解密返回同一后继；超窗、记录已被清理或解密/hash
   校验失败 → 吊销 family + 401。`rotated_at` 是永久「已用」标记，轮换记录清理后旧
   token 仍不会被当作新 refresh 接受。
 - 密封：AES-256-GCM，独立 12B IV 列（`new_token_iv`，同一 secret 下不复用），AAD 精确为
@@ -290,7 +290,7 @@ npm run typecheck # tsc --noEmit
 - `test/auth.test.ts`：真实密钥对走 challenge→签名→verify→directory；首登/已有账号、
   重复消费、错误签名、high-S、过期挑战、**iat 篡改（401）**、**challenge 记录被清理后
   重放仍 401**、**access token 被清理后 401**、refresh 明文不落库、
-  单设备吊销、限流；refresh 轮换（IV 12B/密文 43+16B/`rotation_id`）、30s 同后继、
+  单设备吊销、限流；refresh 轮换（IV 12B/密文 43+16B/`rotation_id`）、窗内同后继、
   并发同后继且恰好一个赢家、读时清理过期轮换、**清理后重放旧 token → 401 + 吊销
   family**、超窗吊销 family、吊销/未知 token。
 - `test/messages.test.ts`：202 + D1 行/`serverSeq`/TTL；重复 `(from,id)` 同 seq 且只
@@ -345,7 +345,7 @@ server/
   src/push.ts        # D1 提交后的 Mailbox DO best-effort 唤醒（失败不影响 202）
   src/relationships.ts # requests accept/reject、block/unblock/list、发送关系门禁
   src/tokens.ts      # access/refresh 生成与 SHA-256 hash
-  src/seal.ts        # refresh 后继 AES-GCM 密封（30s 幂等窗）
+  src/seal.ts        # refresh 后继 AES-GCM 密封（10 分钟幂等窗）
   src/ratelimit.ts   # D1 rate_counters 原子 UPSERT + Retry-After
   src/directory.ts   # bech32m 校验、精确查询、恒 200
   src/errors.ts      # 统一错误体与冻结码映射（无 501/临时码）
@@ -376,7 +376,7 @@ server/
 - `REFRESH_SEAL_KEY`：refresh 后继 token 的 AES-256-GCM key（32B base64url）。
   本地写 `.dev.vars`；生产用 `wrangler secret put REFRESH_SEAL_KEY`。缺失时 refresh
   端点失败关闭（500 `internal`）。
-- Cron trigger `*/5 * * * *`：`scheduled` handler 清理超过 30s 幂等窗的
+- Cron trigger `*/5 * * * *`：`scheduled` handler 清理超过 10 分钟幂等窗的
   `refresh_rotations` 行；**先写 expired 回执（消息 TTL 与请求先过期两条）**；再按
   `retain_until < now` 回收账本，但跳过仍存在消息行的 `(sender,id)`（下一轮再收，
   避免与同界 TTL 删除同轮命中时把 delivered 删掉或翻成 expired）；最后按批删除

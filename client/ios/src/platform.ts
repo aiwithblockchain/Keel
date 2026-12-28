@@ -4,6 +4,7 @@ import type {
   AppState,
   BiometryKind,
   NotificationPermission,
+  PasteMenuAnchor,
   PermissionKind,
   PermissionState,
   PushState,
@@ -334,6 +335,33 @@ export function createIosPlatform(
     }
   };
 
+  const postPasteMenuAnchor = (anchor: PasteMenuAnchor) => {
+    try {
+      const handler = (
+        globalThis as {
+          webkit?: {
+            messageHandlers?: Record<
+              string,
+              { postMessage?: (body: unknown) => void }
+            >;
+          };
+        }
+      ).webkit?.messageHandlers?.keelPasteMenu;
+      if (handler && typeof handler.postMessage === "function") {
+        handler.postMessage({
+          x: anchor.x,
+          y: anchor.y,
+          width: anchor.width,
+          height: anchor.height,
+          sourceX: anchor.sourceX,
+          sourceY: anchor.sourceY,
+        });
+      }
+    } catch {
+      // Best effort: no native menu leaves the field fully usable.
+    }
+  };
+
   const notifyAppState = (state: AppState) => {
     appState = state;
     if (state === "active") {
@@ -502,6 +530,11 @@ export function createIosPlatform(
       } catch {
         return null;
       }
+    },
+    presentPasteMenu(anchor: PasteMenuAnchor) {
+      // Native UIEditMenuInteraction shows the system Paste callout above the
+      // tapped field; a missing handler keeps the plain web input.
+      postPasteMenuAnchor(anchor);
     },
     getAppState() {
       return appState;

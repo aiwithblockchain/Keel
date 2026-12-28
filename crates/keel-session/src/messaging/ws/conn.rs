@@ -11,6 +11,7 @@ use futures_util::StreamExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -20,8 +21,8 @@ use super::super::error::TransportError;
 pub type WsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Whole-connect budget (DNS + TCP + TLS + upgrade). Keeps a stalled cellular
-/// path from hanging the supervisor for tens of seconds before it can retry.
-const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// path from hanging the supervisor for long before it can retry.
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// DNS must not consume the whole budget and starve the TCP attempts.
 const WS_DNS_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -86,8 +87,9 @@ impl WsConnector for TungsteniteConnector {
 }
 
 /// Resolves and connects with a bounded budget: the platform resolver may
-/// stall during a network-path change, and racing every resolved address
-/// avoids waiting out a dead family's SYN retries before trying a live one.
+/// stall during a network-path change, and racing the full TCP+TLS+upgrade
+/// handshake for every resolved address keeps one slow address from spending
+/// the whole budget while another is healthy.
 async fn connect_ws(
     url: String,
 ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, &'static str> {
@@ -110,33 +112,37 @@ async fn connect_ws(
     .map_err(|_| "dns_timeout")?
     .map_err(|_| "dns")?
     .collect();
+    connect_any_handshake(request, addrs).await
+}
+
+async fn connect_any_handshake(
+    request: Request,
+    addrs: Vec<SocketAddr>,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, &'static str> {
     if addrs.is_empty() {
         return Err("dns_empty");
     }
-    let stream = connect_tcp_any(addrs).await.map_err(|_| "tcp")?;
-    let _ = stream.set_nodelay(true);
-    let (stream, _response) =
-        tokio_tungstenite::client_async_tls_with_config(request, stream, None, None)
-            .await
-            .map_err(|_| "handshake")?;
-    Ok(stream)
-}
-
-async fn connect_tcp_any(addrs: Vec<SocketAddr>) -> std::io::Result<TcpStream> {
     let mut attempts = FuturesUnordered::new();
     for addr in addrs {
-        attempts.push(async move { TcpStream::connect(addr).await });
+        let request = request.clone();
+        attempts.push(async move {
+            let stream = TcpStream::connect(addr).await.map_err(|_| "tcp")?;
+            let _ = stream.set_nodelay(true);
+            let (stream, _response) =
+                tokio_tungstenite::client_async_tls_with_config(request, stream, None, None)
+                    .await
+                    .map_err(|_| "handshake")?;
+            Ok::<_, &'static str>(stream)
+        });
     }
-    let mut last_error = None;
+    let mut last_error = "tcp";
     while let Some(result) = attempts.next().await {
         match result {
             Ok(stream) => return Ok(stream),
-            Err(error) => last_error = Some(error),
+            Err(stage) => last_error = stage,
         }
     }
-    Err(last_error.unwrap_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "no resolved addresses")
-    }))
+    Err(last_error)
 }
 
 #[cfg(debug_assertions)]
@@ -400,25 +406,49 @@ mod mock {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn connect_tcp_any_uses_whichever_address_answers_first() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let good = listener.local_addr().expect("addr");
-        let dead: SocketAddr = "203.0.113.1:9".parse().expect("test-net addr");
-        let stream = tokio::time::timeout(
-            Duration::from_secs(2),
-            connect_tcp_any(vec![dead, good]),
-        )
-        .await
-        .expect("the live address must win without waiting on the dead one")
-        .expect("connect");
-        assert_eq!(stream.peer_addr().expect("peer"), good);
+    fn test_request() -> Request {
+        "ws://127.0.0.1/"
+            .into_client_request()
+            .expect("request")
     }
 
     #[tokio::test]
-    async fn connect_tcp_any_fails_when_no_address_resolved() {
-        assert!(connect_tcp_any(Vec::new()).await.is_err());
+    async fn connect_any_handshake_ignores_an_address_stuck_mid_handshake() {
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind healthy");
+        let healthy_addr = healthy.local_addr().expect("healthy addr");
+        tokio::spawn(async move {
+            let (stream, _) = healthy.accept().await.expect("accept healthy");
+            let _server = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("server handshake");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let stalled = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stalled");
+        let stalled_addr = stalled.local_addr().expect("stalled addr");
+        tokio::spawn(async move {
+            let (_stream, _) = stalled.accept().await.expect("accept stalled");
+            std::future::pending::<()>().await;
+        });
+
+        let stream = tokio::time::timeout(
+            Duration::from_secs(2),
+            connect_any_handshake(test_request(), vec![stalled_addr, healthy_addr]),
+        )
+        .await
+        .expect("the healthy address must win without waiting on the stalled handshake")
+        .expect("connect");
+        drop(stream);
+    }
+
+    #[tokio::test]
+    async fn connect_any_handshake_fails_when_no_address_resolved() {
+        assert!(connect_any_handshake(test_request(), Vec::new())
+            .await
+            .is_err());
     }
 }

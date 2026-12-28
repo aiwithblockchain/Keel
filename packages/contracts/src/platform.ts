@@ -36,6 +36,21 @@ export interface SystemBarStyle {
   dark: boolean;
 }
 
+/**
+ * Anchor for the native paste menu presented when an editable field is
+ * tapped. All values are viewport-relative CSS pixels: `x/y/width/height`
+ * describe the caret (insertion) box so the menu opens next to the cursor,
+ * `sourceX/sourceY` the tap point.
+ */
+export interface PasteMenuAnchor {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  sourceX: number;
+  sourceY: number;
+}
+
 export interface ScanResultPayload {
   /**
    * Raw whole-frame text, in decode order. Dedupe and the kernel
@@ -152,6 +167,15 @@ export interface PlatformAdapter {
    * separately.
    */
   readClipboardText?(): Promise<string | null>;
+
+  /**
+   * iOS only: presents the system edit menu with a Paste action anchored at
+   * the tapped editable field. The field keeps focus, and choosing Paste runs
+   * the platform's standard paste into it (the web page receives the normal
+   * input event). Optional so other shells and older builds stay no-ops;
+   * failures are swallowed by the caller.
+   */
+  presentPasteMenu?(anchor: PasteMenuAnchor): void;
 
   /**
    * Whether this device and build offer camera scanning at all. Desktop and

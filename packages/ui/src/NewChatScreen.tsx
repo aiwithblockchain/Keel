@@ -7,6 +7,7 @@ import {
 
 import type { CommandError, Relation } from "@keel/contracts";
 
+import { AddressQr } from "./AddressQr.tsx";
 import { displayAddress, newClientId, shortAddress } from "./chats.ts";
 import {
   PENDING_SEND_COMMIT_TIMEOUT_MS,
@@ -30,9 +31,10 @@ import {
   readOwnBlockedLocal,
   resolveBlockedCopy,
 } from "./newChatFlow.ts";
-import { BackIcon } from "./NavIcons.tsx";
+import { BackIcon, ScanFrameIcon } from "./NavIcons.tsx";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { scanEntryAvailable } from "./scan.ts";
+import { copyAddressText } from "./settingsAddress.ts";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -48,9 +50,9 @@ export function NewChatScreen({
   core,
   t,
   onBack,
-  onShareAddress,
   onOpenConversation,
   onScanRequest,
+  ownAddress = null,
   scannedAddress = null,
   onScannedConsumed,
   addressFocusRequest = 0,
@@ -62,8 +64,8 @@ export function NewChatScreen({
   t: Strings;
   /** Full-screen subpage back: returns to the Chats list and clears the draft. */
   onBack: () => boolean | void;
-  /** Opens the existing account page Copy / Show QR entry, draft preserved. */
-  onShareAddress?: () => void;
+  /** The canonical own address shown as QR and copyable text on Step 1. */
+  ownAddress?: string | null;
   onOpenConversation: (address: string, relation: Relation) => void;
   /** Asks the app root to open the scan overlay above the tab bar. */
   onScanRequest?: () => void;
@@ -102,11 +104,14 @@ export function NewChatScreen({
   const [resolvedAddress, setResolvedAddress] = useState("");
   const [busy, setBusy] = useState<"checking" | "sending" | null>(null);
   const [error, setError] = useState("");
+  const [copyNotice, setCopyNotice] = useState("");
   /** Scan QR renders only where the platform can actually scan. */
   const [scanEntry, setScanEntry] = useState(false);
-  const addressRef = useRef<HTMLInputElement | null>(null);
+  const addressRef = useRef<HTMLTextAreaElement | null>(null);
   const messageRef = useRef<HTMLInputElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const pasteMenuFrame = useRef<number | null>(null);
+  const addressTapPoint = useRef<{ x: number; y: number } | null>(null);
   const sendGesture = useRef<PressGesture | null>(null);
   const lastSendPointerUp = useRef<number | null>(null);
   const pendingSend = useRef(false);
@@ -144,12 +149,24 @@ export function NewChatScreen({
     return () => {
       mounted.current = false;
       clearPendingSend();
+      if (pasteMenuFrame.current !== null) {
+        window.cancelAnimationFrame(pasteMenuFrame.current);
+        pasteMenuFrame.current = null;
+      }
       document.removeEventListener("pointerdown", cancelFocusRestore, true);
       document.removeEventListener("touchmove", cancelFocusRestore, true);
       document.removeEventListener("wheel", cancelFocusRestore, true);
       document.removeEventListener("focusin", cancelFocusRestore, true);
     };
   }, []);
+
+  useEffect(() => {
+    if (!copyNotice) {
+      return;
+    }
+    const timer = setTimeout(() => setCopyNotice(""), 2400);
+    return () => clearTimeout(timer);
+  }, [copyNotice]);
 
   useEffect(() => {
     let alive = true;
@@ -231,6 +248,16 @@ export function NewChatScreen({
     }
   }, [step]);
 
+  // Long addresses wrap inside the field; grow the textarea to fit every line.
+  useEffect(() => {
+    const element = addressRef.current;
+    if (!element) {
+      return;
+    }
+    element.style.height = "auto";
+    element.style.height = `${element.scrollHeight}px`;
+  }, [address, step]);
+
   function handleBack(): boolean | void {
     if (busy === "sending") {
       return onBack();
@@ -262,7 +289,6 @@ export function NewChatScreen({
   /** Active IME composition; WKWebView's isComposing flag alone is unreliable. */
   const composingRef = useRef(false);
 
-  const canPaste = typeof platform.readClipboardText === "function";
   // The first message to a stranger is a request: the server caps its
   // ciphertext at 4 KiB, which is ~3.7 KiB of UTF-8 plaintext. That cap is
   // stricter than the 15 KiB conversation limit, so it governs here.
@@ -285,29 +311,157 @@ export function NewChatScreen({
     setError("");
   }
 
-  function shareAddress() {
-    if (busy) {
+  async function copyOwnAddress() {
+    if (!ownAddress || busy) {
       return;
     }
-    onShareAddress?.();
+    const outcome = await copyAddressText(ownAddress);
+    if (mounted.current) {
+      setCopyNotice(
+        outcome === "copied"
+          ? t.settings.address.copied
+          : t.settings.address.copyFailed,
+      );
+    }
   }
 
-  async function paste() {
-    if (busy) {
+  // iOS shows the native system Paste callout directly below the caret
+  // (UIEditMenuInteraction). The first tap focuses the field and raises the
+  // keyboard; WKWebView does not reliably deliver click for that tap and the
+  // pointer/focus order is not fixed, so both focus and click schedule the
+  // same frame and the tap point is resolved there. A focus without any
+  // pointer tap (programmatic focus) finds no tap point and stays silent.
+  // The frame does not require the field to be active yet: iOS focuses a
+  // textarea later than the first frame. The caret rect is read on that frame
+  // so the menu anchors to the settled caret position.
+  function caretRectForField(element: HTMLTextAreaElement): {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } {
+    const rect = element.getBoundingClientRect();
+    const style = window.getComputedStyle(element);
+    const length = (value: string): number => {
+      const parsed = Number.parseFloat(value);
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const borderLeft = length(style.borderLeftWidth);
+    const borderRight = length(style.borderRightWidth);
+    const borderTop = length(style.borderTopWidth);
+    const paddingLeft = length(style.paddingLeft);
+    const paddingRight = length(style.paddingRight);
+    const paddingTop = length(style.paddingTop);
+    const fontSize = length(style.fontSize) || 16;
+    const lineHeight =
+      length(style.lineHeight) || Math.max(1, fontSize * 1.45);
+    const contentWidth = Math.max(
+      1,
+      rect.width - borderLeft - borderRight - paddingLeft - paddingRight,
+    );
+    const selection = element.selectionStart ?? element.value.length;
+    let prefix = "";
+    for (
+      let index = 0;
+      index < selection && index < element.value.length;
+      index += 1
+    ) {
+      prefix += element.value.charAt(index);
+    }
+    // A hidden mirror lays out the wrapped prefix exactly like the textarea;
+    // the marker's offset gives the caret's line and column.
+    const mirror = document.createElement("div");
+    mirror.setAttribute("aria-hidden", "true");
+    mirror.style.position = "fixed";
+    mirror.style.left = "0";
+    mirror.style.top = "0";
+    mirror.style.visibility = "hidden";
+    mirror.style.pointerEvents = "none";
+    mirror.style.boxSizing = "border-box";
+    mirror.style.width = `${contentWidth}px`;
+    mirror.style.padding = "0";
+    mirror.style.border = "0";
+    mirror.style.margin = "0";
+    mirror.style.fontStyle = style.fontStyle;
+    mirror.style.fontWeight = style.fontWeight;
+    mirror.style.fontSize = style.fontSize;
+    mirror.style.fontFamily = style.fontFamily;
+    mirror.style.lineHeight = style.lineHeight;
+    mirror.style.letterSpacing = style.letterSpacing;
+    mirror.style.wordSpacing = style.wordSpacing;
+    mirror.style.textTransform = style.textTransform;
+    mirror.style.whiteSpace = "pre-wrap";
+    mirror.style.wordBreak = style.wordBreak || "break-all";
+    mirror.style.overflowWrap = style.overflowWrap;
+    mirror.textContent = prefix;
+    const marker = document.createElement("span");
+    marker.textContent = "\u200b";
+    mirror.appendChild(marker);
+    document.body.appendChild(mirror);
+    try {
+      const mirrorRect = mirror.getBoundingClientRect();
+      const markerRect = marker.getBoundingClientRect();
+      const relativeX = Math.min(
+        Math.max(markerRect.left - mirrorRect.left, 0),
+        contentWidth - 2,
+      );
+      const lineIndex = Math.max(
+        0,
+        Math.round((markerRect.top - mirrorRect.top) / lineHeight),
+      );
+      return {
+        x:
+          rect.left +
+          borderLeft +
+          paddingLeft +
+          relativeX -
+          element.scrollLeft,
+        y:
+          rect.top +
+          borderTop +
+          paddingTop +
+          lineIndex * lineHeight -
+          element.scrollTop,
+        width: 2,
+        height: lineHeight,
+      };
+    } finally {
+      mirror.remove();
+    }
+  }
+
+  function presentIosPasteMenu(
+    element: HTMLTextAreaElement,
+    point?: { x: number; y: number },
+  ) {
+    if (typeof platform.presentPasteMenu !== "function") {
+      addressTapPoint.current = null;
       return;
     }
-    try {
-      const clipboard = await platform.readClipboardText?.();
-      const value = clipboard?.trim();
-      if (value) {
-        setAddress(value);
-        setError("");
-      } else {
-        setError(t.newChat.pasteEmpty);
-      }
-    } catch {
-      setError(t.newChat.pasteFailed);
+    if (point !== undefined) {
+      addressTapPoint.current = point;
     }
+    if (pasteMenuFrame.current !== null) {
+      window.cancelAnimationFrame(pasteMenuFrame.current);
+    }
+    pasteMenuFrame.current = window.requestAnimationFrame(() => {
+      pasteMenuFrame.current = null;
+      const tap = addressTapPoint.current;
+      if (tap === null || !element.isConnected) {
+        addressTapPoint.current = null;
+        return;
+      }
+      const caret = caretRectForField(element);
+      addressTapPoint.current = null;
+      platform.presentPasteMenu?.({
+        x: caret.x,
+        y: caret.y,
+        width: caret.width,
+        height: caret.height,
+        sourceX: tap.x,
+        sourceY: tap.y,
+      });
+    });
   }
 
   function describeLookup(failure: unknown): string {
@@ -601,43 +755,6 @@ export function NewChatScreen({
     activateSend();
   }
 
-  const steps = (
-    <ol className="new-chat-steps" aria-label={t.newChat.stepNavLabel}>
-      {step === 1 ? (
-        <li className="new-chat-step active" aria-current="step">
-          <span className="num" aria-hidden="true">
-            1
-          </span>
-          <span>{t.newChat.stepFindAddress}</span>
-        </li>
-      ) : (
-        <li className="new-chat-step done">
-          <span className="num" aria-hidden="true">
-            ✓
-          </span>
-          <span>{t.newChat.stepFindAddress}</span>
-          <span className="sr"> ({t.newChat.stepCompleted})</span>
-        </li>
-      )}
-      <li className="line" role="presentation" aria-hidden="true" />
-      {step === 2 ? (
-        <li className="new-chat-step active" aria-current="step">
-          <span className="num" aria-hidden="true">
-            2
-          </span>
-          <span>{t.newChat.stepSendMessage}</span>
-        </li>
-      ) : (
-        <li className="new-chat-step">
-          <span className="num" aria-hidden="true">
-            2
-          </span>
-          <span>{t.newChat.stepSendMessage}</span>
-        </li>
-      )}
-    </ol>
-  );
-
   return (
     <div className="page">
       <div className="chats-head">
@@ -653,25 +770,17 @@ export function NewChatScreen({
         <h1>{t.newChat.title}</h1>
       </div>
       <div className="content new-chat" ref={contentRef}>
-        {steps}
-
         {step === 1 ? (
           <>
-            <p className="ob-lede new-chat-lede">{t.newChat.lede}</p>
-
             <div className="new-chat-group">
-              <div className="field">
-                <div className="new-chat-label">
-                  <label htmlFor="keel-new-address">
-                    {t.newChat.addressLabel}
-                  </label>
-                  <span className="new-chat-req">{t.newChat.required}</span>
-                </div>
-                <input
+              <div className="new-chat-address-field">
+                <textarea
                   id="keel-new-address"
                   ref={addressRef}
                   value={address}
+                  rows={1}
                   placeholder={t.newChat.addressPlaceholder}
+                  aria-label={t.newChat.addressLabel}
                   spellCheck={false}
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -687,7 +796,9 @@ export function NewChatScreen({
                       : "keel-new-address-hint"
                   }
                   onChange={(event) => {
-                    setAddress(event.target.value);
+                    setAddress(
+                      event.target.value.replace(/[\r\n]+/g, ""),
+                    );
                     setResolvedAddress("");
                     setError("");
                   }}
@@ -701,38 +812,40 @@ export function NewChatScreen({
                       void goNext();
                     }
                   }}
+                  onTouchStart={(event) => {
+                    const touch = event.touches[0];
+                    if (touch) {
+                      addressTapPoint.current = {
+                        x: touch.clientX,
+                        y: touch.clientY,
+                      };
+                    }
+                  }}
+                  onPointerDown={(event) => {
+                    addressTapPoint.current = {
+                      x: event.clientX,
+                      y: event.clientY,
+                    };
+                  }}
+                  onFocus={(event) => {
+                    presentIosPasteMenu(event.currentTarget);
+                  }}
+                  onClick={(event) => {
+                    presentIosPasteMenu(event.currentTarget, {
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
                 />
+                <button
+                  className={`primary new-chat-next${busy !== null || !addressReady ? " disabled" : ""}`}
+                  type="button"
+                  disabled={busy !== null || !addressReady}
+                  onClick={() => void goNext()}
+                >
+                  {busy === "checking" ? t.newChat.checking : t.newChat.next}
+                </button>
               </div>
-
-              {canPaste || scanEntry ? (
-                <div className="new-chat-actions">
-                  {canPaste ? (
-                    <button
-                      className="secondary"
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => void paste()}
-                    >
-                      {t.newChat.paste}
-                    </button>
-                  ) : null}
-                  {scanEntry ? (
-                    <button
-                      className="secondary"
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => {
-                        // A fixed overlay would sit under the keyboard; put it
-                        // away before the camera layer takes the screen.
-                        addressRef.current?.blur();
-                        onScanRequest?.();
-                      }}
-                    >
-                      {t.newChat.scan}
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
 
               {error ? (
                 <p
@@ -749,44 +862,69 @@ export function NewChatScreen({
               )}
             </div>
 
-            <div className="new-chat-cta-group">
+            {scanEntry ? (
               <button
-                className={`primary${busy !== null || !addressReady ? " disabled" : ""}`}
+                className="new-chat-scan"
                 type="button"
-                disabled={busy !== null || !addressReady}
-                aria-describedby="keel-new-continue-hint"
-                onClick={() => void goNext()}
+                disabled={busy !== null}
+                onClick={() => {
+                  // A fixed overlay would sit under the keyboard; put it away
+                  // before the camera layer takes the screen.
+                  addressRef.current?.blur();
+                  onScanRequest?.();
+                }}
               >
-                {busy === "checking" ? t.newChat.checking : t.continue}
+                <span className="new-chat-scan-icon" aria-hidden="true">
+                  <ScanFrameIcon />
+                </span>
+                <span className="new-chat-scan-text">
+                  <span className="new-chat-scan-title">{t.newChat.scan}</span>
+                  <span className="new-chat-scan-sub">
+                    {t.newChat.scanSubtitle}
+                  </span>
+                </span>
+                <span className="new-chat-scan-chevron" aria-hidden="true">
+                  ›
+                </span>
               </button>
-              <p
-                className="new-chat-cta-hint"
-                id="keel-new-continue-hint"
-                hidden={addressReady}
-              >
-                {t.newChat.continueHint}
-              </p>
-            </div>
+            ) : null}
 
             <div className="new-chat-share-block">
-              <div className="divider" aria-hidden="true" />
               <p className="new-chat-share-prompt">{t.newChat.sharePrompt}</p>
               <p className="hint new-chat-share-hint">
                 {t.newChat.shareHint}
               </p>
-              <button
-                className="ghost new-chat-share"
-                type="button"
-                disabled={busy !== null}
-                onClick={shareAddress}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                  <path d="M12 15V4" />
-                  <path d="M8 8l4-4 4 4" />
-                  <path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" />
-                </svg>
-                <span>{t.newChat.shareAddress}</span>
-              </button>
+              {ownAddress ? (
+                <div className="new-chat-share-card">
+                  <div
+                    className="qr-frame new-chat-share-qr"
+                    aria-hidden="true"
+                  >
+                    <AddressQr value={ownAddress} />
+                  </div>
+                  <p className="new-chat-share-title">
+                    {t.newChat.addressLabel}
+                  </p>
+                  <p className="new-chat-share-address mono">
+                    {displayAddress(ownAddress)}
+                  </p>
+                  <button
+                    className="secondary new-chat-copy"
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void copyOwnAddress()}
+                  >
+                    {t.settings.address.copy}
+                  </button>
+                  <p
+                    className="hint new-chat-copy-notice"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {copyNotice}
+                  </p>
+                </div>
+              ) : null}
             </div>
           </>
         ) : (

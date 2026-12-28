@@ -1097,6 +1097,15 @@ struct CoreInner {
     /// its lock event have completed, so `app_state_get` can replay the truth
     /// to a WebView whose listeners attached after the native notification.
     app_active: AtomicBool,
+    /// Bumped on every background transition. A foreground completion applies
+    /// active-gated side effects (including starting the WS supervisor) only
+    /// while the epoch it observed on didBecomeActive is still current, so a
+    /// fast active→background interleave cannot start messaging in the
+    /// background.
+    lifecycle_epoch: AtomicU64,
+    /// Serializes background teardown against foreground completion so the WS
+    /// start and the background stop cannot invert.
+    lifecycle_gate: Mutex<()>,
     /// Test-only override for [`soft_lock_gate`](Self::soft_lock_gate); the
     /// production gate stays closed until biometric enrollment (B1) lands.
     #[cfg(test)]
@@ -1278,6 +1287,8 @@ impl CoreState {
             bio_ops: Arc::new(BioOpsGate::new()),
             app_locked_reported: AtomicBool::new(false),
             app_active: AtomicBool::new(false),
+            lifecycle_epoch: AtomicU64::new(0),
+            lifecycle_gate: Mutex::new(()),
             #[cfg(test)]
             soft_lock_gate_override: AtomicBool::new(false),
             #[cfg(test)]
@@ -3393,6 +3404,17 @@ impl CoreState {
         }
         self.inner.reconcile_push_foreground().await;
     }
+
+    /// Shell callback for a notification tap or foreground push: the server
+    /// has a message this device has not applied yet, so wake the WS
+    /// supervisor to resume the live session (or cut a reconnect backoff)
+    /// instead of waiting for the silence watchdog or the next reconcile.
+    pub(crate) fn on_push_wake_signal(&self) {
+        if self.inner.session_invalidation_active() {
+            return;
+        }
+        self.inner.wake_messaging_ws();
+    }
 }
 
 impl CoreInner {
@@ -4582,6 +4604,7 @@ impl CoreInner {
     where
         F: FnOnce(),
     {
+        self.begin_background_transition();
         self.set_app_active(false);
         let badge_dir = self.app_badge_state_dir();
         let _ = crate::push_bridge::mark_app_badge_inactive(badge_dir.as_deref());
@@ -4644,19 +4667,32 @@ impl CoreInner {
                 self.pending_lock_action(*elapsed, *hard_lock_ms) != LockAction::None
             })
             .map(|_| crate::screen_guard::hold());
+        let epoch = self.lifecycle_epoch.load(Ordering::SeqCst);
         let inner = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || {
-            inner.complete_foreground(action, resume, hold_id, || {
+            inner.complete_foreground(epoch, action, resume, hold_id, || {
                 inner.set_app_active(true);
                 emit_active();
             });
         });
     }
 
-    fn on_backgrounded_lifecycle(&self, monotonic_ms: u64) {
+    /// Bumps the lifecycle epoch and stops messaging under the same gate the
+    /// foreground completion uses, so a background event landing while a
+    /// foreground task is in flight always wins and leaves the WS stopped.
+    fn begin_background_transition(&self) {
+        let _gate = lock(&self.lifecycle_gate);
+        self.lifecycle_epoch.fetch_add(1, Ordering::SeqCst);
         // iOS suspends sockets while backgrounded; stop the supervisor now so
-        // the resume path owns reconnection.
+        // the resume path owns reconnection. Also pause the messaging expiry
+        // worker: the device can lock right after resign-active, and reading
+        // NSFileProtectionComplete SQLite WAL pages then raises SIGBUS.
+        self.set_messaging_background_paused(true);
         self.stop_messaging_ws();
+    }
+
+    fn on_backgrounded_lifecycle(&self, monotonic_ms: u64) {
+        self.begin_background_transition();
         // Backgrounding is a stop we asked for, not a camera failure, so the
         // camera stops silently: `start_failed` means the session could not
         // come up, not that the app went away. The UI marks its own suspended
@@ -4718,8 +4754,13 @@ impl CoreInner {
     /// due cleanup. Running the hook after `apply_resume_decision` guarantees
     /// the WebView sees `app-locked`/`soft-locked` before it sees active; a
     /// failed lock decision suppresses the hook and everything active-gated.
+    /// `epoch` is the lifecycle epoch observed on the foreground event: if a
+    /// background transition landed while this task was waiting, every
+    /// active-gated effect (starting the WS supervisor in particular) is
+    /// skipped so it cannot run against a suspended/background app.
     fn complete_foreground<F>(
         self: &Arc<Self>,
+        epoch: u64,
         action: ForegroundAction,
         resume: Option<(u64, u64)>,
         hold_id: Option<u64>,
@@ -4738,12 +4779,30 @@ impl CoreInner {
                 decision_ok = false;
             }
         }
+        let mut foreground_applied = false;
         if decision_ok {
-            self.reset_cached_messaging_connections();
-            after_decision();
+            let _gate = lock(&self.lifecycle_gate);
+            if self.lifecycle_epoch.load(Ordering::SeqCst) == epoch {
+                self.set_messaging_background_paused(false);
+                self.reset_cached_messaging_connections();
+                after_decision();
+                if !self.session_invalidation_active() && action.resume_messaging {
+                    // A hard lock already stopped the supervisor and closed the
+                    // gate; only an unlocked vault reconnects.
+                    self.resume_messaging_if_unlocked();
+                    // If a supervisor survived in its reconnect backoff, cut
+                    // the wait short now that the app is in front again.
+                    self.wake_messaging_ws();
+                }
+                foreground_applied = true;
+            } else {
+                crate::log::log_line(
+                    "keel-ios: foreground completion superseded by background",
+                );
+            }
         }
         self.settle_foreground_hold(hold_id, decision_ok);
-        if decision_ok {
+        if decision_ok && foreground_applied {
             if self.session_invalidation_active() {
                 if self.invalidation.cleanup_pending.load(Ordering::SeqCst)
                     && !self.retry_pending_invalidation_cleanup()
@@ -4757,14 +4816,6 @@ impl CoreInner {
                     self.schedule_force_invalidate_lock();
                 }
             } else {
-                if action.resume_messaging {
-                    // A hard lock already stopped the supervisor and closed the
-                    // gate; only an unlocked vault reconnects.
-                    self.resume_messaging_if_unlocked();
-                    // If a supervisor survived in its reconnect backoff, cut
-                    // the wait short now that the app is in front again.
-                    self.wake_messaging_ws();
-                }
                 // Periodic cache cleanup keeps its main path on resume; the
                 // startup pass already ran once for this process.
                 self.cleanup_if_due(SystemClock::new().now_ms());
@@ -5417,6 +5468,16 @@ impl CoreInner {
         }
     }
 
+    fn set_messaging_background_paused(&self, paused: bool) {
+        let service = {
+            let slot = lock(&self.messaging);
+            slot.as_ref().cloned()
+        };
+        if let Some(service) = service {
+            service.set_background_paused(paused);
+        }
+    }
+
     /// Drops cached idle HTTP pools before the WebView learns the app is
     /// active. iOS may close sockets while suspended, and reusing one makes
     /// the first foreground request hang until its read timeout.
@@ -5463,6 +5524,7 @@ impl CoreInner {
                 return;
             }
         };
+        service.set_background_paused(false);
         if let Ok(session) = self.session() {
             if session.network_enable().is_err() {
                 log_warn("network gate enable failed after unlock; supervisor stays down");
@@ -7703,6 +7765,8 @@ mod tests {
             bio_ops: Arc::new(BioOpsGate::new()),
             app_locked_reported: AtomicBool::new(false),
             app_active: AtomicBool::new(false),
+            lifecycle_epoch: AtomicU64::new(0),
+            lifecycle_gate: Mutex::new(()),
             soft_lock_gate_override: AtomicBool::new(false),
             lock_failure_override: AtomicBool::new(false),
             cover_actions: Mutex::new(Vec::new()),
@@ -10389,6 +10453,7 @@ mod tests {
         let inner = Arc::new(inner);
         let hard = inner.hard_lock_ms.load(Ordering::SeqCst);
         inner.complete_foreground(
+            inner.lifecycle_epoch.load(Ordering::SeqCst),
             ForegroundAction {
                 lock_elapsed: Some(hard),
                 resume_messaging: false,
@@ -10412,6 +10477,7 @@ mod tests {
         let hard = inner.hard_lock_ms.load(Ordering::SeqCst);
         assert!(SOFT_LOCK_AFTER_MS < hard);
         inner.complete_foreground(
+            inner.lifecycle_epoch.load(Ordering::SeqCst),
             ForegroundAction {
                 lock_elapsed: Some(SOFT_LOCK_AFTER_MS),
                 resume_messaging: false,
@@ -10480,6 +10546,7 @@ mod tests {
         let seen = Arc::clone(&resets_when_active);
         let observed = Arc::clone(&resets);
         inner.complete_foreground(
+            inner.lifecycle_epoch.load(Ordering::SeqCst),
             ForegroundAction {
                 lock_elapsed: None,
                 resume_messaging: false,
@@ -11359,6 +11426,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn stale_foreground_completion_after_background_never_activates_or_starts_messaging() {
+        let (dir, inner, _clock, events) = imported_core("stale-foreground-after-background");
+        let inner = Arc::new(inner);
+        let stale_epoch = inner.lifecycle_epoch.load(Ordering::SeqCst);
+
+        // The background transition lands while the foreground decision task
+        // is still pending.
+        inner.handle_native_will_resign_active_with(|| {});
+
+        inner.complete_foreground(
+            stale_epoch,
+            ForegroundAction {
+                lock_elapsed: None,
+                resume_messaging: true,
+            },
+            None,
+            Some(9),
+            || events.record_active(),
+        );
+
+        assert_eq!(
+            inner.app_state_name(),
+            "background",
+            "a superseded foreground completion must not flip app_active"
+        );
+        assert!(
+            events.order().is_empty(),
+            "a superseded foreground completion must not emit keel:app-active"
+        );
+        assert!(
+            lock(&inner.ws).is_none(),
+            "a superseded foreground completion must not start the WS supervisor"
+        );
+        assert_eq!(
+            inner.cover_actions(),
+            vec!["release"],
+            "the stale foreground cover must still be released"
+        );
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn native_became_active_path_keeps_query_background_until_lock_then_activates() {
         let (dir, inner, clock, events) = imported_core("native-active-query-order");
@@ -11703,6 +11813,7 @@ mod tests {
         let active_emitted = Arc::new(AtomicBool::new(false));
         let active_flag = Arc::clone(&active_emitted);
         inner.complete_foreground(
+            inner.lifecycle_epoch.load(Ordering::SeqCst),
             ForegroundAction {
                 lock_elapsed: Some(hard),
                 resume_messaging: false,
@@ -15533,6 +15644,7 @@ mod tests {
             ErrorCode::VaultLocked
         );
         state.inner.complete_foreground(
+            state.inner.lifecycle_epoch.load(Ordering::SeqCst),
             ForegroundAction {
                 lock_elapsed: None,
                 resume_messaging: true,

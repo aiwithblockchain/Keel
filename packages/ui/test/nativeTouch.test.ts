@@ -68,6 +68,7 @@ test("addresses and URLs keep native selection and callout", () => {
   assert.ok(editableSelection, "missing editable selection rule");
   assert.match(editableSelection, /user-select:\s*text;/);
   assert.match(editableSelection, /-webkit-touch-callout:\s*default;/);
+  assert.match(editableSelection, /caret-color:\s*var\(--caret\);/);
 });
 
 test("text fields use 16px so mobile viewports do not zoom on focus", () => {
@@ -94,7 +95,7 @@ test("textareas cannot be resized and composer keeps its metrics", () => {
 test("autofill uses the input background and text tokens", () => {
   assert.match(
     styles,
-    /input:-webkit-autofill,\s*input:-webkit-autofill:hover,\s*input:-webkit-autofill:focus,\s*textarea:-webkit-autofill\s*\{[^}]*-webkit-box-shadow:\s*0 0 0 1000px var\(--input-bg\) inset;[^}]*-webkit-text-fill-color:\s*var\(--text\);[^}]*caret-color:\s*var\(--text\);[^}]*transition:\s*background-color 99999s ease-out;/,
+    /input:-webkit-autofill,\s*input:-webkit-autofill:hover,\s*input:-webkit-autofill:focus,\s*textarea:-webkit-autofill\s*\{[^}]*-webkit-box-shadow:\s*0 0 0 1000px var\(--input-bg\) inset;[^}]*-webkit-text-fill-color:\s*var\(--text\);[^}]*caret-color:\s*var\(--caret\);[^}]*transition:\s*background-color 99999s ease-out;/,
   );
 });
 

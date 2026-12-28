@@ -18,8 +18,12 @@ export const DEFAULT_MESSAGE_TTL_SECONDS = MAX_MESSAGE_TTL_SECONDS;
 /** 请求（消息请求）默认 7 天过期；开发可用 `DEV_REQUEST_TTL_SECONDS` 缩短。 */
 export const DEFAULT_REQUEST_TTL_SECONDS = MAX_MESSAGE_TTL_SECONDS;
 
-/** refresh 幂等窗固定 30 秒（冻结稿 §4；alice 评审中，变更另行通知）。 */
-export const REFRESH_IDEMPOTENCY_WINDOW_MS = 30_000;
+/**
+ * refresh 幂等窗 10 分钟（冻结稿 §4）。移动端 refresh 请求可能在锁屏/挂起期间
+ * 丢失响应，前台恢复后的重放需要仍能拿回同一后继；窗长小于 access TTL（12 分钟），
+ * 正常活跃轮换时旧 token 超过一代理应被识别为复用并吊销 family。
+ */
+export const REFRESH_IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1000;
 
 /** 挑战有效期：5 分钟（冻结稿 §3.4）。 */
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;

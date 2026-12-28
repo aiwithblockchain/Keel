@@ -8510,14 +8510,54 @@ async fn media_ack_expired_uncleaned_or_tombstoned_row_is_already_acked_without_
 }
 
 #[tokio::test]
+async fn background_pause_stops_expiry_batches_until_resumed() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock(
+        "expiry-pause",
+        false,
+        Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
+    );
+    let (_, peer_address) = peer();
+    insert_test_message_row(
+        &harness,
+        "due-paused",
+        &peer_address,
+        1,
+        1,
+        Some(1_699_999_999_999),
+        true,
+    );
+
+    harness.service.set_background_paused(true);
+    assert!(
+        !harness.service.expiry_cleanup_batch_for_test(),
+        "a paused worker must not start a cleanup batch"
+    );
+    assert_eq!(deleted_count(&harness), 0);
+    super::reset_backparse_decrypt_count();
+    harness.service.expiry_backparse_once_for_test();
+    assert_eq!(
+        super::backparse_decrypt_count(),
+        0,
+        "a paused worker must not touch the database"
+    );
+
+    harness.service.set_background_paused(false);
+    assert!(
+        harness.service.expiry_cleanup_batch_for_test(),
+        "resuming lets the cleanup batch run again"
+    );
+    assert_eq!(deleted_count(&harness), 1);
+}
+
+#[tokio::test]
 async fn cleanup_batch_is_capped_at_200_and_emits_only_when_rows_were_deleted() {
     let clock = ManualClock::new(1_700_000_000_000);
     let harness = harness_with_clock(
         "expiry-batch-cap",
         false,
         Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
-    );
-    let (_, peer_address) = peer();
+    );    let (_, peer_address) = peer();
     for index in 0..205i64 {
         let expire_at = if index == 204 {
             1_700_000_000_000

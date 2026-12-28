@@ -1,4 +1,5 @@
 <resources>
     <string name="KEEL_GENERIC_MSG_TITLE">新消息</string>
     <string name="KEEL_GENERIC_MSG_BODY">打开 Keel 查看你的消息。</string>
+    <string name="KEEL_PASTE_MENU_ACTION">粘贴</string>
 </resources>

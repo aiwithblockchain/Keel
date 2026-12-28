@@ -127,6 +127,14 @@ object KeelSystemBars {
     fun desiredDarkFor(uiMode: Int, appearanceEnabled: Boolean): Boolean =
         effectiveSystemBarDark(requestedDark, uiMode, appearanceEnabled)
 
+    /**
+     * Current effective surface tone for transient shell-owned UI (such as
+     * the paste callout), using the same remembered request as the chrome.
+     */
+    @JvmStatic
+    fun currentDarkSurface(uiMode: Int, appearanceEnabled: Boolean): Boolean =
+        effectiveSystemBarDark(requestedDark, uiMode, appearanceEnabled)
+
     /** Effective theme background for WebView's initial fallback paint. */
     @JvmStatic
     fun desiredBackgroundArgb(

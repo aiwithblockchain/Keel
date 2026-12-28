@@ -4090,13 +4090,19 @@ impl CoreInner {
             if !self.session_invalidation_active() {
                 self.events.emit_push_wake(mid.as_deref());
             }
-            return;
+        } else {
+            let mut pending_mid = lock(&self.pending_push_message_id);
+            if mid.is_some() {
+                *pending_mid = mid;
+            }
+            self.pending_push_wake.store(true, Ordering::SeqCst);
         }
-        let mut pending_mid = lock(&self.pending_push_message_id);
-        if mid.is_some() {
-            *pending_mid = mid;
-        }
-        self.pending_push_wake.store(true, Ordering::SeqCst);
+        // A notification click/foreground push means the server already holds
+        // a message this device has not applied yet: nudge the supervisor so a
+        // live connection resumes now (and a backoff reconnects now) instead
+        // of waiting for the silence watchdog or the next reconcile. Run after
+        // routing the UI event so pool rebuilds never delay the click handler.
+        self.wake_messaging_ws();
     }
 
     fn flush_pending_push_wake(&self) {
@@ -21827,6 +21833,33 @@ mod tests {
             !locked_wake_rx.has_changed().expect("wake receiver alive"),
             "a locked vault must not wake the supervisor"
         );
+
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_wake_wakes_messaging_ws_when_eligible() {
+        let (dir, inner, _clock, _events) = imported_core("wake-push-click");
+        let inner = Arc::new(inner);
+        drop(inner.messaging().expect("cached service"));
+        let mut wake_rx = install_dummy_ws(&inner);
+        inner.ui_ready.store(true, Ordering::SeqCst);
+
+        // A closed network gate keeps the push wake from reaching the supervisor.
+        inner.on_push_wake(None);
+        assert!(
+            !wake_rx.has_changed().expect("wake receiver alive"),
+            "a closed network gate must block the push wake"
+        );
+
+        inner.network_enable().expect("network gate");
+        inner.on_push_wake(Some("QkJCQkJCQkJCQkJCQkJCQg".to_string()));
+        assert!(
+            wake_rx.has_changed().expect("wake receiver alive"),
+            "a notification click wakes the supervisor to resume"
+        );
+        assert_eq!(*wake_rx.borrow_and_update(), 1);
 
         clear_messaging_slot(&inner);
         let _ = std::fs::remove_dir_all(&dir);

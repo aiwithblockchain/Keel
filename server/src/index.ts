@@ -381,7 +381,7 @@ export default {
 
   /**
    * Cron 兜底清理（读时也会清理）：
-   * - 超过 30s 幂等窗的 refresh 轮换记录；
+   * - 超过 10 分钟幂等窗的 refresh 轮换记录；
    * - 已过 `expire_at` 的消息，按批删除（每批 500 行，单次最多 10 批）。
    */
   async scheduled(

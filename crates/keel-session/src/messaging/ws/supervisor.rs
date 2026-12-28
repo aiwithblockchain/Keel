@@ -34,6 +34,17 @@ const SILENCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// endpoint while idle. Backs off when the poll itself fails.
 const RECEIPT_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const RECEIPT_POLL_MAX_INTERVAL: Duration = Duration::from_secs(300);
+/// Foreground/push wake reconciliation is a liveness probe of the live
+/// socket: a healthy server answers a resume with its first frame within a
+/// normal round trip, while a dead half-open socket must fail into a reconnect
+/// long before the 60 s silence watchdog. Slow mobile networks can push a
+/// fresh connection's RTT past several seconds, so leave enough headroom not
+/// to tear down a healthy socket.
+#[cfg(not(test))]
+const WAKE_RECONCILE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const WAKE_RECONCILE_TIMEOUT: Duration = Duration::from_millis(150);
+
 const BACKOFF_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 
 #[cfg(test)]
@@ -106,6 +117,8 @@ enum LiveEnd {
     Gap,
     /// The connection was idle long enough to reconcile via a resume.
     Reconcile,
+    /// A foreground/push wake asked the live session to resume immediately.
+    WakeReconcile,
     End(SessionEnd),
 }
 
@@ -114,16 +127,22 @@ enum LiveEnd {
 struct Heartbeat {
     ping: tokio::time::Interval,
     deadline: tokio::time::Instant,
+    timeout: Duration,
 }
 
 impl Heartbeat {
     fn new() -> Self {
+        Self::with_timeout(SILENCE_TIMEOUT)
+    }
+
+    fn with_timeout(timeout: Duration) -> Self {
         Self {
             ping: tokio::time::interval_at(
                 tokio::time::Instant::now() + PING_INTERVAL,
                 PING_INTERVAL,
             ),
-            deadline: tokio::time::Instant::now() + SILENCE_TIMEOUT,
+            deadline: tokio::time::Instant::now() + timeout,
+            timeout,
         }
     }
 }
@@ -192,7 +211,9 @@ impl MessagingService {
                 self.forget_ws_status();
                 return;
             }
-            let (end, progressed) = self.ws_session(&mut shutdown, &mut auth_retry_used).await;
+            let (end, progressed) = self
+                .ws_session(&mut shutdown, &mut wake, &mut auth_retry_used)
+                .await;
             if progressed {
                 // Only a session that completed its resume (or persisted a
                 // frame) resets the backoff: authentication alone proves
@@ -311,6 +332,7 @@ impl MessagingService {
     async fn ws_session(
         &self,
         shutdown: &mut watch::Receiver<bool>,
+        wake: &mut watch::Receiver<u64>,
         auth_retry_used: &mut bool,
     ) -> (SessionEnd, bool) {
         let token = match self.access_token_for_ws().await {
@@ -455,6 +477,7 @@ impl MessagingService {
                 shutdown,
                 &mut last_applied,
                 auth_retry_used,
+                SILENCE_TIMEOUT,
             )
             .await
         {
@@ -463,37 +486,46 @@ impl MessagingService {
             return (end, last_applied > start_cursor);
         }
         self.recover_missed_receipts().await;
+        // A wake that landed during connect/auth/resume is already covered by
+        // that resume; drain it so live_loop does not immediately re-resume.
+        wake.borrow_and_update();
 
         loop {
-            match self
+            let end = self
                 .live_loop(
+                    &mut *connection,
+                    shutdown,
+                    wake,
+                    &mut last_applied,
+                    auth_retry_used,
+                )
+                .await;
+            // Completing auth and resume is not progress: a live frame that
+            // can never be applied must still escalate the backoff and hit
+            // the no-progress limit. Only a persisted frame (cursor moved)
+            // resets it.
+            let timeout = match end {
+                LiveEnd::WakeReconcile => WAKE_RECONCILE_TIMEOUT,
+                LiveEnd::Gap | LiveEnd::Reconcile => SILENCE_TIMEOUT,
+                LiveEnd::End(end) => return (end, last_applied > start_cursor),
+            };
+            if let Err(end) = self
+                .resume_until_done(
                     &mut *connection,
                     shutdown,
                     &mut last_applied,
                     auth_retry_used,
+                    timeout,
                 )
                 .await
             {
-                LiveEnd::Gap | LiveEnd::Reconcile => {
-                    if let Err(end) = self
-                        .resume_until_done(
-                            &mut *connection,
-                            shutdown,
-                            &mut last_applied,
-                            auth_retry_used,
-                        )
-                        .await
-                    {
-                        return (end, last_applied > start_cursor);
-                    }
-                    self.recover_missed_receipts().await;
-                }
-                // Completing auth and resume is not progress: a live frame that
-                // can never be applied must still escalate the backoff and hit
-                // the no-progress limit. Only a persisted frame (cursor moved)
-                // resets it.
-                LiveEnd::End(end) => return (end, last_applied > start_cursor),
+                return (end, last_applied > start_cursor);
             }
+            self.recover_missed_receipts().await;
+            // Drain wakes that landed while resuming: this resume already
+            // covered them, and leaving them pending would trigger an
+            // immediate redundant reconcile in live_loop.
+            wake.borrow_and_update();
         }
     }
 
@@ -510,8 +542,9 @@ impl MessagingService {
         shutdown: &mut watch::Receiver<bool>,
         last_applied: &mut u64,
         auth_retry_used: &mut bool,
+        timeout: Duration,
     ) -> Result<(), SessionEnd> {
-        let mut heartbeat = Heartbeat::new();
+        let mut heartbeat = Heartbeat::with_timeout(timeout);
         let mut retry_after_ms = None;
         let mut buffered: Vec<WsMessageData> = Vec::new();
         loop {
@@ -645,6 +678,7 @@ impl MessagingService {
         &self,
         connection: &mut dyn WsConnection,
         shutdown: &mut watch::Receiver<bool>,
+        wake: &mut watch::Receiver<u64>,
         last_applied: &mut u64,
         auth_retry_used: &mut bool,
     ) -> LiveEnd {
@@ -652,6 +686,7 @@ impl MessagingService {
         ping.tick().await; // the first tick is immediate
         let watchdog = tokio::time::sleep(SILENCE_TIMEOUT);
         tokio::pin!(watchdog);
+        let mut wake_open = true;
         // Idle reconciliation timer: reset by meaningful traffic, never by
         // pongs, so a quiet connection still re-runs resume once per interval.
         let mut reconcile = Box::pin(tokio::time::sleep(reconcile_interval()));
@@ -670,6 +705,16 @@ impl MessagingService {
                 _ = shutdown.changed() => {
                     let _ = connection.close(WS_CLOSE_NORMAL).await;
                     return LiveEnd::End(SessionEnd::Stop(WS_CLOSE_NORMAL));
+                }
+                // A foreground/push wake on a live session resumes in place so
+                // newly persisted messages land immediately. The short
+                // reconcile timeout turns a dead half-open socket into a
+                // reconnect instead of waiting for the 60 s silence watchdog.
+                changed = wake.changed(), if wake_open => {
+                    match changed {
+                        Ok(()) => return LiveEnd::WakeReconcile,
+                        Err(_) => wake_open = false,
+                    }
                 }
                 _ = &mut watchdog => {
                     let _ = connection.close(WS_CLOSE_TRY_AGAIN_LATER).await;
@@ -1026,7 +1071,7 @@ async fn next_event(
     loop {
         tokio::select! {
             event = connection.recv() => {
-                heartbeat.deadline = tokio::time::Instant::now() + SILENCE_TIMEOUT;
+                heartbeat.deadline = tokio::time::Instant::now() + heartbeat.timeout;
                 return match event {
                     Some(event) => Next::Event(event),
                     // The stream ended without a close frame; reconnect.
@@ -4228,7 +4273,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn foreground_wake_during_live_session_never_opens_second_socket() {
+    async fn foreground_wake_during_live_session_reconciles_without_second_socket() {
         let harness = harness("wake-live", true);
         login(&harness).await;
 
@@ -4236,7 +4281,7 @@ mod tests {
         first.queue_json(&auth_ok());
         first.queue_json(&resume_done(0));
         first.queue_after(
-            Duration::from_millis(250),
+            Duration::from_millis(500),
             WsEvent::Closed {
                 code: 1000,
                 reason: String::new(),
@@ -4256,19 +4301,76 @@ mod tests {
                 );
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            // This wake arrives while the session is live; it must be drained
-            // before the next backoff wait and never open a second socket.
+            // A wake during a live session resumes in place: the server sees
+            // a second resume on the same socket, never a second connection.
             wake.send_modify(|value| *value = value.wrapping_add(1));
+            let reconcile_deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+            while resumes(&first).len() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < reconcile_deadline,
+                    "wake did not resume the live session in place"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            first.queue_json(&resume_done(0));
             wait_for_status(&harness, 0, |status| {
                 status.state == WsConnectionState::Disconnected && status.attempt == Some(0)
             })
             .await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
             assert_eq!(
                 harness.ws.connects(),
                 1,
                 "a wake during the live session must not open a second socket"
             );
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_on_silent_socket_reconnects_after_short_timeout() {
+        let harness = harness("wake-live-dead", true);
+        login(&harness).await;
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(0));
+        first.hold_open();
+        harness.ws.push(Arc::clone(&first));
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let live_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while resumes(&first).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < live_deadline,
+                    "no live session to wake during"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let woke_at = tokio::time::Instant::now();
+            wake.send_modify(|value| *value = value.wrapping_add(1));
+            let reconcile_deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+            while resumes(&first).len() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < reconcile_deadline,
+                    "wake did not send a resume to probe the live socket"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // The silent socket never answers the resume; the wake reconcile
+            // timeout must fail it into a reconnect long before 60 s.
+            let reconnect_deadline = woke_at + Duration::from_secs(3);
+            while harness.ws.connects() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < reconnect_deadline,
+                    "a dead socket after wake must reconnect promptly"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             let _ = shutdown.send(true);
         };
         tokio::join!(run, driver);

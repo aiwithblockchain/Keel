@@ -16,6 +16,27 @@ export function BackIcon() {
   );
 }
 
+export function ScanFrameIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8" />
+      <path d="M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8" />
+      <path d="M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16" />
+      <path d="M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16" />
+      <path d="M4 12h16" />
+    </svg>
+  );
+}
+
 export function MoreIcon() {
   return (
     <svg

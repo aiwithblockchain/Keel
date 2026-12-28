@@ -33,6 +33,77 @@ function createFakeAppStateEvents(initial: string = "background") {
   };
 }
 
+test("iOS presentPasteMenu posts the field anchor to the native handler", () => {
+  const posted: unknown[] = [];
+  const globals = globalThis as { webkit?: FakeWebkit };
+  const saved = globals.webkit;
+  globals.webkit = {
+    messageHandlers: {
+      keelPasteMenu: {
+        postMessage(body: unknown) {
+          posted.push(body);
+        },
+      },
+    },
+  };
+  try {
+    const platform = createIosPlatform();
+    const anchor = {
+      x: 16,
+      y: 160,
+      width: 361,
+      height: 40,
+      sourceX: 120,
+      sourceY: 180,
+    };
+    platform.presentPasteMenu?.(anchor);
+    assert.deepEqual(posted, [anchor]);
+  } finally {
+    globals.webkit = saved;
+  }
+});
+
+test("iOS presentPasteMenu is a no-op when the handler is absent or throws", () => {
+  const globals = globalThis as { webkit?: FakeWebkit };
+  const saved = globals.webkit;
+  try {
+    const platform = createIosPlatform();
+    globals.webkit = undefined;
+    assert.doesNotThrow(() =>
+      platform.presentPasteMenu?.({
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 40,
+        sourceX: 50,
+        sourceY: 20,
+      }),
+    );
+
+    globals.webkit = {
+      messageHandlers: {
+        keelPasteMenu: {
+          postMessage() {
+            throw new Error("bridge unavailable");
+          },
+        },
+      },
+    };
+    assert.doesNotThrow(() =>
+      platform.presentPasteMenu?.({
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 40,
+        sourceX: 50,
+        sourceY: 20,
+      }),
+    );
+  } finally {
+    globals.webkit = saved;
+  }
+});
+
 test("iOS setSystemBars posts { dark } synchronously to the native handler", () => {
   const posted: unknown[] = [];
   const globals = globalThis as { webkit?: FakeWebkit };

@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { deriveAddress } from "../src/address";
 import { handleVerify, loginSigningBytes } from "../src/auth";
 import type { Env } from "../src/config";
+import { REFRESH_IDEMPOTENCY_WINDOW_MS } from "../src/config";
 import { sha256Hex } from "../src/tokens";
 
 const BASE = "https://keel.test";
@@ -439,7 +440,7 @@ describe("POST /v1/auth/refresh", () => {
     expect(oldRow?.rotated_at).not.toBeNull();
 
     const rotation = await env.DB.prepare(
-      "SELECT new_hash, new_token_ct, new_token_iv, rotation_id, idem_until FROM refresh_rotations WHERE old_hash = ?",
+      "SELECT new_hash, new_token_ct, new_token_iv, rotation_id, rotated_at, idem_until FROM refresh_rotations WHERE old_hash = ?",
     )
       .bind(oldHash)
       .first<{
@@ -447,6 +448,7 @@ describe("POST /v1/auth/refresh", () => {
         new_token_ct: ArrayBuffer | number[];
         new_token_iv: ArrayBuffer | number[];
         rotation_id: string;
+        rotated_at: number;
         idem_until: number;
       }>();
     expect(rotation?.new_hash).toBe(await sha256Hex(rotated.refreshToken));
@@ -454,16 +456,39 @@ describe("POST /v1/auth/refresh", () => {
     expect(bytesOf(rotation!.new_token_iv).length).toBe(12);
     expect(bytesOf(rotation!.new_token_ct).length).toBe(43 + 16);
     expect(rotation!.rotation_id).toBeTypeOf("string");
-    expect(rotation!.idem_until).toBeGreaterThan(Date.now());
+    expect(rotation!.idem_until - rotation!.rotated_at).toBe(
+      REFRESH_IDEMPOTENCY_WINDOW_MS,
+    );
   });
 
-  it("returns the same successor when the old token is replayed within 30s", async () => {
+  it("returns the same successor when the old token is replayed within the window", async () => {
     const session = await login();
     const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
     const secondResponse = await refreshWith(session.refreshToken);
     expect(secondResponse.status).toBe(200);
 
     const second = (await secondResponse.json()) as TokenResponse;
+    expect(second.refreshToken).toBe(first.refreshToken);
+  });
+
+  it("replays a rotated token after a suspended-client gap longer than the old 30s window", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    const oldHash = await sha256Hex(session.refreshToken);
+    const now = Date.now();
+    const rotatedAt = now - 5 * 60 * 1000;
+
+    // Simulate the response being lost while the app was suspended: the
+    // rotation happened 5 minutes ago, which used to be outside the 30s window.
+    await env.DB.prepare(
+      "UPDATE refresh_rotations SET rotated_at = ?, idem_until = ? WHERE old_hash = ?",
+    )
+      .bind(rotatedAt, rotatedAt + REFRESH_IDEMPOTENCY_WINDOW_MS, oldHash)
+      .run();
+
+    const replay = await refreshWith(session.refreshToken);
+    expect(replay.status).toBe(200);
+    const second = (await replay.json()) as TokenResponse;
     expect(second.refreshToken).toBe(first.refreshToken);
   });
 

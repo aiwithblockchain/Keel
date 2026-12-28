@@ -119,6 +119,7 @@
 | `--accent-border` | `rgba(94,234,212,0.28)` | `rgba(11,110,102,0.35)` | 弱强调边（成功横幅等） |
 | `--accent-border-strong` | `rgba(94,234,212,0.42)` | `rgba(11,110,102,0.5)` | 加强边（录音态等） |
 | `--focus-ring` | `#5eead4` | `#0B6E66` | `:focus-visible` 轮廓、输入聚焦内嵌环 |
+| `--caret` | `#54EFD1` | `#54EFD1` | 输入框聚焦光标（全局） |
 
 **会员 / 警示（Brass）**
 
@@ -142,6 +143,8 @@
 | `--danger-border` | `rgba(248,113,113,0.35)` | `rgba(180,35,24,0.35)` | 错误边框 |
 | `--danger-border-strong` | `rgba(248,113,113,0.5)` | `rgba(180,35,24,0.5)` | 加强危险边 |
 | `--danger-border-soft` | `rgba(244,163,163,0.45)` | `rgba(180,35,24,0.35)` | 软危险边框 |
+| `--danger-alert-bg` | `rgba(235,46,72,0.1)` | `rgba(235,46,72,0.1)` | 错误提示框底色（登录已失效页无法连接网络等） |
+| `--danger-alert-ink` | `#EB2E48` | `#EB2E48` | 错误提示框文字（有意对比度例外，见 §8.3） |
 | `--msg-status-failed-ink` | `#ff8a8a` | `#B42318` | 消息发送失败状态 |
 | `--msg-status-expired-ink` | `#c79a55` | `#8A5A0B` | 消息过期状态 |
 
@@ -216,9 +219,9 @@
 | Title2 | 22px | 400 / 700 | 锁定页 `h1`、联系人名（`.contact-name`）、权限引导 `h1`、方案价格（`.plan-price`）、当前方案名（`.membership-current-plan`），均 700 |
 | Title3 | 20px | 400 / 600 | 页头 `h1`（`.chats-head h1` / `.settings-head h1`）、对话框 / sheet 标题、导出页头、扫码页头、账户名、普通页 `h2`，均 600 |
 | Headline | 17px | 600 | 聊天气泡、列表项名（`.convo-name`）、聊天页标题、主按钮、权限名、空状态标题、dock 选项标题 |
-| Body | 17px | 400 / 500 / 600 | 页面正文、`.msg` 气泡、会员 lede、锁定页副标题、次按钮（400）、文字按钮 `.ghost`（400）、设置行主标签（500）、设置值、表单正文 |
+| Body | 17px | 400 / 500 / 600 | 页面正文、`.msg` 气泡、会员 lede、锁定页副标题、次按钮（400）、文字按钮 `.ghost`（400）、设置行主标签（500）、表单正文 |
 | Callout | 16px | 400 / 600 | 输入控件（`input` / `textarea` / `select` / `.profile-input` / `.composer-input`）、锁定页占位 |
-| Subheadline | 15px | 400 / 600 | 辅助说明（`.choice span`、会员方案说明、同步副标题、错误卡正文）、小号操作按钮 / 链接、桌面侧栏 tab、会话列表预览、导出单词（`.export-word`，窄屏 14.5px 保 3 列） |
+| Subheadline | 15px | 400 / 600 | 辅助说明（`.choice span`、会员方案说明、同步副标题、错误卡正文）、设置值（15px）、小号操作按钮 / 链接、桌面侧栏 tab、会话列表预览、导出单词（`.export-word`，窄屏 14.5px 保 3 列） |
 | Footnote | 13px | 400 / 600 | 字段标签、通用说明 / 提示条 / 对话框正文、地址与 URL 辅助、小标签、小组件副标题、设置分组标题（`13px 600` 大写） |
 | Caption1 | 12px | 400 / 500 | 通用 `.tiny` / `.hint`、tab 标签、行内旁注、字符计数、会员辅助说明 |
 | Caption2 | 11px | 400 / 600 | 徽标（`.badge` / `.tier-badge` / `.membership-badge`，大写、`letter-spacing: 0.06–0.08em`）、聊天气泡脚注（时间 / 状态）、导出提示与索引、最小号按钮文字 |
@@ -243,7 +246,7 @@
 | 页面内容容器 `.content` | `padding: 16px 16px 24px` |
 | 页头 `.chats-head` / `.settings-head` | `padding: 12px 16px`，`min-height: 56px`，`gap: 10px` |
 | 聊天页头 `.chat-head` | `padding: 7px 16px`，`gap: 10px` |
-| 设置卡 `.settings-card` | 外边距 `margin-bottom: 18px`；卡内行 `padding: 16px 16px`，`gap: 14px` |
+| 设置卡 `.settings-card` | 外边距 `margin-bottom: 18px`；卡内行 `padding: 16px 16px`，`gap: 6px` |
 | 聊天气泡列表 | 容器 `padding: 14px 16px 8px`，消息间距 `gap: 16px` |
 | composer | `padding: 10px 12px`，元素 `gap: 8px` |
 | 锁定页 | 左右 `padding: 0 24px`；表单宽 `min(302px, 100%)`，纵向 `gap: 14px` |
@@ -259,7 +262,7 @@
 | 6px | 全局表单输入框（`input` / `textarea` / `.profile-input`）、主/次按钮（`.primary` / `.secondary`、桌面 `.tabbar-new`）、锁定页输入框与解锁按钮；气泡尾部角（`.msg.them.tail` 左下、`.msg.me.tail` 右下） |
 | 10px | 图标按钮（`.icon-btn` / `.header-cta`）、提示条、桌面侧栏选中 tab、导出 toast |
 | 11px | 举报类别等小选择按钮 |
-| 12px | 卡片、请求横幅、提示条、媒体气泡、骨架屏等非控件容器（`.new-chat-share`、`.report-check` 等沿用） |
+| 12px | 卡片、请求横幅、提示条、媒体气泡、骨架屏等非控件容器（`.new-chat-share-card`、`.report-check` 等沿用） |
 | 14px | 设置卡、会员卡、请求横幅、资料行 |
 | 15–16px | 自定义资料行；聊天气泡（16px）、对话框（16px）、录音面板 |
 | 20px | 底部 sheet 顶部两角（`20px 20px 0 0`） |
@@ -356,7 +359,7 @@
 ### 6.5 卡片与列表行
 
 - 设置分组 `.settings-card`：`1px solid var(--line)`、14px 圆角、`--surface` 底、`overflow: hidden`、`margin-bottom: 18px`；分组标题在卡外。
-- 设置行 `.settings-row`：左右 `16px`、上下 `16px`、`gap: 14px`、行间 `border-bottom: 1px solid var(--line)`（最后一行无）；主标签 17px 500，右侧值 17px `--text-muted`（最长 150px 单行省略），可进入行在右侧显示 `--accent-ink` 的 chevron（20px）。
+- 设置行 `.settings-row`：左右 `16px`、上下 `16px`、`gap: 6px`、行间 `border-bottom: 1px solid var(--line)`（最后一行无）；主标签 17px 500，右侧值 15px `#767A82`（最长 150px 单行省略），可进入行在右侧显示 `--accent-ink` 的 chevron（20px）。
 - 危险行 `.settings-row.danger`：标签与 chevron 用 `--danger`，值仍保持 muted。
 - 会员值/日期用 `--warn-ink`（600）；普通值不能染成强调色。
 - 会话列表行 `.convo`：`padding: 14px 16px`、`gap: 12px`、行高约 76px，主区 `.convo-main` 间距 1px；头像 `.avatar` 48px 圆形无描边；右侧时间 `.convo-meta .tiny` 12px 等宽数字，颜色与锁定页副标题一致（`--lock-subtitle`：深色 `var(--text-muted)`、浅色 `#767A82`）；`.chats-list` 用 `margin-top: -16px` 抵消滚动区内边距，首行与后续行等高并紧贴页头/原生导航栏；行分隔线用 `.convo::after` 绝对定位（`left: 76px` = 16px 内边距 + 48px 头像 + 12px gap，`right: 0`，`height: 1px`，`--convo-separator`；浅色 `#F1F1F2`，深色沿用 `--line`），起点与 `.convo-name-text` 左缘对齐；左滑动作面板与确认弹层遵循 `ui.md` §2.11 与 `chats-swipe-actions-*` 文档。
@@ -474,6 +477,7 @@
 - 文字对背景 ≥ 4.5:1（WCAG AA）；UI 控件/边界 ≥ 3:1。
 - 浅色主题关键值：`--text #0B1220`、`--text-muted #52616B`、`--text-faint #5F6E78`、`--accent-ink #0B6E66`、`--warn-ink #8A5A0B`、`--danger #B42318`、`--border-control #7A8791`（对白底 3.68:1）、`--focus-ring #0B6E66`。
 - 固定深色面各自在其暗底上满足对比度（`contrast.test.ts` 单独断言）。
+- 有意例外（2026-12-28 用户确认）：`--danger-alert-ink #EB2E48` 在 `--danger-alert-bg`（`rgba(235,46,72,0.1)`）叠于 `--bg` 上时，深色 4.19:1、浅色 3.62:1，低于 4.5:1；因用户明确指定该配色，保留原值并记录为例外，`contrast.test.ts` 钉住该组实测比值，不加入 `aaPairs`。
 - `contrast.test.ts` 强制：深色 legacy token 定义不变、浅色 token 与批准值一致、兜底块与浅色块一致、非固定面规则无硬编码色/legacy token、`packages/ui/src` 硬编码色白名单只允许 `devMediaAdapter.ts`。
 
 ---
@@ -636,3 +640,8 @@ cd client/android/scripts/acceptance && KEEL_SERIAL=emulator-5554 ./run.sh 01
 | 2026-12-25 | 修订 28 | 消息状态图标统一固定在最右侧：`sending` 改为环形 loading（淡轨道 + 弧线旋转），`failed` 改为感叹号 `!`（去圆圈），状态文字移到图标前；同步 `messageStatusIcon.test.ts`、`chatQuietDock.test.ts`、`outbox.test.ts` 与本文 §6.7 | `packages/ui/src/MessageStatusIcon.tsx`、`packages/ui/src/ChatScreen.tsx`、`packages/ui/src/OutboxBubble.tsx`、`packages/ui/test/messageStatusIcon.test.ts`、`packages/ui/test/chatQuietDock.test.ts`、`packages/ui/test/outbox.test.ts`、本文 |
 | 2026-12-25 | 修订 29 | 发件箱发送阶段（`model.status === "sending"`）隐藏状态文字，仅保留环形 loading 图标；失败/过期仍显示状态文字；同步 `outbox.test.ts`、`messageStatusIcon.test.ts` 与本文 §6.7 | `packages/ui/src/OutboxBubble.tsx`、`packages/ui/test/outbox.test.ts`、`packages/ui/test/messageStatusIcon.test.ts`、本文 |
 | 2026-12-25 | 修订 30 | 发送失败图标改为红色实心圆底（`fill="currentColor"`）+ 白色感叹号（`stroke="#fff"`）；同步 `messageStatusIcon.test.ts` 与本文 §6.7 | `packages/ui/src/MessageStatusIcon.tsx`、`packages/ui/test/messageStatusIcon.test.ts`、本文 |
+| 2026-12-28 | 修订 31 | 全局输入框聚焦光标颜色改为 `#54EFD1`：新增 `--caret` token（深色/浅色/媒体回退三处一致），`input`/`textarea`/`[contenteditable="true"]` 与自动填充规则统一使用 `caret-color: var(--caret)`；同步 `nativeTouch.test.ts` 与本文 §3.2 | `packages/ui/src/styles.css`、`packages/ui/test/nativeTouch.test.ts`、本文 |
+| 2026-12-28 | 修订 32 | 「登录已失效」页错误提示框（`.ended-error`）改为 `#EB2E48` 10% 透明底色 + `#EB2E48` 文字：新增 `--danger-alert-bg` / `--danger-alert-ink` token（深色/浅色/媒体回退三处一致，`--danger-alert-ink` 同步用于框内 `strong`）；同步 `sessionEnded.test.ts`、`contrast.test.ts` 与本文 §3.2 | `packages/ui/src/styles.css`、`packages/ui/src/sessionEnded.css`、`packages/ui/test/sessionEnded.test.ts`、`packages/ui/test/contrast.test.ts`、本文 |
+| 2026-12-28 | 修订 33 | 「新建聊天」页：去掉「找到地址 / 发送消息」步骤条与副标题；粘贴按钮文案改为「点击此处粘贴Keel地址」；扫描二维码入口移到「继续」下方独立整行，改为列表行样式（左侧 26px 扫描图标 `--accent-ink`、中间 16px 标题 + 13px `--text-muted` 副标题、右侧 20px `--accent-ink` chevron，14px 圆角 `--line` 描边 `--surface` 底，最小高 64px）；「分享你的地址」区块内嵌本人二维码、可选中地址与复制按钮（失败提示复用 `copyAddressText`）；移除 `newChat.lede` / `step*` / 旧 `shareAddress` 文案键；同步 `layoutRedesign.test.ts`、`scan.test.ts`、`appTabs.test.ts`、`contrast.test.ts` | `packages/ui/src/NewChatScreen.tsx`、`packages/ui/src/NavIcons.tsx`、`packages/ui/src/AppTabs.tsx`、`packages/ui/src/i18n.ts`、`packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、`packages/ui/test/scan.test.ts`、`packages/ui/test/appTabs.test.ts`、`packages/ui/test/contrast.test.ts`、本文 |
+| 2026-12-28 | 修订 34 | 记录「登录已失效」错误提示框对比度例外：`--danger-alert-ink #EB2E48` 在 `--danger-alert-bg` 叠于 `--bg` 上深色 4.19:1 / 浅色 3.62:1（低于 AA 4.5:1），2026-12-28 用户确认保留原配色；`contrast.test.ts` 钉住该组实测比值并明确不纳入 `aaPairs`，同步本文 §3.2 与 §8.3 | `docs/design/ui-style-guide.md`、`packages/ui/test/contrast.test.ts`、本文 |
+| 2026-12-28 | 修订 35 | 设置页右侧值字号 17px→15px（-2px）、颜色改为 `#767A82`；设置行 `gap` 14px→6px（左标签与 chevron 间距 -8px）；同步 `layoutRedesign.test.ts` 与本文 §4.2、§5.1、§6.5 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、本文 |

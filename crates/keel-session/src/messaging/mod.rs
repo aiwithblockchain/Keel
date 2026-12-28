@@ -90,9 +90,13 @@ pub(crate) fn lock_media_ops(ops: &Mutex<MediaOps>) -> MutexGuard<'_, MediaOps> 
 }
 
 /// Cancellation token for the periodic expiry worker, paired with a condition
-/// variable so teardown and the lock hook wake it immediately.
+/// variable so teardown and the lock hook wake it immediately. The shell can
+/// also pause the worker while the app is backgrounded so it never touches
+/// `NSFileProtectionComplete` files that the OS locks as soon as the device
+/// locks (SQLite WAL page-in then raises SIGBUS).
 pub(crate) struct ExpiryCancel {
     cancelled: AtomicBool,
+    paused: AtomicBool,
     wait_lock: Mutex<()>,
     wake: Condvar,
 }
@@ -101,6 +105,7 @@ impl ExpiryCancel {
     fn new() -> Self {
         Self {
             cancelled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             wait_lock: Mutex::new(()),
             wake: Condvar::new(),
         }
@@ -117,6 +122,48 @@ impl ExpiryCancel {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) {
+        let _guard = self
+            .wait_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.paused.store(paused, Ordering::SeqCst);
+        self.wake.notify_all();
+    }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Waits while paused; returns true when cancelled or the duration elapsed.
+    fn wait_while_paused(&self, duration: std::time::Duration) -> bool {
+        if self.is_cancelled() {
+            return true;
+        }
+        let mut guard = self
+            .wait_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deadline = std::time::Instant::now() + duration;
+        loop {
+            if self.is_cancelled() {
+                return true;
+            }
+            if !self.is_paused() {
+                return false;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .wake
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next;
+        }
     }
 
     fn wait_timeout(&self, duration: std::time::Duration) -> bool {
@@ -923,6 +970,9 @@ fn cleanup_batch_guarded(ctx: &ExpiryCleanupContext<'_>) -> CleanupStep {
     if cancel.is_cancelled() {
         return CleanupStep::Stop;
     }
+    if cancel.is_paused() {
+        return CleanupStep::Empty;
+    }
     let guard = match gate.read() {
         Ok(guard) => guard,
         Err(_) => return CleanupStep::Stop,
@@ -935,6 +985,9 @@ fn cleanup_batch_guarded(ctx: &ExpiryCleanupContext<'_>) -> CleanupStep {
     run_cleanup_test_hook();
     if cancel.is_cancelled() {
         return CleanupStep::Stop;
+    }
+    if cancel.is_paused() {
+        return CleanupStep::Empty;
     }
     let now = clock.now_ms();
     let outcome = db.with_connection_guarded(gate, epoch, |connection, inner_guard| {
@@ -999,7 +1052,7 @@ fn worker_backparse_batch(
     vault: &Arc<VaultSession>,
     cancel: &Arc<ExpiryCancel>,
 ) {
-    if cancel.is_cancelled() || !vault.is_unlocked() {
+    if cancel.is_cancelled() || cancel.is_paused() || !vault.is_unlocked() {
         return;
     }
     let rows = match db.with_connection_guarded(gate, epoch, |connection, _guard| {
@@ -1025,13 +1078,16 @@ fn worker_backparse_batch(
         Ok(rows) => rows,
         Err(_) => return,
     };
-    if rows.is_empty() || cancel.is_cancelled() {
+    if rows.is_empty() || cancel.is_cancelled() || cancel.is_paused() {
         return;
     }
     let attempted: Vec<(String, Option<u64>)> = rows
         .iter()
         .map(|row| (row.id.clone(), decrypt_inbound_exp(vault, row)))
         .collect();
+    if cancel.is_cancelled() || cancel.is_paused() {
+        return;
+    }
     let _ = db.with_connection_guarded(gate, epoch, |connection, inner_guard| {
         let transaction = connection.transaction()?;
         for (id, exp) in &attempted {
@@ -1072,10 +1128,22 @@ fn run_expiry_worker(ctx: ExpiryWorkerContext) {
         if ctx.cancel.is_cancelled() {
             break;
         }
+        // While the shell pauses background work, never touch the database:
+        // on iOS the device can lock right after willResignActive, and
+        // NSFileProtectionComplete turns a WAL page-in into SIGBUS.
+        if ctx.cancel.is_paused() {
+            if ctx.cancel.wait_while_paused(EXPIRY_TICK) {
+                break;
+            }
+            continue;
+        }
         worker_backparse_batch(&ctx.db, &ctx.gate, ctx.epoch, &ctx.vault, &ctx.cancel);
         for _ in 0..EXPIRY_PASS_MAX_BATCHES {
             if ctx.cancel.is_cancelled() {
                 break 'worker;
+            }
+            if ctx.cancel.is_paused() {
+                break;
             }
             let cleanup_ctx = ExpiryCleanupContext {
                 db: &ctx.db,
@@ -1530,6 +1598,13 @@ impl MessagingService {
             gate,
             epoch,
         })
+    }
+
+    /// Pauses or resumes the periodic expiry worker. The iOS shell pauses it
+    /// while the app is backgrounded so the worker never reads SQLite WAL pages
+    /// from files locked by `NSFileProtectionComplete` (SIGBUS on page-in).
+    pub fn set_background_paused(&self, paused: bool) {
+        self.expiry_cancel.set_paused(paused);
     }
 
     pub fn vault(&self) -> &Arc<VaultSession> {
@@ -2319,6 +2394,28 @@ mod tests {
             .expect("cancel wakes the waiter");
         handle.join().expect("join waiter");
         assert!(cancelled);
+        assert!(elapsed < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn paused_expiry_worker_waits_until_resumed() {
+        let cancel = Arc::new(ExpiryCancel::new());
+        cancel.set_paused(true);
+        let waiter = Arc::clone(&cancel);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let cancelled = waiter.wait_while_paused(std::time::Duration::from_secs(30));
+            let _ = tx.send((cancelled, started.elapsed()));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(cancel.is_paused());
+        cancel.set_paused(false);
+        let (cancelled, elapsed) = rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("resume wakes the paused worker");
+        handle.join().expect("join waiter");
+        assert!(!cancelled);
         assert!(elapsed < std::time::Duration::from_secs(1));
     }
 }

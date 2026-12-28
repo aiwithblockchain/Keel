@@ -983,7 +983,7 @@ test("AppTabs passes own address/prefill token; NewChat consumes prefill once", 
   assert.match(prefillEffect, /onPrefillConsumed\?\.\(\)/);
   assert.doesNotMatch(prefillEffect, /goNext|directoryLookup|focus\(|setStep\(2\)|messageSend/);
   // The input stays editable; the scan effect never clears the field.
-  assert.match(newChatSource, /onChange=\{\(event\) => \{\s*setAddress\(event\.target\.value\);/);
+  assert.match(newChatSource, /onChange=\{\(event\) => \{\s*setAddress\(/);
   const scanAt = newChatSource.indexOf("if (scannedAddress === null)");
   const scanEnd = newChatSource.indexOf("}, [scannedAddress", scanAt);
   assert.ok(scanAt >= 0 && scanEnd > scanAt);

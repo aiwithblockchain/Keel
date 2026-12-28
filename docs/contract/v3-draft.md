@@ -300,7 +300,7 @@ interface PlatformAdapter {
 #### 2.11.2 G2 refresh 令牌
 
 - refresh 为 256 位不透明 token，服务端只存 hash，原子轮换；窗口外复用即吊销 family 并强制重登。
-- 客户端 single-flight；服务端对上一 token 给固定 30 秒幂等窗，窗内重放返回同一后继（记录在 D1 `refresh_rotations`，后继为 AES-GCM 密文，条件 UPDATE CAS；超窗/已吊销吊销 family 并 401）；窗口外按重放处理。
+- 客户端 single-flight；服务端对上一 token 给固定 10 分钟幂等窗，窗内重放返回同一后继（记录在 D1 `refresh_rotations`，后继为 AES-GCM 密文，条件 UPDATE CAS；超窗/已吊销吊销 family 并 401）；窗口外按重放处理。
 - refresh 存系统钥匙串，access 仅内存；access 10–15 分钟，refresh/family 30 天绝对；WS 过期重连给短暂宽限。
 - 吊销：登出、改密码、自毁、账号删除、新设备登录；生物识别失效不吊销；`device_id` 仅观测，不做安全授权。
 - 残余风险：refresh 被盗 = 会话持续到检测/吊销或重登。

@@ -125,17 +125,39 @@ test("the Scan QR entry appears only on a true capability answer", async () => {
   );
 });
 
-test("the two entries sit side by side with Paste first", () => {
-  assert.match(newChat, /className="new-chat-actions"/);
-  const paste = newChat.indexOf("t.newChat.paste}");
+test("Paste button is removed; Scan QR gets its own row below Continue", () => {
+  assert.doesNotMatch(newChat, /new-chat-actions/);
+  assert.doesNotMatch(newChat, /t\.newChat\.paste/);
+  assert.doesNotMatch(styles, /\.new-chat-actions/);
   const scan = newChat.indexOf("t.newChat.scan}");
-  assert.ok(paste > 0 && scan > paste, "Paste renders before Scan QR");
+  const nextAt = newChat.indexOf("new-chat-next");
+  assert.ok(nextAt > 0 && scan > nextAt, "Scan QR renders below the Next button");
+  assert.match(newChat, /\{scanEntry \? \(/, "Scan is gated on capability");
   assert.match(
     newChat,
-    /\{canPaste \|\| scanEntry \? \(/,
-    "the entry block renders only when at least one action exists",
+    /className="new-chat-scan"/,
+    "Scan QR is a standalone full-width row",
   );
-  assert.match(newChat, /\{scanEntry \? \(/, "Scan is gated on capability");
+  assert.match(
+    newChat,
+    /className="new-chat-scan-title">\{t\.newChat\.scan\}/,
+    "the scan row shows the title",
+  );
+  assert.match(
+    newChat,
+    /className="new-chat-scan-sub">\s*\{t\.newChat\.scanSubtitle\}/,
+    "the scan row shows the subtitle",
+  );
+  assert.match(
+    newChat,
+    /className="new-chat-scan-icon"[\s\S]{0,80}<ScanFrameIcon \/>/,
+    "the scan row carries a leading scan icon",
+  );
+  assert.match(
+    newChat,
+    /className="new-chat-scan-chevron"/,
+    "the scan row carries a trailing chevron",
+  );
   assert.match(
     newChat,
     /onScanRequest\?\.\(\)/,
@@ -144,13 +166,8 @@ test("the two entries sit side by side with Paste first", () => {
   assert.doesNotMatch(newChat, /ScanOverlay/, "the page tree never hosts the layer");
   assert.match(
     styles,
-    /\.new-chat-actions \{[^}]*display: flex;[^}]*gap: 8px;/,
+    /\.new-chat-scan \{[^}]*display: flex;[^}]*gap: 8px;[^}]*width: 100%;[^}]*min-height: 80px;[^}]*margin: 8px 0 32px;[^}]*padding: 18px 14px 18px 10px;/,
   );
-  assert.doesNotMatch(styles, /\.new-chat-actions \{[^}]*flex-direction: column;/);
-  assert.match(styles, /\.new-chat-actions > button \{[^}]*flex: 1 1 0;/);
-  assert.match(styles, /\.new-chat-actions > button \{[^}]*min-width: 0;/);
-  assert.match(styles, /\.new-chat-actions > button \{[^}]*min-height: 44px;/);
-  assert.match(styles, /\.new-chat-actions > button \{[^}]*white-space: nowrap;/);
 
   // A scan fills the address and stays on Step 1; it never advances by itself.
   const scanEffectAt = newChat.indexOf("if (scannedAddress === null)");

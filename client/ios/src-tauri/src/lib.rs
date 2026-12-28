@@ -85,6 +85,13 @@ pub fn run() {
                     state.on_push_permission_refreshed().await;
                 });
             })));
+            let wake_state = state.clone();
+            crate::push_bridge::set_wake_hook(Some(std::sync::Arc::new(move || {
+                let state = wake_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    state.on_push_wake_signal();
+                });
+            })));
             // A previous account erase may have died after the keystore went
             // but before the database, media or settings did. Clear that
             // whitelisted residue before the first paint.

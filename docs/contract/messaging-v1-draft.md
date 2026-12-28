@@ -3,7 +3,7 @@
 > 状态：**S0a + S0b 冻结（2026-12-09）**。当前 `CONTRACT_VERSION = 14`（2026-12-25 v14 彻底删除 `vault_export_wallet_key` 与 `VaultExportWalletKeyResponse`，命令 67→66，事件/错误码不变；2026-12-24 v13 拉黑/解除设计 v4，新增 `blocked`/`BLOCKED` 并调整关系/block 语义，见 [拉黑/解除设计](../tech/block-unblock-redesign-20261224.md) §4）。
 > 2026-12-09 按 Cloudflare 评审补齐：TTL 锚点、429 码集、状态权威、限流可观察面、幂等边界、challenge 生命周期、refresh 幂等窗、access 形态、requestId、`serverSeq` 上限、开发 TTL 拆分。
 > 2026-12-09 S0b 冻结：WS 帧协议（§9）、补发/去重与 `sync_pull`（§10）、IPC 事件增量 6→11（§11）；当时版本为 4，关闭码不属于 21 个 IPC 错误码。2026-12-12 增补 `connection-error`（§9/§11），事件合计 12，当时版本不变。
-> 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（30 秒，见 §4），其余 token 仍只存 hash。
+> 已知例外：refresh 幂等窗内的后继 token 以 AES-GCM 密文短暂存于 D1 `refresh_rotations`（10 分钟，见 §4），其余 token 仍只存 hash。
 > 2026-12-11 媒体消息增补（S6，当时 `CONTRACT_VERSION` 保持 4）：`message_send` 增加 `kind:"media"` 变体与附件引用；`Message` 增加 `kind` 与 `attachments`；`POST /v1/messages` 的 `kind=media` 外层仍只暴露 kind 与密文大小，附件对象经不透明 `mediaIds` 关联并重锚媒体 TTL。
 > 依据：[消息 MVP 计划](../tech/messaging-mvp-plan.md)、[技术要求 2.3/2.4/2.11](../tech/requirements.md)、[协议底座评审](../tech/protocol-review.md)。
 > 本文件冻结两批：HTTP API、错误体与映射、TTL/幂等、token 轮换与吊销、首登语义、命令表、日志字段（S0a）；WS 帧、补发/去重、IPC 事件（S0b）。当前 `CONTRACT_VERSION = 14`（初版冻结为 4；v12 增 `account_delete_unlock`；v13 拉黑/解除设计 v4；v14 删除 `vault_export_wallet_key`）。
@@ -144,7 +144,7 @@
 
 ### 3.3 存储分层与发信顺序
 
-- **D1 = 权威持久态**：accounts/目录、messages（外层信封密文、`serverSeq`、`receivedAt`、过期时间、ack 标记）、`seq_counters`、requests、blocks、challenges、refresh family/token hash 与 `refresh_rotations`（30 秒密文例外）、devices、`rate_counters`。TTL、过期与吊销清理均在 D1 侧执行（Cron + 读时惰性）。
+- **D1 = 权威持久态**：accounts/目录、messages（外层信封密文、`serverSeq`、`receivedAt`、过期时间、ack 标记）、`seq_counters`、requests、blocks、challenges、refresh family/token hash 与 `refresh_rotations`（10 分钟密文例外）、devices、`rate_counters`。TTL、过期与吊销清理均在 D1 侧执行（Cron + 读时惰性）。
 - **每账号 DO = 实时态**：`rate_windows` 热缓存、收件箱/单对配额状态、WS 连接与 fanout。DO 不持久化消息、密文或元数据，也不分配 `serverSeq`；被驱逐后从 D1 重建。
 - **发信顺序（v13，批内原子）**：先按 `(from_addr, id)` 只读查重（命中且 `to` 一致时返回前补双向 active block 检查：active → 403 `blocked`，无 block → 原 202/终态；`to` 不一致 → 409）。未命中继续：`to` 等值 → 尺寸/版本/kind → kind=media 会员 → mediaIds 校验 → 发件人限流 → 收件人存在性（403 `forbidden`）→ 双向 active block（403 `blocked`）→ 收件人入站限流（独立 batch 扣减）→ `evaluateSendGate`（去 cooldown）→ 请求路径（每对1条/首条 ≤4 KiB/请求配额）→ 消息插入批。插入批①先查 `(from_addr,id)`：存在则返回 202/409，不得判 403；②不存在则带 `NOT EXISTS`（block/关系；未接受另加无待处理请求）条件插入并分配 `next_seq`；③ `changes()=0` 先重读 `(from_addr,id)`（存在→202/409），不存在再分类：active block → 403 `blocked`，未接受且已有 pending → 429，两者同时命中按 `blocked`（不泄露）；都未命中视为竞态重试一次或 500。正常 blocked 新 id 在 block 步返回、不进入收件人限流/请求配额；竞态下已独立扣减的收件人/请求配额不可回滚（如实断言）。并发或重试同一 id 只有一侧 `changes()=1`。
 - **block/reject 独立成批**：block/reject 是独立 D1 批；消息插入批内 `NOT EXISTS` 守卫读取已提交的 block/关系状态。block 已提交且不存在同 id 行时插入 `changes()=0` → 403 `blocked`、不得落库；先插入后 block 的已落库消息自然保留，不回删。pending 清理回执统一中性 `undelivered`（block/reject 批内实际删除的行按实际插入行推送，自然过期保留 `expired`）。
@@ -175,10 +175,10 @@
 - access 10–15 分钟，仅存 core 内存；refresh 30 天绝对上限，存系统钥匙串（Android Keystore/EncryptedSharedPreferences、iOS Keychain）。
 - **access token 形态由服务端自选**（opaque 或 JWT）；客户端**不得解析**，只作 `Bearer` 使用，过期时间以响应字段 `accessExpiresAt` 为准。
 - 服务端保留过期 access token 的校验/吊销记录（hash 或 jti）**24 小时（86,400 秒）**，从 `accessExpiresAt` 起算，仅供幂等拒绝与排障；**无论保留期是否已过、记录是否存在，过期或未知 access token 一律 401**，保留期不是安全依赖。
-- refresh 为 256 位不透明 token；服务端只存 hash（唯一例外见下条：30 秒幂等窗内的后继 AES-GCM 密文）；`POST /v1/auth/refresh` 原子轮换，旧 token 立即失效。
-- 客户端 single-flight；服务端幂等窗固定 **30 秒**，窗内重放旧 refresh 返回**同一后继 token**。D1 单批完成建行与轮换：`INSERT INTO refresh_rotations(old_hash, rotation_id, idem_until) VALUES(?, NULL, now+30) ON CONFLICT(old_hash) DO NOTHING` → 条件 UPDATE CAS（`rotation_id IS NULL` 且 family 未吊销）写入 `rotation_id`、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until = now+30` → 同一批把旧 token hash 标记 `used_at`（防止清理后旧 token 被当作新 refresh）→ 输家按 `old_hash` 读胜者行并返回同一后继。`rotation_id` 是胜者标记列，避免同毫秒时间戳歧义。字段：`old_hash`（PK）、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until`、`rotation_id`。
-- `new_token_ct` 为后继 token 的 AES-GCM 密文（**「只存 hash」的有意例外**，仅存 30 秒）：`new_token_iv` 为 12B 随机 IV，AAD 绑定 `UTF8("keel/refresh/v1") || old_hash || family_id`；同一 Worker secret 下不得复用 IV。窗内解密返回同一后继；超窗或 family 已吊销 → 吊销 family 并 401。family 吊销时按 `family_id` 清理；`idem_until < now` 的记录由 Cron 与读时惰性删除，不等 family 吊销。`new_token_ct`/`new_token_iv` 不写日志、不导出。
-- 长期 token 表仍只存 hash；30 秒密文记录与 token 原文不进入日志、事件或 UI。
+- refresh 为 256 位不透明 token；服务端只存 hash（唯一例外见下条：10 分钟幂等窗内的后继 AES-GCM 密文）；`POST /v1/auth/refresh` 原子轮换，旧 token 立即失效。
+- 客户端 single-flight；服务端幂等窗固定 **10 分钟**，窗内重放旧 refresh 返回**同一后继 token**。D1 单批完成建行与轮换：`INSERT INTO refresh_rotations(old_hash, rotation_id, idem_until) VALUES(?, NULL, now+600) ON CONFLICT(old_hash) DO NOTHING` → 条件 UPDATE CAS（`rotation_id IS NULL` 且 family 未吊销）写入 `rotation_id`、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until = now+600` → 同一批把旧 token hash 标记 `used_at`（防止清理后旧 token 被当作新 refresh）→ 输家按 `old_hash` 读胜者行并返回同一后继。`rotation_id` 是胜者标记列，避免同毫秒时间戳歧义。字段：`old_hash`（PK）、`family_id`、`new_hash`、`new_token_ct`、`new_token_iv`、`rotated_at`、`idem_until`、`rotation_id`。
+- `new_token_ct` 为后继 token 的 AES-GCM 密文（**「只存 hash」的有意例外**，仅存 10 分钟）：`new_token_iv` 为 12B 随机 IV，AAD 绑定 `UTF8("keel/refresh/v1") || old_hash || family_id`；同一 Worker secret 下不得复用 IV。窗内解密返回同一后继；超窗或 family 已吊销 → 吊销 family 并 401。family 吊销时按 `family_id` 清理；`idem_until < now` 的记录由 Cron 与读时惰性删除，不等 family 吊销。`new_token_ct`/`new_token_iv` 不写日志、不导出。
+- 长期 token 表仍只存 hash；10 分钟密文记录与 token 原文不进入日志、事件或 UI。
 - 吊销触发：登出、改密码、duress 擦除、账号删除、新设备登录（MVP 单设备：新登录吊销旧 refresh family）。生物识别失效不吊销。
 - `session_logout` 先清除平台安全存储中的 refresh token 再清会话；清除失败返回 `INTERNAL` 且会话保持登录（本地登出未完成，UI 提示后可重试），不得在 token 仍可用时报 `loggedOut: true`。4401/4409 等内部触发的登出不因 token 清除失败额外报错（refresh 401 仍返回 `AUTH_FAILED`），清除按 best-effort。
 - WS 过期重连给短暂宽限；401 后 core 只尝试一次 refresh，失败则登出并返回 `AUTH_FAILED`。

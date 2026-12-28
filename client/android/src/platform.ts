@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppState,
   NotificationPermission,
+  PasteMenuAnchor,
   PermissionKind,
   PlatformAdapter,
   SystemBarStyle,
@@ -47,6 +48,21 @@ declare global {
      */
     keelSystemBars?: {
       setDark?: (dark: boolean) => void;
+    };
+    /**
+     * Native paste callout seam installed by the Android shell before page
+     * scripts run. Synchronous and best-effort; a missing or throwing bridge
+     * is ignored by the adapter. Coordinates are viewport CSS pixels (dp).
+     */
+    keelPasteMenu?: {
+      present?: (
+        x: number,
+        y: number,
+        width: number,
+        height: number,
+        sourceX: number,
+        sourceY: number,
+      ) => void;
     };
   }
 }
@@ -481,6 +497,39 @@ export function createAndroidPlatform(
         lastSystemBarDark = dark;
       } catch {
         // Best-effort native chrome sync: a missing or throwing bridge is a no-op.
+      }
+    },
+    presentPasteMenu(anchor: PasteMenuAnchor): void {
+      try {
+        if (typeof window === "undefined") {
+          return;
+        }
+        const bridge = window.keelPasteMenu;
+        if (!bridge || typeof bridge.present !== "function") {
+          return;
+        }
+        const values = [
+          anchor.x,
+          anchor.y,
+          anchor.width,
+          anchor.height,
+          anchor.sourceX,
+          anchor.sourceY,
+        ];
+        if (!values.every((value) => Number.isFinite(value))) {
+          return;
+        }
+        bridge.present(
+          anchor.x,
+          anchor.y,
+          anchor.width,
+          anchor.height,
+          anchor.sourceX,
+          anchor.sourceY,
+        );
+      } catch {
+        // Best-effort native callout: a missing or throwing bridge leaves the
+        // field fully usable.
       }
     },
     async clearClipboard() {

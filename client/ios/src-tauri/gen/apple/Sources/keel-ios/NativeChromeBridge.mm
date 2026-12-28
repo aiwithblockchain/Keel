@@ -27,6 +27,7 @@
 
 static NSString *const kKeelChromeHandlerName = @"keelNativeChrome";
 static NSString *const kKeelAppBadgeHandlerName = @"keelAppBadge";
+static NSString *const kKeelPasteHandlerName = @"keelPasteMenu";
 static char kKeelActionIDKey;
 
 static const int kKeelChromeFastRetryAttempts = 200;
@@ -407,6 +408,224 @@ void keel_native_app_badge_sync_state(void) {
 - (void)applyStateOnMain:(NSDictionary *)state;
 @end
 
+// System Paste callout for the New chat address field. The page posts the
+// caret box in viewport coordinates to `keelPasteMenu`; the system edit menu
+// opens directly below the caret (arrow pointing up) and its Paste action
+// runs WebKit's standard `paste:` into the still-focused editable element, so
+// the page receives a normal input event. No pasteboard read happens unless
+// the system action fails.
+static NSString *KeelPasteMenuTitle(void) {
+    NSString *title = NSLocalizedString(@"KEEL_PASTE_MENU_ACTION", nil);
+    if (title.length == 0) {
+        title = @"Paste";
+    }
+    return title;
+}
+
+static void KeelSendStandardPaste(void) {
+    BOOL handled = [[UIApplication sharedApplication]
+        sendAction:NSSelectorFromString(@"paste:")
+                to:nil
+              from:nil
+          forEvent:nil];
+    if (handled) {
+        return;
+    }
+    WKWebView *webView = KeelChromeWebView();
+    NSString *text = [UIPasteboard generalPasteboard].string;
+    if (webView == nil || text.length == 0) {
+        return;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@[ text ]
+                                                   options:0
+                                                     error:nil];
+    if (data == nil) {
+        return;
+    }
+    NSString *json = [[NSString alloc] initWithData:data
+                                           encoding:NSUTF8StringEncoding];
+    if (json.length == 0) {
+        return;
+    }
+    NSString *js = [NSString
+        stringWithFormat:
+            @"(function(){var t=%@[0];var e=document.activeElement;"
+             "if(!e||(e.tagName!=='INPUT'&&e.tagName!=='TEXTAREA'))return false;"
+             "return document.execCommand('insertText',false,t);})()",
+            json];
+    [webView evaluateJavaScript:js completionHandler:nil];
+}
+
+API_AVAILABLE(ios(16.0))
+@interface KeelPasteMenuController : NSObject <UIEditMenuInteractionDelegate>
+@property(nonatomic, strong) UIEditMenuInteraction *interaction;
+@property(nonatomic, weak) WKWebView *hostView;
+@property(nonatomic, assign) CGRect anchorRect;
+- (void)attachToWebView:(WKWebView *)webView;
+- (void)presentInWebView:(WKWebView *)webView
+                    rect:(CGRect)rect
+             sourcePoint:(CGPoint)sourcePoint;
+@end
+
+@implementation KeelPasteMenuController
+
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) {
+        _interaction = [[UIEditMenuInteraction alloc] initWithDelegate:self];
+        _anchorRect = CGRectZero;
+    }
+    return self;
+}
+
+- (void)attachToWebView:(WKWebView *)webView {
+    if (webView == nil || self.hostView == webView) {
+        return;
+    }
+    if (self.hostView != nil) {
+        [self.hostView removeInteraction:self.interaction];
+    }
+    [webView addInteraction:self.interaction];
+    self.hostView = webView;
+}
+
+- (void)presentInWebView:(WKWebView *)webView
+                    rect:(CGRect)rect
+             sourcePoint:(CGPoint)sourcePoint {
+    if (webView == nil) {
+        return;
+    }
+    BOOL alreadyAttached = (self.hostView == webView);
+    [self attachToWebView:webView];
+    self.anchorRect = rect;
+    UIEditMenuConfiguration *configuration =
+        [UIEditMenuConfiguration configurationWithIdentifier:nil
+                                                  sourcePoint:sourcePoint];
+    // Arrow pointing up puts the menu directly below the caret.
+    configuration.preferredArrowDirection = UIEditMenuArrowDirectionUp;
+    if (!alreadyAttached) {
+        // Adding the interaction and presenting in the same turn is dropped;
+        // present on the next main-queue turn instead.
+        __weak KeelPasteMenuController *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [weakSelf.interaction presentEditMenuWithConfiguration:configuration];
+        });
+        return;
+    }
+    [self.interaction presentEditMenuWithConfiguration:configuration];
+}
+
+- (CGRect)editMenuInteraction:(UIEditMenuInteraction *)interaction
+    targetRectForConfiguration:(UIEditMenuConfiguration *)configuration {
+    (void)interaction;
+    (void)configuration;
+    return self.anchorRect;
+}
+
+- (UIMenu *)editMenuInteraction:(UIEditMenuInteraction *)interaction
+         menuForConfiguration:(UIEditMenuConfiguration *)configuration
+               suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions {
+    (void)interaction;
+    (void)configuration;
+    (void)suggestedActions;
+    UIAction *paste = [UIAction
+        actionWithTitle:KeelPasteMenuTitle()
+                  image:[UIImage systemImageNamed:@"doc.on.clipboard"]
+             identifier:nil
+                handler:^(__kindof UIAction * _Nonnull action) {
+                  (void)action;
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                    KeelSendStandardPaste();
+                  });
+                }];
+    return [UIMenu menuWithTitle:@"" children:@[ paste ]];
+}
+
+@end
+
+static void KeelPresentLegacyPasteMenu(WKWebView *webView, CGRect rect) {
+    if (webView == nil) {
+        return;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    UIMenuItem *paste = [[UIMenuItem alloc]
+        initWithTitle:KeelPasteMenuTitle()
+               action:NSSelectorFromString(@"paste:")];
+    UIMenuController *menu = [UIMenuController sharedMenuController];
+    menu.menuItems = @[ paste ];
+    [menu setTargetRect:rect inView:webView];
+    [menu setMenuVisible:YES animated:YES];
+#pragma clang diagnostic pop
+}
+
+static id gKeelPasteMenuController = nil;
+
+static BOOL KeelReadAnchorNumber(NSDictionary *anchor,
+                                 NSString *key,
+                                 CGFloat *out) {
+    id value = [anchor objectForKey:key];
+    if (![value isKindOfClass:[NSNumber class]]) {
+        return NO;
+    }
+    double number = [(NSNumber *)value doubleValue];
+    if (!isfinite(number)) {
+        return NO;
+    }
+    *out = (CGFloat)number;
+    return YES;
+}
+
+static void KeelPresentPasteMenuOnMain(WKWebView *webView,
+                                       NSDictionary *anchor) {
+    if (webView == nil || ![anchor isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+    CGFloat x = 0.0;
+    CGFloat y = 0.0;
+    CGFloat width = 0.0;
+    CGFloat height = 0.0;
+    if (!KeelReadAnchorNumber(anchor, @"x", &x) ||
+        !KeelReadAnchorNumber(anchor, @"y", &y) ||
+        !KeelReadAnchorNumber(anchor, @"width", &width) ||
+        !KeelReadAnchorNumber(anchor, @"height", &height) ||
+        width <= 0.0 || height <= 0.0) {
+        return;
+    }
+    CGRect rect = CGRectIntersection(CGRectMake(x, y, width, height),
+                                     webView.bounds);
+    if (CGRectIsNull(rect) || rect.size.width <= 0.0 ||
+        rect.size.height <= 0.0) {
+        return;
+    }
+    CGFloat sourceX = CGRectGetMidX(rect);
+    CGFloat sourceY = CGRectGetMidY(rect);
+    CGFloat parsed = 0.0;
+    if (KeelReadAnchorNumber(anchor, @"sourceX", &parsed)) {
+        sourceX = parsed;
+    }
+    if (KeelReadAnchorNumber(anchor, @"sourceY", &parsed)) {
+        sourceY = parsed;
+    }
+    sourceX = MAX(CGRectGetMinX(rect), MIN(CGRectGetMaxX(rect), sourceX));
+    sourceY = MAX(CGRectGetMinY(rect), MIN(CGRectGetMaxY(rect), sourceY));
+    if (![UIPasteboard generalPasteboard].hasStrings) {
+        return;
+    }
+    if (@available(iOS 16.0, *)) {
+        if (gKeelPasteMenuController == nil) {
+            gKeelPasteMenuController =
+                [[KeelPasteMenuController alloc] init];
+        }
+        [(KeelPasteMenuController *)gKeelPasteMenuController
+            presentInWebView:webView
+                        rect:rect
+                 sourcePoint:CGPointMake(sourceX, sourceY)];
+        return;
+    }
+    KeelPresentLegacyPasteMenu(webView, rect);
+}
+
 // Chat pages mirror the shared web header: a 32pt peer avatar beside the
 // left-aligned name and short address. Other pages clear the titleView so
 // the system keeps its centered title/subtitle.
@@ -668,6 +887,21 @@ void keel_native_app_badge_sync_state(void) {
             (int64_t)count, generation, ^(uint64_t badge) {
               KeelApplyAppBadgeOnMainNow((NSInteger)badge);
             });
+        return;
+    }
+    if ([message.name isEqualToString:kKeelPasteHandlerName]) {
+        if (![message.body isKindOfClass:[NSDictionary class]]) {
+            return;
+        }
+        NSDictionary *anchor = (NSDictionary *)message.body;
+        WKWebView *targetWebView = message.webView ?: KeelChromeWebView();
+        // Always defer to the next main-queue turn: the message arrives while
+        // the first tap is still focusing the field and raising the keyboard,
+        // and a menu presented synchronously in that callback is dismissed
+        // before it can appear.
+        dispatch_async(dispatch_get_main_queue(), ^{
+          KeelPresentPasteMenuOnMain(targetWebView, anchor);
+        });
         return;
     }
     if (![message.name isEqualToString:kKeelChromeHandlerName]) {
@@ -975,6 +1209,14 @@ static BOOL KeelEnsureHandlerInstalledOnMain(void) {
             complete = NO;
             continue;
         }
+        if (@available(iOS 16.0, *)) {
+            if (gKeelPasteMenuController == nil) {
+                gKeelPasteMenuController =
+                    [[KeelPasteMenuController alloc] init];
+            }
+            [(KeelPasteMenuController *)gKeelPasteMenuController
+                attachToWebView:webView];
+        }
         if (objc_getAssociatedObject(controller, kInstalledKey) != nil) {
             continue;
         }
@@ -982,6 +1224,8 @@ static BOOL KeelEnsureHandlerInstalledOnMain(void) {
                                        name:kKeelChromeHandlerName];
         [controller addScriptMessageHandler:gKeelChromeController
                                        name:kKeelAppBadgeHandlerName];
+        [controller addScriptMessageHandler:gKeelChromeController
+                                       name:kKeelPasteHandlerName];
         objc_setAssociatedObject(controller, kInstalledKey, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (objc_getAssociatedObject(controller, kInstalledKey) == nil) {

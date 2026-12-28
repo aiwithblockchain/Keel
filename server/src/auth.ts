@@ -9,7 +9,7 @@
  * - access token 校验（`resolveAccessToken`）。
  *
  * - `POST /v1/auth/refresh`：单批「建行 → 条件 UPDATE CAS → 标记旧 token 已用 →
- *   写后继/access」；30s 幂等窗内重放旧 token 返回同一后继（后继以 AES-GCM 密文存
+ *   写后继/access」；10 分钟幂等窗内重放旧 token 返回同一后继（后继以 AES-GCM 密文存
  *   `refresh_rotations`，AAD 绑定 `keel/refresh/v1 || old_hash || family_id`）；
  *   超窗/记录已清理/解密失败吊销整个 family。
  */
@@ -404,7 +404,7 @@ async function issueAccessToken(
 }
 
 /**
- * 30s 幂等窗内返回同一后继；窗已过或轮换记录已被清理 → 吊销 family + 401。
+ * 10 分钟幂等窗内返回同一后继；窗已过或轮换记录已被清理 → 吊销 family + 401。
  *
  * 冻结稿 §4：旧 token hash 的 `rotated_at` 是永久的「已使用」标记，
  * `refresh_rotations` 清理后旧 hash 仍不得被当作新 refresh 接受。
@@ -483,7 +483,7 @@ export async function handleRefresh(
   const now = Date.now();
   const oldHash = await sha256Hex(refreshToken);
 
-  // 冻结稿 §4：30s 幂等窗；过期轮换记录读时清理（Cron 兜底见 scheduled）。
+  // 冻结稿 §4：10 分钟幂等窗；过期轮换记录读时清理（Cron 兜底见 scheduled）。
   await env.DB.prepare("DELETE FROM refresh_rotations WHERE idem_until <= ?")
     .bind(now)
     .run();
@@ -501,13 +501,13 @@ export async function handleRefresh(
     throw forbidden();
   }
 
-  // 旧 token 已被使用：只允许 30s 幂等重放；记录已清理则按复用处理。
+  // 旧 token 已被使用：只允许 10 分钟幂等重放；记录已清理则按复用处理。
   if (row.rotated_at !== null) {
     return replayOrRevoke(env, row, oldHash, now);
   }
 
   // 冻结稿 §4 单批顺序：
-  //   建行（rotation_id=NULL, idem_until=now+30）→ 条件 UPDATE CAS 写入赢家与后继
+  //   建行（rotation_id=NULL, idem_until=now+10 分钟）→ 条件 UPDATE CAS 写入赢家与后继
   //   → 标记旧 token 已用 → 以 rotation_id 为条件写后继/access。
   // 输家不写任何行；同一批提交后读胜者行返回同一后继。
   const rotationId = crypto.randomUUID();
@@ -607,7 +607,7 @@ export async function handleRefresh(
     throw forbidden();
   }
 
-  // 输家：并发请求或已过窗；只有 30s 窗内、胜者记录完整时返回同一后继。
+  // 输家：并发请求或已过窗；只有 10 分钟窗内、胜者记录完整时返回同一后继。
   return replayOrRevoke(env, row, oldHash, now);
 }
 

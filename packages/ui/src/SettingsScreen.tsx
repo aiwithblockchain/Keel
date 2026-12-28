@@ -2569,14 +2569,6 @@ export function SettingsScreen({
               >
                 {t.settings.save}
               </button>
-              <button
-                className="secondary"
-                type="button"
-                disabled={busy}
-                onClick={backToSecurity}
-              >
-                {t.settings.cancel}
-              </button>
             </div>
           </div>
         ) : null}
