@@ -1690,6 +1690,13 @@ struct CoreInner {
     background_at_ms: Mutex<Option<u64>>,
     soft_locked: AtomicBool,
     app_lifecycle: Mutex<AppLifecycleState>,
+    /// Desired background pause for the kernel messaging service (upload
+    /// retry guard and expiry worker). Kept on the shell so a service built
+    /// while backgrounded inherits the closed gate.
+    messaging_background_paused: AtomicBool,
+    /// Serializes pause transitions so a stale transition cannot overwrite a
+    /// newer one between the atomic store and the service call.
+    messaging_background_pause_ops: Mutex<()>,
     /// Hard-lock threshold mirrored from the persisted settings (minutes →
     /// ms). Read once per resume decision so a settings change cannot split
     /// one evaluation between two thresholds.
@@ -1764,6 +1771,12 @@ struct CoreInner {
     notifications_reset_after_cas: AtomicBool,
     #[cfg(test)]
     notifications_after_cas_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Test-only trace of every `set_messaging_background_paused` call.
+    #[cfg(test)]
+    background_paused_calls: Mutex<Vec<bool>>,
+    /// Test-only trace of the pause value applied to each fresh service build.
+    #[cfg(test)]
+    service_build_background_paused: Mutex<Vec<bool>>,
 }
 
 /// Shared core state owned by the Tauri app.
@@ -2254,7 +2267,9 @@ impl CoreState {
                 return Err(error);
             }
             // Gate cleared, marker deleted and cleanup complete: only now
-            // start the WS supervisor and release the scanner fast path.
+            // clear the background pause, start the WS supervisor and release
+            // the scanner fast path.
+            self.inner.clear_messaging_background_paused_for_unlock();
             self.inner.start_messaging_ws(service);
             crate::scanner::unlock_vault();
             Ok(status)
@@ -3892,6 +3907,8 @@ impl CoreInner {
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
             app_lifecycle: Mutex::new(AppLifecycleState::default()),
+            messaging_background_paused: AtomicBool::new(false),
+            messaging_background_pause_ops: Mutex::new(()),
             hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_MS),
             webview_clear_only_hold: AtomicBool::new(false),
             erase_failed: AtomicBool::new(false),
@@ -3942,6 +3959,10 @@ impl CoreInner {
             notifications_reset_after_cas: AtomicBool::new(false),
             #[cfg(test)]
             notifications_after_cas_hook: Mutex::new(None),
+            #[cfg(test)]
+            background_paused_calls: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            service_build_background_paused: Mutex::new(Vec::new()),
         }
     }
 
@@ -5249,6 +5270,10 @@ impl CoreInner {
             events,
         ) {
             Ok(service) => {
+                let background_paused = self.messaging_background_paused.load(Ordering::SeqCst);
+                service.set_background_paused(background_paused);
+                #[cfg(test)]
+                lock(&self.service_build_background_paused).push(background_paused);
                 #[cfg(test)]
                 let service = match lock(&self.test_ws).clone() {
                     Some(ws) => service.with_ws_connector(ws),
@@ -5281,6 +5306,56 @@ impl CoreInner {
         self.stop_messaging_ws();
         *slot = Some(Arc::clone(&service));
         Ok(service)
+    }
+
+    fn apply_messaging_background_paused(&self, paused: bool) {
+        self.messaging_background_paused
+            .store(paused, Ordering::SeqCst);
+        #[cfg(test)]
+        lock(&self.background_paused_calls).push(paused);
+        let service = {
+            let slot = lock(&self.messaging);
+            slot.as_ref().cloned()
+        };
+        if let Some(service) = service {
+            service.set_background_paused(paused);
+        }
+    }
+
+    /// Sets the desired background pause and applies it to the cached service
+    /// if one exists. The service call runs after releasing the slot lock.
+    fn set_messaging_background_paused(&self, paused: bool) {
+        let _ops = lock(&self.messaging_background_pause_ops);
+        self.apply_messaging_background_paused(paused);
+    }
+
+    /// Clears the background pause only when native foreground authorization
+    /// is currently complete. Backgrounding remains winning across a race.
+    fn clear_messaging_background_paused_for_authorized_foreground(&self) {
+        let _ops = lock(&self.messaging_background_pause_ops);
+        let authorized = {
+            let state = lock(&self.app_lifecycle);
+            state.decisions_in_flight == 0
+                && state.native_observed
+                && state.native_foreground
+                && state.foreground_authorized == Some(state.generation)
+        };
+        if authorized {
+            self.apply_messaging_background_paused(false);
+        }
+    }
+
+    /// Clears the pause for unlock/new-vault/session-login paths unless the
+    /// native lifecycle explicitly reports background.
+    fn clear_messaging_background_paused_for_unlock(&self) {
+        let _ops = lock(&self.messaging_background_pause_ops);
+        let explicitly_backgrounded = {
+            let state = lock(&self.app_lifecycle);
+            state.native_observed && !state.native_foreground
+        };
+        if !explicitly_backgrounded {
+            self.apply_messaging_background_paused(false);
+        }
     }
 
     /// Retires the current service generation after a successful logout:
@@ -7199,6 +7274,7 @@ impl CoreInner {
         self.invalidation.bump_epoch();
         self.update_current_account_tag();
         crate::scanner::unlock_vault();
+        self.clear_messaging_background_paused_for_unlock();
         if self
             .messaging_with_origin(ReadyOrigin::CommitOrImport)
             .is_err()
@@ -7437,6 +7513,7 @@ impl CoreInner {
         if self.session_invalidation_active() {
             return;
         }
+        self.clear_messaging_background_paused_for_unlock();
         match self.messaging_with_origin(ReadyOrigin::Unlock) {
             Ok(service) => match self.network_enable() {
                 Ok(response) if response.enabled => {
@@ -7645,8 +7722,13 @@ impl CoreInner {
         };
         match outcome {
             Ok(status) => {
-                // Deliberately no after_unlock_ready, scanner unlock, network
-                // enable, messaging/WS start or notification clear here.
+                if matches!(status.state, VaultState::Unlocked) {
+                    // Clear the desired pause flag and cached service state,
+                    // but deliberately no after_unlock_ready, scanner unlock,
+                    // network enable, messaging build/WS start or notification
+                    // clear here.
+                    self.clear_messaging_background_paused_for_unlock();
+                }
                 self.refresh_app_state(false);
                 Ok(status)
             }
@@ -7861,7 +7943,7 @@ impl CoreInner {
         native_channel: bool,
     ) {
         self.apply_resume(elapsed_ms);
-        let should_refresh = {
+        let (should_refresh, authorized_foreground) = {
             let mut state = lock(&self.app_lifecycle);
             state.decisions_in_flight = state.decisions_in_flight.saturating_sub(1);
             let mut promoted = false;
@@ -7874,11 +7956,18 @@ impl CoreInner {
                 state.pending_native_authorization = None;
                 promoted = true;
             }
+            let authorized_foreground = state.decisions_in_flight == 0
+                && state.native_observed
+                && state.native_foreground
+                && state.foreground_authorized == Some(state.generation);
             // The native channel always reconciles its own foreground state;
             // the Tauri channel only speaks when it just promoted a pending
             // native authorization, never on its own authority.
-            native_channel || promoted
+            (native_channel || promoted, authorized_foreground)
         };
+        if authorized_foreground {
+            self.clear_messaging_background_paused_for_authorized_foreground();
+        }
         if should_refresh {
             self.refresh_app_state(false);
         }
@@ -7993,6 +8082,7 @@ impl CoreInner {
             state.last_emitted_active = Some(false);
             self.events.emit_app_background();
         }
+        self.set_messaging_background_paused(true);
         self.reset_notifications_ready();
         match self.sample_clock() {
             Some(now) => self.on_backgrounded(now),
@@ -8058,6 +8148,7 @@ impl CoreInner {
             elapsed
         };
         let Some(elapsed) = elapsed else {
+            self.clear_messaging_background_paused_for_authorized_foreground();
             self.release_secure_if_idle();
             self.refresh_app_state(false);
             self.spawn_push_foreground_reconcile();
@@ -8408,6 +8499,7 @@ impl LifecycleSink for LifecycleBridge {
             LifecycleEvent::ProcessStarted => {}
             LifecycleEvent::Backgrounded { monotonic_ms }
             | LifecycleEvent::ScreenLocked { monotonic_ms } => {
+                inner.set_messaging_background_paused(true);
                 inner.on_backgrounded(monotonic_ms);
             }
             LifecycleEvent::Foregrounded { monotonic_ms } => {
@@ -22023,6 +22115,393 @@ mod tests {
         );
 
         let _ = tauri::async_runtime::block_on(state.session_logout());
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_background_pause_is_idempotent_and_unknown_fails_closed() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-background");
+        let inner = Arc::new(inner);
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        lock(&inner.background_paused_calls).clear();
+
+        inner.on_native_app_lifecycle("background");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+
+        inner.on_native_app_lifecycle("background");
+        inner.on_native_app_lifecycle("malformed-future-signal");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, true, true],
+            "repeated and unknown lifecycle signals stay paused"
+        );
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_foreground_authorization_clears_pause() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-foreground");
+        let inner = Arc::new(inner);
+        inner.on_native_app_lifecycle("background");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        lock(&inner.background_paused_calls).clear();
+
+        let generation = stage_pending_native_resume(&inner, 1);
+        inner.apply_resume_tracked(0, generation, true);
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[false]);
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert_eq!(state.foreground_authorized, Some(state.generation));
+            assert_eq!(state.decisions_in_flight, 0);
+        }
+
+        // The inline native-resume branch with no interval clears only after
+        // the same authorization checks pass.
+        inner.on_native_app_lifecycle("background");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        lock(&inner.background_paused_calls).clear();
+        *lock(&inner.background_at_ms) = None;
+        inner.on_native_app_lifecycle("resume");
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[false]);
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert!(state.native_foreground);
+            assert_eq!(state.foreground_authorized, Some(state.generation));
+            assert_eq!(state.pending_native_authorization, None);
+            assert_eq!(state.decisions_in_flight, 0);
+        }
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_background_during_resume_decision_stays_paused() {
+        let (dir, inner, clock, _events) = imported_core("bg-gate-decision-race");
+        let inner = Arc::new(inner);
+        inner.on_native_app_lifecycle("background");
+        clock.advance(1_000);
+        let elapsed = inner.on_foregrounded(clock.now_ms()).expect("interval");
+        let generation = stage_pending_native_resume(&inner, 1);
+
+        lock(&inner.background_paused_calls).clear();
+        inner.on_native_app_lifecycle("background");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert!(!state.native_foreground);
+            assert_eq!(state.pending_native_authorization, None);
+            assert_eq!(state.foreground_authorized, None);
+        }
+
+        inner.apply_resume_tracked(elapsed, generation, true);
+        assert!(
+            inner.messaging_background_paused.load(Ordering::SeqCst),
+            "background during an in-flight resume decision must win"
+        );
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true],
+            "stale decision completion must not add an unpause"
+        );
+        assert_eq!(lock(&inner.app_lifecycle).decisions_in_flight, 0);
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_clock_unavailable_fail_closed_keeps_pause() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-no-clock");
+        let mut inner = inner;
+        inner.clock = Arc::new(NoClock);
+        let inner = Arc::new(inner);
+        lock(&inner.background_paused_calls).clear();
+
+        inner.on_native_app_lifecycle("background");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+
+        inner.on_native_app_lifecycle("resume");
+        assert!(
+            inner.messaging_background_paused.load(Ordering::SeqCst),
+            "clock-unavailable resume fail-closed must not clear pause"
+        );
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+        {
+            let state = lock(&inner.app_lifecycle);
+            assert_eq!(state.foreground_authorized, None);
+            assert_eq!(state.pending_native_authorization, None);
+        }
+        assert_eq!(
+            inner.vault_status().expect("status").state,
+            VaultState::Locked
+        );
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_lifecycle_bridge_pauses_and_foreground_alone_does_not_clear() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-bridge");
+        let inner = Arc::new(inner);
+        let bridge = LifecycleBridge {
+            inner: Arc::downgrade(&inner),
+        };
+        lock(&inner.background_paused_calls).clear();
+
+        keel_platform::LifecycleSink::on_lifecycle_event(
+            &bridge,
+            LifecycleEvent::Backgrounded { monotonic_ms: 10 },
+        );
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+        assert_eq!(*lock(&inner.background_at_ms), Some(10));
+
+        keel_platform::LifecycleSink::on_lifecycle_event(
+            &bridge,
+            LifecycleEvent::Foregrounded { monotonic_ms: 20 },
+        );
+        assert!(
+            nl2_wait_until(Duration::from_secs(2), || {
+                let decisions = lock(&inner.app_lifecycle).decisions_in_flight;
+                decisions == 0 && lock(&inner.background_at_ms).is_none()
+            }),
+            "Tauri-channel resume decision completes"
+        );
+        assert!(
+            inner.messaging_background_paused.load(Ordering::SeqCst),
+            "Foregrounded alone is not an authorization source"
+        );
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+
+        keel_platform::LifecycleSink::on_lifecycle_event(
+            &bridge,
+            LifecycleEvent::ScreenLocked { monotonic_ms: 30 },
+        );
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, true]
+        );
+        assert_eq!(*lock(&inner.background_at_ms), Some(30));
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_unlock_clears_pause_when_foreground() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-unlock");
+        let inner = Arc::new(inner);
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        clear_messaging_slot(&inner);
+        lock(&inner.background_paused_calls).clear();
+        inner.set_messaging_background_paused(true);
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+
+        let status = inner.unlock(PASSWORD).expect("unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, false]
+        );
+        assert_eq!(
+            lock(&inner.service_build_background_paused).last(),
+            Some(&false),
+            "service built by unlock inherits the cleared pause"
+        );
+        assert!(lock(&inner.messaging).is_some());
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_new_vault_commit_and_import_clear_pause() {
+        let dir = temp_dir("bg-gate-commit");
+        let inner = test_core(dir.clone());
+        inner.set_messaging_background_paused(true);
+        let preview = inner.begin_preview().unwrap();
+        let confirm = [0u8, 1, 2]
+            .into_iter()
+            .map(|index| keel_contracts::vault::MnemonicConfirmation {
+                index,
+                word: preview.words[usize::from(index)].clone(),
+            })
+            .collect();
+        inner
+            .commit(VaultCommitRequest {
+                confirm,
+                password: PASSWORD.to_string(),
+            })
+            .expect("commit");
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, false]
+        );
+        assert_eq!(
+            lock(&inner.service_build_background_paused).last(),
+            Some(&false)
+        );
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp_dir("bg-gate-import");
+        let inner = test_core(dir.clone());
+        inner.set_messaging_background_paused(true);
+        inner
+            .import(VaultImportRequest {
+                words: phrase_words(),
+                password: PASSWORD.to_string(),
+            })
+            .expect("import");
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, false]
+        );
+        assert_eq!(
+            lock(&inner.service_build_background_paused).last(),
+            Some(&false)
+        );
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_session_login_gate_active_clears_after_success() {
+        let (dir, state, inner, http, _tokens, ws, address) =
+            invalidation_login_fixture("bg-gate-session-login", None, 4409);
+        write_marker_file(&dir, Some(&account_tag(&address)), 4409);
+        inner.set_messaging_background_paused(true);
+        let unlocked = tauri::async_runtime::block_on(state.unlock(PASSWORD.to_string()))
+            .expect("explicit unlock");
+        assert!(matches!(unlocked.state, VaultState::Unlocked));
+        assert!(inner.session_invalidation_active());
+        assert!(
+            inner.messaging_background_paused.load(Ordering::SeqCst),
+            "gate-blocked unlock must leave the pause in place"
+        );
+
+        nl2_push_login(&http, &address);
+        let status = tauri::async_runtime::block_on(state.session_login())
+            .expect("gate-active login");
+        assert!(status.logged_in);
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, false]
+        );
+        assert!(lock(&inner.ws).is_some());
+        assert!(nl2_wait_until(Duration::from_secs(3), || ws.connects() >= 1));
+        let _ = tauri::async_runtime::block_on(state.session_logout());
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_unlock_while_explicitly_backgrounded_stays_paused() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-unlock-bg");
+        let inner = Arc::new(inner);
+        inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        clear_messaging_slot(&inner);
+        lock(&inner.background_paused_calls).clear();
+        inner.on_native_app_lifecycle("background");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+
+        let status = inner.unlock(PASSWORD).expect("unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(
+            inner.messaging_background_paused.load(Ordering::SeqCst),
+            "unlock while explicitly backgrounded must not clear pause"
+        );
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+        assert_eq!(
+            lock(&inner.service_build_background_paused).last(),
+            Some(&true),
+            "rebuilt service inherits the background pause"
+        );
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_first_open_ready_inherits_pause() {
+        let dir = temp_dir("bg-gate-first-open-ready");
+        let _address = locked_vault_fixture(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        assert!(lock(&inner.service_build_background_paused).is_empty());
+
+        inner.on_native_app_lifecycle("background");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        let status = inner.unlock(PASSWORD).expect("unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert_eq!(
+            lock(&inner.service_build_background_paused).as_slice(),
+            &[true],
+            "first open_ready after background inherits paused"
+        );
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_account_delete_unlock_clears_pause_without_starting_messaging() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-delete-unlock");
+        let inner = Arc::new(inner);
+        let address = inner
+            .session()
+            .expect("session")
+            .chat_address()
+            .expect("address");
+        inner
+            .write_account_delete_marker(&AccountDeleteMarker::Intent {
+                address,
+                nonce: keel_session::generate_account_delete_nonce().expect("nonce"),
+            })
+            .expect("marker");
+        lock(&inner.background_paused_calls).clear();
+        inner.set_messaging_background_paused(true);
+        let boundaries_before = lock(&inner.open_ready_boundaries).len();
+        let state = CoreState {
+            inner: Arc::clone(&inner),
+        };
+
+        let status = tauri::async_runtime::block_on(
+            state.account_delete_unlock(PASSWORD.to_string()),
+        )
+        .expect("delete unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, false]
+        );
+        assert_eq!(
+            lock(&inner.open_ready_boundaries).len(),
+            boundaries_before,
+            "account delete unlock must not build messaging"
+        );
+        assert!(!inner.session().expect("session").network_enabled());
+        assert!(lock(&inner.ws).is_none());
+        assert_eq!(
+            inner.platform.clear_delivered_notifications_attempts(),
+            0
+        );
         nl2_shutdown(&inner);
         let _ = std::fs::remove_dir_all(&dir);
     }
