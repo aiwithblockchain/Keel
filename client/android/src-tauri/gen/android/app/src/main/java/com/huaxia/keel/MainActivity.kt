@@ -113,6 +113,10 @@ class MainActivity : TauriActivity() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
+    // screenSize/screenLayout are handled in place (manifest configChanges),
+    // so a visible callout would keep stale window coordinates after a
+    // split-screen, fold or resize transition.
+    KeelPasteMenu.dismiss()
     // uiMode is in configChanges, so the Activity is not recreated; resync the
     // remembered runtime style, or the DayNight default driven by the
     // appearance switch.
@@ -143,6 +147,11 @@ class MainActivity : TauriActivity() {
     // interface again.
     KeelSystemBars.install(webView)
     KeelPasteMenu.install(webView)
+    val previousFocusListener = webView.onFocusChangeListener
+    webView.setOnFocusChangeListener { view, hasFocus ->
+      previousFocusListener?.onFocusChange(view, hasFocus)
+      if (!hasFocus) KeelPasteMenu.dismiss()
+    }
     // The shell publishes the navigation/gesture inset to CSS on this
     // instance; a recreated Activity re-binds the new WebView here.
     KeelPlatform.bindWebView(webView)
@@ -234,6 +243,9 @@ class MainActivity : TauriActivity() {
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
+    if (!hasFocus) {
+      KeelPasteMenu.dismiss()
+    }
     // Android hides the clipboard from an unfocused app, so a conditional
     // clear issued while backgrounding is retried here once focus returns.
     KeelPlatform.onWindowFocusChanged(hasFocus)
@@ -252,6 +264,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun handleBack() {
+    KeelPasteMenu.dismiss()
     // During a boot/reload window the WebView is not up yet; swallow the press.
     if (KeelPlatform.consumeBackWhileBooting()) return
     // A press is already being resolved; ignore repeats until it settles.
