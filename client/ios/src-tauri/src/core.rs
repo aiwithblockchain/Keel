@@ -1116,6 +1116,9 @@ struct CoreInner {
     /// Test-only trace of foreground screen-guard hold settlement.
     #[cfg(test)]
     cover_actions: Mutex<Vec<&'static str>>,
+    /// Test-only trace of every `set_messaging_background_paused` call.
+    #[cfg(test)]
+    background_paused_calls: Mutex<Vec<bool>>,
     /// Test-only ports overriding the production HTTP/token/WS construction.
     #[cfg(test)]
     test_messaging_ports: Mutex<Option<TestMessagingPorts>>,
@@ -1295,6 +1298,8 @@ impl CoreState {
             lock_failure_override: AtomicBool::new(false),
             #[cfg(test)]
             cover_actions: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            background_paused_calls: Mutex::new(Vec::new()),
             #[cfg(test)]
             test_messaging_ports: Mutex::new(None),
             #[cfg(test)]
@@ -4640,6 +4645,9 @@ impl CoreInner {
             let hold_id = crate::screen_guard::hold();
             match self.lock_with_reason(VaultLockReason::Background) {
                 Ok(_) => {
+                    // Same messaging resume as the normal foreground path:
+                    // this fallback is still a foreground transition.
+                    self.set_messaging_background_paused(false);
                     self.set_app_active(true);
                     emit_active();
                     self.wake_messaging_ws();
@@ -5469,6 +5477,8 @@ impl CoreInner {
     }
 
     fn set_messaging_background_paused(&self, paused: bool) {
+        #[cfg(test)]
+        lock(&self.background_paused_calls).push(paused);
         let service = {
             let slot = lock(&self.messaging);
             slot.as_ref().cloned()
@@ -7770,6 +7780,7 @@ mod tests {
             soft_lock_gate_override: AtomicBool::new(false),
             lock_failure_override: AtomicBool::new(false),
             cover_actions: Mutex::new(Vec::new()),
+            background_paused_calls: Mutex::new(Vec::new()),
             test_messaging_ports: Mutex::new(None),
             open_ready_calls: Mutex::new(Vec::new()),
             after_ready_before_cas: Mutex::new(None),
@@ -11779,6 +11790,31 @@ mod tests {
         assert_eq!(events.order(), vec!["app-locked", "app-active"]);
         assert_eq!(events.observed_states_at_lock(), vec!["background"]);
         assert_eq!(inner.app_state_name(), "active");
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_became_active_clock_unavailable_resumes_messaging_from_background_pause() {
+        let (dir, inner, _clock, events) = imported_core("native-active-clock-none-unpause");
+        let mut inner = inner;
+        inner.clock = Arc::new(MissingClock);
+        let inner = Arc::new(inner);
+        inner.begin_background_transition();
+        assert_eq!(lock(&inner.background_paused_calls).as_slice(), &[true]);
+
+        let events_for_emit = Arc::clone(&events);
+        inner.handle_native_became_active_with(move || {
+            events_for_emit.record_active();
+        });
+
+        assert_eq!(inner.app_state_name(), "active");
+        assert_eq!(events.order(), vec!["app-locked", "app-active"]);
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, false],
+            "the clock-unavailable foreground fallback must resume the paused messaging worker"
+        );
         drop(inner);
         let _ = std::fs::remove_dir_all(&dir);
     }

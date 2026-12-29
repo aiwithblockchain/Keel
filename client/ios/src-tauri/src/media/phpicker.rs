@@ -8,17 +8,19 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
+use keel_contracts::error::CommandError;
 use keel_session::StorageGate;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{NSArray, NSItemProvider, NSString, NSURL};
 use objc2_ui_kit::{UIApplication, UIViewController, UIWindow};
+
+use crate::error;
 
 /// How long the sheet may stay up before the pick is abandoned.
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -27,28 +29,6 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 const PICK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Shared multi-select cap; over-limit results are dropped, not counted failed.
 const MAX_PICKS: usize = 9;
-
-/// One system picker presentation at a time. A second concurrent call would
-/// stack a sheet on the live one and overwrite the thread-local holder,
-/// dropping the first delegate so its buttons stop responding.
-static PICKER_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-
-struct PickerInFlight;
-
-impl PickerInFlight {
-    fn acquire() -> Option<Self> {
-        PICKER_IN_FLIGHT
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Self)
-    }
-}
-
-impl Drop for PickerInFlight {
-    fn drop(&mut self) {
-        PICKER_IN_FLIGHT.store(false, Ordering::Release);
-    }
-}
 
 /// The bytes and original file name of one picked image. Reading the file in
 /// the callback is required: PHPicker only grants access to its URL for the
@@ -207,12 +187,11 @@ fn create_picker(
 }
 
 /// Presents the system photo picker and blocks until the user settles the
-/// sheet. `Ok(None)` means cancelled; `Err(())` means the picker could not be
-/// shown or the picked file could not be read.
-pub(super) fn pick_image() -> Outcome {
-    let Some(_in_flight) = PickerInFlight::acquire() else {
-        return Err(());
-    };
+/// sheet. `Ok(None)` means cancelled; `Conflict` means another picker or
+/// camera sheet is already in flight; any other error means the picker could
+/// not be shown or the picked file could not be read.
+pub(super) fn pick_image() -> Result<Option<PickedFile>, CommandError> {
+    let _in_flight = super::picker_guard::PickerInFlight::acquire()?;
     let (tx, rx) = mpsc::channel();
     match run_on_main(move || -> Result<(), ()> {
         let mtm = MainThreadMarker::new().ok_or(())?;
@@ -232,12 +211,15 @@ pub(super) fn pick_image() -> Outcome {
         Ok(())
     }) {
         Some(Ok(())) => {}
-        _ => return Err(()),
+        _ => return Err(error::internal()),
     }
 
-    let result = rx.recv_timeout(TIMEOUT).map_err(|_| ());
+    let result = match rx.recv_timeout(TIMEOUT) {
+        Ok(outcome) => outcome.map_err(|_| error::internal()),
+        Err(_) => Err(error::internal()),
+    };
     release_active_picker();
-    result?
+    result
 }
 
 /// Clears the thread-local holder on the main thread and dismisses a sheet
@@ -583,10 +565,11 @@ thread_local! {
 /// settles or the 180s window closes. Cancel is an empty batch with no
 /// failures; a closed window returns the staged files with `abandoned` set so
 /// the caller can still send the partial batch.
-pub(super) fn pick_images(drafts: &Path, gate: Arc<StorageGate>) -> Result<PickBatch, ()> {
-    let Some(_in_flight) = PickerInFlight::acquire() else {
-        return Err(());
-    };
+pub(super) fn pick_images(
+    drafts: &Path,
+    gate: Arc<StorageGate>,
+) -> Result<PickBatch, CommandError> {
+    let _in_flight = super::picker_guard::PickerInFlight::acquire()?;
     let shared = Arc::new(BatchShared {
         sender: Mutex::new(None),
         file_lock: Mutex::new(()),
@@ -624,7 +607,7 @@ pub(super) fn pick_images(drafts: &Path, gate: Arc<StorageGate>) -> Result<PickB
         Ok(())
     }) {
         Some(Ok(())) => {}
-        _ => return Err(()),
+        _ => return Err(error::internal()),
     }
 
     // The 180s window closes with a partial batch: staged files are returned,
@@ -635,7 +618,7 @@ pub(super) fn pick_images(drafts: &Path, gate: Arc<StorageGate>) -> Result<PickB
     // An `Err` here therefore means the pick could not start at all, not that
     // the user cancelled.
     let result = match rx.recv_timeout(TIMEOUT) {
-        Ok(()) => Ok(shared.take_outcome()?),
+        Ok(()) => shared.take_outcome().map_err(|_| error::internal()),
         Err(_) => Ok(shared.abandon()),
     };
     release_active_multi_picker();

@@ -87,6 +87,9 @@ pub(crate) mod cache;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) mod recorder;
 
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+mod picker_guard;
+
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]

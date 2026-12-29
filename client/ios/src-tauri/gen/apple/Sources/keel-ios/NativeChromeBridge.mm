@@ -28,6 +28,7 @@
 static NSString *const kKeelChromeHandlerName = @"keelNativeChrome";
 static NSString *const kKeelAppBadgeHandlerName = @"keelAppBadge";
 static NSString *const kKeelPasteHandlerName = @"keelPasteMenu";
+static NSString *const kKeelPasteDismissHandlerName = @"keelPasteDismiss";
 static char kKeelActionIDKey;
 
 static const int kKeelChromeFastRetryAttempts = 200;
@@ -414,6 +415,14 @@ void keel_native_app_badge_sync_state(void) {
 // runs WebKit's standard `paste:` into the still-focused editable element, so
 // the page receives a normal input event. No pasteboard read happens unless
 // the system action fails.
+//
+// The element that opened the current paste menu. Presentation stamps a
+// fresh unique token on the active editable field; the paste paths accept
+// only that same element while it is still the active eligible field (not
+// disabled, read-only or a password field), failing closed on focus transfer.
+static uint64_t gKeelPasteTargetToken = 0;
+static __weak WKWebView *gKeelPasteTargetWebView = nil;
+
 static NSString *KeelPasteMenuTitle(void) {
     NSString *title = NSLocalizedString(@"KEEL_PASTE_MENU_ACTION", nil);
     if (title.length == 0) {
@@ -422,38 +431,125 @@ static NSString *KeelPasteMenuTitle(void) {
     return title;
 }
 
-static void KeelSendStandardPaste(void) {
-    BOOL handled = [[UIApplication sharedApplication]
-        sendAction:NSSelectorFromString(@"paste:")
-                to:nil
-              from:nil
-          forEvent:nil];
-    if (handled) {
-        return;
-    }
-    WKWebView *webView = KeelChromeWebView();
-    NSString *text = [UIPasteboard generalPasteboard].string;
-    if (webView == nil || text.length == 0) {
-        return;
-    }
-    NSData *data = [NSJSONSerialization dataWithJSONObject:@[ text ]
+// JSON array so the text/token is a safe JS literal at `%@[0]`.
+static NSString *KeelPasteJSONArrayString(NSString *value) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@[ value ]
                                                    options:0
                                                      error:nil];
     if (data == nil) {
+        return nil;
+    }
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+// Predicate shared by the fallback guard and insert scripts: `e` is the
+// element that opened the menu (same token) and still an eligible editable
+// field. Anything else refuses the insertion. `:disabled` also covers a field
+// inside a disabled fieldset. PasswordInput's reveal toggle renders a plain
+// type="text" input; its stable wrapper class marks it as a password field.
+static NSString *KeelPasteTargetEligibilityJS(void) {
+    return @"if(!e||!Object.prototype.hasOwnProperty.call(e,'__keelPasteTarget')"
+            "||e.__keelPasteTarget!==tok)return false;"
+            "if(e.tagName!=='INPUT'&&e.tagName!=='TEXTAREA')return false;"
+            "if(e.matches(':disabled')||e.readOnly)return false;"
+            "if(e.type==='password'||e.closest('.password-input'))return false;";
+}
+
+static NSString *KeelPasteTargetBindJS(NSString *tokenJSON) {
+    return [NSString stringWithFormat:
+        @"(function(){var tok=%@[0];var e=document.activeElement;"
+         "if(!e)return false;"
+         "if(e.tagName!=='INPUT'&&e.tagName!=='TEXTAREA')return false;"
+         "if(e.matches(':disabled')||e.readOnly)return false;"
+         "if(e.type==='password'||e.closest('.password-input'))return false;"
+         "try{Object.defineProperty(e,'__keelPasteTarget',{value:tok,"
+         "writable:true,configurable:true});}catch(_){return false;}"
+         "if(e.__keelPasteTarget!==tok)return false;"
+         "if(typeof window.__keelPasteDismissCleanup==='function'){"
+         "try{window.__keelPasteDismissCleanup();}catch(_){}}"
+         "var fired=false;"
+         "function cleanup(){"
+         "try{e.removeEventListener('focusout',onLeave,true);}catch(_){}"
+         "try{document.removeEventListener('focusin',onFocusIn,true);}catch(_){}"
+         "try{document.removeEventListener('visibilitychange',onVisibility,true);}catch(_){}"
+         "try{window.removeEventListener('pagehide',onLeave,true);}catch(_){}"
+         "if(window.__keelPasteDismissCleanup===cleanup){"
+         "window.__keelPasteDismissCleanup=null;}}"
+         "function leave(){if(fired)return;fired=true;cleanup();"
+         "try{var handlers=window.webkit&&window.webkit.messageHandlers;"
+         "if(handlers&&handlers.keelPasteDismiss&&"
+         "typeof handlers.keelPasteDismiss.postMessage==='function'){"
+         "handlers.keelPasteDismiss.postMessage('focus');}}catch(_){}}"
+         "function onLeave(){leave();}"
+         "function onFocusIn(ev){if(ev&&ev.target!==e){leave();}}"
+         "function onVisibility(){if(document.hidden){leave();}}"
+         "e.addEventListener('focusout',onLeave,true);"
+         "document.addEventListener('focusin',onFocusIn,true);"
+         "document.addEventListener('visibilitychange',onVisibility,true);"
+         "window.addEventListener('pagehide',onLeave,true);"
+         "window.__keelPasteDismissCleanup=cleanup;"
+         "return e.__keelPasteTarget===tok;})()",
+        tokenJSON];
+}
+
+static NSString *KeelPasteTargetGuardJS(NSString *tokenJSON) {
+    return [NSString stringWithFormat:
+        @"(function(){var tok=%@[0];var e=document.activeElement;"
+         "%@return true;})()",
+        tokenJSON, KeelPasteTargetEligibilityJS()];
+}
+
+static NSString *KeelPasteInsertJS(NSString *tokenJSON, NSString *textJSON) {
+    return [NSString stringWithFormat:
+        @"(function(){var tok=%@[0];var t=%@[0];var e=document.activeElement;"
+         "%@return document.execCommand('insertText',false,t);})()",
+        tokenJSON, textJSON, KeelPasteTargetEligibilityJS()];
+}
+
+static void KeelSendStandardPaste(void) {
+    WKWebView *webView = gKeelPasteTargetWebView;
+    if (webView == nil || gKeelPasteTargetToken == 0) {
         return;
     }
-    NSString *json = [[NSString alloc] initWithData:data
-                                           encoding:NSUTF8StringEncoding];
-    if (json.length == 0) {
+    NSString *token = [NSString
+        stringWithFormat:@"kpt-%llu", (unsigned long long)gKeelPasteTargetToken];
+    NSString *tokenJSON = KeelPasteJSONArrayString(token);
+    if (tokenJSON == nil) {
         return;
     }
-    NSString *js = [NSString
-        stringWithFormat:
-            @"(function(){var t=%@[0];var e=document.activeElement;"
-             "if(!e||(e.tagName!=='INPUT'&&e.tagName!=='TEXTAREA'))return false;"
-             "return document.execCommand('insertText',false,t);})()",
-            json];
-    [webView evaluateJavaScript:js completionHandler:nil];
+    __weak WKWebView *weakWebView = webView;
+    [webView evaluateJavaScript:KeelPasteTargetGuardJS(tokenJSON)
+              completionHandler:^(id result, NSError *error) {
+                (void)error;
+                if (![result isKindOfClass:[NSNumber class]] ||
+                    ![(NSNumber *)result boolValue]) {
+                  // Focus moved, the bound field became ineligible or
+                  // disappeared: fail closed without reading the pasteboard.
+                  return;
+                }
+                WKWebView *targetWebView = weakWebView;
+                if (targetWebView == nil) {
+                  return;
+                }
+                BOOL handled = [[UIApplication sharedApplication]
+                    sendAction:NSSelectorFromString(@"paste:")
+                            to:nil
+                          from:nil
+                      forEvent:nil];
+                if (handled) {
+                  return;
+                }
+                NSString *text = [UIPasteboard generalPasteboard].string;
+                if (text.length == 0) {
+                  return;
+                }
+                NSString *textJSON = KeelPasteJSONArrayString(text);
+                if (textJSON == nil) {
+                  return;
+                }
+                NSString *js = KeelPasteInsertJS(tokenJSON, textJSON);
+                [targetWebView evaluateJavaScript:js completionHandler:nil];
+              }];
 }
 
 API_AVAILABLE(ios(16.0))
@@ -543,20 +639,92 @@ API_AVAILABLE(ios(16.0))
 
 @end
 
+// Weak: the overlay is retained by its superview (the WebView). If the
+// WebView goes away without a tap, the overlay leaves with it instead of
+// being kept alive by a static strong reference.
+static __weak UIView *gKeelLegacyPasteOverlay = nil;
+
+static void KeelDismissLegacyPasteMenu(void) {
+    UIView *overlay = gKeelLegacyPasteOverlay;
+    [overlay removeFromSuperview];
+    gKeelLegacyPasteOverlay = nil;
+}
+
 static void KeelPresentLegacyPasteMenu(WKWebView *webView, CGRect rect) {
     if (webView == nil) {
         return;
     }
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    UIMenuItem *paste = [[UIMenuItem alloc]
-        initWithTitle:KeelPasteMenuTitle()
-               action:NSSelectorFromString(@"paste:")];
-    UIMenuController *menu = [UIMenuController sharedMenuController];
-    menu.menuItems = @[ paste ];
-    [menu setTargetRect:rect inView:webView];
-    [menu setMenuVisible:YES animated:YES];
-#pragma clang diagnostic pop
+    KeelDismissLegacyPasteMenu();
+    // iOS 15 has no UIEditMenuInteraction. UIMenuController's system `paste:`
+    // item would send the action straight to the responder, bypassing the
+    // bound-target guard. Present a controlled native button instead: tapping
+    // it runs KeelSendStandardPaste(), which validates the bound field again
+    // before the responder paste or the pasteboard fallback.
+    UIView *overlay = [[UIView alloc] initWithFrame:webView.bounds];
+    overlay.backgroundColor = [UIColor clearColor];
+    overlay.opaque = NO;
+    overlay.accessibilityViewIsModal = YES;
+    overlay.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UIButton *backdrop = [UIButton buttonWithType:UIButtonTypeCustom];
+    backdrop.frame = overlay.bounds;
+    backdrop.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    backdrop.backgroundColor = [UIColor clearColor];
+    backdrop.isAccessibilityElement = NO;
+    [backdrop addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+      (void)action;
+      KeelDismissLegacyPasteMenu();
+    }]
+     forControlEvents:UIControlEventTouchUpInside];
+    [overlay addSubview:backdrop];
+
+    UIButton *pasteButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *configuration =
+        [UIButtonConfiguration grayButtonConfiguration];
+    configuration.title = KeelPasteMenuTitle();
+    pasteButton.configuration = configuration;
+    CGSize fitted = [pasteButton sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+    CGRect bounds = webView.bounds;
+    UIEdgeInsets safe = webView.safeAreaInsets;
+    CGRect viewport = bounds;
+    viewport.origin.x += safe.left;
+    viewport.origin.y += safe.top;
+    viewport.size.width = MAX(0.0, bounds.size.width - safe.left - safe.right);
+    viewport.size.height = MAX(0.0, bounds.size.height - safe.top - safe.bottom);
+    if (CGRectGetWidth(viewport) <= 0.0 || CGRectGetHeight(viewport) <= 0.0) {
+        viewport = bounds;
+    }
+    CGFloat margin = 8.0;
+    CGFloat maxWidth = MAX(CGRectGetWidth(viewport) - margin * 2.0, 0.0);
+    CGFloat maxHeight = MAX(CGRectGetHeight(viewport) - margin * 2.0, 0.0);
+    CGFloat width = MIN(MAX(ceil(fitted.width) + 24.0, 88.0), maxWidth);
+    CGFloat height = MIN(MAX(ceil(fitted.height), 44.0), maxHeight);
+    if (width <= 0.0 || height <= 0.0) {
+        return;
+    }
+    CGFloat x = CGRectGetMidX(rect) - width / 2.0;
+    x = MAX(CGRectGetMinX(viewport) + margin,
+            MIN(CGRectGetMaxX(viewport) - width - margin, x));
+    CGFloat y = CGRectGetMaxY(rect) + margin;
+    if (y + height > CGRectGetMaxY(viewport) - margin) {
+        y = CGRectGetMinY(rect) - margin - height;
+    }
+    y = MAX(CGRectGetMinY(viewport) + margin,
+            MIN(CGRectGetMaxY(viewport) - height - margin, y));
+    pasteButton.frame = CGRectMake(round(x), round(y), width, height);
+    [pasteButton addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+      (void)action;
+      KeelDismissLegacyPasteMenu();
+      dispatch_async(dispatch_get_main_queue(), ^{
+        KeelSendStandardPaste();
+      });
+    }]
+     forControlEvents:UIControlEventTouchUpInside];
+    [overlay addSubview:pasteButton];
+
+    gKeelLegacyPasteOverlay = overlay;
+    [webView addSubview:overlay];
 }
 
 static id gKeelPasteMenuController = nil;
@@ -612,18 +780,42 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
     if (![UIPasteboard generalPasteboard].hasStrings) {
         return;
     }
-    if (@available(iOS 16.0, *)) {
-        if (gKeelPasteMenuController == nil) {
-            gKeelPasteMenuController =
-                [[KeelPasteMenuController alloc] init];
-        }
-        [(KeelPasteMenuController *)gKeelPasteMenuController
-            presentInWebView:webView
-                        rect:rect
-                 sourcePoint:CGPointMake(sourceX, sourceY)];
+    // Bind the field that asked for the menu before presenting anything: the
+    // fresh token lands only on an eligible editable field, and the menu is
+    // shown only after that succeeds. A password/read-only/disabled field or
+    // an overlay that took focus therefore never gets a paste menu.
+    NSString *token = [NSString
+        stringWithFormat:@"kpt-%llu", (unsigned long long)++gKeelPasteTargetToken];
+    NSString *tokenJSON = KeelPasteJSONArrayString(token);
+    if (tokenJSON == nil) {
         return;
     }
-    KeelPresentLegacyPasteMenu(webView, rect);
+    gKeelPasteTargetWebView = webView;
+    __weak WKWebView *weakWebView = webView;
+    [webView evaluateJavaScript:KeelPasteTargetBindJS(tokenJSON)
+              completionHandler:^(id result, NSError *error) {
+                (void)error;
+                if (![result isKindOfClass:[NSNumber class]] ||
+                    ![(NSNumber *)result boolValue]) {
+                  return;
+                }
+                WKWebView *targetWebView = weakWebView;
+                if (targetWebView == nil) {
+                  return;
+                }
+                if (@available(iOS 16.0, *)) {
+                  if (gKeelPasteMenuController == nil) {
+                    gKeelPasteMenuController =
+                        [[KeelPasteMenuController alloc] init];
+                  }
+                  [(KeelPasteMenuController *)gKeelPasteMenuController
+                      presentInWebView:targetWebView
+                                  rect:rect
+                           sourcePoint:CGPointMake(sourceX, sourceY)];
+                  return;
+                }
+                KeelPresentLegacyPasteMenu(targetWebView, rect);
+              }];
 }
 
 // Chat pages mirror the shared web header: a 32pt peer avatar beside the
@@ -748,13 +940,37 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
                selector:@selector(appDidEnterBackground:)
                    name:UIApplicationDidEnterBackgroundNotification
                  object:nil];
+    [center addObserver:self
+               selector:@selector(appWillResignActive:)
+                   name:UIApplicationWillResignActiveNotification
+                 object:nil];
 }
 
 - (void)appDidEnterBackground:(NSNotification *)note {
     (void)note;
+    // The legacy paste overlay lives on the WebView and must not outlive the
+    // foreground interaction that presented it.
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          KeelDismissLegacyPasteMenu();
+        });
+    } else {
+        KeelDismissLegacyPasteMenu();
+    }
     // Background/hidden lifecycle must fail closed even when it did not pass
     // through a Rust lock decision: preserve the baseline and mark inactive.
     (void)keel_app_badge_mark_inactive();
+}
+
+- (void)appWillResignActive:(NSNotification *)note {
+    (void)note;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          KeelDismissLegacyPasteMenu();
+        });
+        return;
+    }
+    KeelDismissLegacyPasteMenu();
 }
 
 - (void)chromeLayoutNeeded:(NSNotification *)note {
@@ -803,6 +1019,7 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
 }
 
 - (void)handleBarAction:(UIBarButtonItem *)sender {
+    KeelDismissLegacyPasteMenu();
     if (!gKeelNavVisible) {
         return;
     }
@@ -816,6 +1033,7 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
 
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
     (void)tabBar;
+    KeelDismissLegacyPasteMenu();
     if (!gKeelTabsVisible || gKeelKeyboardVisible) {
         return;
     }
@@ -887,6 +1105,19 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
             (int64_t)count, generation, ^(uint64_t badge) {
               KeelApplyAppBadgeOnMainNow((NSInteger)badge);
             });
+        return;
+    }
+    if ([message.name isEqualToString:kKeelPasteDismissHandlerName]) {
+        // The bound field lost focus, the page was hidden, or a page-route
+        // change moved focus: remove the legacy overlay so it cannot outlive
+        // its field or intercept touches on the next page.
+        if (![NSThread isMainThread]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+              KeelDismissLegacyPasteMenu();
+            });
+            return;
+        }
+        KeelDismissLegacyPasteMenu();
         return;
     }
     if ([message.name isEqualToString:kKeelPasteHandlerName]) {
@@ -1226,6 +1457,8 @@ static BOOL KeelEnsureHandlerInstalledOnMain(void) {
                                        name:kKeelAppBadgeHandlerName];
         [controller addScriptMessageHandler:gKeelChromeController
                                        name:kKeelPasteHandlerName];
+        [controller addScriptMessageHandler:gKeelChromeController
+                                       name:kKeelPasteDismissHandlerName];
         objc_setAssociatedObject(controller, kInstalledKey, @YES,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (objc_getAssociatedObject(controller, kInstalledKey) == nil) {

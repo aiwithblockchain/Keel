@@ -109,6 +109,219 @@ test("the iOS bridge presents a native edit menu whose Paste runs system paste",
   assert.match(presentBlock, /generalPasteboard\]\.hasStrings/);
 });
 
+test("the paste guard binds a fresh target token and rejects ineligible fields", () => {
+  // Every presentation gets a fresh token bound to the active field; the
+  // guard and insert scripts accept only that same element.
+  assert.match(bridge, /\+\+gKeelPasteTargetToken/);
+  assert.match(bridge, /stringWithFormat:@"kpt-%llu"/);
+  assert.match(bridge, /gKeelPasteTargetWebView = webView;/);
+  assert.match(
+    bridge,
+    /KeelSendStandardPaste\(void\) \{[\s\S]*?if \(webView == nil \|\| gKeelPasteTargetToken == 0\)/,
+  );
+
+  // The shared eligibility predicate fails closed: wrong token/owner, a
+  // non-editable element, disabled (including an ancestor disabled fieldset),
+  // read-only, password, or the PasswordInput wrapper's revealed text field.
+  const eligibilityAt = bridge.indexOf("static NSString *KeelPasteTargetEligibilityJS");
+  const eligibilityEnd = bridge.indexOf(
+    "static NSString *KeelPasteTargetBindJS",
+    eligibilityAt,
+  );
+  assert.ok(eligibilityAt > 0 && eligibilityEnd > eligibilityAt);
+  const eligibilityBlock = bridge.slice(eligibilityAt, eligibilityEnd);
+  assert.match(
+    eligibilityBlock,
+    /Object\.prototype\.hasOwnProperty\.call\(e,'__keelPasteTarget'\)/,
+  );
+  assert.match(eligibilityBlock, /e\.__keelPasteTarget!==tok\)return false;/);
+  assert.match(
+    eligibilityBlock,
+    /e\.tagName!=='INPUT'&&e\.tagName!=='TEXTAREA'\)return false;/,
+  );
+  assert.match(
+    eligibilityBlock,
+    /e\.matches\(':disabled'\)\|\|e\.readOnly\)return false;/,
+  );
+  assert.match(
+    eligibilityBlock,
+    /e\.type==='password'\|\|e\.closest\('\.password-input'\)\)return false;/,
+  );
+
+  // Binding only reports success after the token is actually stored, so a
+  // non-extensible element (plain assignment/defineProperty failure) fails
+  // closed instead of presenting a menu the guard will later reject.
+  const bindAt = bridge.indexOf("static NSString *KeelPasteTargetBindJS");
+  const bindEnd = bridge.indexOf(
+    "static NSString *KeelPasteTargetGuardJS",
+    bindAt,
+  );
+  assert.ok(bindAt > 0 && bindEnd > bindAt);
+  const bindBlock = bridge.slice(bindAt, bindEnd);
+  assert.match(bindBlock, /e\.matches\(':disabled'\)\|\|e\.readOnly\)return false;/);
+  assert.match(
+    bindBlock,
+    /e\.type==='password'\|\|e\.closest\('\.password-input'\)\)return false;/,
+  );
+  assert.ok(
+    bindBlock.includes(
+      "Object.defineProperty(e,'__keelPasteTarget',{value:tok,",
+    ),
+  );
+  assert.match(bindBlock, /writable:true,configurable:true\}\);\}catch\(_\)\{return false;\}/);
+  assert.match(bindBlock, /return e\.__keelPasteTarget===tok;/);
+
+  // The guard runs before sendAction or any pasteboard read; the insert
+  // fallback reuses the same predicate and only runs after the pasteboard read.
+  const sendAt = bridge.indexOf("static void KeelSendStandardPaste");
+  const sendEnd = bridge.indexOf("API_AVAILABLE(ios(16.0))", sendAt);
+  assert.ok(sendAt > 0 && sendEnd > sendAt);
+  const sendBlock = bridge.slice(sendAt, sendEnd);
+  const guardAt = sendBlock.indexOf("KeelPasteTargetGuardJS(tokenJSON)");
+  const pasteActionAt = sendBlock.indexOf('sendAction:NSSelectorFromString(@"paste:")');
+  const pasteboardAt = sendBlock.indexOf("generalPasteboard].string");
+  const insertAt = sendBlock.indexOf("KeelPasteInsertJS(tokenJSON, textJSON)");
+  assert.ok(
+    guardAt > 0 &&
+      guardAt < pasteActionAt &&
+      pasteActionAt < pasteboardAt &&
+      pasteboardAt < insertAt,
+  );
+  assert.match(sendBlock, /if \(handled\) \{\s*return;\s*\}/);
+  const insertAtSource = bridge.indexOf("static NSString *KeelPasteInsertJS");
+  const insertEnd = bridge.indexOf("static void KeelSendStandardPaste", insertAtSource);
+  assert.ok(insertAtSource > 0 && insertEnd > insertAtSource);
+  assert.match(
+    bridge.slice(insertAtSource, insertEnd),
+    /%@return document\.execCommand\('insertText',false,t\)/,
+  );
+  assert.match(
+    bridge.slice(insertAtSource, insertEnd),
+    /tokenJSON, textJSON, KeelPasteTargetEligibilityJS\(\)\]/,
+  );
+});
+
+test("iOS 15 presents a controlled Paste button instead of the system paste: menu", () => {
+  const legacyAt = bridge.indexOf("static void KeelPresentLegacyPasteMenu");
+  const legacyEnd = bridge.indexOf("static id gKeelPasteMenuController", legacyAt);
+  assert.ok(legacyAt > 0 && legacyEnd > legacyAt);
+  const legacyBlock = bridge.slice(legacyAt, legacyEnd);
+  // No system menu item carrying paste: can reach an unvalidated responder.
+  assert.doesNotMatch(
+    legacyBlock,
+    /UIMenuController sharedMenuController|UIMenuItem|setTargetRect:inView:|setMenuVisible:/,
+  );
+  assert.doesNotMatch(legacyBlock, /NSSelectorFromString\(@"paste:"\)/);
+  // The controlled action goes through the same guarded chain and never reads
+  // the pasteboard directly.
+  assert.match(legacyBlock, /KeelSendStandardPaste\(\);/);
+  assert.match(legacyBlock, /KeelPasteMenuTitle\(\)/);
+  assert.match(legacyBlock, /UIButton/);
+  assert.doesNotMatch(legacyBlock, /generalPasteboard/);
+  // A new presentation dismisses any previous overlay first; the overlay view
+  // is transparent, modal for accessibility, and clamped to the safe viewport.
+  const dismissFirst = legacyBlock.indexOf("KeelDismissLegacyPasteMenu();");
+  const addOverlay = legacyBlock.indexOf("[webView addSubview:overlay];");
+  assert.ok(dismissFirst > 0 && addOverlay > dismissFirst);
+  assert.match(legacyBlock, /overlay\.accessibilityViewIsModal = YES;/);
+  assert.match(legacyBlock, /overlay\.backgroundColor = \[UIColor clearColor\];/);
+  assert.match(legacyBlock, /overlay\.opaque = NO;/);
+  assert.match(bridge, /static __weak UIView \*gKeelLegacyPasteOverlay/);
+  assert.match(legacyBlock, /webView\.safeAreaInsets/);
+  assert.match(
+    legacyBlock,
+    /CGFloat maxWidth = MAX\(CGRectGetWidth\(viewport\) - margin \* 2\.0, 0\.0\);/,
+  );
+  assert.match(
+    legacyBlock,
+    /CGFloat height = MIN\(MAX\(ceil\(fitted\.height\), 44\.0\), maxHeight\);/,
+  );
+
+  // Chrome overlays sit above the WebView and pass touches through; nav bar
+  // actions, tab switches and background/will-resign must dismiss the overlay
+  // so it cannot outlive its page or intercept the next page's touches.
+  const barAt = bridge.indexOf("- (void)handleBarAction:");
+  const tabAt = bridge.indexOf("- (void)tabBar:");
+  const keyboardAt = bridge.indexOf("- (void)keyboardWillShow:", tabAt);
+  assert.ok(barAt > 0 && tabAt > barAt && keyboardAt > tabAt);
+  assert.match(
+    bridge.slice(barAt, tabAt),
+    /^-\s*\(void\)handleBarAction:[\s\S]*KeelDismissLegacyPasteMenu\(\);/,
+  );
+  assert.match(
+    bridge.slice(tabAt, keyboardAt),
+    /^-\s*\(void\)tabBar:[\s\S]*KeelDismissLegacyPasteMenu\(\);/,
+  );
+  const backgroundAt = bridge.indexOf("- (void)appDidEnterBackground:");
+  const resignAt = bridge.indexOf("- (void)appWillResignActive:", backgroundAt);
+  const layoutAt = bridge.indexOf("- (void)chromeLayoutNeeded:", resignAt);
+  assert.ok(backgroundAt > 0 && resignAt > backgroundAt && layoutAt > resignAt);
+  assert.match(
+    bridge.slice(backgroundAt, resignAt),
+    /KeelDismissLegacyPasteMenu\(\);/,
+  );
+  assert.match(
+    bridge.slice(resignAt, layoutAt),
+    /KeelDismissLegacyPasteMenu\(\);/,
+  );
+  assert.match(
+    bridge,
+    /selector:@selector\(appWillResignActive:\)\s+name:UIApplicationWillResignActiveNotification/,
+  );
+});
+
+test("the bound paste target dismisses the legacy overlay on focus or page changes", () => {
+  // A keyboard Enter/Next or in-page route can move focus without touching
+  // the native bar/tab or backgrounding the app: the bound field reports the
+  // focus/visibility/pagehide change so native can drop the iOS 15 overlay.
+  assert.match(bridge, /kKeelPasteDismissHandlerName = @"keelPasteDismiss"/);
+  assert.match(
+    bridge,
+    /addScriptMessageHandler:gKeelChromeController\s+name:kKeelPasteDismissHandlerName/,
+  );
+  const dismissAt = bridge.indexOf(
+    "if ([message.name isEqualToString:kKeelPasteDismissHandlerName])",
+  );
+  const pasteAt = bridge.indexOf(
+    "if ([message.name isEqualToString:kKeelPasteHandlerName])",
+    dismissAt,
+  );
+  assert.ok(dismissAt > 0 && pasteAt > dismissAt);
+  assert.match(
+    bridge.slice(dismissAt, pasteAt),
+    /KeelDismissLegacyPasteMenu\(\);/,
+  );
+
+  const bindAt = bridge.indexOf("static NSString *KeelPasteTargetBindJS");
+  const bindEnd = bridge.indexOf("static NSString *KeelPasteTargetGuardJS", bindAt);
+  assert.ok(bindAt > 0 && bindEnd > bindAt);
+  const bindBlock = bridge.slice(bindAt, bindEnd);
+  assert.match(bindBlock, /e\.addEventListener\('focusout',onLeave,true\);/);
+  assert.match(bindBlock, /document\.addEventListener\('focusin',onFocusIn,true\);/);
+  assert.match(
+    bindBlock,
+    /document\.addEventListener\('visibilitychange',onVisibility,true\);/,
+  );
+  assert.match(bindBlock, /window\.addEventListener\('pagehide',onLeave,true\);/);
+  assert.match(bindBlock, /handlers\.keelPasteDismiss\.postMessage\('focus'\)/);
+  assert.match(bindBlock, /window\.__keelPasteDismissCleanup=cleanup;/);
+  // The notification is wired only after the token lands on the element and
+  // listeners are one-shot/cleaned up, so repeated presentations do not stack
+  // listeners or stale dismiss callbacks.
+  assert.ok(
+    bindBlock.indexOf("if(e.__keelPasteTarget!==tok)return false;") <
+      bindBlock.indexOf("e.addEventListener('focusout',onLeave,true);"),
+  );
+  assert.ok(
+    bindBlock.indexOf("if(fired)return;fired=true;cleanup();") <
+      bindBlock.indexOf("handlers.keelPasteDismiss.postMessage('focus')"),
+  );
+  assert.match(
+    bindBlock,
+    /window\.__keelPasteDismissCleanup===cleanup[\s\S]*?window\.__keelPasteDismissCleanup=null;/,
+  );
+});
+
 test("the native Paste action is localized in both app languages", () => {
   assert.match(enStrings, /"KEEL_PASTE_MENU_ACTION" = "Paste";/);
   assert.match(zhStrings, /"KEEL_PASTE_MENU_ACTION" = "粘贴";/);

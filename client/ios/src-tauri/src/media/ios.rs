@@ -229,10 +229,9 @@ fn import_file(
 // ---- picker: library (PHPicker) ------------------------------------------
 
 fn pick_library(data_dir: &Path, gate: &StorageGate) -> Result<Option<Drafted>, CommandError> {
-    match super::phpicker::pick_image() {
-        Ok(Some(file)) => import_file(file, &super::drafts_dir(data_dir), gate).map(Some),
-        Ok(None) => Ok(None),
-        Err(()) => Err(error::internal()),
+    match super::phpicker::pick_image()? {
+        Some(file) => import_file(file, &super::drafts_dir(data_dir), gate).map(Some),
+        None => Ok(None),
     }
 }
 
@@ -313,6 +312,7 @@ fn camera_authorized() -> Result<(), CommandError> {
 }
 
 fn pick_camera(data_dir: &Path, gate: &StorageGate) -> Result<Option<PathBuf>, CommandError> {
+    let _in_flight = super::picker_guard::PickerInFlight::acquire()?;
     camera_authorized()?;
     let (tx, rx) = mpsc::channel();
     match run_on_main(move || -> Result<(), ()> {
@@ -776,10 +776,7 @@ pub(super) fn pick_images(
     data_dir: &Path,
     gate: Arc<StorageGate>,
 ) -> Result<(Vec<PickedImage>, usize), CommandError> {
-    let batch = match super::phpicker::pick_images(&super::drafts_dir(data_dir), gate.clone()) {
-        Ok(batch) => batch,
-        Err(()) => return Err(error::internal()),
-    };
+    let batch = super::phpicker::pick_images(&super::drafts_dir(data_dir), gate.clone())?;
     let mut picks = Vec::with_capacity(batch.picks.len());
     let mut failed = batch.failed;
     for staged in batch.picks {
