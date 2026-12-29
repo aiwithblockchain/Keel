@@ -30,7 +30,7 @@ use super::error::TransportError;
 use super::events::MessagingEvent;
 use super::http;
 use super::tokens::{AccessToken, CredentialState, RefreshCredential, decode};
-use super::transport::{HttpMethod, HttpTransport, RequestClass};
+use super::transport::{HttpMethod, HttpTransport, RequestClass, RetryGuard};
 use super::{MessagingService, auth_failed, internal_error};
 
 /// Access tokens this close to expiry are refreshed before use.
@@ -702,7 +702,9 @@ impl MessagingService {
     }
 
     /// Sends an authenticated raw request, refreshing once on a 401 and
-    /// replaying. Used by media upload/ack, whose body is not JSON.
+    /// replaying. Used by media upload/ack, whose body is not JSON. The upload
+    /// path supplies a retry guard so cancellation, a lock, or background
+    /// pause stops transport retries instead of replaying ciphertext.
     pub(crate) async fn authorized_raw(
         &self,
         method: HttpMethod,
@@ -711,6 +713,7 @@ impl MessagingService {
         headers: Vec<(String, String)>,
         content_type: Option<String>,
         class: RequestClass,
+        retry_guard: RetryGuard,
     ) -> Result<Vec<u8>, CommandError> {
         self.require_network()?;
         let mut refreshed = false;
@@ -727,7 +730,7 @@ impl MessagingService {
                     }
                 }
             };
-            let result = http::request_raw(
+            let result = http::request_raw_with_guard(
                 &*self.http,
                 method,
                 self.url(path),
@@ -736,6 +739,7 @@ impl MessagingService {
                 headers.clone(),
                 content_type.clone(),
                 class,
+                retry_guard.clone(),
             )
             .await;
             match result {
@@ -744,6 +748,13 @@ impl MessagingService {
                     return Ok(bytes);
                 }
                 Err(TransportError::Server { status: 401, .. }) if !refreshed => {
+                    if retry_guard.is_aborted() {
+                        // The upload gate closed before the refresh: do not
+                        // send a refresh or replay the ciphertext. Same
+                        // Network mapping as the pre-attempt/mid-backoff
+                        // guard exits in transport.
+                        return Err(TransportError::Offline.into());
+                    }
                     refreshed = true;
                     self.refresh_inner(true).await?;
                 }
@@ -1346,6 +1357,81 @@ mod tests {
         let stored = stored_credential(&harness.service);
         assert_eq!(stored.token.as_str(), "refresh-1");
         assert_eq!(stored.address, harness.address);
+    }
+
+    #[tokio::test]
+    async fn authorized_raw_forwards_the_upload_retry_guard() {
+        let harness = logged_in_harness("raw-retry-guard").await;
+        harness.mock.push(200, b"{}".to_vec());
+        let closed = Arc::new(AtomicBool::new(false));
+        let guard_closed = Arc::clone(&closed);
+        let guard = RetryGuard::from_fn(move || guard_closed.load(Ordering::SeqCst));
+        harness
+            .service
+            .authorized_raw(
+                HttpMethod::Post,
+                "/v1/media",
+                Some(vec![1, 2, 3]),
+                vec![("X-Keel-Upload-Id".to_owned(), "upload-1".to_owned())],
+                Some("application/octet-stream".to_owned()),
+                RequestClass::Upload,
+                guard,
+            )
+            .await
+            .expect("raw request");
+        let requests = harness.mock.requests();
+        let request = requests.last().expect("raw request");
+        assert!(!request.retry_guard.is_aborted());
+        closed.store(true, Ordering::SeqCst);
+        assert!(request.retry_guard.is_aborted());
+    }
+
+    #[tokio::test]
+    async fn authorized_raw_401_checks_retry_guard_before_refresh() {
+        let harness = logged_in_harness("raw-401-guard").await;
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_for_http = Arc::clone(&closed);
+        harness.mock.push_fn(move |_request| {
+            // The guard closes after the upload was sent but before its 401
+            // response is handled, e.g. cancel/lock/background pause.
+            closed_for_http.store(true, Ordering::SeqCst);
+            HttpResponse {
+                status: 401,
+                body: br#"{"error":{"code":"unauthorized"}}"#.to_vec(),
+                retry_after_ms: None,
+            }
+        });
+        let guard_closed = Arc::clone(&closed);
+        let guard = RetryGuard::from_fn(move || guard_closed.load(Ordering::SeqCst));
+        let error = harness
+            .service
+            .authorized_raw(
+                HttpMethod::Post,
+                "/v1/media",
+                Some(vec![1, 2, 3]),
+                vec![("X-Keel-Upload-Id".to_owned(), "upload-1".to_owned())],
+                Some("application/octet-stream".to_owned()),
+                RequestClass::Upload,
+                guard,
+            )
+            .await
+            .expect_err("aborted guard after 401 must fail without refresh/replay");
+        assert_eq!(error.code, ErrorCode::Network);
+        let requests = harness.mock.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.url.ends_with("/v1/media"))
+                .count(),
+            1,
+            "a closed guard must not replay the upload after 401"
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.url.ends_with("/v1/auth/refresh")),
+            "a closed guard must not send a refresh request"
+        );
     }
 
     #[tokio::test]

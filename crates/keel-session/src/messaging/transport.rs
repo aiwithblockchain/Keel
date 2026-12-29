@@ -36,6 +36,33 @@ pub enum RequestClass {
     Download,
 }
 
+/// Abort gate for transport retries. Returning `true` stops any further
+/// attempts, so cancellation, a closed network gate, or a backgrounded app
+/// never replays an upload's ciphertext.
+#[derive(Clone, Default)]
+pub struct RetryGuard {
+    abort: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl RetryGuard {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn from_fn<F>(abort: F) -> Self
+    where
+        F: Fn() -> bool + Send + Sync + 'static,
+    {
+        Self {
+            abort: Some(Arc::new(abort)),
+        }
+    }
+
+    pub fn is_aborted(&self) -> bool {
+        self.abort.as_ref().is_some_and(|abort| abort())
+    }
+}
+
 #[derive(Clone)]
 pub struct HttpRequest {
     pub method: HttpMethod,
@@ -56,6 +83,10 @@ pub struct HttpRequest {
     /// Retry once on a fresh connection after a transport-class failure. Set
     /// only for requests the server treats as idempotent.
     pub retry_transport_failure: bool,
+    /// Optional gate checked before each retry and while waiting out retry
+    /// backoff. Media uploads pass task cancellation, the network gate, and
+    /// background pause here so a closed gate stops ciphertext replay.
+    pub retry_guard: RetryGuard,
 }
 
 impl HttpRequest {
@@ -71,6 +102,7 @@ impl HttpRequest {
             deadline: None,
             follow_redirects: true,
             retry_transport_failure: false,
+            retry_guard: RetryGuard::none(),
         }
     }
 }
@@ -340,6 +372,13 @@ fn classify_request_failure(flags: FailureFlags, chain: &str) -> TransportError 
 /// deadline.
 const UPLOAD_MAX_TRANSPORT_RETRIES: u32 = 3;
 
+/// Small pause before replaying an idempotent request on a fresh connection.
+const TRANSPORT_RETRY_BACKOFF: Duration = Duration::from_millis(250);
+
+/// How often retry backoff polls the abort gate so a closed gate stops the
+/// wait promptly instead of sleeping out the whole interval.
+const RETRY_GUARD_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
 fn transport_retry_limit(request: &HttpRequest) -> u32 {
     if !request.retry_transport_failure {
         return 0;
@@ -351,17 +390,40 @@ fn transport_retry_limit(request: &HttpRequest) -> u32 {
 }
 
 /// Only transport-class failures may be retried on a rebuilt pool: a server
-/// refusal or protocol fault is final and must not be replayed.
+/// refusal or protocol fault is final and must not be replayed. A `NotSent`
+/// failure is retried only for recoverable connect stages; TLS certificate,
+/// permanent DNS, and unattributed connect failures fail closed.
 fn should_retry_transport_failure(
     request: &HttpRequest,
     error: &TransportError,
     retries_done: u32,
 ) -> bool {
+    if request.retry_guard.is_aborted() {
+        return false;
+    }
     retries_done < transport_retry_limit(request)
-        && matches!(
-            error,
-            TransportError::NotSent { .. } | TransportError::Unanswered { .. }
-        )
+        && match error {
+            TransportError::NotSent { stage } => {
+                matches!(*stage, NotSentStage::Tcp | NotSentStage::ConnectTimeout)
+            }
+            TransportError::Unanswered { .. } => true,
+            _ => false,
+        }
+}
+
+async fn wait_for_retry_backoff(delay: Duration, guard: &RetryGuard) -> bool {
+    let deadline = tokio::time::Instant::now() + delay;
+    loop {
+        if guard.is_aborted() {
+            return false;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        let step = (deadline - now).min(RETRY_GUARD_POLL_INTERVAL);
+        tokio::time::sleep(step).await;
+    }
 }
 
 /// Stage attribution only; the error is already known to be a connect failure.
@@ -534,6 +596,52 @@ impl ReqwestTransport {
     }
 }
 
+async fn send_with_retries<'a, F>(
+    request: &'a HttpRequest,
+    mut attempt: F,
+) -> Result<HttpResponse, TransportError>
+where
+    F: FnMut(Duration) -> HttpFuture<'a> + Send,
+{
+    let deadline = request.deadline.unwrap_or_else(|| {
+        request_deadline(request.class, request.body.as_ref().map_or(0, Vec::len))
+    });
+    let started = Instant::now();
+    let mut retries_done = 0u32;
+    loop {
+        if request.retry_guard.is_aborted() {
+            return Err(TransportError::Offline);
+        }
+        let remaining = deadline
+            .checked_sub(started.elapsed())
+            .unwrap_or(Duration::ZERO);
+        match attempt(remaining).await {
+            Ok(response) => return Ok(response),
+            Err(error) => {
+                let remaining = deadline.saturating_sub(started.elapsed());
+                if !should_retry_transport_failure(request, &error, retries_done)
+                    || remaining <= TRANSPORT_RETRY_BACKOFF
+                {
+                    return Err(error);
+                }
+                if !wait_for_retry_backoff(TRANSPORT_RETRY_BACKOFF, &request.retry_guard).await
+                    || request.retry_guard.is_aborted()
+                {
+                    return Err(error);
+                }
+                if deadline.saturating_sub(started.elapsed()).is_zero() {
+                    return Err(error);
+                }
+                retries_done += 1;
+                #[cfg(debug_assertions)]
+                keel_core::log::write(format_args!(
+                    "[keel-net-diag] retry after transport failure on fresh connection"
+                ));
+            }
+        }
+    }
+}
+
 impl HttpTransport for ReqwestTransport {
     fn reset_connections(&self) {
         self.reset_pools();
@@ -541,43 +649,29 @@ impl HttpTransport for ReqwestTransport {
 
     fn send<'a>(&'a self, request: HttpRequest) -> HttpFuture<'a> {
         Box::pin(async move {
-            let deadline = request.deadline.unwrap_or_else(|| {
-                request_deadline(request.class, request.body.as_ref().map_or(0, Vec::len))
-            });
-            let started = Instant::now();
-            let mut retries_done = 0u32;
-            loop {
-                let remaining = deadline
-                    .checked_sub(started.elapsed())
-                    .unwrap_or(Duration::ZERO);
-                match self.send_once(&request, remaining).await {
-                    Ok(response) => return Ok(response),
-                    Err((error, context)) => {
-                        log_transport_error(context, &error);
-                        let error = classify_request_failure(
-                            failure_flags(&error),
-                            &failure_chain_text(&error),
-                        );
-                        self.after_failure(
-                            request.class,
-                            request.follow_redirects,
-                            &error,
-                            Instant::now(),
-                        );
-                        if should_retry_transport_failure(&request, &error, retries_done)
-                            && !deadline.saturating_sub(started.elapsed()).is_zero()
-                        {
-                            retries_done += 1;
-                            #[cfg(debug_assertions)]
-                            keel_core::log::write(format_args!(
-                                "[keel-net-diag] retry after transport failure on fresh connection"
-                            ));
-                            continue;
+            let request = &request;
+            send_with_retries(request, move |remaining| {
+                Box::pin(async move {
+                    match self.send_once(request, remaining).await {
+                        Ok(response) => Ok(response),
+                        Err((error, context)) => {
+                            log_transport_error(context, &error);
+                            let error = classify_request_failure(
+                                failure_flags(&error),
+                                &failure_chain_text(&error),
+                            );
+                            self.after_failure(
+                                request.class,
+                                request.follow_redirects,
+                                &error,
+                                Instant::now(),
+                            );
+                            Err(error)
                         }
-                        return Err(error);
                     }
-                }
-            }
+                })
+            })
+            .await
         })
     }
 }
@@ -682,6 +776,8 @@ impl HttpTransport for MockHttp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -704,6 +800,7 @@ mod tests {
             deadline: None,
             follow_redirects: true,
             retry_transport_failure: false,
+            retry_guard: RetryGuard::none(),
         };
         let debug = format!("{request:?}");
         assert!(!debug.contains("super-secret-token"));
@@ -790,6 +887,255 @@ mod tests {
             &connect_timeout,
             UPLOAD_MAX_TRANSPORT_RETRIES
         ));
+    }
+
+    fn upload_request() -> HttpRequest {
+        let mut request =
+            HttpRequest::new(HttpMethod::Post, "https://example.test/v1/media".into());
+        request.class = RequestClass::Upload;
+        request.retry_transport_failure = true;
+        request
+    }
+
+    #[test]
+    fn only_recoverable_not_sent_stages_are_retried() {
+        let upload = upload_request();
+        for stage in [NotSentStage::Tcp, NotSentStage::ConnectTimeout] {
+            assert!(
+                should_retry_transport_failure(
+                    &upload,
+                    &TransportError::NotSent { stage },
+                    0
+                ),
+                "{stage:?} is a recoverable connect stage"
+            );
+        }
+        for stage in [
+            NotSentStage::Dns,
+            NotSentStage::Tls,
+            NotSentStage::Unknown,
+        ] {
+            assert!(
+                !should_retry_transport_failure(
+                    &upload,
+                    &TransportError::NotSent { stage },
+                    0
+                ),
+                "{stage:?} must fail closed without replaying the body"
+            );
+        }
+        assert!(should_retry_transport_failure(
+            &upload,
+            &TransportError::Unanswered {
+                kind: UnansweredKind::Timeout
+            },
+            0
+        ));
+        assert!(should_retry_transport_failure(
+            &upload,
+            &TransportError::Unanswered {
+                kind: UnansweredKind::BrokenBody
+            },
+            0
+        ));
+        assert!(!should_retry_transport_failure(
+            &upload,
+            &TransportError::server(503, None, None),
+            0
+        ));
+        assert!(!should_retry_transport_failure(
+            &upload,
+            &TransportError::Protocol,
+            0
+        ));
+    }
+
+    #[tokio::test]
+    async fn upload_retry_gates_stop_retries_after_cancel_network_or_background() {
+        for gate in ["cancel", "network", "background"] {
+            let closed = Arc::new(AtomicBool::new(false));
+            let mut request = upload_request();
+            let guard_closed = Arc::clone(&closed);
+            request.retry_guard = RetryGuard::from_fn(move || guard_closed.load(Ordering::SeqCst));
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let attempt_count = Arc::clone(&attempts);
+            let close_in_attempt = Arc::clone(&closed);
+            let started = Instant::now();
+            let error = send_with_retries(&request, move |_remaining| {
+                let attempt_count = Arc::clone(&attempt_count);
+                let close_in_attempt = Arc::clone(&close_in_attempt);
+                Box::pin(async move {
+                    attempt_count.fetch_add(1, Ordering::SeqCst);
+                    close_in_attempt.store(true, Ordering::SeqCst);
+                    Err(TransportError::NotSent {
+                        stage: NotSentStage::Tcp,
+                    })
+                })
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error,
+                TransportError::NotSent {
+                    stage: NotSentStage::Tcp
+                },
+                "{gate}"
+            );
+            assert_eq!(
+                attempts.load(Ordering::SeqCst),
+                1,
+                "{gate} gate must stop before replaying the upload"
+            );
+            assert!(
+                started.elapsed() < TRANSPORT_RETRY_BACKOFF,
+                "{gate} gate must not sleep through backoff"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_backoff_wait_stops_when_gate_closes() {
+        let checks = Arc::new(AtomicUsize::new(0));
+        let guard_checks = Arc::clone(&checks);
+        let guard =
+            RetryGuard::from_fn(move || guard_checks.fetch_add(1, Ordering::SeqCst) >= 1);
+        let started = Instant::now();
+        let completed = wait_for_retry_backoff(TRANSPORT_RETRY_BACKOFF, &guard).await;
+        assert!(
+            !completed,
+            "closed gate must interrupt backoff instead of waiting it out"
+        );
+        assert!(
+            started.elapsed() < TRANSPORT_RETRY_BACKOFF,
+            "backoff abort must be prompt: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn aborted_upload_guard_skips_all_attempts() {
+        let mut request = upload_request();
+        request.retry_guard = RetryGuard::from_fn(|| true);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempt_count = Arc::clone(&attempts);
+        let error = send_with_retries(&request, move |_remaining| {
+            let attempt_count = Arc::clone(&attempt_count);
+            Box::pin(async move {
+                attempt_count.fetch_add(1, Ordering::SeqCst);
+                Ok(HttpResponse {
+                    status: 200,
+                    body: Vec::new(),
+                    retry_after_ms: None,
+                })
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error, TransportError::Offline);
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn recoverable_upload_failures_retry_with_backoff() {
+        let request = upload_request();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempt_count = Arc::clone(&attempts);
+        let started = Instant::now();
+        let response = send_with_retries(&request, move |_remaining| {
+            let attempt_count = Arc::clone(&attempt_count);
+            Box::pin(async move {
+                let attempt = attempt_count.fetch_add(1, Ordering::SeqCst);
+                match attempt {
+                    0 => Err(TransportError::NotSent {
+                        stage: NotSentStage::Tcp,
+                    }),
+                    1 => Err(TransportError::NotSent {
+                        stage: NotSentStage::ConnectTimeout,
+                    }),
+                    _ => Ok(HttpResponse {
+                        status: 200,
+                        body: b"ok".to_vec(),
+                        retry_after_ms: None,
+                    }),
+                }
+            })
+        })
+        .await
+        .expect("third attempt succeeds");
+        assert_eq!(response.status, 200);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert!(
+            started.elapsed() >= Duration::from_millis(450),
+            "two retries must each wait out the small backoff: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_transport_retries_stop_at_the_limit() {
+        let request = upload_request();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempt_count = Arc::clone(&attempts);
+        let started = Instant::now();
+        let error = send_with_retries(&request, move |_remaining| {
+            let attempt_count = Arc::clone(&attempt_count);
+            Box::pin(async move {
+                attempt_count.fetch_add(1, Ordering::SeqCst);
+                Err(TransportError::Unanswered {
+                    kind: UnansweredKind::Timeout,
+                })
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            TransportError::Unanswered {
+                kind: UnansweredKind::Timeout
+            }
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            UPLOAD_MAX_TRANSPORT_RETRIES as usize + 1
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(700),
+            "three retries must each wait out the small backoff: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn permanent_not_sent_failures_never_replay_the_upload() {
+        for stage in [
+            NotSentStage::Tls,
+            NotSentStage::Dns,
+            NotSentStage::Unknown,
+        ] {
+            let request = upload_request();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let attempt_count = Arc::clone(&attempts);
+            let started = Instant::now();
+            let error = send_with_retries(&request, move |_remaining| {
+                let attempt_count = Arc::clone(&attempt_count);
+                Box::pin(async move {
+                    attempt_count.fetch_add(1, Ordering::SeqCst);
+                    Err(TransportError::NotSent { stage })
+                })
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(error, TransportError::NotSent { stage });
+            assert_eq!(
+                attempts.load(Ordering::SeqCst),
+                1,
+                "{stage:?} must not be retried"
+            );
+            assert!(
+                started.elapsed() < TRANSPORT_RETRY_BACKOFF,
+                "{stage:?} must not enter retry backoff"
+            );
+        }
     }
 
     #[test]

@@ -31,8 +31,9 @@ use super::events::MessagingEvent;
 use super::http;
 use super::media_files::{MediaFiles, recv_rel, sent_rel, valid_object_id};
 use super::rows;
-use super::transport::{HttpMethod, RequestClass};
-use super::{MediaOps, MessagingService, internal_error, lock_media_ops};
+use super::transport::{HttpMethod, RequestClass, RetryGuard};
+use super::{ExpiryCancel, MediaOps, MessagingService, internal_error, lock_media_ops};
+use crate::NetworkGate;
 use crate::storage::{GateError, GuardedError, StorageGate};
 
 /// Plaintext limit: 10 MiB by plaintext, matching the media contract.
@@ -270,6 +271,18 @@ fn cancelled_error() -> CommandError {
     // Cancellation has no contract error code; the terminal event is
     // authoritative and the UI must not show this as a failure.
     CommandError::new(ErrorCode::InvalidInput)
+}
+
+fn upload_retry_guard(
+    cancel: Arc<AtomicBool>,
+    network: Arc<NetworkGate>,
+    background: Arc<ExpiryCancel>,
+) -> RetryGuard {
+    RetryGuard::from_fn(move || {
+        cancel.load(Ordering::SeqCst)
+            || network.require_enabled().is_err()
+            || background.is_paused()
+    })
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -816,6 +829,11 @@ impl MessagingService {
             ),
             ("X-Keel-To".to_owned(), peer.clone()),
         ];
+        let retry_guard = upload_retry_guard(
+            Arc::clone(flag),
+            self.vault().network_gate(),
+            Arc::clone(&self.expiry_cancel),
+        );
         let bytes = {
             // Encrypting is done; the network leg has no byte progress, so the
             // UI switches to an indeterminate "uploading" state instead of a
@@ -838,6 +856,7 @@ impl MessagingService {
                     headers,
                     Some("application/octet-stream".to_owned()),
                     RequestClass::Upload,
+                    retry_guard,
                 )
                 .await?;
             profile_stage(
@@ -1969,5 +1988,34 @@ mod tests {
             second.as_slice(),
             [r#"{"m":"fs.guard","site":"log_sink_probe_2","kind":"erase_latched"}"#]
         );
+    }
+
+    #[test]
+    fn upload_retry_guard_reflects_cancel_network_and_background_gates() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let network = Arc::new(NetworkGate::new());
+        network.enable();
+        let background = Arc::new(ExpiryCancel::new());
+        let guard = upload_retry_guard(
+            Arc::clone(&cancel),
+            Arc::clone(&network),
+            Arc::clone(&background),
+        );
+        assert!(!guard.is_aborted());
+
+        cancel.store(true, Ordering::SeqCst);
+        assert!(guard.is_aborted());
+        cancel.store(false, Ordering::SeqCst);
+        assert!(!guard.is_aborted());
+
+        network.disable();
+        assert!(guard.is_aborted());
+        network.enable();
+        assert!(!guard.is_aborted());
+
+        background.set_paused(true);
+        assert!(guard.is_aborted());
+        background.set_paused(false);
+        assert!(!guard.is_aborted());
     }
 }

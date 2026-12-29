@@ -14,7 +14,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use super::error::TransportError;
-use super::transport::{HttpMethod, HttpRequest, HttpTransport, RequestClass};
+use super::transport::{HttpMethod, HttpRequest, HttpTransport, RequestClass, RetryGuard};
 
 pub fn base64url_encode(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
@@ -136,6 +136,7 @@ async fn request_json_with(
         // GET is idempotent by HTTP semantics; callers of other methods must
         // opt in explicitly.
         retry_transport_failure: retry_transport_failure || matches!(method, HttpMethod::Get),
+        retry_guard: RetryGuard::none(),
     };
     let track_membership = is_membership_appstore_url(&request.url);
     let response = match transport.send(request).await {
@@ -242,9 +243,36 @@ pub async fn request_raw(
     url: String,
     bearer: Option<&str>,
     body: Option<Vec<u8>>,
+    headers: Vec<(String, String)>,
+    content_type: Option<String>,
+    class: RequestClass,
+) -> Result<Vec<u8>, TransportError> {
+    request_raw_with_guard(
+        transport,
+        method,
+        url,
+        bearer,
+        body,
+        headers,
+        content_type,
+        class,
+        RetryGuard::none(),
+    )
+    .await
+}
+
+/// [`request_raw`] with a retry abort gate carried into the transport.
+#[allow(clippy::too_many_arguments)]
+pub async fn request_raw_with_guard(
+    transport: &dyn HttpTransport,
+    method: HttpMethod,
+    url: String,
+    bearer: Option<&str>,
+    body: Option<Vec<u8>>,
     mut headers: Vec<(String, String)>,
     content_type: Option<String>,
     class: RequestClass,
+    retry_guard: RetryGuard,
 ) -> Result<Vec<u8>, TransportError> {
     append_platform_header(&mut headers);
     let request = HttpRequest {
@@ -263,6 +291,7 @@ pub async fn request_raw(
             class,
             RequestClass::Upload | RequestClass::Download
         ) || matches!(method, HttpMethod::Get),
+        retry_guard,
     };
     let response = transport.send(request).await?;
     if !(200..=299).contains(&response.status) {
@@ -315,6 +344,9 @@ pub fn json_body<T: Serialize>(value: &T) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
     use crate::messaging::transport::MockHttp;
 
@@ -510,6 +542,32 @@ mod tests {
         let requests = mock.requests();
         assert!(requests[0].retry_transport_failure);
         assert!(requests[1].retry_transport_failure);
+    }
+
+    #[tokio::test]
+    async fn request_raw_with_guard_attaches_the_retry_guard() {
+        let mock = MockHttp::new();
+        mock.push(200, b"{}".to_vec());
+        let closed = Arc::new(AtomicBool::new(false));
+        let guard_closed = Arc::clone(&closed);
+        let guard = RetryGuard::from_fn(move || guard_closed.load(Ordering::SeqCst));
+        request_raw_with_guard(
+            &mock,
+            HttpMethod::Post,
+            "https://example.test/v1/media".into(),
+            None,
+            Some(vec![1, 2, 3]),
+            Vec::new(),
+            Some("application/octet-stream".to_owned()),
+            RequestClass::Upload,
+            guard,
+        )
+        .await
+        .expect("response");
+        let requests = mock.requests();
+        assert!(!requests[0].retry_guard.is_aborted());
+        closed.store(true, Ordering::SeqCst);
+        assert!(requests[0].retry_guard.is_aborted());
     }
 
     #[tokio::test]

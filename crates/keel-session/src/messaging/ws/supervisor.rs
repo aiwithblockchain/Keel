@@ -145,6 +145,13 @@ impl Heartbeat {
             timeout,
         }
     }
+
+    /// Arms the silence window for the next wait. Callers invoke this only
+    /// after finishing work for the previous frame, so slow frame application
+    /// or replay handling is never charged against the next frame's timeout.
+    fn arm(&mut self) {
+        self.deadline = tokio::time::Instant::now() + self.timeout;
+    }
 }
 
 /// Periodic status poll used only while the live connection is idle.
@@ -190,9 +197,9 @@ impl MessagingService {
     }
 
     /// Like [`Self::run_websocket`], but a foreground wake interrupts the
-    /// reconnect backoff and starts the next attempt immediately. Wakes sent
-    /// while a session is live are drained before waiting so they cannot cut a
-    /// later backoff short.
+    /// reconnect backoff and starts the next attempt immediately. Wakes
+    /// covered by a completed resume are cleared; unconsumed wakes still
+    /// interrupt backoff.
     pub async fn run_websocket_with_wake(
         &self,
         mut shutdown: watch::Receiver<bool>,
@@ -246,6 +253,28 @@ impl MessagingService {
                     backoff_delay(attempt).max(Duration::from_millis(ms))
                 }
             };
+            // A wake that arrived while the session was connecting,
+            // authenticating, resuming, or recovering receipts was not
+            // covered by a completed resume. Reconnect immediately instead of
+            // sleeping through the backoff (which can be up to slow retry).
+            if matches!(wake.has_changed(), Ok(true)) {
+                wake.borrow_and_update();
+                attempt = 0;
+                failed_sessions = 0;
+                slow_retry = false;
+                keel_core::log::write(format_args!(
+                    "keel-messaging: reconnect woken by foreground"
+                ));
+                let status = WsStatusPayload {
+                    state: WsConnectionState::Disconnected,
+                    attempt: Some(0),
+                    retry_in_ms: None,
+                    close_code: None,
+                };
+                self.record_ws_status(status);
+                self.emit(MessagingEvent::WsStatus(status));
+                continue;
+            }
             if !progressed {
                 failed_sessions = failed_sessions.saturating_add(1);
                 if failed_sessions >= MAX_FAILED_SESSIONS && !slow_retry {
@@ -283,9 +312,6 @@ impl MessagingService {
             self.record_ws_status(status);
             self.emit(MessagingEvent::WsStatus(status));
             attempt = attempt.saturating_add(1);
-            // A wake sent while the session was live is stale: drain it before
-            // waiting so it cannot cut the first backoff short.
-            wake.borrow_and_update();
             let mut wake_open = true;
             let sleep = tokio::time::sleep(delay);
             tokio::pin!(sleep);
@@ -485,10 +511,14 @@ impl MessagingService {
             // failed; otherwise the backoff must keep escalating.
             return (end, last_applied > start_cursor);
         }
-        self.recover_missed_receipts().await;
-        // A wake that landed during connect/auth/resume is already covered by
-        // that resume; drain it so live_loop does not immediately re-resume.
+        // A wake that landed during connect/auth/resume is covered by this
+        // completed resume. Clear it before receipt recovery so a wake that
+        // lands during recovery is not swallowed and can trigger a reconcile.
+        // Known residual: a wake landing after resume_done was processed but
+        // before this borrow is cleared as covered; the window is tiny and
+        // left unchanged as tech debt.
         wake.borrow_and_update();
+        self.recover_missed_receipts().await;
 
         loop {
             let end = self
@@ -521,11 +551,13 @@ impl MessagingService {
             {
                 return (end, last_applied > start_cursor);
             }
-            self.recover_missed_receipts().await;
-            // Drain wakes that landed while resuming: this resume already
-            // covered them, and leaving them pending would trigger an
-            // immediate redundant reconcile in live_loop.
+            // Only a completed resume covers wakes that landed during it.
+            // Clear them before receipt recovery so wakes arriving during
+            // recovery remain pending and still trigger a reconcile.
+            // Known residual: the same tiny resume_done-to-borrow window as
+            // the initial resume above; left unchanged as tech debt.
             wake.borrow_and_update();
+            self.recover_missed_receipts().await;
         }
     }
 
@@ -745,6 +777,11 @@ impl MessagingService {
                     }
                 }
                 event = connection.recv() => {
+                    // Known residual (same class as the next_event fix): the
+                    // watchdog is reset when the frame arrives, before its
+                    // handler runs, so a handler slower than SILENCE_TIMEOUT
+                    // can still expire the watchdog. Tracked as tech debt; do
+                    // not change the behavior here.
                     watchdog
                         .as_mut()
                         .reset(tokio::time::Instant::now() + SILENCE_TIMEOUT);
@@ -1068,10 +1105,13 @@ async fn next_event(
     shutdown: &mut watch::Receiver<bool>,
     heartbeat: &mut Heartbeat,
 ) -> Next {
+    // Arm the deadline only when we begin waiting for the next frame, after
+    // the caller has finished applying the previous one. Processing time must
+    // not consume the frame-arrival timeout.
+    heartbeat.arm();
     loop {
         tokio::select! {
             event = connection.recv() => {
-                heartbeat.deadline = tokio::time::Instant::now() + heartbeat.timeout;
                 return match event {
                     Some(event) => Next::Event(event),
                     // The stream ended without a close frame; reconnect.
@@ -1187,8 +1227,8 @@ mod tests {
     use keel_core::{KeyPair, Mnemonic, envelope};
     use serde_json::{Value, json};
 
-    use super::super::conn::{MockWs, MockWsConnector, WsEvent};
-    use super::{SessionEnd, backoff_delay, quarantine_session_end};
+    use super::super::conn::{MockWs, MockWsConnector, WsConnector, WsEvent};
+    use super::{Heartbeat, Next, SessionEnd, backoff_delay, next_event, quarantine_session_end};
     use crate::StorageGate;
     use crate::messaging::MessagingService;
     use crate::messaging::ReadyOrigin;
@@ -1198,7 +1238,9 @@ mod tests {
     use crate::messaging::http;
     use crate::messaging::messages::{InboundFailure, TerminalReason};
     use crate::messaging::tokens::{MemoryTokenStore, RefreshTokenStore};
-    use crate::messaging::transport::{HttpRequest, HttpResponse, MockHttp};
+    use crate::messaging::transport::{
+        HttpFuture, HttpRequest, HttpResponse, HttpTransport, MockHttp,
+    };
     use crate::store::FileStore;
     use crate::{BiometricSnapshot, SessionEnv, VaultSession};
 
@@ -1304,6 +1346,23 @@ mod tests {
         network: bool,
         connector: Option<Arc<dyn super::super::conn::WsConnector>>,
     ) -> Harness {
+        let http = Arc::new(MockHttp::new());
+        harness_with_transport(
+            name,
+            network,
+            Arc::clone(&http),
+            Arc::clone(&http) as Arc<dyn HttpTransport>,
+            connector,
+        )
+    }
+
+    fn harness_with_transport(
+        name: &str,
+        network: bool,
+        http: Arc<MockHttp>,
+        transport: Arc<dyn HttpTransport>,
+        connector: Option<Arc<dyn super::super::conn::WsConnector>>,
+    ) -> Harness {
         let dir = TestDir::new(name);
         let vault = Arc::new(VaultSession::new(
             FileStore::new(dir.path().join("keystore.v1")),
@@ -1325,7 +1384,6 @@ mod tests {
         if network {
             assert!(vault.network_enable().expect("enable").enabled);
         }
-        let http = Arc::new(MockHttp::new());
         let ws = MockWsConnector::new();
         let events = Collector::new();
         let tokens = Arc::new(MemoryTokenStore::new());
@@ -1334,7 +1392,7 @@ mod tests {
             Arc::clone(&vault),
             dir.path().join("messages.db"),
             "https://api.test",
-            Arc::clone(&http) as Arc<dyn crate::messaging::transport::HttpTransport>,
+            transport,
             Arc::clone(&tokens) as Arc<dyn crate::messaging::tokens::RefreshTokenStore>,
             Arc::new(SystemClock::new()),
             Arc::clone(&gate),
@@ -1358,6 +1416,27 @@ mod tests {
             tokens,
             gate,
             _dir: dir,
+        }
+    }
+
+    struct GatedStatusHttp {
+        inner: Arc<MockHttp>,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl HttpTransport for GatedStatusHttp {
+        fn send<'a>(&'a self, request: HttpRequest) -> HttpFuture<'a> {
+            let inner = Arc::clone(&self.inner);
+            let entered = Arc::clone(&self.entered);
+            let release = Arc::clone(&self.release);
+            Box::pin(async move {
+                if request.url.ends_with("/v1/messages/status") {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                inner.send(request).await
+            })
         }
     }
 
@@ -1628,6 +1707,26 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    fn assert_woken_without_backoff(harness: &Harness) {
+        let statuses: Vec<WsStatusPayload> = harness
+            .events
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                MessagingEvent::WsStatus(payload) => Some(payload),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            statuses.iter().any(|status| {
+                status.state == WsConnectionState::Disconnected
+                    && status.attempt == Some(0)
+                    && status.retry_in_ms.is_none()
+            }),
+            "pending wake must bypass backoff with a no-delay status: {statuses:?}"
+        );
     }
 
     /// Seeds the persisted inbound cursor plus one old-epoch inbound row,
@@ -4510,6 +4609,421 @@ mod tests {
             let _ = shutdown.send(true);
         };
         tokio::join!(run, driver);
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_during_auth_failure_reconnects_without_backoff() {
+        let harness = harness("wake-auth-failure", true);
+        login(&harness).await;
+
+        let first = MockWs::new();
+        first.queue_close(1000);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(0));
+        second.hold_open();
+        harness.ws.push(Arc::clone(&second));
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        // Pending before the auth failure, so scheduling delay cannot move
+        // the wake after the backoff decision and let a broken supervisor
+        // pass by taking the normal backoff wake path.
+        wake.send_modify(|value| *value = value.wrapping_add(1));
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let reconnect_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while harness.ws.connects() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < reconnect_deadline,
+                    "wake during auth failure never reconnected"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let resume_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while resumes(&second).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < resume_deadline,
+                    "no resume after the woken reconnect"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+
+        assert_woken_without_backoff(&harness);
+        assert!(resumes(&second).contains(&0));
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_during_failed_resume_reconnects_without_backoff() {
+        let harness = harness("wake-resume-failure", true);
+        login(&harness).await;
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_close(1000);
+        harness.ws.push(Arc::clone(&first));
+
+        let second = MockWs::new();
+        second.queue_json(&auth_ok());
+        second.queue_json(&resume_done(0));
+        second.hold_open();
+        harness.ws.push(Arc::clone(&second));
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        // Pending before the resume fails; see the auth-failure test above.
+        wake.send_modify(|value| *value = value.wrapping_add(1));
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let reconnect_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while harness.ws.connects() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < reconnect_deadline,
+                    "wake during failed resume never reconnected"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let second_resume_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while resumes(&second).is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < second_resume_deadline,
+                    "no resume after the woken reconnect"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+
+        assert!(resumes(&first).contains(&0));
+        assert_woken_without_backoff(&harness);
+        assert!(resumes(&second).contains(&0));
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_covered_by_successful_resume_does_not_resume_again() {
+        let harness = harness("wake-covered-resume", true);
+        login(&harness).await;
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(0));
+        for _ in 0..4 {
+            first.queue_json(&json!({
+                "type": "request",
+                "v": 1,
+                "data": {"change": "created", "pendingCount": 2},
+            }));
+        }
+        // If the covered wake were not cleared, the redundant reconcile
+        // would consume this second response and send another resume.
+        first.queue_json(&resume_done(0));
+        first.hold_open();
+        harness.ws.push(Arc::clone(&first));
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        // Pending before the resume completes, so the completed resume must
+        // cover and clear it.
+        wake.send_modify(|value| *value = value.wrapping_add(1));
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let live_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let live = harness
+                    .events
+                    .events()
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            MessagingEvent::RequestUpdated(payload) if payload.pending_count == 2
+                        )
+                    })
+                    .count();
+                if live >= 4 {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < live_deadline,
+                    "live loop never processed the post-resume frames"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Give a wrongly pending wake branch every chance to run without
+            // advancing the 250 ms idle reconcile timer.
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                resumes(&first),
+                vec![0],
+                "a wake covered by the completed resume must not resume again"
+            );
+            assert_eq!(harness.ws.connects(), 1);
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_during_receipt_recovery_is_not_swallowed() {
+        let http = Arc::new(MockHttp::new());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let transport: Arc<dyn HttpTransport> = Arc::new(GatedStatusHttp {
+            inner: Arc::clone(&http),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let harness = harness_with_transport(
+            "wake-receipt-recovery",
+            true,
+            Arc::clone(&http),
+            transport,
+            None,
+        );
+        login(&harness).await;
+
+        // A pending outbound row makes the post-resume receipt recovery issue
+        // the gated status request.
+        let (_, peer) = peer();
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                connection.execute(
+                    "INSERT INTO messages \
+                     (id, direction, peer, kind, status, sent_at, created_at, local_seq) \
+                     VALUES ('pending-receipt', 2, ?1, 1, 'sent', 1, 1, 1)",
+                    rusqlite::params![peer],
+                )?;
+                Ok(())
+            })
+            .expect("seed pending receipt");
+        harness.http.push(
+            200,
+            json!({ "statuses": [] }).to_string().into_bytes(),
+        );
+
+        let first = MockWs::new();
+        first.queue_json(&auth_ok());
+        first.queue_json(&resume_done(0));
+        // Keep meaningful traffic flowing faster than the 250 ms idle
+        // reconcile interval so a swallowed wake cannot be mistaken for an
+        // idle reconcile during the observation window.
+        for index in 1..=100u64 {
+            first.queue_after(
+                Duration::from_millis(50 * index),
+                WsEvent::Text(
+                    json!({
+                        "type": "request",
+                        "v": 1,
+                        "data": {"change": "created", "pendingCount": 2},
+                    })
+                    .to_string(),
+                ),
+            );
+        }
+        first.hold_open();
+        harness.ws.push(Arc::clone(&first));
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            tokio::time::timeout(Duration::from_secs(2), entered.notified())
+                .await
+                .expect("receipt recovery did not start");
+            wake.send_modify(|value| *value = value.wrapping_add(1));
+            release.notify_one();
+            let reconcile_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+            while resumes(&first).len() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < reconcile_deadline,
+                    "wake during receipt recovery was swallowed"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+
+        assert_eq!(
+            harness.ws.connects(),
+            1,
+            "the wake reconciles on the existing socket"
+        );
+    }
+
+    #[tokio::test]
+    async fn next_event_excludes_slow_frame_processing_from_timeout() {
+        let script = MockWs::new();
+        script.queue(WsEvent::Text("first".into()));
+        script.hold_open();
+        let connector = MockWsConnector::new();
+        connector.push(Arc::clone(&script));
+        let mut connection = connector
+            .connect("ws://test".into())
+            .await
+            .expect("mock connect");
+        let (_shutdown_tx, mut shutdown) = tokio::sync::watch::channel(false);
+        let mut heartbeat = Heartbeat::with_timeout(Duration::from_millis(500));
+
+        let first = next_event(&mut *connection, &mut shutdown, &mut heartbeat).await;
+        assert!(matches!(first, Next::Event(WsEvent::Text(_))));
+
+        // Simulate apply_message/replay page handling taking longer than the
+        // frame-arrival timeout: when the next wait begins, the previous
+        // deadline is already expired. The old implementation would return
+        // Silence immediately; the fixed one re-arms a fresh 500 ms window.
+        heartbeat.deadline = tokio::time::Instant::now();
+        script.queue_after(Duration::from_millis(100), WsEvent::Text("second".into()));
+        let second = next_event(&mut *connection, &mut shutdown, &mut heartbeat).await;
+        assert!(
+            matches!(second, Next::Event(WsEvent::Text(_))),
+            "slow frame processing must not expire the next frame timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn next_event_ping_tick_does_not_extend_silence_deadline() {
+        let script = MockWs::new();
+        script.hold_open();
+        let connector = MockWsConnector::new();
+        connector.push(Arc::clone(&script));
+        let mut connection = connector
+            .connect("ws://test".into())
+            .await
+            .expect("mock connect");
+        let (_shutdown_tx, mut shutdown) = tokio::sync::watch::channel(false);
+        let mut heartbeat = Heartbeat::with_timeout(Duration::from_millis(100));
+        heartbeat.ping = tokio::time::interval(Duration::from_millis(25));
+
+        let next = tokio::time::timeout(
+            Duration::from_secs(2),
+            next_event(&mut *connection, &mut shutdown, &mut heartbeat),
+        )
+        .await
+        .expect("ping ticks must not keep a silent socket alive forever");
+        assert!(matches!(next, Next::Silence));
+        assert!(
+            sent_frames(&script)
+                .iter()
+                .any(|frame| frame["type"] == "ping"),
+            "the test must exercise at least one ping tick"
+        );
+    }
+
+    #[tokio::test]
+    async fn next_event_times_out_on_truly_silent_socket() {
+        let script = MockWs::new();
+        script.hold_open();
+        let connector = MockWsConnector::new();
+        connector.push(Arc::clone(&script));
+        let mut connection = connector
+            .connect("ws://test".into())
+            .await
+            .expect("mock connect");
+        let (_shutdown_tx, mut shutdown) = tokio::sync::watch::channel(false);
+        let mut heartbeat = Heartbeat::with_timeout(Duration::from_millis(80));
+
+        let started = tokio::time::Instant::now();
+        let next = tokio::time::timeout(
+            Duration::from_secs(2),
+            next_event(&mut *connection, &mut shutdown, &mut heartbeat),
+        )
+        .await
+        .expect("next_event should return on silence");
+        assert!(
+            matches!(next, Next::Silence),
+            "a silent socket must still hit the silence timeout"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(50),
+            "silence timeout must wait for the armed interval: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_during_connect_failure_reconnects_without_backoff() {
+        let harness = harness("wake-connect-failure", true);
+        login(&harness).await;
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        // No scripts: connect fails offline. The wake is already pending when
+        // the first connect failure returns.
+        wake.send_modify(|value| *value = value.wrapping_add(1));
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let reconnect_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while harness.ws.connects() < 2 {
+                assert!(
+                    tokio::time::Instant::now() < reconnect_deadline,
+                    "wake during connect failure never reconnected"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+
+        assert_woken_without_backoff(&harness);
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_during_token_failure_reconnects_without_backoff() {
+        let harness = harness("wake-token-failure", true);
+        login(&harness).await;
+        harness.service.discard_access_token();
+        for _ in 0..2 {
+            harness
+                .http
+                .push(500, br#"{"error":{"code":"internal"}}"#.to_vec());
+        }
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let (wake, wake_rx) = tokio::sync::watch::channel(0u64);
+        // The access token was discarded, so both attempts fail in
+        // access_token_for_ws before dialing. The wake is pending for the
+        // first failure.
+        wake.send_modify(|value| *value = value.wrapping_add(1));
+        let run = harness.service.run_websocket_with_wake(receiver, wake_rx);
+        let driver = async {
+            let retry_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                let refreshes = harness
+                    .http
+                    .requests()
+                    .iter()
+                    .filter(|request| request.url.ends_with("/v1/auth/refresh"))
+                    .count();
+                if refreshes >= 2 {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < retry_deadline,
+                    "wake during token failure never retried the session"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = shutdown.send(true);
+        };
+        tokio::join!(run, driver);
+
+        assert_woken_without_backoff(&harness);
+        assert_eq!(
+            harness.ws.connects(),
+            0,
+            "token failure happens before dialing"
+        );
     }
 
     struct HangingConnector;
