@@ -103,6 +103,7 @@ import {
 } from "./blockedSend.ts";
 import { normalizePeerAddress } from "./newChatFlow.ts";
 import { mediaFailureCopy, visibleThreadMessages } from "./outbox.ts";
+import { placeMessageMenu } from "./messageMenu.ts";
 import {
   MediaSession,
   downloadAndAck,
@@ -112,6 +113,7 @@ import {
   isMediaGone,
   isVoiceAtLimit,
   isVoiceCancelGesture,
+  mediaBubbleWidth,
   mediaErrorCode,
   viewWithLocalCopy,
   voiceElapsedMs,
@@ -525,6 +527,10 @@ export function ChatScreen({
   const [voiceSendPending, setVoiceSendPending] = useState(false);
   const voiceSendPendingRef = useRef(false);
   const [messageMenu, setMessageMenu] = useState<Message | null>(null);
+  const [messageMenuPos, setMessageMenuPos] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [attachPermissions, setAttachPermissions] = useState<{
     camera: AttachPermissionHint;
@@ -597,6 +603,8 @@ export function ChatScreen({
   const attachDialogRef = useRef<HTMLDivElement | null>(null);
   const attachMenuListRef = useRef<HTMLDivElement | null>(null);
   const attachButtonRef = useRef<HTMLButtonElement | null>(null);
+  const attachClosePointerRef = useRef(false);
+  const chooseSourceInFlightRef = useRef(false);
   const recordListenersRef = useRef<(() => void) | null>(null);
   const blockConfirmDialogRef = useRef<HTMLDivElement | null>(null);
   const blockCancelRef = useRef<HTMLButtonElement | null>(null);
@@ -1486,102 +1494,112 @@ export function ChatScreen({
       return;
     }
     setAttachMenu(false);
+    // The membership gate can await a network refresh for up to the pre-gate
+    // window; a second tap during that wait must not start a second picker
+    // (iOS stacks the sheets and the first one's delegate gets dropped).
+    if (chooseSourceInFlightRef.current) {
+      return;
+    }
+    chooseSourceInFlightRef.current = true;
     setPermissionDenied(null);
-    // The gate runs before any system picker: a refused tap opens iOS's
-    // paywall or Android's notice and never opens one. Desktop/web allow.
-    if (!(await mediaGateAllows())) {
-      return;
-    }
-    if (!onlineRef.current) {
-      return;
-    }
-    if (!mounted.current) {
-      return;
-    }
-    const session = sessionRef.current;
-    if (!session) {
-      return;
-    }
-    // A new attach starts clean: the latest non-blocked error replaces any old
-    // one, and a successful send re-derives the blocked alert afterwards.
-    setSendError("");
-    const pickImages = media?.pickImages;
-    if (source === "camera" || typeof pickImages !== "function") {
-      // Old shells and the camera keep the single-image flow.
-      void session.pick(source);
-      return;
-    }
     setPickingImages(true);
     try {
-      const result = await pickImages.call(media, "library");
-      if (!mounted.current) {
-        return;
-      }
-      if (!onlineRef.current) {
-        return;
-      }
-      const plan = planPickedImages(result);
-      if (plan.kind === "cancelled") {
-        return;
-      }
-      if (plan.kind === "all-failed") {
-        setSendError(t.media.pick.allFailed);
-        return;
-      }
-      if (plan.kind === "preview") {
-        // One image reuses this pick's result: no second picker call.
-        if (plan.failed > 0) {
-          setSendError(t.media.pick.partial(plan.total, plan.failed));
-        }
-        await session.adoptImage(plan.image);
-        return;
-      }
-      // Two or more bypass the preview and enter the queue in tap order. The
-      // entry gate already ran before the picker; this one is the send-time
-      // fallback required before any upload.
+      // The gate runs before any system picker: a refused tap opens iOS's
+      // paywall or Android's notice and never opens one. Desktop/web allow.
       if (!(await mediaGateAllows())) {
         return;
       }
       if (!onlineRef.current) {
         return;
       }
-      const caption = draft;
-      let firstFailed = false;
-      let dropped = 0;
-      clearBlockedAlertSuppression();
-      setSendError("");
-      plan.images.forEach((image, index) => {
-        const item = outboxQueue.enqueueImage({
-          to: addressRef.current,
-          path: image.path,
-          previewPath: image.previewPath,
-          ...(image.filename ? { filename: image.filename } : {}),
-          mime: image.mime,
-          width: image.width,
-          height: image.height,
-          sizeBytes: 0,
-          ...(index === 0 && caption ? { text: caption } : {}),
-        });
-        if (item.state === "failed") {
-          outboxQueue.discard(item.id);
-          dropped += 1;
-          if (index === 0) {
-            firstFailed = true;
-          }
-        }
-      });
-      setDraft(newDraftAfterEnqueue(!firstFailed, caption));
-      if (firstFailed || dropped > 0) {
-        setSendError(t.chat.attachFailed);
-      } else if (plan.failed > 0) {
-        setSendError(t.media.pick.partial(plan.total, plan.failed));
+      if (!mounted.current) {
+        return;
       }
-      stickToBottom.current = true;
-      outboxQueue.resumeProbe();
-    } catch {
-      // A command error is not a cancel: say the selection failed.
-      setSendError(t.chat.attachFailed);
+      const session = sessionRef.current;
+      if (!session) {
+        return;
+      }
+      // A new attach starts clean: the latest non-blocked error replaces any old
+      // one, and a successful send re-derives the blocked alert afterwards.
+      setSendError("");
+      const pickImages = media?.pickImages;
+      if (source === "camera" || typeof pickImages !== "function") {
+        // Old shells and the camera keep the single-image flow.
+        void session.pick(source);
+        return;
+      }
+      try {
+        const result = await pickImages.call(media, "library");
+        if (!mounted.current) {
+          return;
+        }
+        if (!onlineRef.current) {
+          return;
+        }
+        const plan = planPickedImages(result);
+        if (plan.kind === "cancelled") {
+          return;
+        }
+        if (plan.kind === "all-failed") {
+          setSendError(t.media.pick.allFailed);
+          return;
+        }
+        if (plan.kind === "preview") {
+          // One image reuses this pick's result: no second picker call.
+          if (plan.failed > 0) {
+            setSendError(t.media.pick.partial(plan.total, plan.failed));
+          }
+          await session.adoptImage(plan.image);
+          return;
+        }
+        // Two or more bypass the preview and enter the queue in tap order. The
+        // entry gate already ran before the picker; this one is the send-time
+        // fallback required before any upload.
+        if (!(await mediaGateAllows())) {
+          return;
+        }
+        if (!onlineRef.current) {
+          return;
+        }
+        const caption = draft;
+        let firstFailed = false;
+        let dropped = 0;
+        clearBlockedAlertSuppression();
+        setSendError("");
+        plan.images.forEach((image, index) => {
+          const item = outboxQueue.enqueueImage({
+            to: addressRef.current,
+            path: image.path,
+            previewPath: image.previewPath,
+            ...(image.filename ? { filename: image.filename } : {}),
+            mime: image.mime,
+            width: image.width,
+            height: image.height,
+            sizeBytes: 0,
+            ...(index === 0 && caption ? { text: caption } : {}),
+          });
+          if (item.state === "failed") {
+            outboxQueue.discard(item.id);
+            dropped += 1;
+            if (index === 0) {
+              firstFailed = true;
+            }
+          }
+        });
+        setDraft(newDraftAfterEnqueue(!firstFailed, caption));
+        if (firstFailed || dropped > 0) {
+          setSendError(t.chat.attachFailed);
+        } else if (plan.failed > 0) {
+          setSendError(t.media.pick.partial(plan.total, plan.failed));
+        }
+        stickToBottom.current = true;
+        outboxQueue.resumeProbe();
+      } catch {
+        // A command error is not a cancel: say the selection failed.
+        setSendError(t.chat.attachFailed);
+      }
     } finally {
+      chooseSourceInFlightRef.current = false;
       if (mounted.current) {
         setPickingImages(false);
       }
@@ -1720,14 +1738,34 @@ export function ChatScreen({
     cancelPress();
     openedMenuAt.current = Date.now();
     const active = document.activeElement;
-    messageReturnRef.current =
-      trigger ?? (active instanceof HTMLElement ? active : null);
+    const anchor = trigger ?? (active instanceof HTMLElement ? active : null);
+    messageReturnRef.current = anchor;
     setCopyError("");
+    const rect = anchor?.getBoundingClientRect() ?? null;
+    const viewport =
+      typeof window === "undefined"
+        ? { width: 393, height: 852 }
+        : { width: window.innerWidth, height: window.innerHeight };
+    setMessageMenuPos(
+      placeMessageMenu(
+        rect
+          ? {
+              top: rect.top,
+              bottom: rect.bottom,
+              left: rect.left,
+              width: rect.width,
+              height: rect.height,
+            }
+          : null,
+        viewport,
+      ),
+    );
     setMessageMenu(message);
   }
 
   function closeMessageMenu() {
     setMessageMenu(null);
+    setMessageMenuPos(null);
     setCopyError("");
     messageReturnRef.current?.focus();
   }
@@ -2082,7 +2120,12 @@ export function ChatScreen({
 
   function closeAttachMenu() {
     setAttachMenu(false);
-    attachButtonRef.current?.focus();
+    // A touch close must not hand focus to the trigger: iOS WKWebView can
+    // swallow the next tap on a button focused while the sheet was closing.
+    if (!attachClosePointerRef.current) {
+      attachButtonRef.current?.focus();
+    }
+    attachClosePointerRef.current = false;
   }
 
   /** Empty input deletes the local note row; the response is authoritative. */
@@ -4724,6 +4767,9 @@ export function ChatScreen({
                   className="ghost"
                   type="button"
                   aria-label={t.report.close}
+                  onPointerDown={() => {
+                    attachClosePointerRef.current = true;
+                  }}
                   onClick={closeAttachMenu}
                 >
                   {t.close}
@@ -5166,33 +5212,34 @@ export function ChatScreen({
       ) : null}
       {messageMenu ? (
         <div
-          ref={messageDialogRef}
-          className="sheet-wrap show"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="message-menu-title"
+          className="msg-menu-layer"
+          role="presentation"
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) {
+              closeMessageMenu();
+            }
+          }}
         >
-          <div className="sheet sheet-dock">
-            <div className="sheet-handle" aria-hidden="true" />
-            <div className="sheet-head">
-              <h2 id="message-menu-title">{t.report.messageMenuTitle}</h2>
-              <button
-                className="ghost"
-                type="button"
-                aria-label={t.report.close}
-                onClick={closeMessageMenu}
-              >
-                {t.close}
-              </button>
-            </div>
+          <div
+            ref={messageDialogRef}
+            className="msg-menu"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.report.messageMenuTitle}
+            style={
+              messageMenuPos
+                ? { top: messageMenuPos.top, left: messageMenuPos.left }
+                : undefined
+            }
+          >
             <div
               ref={messageMenuListRef}
-              className="dock-group-card"
+              className="msg-menu-list"
               role="menu"
-              aria-labelledby="message-menu-title"
+              aria-label={t.report.messageMenuTitle}
             >
               <button
-                className="dock-row"
+                className="msg-menu-item"
                 type="button"
                 role="menuitem"
                 disabled={!messageMenuCopyText.trim()}
@@ -5201,9 +5248,8 @@ export function ChatScreen({
                 }
                 onClick={() => void copyMessage(messageMenu)}
               >
-                <span className="grow">
-                  <span className="label">{t.report.copy}</span>
-                </span>
+                <CopyIcon />
+                <span className="label">{t.report.copy}</span>
               </button>
             </div>
             {copyError ? (
@@ -5715,12 +5761,12 @@ function IncomingImage({
             state.width && state.height
               ? `${state.width} / ${state.height}`
               : undefined,
-          // Same cap as the sender's copy: natural size for small shots,
-          // 68vw/260px for large ones, 320px height crop for long portraits.
-          width:
-            state.width && state.width > 0
-              ? `min(${state.width}px, 68vw, 260px)`
-              : undefined,
+          // Fit inside the shared 150 x 200 bubble box: small shots keep their
+          // natural width, larger ones shrink without cropping.
+          width: (() => {
+            const bubbleWidth = mediaBubbleWidth(state.width, state.height);
+            return bubbleWidth !== undefined ? `${bubbleWidth}px` : undefined;
+          })(),
         }}
         onError={() => onLoadError?.()}
         onClick={() => onOpen(state.url)}

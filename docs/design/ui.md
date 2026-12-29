@@ -933,7 +933,7 @@
 - 开关即时生效，不设 Save 按钮；需要确认的只有删除账号、拉黑等不可逆操作；需要密码的确认统一走弹层。
 - 条件项（Restore/购买、Self-destruct、系统权限行内容）按平台/构建/状态显示或隐藏，但同一状态下不重复出现；未实现的能力不占位。
 - 危险操作放在组末或账号卡末，不用独立“红区”；账号页 DANGER ZONE 为组末分组，组内仅删除账号保持 danger 红，导出恢复短语与退出登录保持中性。
-- **设置行视觉（2026-12-28）**：分组卡片 `1px solid var(--line)`、14px 圆角、`--surface` 底、`margin-bottom: 18px`；行 `padding: 16px`、`gap: 6px`、行间 `1px solid var(--line)`；主标签 **17px/500** `--text`，右侧值 15px `#767A82`（最长 150px 单行省略），可进入行右侧 `--accent-ink` chevron 20px；危险行标签与 chevron 用 `--danger`、值仍 muted。完整视觉口径见 [ui-style-guide.md](ui-style-guide.md) §6.5。
+- **设置行视觉（2026-12-28）**：分组卡片 `1px solid var(--line)`、14px 圆角、`--surface` 底、`margin-bottom: 18px`；行 `padding: 16px`、`gap: 6px`、行间 `1px solid var(--line)`；主标签 **17px/500** `--text`，右侧值 15px `#767A82`（最长 150px 单行省略），可进入行右侧 `--accent-ink` chevron 20px；危险行标签与 chevron 用 `--danger`、值仍 muted；会员行 `.membership-row` 加高到 `min-height: 72px` 并在左侧显示 28×28px VIP 徽章（`--warn-dim` 底 + `--warn-ink` 皇冠图标）。完整视觉口径见 [ui-style-guide.md](ui-style-guide.md) §6.5。
 
 **Change password 状态（三级整页 / `vault_change_password`）：**
 
@@ -1294,12 +1294,14 @@
 
 #### 13.1.1 iPhone Duo 验收备查：首启 Back 期望样式、最新 UI 修改点与旧包记录（2026-12-16）
 
-**首启 Back 期望样式（0.3.10 验收基线）**
+**首启 Back 期望样式（2026-12-29 用户变更；覆盖 0.3.10 底部 ghost 基线）**
 
-- **位置与形态**：首启没有顶部 app bar，也不显示左上角返回箭头；Back 是动作区里主按钮（`Continue` / `Start`）下方的**纯文字 ghost 按钮**（无边框、无底色、居中、muted 小字 12px、触控高度 ≥44px），主按钮与 Back 之间留 8px 间距。
-- **出现步骤**：步骤 1（条款 + Create/Import）**无 Back**（无上一步）；步骤 2（导入 / 助记词 / 确认）、步骤 3（本地密码）、步骤 4（Done）均有 Back。助记词页 Copy 为次按钮、`I wrote it down` 为主按钮、Back 在主按钮下方；导入页 `Continue` 为主按钮、Back 在下方。
-- **行为**：Back 与系统返回等价，逐级回退且保留该步骤应有内容；助记词校验通过后回到查看助记词需再次确认，不提供跳过；**Done 页 Back 返回本地密码页并保留两个密码字段**，若用户修正密码后再次 Continue，经 `vault_change_password` 以已提交密码为旧密码、新输入为新密码应用，失败留在密码页提示（2026-12-16 用户确认）。密码步骤离开时清空未提交输入。
-- **文案与禁用**：英文 `Back`，简体中文「返回」；导入/提交进行中（busy/validating）Back 置灰禁用。
+- **位置与形态**：首启顶部为一行导航（`.ob-top`）：左侧是返回图标按钮、右侧是步骤号（`2 / 4` 等）；进度条（`.ob-bar`，1px 高）位于导航行正下方；品牌标识（K 图标 + Keel，`.ob-brand`）在进度条下方。返回按钮为图标按钮：32×32 视觉、无边框透明底、24px `BackIcon` 箭头、`aria-label` = `Back` /「返回」，命中区 iOS/桌面 44px、Android 48dp。底部动作区（`.ob-actions`）不再放 Back 文字按钮，只保留主/次操作（`Continue` / `Start` / `Copy` / `I wrote it down`），且无顶部分隔线。
+- **出现步骤**：步骤 1（条款 + Create/Import）**无返回按钮**（无上一步）；步骤 2（导入 / 助记词 / 确认）、步骤 3（本地密码）、步骤 4（Done）头部左侧均有返回图标按钮。助记词页 Copy 为次按钮、`I wrote it down` 为主按钮。
+- **行为**：返回按钮与系统返回等价，逐级回退且保留该步骤应有内容；助记词校验通过后回到查看助记词需再次确认，不提供跳过；**Done 页返回本地密码页并保留两个密码字段**，若用户修正密码后再次 Continue，经 `vault_change_password` 以已提交密码为旧密码、新输入为新密码应用，失败留在密码页提示（2026-12-16 用户确认）。密码步骤离开时清空未提交输入。
+- **文案与禁用**：无障碍标签英文 `Back`，简体中文「返回」；导入/提交进行中（busy/validating/finishing）返回按钮置灰禁用。
+
+> 历史留档（0.3.10 验收基线，已被 2026-12-29 变更覆盖）：首启没有顶部 app bar，也不显示左上角返回箭头；Back 是动作区里主按钮下方的纯文字 ghost 按钮（无边框、无底色、居中、muted 小字 12px、触控高度 ≥44px），主按钮与 Back 之间留 8px 间距。
 
 **0.3.10 最新 UI 修改点（iPhone Duo 复验对照）**
 

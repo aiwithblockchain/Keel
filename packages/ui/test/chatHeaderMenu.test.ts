@@ -149,13 +149,13 @@ test("chat dialogs take their accessible name from the heading once", () => {
   const message = chat.slice(messageStart, messageEnd);
   assert.match(
     message,
-    /role="dialog"[\s\S]{0,120}aria-labelledby="message-menu-title"/,
+    /role="dialog"[\s\S]{0,120}aria-label=\{t\.report\.messageMenuTitle\}/,
   );
-  assert.doesNotMatch(message, /aria-label=\{t\.report\.messageMenuTitle\}/);
-  assert.match(
-    message,
-    /<h2 id="message-menu-title">\{t\.report\.messageMenuTitle\}<\/h2>/,
-  );
+  // The compact floating copy menu has no sheet heading, timestamp or title.
+  assert.doesNotMatch(message, /message-menu-title/);
+  assert.doesNotMatch(message, /msg-menu-time/);
+  assert.doesNotMatch(message, /<h2/);
+  assert.doesNotMatch(message, /className="sheet sheet-dock"/);
   // The message menu offers only Copy; Report lives in the header menu and
   // on message request cards.
   assert.match(message, /\{t\.report\.copy\}/);

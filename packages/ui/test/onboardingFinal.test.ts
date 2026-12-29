@@ -119,15 +119,17 @@ test("Return and Done Back are blocked while Start is in flight", () => {
     onboarding,
     /\}, \[platform, gateOpen, doc, step, busy, enterBusy, validating, finishing\]\);/,
   );
-  const doneActions = between(
+  const headerBack = between(
     onboarding,
-    '{step === 4 ? (\n        <div className="ob-actions">',
-    "\n      ) : null}",
+    '<div className="ob-top">',
+    '<div className="ob-brand">',
   );
-  assert.match(doneActions, /disabled=\{finishing\}/);
+  assert.match(headerBack, /className="icon-btn ob-back"/);
+  assert.match(headerBack, /disabled=\{busy \|\| validating \|\| finishing\}/);
+  assert.match(headerBack, /aria-disabled=\{finishing \? true : undefined\}/);
   assert.match(
-    doneActions,
-    /if \(!finishing && !finishingRef\.current\) \{\s*goBack\(\);\s*\}/,
+    headerBack,
+    /onClick=\{\(\) => \{\s*if \(!finishing && !finishingRef\.current\) \{\s*goBack\(\);\s*\}\s*\}\}/,
   );
 });
 
@@ -253,16 +255,7 @@ test("Done keeps Back to the password step with both fields intact", () => {
     '{step === 4 ? (\n        <div className="ob-actions">',
     "\n      ) : null}",
   );
-  assert.match(
-    doneActions,
-    /className=\{`ghost\$\{finishing \? " disabled" : ""\}`\}/,
-  );
-  assert.match(doneActions, /disabled=\{finishing\}/);
-  assert.match(doneActions, /aria-disabled=\{finishing \? true : undefined\}/);
-  assert.match(
-    doneActions,
-    /if \(!finishing && !finishingRef\.current\) \{\s*goBack\(\);\s*\}/,
-  );
+  assert.doesNotMatch(doneActions, /\{t\.back\}|ghost/);
   // Continuing from the password step after Done's Back must not commit again:
   // unchanged returns at once; a new password goes through vaultChangePassword.
   const submit = between(
@@ -501,21 +494,18 @@ test("mnemonic confirmation Back returns to the words without retiring the previ
   assert.equal(cancelsPreviewOnBack(2, "create", true), false);
   assert.equal(cancelsPreviewOnBack(2, "import", false), false);
 
-  // System back and every footer Back control share goBack.
+  // System back and the header back button share goBack.
   assert.match(
     onboarding,
     /if \(step === 2 \|\| step === 3 \|\| step === 4\) \{\s*goBack\(\);\s*return true;\s*\}/,
   );
-  assert.equal((onboarding.match(/onClick=\{goBack\}/g) ?? []).length, 4);
-  const doneActions = between(
+  const headerBack = between(
     onboarding,
-    '{step === 4 ? (\n        <div className="ob-actions">',
-    "\n      ) : null}",
+    '<div className="ob-top">',
+    '<div className="ob-brand">',
   );
-  assert.match(
-    doneActions,
-    /if \(!finishing && !finishingRef\.current\) \{\s*goBack\(\);\s*\}/,
-  );
+  assert.match(headerBack, /goBack\(\);/);
+  assert.equal((onboarding.match(/onClick=\{goBack\}/g) ?? []).length, 0);
 });
 
 test("leaving the import branch clears the text; step-3 Back keeps it", () => {
@@ -659,11 +649,44 @@ test("Onboarding performs no network checks or permission prompts during creatio
   assert.ok(!existsSync(new URL("../src/onboardingNetworkPrompt.ts", import.meta.url)));
 });
 
-test("onboarding Back buttons sit in the footer action bar as 44px ghost controls", () => {
+test("onboarding Back is a header-left icon button; footers carry only primary actions", () => {
   // Steps 2 (import / mnemonic / confirm), 3 and 4 each have one footer bar;
   // step 1 has none (no previous step).
   assert.equal((onboarding.match(/className="ob-actions"/g) ?? []).length, 5);
-  assert.equal((onboarding.match(/\{t\.back\}/g) ?? []).length, 5);
+  // The single Back label lives on the header icon button shown after step 1.
+  assert.equal((onboarding.match(/\{t\.back\}/g) ?? []).length, 1);
+  const header = between(
+    onboarding,
+    '<div className="ob-top">',
+    '<div className="ob-brand">',
+  );
+  assert.match(header, /\{step > 1 \? \(/);
+  assert.match(header, /className="icon-btn ob-back"/);
+  assert.match(header, /aria-label=\{t\.back\}/);
+  assert.match(header, /<BackIcon \/>/);
+  assert.match(
+    onboarding,
+    /import \{ BackIcon \} from "\.\/NavIcons\.tsx";/,
+  );
+  // Progress bar sits directly below the nav row; the brand row comes after.
+  const stepAt = onboarding.indexOf(
+    '<span className="ob-step">{t.stepOf(step, 4)}</span>',
+  );
+  const barAt = onboarding.indexOf('<div className="ob-bar">');
+  const brandAt = onboarding.indexOf('<div className="ob-brand">');
+  assert.ok(
+    stepAt > 0 && barAt > stepAt && brandAt > barAt,
+    "progress bar sits between nav row and brand",
+  );
+  assert.match(
+    onboarding.slice(barAt, brandAt),
+    /<div className="progress">/,
+  );
+  assert.match(
+    onboarding.slice(brandAt, brandAt + 200),
+    /<span className="brand-mark">K<\/span>\s*<strong>\{t\.brand\}<\/strong>/,
+  );
+  assert.doesNotMatch(onboarding, /className=\{`ghost/);
   // The footer sits outside the scrolling content, one action area per step.
   const contentEnd = onboarding.indexOf("      {step === 2 && mode === \"import\" ? (\n        <div className=\"ob-actions\">");
   assert.ok(contentEnd > onboarding.indexOf("className={contentClass}"));
@@ -689,9 +712,24 @@ test("onboarding Back buttons sit in the footer action bar as 44px ghost control
   const actions = css.match(/\.ob-actions \{[^}]*\}/)?.[0] ?? "";
   assert.match(actions, /flex-direction: column;/);
   assert.match(actions, /gap: 8px;/);
-  assert.match(actions, /border-top: 1px solid var\(--line\);/);
-  const ghost = css.match(/\.ob-actions \.ghost \{[^}]*\}/)?.[0] ?? "";
-  assert.match(ghost, /width: 100%;/);
-  assert.match(ghost, /min-height: 44px;/);
-  assert.match(ghost, /padding: 12px 16px;/);
+  assert.doesNotMatch(actions, /border-top:/);
+  assert.doesNotMatch(css, /\.ob-actions \.ghost/);
+  const headerBack = css.match(/\.ob-top \.icon-btn \{[^}]*\}/)?.[0] ?? "";
+  assert.match(headerBack, /border: 0;/);
+  assert.match(headerBack, /background: transparent;/);
+  const headerSvg =
+    css.match(/\.ob-top \.icon-btn svg \{[^}]*\}/)?.[0] ?? "";
+  assert.match(headerSvg, /width: 24px;/);
+  assert.match(headerSvg, /height: 24px;/);
+  const top = css.match(/\.ob-top \{[^}]*\}/)?.[0] ?? "";
+  assert.match(top, /min-height: 32px;/);
+  const step = css.match(/\.ob-step \{[^}]*\}/)?.[0] ?? "";
+  assert.match(step, /margin-left: auto;/);
+  const brand = css.match(/\.ob-brand \{[^}]*\}/)?.[0] ?? "";
+  assert.match(brand, /margin-bottom: 12px;/);
+  assert.doesNotMatch(brand, /flex: 1;/);
+  const bar = css.match(/\.ob-bar \{[^}]*\}/)?.[0] ?? "";
+  assert.match(bar, /margin-bottom: 46px;/);
+  const progress = css.match(/\.progress \{[^}]*\}/)?.[0] ?? "";
+  assert.match(progress, /height: 1px;/);
 });

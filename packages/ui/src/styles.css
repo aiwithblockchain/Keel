@@ -24,6 +24,8 @@
   --bar-bg: #0b1220;
   --tabbar-glass-bg: rgba(19, 29, 44, 0.86);
   --tabbar-glass-border: rgba(233, 244, 242, 0.18);
+  --menu-glass-bg: rgba(24, 34, 48, 0.86);
+  --menu-glass-border: rgba(233, 244, 242, 0.16);
   --tabbar-selected-bg: rgba(233, 244, 242, 0.16);
   --surface: rgba(233, 244, 242, 0.055);
   --surface-2: rgba(233, 244, 242, 0.095);
@@ -42,6 +44,8 @@
   --accent-dim: rgba(94, 234, 212, 0.14);
   --msg-them-bg: var(--surface-2);
   --msg-me-bg: #54EFD1;
+  --confirm-option-bg: var(--surface);
+  --confirm-option-selected-bg: #54EFD1;
   --envelope-bg: rgba(233, 244, 242, 0.08);
   --envelope-bg-pressed: rgba(233, 244, 242, 0.13);
   --envelope-border: rgba(94, 234, 212, 0.34);
@@ -131,6 +135,8 @@
   --bar-bg: #FFFFFF;
   --tabbar-glass-bg: rgba(233, 241, 239, 0.92);
   --tabbar-glass-border: rgba(11, 18, 32, 0.12);
+  --menu-glass-bg: rgba(244, 248, 251, 0.86);
+  --menu-glass-border: rgba(11, 18, 32, 0.08);
   --tabbar-selected-bg: rgba(11, 18, 32, 0.08);
   --surface: #FFFFFF;
   --surface-2: #E9F1EF;
@@ -150,6 +156,8 @@
   --accent-dim: #E3F3F0;
   --msg-them-bg: #EDEEEF;
   --msg-me-bg: #54EFD1;
+  --confirm-option-bg: #F5F5F6;
+  --confirm-option-selected-bg: #54EFD1;
   --envelope-bg: #EAF4F1;
   --envelope-bg-pressed: #E0EEEA;
   --envelope-border: rgba(11, 110, 102, 0.36);
@@ -206,6 +214,8 @@
     --bar-bg: #FFFFFF;
     --tabbar-glass-bg: rgba(233, 241, 239, 0.92);
     --tabbar-glass-border: rgba(11, 18, 32, 0.12);
+    --menu-glass-bg: rgba(244, 248, 251, 0.86);
+    --menu-glass-border: rgba(11, 18, 32, 0.08);
     --tabbar-selected-bg: rgba(11, 18, 32, 0.08);
     --surface: #FFFFFF;
     --surface-2: #E9F1EF;
@@ -225,6 +235,8 @@
     --accent-dim: #E3F3F0;
     --msg-them-bg: #EDEEEF;
     --msg-me-bg: #54EFD1;
+    --confirm-option-bg: #F5F5F6;
+    --confirm-option-selected-bg: #54EFD1;
     --envelope-bg: #EAF4F1;
     --envelope-bg-pressed: #E0EEEA;
     --envelope-border: rgba(11, 110, 102, 0.36);
@@ -685,15 +697,28 @@ html.keel-keyboard-open .content.new-chat {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 32px;
   margin-bottom: 10px;
+}
+
+.ob-top .icon-btn {
+  border: 0;
+  background: transparent;
+  font-size: 22px;
+}
+
+.ob-top .icon-btn svg {
+  width: 24px;
+  height: 24px;
+  display: block;
 }
 
 .ob-brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 1;
   min-width: 0;
+  margin-bottom: 12px;
 }
 
 .ob-brand strong {
@@ -702,11 +727,11 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .ob-bar {
-  margin-bottom: 20px;
+  margin-bottom: 46px;
 }
 
 .progress {
-  height: 3px;
+  height: 1px;
   background: var(--line);
   border-radius: 999px;
   overflow: hidden;
@@ -719,6 +744,7 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .ob-step {
+  margin-left: auto;
   font-size: 12px;
   color: var(--text-muted);
 }
@@ -728,8 +754,7 @@ html.keel-keyboard-open .content.new-chat {
   flex-direction: column;
 }
 
-/* Onboarding footer action area: primary action above the Back ghost button
-   (design: prototype .ob-actions). */
+/* Onboarding footer action area (design: prototype .ob-actions). */
 .ob-actions {
   display: flex;
   flex-direction: column;
@@ -737,13 +762,6 @@ html.keel-keyboard-open .content.new-chat {
   flex: 0 0 auto;
   padding: 10px 16px;
   background: var(--bg);
-  border-top: 1px solid var(--line);
-}
-
-.ob-actions .ghost {
-  width: 100%;
-  min-height: 44px;
-  padding: 12px 16px;
 }
 
 .ob-spacer {
@@ -918,42 +936,59 @@ html.keel-keyboard-open .content.new-chat {
 }
 
 .word {
-  border: 1px solid var(--line);
-  border-radius: 9px;
+  display: grid;
+  grid-auto-flow: column;
+  align-items: baseline;
+  align-content: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 42px;
+  border: 0;
+  border-radius: 12px;
   padding: 8px 6px;
-  font-size: 13px;
+  font-size: 15px;
   text-align: center;
-  background: var(--surface);
+  background: var(--confirm-option-bg);
+  overflow-wrap: anywhere;
 }
 
 .word b {
+  flex: 0 0 auto;
   color: var(--text-faint);
+  font-size: 11px;
   font-weight: 600;
-  margin-right: 3px;
 }
 
 .confirm-block {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .confirm-block .tiny {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .confirm-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin: 8px 0 14px;
+  gap: 12px;
+  margin: 8px 0 16px;
 }
 
 .confirm-row .word {
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--confirm-option-bg);
+  font-size: 15px;
 }
 
 .confirm-row .word.selected {
-  border-color: var(--accent-ink);
-  background: var(--accent-dim);
+  background: var(--confirm-option-selected-bg);
+  color: var(--on-accent);
 }
 
 .consent {
@@ -1643,6 +1678,36 @@ html.keel-keyboard-open .lock-top {
 
 .settings-row:last-child {
   border-bottom: 0;
+}
+
+/* Membership entry: taller feature row with the VIP mark on the left. */
+.settings-row.membership-row {
+  min-height: 72px;
+}
+
+.settings-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vip-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--warn-dim);
+  color: var(--warn-ink);
+}
+
+.vip-icon svg {
+  width: 18px;
+  height: 18px;
+  display: block;
 }
 
 /* Auto-lock chooser: each row is an option; the frame groups them. */
@@ -3682,6 +3747,14 @@ button.perm-row:focus-visible {
   color: var(--on-accent);
 }
 
+/* Sent image-only bubbles sit directly on the thread background: no bubble
+   fill or padding around the photo (captions keep the bubble for contrast).
+   `.msg-media` can sit behind the VisibleMedia wrapper, so match descendants. */
+.msg.me:has(.msg-media):not(:has(> .msg-caption)) {
+  padding: 0;
+  background: transparent;
+}
+
 .msg.me .msg-voice-play,
 .msg.me .msg-voice-time,
 .msg.me .voice-route {
@@ -3849,6 +3922,76 @@ button.perm-row:focus-visible {
   color: var(--accent-ink);
 }
 
+/* Message long-press menu: a compact floating frosted card anchored close to
+   the pressed bubble, holding only the Copy action. */
+.msg-menu-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: transparent;
+}
+
+.msg-menu {
+  position: fixed;
+  width: 104px;
+  max-width: calc(100vw - 24px);
+  padding: 0;
+  border: 1px solid var(--menu-glass-border);
+  border-radius: 22px;
+  background: var(--menu-glass-bg);
+  -webkit-backdrop-filter: blur(28px) saturate(1.8);
+  backdrop-filter: blur(28px) saturate(1.8);
+  box-shadow:
+    0 14px 34px var(--shadow),
+    0 2px 8px var(--shadow);
+}
+
+.msg-menu-list {
+  display: flex;
+  min-width: 0;
+}
+
+.msg-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 22px;
+  background: none;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.msg-menu-item svg {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+}
+
+.msg-menu-item:active:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.msg-menu-item:disabled {
+  opacity: 0.4;
+}
+
+.msg-menu-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.msg-menu .report-error {
+  margin: 0;
+  padding: 6px 14px 8px;
+}
+
 .composer {
   flex: 0 0 auto;
   display: flex;
@@ -3940,6 +4083,7 @@ html.keel-keyboard-open .composer {
 .composer-plus {
   margin-bottom: 3px;
   border-width: 2px;
+  border-color: var(--text);
   color: var(--text);
 }
 
@@ -4238,17 +4382,16 @@ html.keel-keyboard-open .composer {
 /* Local image and voice bubbles (batch 1b placeholder send). */
 .msg-media {
   position: relative;
-  /* Image bubbles: up to 68% of the screen, capped at 260px. A percentage
-     here would be relative to the shrink-to-fit bubble and circular, so the
-     viewport unit is what makes the 68% limit definite. */
-  max-width: min(68vw, 260px);
+  /* Image bubbles fit inside a 150 x 200 box (natural width when smaller);
+     the inline width shrinks by aspect ratio so tall shots keep their shape. */
+  max-width: 150px;
 }
 
 .msg-media-pending {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  width: 220px;
+  width: 150px;
   /* The download placeholder keeps its own fixed width at every viewport. */
   max-width: none;
   padding: 0;
@@ -4269,12 +4412,14 @@ html.keel-keyboard-open .composer {
 .media-bubble-image {
   display: block;
   width: 100%;
-  /* Height cap for very tall shots. The combo of an explicit width, a capped
-     height and object-fit keeps the ratio for normal images while a long
-     portrait shot center-crops into the capped box (tap opens the full image),
-     so one bubble can never take most of the thread. */
-  max-height: 320px;
-  object-fit: cover;
+  /* The sender's copy sets an inline width; a failed bubble shares its line
+     with the retry button, so the bubble can be narrower than that cap. The
+     image must shrink with it instead of pushing the thread sideways. */
+  max-width: 100%;
+  /* Height cap matching MEDIA_BUBBLE_MAX_HEIGHT; object-fit keeps the whole
+     image visible (no crop) if a stored dimension is missing. */
+  max-height: 200px;
+  object-fit: contain;
   border-radius: 12px;
   background: var(--surface-2);
   cursor: zoom-in;
@@ -5447,8 +5592,8 @@ button.msg-voice-play:disabled {
 }
 
 .outbox-bubble .msg-media-skeleton {
-  width: 220px;
-  max-width: min(68vw, 260px);
+  width: 150px;
+  max-width: 150px;
 }
 
 /* Demo package markers: build-flag-only surfaces (never in production). */
@@ -6378,6 +6523,12 @@ html.keel-platform-android .contact-page .contact-note-actions > button {
   }
 }
 
+@media (max-width: 359px) {
+  .word-grid .word {
+    font-size: 14.5px;
+  }
+}
+
 /* E3 scan overlay. The camera preview is a native view under this WebView, so
    the layer itself never paints a background: only the rim mask, frame, hint
    and controls draw. It stays dark on every theme and sits below the lock
@@ -7081,6 +7232,10 @@ html.keel-platform-android .req-actions button {
 
 html.keel-platform-android .primary,
 html.keel-platform-android .secondary {
+  min-height: 48px;
+}
+
+html.keel-platform-android .confirm-row .word {
   min-height: 48px;
 }
 

@@ -211,6 +211,28 @@ export interface MediaSendContext {
 export const VOICE_MIN_MS = 1_000;
 export const VOICE_MAX_MS = 60_000;
 
+/** Sent image bubbles fit inside this box, preserving their aspect ratio. */
+export const MEDIA_BUBBLE_MAX_WIDTH = 150;
+export const MEDIA_BUBBLE_MAX_HEIGHT = 200;
+
+/**
+ * Display width for an image bubble: the natural width capped so the image
+ * also fits the height bound without cropping. Undefined while dimensions are
+ * unknown (the bubble falls back to the CSS cap).
+ */
+export function mediaBubbleWidth(
+  naturalWidth: number | undefined,
+  naturalHeight: number | undefined,
+): number | undefined {
+  const w = naturalWidth ?? 0;
+  const h = naturalHeight ?? 0;
+  if (w <= 0) {
+    return undefined;
+  }
+  const byHeight = h > 0 ? (MEDIA_BUBBLE_MAX_HEIGHT * w) / h : Infinity;
+  return Math.min(w, MEDIA_BUBBLE_MAX_WIDTH, byHeight);
+}
+
 /**
  * Device-side contention reported by a shell (camera or recorder already in
  * use). It is neither a permission problem nor a defect: the UI says "try

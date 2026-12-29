@@ -691,9 +691,16 @@ export async function acceptOnboardingConsent(conn) {
   return false;
 }
 
-/** Click a visible primary/ghost button in onboarding's .ob-actions row. */
+/** Click an onboarding header Back icon or a primary button in .ob-actions. */
 export async function clickOnboardingAction(conn, kind) {
   return conn.evaluate(`(() => {
+    if (${JSON.stringify(kind)} === "back") {
+      const back = document.querySelector(".ob-top .icon-btn");
+      if (!back) return { ok: false, reason: "back button missing" };
+      if (back.disabled) return { ok: false, reason: "button disabled" };
+      back.click();
+      return { ok: true, text: back.getAttribute("aria-label") || "" };
+    }
     const visible = (el) => {
       const r = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
@@ -701,9 +708,7 @@ export async function clickOnboardingAction(conn, kind) {
     };
     const buttons = [...document.querySelectorAll(".ob-actions button")].filter(visible);
     const button = buttons.find((b) =>
-      ${JSON.stringify(kind)} === "primary"
-        ? /\\bprimary\\b/.test(String(b.className))
-        : /\\bghost\\b/.test(String(b.className)),
+      /\\bprimary\\b/.test(String(b.className)),
     );
     if (!button) return { ok: false, reason: "button missing" };
     if (button.disabled) return { ok: false, reason: "button disabled" };

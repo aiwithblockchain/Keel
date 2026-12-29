@@ -247,6 +247,7 @@ test("composer uses the Quiet Dock pill with left plus, embedded mic and 44px se
   assert.match(cssRule(".composer-plus"), /width: 36px/);
   assert.match(cssRule(".composer-plus"), /height: 36px/);
   assert.match(cssRule(".composer-plus"), /border-width: 2px/);
+  assert.match(cssRule(".composer-plus"), /border-color: var\(--text\)/);
   assert.match(chat, /<PlusIcon \/>/);
   assert.match(chat, /function PlusIcon\(\)[\s\S]*?strokeLinecap="round"/);
   assert.ok(!chat.includes('className="icon-glyph"'));
@@ -351,6 +352,11 @@ test("Attach photo sheet replaces the old popover and keeps permission/membershi
   assert.match(attach, /chooseSource\("library"\)/);
   assert.match(attach, /chooseSource\("camera"\)/);
   assert.match(attach, /onClick=\{closeAttachMenu\}/);
+  assert.match(attach, /onPointerDown=\{\(\) => \{\s*attachClosePointerRef\.current = true;/);
+  assert.match(
+    chat,
+    /function closeAttachMenu\(\) \{\s*setAttachMenu\(false\);[\s\S]*?if \(!attachClosePointerRef\.current\) \{\s*attachButtonRef\.current\?\.focus\(\);\s*\}\s*attachClosePointerRef\.current = false;\s*\}/,
+  );
   assert.match(
     chat,
     /\$\{t\.settings\.permissionDenied\} — \$\{t\.settings\.permissionOpenSettings\}/,
@@ -485,12 +491,17 @@ test("dev client persists messageExpirySecs for preview and tests", async () => 
   assert.equal((await core.settingsGet()).messageExpirySecs, null);
 });
 
-test("message menu is a Quiet Dock sheet with Copy disabled when empty and no Report item", () => {
+test("message menu is a floating context card with Copy disabled when empty and no Report item", () => {
   const menu = slice(chat, "{messageMenu ? (", "{headerMenu ? (");
-  assert.match(menu, /aria-labelledby="message-menu-title"/);
-  assert.match(menu, /className="sheet sheet-dock"/);
-  assert.match(menu, /className="dock-group-card"/);
+  assert.match(menu, /aria-label=\{t\.report\.messageMenuTitle\}/);
+  // Compact floating frosted card anchored to the bubble, not a bottom sheet.
+  assert.match(menu, /className="msg-menu"/);
+  assert.doesNotMatch(menu, /className="sheet sheet-dock"/);
+  assert.doesNotMatch(menu, /msg-menu-time/);
+  assert.doesNotMatch(menu, /formatMessageMenuTime/);
   assert.match(menu, /ref=\{messageMenuListRef\}/);
+  assert.match(menu, /className="msg-menu-item"/);
+  assert.match(menu, /<CopyIcon \/>/);
   assert.match(menu, /disabled=\{!messageMenuCopyText\.trim\(\)\}/);
   assert.match(
     menu,

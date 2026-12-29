@@ -853,6 +853,24 @@ test("Settings rows keep roomy height and card spacing", () => {
   assert.match(styles, /\.account-page \{[^}]*gap: 18px;/);
 });
 
+test("the membership row is taller and carries a left VIP icon", () => {
+  assert.match(
+    styles,
+    /\.settings-row\.membership-row \{[^}]*min-height: 72px;/,
+  );
+  assert.match(styles, /\.vip-icon \{[^}]*width: 28px;[^}]*height: 28px;/);
+  assert.match(settings, /const isMembership = entry\.value === "membership";/);
+  assert.match(
+    settings,
+    /isMembership \? " membership-row" : ""/,
+  );
+  assert.match(
+    settings,
+    /className="vip-icon" aria-hidden="true">\s*<VipIcon \/>/,
+  );
+  assert.match(source("../src/NavIcons.tsx"), /export function VipIcon\(\)/);
+});
+
 test("back handling follows dialog → subpage → root tab → exit order", () => {
   // App-level order: failed lock blocks everything, stacked pages consume via
   // their own onBack, non-chats root delegates to Settings, else exit prompt.
@@ -923,4 +941,100 @@ test("layout vocabulary is localized and old tab vocabulary is gone", () => {
   assert.match(zh.chat.pendingNotice, /等待对方接受/);
   assert.equal(en.newChat.sendRequest, "Send request");
   assert.equal(zh.newChat.sendRequest, "发送请求");
+});
+
+test("mnemonic confirm option buttons follow the button spec and touch target", () => {
+  const option = styles.match(/(?:^|\n)\.confirm-row \.word \{([^}]*)\}/);
+  assert.ok(option, "missing rule .confirm-row .word");
+  const rule = option![1];
+  assert.match(rule, /display: flex/);
+  assert.match(rule, /align-items: center/);
+  assert.match(rule, /justify-content: center/);
+  assert.match(rule, /min-height: 44px/);
+  assert.match(rule, /border: 0/);
+  assert.match(rule, /border-radius: 11px/);
+  assert.match(rule, /background: var\(--confirm-option-bg\)/);
+  assert.match(rule, /font-size: 15px/);
+  assert.match(
+    styles,
+    /\.confirm-row \.word\.selected \{[^}]*background: var\(--confirm-option-selected-bg\);[^}]*color: var\(--on-accent\)/,
+  );
+  assert.match(
+    styles,
+    /--confirm-option-bg: #F5F5F6;\s*--confirm-option-selected-bg: #54EFD1;/,
+  );
+  assert.match(
+    styles,
+    /--confirm-option-bg: var\(--surface\);\s*--confirm-option-selected-bg: #54EFD1;/,
+  );
+  assert.match(
+    styles,
+    /html\.keel-platform-android \.confirm-row \.word \{[^}]*min-height: 48px/,
+  );
+  const row = styles.match(/(?:^|\n)\.confirm-row \{([^}]*)\}/);
+  assert.ok(row, "missing rule .confirm-row");
+  assert.match(row![1], /gap: 12px/);
+  const block = styles.match(/(?:^|\n)\.confirm-block \{([^}]*)\}/);
+  assert.ok(block, "missing rule .confirm-block");
+  assert.match(block![1], /margin-bottom: 12px/);
+  const label = styles.match(/(?:^|\n)\.confirm-block \.tiny \{([^}]*)\}/);
+  assert.ok(label, "missing rule .confirm-block .tiny");
+  assert.match(label![1], /margin-bottom: 8px/);
+  const actions = styles.match(/(?:^|\n)\.ob-actions \{([^}]*)\}/);
+  assert.ok(actions, "missing rule .ob-actions");
+  assert.doesNotMatch(actions![1], /border-top:/);
+});
+
+test("recovery phrase preview follows the style guide", () => {
+  const rule = (selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = styles.match(
+      new RegExp(`(?:^|\\n)${escaped} \\{([^}]*)\\}`),
+    );
+    assert.ok(match, `missing rule ${selector}`);
+    return match![1];
+  };
+  const title = rule(".ob-title");
+  assert.match(title, /font-size: 28px/);
+  assert.match(title, /font-weight: 700/);
+  const lede = rule(".ob-lede");
+  assert.match(lede, /font-size: 17px/);
+  assert.match(lede, /color: var\(--text-muted\)/);
+
+  const grid = rule(".word-grid");
+  assert.match(grid, /grid-template-columns: repeat\(3, 1fr\)/);
+  assert.match(grid, /gap: 8px/);
+  const word = rule(".word");
+  assert.match(word, /display: grid/);
+  assert.match(word, /grid-auto-flow: column/);
+  assert.match(word, /align-items: baseline/);
+  assert.match(word, /align-content: center/);
+  assert.match(word, /justify-content: center/);
+  assert.match(word, /min-height: 42px/);
+  assert.match(word, /border: 0/);
+  assert.match(word, /border-radius: 12px/);
+  assert.match(word, /font-size: 15px/);
+  assert.match(word, /background: var\(--confirm-option-bg\)/);
+  const index = rule(".word b");
+  assert.match(index, /font-size: 11px/);
+  assert.match(index, /font-weight: 600/);
+  assert.match(index, /color: var\(--text-faint\)/);
+  assert.match(
+    styles,
+    /@media \(max-width: 359px\) \{\s*\.word-grid \.word \{[^}]*font-size: 14\.5px/,
+  );
+
+  const back = rule(".ob-top .icon-btn");
+  assert.match(back, /border: 0/);
+  assert.match(back, /background: transparent/);
+  const backSvg = rule(".ob-top .icon-btn svg");
+  assert.match(backSvg, /width: 24px/);
+  assert.match(backSvg, /height: 24px/);
+  assert.match(styles, /\.icon-btn \{[^}]*width: 32px;[^}]*height: 32px/);
+  assert.match(styles, /\.icon-btn::after \{[^}]*inset: -7px/);
+  assert.match(
+    styles,
+    /html\.keel-platform-android \.icon-btn::after \{[^}]*inset: -9px/,
+  );
+  assert.doesNotMatch(styles, /\.ob-actions \.ghost/);
 });

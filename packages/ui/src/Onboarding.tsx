@@ -7,6 +7,7 @@ import { displayAddress } from "./chats.ts";
 import { validateNickname } from "./avatar.ts";
 import { isAllowedWordCount, invalidWordPositions } from "./bip39.ts";
 import type { Strings } from "./i18n.ts";
+import { BackIcon } from "./NavIcons.tsx";
 import { PasswordInput } from "./PasswordInput.tsx";
 import {
   cancelsPreviewOnBack,
@@ -750,16 +751,32 @@ export function Onboarding({
     <div className="page">
       <div className={contentClass}>
         <div className="ob-top">
-          <div className="ob-brand">
-            <span className="brand-mark">K</span>
-            <strong>{t.brand}</strong>
-          </div>
+          {step > 1 ? (
+            <button
+              className="icon-btn ob-back"
+              type="button"
+              aria-label={t.back}
+              disabled={busy || validating || finishing}
+              aria-disabled={finishing ? true : undefined}
+              onClick={() => {
+                if (!finishing && !finishingRef.current) {
+                  goBack();
+                }
+              }}
+            >
+              <BackIcon />
+            </button>
+          ) : null}
           <span className="ob-step">{t.stepOf(step, 4)}</span>
         </div>
         <div className="ob-bar">
           <div className="progress">
             <i style={{ width: `${Math.round((step / 4) * 100)}%` }} />
           </div>
+        </div>
+        <div className="ob-brand">
+          <span className="brand-mark">K</span>
+          <strong>{t.brand}</strong>
         </div>
 
         {step === 1 ? (
@@ -1034,14 +1051,6 @@ export function Onboarding({
           >
             {t.continue}
           </button>
-          <button
-            className={`ghost${busy || validating ? " disabled" : ""}`}
-            type="button"
-            disabled={busy || validating}
-            onClick={goBack}
-          >
-            {t.back}
-          </button>
         </div>
       ) : null}
 
@@ -1064,14 +1073,6 @@ export function Onboarding({
           >
             {copy.mnemonic.written}
           </button>
-          <button
-            className={`ghost${busy || validating ? " disabled" : ""}`}
-            type="button"
-            disabled={busy || validating}
-            onClick={goBack}
-          >
-            {t.back}
-          </button>
         </div>
       ) : null}
 
@@ -1085,14 +1086,6 @@ export function Onboarding({
           >
             {t.continue}
           </button>
-          <button
-            className={`ghost${busy || validating ? " disabled" : ""}`}
-            type="button"
-            disabled={busy || validating}
-            onClick={goBack}
-          >
-            {t.back}
-          </button>
         </div>
       ) : null}
 
@@ -1105,14 +1098,6 @@ export function Onboarding({
             onClick={() => void submitPassword()}
           >
             {t.continue}
-          </button>
-          <button
-            className={`ghost${busy || validating ? " disabled" : ""}`}
-            type="button"
-            disabled={busy || validating}
-            onClick={goBack}
-          >
-            {t.back}
           </button>
         </div>
       ) : null}
@@ -1136,19 +1121,6 @@ export function Onboarding({
             onClick={() => void finishOnboarding()}
           >
             {copy.done.start}
-          </button>
-          <button
-            className={`ghost${finishing ? " disabled" : ""}`}
-            type="button"
-            disabled={finishing}
-            aria-disabled={finishing ? true : undefined}
-            onClick={() => {
-              if (!finishing && !finishingRef.current) {
-                goBack();
-              }
-            }}
-          >
-            {t.back}
           </button>
         </div>
       ) : null}

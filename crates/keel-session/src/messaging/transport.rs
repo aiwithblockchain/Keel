@@ -335,15 +335,29 @@ fn classify_request_failure(flags: FailureFlags, chain: &str) -> TransportError 
     }
 }
 
+/// Uploads may be retried more than once: the mobile path can flap for tens of
+/// seconds, and a connect timeout burns 15 s per attempt inside the upload
+/// deadline.
+const UPLOAD_MAX_TRANSPORT_RETRIES: u32 = 3;
+
+fn transport_retry_limit(request: &HttpRequest) -> u32 {
+    if !request.retry_transport_failure {
+        return 0;
+    }
+    match request.class {
+        RequestClass::Upload => UPLOAD_MAX_TRANSPORT_RETRIES,
+        RequestClass::Json | RequestClass::Download => 1,
+    }
+}
+
 /// Only transport-class failures may be retried on a rebuilt pool: a server
 /// refusal or protocol fault is final and must not be replayed.
 fn should_retry_transport_failure(
     request: &HttpRequest,
     error: &TransportError,
-    already_retried: bool,
+    retries_done: u32,
 ) -> bool {
-    request.retry_transport_failure
-        && !already_retried
+    retries_done < transport_retry_limit(request)
         && matches!(
             error,
             TransportError::NotSent { .. } | TransportError::Unanswered { .. }
@@ -531,7 +545,7 @@ impl HttpTransport for ReqwestTransport {
                 request_deadline(request.class, request.body.as_ref().map_or(0, Vec::len))
             });
             let started = Instant::now();
-            let mut retried = false;
+            let mut retries_done = 0u32;
             loop {
                 let remaining = deadline
                     .checked_sub(started.elapsed())
@@ -550,10 +564,10 @@ impl HttpTransport for ReqwestTransport {
                             &error,
                             Instant::now(),
                         );
-                        if should_retry_transport_failure(&request, &error, retried)
+                        if should_retry_transport_failure(&request, &error, retries_done)
                             && !deadline.saturating_sub(started.elapsed()).is_zero()
                         {
-                            retried = true;
+                            retries_done += 1;
                             #[cfg(debug_assertions)]
                             keel_core::log::write(format_args!(
                                 "[keel-net-diag] retry after transport failure on fresh connection"
@@ -742,26 +756,40 @@ mod tests {
         let connect_timeout = TransportError::NotSent {
             stage: NotSentStage::ConnectTimeout,
         };
-        assert!(should_retry_transport_failure(&request, &timeout, false));
+        assert!(should_retry_transport_failure(&request, &timeout, 0));
         assert!(should_retry_transport_failure(
             &request,
             &connect_timeout,
-            false
+            0
         ));
-        assert!(!should_retry_transport_failure(&request, &timeout, true));
+        assert!(!should_retry_transport_failure(&request, &timeout, 1));
         assert!(!should_retry_transport_failure(
             &request,
             &TransportError::server(503, None, None),
-            false
+            0
         ));
         assert!(!should_retry_transport_failure(
             &request,
             &TransportError::Protocol,
-            false
+            0
         ));
 
         request.retry_transport_failure = false;
-        assert!(!should_retry_transport_failure(&request, &timeout, false));
+        assert!(!should_retry_transport_failure(&request, &timeout, 0));
+
+        let mut upload = HttpRequest::new(HttpMethod::Post, "https://example.test/v1/media".into());
+        upload.class = RequestClass::Upload;
+        upload.retry_transport_failure = true;
+        assert!(should_retry_transport_failure(
+            &upload,
+            &connect_timeout,
+            UPLOAD_MAX_TRANSPORT_RETRIES - 1
+        ));
+        assert!(!should_retry_transport_failure(
+            &upload,
+            &connect_timeout,
+            UPLOAD_MAX_TRANSPORT_RETRIES
+        ));
     }
 
     #[test]

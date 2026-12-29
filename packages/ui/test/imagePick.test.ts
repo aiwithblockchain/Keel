@@ -125,3 +125,41 @@ test("screen wiring: multi-pick, caption and bubble caption", () => {
   assert.match(i18n, /failed[^\n]*of[^\n]*images couldn't be read/);
   assert.match(i18n, /最多发送前 9 张/);
 });
+
+test("a second attach tap during the gate wait never starts a second picker", () => {
+  const chats = readFileSync(
+    new URL("../src/ChatScreen.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(chats, /const chooseSourceInFlightRef = useRef\(false\)/);
+  const choose = chats.slice(
+    chats.indexOf("async function chooseSource"),
+    chats.indexOf("function startDownload"),
+  );
+  assert.match(choose, /if \(chooseSourceInFlightRef\.current\) \{\s*return;\s*\}/);
+  assert.ok(
+    choose.indexOf("chooseSourceInFlightRef.current = true") <
+      choose.indexOf("mediaGateAllows()"),
+    "the in-flight guard is taken before the async gate",
+  );
+  assert.match(
+    choose,
+    /finally \{\s*chooseSourceInFlightRef\.current = false;/,
+  );
+  const phpicker = readFileSync(
+    new URL(
+      "../../../client/ios/src-tauri/src/media/phpicker.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(phpicker, /static PICKER_IN_FLIGHT: AtomicBool/);
+  assert.match(
+    phpicker,
+    /fn pick_image\(\)[\s\S]{0,200}PickerInFlight::acquire\(\)/,
+  );
+  assert.match(
+    phpicker,
+    /fn pick_images\([\s\S]{0,200}PickerInFlight::acquire\(\)/,
+  );
+});

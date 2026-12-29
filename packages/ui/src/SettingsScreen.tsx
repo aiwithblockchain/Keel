@@ -18,7 +18,7 @@ import { bindAutoDecryptSetting } from "./delayedDecrypt/index.ts";
 import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AccountPage } from "./AccountPage.tsx";
 import { AvatarImage } from "./AvatarImage.tsx";
-import { BackIcon } from "./NavIcons.tsx";
+import { BackIcon, VipIcon } from "./NavIcons.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { mergeBlockedRows } from "./blockedAccounts.ts";
 import { shortAddress } from "./chats.ts";
@@ -2106,14 +2106,24 @@ export function SettingsScreen({
                                 : String(blockedCount)
                               : undefined;
                       const label = entry.label(t);
+                      const isMembership = entry.value === "membership";
                       return (
                         <button
-                          className="settings-row"
+                          className={`settings-row${isMembership ? " membership-row" : ""}`}
                           type="button"
                           key={entry.id}
                           onClick={() => openSettingsPage(entry.page)}
                         >
-                          <span>{label}</span>
+                          {isMembership ? (
+                            <span className="settings-row-main">
+                              <span className="vip-icon" aria-hidden="true">
+                                <VipIcon />
+                              </span>
+                              <span>{label}</span>
+                            </span>
+                          ) : (
+                            <span>{label}</span>
+                          )}
                           {value !== undefined ? (
                             <span
                               className={`settings-value${entry.value === "membership" && membershipActive ? " brass" : ""}`}

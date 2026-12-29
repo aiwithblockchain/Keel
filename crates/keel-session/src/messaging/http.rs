@@ -257,7 +257,12 @@ pub async fn request_raw(
         class,
         deadline: None,
         follow_redirects: true,
-        retry_transport_failure: false,
+        // Downloads are GETs and uploads are idempotent on (owner, upload_id):
+        // replaying either after a transport failure is safe.
+        retry_transport_failure: matches!(
+            class,
+            RequestClass::Upload | RequestClass::Download
+        ) || matches!(method, HttpMethod::Get),
     };
     let response = transport.send(request).await?;
     if !(200..=299).contains(&response.status) {
@@ -471,6 +476,40 @@ mod tests {
         );
         // The caller's own headers are untouched.
         assert_eq!(header_value(headers, "X-Keel-To"), Some("kl1secret"));
+    }
+
+    #[tokio::test]
+    async fn request_raw_marks_uploads_and_downloads_retryable() {
+        let mock = MockHttp::new();
+        mock.push(200, b"{}".to_vec());
+        request_raw(
+            &mock,
+            HttpMethod::Post,
+            "https://example.test/v1/media".into(),
+            None,
+            Some(vec![1, 2, 3]),
+            Vec::new(),
+            Some("application/octet-stream".to_owned()),
+            RequestClass::Upload,
+        )
+        .await
+        .expect("response");
+        mock.push(200, b"{}".to_vec());
+        request_raw(
+            &mock,
+            HttpMethod::Get,
+            "https://example.test/v1/media/object".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            RequestClass::Download,
+        )
+        .await
+        .expect("response");
+        let requests = mock.requests();
+        assert!(requests[0].retry_transport_failure);
+        assert!(requests[1].retry_transport_failure);
     }
 
     #[tokio::test]

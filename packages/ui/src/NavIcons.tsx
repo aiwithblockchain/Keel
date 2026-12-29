@@ -52,3 +52,21 @@ export function MoreIcon() {
     </svg>
   );
 }
+
+export function VipIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 8.5l4 4 4-6.5 4 6.5 4-4-2 9.5H6L4 8.5z" />
+      <path d="M7 20h10" />
+    </svg>
+  );
+}

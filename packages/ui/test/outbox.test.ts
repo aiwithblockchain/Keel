@@ -466,8 +466,8 @@ test("OutboxBubble renders each kind through the shared bubble classes", () => {
   assert.match(bubbleSource, /className="media-bubble-image"/);
   assert.match(bubbleSource, /className="msg-voice"/);
   assert.match(bubbleSource, /formatVoiceDuration\(item\.source\?\.durationMs/);
-  // Natural-size cap identical to the committed bubble sites.
-  assert.match(bubbleSource, /min\(\$\{width\}px, 68vw, 260px\)/);
+  // Bubble width identical to the committed bubble sites.
+  assert.match(bubbleSource, /mediaBubbleWidth\(width, height\)/);
   assert.match(bubbleSource, /outboxBubbleModel\(item, t\.chat\)/);
 });
 
@@ -540,8 +540,8 @@ test("outbox styles reuse the media bubble sizes and add no new width rule", () 
   assert.ok(rule, "the outbox-bubble rule exists");
   const skeleton = styles.match(/^\.outbox-bubble \.msg-media-skeleton \{[^}]*\}/m);
   assert.ok(skeleton, "the outbox skeleton rule exists");
-  assert.match(skeleton[0], /width: 220px/);
-  assert.match(skeleton[0], /max-width: min\(68vw, 260px\)/);
+  assert.match(skeleton[0], /width: 150px/);
+  assert.match(skeleton[0], /max-width: 150px/);
   assert.doesNotMatch(styles, /^\.outbox-bubble \.msg-media \{/m);
   assert.doesNotMatch(styles, /^\.outbox-bubble \.media-bubble-image \{[^}]*width:/m);
 });

@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,28 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 const PICK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Shared multi-select cap; over-limit results are dropped, not counted failed.
 const MAX_PICKS: usize = 9;
+
+/// One system picker presentation at a time. A second concurrent call would
+/// stack a sheet on the live one and overwrite the thread-local holder,
+/// dropping the first delegate so its buttons stop responding.
+static PICKER_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct PickerInFlight;
+
+impl PickerInFlight {
+    fn acquire() -> Option<Self> {
+        PICKER_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for PickerInFlight {
+    fn drop(&mut self) {
+        PICKER_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
 
 /// The bytes and original file name of one picked image. Reading the file in
 /// the callback is required: PHPicker only grants access to its URL for the
@@ -187,6 +210,9 @@ fn create_picker(
 /// sheet. `Ok(None)` means cancelled; `Err(())` means the picker could not be
 /// shown or the picked file could not be read.
 pub(super) fn pick_image() -> Outcome {
+    let Some(_in_flight) = PickerInFlight::acquire() else {
+        return Err(());
+    };
     let (tx, rx) = mpsc::channel();
     match run_on_main(move || -> Result<(), ()> {
         let mtm = MainThreadMarker::new().ok_or(())?;
@@ -558,6 +584,9 @@ thread_local! {
 /// failures; a closed window returns the staged files with `abandoned` set so
 /// the caller can still send the partial batch.
 pub(super) fn pick_images(drafts: &Path, gate: Arc<StorageGate>) -> Result<PickBatch, ()> {
+    let Some(_in_flight) = PickerInFlight::acquire() else {
+        return Err(());
+    };
     let shared = Arc::new(BatchShared {
         sender: Mutex::new(None),
         file_lock: Mutex::new(()),

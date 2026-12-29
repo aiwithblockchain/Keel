@@ -136,7 +136,7 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
   // via the app's own create preview, leave without creating a vault, and keep
   // the phrase only in memory for the import-page checks below.
   const importPhrase = await previewCreateMnemonic(conn);
-  const previewBack = await clickOnboardingAction(conn, "ghost");
+  const previewBack = await clickOnboardingAction(conn, "back");
   const backToStepOneFromPreview = await waitForSelector(conn, ".choice", 30000);
   step(
     "fresh create preview returns to step 1 without writing a vault",
@@ -216,16 +216,14 @@ await runScenario("14-onboarding-background", async ({ dir, summary, step }) => 
     keptWords.length === 12 && kept === importPhrase,
   );
 
-  // Back to step 1 without writing a vault. Back is the last `.ghost` in the
-  // DOM and the only ghost button left on the import step.
+  // Back to step 1 without writing a vault via the header Back icon.
   await evalValue(
     conn,
     `(() => {
-      const ghosts = [...document.querySelectorAll(".ghost")];
-      const target = ghosts[ghosts.length - 1];
+      const target = document.querySelector(".ob-top .icon-btn");
       if (!target) return { ok: false };
       target.click();
-      return { ok: true, text: target.textContent };
+      return { ok: true, text: target.getAttribute("aria-label") || "" };
     })()`,
   );
   const backToStepOne = await waitForSelector(conn, ".choice", 30000);

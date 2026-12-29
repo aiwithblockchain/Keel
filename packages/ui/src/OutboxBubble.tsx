@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { formatMessageTime } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
-import { formatVoiceDuration } from "./media.ts";
+import { formatVoiceDuration, mediaBubbleWidth } from "./media.ts";
 import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { outboxBubbleModel, visibleOutboxItems } from "./outbox.ts";
 import type { OutboxItem } from "./sendQueue.ts";
@@ -55,6 +55,7 @@ export function OutboxBubble({
     : null;
   const width = item.source?.width ?? 0;
   const height = item.source?.height ?? 0;
+  const bubbleWidth = mediaBubbleWidth(width, height);
   return (
     <div
       className={`msg-row me outbox-row outbox-${item.kind}`}
@@ -93,10 +94,9 @@ export function OutboxBubble({
                 style={{
                   aspectRatio:
                     width > 0 && height > 0 ? `${width} / ${height}` : undefined,
-                  // Same natural-size cap as the sent bubble: small shots keep
-                  // their own width, large ones stop at 68vw / 260px.
-                  width:
-                    width > 0 ? `min(${width}px, 68vw, 260px)` : undefined,
+                  // Fit inside the shared 150 x 200 bubble box: small shots keep
+                  // their own width, larger ones shrink without cropping.
+                  width: bubbleWidth !== undefined ? `${bubbleWidth}px` : undefined,
                 }}
                 onClick={() => {
                   onOpenImage?.(item);
