@@ -640,3 +640,49 @@ npx wrangler d1 execute keel --remote --command "DELETE FROM access_tokens;"
 - staging 联调：配 staging 的 APNs 沙箱凭据/测试设备 token；本地 `wrangler dev` 出站为 HTTP/1.1，不能验证 APNs 线上连通性（见 `poc/apns-workers/README.md`）；端到端投递需在部署后的 staging/production Worker 验证。
 - 校验：`POST /v1/devices/push` 无 token 401、旧 access 401、带最新 access 200 `{ok:true}`；`/v1/health` 200；cron 无 `no such table: push_tokens`；`wrangler d1 execute` 核对 `push_tokens` 行与 `push_enabled`。
 - 回滚：代码回滚到上一 Worker 版本；`0017` 纯新增，回滚代码后 `push_tokens` 表闲置无害（无需回滚 D1）；D1 回滚须用户确认。
+
+## 10.14 refresh 幂等窗（10 分钟）、限流与运维口径（2026-12-29）
+
+- **迁移注释与现状**：幂等窗已由 30s 调整为 10 分钟（提交 `19215d9` / `4ff4e98`；
+  权威常量 `src/config.ts` `REFRESH_IDEMPOTENCY_WINDOW_MS = 10min`）。已应用的迁移
+  `0004_s1_auth.sql` / `0006_s1_rot_v2_messages.sql` 中「30s」仅为历史注释，**保持迁移
+  SQL 原样、不作修改**（D1 已记录在 `d1_migrations`，改已应用文件不会重放且会破坏
+  迁移审计一致性）；后续排查以代码常量为准。
+- **窗内重放与 access 复用（#12）**：胜者与重放使用 HKDF-SHA256 确定性派生的同一
+  access（IKM=`REFRESH_SEAL_KEY`，salt=`UTF8("keel/access/v1")`，info=
+  `UTF8("keel/access/v1\0") || UTF8(old_hash) || 0x00 || UTF8(family_id)`，输出 32B →
+  base64url 43 字符），重放不新增 `access_tokens` 行、不递增 `issued_at`，`/v1/devices/push`
+  （仅最新 access）对窗内最早 access 仍 200；真实新登录/新 refresh 胜者后旧 access
+  仍 401。重放必须命中派生 hash 的既有行且属于本地址、未吊销、未过期且
+  `issued_at == MAX(issued_at)`；若后继已再轮换导致旧 access 非最新、行缺失/过期/
+  吊销、密文解密或 hash 失败、或密文为旧版无 `r2:` 前缀记录，一律吊销 family + 401
+  （失败关闭）。
+- **10 分钟窗 < 12 分钟 access TTL 的余量**：窗尾重放返回的 access 沿用胜者签发时间，
+  剩余寿命最坏约 2 分钟；客户端以响应 `accessExpiresAt` 为准，临近过期可立即用后继
+  refresh 再轮换拿新 access。access 清理 Cron 只删 `expires_at <= now - 24h`，窗内
+  记录不会被提前清理；若记录异常缺失按失败关闭 401。
+- **限流（#13）**：`POST /v1/auth/refresh` 独立限流：IP 120 次/分钟（容忍 NAT 多设备与
+  重放突发、限制未知 token 查询成本）+ 地址 30 次/分钟（计数 key 为地址 SHA-256，不存
+  明文，源自地址行）；超限返回既有 429 `rate_limited` + `Retry-After`，计数 D1 失败
+  关闭；限流先于 body 解析（非法请求也计数），响应/日志不含 token/address 明文。
+  账号删除 worker 会按 `dimension='auth_refresh_address' AND key=sha256Hex(address)`
+  清理该地址多个分钟窗口的计数行，并纳入完成前残留校验（残留非 0 则任务重试）。
+- **`REFRESH_SEAL_KEY` 轮换注意事项**：同一 secret 同时用于 AES-GCM 密封后继 refresh
+  与 HKDF 派生重放 access，当前无多 key 重叠加解密；`wrangler secret put
+  REFRESH_SEAL_KEY --env <env>` 换 key 后，未过期的 `refresh_rotations` 行（最长
+  10 分钟）解密/派生失败，窗内重放会吊销 family + 401，用户需重新登录。轮换应在低峰、
+  留出 10 分钟排空或明确接受重登；两环境 key 独立保管，不入库/日志/仓库。
+  key 缺失/非法时两路径均失败关闭但响应不同：胜者首次轮换在写入前抛错 → HTTP 500
+  `internal`；重放路径 catch 后吊销 family → HTTP 401 `unauthorized`。
+- **30 天 refresh 到期与丢响应/幂等窗恢复**：refresh 有效期 30 天绝对上限，轮换不
+  延长；到期后旧/后继 refresh 均 401，只能重新登录（助记词恢复）。客户端请求响应
+  丢失：10 分钟幂等窗内重放旧 refresh 返回同一后继 refresh + 同一 access（不产生新
+  access 行）；超窗、记录已被清理或重放更旧 token（后继已再轮换）会吊销整个 family
+  （含当前后继）并 401，客户端应停止重试并回到登录流程。运维排查时按 family_id
+  核对 `refresh_tokens.revoked_at` / `refresh_rotations`，不得导出或打印密文与明文。
+- **部署窗口风险（legacy 旧格式行与反向回滚）**：新版本上线后，旧版本在途的
+  `refresh_rotations` 密文明文不带 `r2:` 前缀（最多再存活 10 分钟）；期间若被重放将按
+  失败关闭吊销 family + 401，客户端需重新登录。**反向风险**：10 分钟窗内旧版本 Worker
+  （回滚或滚动发布在途旧 isolate）读取新版写入的 `r2:<successor>` 密文时，会把整串
+  `r2:...` 与 `new_hash` 比对而失败 → 同样吊销 family + 401。建议低峰发布，10 分钟窗内
+  避免回滚旧 Worker/混跑，或明确接受少量用户重登；窗口自然过期后无需迁移。

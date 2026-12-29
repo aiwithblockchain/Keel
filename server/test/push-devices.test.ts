@@ -393,6 +393,102 @@ describe("POST /v1/devices/push", () => {
     expect(latest.status).toBe(200);
   });
 
+  it("reuses the winner access across refresh replays and keeps push latest semantics", async () => {
+    const first = await loginFull(0xcc);
+    const refreshed = await post("/v1/auth/refresh", {
+      refreshToken: first.refreshToken,
+    });
+    expect(refreshed.status).toBe(200);
+    const rotated = (await refreshed.json()) as {
+      address: string;
+      accessToken: string;
+      accessExpiresAt: number;
+      refreshToken: string;
+      refreshExpiresAt: number;
+    };
+
+    const countAccess = async (): Promise<number> => {
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM access_tokens WHERE address = ?",
+      )
+        .bind(first.address)
+        .first<{ count: number }>();
+      return row?.count ?? 0;
+    };
+    // 登录 + 本次 refresh 胜者 = 2 行。
+    const accessBefore = await countAccess();
+    expect(accessBefore).toBe(2);
+
+    for (let index = 0; index < 3; index += 1) {
+      const replay = await post("/v1/auth/refresh", {
+        refreshToken: first.refreshToken,
+      });
+      expect(replay.status).toBe(200);
+      const body = (await replay.json()) as {
+        refreshToken: string;
+        accessToken: string;
+        accessExpiresAt: number;
+      };
+      expect(body.refreshToken).toBe(rotated.refreshToken);
+      expect(body.accessToken).toBe(rotated.accessToken);
+      expect(body.accessExpiresAt).toBe(rotated.accessExpiresAt);
+    }
+    // 多次重放不新增 access_tokens 行、不递增 issued_at。
+    expect(await countAccess()).toBe(accessBefore);
+
+    // 窗内最早一次（胜者响应）拿到的 access 仍是最新签发，可登记推送。
+    const earliest = await register(rotated.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN,
+      enabled: true,
+    });
+    expect(earliest.status).toBe(200);
+
+    // refresh 之前的旧登录 access 已非最新，push 仍 401。
+    const staleLogin = await register(first.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN_2,
+      enabled: true,
+    });
+    expect(staleLogin.status).toBe(401);
+    expect(await errorCode(staleLogin)).toBe("unauthorized");
+
+    // 真实新 refresh 胜者后，上一代 access 不能登记推送；新 access 200。
+    const next = await post("/v1/auth/refresh", {
+      refreshToken: rotated.refreshToken,
+    });
+    expect(next.status).toBe(200);
+    const nextTokens = (await next.json()) as { accessToken: string };
+    const staleAfterRotation = await register(rotated.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN_2,
+      enabled: true,
+    });
+    expect(staleAfterRotation.status).toBe(401);
+    const freshAfterRotation = await register(nextTokens.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN_2,
+      enabled: true,
+    });
+    expect(freshAfterRotation.status).toBe(200);
+
+    // 真实新登录（顶号）后，上一代 access 不能登记推送；新登录 access 200。
+    const relogin = await loginFull(0xcc);
+    expect(relogin.address).toBe(first.address);
+    const staleAfterLogin = await register(nextTokens.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN,
+      enabled: true,
+    });
+    expect(staleAfterLogin.status).toBe(401);
+    const freshAfterLogin = await register(relogin.accessToken, {
+      platform: "ios",
+      token: IOS_TOKEN,
+      enabled: true,
+    });
+    expect(freshAfterLogin.status).toBe(200);
+  });
+
   it("clears push tokens when the account is deleted", async () => {
     const target = await login(0xc7);
     const bystander = await login(0xc8);

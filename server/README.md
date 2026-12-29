@@ -47,11 +47,29 @@ Cloudflare Workers + D1 + Durable Objects 的服务端，对应消息 MVP 里程
      `new_token_iv`、`rotated_at`、`idem_until`；
   3. 同一批把旧 token hash 标记已用（`rotated_at`）；
   4. 以 `rotation_id = 本次生成的 id` 为条件写后继 refresh 行与 access 行。
-- 败者（含并发）读胜者行：10 分钟窗内解密返回同一后继；超窗、记录已被清理或解密/hash
-  校验失败 → 吊销 family + 401。`rotated_at` 是永久「已用」标记，轮换记录清理后旧
-  token 仍不会被当作新 refresh 接受。
+- 败者（含并发）读胜者行：10 分钟窗内解密返回同一后继**和同一 access**；超窗、记录
+  已被清理、解密/hash 校验失败、旧格式密文（无 `r2:` 前缀）或派生 access 行缺失/已
+  吊销/已过期/已非最新（`issued_at != MAX`）→ 吊销 family + 401（失败关闭）。
+  `rotated_at` 是永久「已用」标记，轮换记录清理后旧 token 仍不会被当作新 refresh 接受。
 - 密封：AES-256-GCM，独立 12B IV 列（`new_token_iv`，同一 secret 下不复用），AAD 精确为
-  `UTF8("keel/refresh/v1") || old_hash || family_id`（无分隔符）。
+  `UTF8("keel/refresh/v1") || old_hash || family_id`（无分隔符）；明文为 v2 格式
+  `r2:<successor>`（旧版无前缀记录在途重放按失败关闭处理）。
+- 窗内容差（#12）：胜者与重放共用确定性派生的 access token——HKDF-SHA256，
+  IKM=`REFRESH_SEAL_KEY`（32B 原始密钥，仅作根密钥）、salt=`UTF8("keel/access/v1")`、
+  info=`UTF8("keel/access/v1\0") || UTF8(old_hash) || 0x00 || UTF8(family_id)`，输出
+  32B → base64url 43 字符（256 位，与 `randomToken(32)` 同形态）；与 `seal.ts` 的
+  AES-GCM 流完全域分离。重放复用既有 `access_tokens` 行，不新增行、不递增
+  `issued_at`，因此窗内多次重放不会使合法端最早拿到的 access 在 `/v1/devices/push`
+  失效；真实新登录/新 refresh 胜者仍签发严格更大 `issued_at` 的新 access，旧 access 在
+  push 仍 401。窗内重放的 access 剩余寿命最坏约 2 分钟（access TTL 12 分钟 > 幂等窗
+  10 分钟），客户端应以响应 `accessExpiresAt` 为准并可立即用后继 refresh 再轮换拿新
+  access。
+- 限流（#13）：`POST /v1/auth/refresh` 先按 IP 120 次/分钟、再按地址（key 为地址
+  SHA-256，不落明文）30 次/分钟限流，超限 429 `rate_limited` + `Retry-After`；D1 计数
+  失败关闭。阈值容忍 NAT 多设备与移动端并发/single-flight 重放突发。
+- 迁移注释说明：已应用的 `0004_s1_auth.sql` / `0006_s1_rot_v2_messages.sql` 中
+  「30s 幂等窗」是历史注释，**不要修改已应用迁移 SQL**；当前窗口以
+  `src/config.ts` 的 `REFRESH_IDEMPOTENCY_WINDOW_MS`（10 分钟）为准。
 - `idem_until` 过期记录在读时清理，`scheduled`（`*/5 * * * *`）兜底清理。
 
 ## messages（发送）要点
@@ -373,9 +391,19 @@ server/
 - `DEV_MESSAGE_TTL_SECONDS`：开发用消息 TTL（秒），默认 `604800`（7 天）。
 - `DEV_REQUEST_TTL_SECONDS`：开发用请求 TTL（秒），默认 `604800`；与消息 TTL 独立
   （冻结稿 §3.5）。
-- `REFRESH_SEAL_KEY`：refresh 后继 token 的 AES-256-GCM key（32B base64url）。
-  本地写 `.dev.vars`；生产用 `wrangler secret put REFRESH_SEAL_KEY`。缺失时 refresh
-  端点失败关闭（500 `internal`）。
+- `REFRESH_SEAL_KEY`：refresh 后继 token 的 AES-256-GCM key（32B base64url），同时作为
+  重放 access 派生（HKDF-SHA256，独立 `keel/access/v1` 域）的 IKM。本地写 `.dev.vars`；
+  生产用 `wrangler secret put REFRESH_SEAL_KEY`。缺失/非法时失败关闭：胜者首次轮换
+  在写入前抛错 → HTTP 500 `internal`；重放路径捕获后吊销 family → HTTP 401。**轮换
+  注意**：无多 key 兼容；换 key 后未过期的 `refresh_rotations` 记录（最长 10 分钟）将
+  无法解密/派生，窗内重放一律吊销 family + 401，客户端需重新登录；应在低峰执行（或
+  至少等待 10 分钟窗排空/接受重登），且预发与生产使用不同 key。
+- refresh 限流常量（`src/config.ts`）：`REFRESH_IP_RATE_LIMIT = 120` 次/分钟/IP、
+  `REFRESH_ADDRESS_RATE_LIMIT = 30` 次/分钟/地址；计数行由 Cron 按保留期回收。
+- refresh 30 天绝对上限：轮换不延长 `refreshExpiresAt`；30 天到期后旧/后继 refresh 均
+  401，只能重新登录。响应丢失时 10 分钟窗内用旧 refresh 重放可拿回同一后继+同一
+  access；超窗/记录已清理/旧格式记录重放会吊销 family（含后继）并 401，客户端应回到
+  登录/助记词恢复流程，不要继续重试旧 token。
 - Cron trigger `*/5 * * * *`：`scheduled` handler 清理超过 10 分钟幂等窗的
   `refresh_rotations` 行；**先写 expired 回执（消息 TTL 与请求先过期两条）**；再按
   `retain_until < now` 回收账本，但跳过仍存在消息行的 `(sender,id)`（下一轮再收，
@@ -418,5 +446,10 @@ server/
   上界以外的乱序帧留在缓冲，等待缺口补齐或下一次 resume。
 - 回执账本目前只写不清理（`retain_until` 仅供后续 Cron 回收）；`POST
   /v1/messages/status` 只读账本，不依赖消息行是否存在。
-- refresh 窗内重放返回同一后继 refresh，access 重新签发（短寿命，不缓存）。
+- refresh 窗内重放返回同一后继 refresh 与同一确定性派生 access（不新增 access 行、
+  不递增 `issued_at`）；窗尾重放 access 剩余寿命较短（最坏约 2 分钟），见「refresh
+  轮换要点」。部署新版本时，旧版留下的在途轮换记录（无 `r2:` 前缀，存活 ≤10 分钟）若
+  被重放会按失败关闭吊销 family + 401；反向回滚同样有风险：旧版 Worker 读取新版写入的
+  `r2:<successor>` 密文时会把整串前缀文本做 hash，与 `new_hash` 不匹配 → 同样吊销
+  family + 401。10 分钟窗内应避免回滚旧 Worker、滚动混跑需接受少量用户重登。
 - 账号删除、媒体（S6）属后续阶段。

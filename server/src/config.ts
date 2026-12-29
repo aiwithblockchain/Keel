@@ -34,6 +34,19 @@ export const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 /** 登录挑战：10 次/小时（IP + 地址，冻结稿 §3.2）。 */
 export const CHALLENGE_RATE_LIMIT = 10;
 
+/**
+ * refresh 限流（按 IP，120 次/分钟）：容忍 NAT 后多设备与幂等重放突发，
+ * 同时约束未知/伪造 token 的查询与 D1 成本；计数失败关闭。
+ */
+export const REFRESH_IP_RATE_LIMIT = 120;
+
+/**
+ * refresh 限流（按地址，30 次/分钟，计数 key 为地址 SHA-256，不存明文）：
+ * 正常客户端约 12 分钟轮换一次（<1 次/分钟），并发 single-flight 与丢响应重放
+ * 均有充足余量；429 在下一分钟窗口恢复。
+ */
+export const REFRESH_ADDRESS_RATE_LIMIT = 30;
+
 /** 目录查询：60 次/小时（IP + 令牌，冻结稿 §3.2）。 */
 export const DIRECTORY_RATE_LIMIT = 60;
 

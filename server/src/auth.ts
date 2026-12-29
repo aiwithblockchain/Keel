@@ -9,9 +9,10 @@
  * - access token 校验（`resolveAccessToken`）。
  *
  * - `POST /v1/auth/refresh`：单批「建行 → 条件 UPDATE CAS → 标记旧 token 已用 →
- *   写后继/access」；10 分钟幂等窗内重放旧 token 返回同一后继（后继以 AES-GCM 密文存
- *   `refresh_rotations`，AAD 绑定 `keel/refresh/v1 || old_hash || family_id`）；
- *   超窗/记录已清理/解密失败吊销整个 family。
+ *   写后继/access」；10 分钟幂等窗内重放旧 token 返回同一后继与同一派生 access
+ *   （后继以 AES-GCM 密文存 `refresh_rotations`，AAD 绑定
+ *   `keel/refresh/v1 || old_hash || family_id`）；超窗/记录已清理/解密失败/旧格式
+ *   记录（无 `r2:` 前缀）/派生 access 校验失败一律吊销整个 family（失败关闭）。
  */
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 
@@ -21,8 +22,11 @@ import { concatBytes, encodeBytes, encodeMap, encodeText, encodeUint } from "./c
 import {
   CHALLENGE_RATE_LIMIT,
   CHALLENGE_TTL_MS,
+  RATE_LIMIT_MINUTE_WINDOW_MS,
   RATE_LIMIT_WINDOW_MS,
+  REFRESH_ADDRESS_RATE_LIMIT,
   REFRESH_IDEMPOTENCY_WINDOW_MS,
+  REFRESH_IP_RATE_LIMIT,
   WS_HUB_NAME,
   parseClientPlatform,
 } from "./config";
@@ -43,6 +47,13 @@ const CHALLENGE_BYTES = 32;
 const COMPRESSED_PK_BYTES = 33;
 const COMPACT_SIG_BYTES = 64;
 const LOGIN_DOMAIN = new TextEncoder().encode("keel/auth/v1");
+/**
+ * refresh 轮换密文前缀（v2）。明文为 `r2:<successor>`；胜者 access 由
+ * `(old_hash, family_id, REFRESH_SEAL_KEY)` 经 HKDF-SHA256 确定性派生，重放时重新
+ * 派生并复用既有 access_tokens 行，不再新增行或递增 issued_at。无前缀的旧格式
+ * 记录（部署前遗留，最多存活 10 分钟）不做兼容：重放时按失败关闭吊销 family + 401。
+ */
+const REFRESH_SEAL_V2_PREFIX = "r2:";
 
 export interface AccessContext {
   address: string;
@@ -368,39 +379,55 @@ async function revokeFamily(env: Env, familyId: string, now: number): Promise<vo
   ]);
 }
 
-async function issueAccessToken(
+/** HKDF 域分离标签：与 `seal.ts` 的 AES-GCM 直接密钥使用完全分开。 */
+const ACCESS_DERIVE_DOMAIN = "keel/access/v1";
+const ACCESS_DERIVE_SALT = new TextEncoder().encode(ACCESS_DERIVE_DOMAIN);
+const ACCESS_DERIVE_INFO_PREFIX = new TextEncoder().encode(
+  `${ACCESS_DERIVE_DOMAIN}\u0000`,
+);
+
+/**
+ * 幂等窗内可重放的 access token：HKDF-SHA256 派生（32B → base64url 43 字符，
+ * 256 位，与 `randomToken(32)` 同形态）。
+ *
+ * - IKM：`REFRESH_SEAL_KEY` 的 32B 原始密钥（仅作 HKDF 根密钥，绝不当 access 用）；
+ * - salt：固定域标签 `UTF8("keel/access/v1")`（与 refresh 密封的 AES-GCM 流隔离）；
+ * - info：`UTF8("keel/access/v1\0") || UTF8(old_hash) || 0x00 || UTF8(family_id)`；
+ * - 输出长度 256 位；同一 `(old_hash, family_id)` 稳定相同，不同 old_hash 或
+ *   family 的 info 不同 → 输出不同。库中仍只存 access 的 SHA-256 hash。
+ * 失败语义（key 缺失/非法或派生异常，均为失败关闭、不签发/不泄露）：
+ * - 胜者路径（`handleRefresh` 首次轮换）不捕获本函数抛错，写入前直接进入全局错误
+ *   处理 → HTTP 500 `internal`；
+ * - 重放路径（`replayOrRevoke`）捕获后吊销整个 family → HTTP 401 `unauthorized`。
+ */
+export async function deriveReplayAccessToken(
   env: Env,
-  address: string,
-  now: number,
-): Promise<{ accessToken: string; accessExpiresAt: number }> {
-  const accessToken = randomToken(32);
-  // 与该地址既有 token 严格拉开（同毫秒也不相等），避免 WS 顶号判定误伤。
-  const maxIssued = await env.DB.prepare(
-    "SELECT MAX(issued_at) AS max_issued FROM access_tokens WHERE address = ?",
-  )
-    .bind(address)
-    .first<{ max_issued: number | null }>();
-  const issuedAt = Math.max(now, (maxIssued?.max_issued ?? 0) + 1);
-  const accessExpiresAt = issuedAt + ACCESS_TTL_MS;
-  const inserted = await env.DB.prepare(
-    `INSERT INTO access_tokens (token_hash, address, issued_at, expires_at)
-     SELECT ?, ?, ?, ?
-      WHERE NOT EXISTS (
-        SELECT 1 FROM deletion_jobs WHERE address = ? AND status IN ('pending', 'running')
-      )`,
-  )
-    .bind(
-      await sha256Hex(accessToken),
-      address,
-      issuedAt,
-      accessExpiresAt,
-      address,
-    )
-    .run();
-  if ((inserted.meta.changes ?? 0) !== 1) {
-    throw forbidden();
+  oldHash: string,
+  familyId: string,
+): Promise<string> {
+  const raw = env.REFRESH_SEAL_KEY;
+  if (raw === undefined || raw === "") {
+    throw new Error("REFRESH_SEAL_KEY is not configured");
   }
-  return { accessToken, accessExpiresAt };
+  const keyBytes = base64UrlDecode(raw);
+  if (keyBytes.length !== 32) {
+    throw new Error("REFRESH_SEAL_KEY must be 32 bytes (base64url)");
+  }
+  const key = await crypto.subtle.importKey("raw", keyBytes, "HKDF", false, [
+    "deriveBits",
+  ]);
+  const info = concatBytes(
+    ACCESS_DERIVE_INFO_PREFIX,
+    new TextEncoder().encode(oldHash),
+    new Uint8Array([0x00]),
+    new TextEncoder().encode(familyId),
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: ACCESS_DERIVE_SALT, info },
+    key,
+    256,
+  );
+  return base64UrlEncode(new Uint8Array(bits));
 }
 
 /**
@@ -440,9 +467,9 @@ async function replayOrRevoke(
     throw unauthorized();
   }
 
-  let successorToken: string;
+  let sealedPayload: string;
   try {
-    successorToken = await openToken(
+    sealedPayload = await openToken(
       env,
       toUint8Array(rotation.new_token_iv),
       toUint8Array(rotation.new_token_ct),
@@ -452,17 +479,60 @@ async function replayOrRevoke(
     await revokeFamily(env, row.family_id, now);
     throw unauthorized();
   }
+
+  // 仅接受 v2 密文（`r2:<successor>`）；旧版在途记录无前缀，失败关闭（吊销 family）。
+  if (!sealedPayload.startsWith(REFRESH_SEAL_V2_PREFIX)) {
+    await revokeFamily(env, row.family_id, now);
+    throw unauthorized();
+  }
+  const successorToken = sealedPayload.slice(REFRESH_SEAL_V2_PREFIX.length);
   if ((await sha256Hex(successorToken)) !== rotation.new_hash) {
     await revokeFamily(env, row.family_id, now);
     throw unauthorized();
   }
 
-  // 窗内重放：返回同一后继 refresh；access 重新签发（短寿命，不缓存）。
-  const issued = await issueAccessToken(env, row.address, now);
+  // 窗内重放：重新派生胜者同一 access，不新增 access_tokens 行、不递增 issued_at；
+  // 必须命中同一 hash 的既有行且属于本地址、未吊销、未过期、仍是该地址最新签发
+  // （issued_at == MAX）；后继再轮换后旧 access 已非最新 → 失败关闭吊销 family。
+  let accessToken: string;
+  try {
+    accessToken = await deriveReplayAccessToken(env, oldHash, row.family_id);
+  } catch {
+    await revokeFamily(env, row.family_id, now);
+    throw unauthorized();
+  }
+  const accessHash = await sha256Hex(accessToken);
+  const accessRow = await env.DB.prepare(
+    `SELECT a.token_hash, a.address, a.expires_at, a.revoked_at,
+            a.issued_at = (
+              SELECT MAX(a2.issued_at) FROM access_tokens a2 WHERE a2.address = a.address
+            ) AS is_latest
+       FROM access_tokens a WHERE a.token_hash = ?`,
+  )
+    .bind(accessHash)
+    .first<{
+      token_hash: string;
+      address: string;
+      expires_at: number;
+      revoked_at: number | null;
+      is_latest: number | null;
+    }>();
+  if (
+    accessRow === null ||
+    accessRow.token_hash !== accessHash ||
+    accessRow.address !== row.address ||
+    accessRow.revoked_at !== null ||
+    accessRow.expires_at <= now ||
+    accessRow.is_latest !== 1
+  ) {
+    await revokeFamily(env, row.family_id, now);
+    throw unauthorized();
+  }
+
   return jsonResponse({
     address: row.address,
-    accessToken: issued.accessToken,
-    accessExpiresAt: issued.accessExpiresAt,
+    accessToken,
+    accessExpiresAt: accessRow.expires_at,
     refreshToken: successorToken,
     refreshExpiresAt: row.expires_at,
   });
@@ -472,6 +542,14 @@ export async function handleRefresh(
   request: Request,
   env: Env,
 ): Promise<Response> {
+  // 限流先于解析：非法/未知 token 请求同样消耗 IP 配额（失败关闭）。
+  await enforceRateLimit(
+    env,
+    "auth_refresh_ip",
+    clientIp(request),
+    REFRESH_IP_RATE_LIMIT,
+    RATE_LIMIT_MINUTE_WINDOW_MS,
+  );
   const body = await parseJsonObject(request);
   assertOnlyKeys(body, ["refreshToken"]);
 
@@ -494,6 +572,16 @@ export async function handleRefresh(
     .bind(oldHash)
     .first<RefreshRow>();
 
+  if (row !== null) {
+    // 按地址独立限流；key 用地址 SHA-256，不把地址明文写入 rate_counters。
+    await enforceRateLimit(
+      env,
+      "auth_refresh_address",
+      await sha256Hex(row.address),
+      REFRESH_ADDRESS_RATE_LIMIT,
+      RATE_LIMIT_MINUTE_WINDOW_MS,
+    );
+  }
   if (row === null || row.revoked_at !== null || row.expires_at <= now) {
     throw unauthorized();
   }
@@ -514,7 +602,13 @@ export async function handleRefresh(
   const successor = randomToken(32);
   const successorHash = await sha256Hex(successor);
   const refreshExpiresAt = row.expires_at; // 30 天绝对上限：轮换不延长
-  const accessToken = randomToken(32);
+  // 与重放路径同一确定性派生：胜者与窗内重放返回同一 access，重放不再新增行。
+  // 此处不 catch：派生失败在写入前抛错 → 全局 500 internal（失败关闭）。
+  const accessToken = await deriveReplayAccessToken(
+    env,
+    oldHash,
+    row.family_id,
+  );
   const maxAccessIssued = await env.DB.prepare(
     "SELECT MAX(issued_at) AS max_issued FROM access_tokens WHERE address = ?",
   )
@@ -523,7 +617,11 @@ export async function handleRefresh(
   const accessIssuedAt = Math.max(now, (maxAccessIssued?.max_issued ?? 0) + 1);
   const accessExpiresAt = accessIssuedAt + ACCESS_TTL_MS;
   const accessHash = await sha256Hex(accessToken);
-  const sealed = await sealToken(env, successor, sealAad(oldHash, row.family_id));
+  const sealed = await sealToken(
+    env,
+    `${REFRESH_SEAL_V2_PREFIX}${successor}`,
+    sealAad(oldHash, row.family_id),
+  );
   const idemUntil = now + REFRESH_IDEMPOTENCY_WINDOW_MS;
 
   const notDeleting = `NOT EXISTS (

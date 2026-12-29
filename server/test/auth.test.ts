@@ -3,9 +3,19 @@ import { applyD1Migrations, env, SELF } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { deriveAddress } from "../src/address";
-import { handleVerify, loginSigningBytes } from "../src/auth";
+import {
+  deriveReplayAccessToken,
+  handleRefresh,
+  handleVerify,
+  loginSigningBytes,
+} from "../src/auth";
 import type { Env } from "../src/config";
-import { REFRESH_IDEMPOTENCY_WINDOW_MS } from "../src/config";
+import {
+  REFRESH_ADDRESS_RATE_LIMIT,
+  REFRESH_IDEMPOTENCY_WINDOW_MS,
+} from "../src/config";
+import { ApiError, errorResponse } from "../src/errors";
+import { sealAad, sealToken } from "../src/seal";
 import { sha256Hex } from "../src/tokens";
 
 const BASE = "https://keel.test";
@@ -414,6 +424,60 @@ async function refreshWith(token: string): Promise<Response> {
   return post("/v1/auth/refresh", { refreshToken: token });
 }
 
+/** 固定窗口限流用例防跨窗偶发。 */
+async function alignToRateWindow(
+  windowMs = 60_000,
+  safetyMs = 15_000,
+): Promise<void> {
+  const remaining = windowMs - (Date.now() % windowMs);
+  if (remaining <= safetyMs) {
+    await new Promise((resolve) => setTimeout(resolve, remaining + 50));
+  }
+}
+
+function refreshRequest(token: string): Request {
+  return new Request(`${BASE}/v1/auth/refresh`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ refreshToken: token }),
+  });
+}
+
+function refreshRaw(body: string, ip: string): Promise<Response> {
+  return SELF.fetch(`${BASE}/v1/auth/refresh`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "cf-connecting-ip": ip,
+    },
+    body,
+  });
+}
+
+/** 模拟 rate_counters 的 D1 语句失败；其余 D1 操作透传真实绑定。 */
+function withRateCounterFailure(baseEnv: Env): Env {
+  const db = new Proxy(baseEnv.DB, {
+    get(target, prop, receiver) {
+      if (prop === "prepare") {
+        return (sql: string) => {
+          if (sql.includes("rate_counters")) {
+            throw new Error("rate counter db unavailable");
+          }
+          return target.prepare(sql);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return new Proxy(baseEnv, {
+    get(target, prop, receiver) {
+      if (prop === "DB") return db;
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as Env;
+}
+
 function bytesOf(value: ArrayBuffer | number[]): Uint8Array {
   return value instanceof ArrayBuffer ? new Uint8Array(value) : Uint8Array.from(value);
 }
@@ -452,16 +516,16 @@ describe("POST /v1/auth/refresh", () => {
         idem_until: number;
       }>();
     expect(rotation?.new_hash).toBe(await sha256Hex(rotated.refreshToken));
-    // IV 独立存放 12B；密文 = 43B token + 16B GCM tag。
+    // IV 独立存放 12B；v2 密文 = "r2:" + 43B successor + 16B GCM tag。
     expect(bytesOf(rotation!.new_token_iv).length).toBe(12);
-    expect(bytesOf(rotation!.new_token_ct).length).toBe(43 + 16);
+    expect(bytesOf(rotation!.new_token_ct).length).toBe(3 + 43 + 16);
     expect(rotation!.rotation_id).toBeTypeOf("string");
     expect(rotation!.idem_until - rotation!.rotated_at).toBe(
       REFRESH_IDEMPOTENCY_WINDOW_MS,
     );
   });
 
-  it("returns the same successor when the old token is replayed within the window", async () => {
+  it("returns the same successor and access when the old token is replayed within the window", async () => {
     const session = await login();
     const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
     const secondResponse = await refreshWith(session.refreshToken);
@@ -469,6 +533,193 @@ describe("POST /v1/auth/refresh", () => {
 
     const second = (await secondResponse.json()) as TokenResponse;
     expect(second.refreshToken).toBe(first.refreshToken);
+    expect(second.accessToken).toBe(first.accessToken);
+    expect(second.accessExpiresAt).toBe(first.accessExpiresAt);
+  });
+
+  it("accepts an idempotent replay 1ms before idem_until with the winner's access", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    const oldHash = await sha256Hex(session.refreshToken);
+    const rotation = await env.DB.prepare(
+      "SELECT idem_until FROM refresh_rotations WHERE old_hash = ?",
+    )
+      .bind(oldHash)
+      .first<{ idem_until: number }>();
+    const before = rotation!.idem_until - 1;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(before);
+    try {
+      const response = await handleRefresh(
+        refreshRequest(session.refreshToken),
+        env as unknown as Env,
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as TokenResponse;
+      expect(body.refreshToken).toBe(first.refreshToken);
+      expect(body.accessToken).toBe(first.accessToken);
+      expect(body.accessExpiresAt).toBe(first.accessExpiresAt);
+      // 10min 幂等窗 < 12min access TTL：窗尾重放返回的 access 剩余寿命较短（约 2min）。
+      expect(body.accessExpiresAt - before).toBeGreaterThan(0);
+      expect(body.accessExpiresAt - before).toBeLessThanOrEqual(3 * 60 * 1000);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("revokes the family when replaying at the exact idem_until boundary", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    const oldHash = await sha256Hex(session.refreshToken);
+    const rotation = await env.DB.prepare(
+      "SELECT idem_until FROM refresh_rotations WHERE old_hash = ?",
+    )
+      .bind(oldHash)
+      .first<{ idem_until: number }>();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(rotation!.idem_until);
+    let failure: unknown;
+    try {
+      await handleRefresh(
+        refreshRequest(session.refreshToken),
+        env as unknown as Env,
+      );
+    } catch (error) {
+      failure = error;
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(failure).toBeInstanceOf(ApiError);
+    expect((failure as ApiError).status).toBe(401);
+    expect((failure as ApiError).code).toBe("unauthorized");
+
+    const family = await env.DB.prepare(
+      "SELECT family_id FROM refresh_tokens WHERE token_hash = ?",
+    )
+      .bind(oldHash)
+      .first<{ family_id: string }>();
+    const active = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM refresh_tokens WHERE family_id = ? AND revoked_at IS NULL",
+    )
+      .bind(family!.family_id)
+      .first<{ count: number }>();
+    expect(active?.count).toBe(0);
+    expect((await refreshWith(first.refreshToken)).status).toBe(401);
+  });
+
+  it("does not insert access rows across repeated replays within the window", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    const countAccess = async (): Promise<number> => {
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM access_tokens WHERE address = ?",
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>();
+      return row?.count ?? 0;
+    };
+    const before = await countAccess();
+    for (let index = 0; index < 4; index += 1) {
+      const replay = await refreshWith(session.refreshToken);
+      expect(replay.status).toBe(200);
+      const body = (await replay.json()) as TokenResponse;
+      expect(body.refreshToken).toBe(first.refreshToken);
+      expect(body.accessToken).toBe(first.accessToken);
+      expect(body.accessExpiresAt).toBe(first.accessExpiresAt);
+    }
+    expect(await countAccess()).toBe(before);
+  });
+
+  it("fails closed when replaying an older token after its successor rotated again", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    const second = (await (await refreshWith(first.refreshToken)).json()) as TokenResponse;
+    const countAccess = async (): Promise<number> => {
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM access_tokens WHERE address = ?",
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>();
+      return row?.count ?? 0;
+    };
+    const before = await countAccess();
+
+    // 后继 S1 已再次轮换到 S2：旧 token 派生的 access 已非最新，必须失败关闭。
+    const replay = await refreshWith(session.refreshToken);
+    expect(replay.status).toBe(401);
+    expect((await replay.json() as { error: { code: string } }).error.code).toBe(
+      "unauthorized",
+    );
+    expect(await countAccess()).toBe(before);
+    // 整族吊销：S2 也不能再刷新。
+    expect((await refreshWith(second.refreshToken)).status).toBe(401);
+
+    const oldHash = await sha256Hex(session.refreshToken);
+    const family = await env.DB.prepare(
+      "SELECT family_id FROM refresh_tokens WHERE token_hash = ?",
+    )
+      .bind(oldHash)
+      .first<{ family_id: string }>();
+    const active = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM refresh_tokens WHERE family_id = ? AND revoked_at IS NULL",
+    )
+      .bind(family!.family_id)
+      .first<{ count: number }>();
+    expect(active?.count).toBe(0);
+  });
+
+  it("derives distinct replay access tokens per old_hash and family", async () => {
+    const testEnv = env as unknown as Env;
+    const first = await deriveReplayAccessToken(testEnv, "hash-a", "family-1");
+    const same = await deriveReplayAccessToken(testEnv, "hash-a", "family-1");
+    const otherFamily = await deriveReplayAccessToken(testEnv, "hash-a", "family-2");
+    const otherHash = await deriveReplayAccessToken(testEnv, "hash-b", "family-1");
+    expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(same).toBe(first);
+    expect(otherFamily).not.toBe(first);
+    expect(otherHash).not.toBe(first);
+    expect(otherFamily).not.toBe(otherHash);
+  });
+
+  it("fails closed on legacy rotation records without the v2 seal prefix", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    const oldHash = await sha256Hex(session.refreshToken);
+    const family = await env.DB.prepare(
+      "SELECT family_id FROM refresh_tokens WHERE token_hash = ?",
+    )
+      .bind(oldHash)
+      .first<{ family_id: string }>();
+    const legacy = await sealToken(
+      env as unknown as Env,
+      first.refreshToken,
+      sealAad(oldHash, family!.family_id),
+    );
+    await env.DB.prepare(
+      "UPDATE refresh_rotations SET new_token_ct = ?, new_token_iv = ? WHERE old_hash = ?",
+    )
+      .bind(legacy.ciphertext, legacy.iv, oldHash)
+      .run();
+
+    const replay = await refreshWith(session.refreshToken);
+    expect(replay.status).toBe(401);
+    expect((await replay.json() as { error: { code: string } }).error.code).toBe(
+      "unauthorized",
+    );
+    expect((await refreshWith(first.refreshToken)).status).toBe(401);
+  });
+
+  it("fails closed when the derived replay access row is missing", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    await env.DB.prepare("DELETE FROM access_tokens WHERE token_hash = ?")
+      .bind(await sha256Hex(first.accessToken))
+      .run();
+
+    const replay = await refreshWith(session.refreshToken);
+    expect(replay.status).toBe(401);
+    expect((await replay.json() as { error: { code: string } }).error.code).toBe(
+      "unauthorized",
+    );
+    expect((await refreshWith(first.refreshToken)).status).toBe(401);
   });
 
   it("replays a rotated token after a suspended-client gap longer than the old 30s window", async () => {
@@ -492,8 +743,17 @@ describe("POST /v1/auth/refresh", () => {
     expect(second.refreshToken).toBe(first.refreshToken);
   });
 
-  it("serves two concurrent requests with the same successor", async () => {
+  it("serves two concurrent requests with the same successor and access", async () => {
     const session = await login();
+    const countAccess = async (): Promise<number> => {
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM access_tokens WHERE address = ?",
+      )
+        .bind(ADDRESS)
+        .first<{ count: number }>();
+      return row?.count ?? 0;
+    };
+    const before = await countAccess();
     const [a, b] = await Promise.all([
       refreshWith(session.refreshToken),
       refreshWith(session.refreshToken),
@@ -504,6 +764,11 @@ describe("POST /v1/auth/refresh", () => {
     const first = (await a.json()) as TokenResponse;
     const second = (await b.json()) as TokenResponse;
     expect(first.refreshToken).toBe(second.refreshToken);
+    expect(first.accessToken).toBe(second.accessToken);
+    expect(first.accessExpiresAt).toBe(second.accessExpiresAt);
+
+    // 并发只有胜者插入一条 access 行（相对登录后 +1），败者重放不新增。
+    expect(await countAccess()).toBe(before + 1);
 
     // 只有一个赢家：恰好一条 rotation，且该行带 rotation_id 胜者标记。
     const oldHash = await sha256Hex(session.refreshToken);
@@ -640,6 +905,192 @@ describe("POST /v1/auth/refresh", () => {
     });
     expect(response.status).toBe(200);
   });
+
+  it("fails closed when the derived replay access row is revoked", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    await env.DB.prepare(
+      "UPDATE access_tokens SET revoked_at = ? WHERE token_hash = ?",
+    )
+      .bind(Date.now(), await sha256Hex(first.accessToken))
+      .run();
+
+    const replay = await refreshWith(session.refreshToken);
+    expect(replay.status).toBe(401);
+    expect((await replay.json() as { error: { code: string } }).error.code).toBe(
+      "unauthorized",
+    );
+    expect((await refreshWith(first.refreshToken)).status).toBe(401);
+  });
+
+  it("fails closed when the derived replay access row is expired", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    await env.DB.prepare(
+      "UPDATE access_tokens SET expires_at = ? WHERE token_hash = ?",
+    )
+      .bind(Date.now() - 1, await sha256Hex(first.accessToken))
+      .run();
+
+    const replay = await refreshWith(session.refreshToken);
+    expect(replay.status).toBe(401);
+    expect((await replay.json() as { error: { code: string } }).error.code).toBe(
+      "unauthorized",
+    );
+    expect((await refreshWith(first.refreshToken)).status).toBe(401);
+  });
+
+  it("fails closed when the derived replay access row has another address", async () => {
+    const session = await login();
+    const first = (await (await refreshWith(session.refreshToken)).json()) as TokenResponse;
+    await env.DB.prepare(
+      "UPDATE access_tokens SET address = ? WHERE token_hash = ?",
+    )
+      .bind("kl1mismatchedaddress", await sha256Hex(first.accessToken))
+      .run();
+
+    const replay = await refreshWith(session.refreshToken);
+    expect(replay.status).toBe(401);
+    expect((await replay.json() as { error: { code: string } }).error.code).toBe(
+      "unauthorized",
+    );
+    expect((await refreshWith(first.refreshToken)).status).toBe(401);
+  });
+
+  it("fails closed with 500 internal when refresh rate limit D1 fails", async () => {
+    const session = await login();
+    const oldHash = await sha256Hex(session.refreshToken);
+    const failingEnv = withRateCounterFailure(env as unknown as Env);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let response: Response | undefined;
+    try {
+      try {
+        await handleRefresh(
+          refreshRequest(session.refreshToken),
+          failingEnv,
+        );
+      } catch (error) {
+        response = errorResponse(error, "rate-limit-failure-test");
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(response).toBeDefined();
+    expect(response!.status).toBe(500);
+    expect(
+      (await response!.json() as { error: { code: string } }).error.code,
+    ).toBe("internal");
+
+    const rotation = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM refresh_rotations WHERE old_hash = ?",
+    )
+      .bind(oldHash)
+      .first<{ count: number }>();
+    expect(rotation?.count).toBe(0);
+    const tokenRow = await env.DB.prepare(
+      "SELECT rotated_at, revoked_at FROM refresh_tokens WHERE token_hash = ?",
+    )
+      .bind(oldHash)
+      .first<{ rotated_at: number | null; revoked_at: number | null }>();
+    expect(tokenRow?.rotated_at).toBeNull();
+    expect(tokenRow?.revoked_at).toBeNull();
+    // D1 恢复（真实绑定）后可正常轮换。
+    expect((await refreshWith(session.refreshToken)).status).toBe(200);
+  });
+
+  it("enforces 120/min IP limit before body parsing and isolates IPs", async () => {
+    await alignToRateWindow(60_000, 30_000);
+    const ip = "203.0.113.77";
+    const otherIp = "203.0.113.78";
+    const token = "secret-refresh-token-value-xyz";
+    const malformed = `{"refreshToken":"${token}"`;
+
+    const countIp = async (key: string): Promise<number> => {
+      const row = await env.DB.prepare(
+        `SELECT count FROM rate_counters
+          WHERE dimension = 'auth_refresh_ip' AND key = ?`,
+      )
+        .bind(key)
+        .first<{ count: number }>();
+      return row?.count ?? 0;
+    };
+
+    let response = await refreshRaw(malformed, ip);
+    expect(response.status).toBe(400);
+    expect(
+      (await response.json() as { error: { code: string } }).error.code,
+    ).toBe("invalid_request");
+    expect(await countIp(ip)).toBe(1);
+
+    const oversized = JSON.stringify({
+      refreshToken: token + "x".repeat(17 * 1024),
+    });
+    response = await refreshRaw(oversized, ip);
+    expect(response.status).toBe(413);
+    expect(
+      (await response.json() as { error: { code: string } }).error.code,
+    ).toBe("payload_too_large");
+    expect(await countIp(ip)).toBe(2);
+
+    for (let index = 2; index < 120; index += 1) {
+      const malformedResponse = await refreshRaw(malformed, ip);
+      expect(malformedResponse.status).toBe(400);
+    }
+    expect(await countIp(ip)).toBe(120);
+
+    const limited = await refreshRaw(
+      JSON.stringify({ refreshToken: token }),
+      ip,
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toMatch(/^\d+$/);
+    const limitedText = await limited.clone().text();
+    const limitedBody = (await limited.json()) as {
+      error: { code: string; retryAfterMs?: number };
+    };
+    expect(limitedBody.error.code).toBe("rate_limited");
+    expect(limitedBody.error.retryAfterMs).toBeTypeOf("number");
+    expect(limitedText).not.toContain(token);
+    expect(limitedText).not.toContain(ADDRESS);
+
+    // 不同 IP 独立计数，不被其它 IP 的 429 波及。
+    const other = await refreshRaw(malformed, otherIp);
+    expect(other.status).toBe(400);
+    expect(await countIp(otherIp)).toBe(1);
+
+    const stored = await env.DB.prepare(
+      "SELECT dimension, key FROM rate_counters",
+    ).all<{ dimension: string; key: string }>();
+    expect(
+      new Set(stored.results.map((row) => row.dimension)),
+    ).toEqual(new Set(["auth_refresh_ip"]));
+    for (const row of stored.results) {
+      expect(row.key).not.toContain(token);
+      expect(row.key).not.toContain(ADDRESS);
+    }
+  }, 120_000);
+
+  it("rate limits refresh to 30 per minute per address (429 + Retry-After)", async () => {
+    await alignToRateWindow();
+    const session = await login();
+    const firstResponse = await refreshWith(session.refreshToken);
+    expect(firstResponse.status).toBe(200);
+    const first = (await firstResponse.json()) as TokenResponse;
+
+    for (let index = 0; index < REFRESH_ADDRESS_RATE_LIMIT - 1; index += 1) {
+      const replay = await refreshWith(session.refreshToken);
+      expect(replay.status).toBe(200);
+    }
+    const limited = await refreshWith(session.refreshToken);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toMatch(/^\d+$/);
+    const text = await limited.clone().text();
+    const body = (await limited.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("rate_limited");
+    expect(text).not.toContain(session.refreshToken);
+    expect(text).not.toContain(first.refreshToken);
+    expect(text).not.toContain(ADDRESS);
+  }, 60_000);
 });
 
 describe("POST /v1/auth/verify session replacement", () => {

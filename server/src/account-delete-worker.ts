@@ -225,12 +225,16 @@ async function deleteAuxTables(env: Env, address: string): Promise<void> {
     .run();
   // 限流 key 形如 `<address>` 或 `<ip>|<address>`（举报单侧、挑战等）。
   // 不用 LIKE：D1 对长绑定模式报 "LIKE pattern too complex"。
-  // 也覆盖 `ws_auth` 的 `<address>|<ip>` 前缀形式；IP 侧 key（如状态查询限流）不归本地址。
+  // 也覆盖 `ws_auth` 的 `<address>|<ip>` 前缀形式；auth_refresh_address 维度使用
+  // sha256Hex(address) 作为 key（不落地址明文），需按 dimension+hash 精确匹配并清理
+  // 同地址多个分钟窗口行；IP 侧 key（如状态查询限流）不归本地址。
+  const addressHash = await sha256Hex(address);
   await env.DB.prepare(
     `DELETE FROM rate_counters
       WHERE key = ?
          OR substr(key, -?) = ?
-         OR substr(key, 1, ?) = ?`,
+         OR substr(key, 1, ?) = ?
+         OR (dimension = 'auth_refresh_address' AND key = ?)`,
   )
     .bind(
       address,
@@ -238,6 +242,7 @@ async function deleteAuxTables(env: Env, address: string): Promise<void> {
       `|${address}`,
       address.length + 1,
       `${address}|`,
+      addressHash,
     )
     .run();
   await env.DB.prepare("DELETE FROM devices WHERE address = ?")
@@ -265,6 +270,7 @@ async function deleteMembershipTables(env: Env, address: string): Promise<void> 
 
 /** 完成前残留校验：按 address 可查的关键表必须全部为 0，否则抛错交重试。 */
 async function assertNoResidual(env: Env, address: string): Promise<void> {
+  const addressHash = await sha256Hex(address);
   const row = await env.DB.prepare(
     `SELECT
        (SELECT COUNT(*) FROM accounts WHERE address = ?) AS accounts,
@@ -287,12 +293,14 @@ async function assertNoResidual(env: Env, address: string): Promise<void> {
        (SELECT COUNT(*) FROM rate_counters
          WHERE key = ?
             OR substr(key, -?) = ?
-            OR substr(key, 1, ?) = ?) AS rate_counters,
+            OR substr(key, 1, ?) = ?
+            OR (dimension = 'auth_refresh_address' AND key = ?)) AS rate_counters,
        (SELECT COUNT(*) FROM media_objects WHERE owner = ? OR recipient = ?) AS media_objects`,
   )
     .bind(
       // 10 张单地址表 + messages 2 + message_receipts 3 + requests 2 + blocks 2
-      // + seq_counters 1 + rate_counters 5（key/后缀/前缀）+ media_objects 2 = 27。
+      // + seq_counters 1 + rate_counters 6（key/后缀2/前缀2/dimension+hash）
+      // + media_objects 2 = 28。
       address,
       address,
       address,
@@ -324,6 +332,8 @@ async function assertNoResidual(env: Env, address: string): Promise<void> {
       `|${address}`,
       address.length + 1,
       `${address}|`,
+      // auth_refresh_address 维度的地址 SHA-256 key
+      addressHash,
       // media_objects 2
       address,
       address,
