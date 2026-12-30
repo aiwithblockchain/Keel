@@ -7,6 +7,8 @@ function source(path: string): string {
 }
 
 const newChat = source("../src/NewChatScreen.tsx");
+const onboarding = source("../src/Onboarding.tsx");
+const pasteMenu = source("../src/pasteMenu.ts");
 const bridge = source(
   "../../../client/ios/src-tauri/gen/apple/Sources/keel-ios/NativeChromeBridge.mm",
 );
@@ -19,53 +21,82 @@ const zhStrings = source(
 
 test("tapping the New chat address field asks iOS for the system Paste menu", () => {
   assert.match(
-    newChat,
-    /if \(typeof platform\.presentPasteMenu !== "function"\) \{\s*addressTapPoint\.current = null;\s*return;/,
+    pasteMenu,
+    /if \(typeof platform\.presentPasteMenu !== "function"\) \{\s*tapPoint\.current = null;\s*return;/,
   );
-  assert.match(newChat, /platform\.presentPasteMenu\?\.\(\{/);
+  assert.match(pasteMenu, /platform\.presentPasteMenu\?\.\(\{/);
   // The first tap focuses the field (keyboard) without a reliable click in
   // WKWebView, and the pointer/focus order is not fixed: both focus and click
   // schedule the same frame, and the tap point decides in that frame.
   assert.match(
     newChat,
-    /onTouchStart=\{\(event\) => \{\s*const touch = event\.touches\[0\];\s*if \(touch\) \{\s*addressTapPoint\.current = \{\s*x: touch\.clientX,\s*y: touch\.clientY,\s*\};\s*\}\s*\}\}/,
+    /onTouchStart=\{\(event\) => \{\s*const touch = event\.touches\[0\];\s*if \(touch\) \{\s*pasteMenu\.noteTap\(touch\.clientX, touch\.clientY\);\s*\}\s*\}\}/,
   );
   assert.match(
     newChat,
-    /onPointerDown=\{\(event\) => \{\s*addressTapPoint\.current = \{\s*x: event\.clientX,\s*y: event\.clientY,\s*\};\s*\}\}/,
+    /onPointerDown=\{\(event\) => \{\s*pasteMenu\.noteTap\(event\.clientX, event\.clientY\);\s*\}\}/,
   );
   assert.match(
     newChat,
-    /onFocus=\{\(event\) => \{\s*presentIosPasteMenu\(event\.currentTarget\);\s*\}\}/,
+    /onFocus=\{\(event\) => \{\s*pasteMenu\.present\(event\.currentTarget\);\s*\}\}/,
   );
   assert.match(
     newChat,
-    /onClick=\{\(event\) => \{\s*presentIosPasteMenu\(event\.currentTarget, \{\s*x: event\.clientX,\s*y: event\.clientY,\s*\}\);\s*\}\}/,
+    /onClick=\{\(event\) => \{\s*pasteMenu\.present\(event\.currentTarget, \{\s*x: event\.clientX,\s*y: event\.clientY,\s*\}\);\s*\}\}/,
   );
+  assert.match(newChat, /const pasteMenu = usePasteMenu\(\);/);
   // The tap point resolves and the caret rect is captured on the next frame;
   // a programmatic focus has no tap point and skips. The frame must not wait
   // for document.activeElement: iOS WKWebView focuses a textarea later than
   // the first frame, and waiting would silently drop the menu.
-  assert.match(newChat, /window\.requestAnimationFrame\(\(\) => \{/);
-  assert.match(newChat, /const tap = addressTapPoint\.current;/);
-  assert.match(newChat, /tap === null/);
-  assert.match(newChat, /getBoundingClientRect\(\)/);
-  assert.doesNotMatch(newChat, /document\.activeElement !== element/);
+  assert.match(pasteMenu, /window\.requestAnimationFrame\(\(\) => \{/);
+  assert.match(pasteMenu, /const tap = tapPoint\.current;/);
+  assert.match(pasteMenu, /tap === null/);
+  assert.match(pasteMenu, /getBoundingClientRect\(\)/);
+  assert.doesNotMatch(pasteMenu, /document\.activeElement !== element/);
   // The menu anchors to the caret box (not the whole field) so it opens at
   // the cursor: a hidden mirror lays out the wrapped prefix and the marker
   // gives the caret's line/column, clamped to the field.
   assert.match(
-    newChat,
-    /function caretRectForField\(element: HTMLTextAreaElement\)/,
+    pasteMenu,
+    /export function caretRectForField\(element: HTMLTextAreaElement\)/,
   );
-  assert.match(newChat, /element\.selectionStart \?\? element\.value\.length/);
-  assert.match(newChat, /wordBreak = style\.wordBreak \|\| "break-all"/);
-  assert.match(newChat, /marker\.getBoundingClientRect\(\)/);
-  assert.match(newChat, /const caret = caretRectForField\(element\);/);
+  assert.match(pasteMenu, /element\.selectionStart \?\? element\.value\.length/);
+  assert.match(pasteMenu, /wordBreak = style\.wordBreak \|\| "break-all"/);
+  assert.match(pasteMenu, /marker\.getBoundingClientRect\(\)/);
+  assert.match(pasteMenu, /const caret = caretRectForField\(element\);/);
   assert.match(
-    newChat,
+    pasteMenu,
     /platform\.presentPasteMenu\?\.\(\{\s*x: caret\.x,\s*y: caret\.y,\s*width: caret\.width,\s*height: caret\.height,/,
   );
+  assert.match(pasteMenu, /window\.cancelAnimationFrame\(pasteMenuFrame\.current\)/);
+});
+
+test("tapping the import recovery phrase field opens the same paste card", () => {
+  assert.match(onboarding, /const pasteMenu = usePasteMenu\(\);/);
+  const fieldAt = onboarding.indexOf('id="keel-import-words"');
+  const fieldEnd = onboarding.indexOf("/>", fieldAt);
+  assert.ok(fieldAt > 0 && fieldEnd > fieldAt, "missing import phrase textarea");
+  const field = onboarding.slice(fieldAt, fieldEnd);
+  assert.match(field, /onTouchStart=\{\(event\) => \{\s*const touch = event\.touches\[0\];\s*if \(touch\) \{\s*pasteMenu\.noteTap\(touch\.clientX, touch\.clientY\);\s*\}\s*\}\}/);
+  assert.match(
+    field,
+    /onPointerDown=\{\(event\) => \{\s*pasteMenu\.noteTap\(event\.clientX, event\.clientY\);\s*\}\}/,
+  );
+  assert.match(
+    field,
+    /onFocus=\{\(event\) => \{\s*pasteMenu\.present\(event\.currentTarget\);\s*\}\}/,
+  );
+  assert.match(
+    field,
+    /onClick=\{\(event\) => \{\s*pasteMenu\.present\(event\.currentTarget, \{\s*x: event\.clientX,\s*y: event\.clientY,\s*\}\);\s*\}\}/,
+  );
+  // Paste still flows through the controlled textarea's onChange, so the
+  // existing word-count helper and error clearing keep working.
+  assert.match(field, /onChange=\{\(event\) => \{\s*setImportText\(event\.target\.value\);/);
+  // Programmatic focus after validation errors has no tap point; the shared
+  // hook stays silent for it instead of popping the card.
+  assert.match(onboarding, /function focusImportField\(\): void \{\s*importInputRef\.current\?\.focus\(\);\s*requestAnimationFrame\(\(\) => importInputRef\.current\?\.focus\(\)\);\s*\}/);
 });
 
 test("the iOS bridge presents a native edit menu whose Paste runs system paste", () => {

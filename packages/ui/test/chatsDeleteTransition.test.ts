@@ -529,12 +529,9 @@ test("Settings remount and tab switches cannot clear active deletion flow", () =
     "unmount cleanup must not emit an unconditional false",
   );
 
-  assert.equal(openTab.match(/setSettingsKey\(\(key\) => key \+ 1\)/g)?.length, 2);
-  assert.equal(openTab.match(/!accountDeleteFlowActive/g)?.length, 2);
-  assert.match(
-    openTab,
-    /tab === "chats" && accountEntry !== null && !accountDeleteFlowActive/,
-  );
+  assert.equal(openTab.match(/setSettingsKey\(\(key\) => key \+ 1\)/g)?.length, 1);
+  assert.equal(openTab.match(/!accountDeleteFlowActive/g)?.length, 1);
+  assert.ok(!openTab.includes("accountEntry"));
   assert.match(
     openTab,
     /current\.active === tab &&\s*tab === "settings" &&\s*!accountDeleteFlowActive/,

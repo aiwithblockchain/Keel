@@ -25,6 +25,8 @@ const requests = source("../src/RequestsScreen.tsx");
 const chatScreen = source("../src/ChatScreen.tsx");
 const settings = source("../src/SettingsScreen.tsx");
 const account = source("../src/AccountPage.tsx");
+const shareCard = source("../src/ShareAddressCard.tsx");
+const shareScreen = source("../src/ShareAddressScreen.tsx");
 const styles = source("../src/styles.css");
 const i18n = source("../src/i18n.ts");
 
@@ -336,10 +338,12 @@ test("Chats empty state offers New chat, never address/QR", () => {
   // New chat's share block shows the user's own QR + copyable address; the
   // only other uppercased address is the link prefill in the editable field.
   assert.match(newChat, /displayAddress\(value\)/);
-  assert.match(newChat, /className="new-chat-share-card"/);
-  assert.match(newChat, /<AddressQr value=\{ownAddress\} \/>/);
-  assert.match(newChat, /displayAddress\(ownAddress\)/);
-  assert.match(newChat, /copyAddressText\(ownAddress\)/);
+  assert.match(newChat, /<ShareAddressCard[\s\S]{0,120}address=\{ownAddress\}/);
+  assert.match(newChat, /copyDisabled=\{busy !== null\}/);
+  assert.match(shareCard, /className="new-chat-share-card"/);
+  assert.match(shareCard, /<AddressQr value=\{address\} \/>/);
+  assert.match(shareCard, /displayAddress\(address\)/);
+  assert.match(shareCard, /copyAddressText\(address\)/);
   assert.ok(!newChat.includes("onShareAddress"));
 });
 
@@ -436,15 +440,16 @@ test("New chat has no stepper; step 1 leads to step 2 with Send request", () => 
     newChat,
     /className="new-chat-share-block"[\s\S]{0,80}className="divider"/,
   );
-  assert.match(newChat, /className="new-chat-share-card"/);
-  assert.match(newChat, /className="qr-frame new-chat-share-qr"/);
+  assert.match(newChat, /<ShareAddressCard[\s\S]{0,120}address=\{ownAddress\}/);
+  assert.match(shareCard, /className="new-chat-share-card"/);
+  assert.match(shareCard, /className="qr-frame new-chat-share-qr"/);
   assert.match(
-    newChat,
-    /<p className="new-chat-share-title">\s*\{t\.newChat\.addressLabel\}\s*<\/p>/,
+    shareCard,
+    /<p className="new-chat-share-title">\{t\.newChat\.addressLabel\}<\/p>/,
   );
-  const shareCardAt = newChat.indexOf('className="new-chat-share-card"');
-  const shareTitleAt = newChat.indexOf("new-chat-share-title");
-  const shareAddressAt = newChat.indexOf(
+  const shareCardAt = shareCard.indexOf('className="new-chat-share-card"');
+  const shareTitleAt = shareCard.indexOf("new-chat-share-title");
+  const shareAddressAt = shareCard.indexOf(
     'className="new-chat-share-address mono"',
   );
   assert.ok(
@@ -453,14 +458,14 @@ test("New chat has no stepper; step 1 leads to step 2 with Send request", () => 
       shareAddressAt > shareTitleAt,
     "the address title sits below the QR code and above the address text",
   );
-  assert.match(newChat, /className="new-chat-share-address mono"/);
+  assert.match(shareCard, /className="new-chat-share-address mono"/);
   assert.match(
-    newChat,
-    /className="secondary new-chat-copy"[\s\S]{0,160}disabled=\{busy !== null\}[\s\S]{0,80}onClick=\{\(\) => void copyOwnAddress\(\)\}/,
+    shareCard,
+    /className="secondary new-chat-copy"[\s\S]{0,160}disabled=\{copyDisabled\}[\s\S]{0,80}onClick=\{\(\) => void copyAddress\(\)\}/,
   );
-  assert.match(newChat, /t\.settings\.address\.copy/);
-  assert.match(newChat, /t\.settings\.address\.copied/);
-  assert.match(newChat, /copyNotice/);
+  assert.match(shareCard, /t\.settings\.address\.copy/);
+  assert.match(shareCard, /t\.settings\.address\.copied/);
+  assert.match(shareCard, /copyNotice/);
   // Scan QR sits on its own full-width row below the address field's Next button.
   const nextAt = newChat.indexOf("new-chat-next");
   const scanButtonAt = newChat.indexOf("new-chat-scan");
@@ -688,35 +693,42 @@ test("New chat Step 1 lookup and Step 2 send keep their canonical and error sema
   assert.match(newChat, /return onBack\(\);/);
 });
 
-test("Share your address reaches the existing account page and back returns to origin", () => {
-  assert.match(appTabs, /accountEntry/);
-  assert.match(appTabs, /accountToken\.current \+= 1/);
+test("Share your address opens its own Chats page and back returns to the list", () => {
+  assert.match(appTabs, /openShareAddressPage/);
+  assert.match(appTabs, /onShareAddress=\{\(\) => openShareAddress\(\)\}/);
   assert.match(
     appTabs,
-    /activePage\(tabsRef\.current\)\?\.kind === "new" \? "new" : "chats"/,
+    /function openShareAddress\(\) \{\s*setTabs\(\(current\) => openShareAddressPage\(current\)\);\s*\}/,
   );
-  assert.match(appTabs, /setAccountEntry\(\{ token: accountToken\.current, from \}\)/);
-  assert.match(appTabs, /activateTab\(current, "settings"\)/);
-  assert.match(appTabs, /function returnFromShare\(\)/);
-  assert.match(appTabs, /setAccountEntry\(null\)/);
-  assert.match(appTabs, /activateTab\(current, "chats"\)/);
-  assert.match(appTabs, /onShareAddress=\{\(\) => openShareAddress\(\)\}/);
-  assert.match(appTabs, /onAccountShareBack=\{returnFromShare\}/);
-  assert.match(appTabs, /accountEntry=\{accountEntry\}/);
-  assert.match(appTabs, /onBack=\{\(\) => openTab\("chats"\)\}/);
-
-  // Settings opens AccountPage in place and returns to the originating tab.
-  assert.match(settings, /if \(!accountEntry\) \{\s*return;/);
-  assert.match(settings, /accountFromShareRef\.current = true/);
-  assert.match(settings, /setPage\("account"\)/);
-  assert.match(settings, /function leaveAccount\(\)/);
-  assert.match(settings, /if \(accountFromShareRef\.current\) \{[\s\S]*?setPage\("root"\);\s*onAccountShareBack\?\.\(\);/);
   assert.match(
-    settings,
-    /pageRef\.current === "account" && accountFromShareRef\.current/,
+    appTabs,
+    /if \(page\.kind === "shareAddress"\) \{\s*return \(\s*<ShareAddressScreen[\s\S]*?ownAddress=\{address\}[\s\S]*?onBack=\{\(\) => pop\(tab\)\}/,
   );
-  assert.match(settings, /<AccountPage[\s\S]*?onExport=/);
-  // The existing account page owns Copy / Show QR; no new surface is added.
+  assert.ok(!appTabs.includes("accountEntry"));
+  assert.ok(!appTabs.includes("returnFromShare"));
+  assert.ok(!settings.includes("accountEntry"));
+  assert.ok(!settings.includes("accountFromShareRef"));
+  assert.ok(!settings.includes("leaveAccount"));
+
+  // The new page shows the centred identity card and round Scan / Copy / Save QR actions.
+  assert.match(
+    shareScreen,
+    /data-native-action="back"[\s\S]*?<h1>\{t\.shareAddress\.title\}<\/h1>/,
+  );
+  assert.match(shareScreen, /<AddressQr value=\{ownAddress\} \/>/);
+  assert.match(shareScreen, /share-address-card/);
+  assert.match(shareScreen, /<AvatarImage/);
+  assert.match(shareScreen, /className="share-address-actions"/);
+  assert.match(shareScreen, /platform\.subscribeBackButton/);
+  assert.match(shareScreen, /className="content share-address"/);
+  assert.match(shareScreen, /t\.profile\.loading/);
+  assert.match(shareScreen, /qrPngBase64\(ownAddress\)/);
+  assert.match(shareScreen, /platform\.saveImageToGallery/);
+  assert.match(styles, /\.share-address \{[^}]*display: flex;[^}]*justify-content: center;/);
+  assert.match(styles, /\.share-address-card \{[^}]*border-radius: 16px;[^}]*background: var\(--surface\);/);
+  assert.match(shareCard, /className="new-chat-share-card"/);
+
+  // The Settings account page keeps its own Copy / Show QR.
   assert.match(account, /t\.account\.addressGroup/);
   assert.match(account, /t\.account\.qrTitle/);
   assert.ok(!newChat.includes("addressGroup"));

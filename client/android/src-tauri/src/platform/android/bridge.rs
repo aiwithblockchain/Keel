@@ -734,6 +734,31 @@ pub fn open_external(url: &str) -> Result<bool, PlatformError> {
     })
 }
 
+/// The image writer lives in its own class so the QR save path stays separate
+/// from the platform-key bridge. Blocks on MediaStore I/O, so callers run it
+/// on a worker thread only.
+const IMAGE_SAVE_CLASS: &str = "com.huaxia.keel.KeelImageSave";
+
+pub fn save_image(png_base64: &str, file_name: &str) -> Result<bool, PlatformError> {
+    with_env(|env, context| {
+        let class = class_by_name(env, &context, IMAGE_SAVE_CLASS)?;
+        let data = env.new_string(png_base64).map_err(|_| jni_failure())?;
+        let name = env.new_string(file_name).map_err(|_| jni_failure())?;
+        env.call_static_method(
+            &class,
+            "savePng",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[
+                JValue::Object(&context),
+                JValue::Object(&data),
+                JValue::Object(&name),
+            ],
+        )
+        .and_then(|value| value.z())
+        .map_err(|_| jni_failure())
+    })
+}
+
 pub async fn wrap(mwk: &[u8], replace_existing: bool) -> Result<Vec<u8>, PlatformError> {
     request("wrap", mwk, Some(replace_existing)).await
 }

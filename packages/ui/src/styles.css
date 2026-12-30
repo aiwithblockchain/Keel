@@ -29,6 +29,7 @@
   --tabbar-selected-bg: rgba(233, 244, 242, 0.16);
   --surface: rgba(233, 244, 242, 0.055);
   --surface-2: rgba(233, 244, 242, 0.095);
+  --share-address-bg: #0b1220;
   --text: #e9f4f2;
   --text-muted: rgba(233, 244, 242, 0.58);
   --text-faint: rgba(233, 244, 242, 0.4);
@@ -140,6 +141,7 @@
   --tabbar-selected-bg: rgba(11, 18, 32, 0.08);
   --surface: #FFFFFF;
   --surface-2: #E9F1EF;
+  --share-address-bg: #F7F9F8;
   --text: #0B1220;
   --text-muted: #52616B;
   --text-faint: #5F6E78;
@@ -219,6 +221,7 @@
     --tabbar-selected-bg: rgba(11, 18, 32, 0.08);
     --surface: #FFFFFF;
     --surface-2: #E9F1EF;
+    --share-address-bg: #F7F9F8;
     --text: #0B1220;
     --text-muted: #52616B;
     --text-faint: #5F6E78;
@@ -752,6 +755,16 @@ html.keel-keyboard-open .content.new-chat {
 .ob-content {
   display: flex;
   flex-direction: column;
+}
+
+/* The import phrase field shows two lines at rest and grows with its text; no focus ring. */
+.ob-content #keel-import-words {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ob-content #keel-import-words:focus {
+  box-shadow: none;
 }
 
 /* Onboarding footer action area (design: prototype .ob-actions). */
@@ -1667,17 +1680,35 @@ html.keel-keyboard-open .lock-top {
 }
 
 .settings-row {
+  position: relative;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   padding: 16px 16px;
-  border-bottom: 1px solid var(--line);
 }
 
-.settings-row:last-child {
-  border-bottom: 0;
+/* Separators are inset from the left: 16px on plain rows, and aligned to the
+   label column (16px padding + 28px icon + 10px gap) on icon rows. */
+.settings-row::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+
+.settings-row:last-child::after {
+  display: none;
+}
+
+.settings-row:has(> .settings-row-main > .settings-row-icon)::after,
+.settings-row:has(> .settings-row-main > .vip-icon)::after {
+  left: 54px;
 }
 
 /* Membership entry: taller feature row with the VIP mark on the left. */
@@ -1699,14 +1730,32 @@ html.keel-keyboard-open .lock-top {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
-  background: var(--warn-dim);
   color: var(--warn-ink);
+  opacity: 0.56;
 }
 
 .vip-icon svg {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+/* Standard Settings list rows carry a 28px icon slot on the left, matching the
+   VIP badge's geometry; the membership row keeps its warn tint. */
+.settings-row-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-body);
+  opacity: 0.56;
+}
+
+.settings-row-icon svg {
+  width: 22px;
+  height: 22px;
   display: block;
 }
 
@@ -5172,6 +5221,140 @@ button.msg-voice-play:disabled {
   width: 100%;
   min-height: 18px;
   text-align: center;
+}
+
+/* Share your address page: a centred white identity card (avatar, nickname,
+   address, QR) and three round actions on the tab-bar line. */
+.share-address-page {
+  position: relative;
+  background: var(--share-address-bg);
+}
+
+/* The bottom safe-area padding belongs to .keel-app; match the share page
+   background so the strip under the round actions is not the white tab bg. */
+.keel-app:has(.share-address-page) {
+  background: var(--share-address-bg);
+}
+
+.share-address {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.share-address-card {
+  width: 83%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 20px 16px;
+  border-radius: 16px;
+  background: var(--surface);
+  text-align: center;
+}
+
+.share-address-avatar {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 auto;
+  display: block;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.share-address-name {
+  margin: 4px 0 0;
+  max-width: 100%;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.share-address-address {
+  margin: 0;
+  width: 220px;
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  text-align: left;
+  word-break: break-all;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+.share-address-qr {
+  width: 220px;
+  height: 220px;
+  margin: 0 auto;
+  flex: 0 0 auto;
+  border-radius: 0;
+  background: transparent;
+}
+
+.share-address-qr path {
+  fill: var(--text);
+}
+
+.share-address-loading {
+  align-self: center;
+}
+
+.share-address-notice {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 148px;
+  margin: 0;
+  min-height: 18px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.share-address-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-around;
+  gap: 16px;
+  padding: 12px 24px;
+  margin-bottom: 48px;
+  background: transparent;
+}
+
+.share-address-action {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.15;
+}
+
+.share-address-action svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+
+.share-address-action:disabled {
+  opacity: 0.45;
 }
 
 .sr {

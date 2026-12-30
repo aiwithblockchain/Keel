@@ -17,6 +17,7 @@ import {
 } from "./onboardingLifecycle.ts";
 import { applyPasswordFix } from "./onboardingFinalize.ts";
 import { MIN_PASSWORD_CHARS, isPasswordLongEnough } from "./password.ts";
+import { usePasteMenu } from "./pasteMenu.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import {
   INITIAL_CONSENT,
@@ -127,6 +128,7 @@ export function Onboarding({
   const [picked, setPicked] = useState<Record<number, string>>({});
   const [importText, setImportText] = useState("");
   const importInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const pasteMenu = usePasteMenu();
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
   const [nickname, setNickname] = useState("");
@@ -232,6 +234,16 @@ export function Onboarding({
     },
     [platform],
   );
+
+  // The import phrase field shows two lines at rest and grows with the text.
+  useEffect(() => {
+    const element = importInputRef.current;
+    if (!element) {
+      return;
+    }
+    element.style.height = "auto";
+    element.style.height = `${element.scrollHeight}px`;
+  }, [importText, step, mode]);
 
   function showToast(text: string, failed: boolean) {
     setToast({ text, failed });
@@ -886,6 +898,7 @@ export function Onboarding({
                 ref={importInputRef}
                 value={importText}
                 placeholder={copy.importStep.placeholder}
+                rows={2}
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
@@ -897,7 +910,24 @@ export function Onboarding({
                     ? "keel-import-helper keel-import-error"
                     : "keel-import-helper"
                 }
-                style={{ minHeight: 160 }}
+                onTouchStart={(event) => {
+                  const touch = event.touches[0];
+                  if (touch) {
+                    pasteMenu.noteTap(touch.clientX, touch.clientY);
+                  }
+                }}
+                onPointerDown={(event) => {
+                  pasteMenu.noteTap(event.clientX, event.clientY);
+                }}
+                onFocus={(event) => {
+                  pasteMenu.present(event.currentTarget);
+                }}
+                onClick={(event) => {
+                  pasteMenu.present(event.currentTarget, {
+                    x: event.clientX,
+                    y: event.clientY,
+                  });
+                }}
                 onChange={(event) => {
                   setImportText(event.target.value);
                   if (error) {

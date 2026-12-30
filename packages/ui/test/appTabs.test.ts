@@ -8,6 +8,7 @@ import {
   initialTabsState,
   openChatPage,
   openNewChatPage,
+  openShareAddressPage,
   pageHidesTabs,
   popPage,
   pushPage,
@@ -526,6 +527,10 @@ test("conversation, New chat and Settings subpages hide the mobile tab bar", () 
     true,
   );
   assert.equal(
+    pageHidesTabs(openShareAddressPage(initialTabsState())),
+    true,
+  );
+  assert.equal(
     pageHidesTabs(pushPage(initialTabsState(), "chats", { kind: "requests" })),
     false,
   );
@@ -630,13 +635,13 @@ test("paywall membership entry routes to Settings membership without touching Ch
   const entry = (() => {
     const start = appTabs.indexOf("function openMembershipFromChat()");
     assert.ok(start >= 0);
-    const end = appTabs.indexOf("function returnFromShare()", start);
+    const end = appTabs.indexOf("function openTab(tab: TabId)", start);
     assert.ok(end > start);
     return appTabs.slice(start, end);
   })();
   assert.match(
     entry,
-    /setAccountEntry\(null\);\s*membershipToken\.current \+= 1;\s*setMembershipEntry\(\{ token: membershipToken\.current \}\);\s*setTabs\(\(current\) => activateTab\(current, "settings"\)\);/,
+    /membershipToken\.current \+= 1;\s*setMembershipEntry\(\{ token: membershipToken\.current \}\);\s*setTabs\(\(current\) => activateTab\(current, "settings"\)\);/,
   );
   assert.doesNotMatch(
     entry,
@@ -653,7 +658,7 @@ test("paywall membership entry routes to Settings membership without touching Ch
   })();
   assert.match(
     openTab,
-    /setMembershipEntry\(null\);\s*if \(tab !== "settings" \|\| accountEntry !== null\)/,
+    /setMembershipEntry\(null\);\s*setTabs\(\(current\) => \{/,
     "manual tab presses clear membershipEntry unconditionally, even on Settings re-tap",
   );
   const share = appTabs.slice(
@@ -662,13 +667,11 @@ test("paywall membership entry routes to Settings membership without touching Ch
   );
   assert.match(
     share,
-    /setMembershipEntry\(null\);[\s\S]*?setAccountEntry\(\{ token: accountToken\.current, from \}\)/,
-    "account entry clears membershipEntry so the two destinations stay exclusive",
+    /setTabs\(\(current\) => openShareAddressPage\(current\)\)/,
   );
-  assert.match(
-    appTabs,
-    /accountEntry=\{accountEntry\}[\s\S]*?membershipEntry=\{membershipEntry\}/,
-  );
+  assert.ok(!appTabs.includes("accountEntry"));
+  assert.ok(!appTabs.includes("returnFromShare"));
+  assert.match(appTabs, /membershipEntry=\{membershipEntry\}/);
   assert.match(appTabs, /onOpenMembership=\{openMembershipFromChat\}/);
   assert.match(
     source("../src/ChatScreen.tsx"),
@@ -724,11 +727,11 @@ test("push target waits for Chats readiness, retries bounded misses, and falls b
   // once; lookup/retry funnel through the single issue/retry helpers.
   assert.match(
     appTabs,
-    /if \(action\.kind === "open"\) \{\s*setAccountEntry\(null\);\s*setMembershipEntry\(null\);\s*openChat\(action\.address, \{\s*relation: action\.relation,\s*messageId: action\.messageId,\s*resetChatsStack: true,\s*\}\);\s*onPendingPushTargetHandledRef\.current\?\.\(action\.nonce\);\s*\} else if \(action\.kind === "fallback"\) \{\s*performPushFallback\(action\.nonce\);\s*\} else if \(action\.kind === "lookup"\) \{\s*issuePushLookup\(action\);\s*\} else if \(action\.kind === "retry"\) \{\s*schedulePushLookupRetry\(action\);\s*\}/,
+    /if \(action\.kind === "open"\) \{\s*setMembershipEntry\(null\);\s*openChat\(action\.address, \{\s*relation: action\.relation,\s*messageId: action\.messageId,\s*resetChatsStack: true,\s*\}\);\s*onPendingPushTargetHandledRef\.current\?\.\(action\.nonce\);\s*\} else if \(action\.kind === "fallback"\) \{\s*performPushFallback\(action\.nonce\);\s*\} else if \(action\.kind === "lookup"\) \{\s*issuePushLookup\(action\);\s*\} else if \(action\.kind === "retry"\) \{\s*schedulePushLookupRetry\(action\);\s*\}/,
   );
   assert.match(
     appTabs,
-    /function performPushFallback\(nonce: number\): void \{\s*setAccountEntry\(null\);\s*setMembershipEntry\(null\);\s*setTabs\(\(current\) => resetStack\(activateTab\(current, "chats"\), "chats"\)\);\s*setPushFallbackRefreshTick\(\(tick\) => tick \+ 1\);\s*onPendingPushTargetHandledRef\.current\?\.\(nonce\);/,
+    /function performPushFallback\(nonce: number\): void \{\s*setMembershipEntry\(null\);\s*setTabs\(\(current\) => resetStack\(activateTab\(current, "chats"\), "chats"\)\);\s*setPushFallbackRefreshTick\(\(tick\) => tick \+ 1\);\s*onPendingPushTargetHandledRef\.current\?\.\(nonce\);/,
   );
   // Retry and timeout timers are distinct kinds; retry preserves the target
   // and never notifies handled until a terminal open/fallback.

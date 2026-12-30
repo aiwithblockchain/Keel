@@ -342,6 +342,16 @@ export interface Strings {
     rateLimitRetry: (clock: string) => string;
   };
 
+  /** Share your address full-screen page actions and feedback. */
+  shareAddress: {
+    title: string;
+    scan: string;
+    copy: string;
+    save: string;
+    saved: string;
+    saveFailed: string;
+  };
+
   chat: {
     loading: string;
     inputPlaceholder: string;
@@ -1362,6 +1372,14 @@ const en: Strings = {
     rateLimitBody: "Keel limited sign-in attempts from this network. This is temporary.",
     rateLimitWait: (clock) => `Retry is available in ${clock}.`,
     rateLimitRetry: (clock) => `Retry in ${clock}`,
+  },
+  shareAddress: {
+    title: "My QR code",
+    scan: "Scan",
+    copy: "Copy",
+    save: "Save QR",
+    saved: "Saved to Photos",
+    saveFailed: "Couldn’t save the QR code.",
   },
   chat: {
     loading: "Loading messages…",
@@ -2455,6 +2473,14 @@ const zhHans: Strings = {
     rateLimitBody: "该网络的登录尝试次数过多，这是临时限制。",
     rateLimitWait: (clock) => `请在 ${clock} 后重试。`,
     rateLimitRetry: (clock) => `${clock} 后可重试`,
+  },
+  shareAddress: {
+    title: "我的二维码",
+    scan: "扫一扫",
+    copy: "复制",
+    save: "保存二维码",
+    saved: "已保存到相册",
+    saveFailed: "二维码保存失败",
   },
   chat: {
     loading: "正在加载消息…",

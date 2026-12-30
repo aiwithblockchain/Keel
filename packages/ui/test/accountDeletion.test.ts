@@ -1820,9 +1820,9 @@ test("the account page is mounted from the settings account card", () => {
   assert.ok(!sections.includes("accountEntry"));
   assert.doesNotMatch(sections, /page:\s*"account"/);
   assert.ok(!settings.includes('openSettingsPage("account")'));
-  assert.match(settings, /accountEntry\?:/);
-  assert.match(settings, /onAccountShareBack\?:/);
-  assert.match(settings, /if \(!accountEntry\) \{\s*return;/);
+  assert.ok(!settings.includes("accountEntry"));
+  assert.ok(!settings.includes("onAccountShareBack"));
+  assert.ok(!settings.includes("accountFromShareRef"));
   assert.match(account, /export function AccountPage/);
   assert.match(account, /backRef\.current = \(\) => \{/);
   assert.match(account, /backFromDeletion\(\)/);

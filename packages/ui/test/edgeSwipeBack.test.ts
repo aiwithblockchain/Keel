@@ -10,6 +10,7 @@ import {
   initialTabsState,
   openChatPage,
   openNewChatPage,
+  openShareAddressPage,
   pushPage,
   selectTab,
 } from "../src/backRouter.ts";
@@ -335,7 +336,7 @@ test("D36 dispose removes the listener, disables native and removes an armed gua
   assert.equal(backCalls, 0);
 });
 
-test("D36 route scope: chat, new chat and Settings subpages only", () => {
+test("D36 route scope: chat, new chat, share address and Settings subpages only", () => {
   const root = initialTabsState();
   assert.equal(edgeSwipeRouteCovered(root, false), false);
   assert.equal(edgeSwipeRouteCovered(root, true), false);
@@ -350,6 +351,10 @@ test("D36 route scope: chat, new chat and Settings subpages only", () => {
   const newChat = openNewChatPage(requests);
   assert.equal(activePage(newChat)?.kind, "new");
   assert.equal(edgeSwipeRouteCovered(newChat, false), true);
+
+  const shareAddress = openShareAddressPage(requests);
+  assert.equal(activePage(shareAddress)?.kind, "shareAddress");
+  assert.equal(edgeSwipeRouteCovered(shareAddress, false), true);
 
   const settingsRoot = selectTab(root, "settings");
   assert.equal(edgeSwipeRouteCovered(settingsRoot, false), false);

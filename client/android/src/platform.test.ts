@@ -865,3 +865,47 @@ test("permission bridge failures and malformed answers fail closed", async () =>
     },
   );
 });
+
+test("saveImageToGallery forwards the PNG payload and fails closed", async () => {
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  await withTauriInvoke(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      if (args.pngBase64 === "throw") {
+        throw new Error("bridge unavailable");
+      }
+      if (args.pngBase64 === "malformed") {
+        return "saved";
+      }
+      return args.pngBase64 === "iVBORw0KGgo=";
+    },
+    async () => {
+      const platform = createAndroidPlatform(createFakeEvents().events);
+      assert.equal(
+        await platform.saveImageToGallery?.("iVBORw0KGgo=", "keel-qr.png"),
+        true,
+      );
+      assert.equal(
+        await platform.saveImageToGallery?.("AAAA", "keel-qr.png"),
+        false,
+      );
+      assert.equal(
+        await platform.saveImageToGallery?.("throw", "keel-qr.png"),
+        false,
+      );
+      assert.equal(
+        await platform.saveImageToGallery?.("malformed", "keel-qr.png"),
+        false,
+      );
+    },
+  );
+  assert.deepEqual(
+    calls.map(({ cmd, args }) => [cmd, args]),
+    [
+      ["save_image", { pngBase64: "iVBORw0KGgo=", fileName: "keel-qr.png" }],
+      ["save_image", { pngBase64: "AAAA", fileName: "keel-qr.png" }],
+      ["save_image", { pngBase64: "throw", fileName: "keel-qr.png" }],
+      ["save_image", { pngBase64: "malformed", fileName: "keel-qr.png" }],
+    ],
+  );
+});

@@ -1053,7 +1053,7 @@ test("paywall membership entry opens Settings membership once and focuses the ti
   );
   assert.match(
     settings,
-    /lastMembershipTokenRef\.current = token;[\s\S]*?accountFromShareRef\.current = false;[\s\S]*?setAskingPassword\(false\);[\s\S]*?setPassword\(""\);[\s\S]*?setError\(""\);[\s\S]*?pendingMembershipFocusRef\.current = true;[\s\S]*?setPage\("membership"\);/,
+    /lastMembershipTokenRef\.current = token;[\s\S]*?setAskingPassword\(false\);[\s\S]*?setPassword\(""\);[\s\S]*?setError\(""\);[\s\S]*?pendingMembershipFocusRef\.current = true;[\s\S]*?setPage\("membership"\);/,
   );
   assert.match(settings, /\}, \[membershipEntry\?\.token\]\);/);
   assert.match(

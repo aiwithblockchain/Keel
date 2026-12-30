@@ -311,6 +311,27 @@ pub fn open_app_settings(
         .map_err(|_| crate::error::internal())
 }
 
+/// Saves a base64 PNG (without the `data:` prefix) to the device photo
+/// library. Empty input fails closed with INVALID_INPUT; the file name is
+/// sanitized to a safe basename before it reaches MediaStore.
+#[tauri::command]
+pub async fn save_image(
+    state: State<'_, CoreState>,
+    png_base64: String,
+    file_name: String,
+) -> Result<bool, CommandError> {
+    guard_not_invalidated(&state)?;
+    if png_base64.trim().is_empty() {
+        return Err(crate::error::invalid_input());
+    }
+    let file_name = crate::platform::sanitize_image_file_name(&file_name);
+    let platform = state.platform().clone();
+    tauri::async_runtime::spawn_blocking(move || platform.save_image(&png_base64, &file_name))
+        .await
+        .map_err(|_| crate::error::internal())?
+        .map_err(|_| crate::error::internal())
+}
+
 /// Opens the system picker or camera; the core captures one reference and
 /// adopts it into `drafts/` under the storage fence. `None` means the user
 /// cancelled. The tuple shape matches `PermissionInfo`'s convention: this crate

@@ -7,7 +7,6 @@ import {
 
 import type { CommandError, Relation } from "@keel/contracts";
 
-import { AddressQr } from "./AddressQr.tsx";
 import { displayAddress, newClientId, shortAddress } from "./chats.ts";
 import {
   PENDING_SEND_COMMIT_TIMEOUT_MS,
@@ -32,9 +31,10 @@ import {
   resolveBlockedCopy,
 } from "./newChatFlow.ts";
 import { BackIcon, ScanFrameIcon } from "./NavIcons.tsx";
+import { usePasteMenu } from "./pasteMenu.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
 import { scanEntryAvailable } from "./scan.ts";
-import { copyAddressText } from "./settingsAddress.ts";
+import { ShareAddressCard } from "./ShareAddressCard.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
 /**
@@ -56,6 +56,8 @@ export function NewChatScreen({
   scannedAddress = null,
   onScannedConsumed,
   addressFocusRequest = 0,
+  focusOnMount = false,
+  onFocusOnMountConsumed,
   prefillAddress,
   prefillToken,
   onPrefillConsumed,
@@ -74,6 +76,9 @@ export function NewChatScreen({
   onScannedConsumed?: () => void;
   /** Bumped when the manual-entry path should focus the address field. */
   addressFocusRequest?: number;
+  /** One-shot: focus the address field when this page mounts (scan manual entry). */
+  focusOnMount?: boolean;
+  onFocusOnMountConsumed?: () => void;
   /**
    * Canonical lowercase address supplied by an address-link route. It seeds
    * the editable Step 1 field once via `prefillToken`: no focus, no lookup and
@@ -104,14 +109,12 @@ export function NewChatScreen({
   const [resolvedAddress, setResolvedAddress] = useState("");
   const [busy, setBusy] = useState<"checking" | "sending" | null>(null);
   const [error, setError] = useState("");
-  const [copyNotice, setCopyNotice] = useState("");
   /** Scan QR renders only where the platform can actually scan. */
   const [scanEntry, setScanEntry] = useState(false);
   const addressRef = useRef<HTMLTextAreaElement | null>(null);
   const messageRef = useRef<HTMLInputElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const pasteMenuFrame = useRef<number | null>(null);
-  const addressTapPoint = useRef<{ x: number; y: number } | null>(null);
+  const pasteMenu = usePasteMenu();
   const sendGesture = useRef<PressGesture | null>(null);
   const lastSendPointerUp = useRef<number | null>(null);
   const pendingSend = useRef(false);
@@ -149,24 +152,12 @@ export function NewChatScreen({
     return () => {
       mounted.current = false;
       clearPendingSend();
-      if (pasteMenuFrame.current !== null) {
-        window.cancelAnimationFrame(pasteMenuFrame.current);
-        pasteMenuFrame.current = null;
-      }
       document.removeEventListener("pointerdown", cancelFocusRestore, true);
       document.removeEventListener("touchmove", cancelFocusRestore, true);
       document.removeEventListener("wheel", cancelFocusRestore, true);
       document.removeEventListener("focusin", cancelFocusRestore, true);
     };
   }, []);
-
-  useEffect(() => {
-    if (!copyNotice) {
-      return;
-    }
-    const timer = setTimeout(() => setCopyNotice(""), 2400);
-    return () => clearTimeout(timer);
-  }, [copyNotice]);
 
   useEffect(() => {
     let alive = true;
@@ -233,6 +224,16 @@ export function NewChatScreen({
     lastFocusRequest.current = addressFocusRequest;
     addressRef.current?.focus();
   }, [addressFocusRequest]);
+
+  useEffect(() => {
+    if (!focusOnMount) {
+      return;
+    }
+    addressRef.current?.focus();
+    onFocusOnMountConsumed?.();
+    // Mount-only: the flag is one-shot and the parent clears it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Each step starts at the top; moving to Step 2 focuses the message field.
   // Returning to Step 1 never forces the keyboard open.
@@ -309,159 +310,6 @@ export function NewChatScreen({
     setStep(1);
     setResolvedAddress("");
     setError("");
-  }
-
-  async function copyOwnAddress() {
-    if (!ownAddress || busy) {
-      return;
-    }
-    const outcome = await copyAddressText(ownAddress);
-    if (mounted.current) {
-      setCopyNotice(
-        outcome === "copied"
-          ? t.settings.address.copied
-          : t.settings.address.copyFailed,
-      );
-    }
-  }
-
-  // iOS shows the native system Paste callout directly below the caret
-  // (UIEditMenuInteraction). The first tap focuses the field and raises the
-  // keyboard; WKWebView does not reliably deliver click for that tap and the
-  // pointer/focus order is not fixed, so both focus and click schedule the
-  // same frame and the tap point is resolved there. A focus without any
-  // pointer tap (programmatic focus) finds no tap point and stays silent.
-  // The frame does not require the field to be active yet: iOS focuses a
-  // textarea later than the first frame. The caret rect is read on that frame
-  // so the menu anchors to the settled caret position.
-  function caretRectForField(element: HTMLTextAreaElement): {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  } {
-    const rect = element.getBoundingClientRect();
-    const style = window.getComputedStyle(element);
-    const length = (value: string): number => {
-      const parsed = Number.parseFloat(value);
-      return Number.isFinite(parsed) ? parsed : 0;
-    };
-    const borderLeft = length(style.borderLeftWidth);
-    const borderRight = length(style.borderRightWidth);
-    const borderTop = length(style.borderTopWidth);
-    const paddingLeft = length(style.paddingLeft);
-    const paddingRight = length(style.paddingRight);
-    const paddingTop = length(style.paddingTop);
-    const fontSize = length(style.fontSize) || 16;
-    const lineHeight =
-      length(style.lineHeight) || Math.max(1, fontSize * 1.45);
-    const contentWidth = Math.max(
-      1,
-      rect.width - borderLeft - borderRight - paddingLeft - paddingRight,
-    );
-    const selection = element.selectionStart ?? element.value.length;
-    let prefix = "";
-    for (
-      let index = 0;
-      index < selection && index < element.value.length;
-      index += 1
-    ) {
-      prefix += element.value.charAt(index);
-    }
-    // A hidden mirror lays out the wrapped prefix exactly like the textarea;
-    // the marker's offset gives the caret's line and column.
-    const mirror = document.createElement("div");
-    mirror.setAttribute("aria-hidden", "true");
-    mirror.style.position = "fixed";
-    mirror.style.left = "0";
-    mirror.style.top = "0";
-    mirror.style.visibility = "hidden";
-    mirror.style.pointerEvents = "none";
-    mirror.style.boxSizing = "border-box";
-    mirror.style.width = `${contentWidth}px`;
-    mirror.style.padding = "0";
-    mirror.style.border = "0";
-    mirror.style.margin = "0";
-    mirror.style.fontStyle = style.fontStyle;
-    mirror.style.fontWeight = style.fontWeight;
-    mirror.style.fontSize = style.fontSize;
-    mirror.style.fontFamily = style.fontFamily;
-    mirror.style.lineHeight = style.lineHeight;
-    mirror.style.letterSpacing = style.letterSpacing;
-    mirror.style.wordSpacing = style.wordSpacing;
-    mirror.style.textTransform = style.textTransform;
-    mirror.style.whiteSpace = "pre-wrap";
-    mirror.style.wordBreak = style.wordBreak || "break-all";
-    mirror.style.overflowWrap = style.overflowWrap;
-    mirror.textContent = prefix;
-    const marker = document.createElement("span");
-    marker.textContent = "\u200b";
-    mirror.appendChild(marker);
-    document.body.appendChild(mirror);
-    try {
-      const mirrorRect = mirror.getBoundingClientRect();
-      const markerRect = marker.getBoundingClientRect();
-      const relativeX = Math.min(
-        Math.max(markerRect.left - mirrorRect.left, 0),
-        contentWidth - 2,
-      );
-      const lineIndex = Math.max(
-        0,
-        Math.round((markerRect.top - mirrorRect.top) / lineHeight),
-      );
-      return {
-        x:
-          rect.left +
-          borderLeft +
-          paddingLeft +
-          relativeX -
-          element.scrollLeft,
-        y:
-          rect.top +
-          borderTop +
-          paddingTop +
-          lineIndex * lineHeight -
-          element.scrollTop,
-        width: 2,
-        height: lineHeight,
-      };
-    } finally {
-      mirror.remove();
-    }
-  }
-
-  function presentIosPasteMenu(
-    element: HTMLTextAreaElement,
-    point?: { x: number; y: number },
-  ) {
-    if (typeof platform.presentPasteMenu !== "function") {
-      addressTapPoint.current = null;
-      return;
-    }
-    if (point !== undefined) {
-      addressTapPoint.current = point;
-    }
-    if (pasteMenuFrame.current !== null) {
-      window.cancelAnimationFrame(pasteMenuFrame.current);
-    }
-    pasteMenuFrame.current = window.requestAnimationFrame(() => {
-      pasteMenuFrame.current = null;
-      const tap = addressTapPoint.current;
-      if (tap === null || !element.isConnected) {
-        addressTapPoint.current = null;
-        return;
-      }
-      const caret = caretRectForField(element);
-      addressTapPoint.current = null;
-      platform.presentPasteMenu?.({
-        x: caret.x,
-        y: caret.y,
-        width: caret.width,
-        height: caret.height,
-        sourceX: tap.x,
-        sourceY: tap.y,
-      });
-    });
   }
 
   function describeLookup(failure: unknown): string {
@@ -815,23 +663,17 @@ export function NewChatScreen({
                   onTouchStart={(event) => {
                     const touch = event.touches[0];
                     if (touch) {
-                      addressTapPoint.current = {
-                        x: touch.clientX,
-                        y: touch.clientY,
-                      };
+                      pasteMenu.noteTap(touch.clientX, touch.clientY);
                     }
                   }}
                   onPointerDown={(event) => {
-                    addressTapPoint.current = {
-                      x: event.clientX,
-                      y: event.clientY,
-                    };
+                    pasteMenu.noteTap(event.clientX, event.clientY);
                   }}
                   onFocus={(event) => {
-                    presentIosPasteMenu(event.currentTarget);
+                    pasteMenu.present(event.currentTarget);
                   }}
                   onClick={(event) => {
-                    presentIosPasteMenu(event.currentTarget, {
+                    pasteMenu.present(event.currentTarget, {
                       x: event.clientX,
                       y: event.clientY,
                     });
@@ -895,35 +737,11 @@ export function NewChatScreen({
                 {t.newChat.shareHint}
               </p>
               {ownAddress ? (
-                <div className="new-chat-share-card">
-                  <div
-                    className="qr-frame new-chat-share-qr"
-                    aria-hidden="true"
-                  >
-                    <AddressQr value={ownAddress} />
-                  </div>
-                  <p className="new-chat-share-title">
-                    {t.newChat.addressLabel}
-                  </p>
-                  <p className="new-chat-share-address mono">
-                    {displayAddress(ownAddress)}
-                  </p>
-                  <button
-                    className="secondary new-chat-copy"
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => void copyOwnAddress()}
-                  >
-                    {t.settings.address.copy}
-                  </button>
-                  <p
-                    className="hint new-chat-copy-notice"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {copyNotice}
-                  </p>
-                </div>
+                <ShareAddressCard
+                  t={t}
+                  address={ownAddress}
+                  copyDisabled={busy !== null}
+                />
               ) : null}
             </div>
           </>

@@ -47,6 +47,7 @@ export type TabId = "chats" | "settings";
 
 export type TabPage =
   | { kind: "requests" }
+  | { kind: "shareAddress" }
   | {
       kind: "new";
       prefillAddress?: string;
@@ -222,10 +223,27 @@ export function consumeNewChatPrefill(state: TabsState): TabsState {
   };
 }
 
-/** Chat and New chat fill the screen and hide the mobile tab bar (§1.1). */
+/**
+ * Opens the Share your address full-screen subpage inside the Chats stack.
+ * Older Chats pages are dropped so back always returns to the list; a page
+ * already on top is kept instead of stacking twice.
+ */
+export function openShareAddressPage(state: TabsState): TabsState {
+  const activated = activateTab(state, "chats");
+  const stack = activated.stacks.chats;
+  const top = stack[stack.length - 1];
+  if (top?.kind === "shareAddress") {
+    return activated;
+  }
+  return pushPage(resetStack(activated, "chats"), "chats", {
+    kind: "shareAddress",
+  });
+}
+
+/** Chat, New chat and Share your address fill the screen and hide the mobile tab bar (§1.1). */
 export function pageHidesTabs(state: TabsState): boolean {
   const kind = activePage(state)?.kind;
-  return kind === "chat" || kind === "new";
+  return kind === "chat" || kind === "new" || kind === "shareAddress";
 }
 
 export function pushPage(

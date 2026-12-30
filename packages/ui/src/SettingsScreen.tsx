@@ -19,6 +19,7 @@ import { AccountDeletionPage } from "./AccountDeletionPage.tsx";
 import { AccountPage } from "./AccountPage.tsx";
 import { AvatarImage } from "./AvatarImage.tsx";
 import { BackIcon, VipIcon } from "./NavIcons.tsx";
+import { SettingsRowIcon, settingsEntryIcon } from "./SettingsIcons.tsx";
 import { BlockedAccounts } from "./BlockedAccounts.tsx";
 import { mergeBlockedRows } from "./blockedAccounts.ts";
 import { shortAddress } from "./chats.ts";
@@ -205,8 +206,6 @@ export function SettingsScreen({
   onLocked,
   appVersion = "0.0.0",
   appBuild,
-  accountEntry = null,
-  onAccountShareBack,
   membershipEntry = null,
   pushPrompt = null,
   active = true,
@@ -231,12 +230,6 @@ export function SettingsScreen({
   appVersion?: string;
   /** Optional build number rendered as `version (build)` next to it. */
   appBuild?: string;
-  /**
-   * Share your address from Chats empty / New chat: opens the existing
-   * account page (Copy / Show QR) and returns to that Chats page on back.
-   */
-  accountEntry?: { token: number; from: "chats" | "new" } | null;
-  onAccountShareBack?: () => void;
   /**
    * Paywall navigation entry: a fresh token opens the membership subpage once;
    * duplicate renders/remounts never replay an already consumed token.
@@ -453,18 +446,6 @@ export function SettingsScreen({
   }, [page]);
   const securityReturnRef = useRef<SettingsPage>("root");
 
-  const accountFromShareRef = useRef(false);
-  useEffect(() => {
-    if (!accountEntry) {
-      return;
-    }
-    accountFromShareRef.current = true;
-    setAskingPassword(false);
-    setPassword("");
-    setError("");
-    setPage("account");
-  }, [accountEntry]);
-
   const lastMembershipTokenRef = useRef<number | null>(null);
   const pendingMembershipFocusRef = useRef(false);
   const settingsTitleRef = useRef<HTMLSpanElement | null>(null);
@@ -474,7 +455,6 @@ export function SettingsScreen({
       return;
     }
     lastMembershipTokenRef.current = token;
-    accountFromShareRef.current = false;
     setAskingPassword(false);
     setPassword("");
     setError("");
@@ -1021,10 +1001,6 @@ export function SettingsScreen({
           return true;
         }
         if (action.page === "root") {
-          if (pageRef.current === "account" && accountFromShareRef.current) {
-            leaveAccount();
-            return true;
-          }
           securityReturnRef.current = "root";
           setPage("root");
           setAskingPassword(false);
@@ -1046,7 +1022,7 @@ export function SettingsScreen({
       },
       () => ({ securityReturn: securityReturnRef.current }),
     );
-  }, [platform, onBack, onBackAtRoot, onAccountShareBack]);
+  }, [platform, onBack, onBackAtRoot]);
 
   useEffect(() => {
     setCurrent(status);
@@ -1270,19 +1246,6 @@ export function SettingsScreen({
     resetForm();
     setNotice("");
     setPage("security");
-  }
-
-  // Account opened from Chats empty / New chat returns to that page instead
-  // of the Settings root; the ordinary account page returns to the root.
-  function leaveAccount() {
-    if (accountFromShareRef.current) {
-      accountFromShareRef.current = false;
-      setAccountDeleting(false);
-      setPage("root");
-      onAccountShareBack?.();
-      return;
-    }
-    setPage("root");
   }
 
   // Entering Lock & password starts clean: no notice or error from a page the
@@ -1938,9 +1901,9 @@ export function SettingsScreen({
               onClick={() => {
                 if (page === "account") {
                   // The account page closes its dialogs, the delete page or
-                  // the picker first; otherwise return to its origin.
+                  // the picker first; otherwise return to the Settings root.
                   if (!accountBackRef.current?.()) {
-                    leaveAccount();
+                    setPage("root");
                   }
                 } else if (page === "security") {
                   const action = settingsBackAction("security", {
@@ -2084,7 +2047,14 @@ export function SettingsScreen({
                             );
                           }}
                         >
-                          <span>{entry.label(t)}</span>
+                          <span className="settings-row-main">
+                            <span className="settings-row-icon" aria-hidden="true">
+                              <SettingsRowIcon
+                                name={settingsEntryIcon(entry.id)}
+                              />
+                            </span>
+                            <span>{entry.label(t)}</span>
+                          </span>
                           <span
                             className={`switch${autoDecryptOn ? " on" : ""}`}
                             aria-hidden="true"
@@ -2114,16 +2084,23 @@ export function SettingsScreen({
                           key={entry.id}
                           onClick={() => openSettingsPage(entry.page)}
                         >
-                          {isMembership ? (
-                            <span className="settings-row-main">
+                          <span className="settings-row-main">
+                            {isMembership ? (
                               <span className="vip-icon" aria-hidden="true">
                                 <VipIcon />
                               </span>
-                              <span>{label}</span>
-                            </span>
-                          ) : (
+                            ) : (
+                              <span
+                                className="settings-row-icon"
+                                aria-hidden="true"
+                              >
+                                <SettingsRowIcon
+                                  name={settingsEntryIcon(entry.id)}
+                                />
+                              </span>
+                            )}
                             <span>{label}</span>
-                          )}
+                          </span>
                           {value !== undefined ? (
                             <span
                               className={`settings-value${entry.value === "membership" && membershipActive ? " brass" : ""}`}
@@ -2147,7 +2124,14 @@ export function SettingsScreen({
                           key={entry.id}
                           onClick={openExpiry}
                         >
-                          <span>{entry.label(t)}</span>
+                          <span className="settings-row-main">
+                            <span className="settings-row-icon" aria-hidden="true">
+                              <SettingsRowIcon
+                                name={settingsEntryIcon(entry.id)}
+                              />
+                            </span>
+                            <span>{entry.label(t)}</span>
+                          </span>
                           {expiryValue ? (
                             <span className="settings-value">
                               {expiryValue}
@@ -2165,7 +2149,14 @@ export function SettingsScreen({
                           key={entry.id}
                           onClick={() => openDoc(entry.doc)}
                         >
-                          <span>{entry.label(t)}</span>
+                          <span className="settings-row-main">
+                            <span className="settings-row-icon" aria-hidden="true">
+                              <SettingsRowIcon
+                                name={settingsEntryIcon(entry.id)}
+                              />
+                            </span>
+                            <span>{entry.label(t)}</span>
+                          </span>
                           <span className="settings-chevron">›</span>
                         </button>
                       );
@@ -2178,7 +2169,14 @@ export function SettingsScreen({
                           key={entry.id}
                           onClick={() => openLink(entry.href, entry.label(t))}
                         >
-                          <span>{entry.label(t)}</span>
+                          <span className="settings-row-main">
+                            <span className="settings-row-icon" aria-hidden="true">
+                              <SettingsRowIcon
+                                name={settingsEntryIcon(entry.id)}
+                              />
+                            </span>
+                            <span>{entry.label(t)}</span>
+                          </span>
                           <span className="settings-value link">
                             {entry.value}
                           </span>
@@ -2219,6 +2217,12 @@ export function SettingsScreen({
           >
             {APPEARANCE_OPTIONS.map((option) => {
               const selected = themePreference === option.value;
+              const icon =
+                option.value === "system"
+                  ? "monitor"
+                  : option.value === "light"
+                    ? "sun"
+                    : "moon";
               return (
                 <button
                   key={option.value}
@@ -2228,7 +2232,12 @@ export function SettingsScreen({
                   aria-checked={selected}
                   onClick={() => chooseThemePreference(option.value)}
                 >
-                  <span>{option.label(t)}</span>
+                  <span className="settings-row-main">
+                    <span className="settings-row-icon" aria-hidden="true">
+                      <SettingsRowIcon name={icon} />
+                    </span>
+                    <span>{option.label(t)}</span>
+                  </span>
                   {selected ? (
                     <span className="appearance-check" aria-hidden="true">
                       ✓
@@ -2247,7 +2256,12 @@ export function SettingsScreen({
             </h2>
             <div className="settings-card">
               <div className="settings-row">
-                <span>{t.brand}</span>
+                <span className="settings-row-main">
+                  <span className="settings-row-icon" aria-hidden="true">
+                    <SettingsRowIcon name="tag" />
+                  </span>
+                  <span>{t.brand}</span>
+                </span>
                 <span className="settings-value">{versionLabel}</span>
               </div>
             </div>
@@ -2258,7 +2272,12 @@ export function SettingsScreen({
                 type="button"
                 onClick={() => openDoc("licenses")}
               >
-                <span>{t.settings.rows.licenses}</span>
+                <span className="settings-row-main">
+                  <span className="settings-row-icon" aria-hidden="true">
+                    <SettingsRowIcon name="award" />
+                  </span>
+                  <span>{t.settings.rows.licenses}</span>
+                </span>
                 <span className="settings-chevron">›</span>
               </button>
             </div>
@@ -2271,7 +2290,12 @@ export function SettingsScreen({
                 type="button"
                 onClick={() => openDoc("productBoundary")}
               >
-                <span>{t.settings.rows.productBoundary}</span>
+                <span className="settings-row-main">
+                  <span className="settings-row-icon" aria-hidden="true">
+                    <SettingsRowIcon name="compass" />
+                  </span>
+                  <span>{t.settings.rows.productBoundary}</span>
+                </span>
                 <span className="settings-chevron">›</span>
               </button>
             </div>
@@ -2330,7 +2354,12 @@ export function SettingsScreen({
                     setAskingPassword(true);
                   }}
                 >
-                  <span>{bioName}</span>
+                  <span className="settings-row-main">
+                    <span className="settings-row-icon" aria-hidden="true">
+                      <SettingsRowIcon name="biometric" />
+                    </span>
+                    <span>{bioName}</span>
+                  </span>
                   <span
                     className={`switch${enabled ? " on" : ""}`}
                     aria-hidden="true"
@@ -2340,7 +2369,12 @@ export function SettingsScreen({
                 </button>
               ) : (
                 <div className="settings-row" aria-disabled="true">
-                  <span>{bioName}</span>
+                  <span className="settings-row-main">
+                    <span className="settings-row-icon" aria-hidden="true">
+                      <SettingsRowIcon name="biometric" />
+                    </span>
+                    <span>{bioName}</span>
+                  </span>
                   <span className="settings-value">{bioState}</span>
                 </div>
               )}
@@ -2350,7 +2384,12 @@ export function SettingsScreen({
                 type="button"
                 onClick={openAutoLock}
               >
-                <span>{t.settings.autoLock.title}</span>
+                <span className="settings-row-main">
+                  <span className="settings-row-icon" aria-hidden="true">
+                    <SettingsRowIcon name="hourglass" />
+                  </span>
+                  <span>{t.settings.autoLock.title}</span>
+                </span>
                 <span className="settings-value">
                   {autoLock === null ? "—" : t.settings.autoLockValue(autoLock)}
                 </span>
@@ -2362,7 +2401,12 @@ export function SettingsScreen({
                   type="button"
                   onClick={openPassword}
                 >
-                  <span>{t.settings.changePassword}</span>
+                  <span className="settings-row-main">
+                    <span className="settings-row-icon" aria-hidden="true">
+                      <SettingsRowIcon name="key" />
+                    </span>
+                    <span>{t.settings.changePassword}</span>
+                  </span>
                   <span className="settings-chevron">›</span>
                 </button>
               ) : null}
@@ -2373,7 +2417,12 @@ export function SettingsScreen({
                   type="button"
                   onClick={openDuress}
                 >
-                  <span>{t.settings.duressPassword}</span>
+                  <span className="settings-row-main">
+                    <span className="settings-row-icon" aria-hidden="true">
+                      <SettingsRowIcon name="alert" />
+                    </span>
+                    <span>{t.settings.duressPassword}</span>
+                  </span>
                   <span className="settings-value">
                     {duressEnabled ? t.settings.duressOn : t.settings.duressOff}
                   </span>

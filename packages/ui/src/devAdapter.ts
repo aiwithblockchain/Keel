@@ -195,6 +195,30 @@ export function createDevAdapter(kind: PlatformKind = "macos"): PlatformAdapter 
         insetsListeners.delete(listener);
       };
     },
+    async saveImageToGallery(pngBase64, fileName) {
+      if (typeof document === "undefined" || typeof URL === "undefined") {
+        return false;
+      }
+      try {
+        const binary = atob(pngBase64);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) {
+          bytes[index] = binary.charCodeAt(index);
+        }
+        const url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = fileName;
+        link.rel = "noopener";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async clearClipboard() {
       const clipboard = navigator.clipboard;
       if (clipboard && typeof clipboard.writeText === "function") {

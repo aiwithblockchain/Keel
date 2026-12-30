@@ -105,12 +105,68 @@ pub(crate) fn contract_permission_status(status: String, can_request: bool) -> (
     }
 }
 
+/// Cleans a caller-supplied image file name before it reaches MediaStore.
+///
+/// Only the base name is kept; every character outside ASCII alphanumerics,
+/// `.`, `_` and `-` becomes `_`; leading/trailing punctuation is trimmed; a
+/// single `.png` suffix is enforced and the stem is capped at 64 characters.
+/// Nothing usable falls back to `keel-qr.png`.
+pub(crate) fn sanitize_image_file_name(raw: &str) -> String {
+    const FALLBACK: &str = "keel-qr.png";
+    const MAX_STEM: usize = 64;
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut cleaned = String::with_capacity(base.len());
+    for ch in base.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
+            cleaned.push(ch);
+        } else {
+            cleaned.push('_');
+        }
+    }
+    let trimmed = cleaned.trim_matches(|ch| ch == '.' || ch == '_' || ch == '-');
+    let stem = if trimmed.len() >= 4
+        && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".png")
+    {
+        &trimmed[..trimmed.len() - 4]
+    } else {
+        trimmed
+    };
+    let stem = stem.trim_matches(|ch| ch == '.' || ch == '_' || ch == '-');
+    if stem.is_empty() {
+        return FALLBACK.to_string();
+    }
+    let mut out: String = stem.chars().take(MAX_STEM).collect();
+    out.push_str(".png");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         clipboard_mark_of, contract_permission_status, parse_capabilities, runtime_permission,
-        RuntimePermission,
+        sanitize_image_file_name, RuntimePermission,
     };
+
+    #[test]
+    fn image_file_names_are_reduced_to_a_safe_png_basename() {
+        assert_eq!(
+            sanitize_image_file_name("keel-address-abc123.png"),
+            "keel-address-abc123.png"
+        );
+        assert_eq!(sanitize_image_file_name("../../etc/passwd"), "passwd.png");
+        assert_eq!(
+            sanitize_image_file_name("C:\\temp\\qr code (1).PNG"),
+            "qr_code__1.png"
+        );
+        assert_eq!(sanitize_image_file_name("qr.png.png"), "qr.png.png");
+        assert_eq!(sanitize_image_file_name("qr.jpeg"), "qr.jpeg.png");
+        assert_eq!(sanitize_image_file_name(""), "keel-qr.png");
+        assert_eq!(sanitize_image_file_name("..."), "keel-qr.png");
+        assert_eq!(sanitize_image_file_name("///"), "keel-qr.png");
+        assert_eq!(sanitize_image_file_name("二维码.png"), "png.png");
+        let long = format!("{}.png", "a".repeat(120));
+        assert_eq!(sanitize_image_file_name(&long), format!("{}.png", "a".repeat(64)));
+    }
 
     #[test]
     fn runtime_permission_maps_supported_kinds_and_rejects_others() {

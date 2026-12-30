@@ -567,6 +567,18 @@ export function createAndroidPlatform(
         return false;
       }
     },
+    async saveImageToGallery(pngBase64, fileName) {
+      try {
+        return (
+          (await invoke<boolean>("save_image", { pngBase64, fileName })) ===
+          true
+        );
+      } catch {
+        // Missing shell command, invalid payload or MediaStore failure all
+        // fail closed; the UI shows its own failure notice.
+        return false;
+      }
+    },
     // Camera scanning: the shell owns the camera session; frames never cross
     // into JS, only decoded text and start/no-frames errors.
     scanSupported,

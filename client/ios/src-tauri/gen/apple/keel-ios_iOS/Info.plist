@@ -30,6 +30,8 @@
 	<string>Keel uses Face ID to unlock your vault.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Keel uses the microphone only while you record a voice message.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Keel saves the QR code image you choose to save to your photo library.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

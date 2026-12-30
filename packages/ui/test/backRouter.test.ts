@@ -9,6 +9,7 @@ import {
   initialTabsState,
   openChatPage,
   openNewChatPage,
+  openShareAddressPage,
   pageHidesTabs,
   popPage,
   pushPage,
@@ -328,4 +329,27 @@ test("New chat is a Chats stack subpage that hides the mobile tab bar", () => {
   const fromSettings = openNewChatPage(selectTab(initialTabsState(), "settings"));
   assert.equal(fromSettings.active, "chats");
   assert.deepEqual(fromSettings.stacks.chats, [{ kind: "new" }]);
+});
+
+test("Share your address is a Chats stack subpage that hides the mobile tab bar", () => {
+  let state = openShareAddressPage(initialTabsState());
+  assert.equal(state.active, "chats");
+  assert.deepEqual(state.stacks.chats, [{ kind: "shareAddress" }]);
+  assert.equal(pageHidesTabs(state), true);
+
+  // Opening drops older Chats pages so back always returns to the list.
+  let fromChat = openChatPage(initialTabsState(), "kl1peer");
+  fromChat = openShareAddressPage(fromChat);
+  assert.deepEqual(fromChat.stacks.chats, [{ kind: "shareAddress" }]);
+
+  // A second open keeps the page instead of stacking twice.
+  assert.equal(openShareAddressPage(fromChat), fromChat);
+  assert.equal(pageHidesTabs(popPage(fromChat, "chats")), false);
+
+  // Opening from another tab activates Chats.
+  const fromSettings = openShareAddressPage(
+    selectTab(initialTabsState(), "settings"),
+  );
+  assert.equal(fromSettings.active, "chats");
+  assert.deepEqual(fromSettings.stacks.chats, [{ kind: "shareAddress" }]);
 });

@@ -372,7 +372,8 @@ test("the import step is a native textarea with no custom keyboard", () => {
   assert.match(area, /spellCheck=\{false\}/);
   assert.match(area, /autoComplete="off"/);
   assert.match(area, /inputMode="text"/);
-  assert.match(area, /style=\{\{ minHeight: 160 \}\}/);
+  assert.match(area, /rows=\{2\}/);
+  assert.doesNotMatch(area, /minHeight: 160/);
   assert.doesNotMatch(area, /fontSize/);
   assert.match(area, /aria-invalid=\{error \? true : undefined\}/);
   assert.match(area, /"keel-import-helper keel-import-error"/);
@@ -381,6 +382,22 @@ test("the import step is a native textarea with no custom keyboard", () => {
   assert.match(area, /if \(error\) \{\s*setError\(""\);/);
   assert.match(branch, /copy\.importStep\.privacyNote/);
   assert.doesNotMatch(branch, /Paste/);
+});
+
+test("the import phrase textarea defaults to two lines, grows, and drops the focus ring", () => {
+  const styles = source("../src/styles.css");
+  assert.match(
+    styles,
+    /\.ob-content #keel-import-words \{\s*min-height: 0;\s*overflow: hidden;\s*\}/,
+  );
+  assert.match(
+    styles,
+    /\.ob-content #keel-import-words:focus \{\s*box-shadow: none;\s*\}/,
+  );
+  assert.match(
+    onboarding,
+    /useEffect\(\(\) => \{\s*const element = importInputRef\.current;\s*if \(!element\) \{\s*return;\s*\}\s*element\.style\.height = "auto";\s*element\.style\.height = `\$\{element\.scrollHeight\}px`;\s*\}, \[importText, step, mode\]\);/,
+  );
 });
 
 test("the import helper follows the word count in three states", () => {

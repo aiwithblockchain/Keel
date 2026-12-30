@@ -244,9 +244,9 @@ export function deriveEdgeSwipeAllowed(input: EdgeSwipeAllowedInput): boolean {
 }
 
 /**
- * D36 minimum route scope: chat detail and New chat on the Chats stack, plus
- * Settings subpages. Root tabs, Requests, DemoChat and all app-level screens
- * are excluded.
+ * D36 minimum route scope: chat detail, New chat and Share your address on
+ * the Chats stack, plus Settings subpages. Root tabs, Requests, DemoChat and
+ * all app-level screens are excluded.
  */
 export function edgeSwipeRouteCovered(
   tabs: TabsState,
@@ -256,7 +256,11 @@ export function edgeSwipeRouteCovered(
     return settingsSubpage;
   }
   const page = activePage(tabs);
-  return page?.kind === "chat" || page?.kind === "new";
+  return (
+    page?.kind === "chat" ||
+    page?.kind === "new" ||
+    page?.kind === "shareAddress"
+  );
 }
 
 export type EdgeSwipeBackRouter = ReturnType<typeof createBackRouter>;

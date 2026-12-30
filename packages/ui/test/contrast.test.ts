@@ -1069,6 +1069,8 @@ const HARDCODED_COLOR_ALLOWLIST: Record<string, number> = {
   "MessageStatusIcon.tsx": 2,
   // Dev-only synthetic media placeholder SVG used by the browser dev shell.
   "devMediaAdapter.ts": 5,
+  // Saved QR PNG uses fixed black-on-white modules independent of theme.
+  "qrImage.ts": 2,
 };
 
 function listFiles(dir: string): string[] {

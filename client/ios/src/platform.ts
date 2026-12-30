@@ -625,6 +625,19 @@ export function createIosPlatform(
         // Best effort: clearing must never break the mnemonic flow.
       }
     },
+    async saveImageToGallery(pngBase64: string, fileName: string) {
+      // The shell writes the PNG to the photo library; a denied add-only
+      // permission, a failed write or a missing command answers false so the
+      // UI shows its failure notice instead of claiming success.
+      try {
+        return (
+          (await invoke<boolean>("save_image", { pngBase64, fileName })) ===
+          true
+        );
+      } catch {
+        return false;
+      }
+    },
     scanSupported,
     scanStart,
     scanStop,

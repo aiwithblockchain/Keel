@@ -3,6 +3,7 @@ mod clock;
 mod commands;
 mod core;
 mod error;
+mod image_save;
 mod keychain;
 mod lifecycle_watch;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -284,6 +285,7 @@ pub fn run() {
         commands::clipboard_read_text,
         commands::clipboard_mark,
         commands::clipboard_clear_if_unchanged,
+        commands::save_image,
         commands::shell_log,
         commands::media_pick_image,
         commands::media_pick_images,
@@ -388,6 +390,7 @@ pub fn run() {
         commands::clipboard_read_text,
         commands::clipboard_mark,
         commands::clipboard_clear_if_unchanged,
+        commands::save_image,
         commands::shell_log,
         commands::media_pick_image,
         commands::media_pick_images,

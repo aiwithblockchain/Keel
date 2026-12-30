@@ -16,6 +16,7 @@ import {
   initialTabsState,
   openChatPage,
   openNewChatPage,
+  openShareAddressPage,
   pageHidesTabs,
   popPage,
   pushPage,
@@ -41,6 +42,7 @@ import { NewChatScreen } from "./NewChatScreen.tsx";
 import { PlatformProvider, usePlatform } from "./PlatformProvider.tsx";
 import { RequestsScreen } from "./RequestsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
+import { ShareAddressScreen } from "./ShareAddressScreen.tsx";
 import { useSessionView } from "./sessionState.ts";
 import type { Strings } from "./i18n.ts";
 import type { PushPromptController } from "./pushPrompt.ts";
@@ -289,14 +291,9 @@ export function AppTabs({
   // Remount keys reset a tab root on re-tap (Settings); the stacks themselves
   // live in `tabs`.
   const [settingsKey, setSettingsKey] = useState(0);
-  // Share your address from Chats empty / New chat opens the existing account
-  // page under the Settings tab; back returns to the originating Chats page
-  // (the New chat draft stays mounted while the tab is hidden).
-  const [accountEntry, setAccountEntry] = useState<{
-    token: number;
-    from: "chats" | "new";
-  } | null>(null);
-  const accountToken = useRef(0);
+  // Scan-overlay manual entry from the Share page opens New chat with the
+  // address field focused; ordinary New chat entries leave it false.
+  const [newChatFocusOnMount, setNewChatFocusOnMount] = useState(false);
   // Paywall "View membership plans/status" opens the membership subpage in
   // Settings with a fresh token; manual tab changes clear it.
   const [membershipEntry, setMembershipEntry] = useState<{
@@ -474,8 +471,7 @@ export function AppTabs({
   const chatsRootActive =
     tabs.active === "chats" &&
     atTabRoot(tabs) &&
-    !lockFailed &&
-    accountEntry === null;
+    !lockFailed;
   const mainSurfaceReady = chatsRootActive && chatsSurfaceReady;
   const onMainSurfaceChangeRef = useRef(onMainSurfaceChange);
   onMainSurfaceChangeRef.current = onMainSurfaceChange;
@@ -551,7 +547,6 @@ export function AppTabs({
   }
 
   function performPushFallback(nonce: number): void {
-    setAccountEntry(null);
     setMembershipEntry(null);
     setTabs((current) => resetStack(activateTab(current, "chats"), "chats"));
     setPushFallbackRefreshTick((tick) => tick + 1);
@@ -562,7 +557,6 @@ export function AppTabs({
     applyPushLookupState(transition.state);
     const action = transition.action;
     if (action.kind === "open") {
-      setAccountEntry(null);
       setMembershipEntry(null);
       openChat(action.address, {
         relation: action.relation,
@@ -807,6 +801,34 @@ export function AppTabs({
     tabsRef.current = tabs;
   }, [tabs]);
 
+  // A scan started from the Share your address page opens New chat; the New
+  // page then consumes the scanned address into its field.
+  useEffect(() => {
+    if (scannedAddress === null || scannedAddress === undefined) {
+      return;
+    }
+    if (activePage(tabsRef.current)?.kind !== "shareAddress") {
+      return;
+    }
+    setNewChatFocusOnMount(false);
+    setTabs((current) => openNewChatPage(current));
+  }, [scannedAddress]);
+
+  // Manual entry inside the scan overlay bumps addressFocusRequest; from the
+  // Share page it opens New chat and focuses the address field on mount.
+  const lastAddressFocusRequest = useRef(addressFocusRequest);
+  useEffect(() => {
+    if (addressFocusRequest === lastAddressFocusRequest.current) {
+      return;
+    }
+    lastAddressFocusRequest.current = addressFocusRequest;
+    if (activePage(tabsRef.current)?.kind !== "shareAddress") {
+      return;
+    }
+    setNewChatFocusOnMount(true);
+    setTabs((current) => openNewChatPage(current));
+  }, [addressFocusRequest]);
+
   // Back on the Chats list after a chat or the requests page: the list stayed
   // mounted underneath, so bump the read tick to reread counts now. This also
   // covers a mark-read notification that never reached the list.
@@ -926,10 +948,12 @@ export function AppTabs({
   }
 
   function openNewChat() {
+    setNewChatFocusOnMount(false);
     setTabs((current) => openNewChatPage(current));
   }
 
   function openNewChatWithAddress(prefillAddress: string) {
+    setNewChatFocusOnMount(false);
     setTabs((current) =>
       openNewChatPage(current, { prefillAddress }),
     );
@@ -944,36 +968,19 @@ export function AppTabs({
   }
 
   function openShareAddress() {
-    const from = activePage(tabsRef.current)?.kind === "new" ? "new" : "chats";
-    accountToken.current += 1;
-    setMembershipEntry(null);
-    setAccountEntry({ token: accountToken.current, from });
-    setTabs((current) => activateTab(current, "settings"));
+    setTabs((current) => openShareAddressPage(current));
   }
 
   function openMembershipFromChat() {
-    setAccountEntry(null);
     membershipToken.current += 1;
     setMembershipEntry({ token: membershipToken.current });
     setTabs((current) => activateTab(current, "settings"));
-  }
-
-  function returnFromShare() {
-    setAccountEntry(null);
-    setTabs((current) => activateTab(current, "chats"));
   }
 
   function openTab(tab: TabId) {
     // A manual tab press always drops any pending in-app destination token,
     // including a re-tap of Settings that remounts SettingsScreen.
     setMembershipEntry(null);
-    if (tab !== "settings" || accountEntry !== null) {
-      setAccountEntry(null);
-    }
-    if (tab === "chats" && accountEntry !== null && !accountDeleteFlowActive) {
-      // Abandoning a shared-address account page leaves Settings at its root.
-      setSettingsKey((key) => key + 1);
-    }
     setTabs((current) => {
       const next = selectTab(current, tab);
       if (
@@ -1027,6 +1034,17 @@ export function AppTabs({
     const edgeSwipeSourceKey = `${tab}:${pageIndex}:${
       page.kind === "chat" ? page.address : page.kind
     }`;
+    if (page.kind === "shareAddress") {
+      return (
+        <ShareAddressScreen
+          t={t}
+          core={core}
+          ownAddress={address}
+          onBack={() => pop(tab)}
+          onScanRequest={onScanRequest}
+        />
+      );
+    }
     if (page.kind === "new") {
       return (
         <NewChatScreen
@@ -1038,6 +1056,8 @@ export function AppTabs({
           scannedAddress={scannedAddress}
           onScannedConsumed={onScannedConsumed}
           addressFocusRequest={addressFocusRequest}
+          focusOnMount={newChatFocusOnMount}
+          onFocusOnMountConsumed={() => setNewChatFocusOnMount(false)}
           prefillAddress={page.prefillAddress}
           prefillToken={page.prefillToken}
           onPrefillConsumed={consumePrefillToken}
@@ -1156,8 +1176,6 @@ export function AppTabs({
               onLocked={onLocked}
               appVersion={appVersion}
               appBuild={appBuild}
-              accountEntry={accountEntry}
-              onAccountShareBack={returnFromShare}
               membershipEntry={membershipEntry}
               pushPrompt={pushPrompt}
               active={tabs.active === tab}

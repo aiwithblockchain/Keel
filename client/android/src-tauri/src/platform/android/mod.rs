@@ -438,6 +438,14 @@ impl AndroidPlatform {
         bridge::open_external(url)
     }
 
+    pub fn save_image(
+        &self,
+        png_base64: &str,
+        file_name: &str,
+    ) -> Result<bool, PlatformError> {
+        bridge::save_image(png_base64, file_name)
+    }
+
     /// Synchronous variant used by security-critical paths that already run on a
     /// blocking thread.
     pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {

@@ -29,7 +29,8 @@
 | 会员样式 | `packages/ui/src/membership.css` | 会员页与 Paywall；只含 `.membership-*` / `.plan-*` 作用域类，由 `MembershipPage.tsx`、`MembershipPaywall.tsx` 引入 |
 | 结束页样式 | `packages/ui/src/sessionEnded.css` | 会话结束页 `.ended-*` 作用域类，由 `SessionEndedScreen.tsx` 引入 |
 | 共享 UI 组件 | `packages/ui/src/*.tsx` | 页面与组件（`KeelApp.tsx`、`AppTabs.tsx`、`ChatsScreen.tsx`、`ChatScreen.tsx`、`SettingsScreen.tsx`、`LockScreen.tsx`、`Onboarding.tsx`、`MembershipPage.tsx` 等） |
-| 图标组件 | `NavIcons.tsx`、`ConversationActionIcons.tsx`、`MessageStatusIcon.tsx`、`NewChatIcon.tsx`、各页内联 SVG | 统一内联 SVG，见 §7 |
+| 图标组件 | `NavIcons.tsx`、`SettingsIcons.tsx`、`ConversationActionIcons.tsx`、`MessageStatusIcon.tsx`、`NewChatIcon.tsx`、各页内联 SVG | 统一内联 SVG，见 §7 |
+| 交互辅助 | `packages/ui/src/pasteMenu.ts`、`messageMenu.ts`、`backRouter.ts`、`dialogFocus.ts` | 原生粘贴菜单触发与光标定位（`usePasteMenu` / `caretRectForField`，见 §6.4、§9）、消息长按菜单几何（`placeMessageMenu`，见 §6.7） |
 | 主题逻辑 | `packages/ui/src/theme.ts` | `system` / `light` / `dark` 偏好解析，写 `<html data-theme>`，持久化键 `keel.theme.v1` |
 | 系统栏同步 | `packages/ui/src/systemBars.ts` | 把当前有效主题与固定暗面层合成为 `{ dark }` 下发给原生壳 |
 | 原生导航桥（Web 侧） | `packages/ui/src/nativeChrome.ts` | iOS 原生导航栏 / 原生 tab 的状态推导与动作回放 |
@@ -85,6 +86,11 @@
 | `--input-bg` | `rgba(233,244,242,0.055)` | `#EDEEEF` | 表单输入框/文本域与 composer 胶囊底（无边框填充） |
 | `--input-bg-strong` | `rgba(233,244,242,0.095)` | `#EDEEEF` | 昵称编辑等次级输入底 |
 | `--notice-bg` | `rgba(127,127,127,0.14)` | `rgba(11,18,32,0.06)` | demo 提示条底 |
+| `--confirm-option-bg` | `var(--surface)` | `#F5F5F6` | 首启助记词/确认选项底 |
+| `--confirm-option-selected-bg` | `#54EFD1` | `#54EFD1` | 首启确认选项选中底（其上文字 `--on-accent`） |
+| `--envelope-bg` | `rgba(233,244,242,0.08)` | `#EAF4F1` | 延迟解密信封卡底 |
+| `--envelope-bg-pressed` | `rgba(233,244,242,0.13)` | `#E0EEEA` | 延迟解密信封按压底 |
+| `--envelope-border` | `rgba(94,234,212,0.34)` | `rgba(11,110,102,0.36)` | 延迟解密信封虚线边 |
 
 **文字**
 
@@ -95,6 +101,7 @@
 | `--doc-text` | `rgba(233,244,242,0.82)` | `#1F2A33` | 条款/文档正文 |
 | `--text-muted` | `rgba(233,244,242,0.58)` | `#52616B` | 次要文字、标签、说明 |
 | `--text-faint` | `rgba(233,244,242,0.4)` | `#5F6E78` | 三级文字、占位、系统行 |
+| `--settings-value` | `#767A82` | `#767A82` | 设置页行右侧值文字（15px，双主题一致） |
 
 **边框与分隔**
 
@@ -159,6 +166,8 @@
 | `--dialog-bg` | `#0b1220` | `#FFFFFF` | 对话框底 |
 | `--shadow` | `rgba(0,0,0,0.35)` | `rgba(11,18,32,0.12)` | 浮层/胶囊阴影 |
 | `--track-bg` | `rgba(233,244,242,0.12)` | `rgba(11,18,32,0.12)` | 进度/录音轨底 |
+| `--menu-glass-bg` | `rgba(24,34,48,0.86)` | `rgba(244,248,251,0.86)` | 消息长按浮动菜单玻璃底（`blur(28px) saturate(1.8)`） |
+| `--menu-glass-border` | `rgba(233,244,242,0.16)` | `rgba(11,18,32,0.08)` | 消息长按浮动菜单边框 |
 
 **锁定页专用（背景与图标）**
 
@@ -219,9 +228,9 @@
 | Title2 | 22px | 400 / 700 | 锁定页 `h1`、联系人名（`.contact-name`）、权限引导 `h1`、方案价格（`.plan-price`）、当前方案名（`.membership-current-plan`），均 700 |
 | Title3 | 20px | 400 / 600 | 页头 `h1`（`.chats-head h1` / `.settings-head h1`）、对话框 / sheet 标题、导出页头、扫码页头、账户名、普通页 `h2`，均 600 |
 | Headline | 17px | 600 | 聊天气泡、列表项名（`.convo-name`）、聊天页标题、主按钮、权限名、空状态标题、dock 选项标题 |
-| Body | 17px | 400 / 500 / 600 | 页面正文、`.msg` 气泡、会员 lede、锁定页副标题、次按钮（400）、文字按钮 `.ghost`（400）、设置行主标签（500）、表单正文 |
-| Callout | 16px | 400 / 600 | 输入控件（`input` / `textarea` / `select` / `.profile-input` / `.composer-input`）、锁定页占位 |
-| Subheadline | 15px | 400 / 600 | 辅助说明（`.choice span`、会员方案说明、同步副标题、错误卡正文）、设置值（15px）、小号操作按钮 / 链接、桌面侧栏 tab、会话列表预览、导出单词（`.export-word`，窄屏 14.5px 保 3 列） |
+| Body | 17px | 400 / 500 / 600 | 页面正文、`.msg` 气泡、会员 lede、锁定页副标题、次按钮（400）、文字按钮 `.ghost`（400）、设置行主标签（500）、表单正文、消息长按菜单项 `.msg-menu-item`（500） |
+| Callout | 16px | 400 / 600 | 输入控件（`input` / `textarea` / `select` / `.profile-input` / `.composer-input`）、锁定页占位、新建聊天扫码行标题（`.new-chat-scan-title`，600） |
+| Subheadline | 15px | 400 / 600 | 辅助说明（`.choice span`、会员方案说明、同步副标题、错误卡正文）、设置值（15px）、小号操作按钮 / 链接、桌面侧栏 tab、会话列表预览、导出单词（`.export-word`，窄屏 14.5px 保 3 列）、首启助记词 `.word` 与确认选项 `.confirm-row .word`（15px）、新建聊天分享卡标题（15px 600） |
 | Footnote | 13px | 400 / 600 | 字段标签、通用说明 / 提示条 / 对话框正文、地址与 URL 辅助、小标签、小组件副标题、设置分组标题（`13px 600` 大写） |
 | Caption1 | 12px | 400 / 500 | 通用 `.tiny` / `.hint`、tab 标签、行内旁注、字符计数、会员辅助说明 |
 | Caption2 | 11px | 400 / 600 | 徽标（`.badge` / `.tier-badge` / `.membership-badge`，大写、`letter-spacing: 0.06–0.08em`）、聊天气泡脚注（时间 / 状态）、导出提示与索引、最小号按钮文字 |
@@ -252,6 +261,9 @@
 | 锁定页 | 左右 `padding: 0 24px`；表单宽 `min(302px, 100%)`，纵向 `gap: 14px` |
 | 会员页 `.membership-page` | `padding: 16px 16px 44px`，`gap: 14px` |
 | 结束页 `.ended-screen` | `padding: 44px 24px calc(34px + var(--keel-safe-bottom))` |
+| 首启 `.ob-top` / `.ob-bar` / `.ob-actions` | `.ob-top` `min-height: 32px`、`gap: 10px`、`margin-bottom: 10px`；`.ob-bar` `margin-bottom: 46px`（1px 进度条）；`.ob-actions` `padding: 10px 16px`、`gap: 8px`、无顶部分隔线 |
+| 新建聊天 `.new-chat` | 纵向 `gap: 16px`；`.new-chat-group` `gap: 8px`；地址容器 `.new-chat-address-field` `gap: 8px`、`padding-right: 2px`；扫码行 `margin: 8px 0 32px`、`padding: 18px 14px 18px 10px`；分享卡 `gap: 10px` |
+| 消息长按菜单 `.msg-menu` | 宽 `104px`、距气泡 `gap 4px`、距视口边 `margin 12px`；单行项 `padding: 10px 14px` |
 
 常用间距值：4 / 6 / 8 / 10 / 12 / 14 / 16 / 18 / 24px。新增页面优先复用这些值，不引入 13、17、19 等零散数。
 
@@ -261,18 +273,19 @@
 |---|---|
 | 6px | 全局表单输入框（`input` / `textarea` / `.profile-input`）、主/次按钮（`.primary` / `.secondary`、桌面 `.tabbar-new`）、锁定页输入框与解锁按钮；气泡尾部角（`.msg.them.tail` 左下、`.msg.me.tail` 右下） |
 | 10px | 图标按钮（`.icon-btn` / `.header-cta`）、提示条、桌面侧栏选中 tab、导出 toast |
-| 11px | 举报类别等小选择按钮 |
-| 12px | 卡片、请求横幅、提示条、媒体气泡、骨架屏等非控件容器（`.new-chat-share-card`、`.report-check` 等沿用） |
-| 14px | 设置卡、会员卡、请求横幅、资料行 |
+| 11px | 举报类别等小选择按钮、首启确认选项 `.confirm-row .word` |
+| 12px | 卡片、请求横幅、提示条、媒体气泡、骨架屏等非控件容器（`.new-chat-share-card`、`.report-check`、首启助记词 `.word` 等沿用） |
+| 14px | 设置卡、会员卡、请求横幅、资料行、新建聊天扫码行 |
 | 15–16px | 自定义资料行；聊天气泡（16px）、对话框（16px）、录音面板 |
-| 20px | 底部 sheet 顶部两角（`20px 20px 0 0`） |
+| 20px | 底部 sheet 顶部两角（`20px 20px 0 0`）、延迟解密信封卡 |
+| 22px | 消息长按浮动菜单 `.msg-menu` 与 `.msg-menu-item` |
 | 24px / 999px | composer 胶囊（24px）；tab 项、胶囊底栏、徽标、开关、发送圆钮（999px） |
 
 新组件按语义就近选择：**表单输入框与标准按钮 6px、图标按钮 10px、卡片 14、气泡/对话框 16、底部抽屉 20、胶囊/圆形 999**。不要给普通卡片加全圆角。
 
 ### 5.3 阴影与描边
 
-- 阴影只用于**浮在内容之上**的元素：底部 sheet 顶边（依赖描边与遮罩）、Android 悬浮胶囊（`0 8px 24px var(--shadow)`）、新消息提示（`0 4px 14px var(--shadow)`）。普通卡片靠 `1px solid var(--line)` + `--surface`，不加阴影。
+- 阴影只用于**浮在内容之上**的元素：底部 sheet 顶边（依赖描边与遮罩）、Android 悬浮胶囊（`0 8px 24px var(--shadow)`）、新消息提示（`0 4px 14px var(--shadow)`）、消息长按浮动菜单（`0 14px 34px var(--shadow), 0 2px 8px var(--shadow)` + `backdrop-filter: blur(28px) saturate(1.8)`）。普通卡片靠 `1px solid var(--line)` + `--surface`，不加阴影。
 - 焦点轮廓统一 `outline: 2px solid var(--focus-ring); outline-offset: 2px`，且只在 `:focus-visible` 出现（鼠标/触摸点击不出现）；全局输入框无边框，聚焦时显示 `box-shadow: 0 0 0 1px var(--focus-ring) inset` 内嵌环；锁定页输入框聚焦时显示 `box-shadow: 0 0 0 1px var(--lock-focus-ring) inset` 内嵌环。
 - 按钮按压反馈：`button:not(:disabled):active, [role="button"]:active { filter: brightness(0.92); }`；不使用灰色 tap highlight（全局 `-webkit-tap-highlight-color: transparent`）。
 
@@ -294,7 +307,9 @@
 | tab 项 `.tab` | 图标 24 + 标签 12 | `min-height: 48px`，宽度均分；整块可点 |
 | 发送按钮 `.send` | 44×44 圆形 | 44×44 |
 | 开关 `.switch` | 44×26 轨、18px 滑块 | 开关本体 + 所在整行可点 |
-| 选择/确认行 | — | 多数 `min-height: 44px`，Android 48px |
+| 选择/确认行 | — | 多数 `min-height: 44px`，Android 48px；首启确认选项 `.confirm-row .word` 44px（Android 48px），助记词 `.word` 42px |
+| 消息长按菜单项 `.msg-menu-item` | 整行卡片 `104×48`（含 Copy 20px 图标 + 17px 标签） | `min-height: 48px`，整条可点 |
+| 新建聊天内嵌 Next `.new-chat-next` | 高 43px（嵌在 44px+ 的地址输入容器内） | 宽度按文案自适应（`padding: 0 12px`）；禁用时不可点 |
 
 - 禁止通过缩小命中区来"省空间"：空间不够时用 `::after` 外扩，或调整布局。
 - Android 48dp 规则通过 `html.keel-platform-android` 选择器统一加，不在组件里写平台分支。
@@ -355,12 +370,16 @@
 - 地址、密钥、URL 等允许选中与长按复制（四类选择例外）；其余界面禁止选中。
 - 锁定页输入框复用全局无边框 / 6px / `--input-bg` 基础样式，仅叠加锁定页覆盖：`48px` 高、`padding: 0 16px`、文字与占位居中、占位 16px `--lock-placeholder`、聚焦内嵌 1px `--lock-focus-ring` 环。
 - 例外：聊天 composer 外层 `.composer-pill` 为无边框 24px 圆角胶囊容器（`--input-bg`，浅色 `#EDEEEF`），内部 `.composer-input` 透明无边框。
+- **多行自适应输入框**：首启导入短语 `#keel-import-words` 与新建聊天地址 `#keel-new-address` 均为可换行 `textarea`。默认高度由 `rows` 给出（导入 `rows={2}`；新建聊天 `rows={1}`），随输入以 `height: auto` → `height: scrollHeight px` 自适应增高、`overflow: hidden`、`resize: none`；聚焦时不显示全局内嵌 `box-shadow` 聚焦环（`box-shadow: none`）。导入短语保留 `min-height: 0`（不再固定 160px 高）；新建聊天地址容器 `.new-chat-address-field` 用 `--input-bg` 填充、6px 圆角、`display: flex; align-items: center; gap: 8px; padding-right: 2px`，内部 textarea 透明无底、`word-break: break-all`，粘贴内容会剥除换行符，按 Enter 等价点击内嵌 Next（忽略 IME 组字态）。
+- **原生粘贴菜单（共享 `usePasteMenu`）**：新建聊天地址框与首启导入短语框点击后由 `pasteMenu.ts` 在下一帧读取光标框（隐藏镜像排版前缀 + 标记定位行/列）并调用 `platform.presentPasteMenu({ x, y, width, height, sourceX, sourceY })`，在光标旁弹出原生粘贴卡（iOS / Android 见 §9）；焦点与点击共用同一帧调度，程序化聚焦（无 tap 点，如报错后 `focusImportField()`）不弹卡；卸载时取消挂起帧。
+- 新建聊天地址框无可见 label / Required 标记，仅 `aria-label` = `My Keel address` /「我的 Keel 地址」；占位 `“Paste to recognize” or enter address` /「「粘贴识别」或手动输入 Keel 地址」。
 
 ### 6.5 卡片与列表行
 
 - 设置分组 `.settings-card`：`1px solid var(--line)`、14px 圆角、`--surface` 底、`overflow: hidden`、`margin-bottom: 18px`；分组标题在卡外。
-- 设置行 `.settings-row`：左右 `16px`、上下 `16px`、`gap: 6px`、行间 `border-bottom: 1px solid var(--line)`（最后一行无）；主标签 17px 500，右侧值 15px `#767A82`（最长 150px 单行省略），可进入行在右侧显示 `--accent-ink` 的 chevron（20px）。
-- 设置页会员行 `.settings-row.membership-row`：`min-height: 72px`（高于普通行），左侧新增 28×28px `.vip-icon` 圆角徽章（`--warn-dim` 底 + `--warn-ink` 皇冠图标，与标签间距 10px）。
+- 设置行 `.settings-row`：左右 `16px`、上下 `16px`、`gap: 6px`；行间分隔线由 `::after` 绘制（`1px`、`--line`），普通行左起 `16px`，带图标徽章的行左起 `54px`（与文字左缘对齐）；主标签 17px 500，右侧值 15px `#767A82`（最长 150px 单行省略），可进入行在右侧显示 `--accent-ink` 的 chevron（20px）。
+- 设置行左侧图标 `.settings-row-icon`（2026-12-30，同日去底色放大并设 56% 不透明度）：设置根页全部行与锁定与密码、外观、关于子页列表行统一在标签前放 28×28px 无底色图标槽（`--text-body` 22px 线性图标，`opacity: 0.56`，来自 `SettingsIcons.tsx`，与标签间距 10px）；会员行用同尺寸 `.vip-icon` 图标槽（`--warn-ink` 皇冠，无底色，`opacity: 0.56`）。
+- 设置页会员行 `.settings-row.membership-row`：`min-height: 72px`（高于普通行），左侧 28×28px `.vip-icon` 图标槽（`--warn-ink` 皇冠图标，无底色，`opacity: 0.56`，与标签间距 10px）。
 - 危险行 `.settings-row.danger`：标签与 chevron 用 `--danger`，值仍保持 muted。
 - 会员值/日期用 `--warn-ink`（600）；普通值不能染成强调色。
 - 会话列表行 `.convo`：`padding: 14px 16px`、`gap: 12px`、行高约 76px，主区 `.convo-main` 间距 1px；头像 `.avatar` 48px 圆形无描边；右侧时间 `.convo-meta .tiny` 12px 等宽数字，颜色与锁定页副标题一致（`--lock-subtitle`：深色 `var(--text-muted)`、浅色 `#767A82`）；`.chats-list` 用 `margin-top: -16px` 抵消滚动区内边距，首行与后续行等高并紧贴页头/原生导航栏；行分隔线用 `.convo::after` 绝对定位（`left: 76px` = 16px 内边距 + 48px 头像 + 12px gap，`right: 0`，`height: 1px`，`--convo-separator`；浅色 `#F1F1F2`，深色沿用 `--line`），起点与 `.convo-name-text` 左缘对齐；左滑动作面板与确认弹层遵循 `ui.md` §2.11 与 `chats-swipe-actions-*` 文档。
@@ -382,7 +401,9 @@
 - **消息行与气泡**：外层 `.msg-row`（`max-width: 78%`、`display: flex; flex-direction: column`）负责左右对齐与连续消息间距 `.msg-row.grouped { margin-top: -4px }`（实际间距 12px，普通组间 16px）；气泡 `.msg` 占满行宽上限、`padding: 10px 12px 8px`、16px 圆角、17px / 1.45、气泡内 `gap: 0`，尾部角 6px（自己的右下、对方左下）；文本/图片/语音与发件箱气泡共用。
   - 对方 `.msg.them`：`--msg-them-bg` 底（深色 `--surface-2`、浅色 `#EDEEEF`），无边框。
   - 自己 `.msg.me`：`--msg-me-bg` 底（深色与浅色均为 `#54EFD1`），文字与语音控件用 `--on-accent`（深色海军蓝），无边框。
+  - **图片气泡**：`.msg-media` `max-width: 150px`、`max-height: 200px`（按原始宽高比收缩，小图保持原宽），发送中骨架/占位同宽 150px；自己发送的**纯图片**（无 caption）气泡透明无内边距（`.msg.me:has(.msg-media):not(:has(> .msg-caption)) { padding: 0; background: transparent; }`），带 caption 时保留气泡底。
   - 系统行 `.msg.system`：居中、13px、`--text-faint`、透明无边框、不可交互，时间留在行内 `.foot`。
+- **消息长按菜单 `.msg-menu`**：不再是底部 sheet，而是贴近被按气泡的紧凑浮动玻璃卡片，仅含 `Copy` 一项。`.msg-menu-layer` 透明全屏层（`position: fixed; inset: 0; z-index: 30`）；`.msg-menu` `position: fixed`、宽 `104px`（`max-width: calc(100vw - 24px)`）、`padding: 0`、`1px solid var(--menu-glass-border)`、`22px` 圆角、`--menu-glass-bg` 底、`backdrop-filter: blur(28px) saturate(1.8)`、`0 14px 34px var(--shadow), 0 2px 8px var(--shadow)`；无标题/时间头/分割线。`.msg-menu-item` 单行（`min-height: 48px`、`padding: 10px 14px`、`gap: 8px`、居中、17px 500 `--text`、20px Copy 图标、`border-radius: 22px`），`:active` 用 `--surface-2`，`:disabled` `opacity: 0.4`。定位由 `placeMessageMenu` 计算：在气泡水平居中、优先放在气泡上方（`gap 4px`），上方放不下则放下方，仍放不下时夹紧在 `12px` 视口边距内；缺锚点（零尺寸）时居中。长按 450ms 触发，信封态不渲染气泡也不弹菜单。
 - **气泡外时间 `.msg-meta`**：在气泡下方、气泡外部显示时间（自己的气泡后附带 `.msg-status` 送达/失败状态），11px、`--text-muted`、`gap: 4px`、`margin-top: 4px`、时间 `.msg-time` 不换行；仅连续同发件人一组的最后一条（`tail`）显示时间，前面的连续消息不显示时间（自己的状态图标仍逐条保留），无内容的 `.msg-meta` 不渲染；发件箱连续气泡同样仅在最后一条显示时间；对方行 `.msg-row.them .msg-meta` 左对齐（气泡左下角），自己行右对齐（气泡右下角）。失败消息的 Retry 按钮位于气泡左侧、与该气泡垂直居中（`.msg-line` 横向 flex、`align-items: center`、`gap: 8px`；重试按钮 44×44 命中区）。
 - **消息状态 `.msg-status`**：14×14 图标固定在最右侧位置（`MessageStatusIcon`，16 viewBox，stroke 1.75）；发送阶段（`sending`）仅显示环形 loading（淡色轨道 + 弧线）旋转、不显示状态文字，`sent` 单勾、`delivered` 双勾、`failed` 为红色实心圆底（`fill="currentColor"`）+ 白色感叹号 `!` 并用 `--msg-status-failed-ink`（600）、`expired` 用 `--msg-status-expired-ink`；失败/过期时状态文字放在图标之前；`wrap` 版最大宽度 `min(190px, calc(100% - 34px))`。
 - **系统提示条 `.notice`**：`margin: 8px 16px 0`、`padding: 8px 10px`、10px 圆角、`--surface` 底、13px muted；`.pending` 用 `--accent-dim` 底 + `--accent-ink`。
@@ -421,6 +442,28 @@
 ### 6.11 会话结束页（SessionEndedScreen）
 
 - `.ended-screen`：`padding: 44px 24px calc(34px + var(--keel-safe-bottom))`、`--bg` 底；品牌行 `.ended-brand`（17px 600）；`h1` 28px / 700 / 行高 1.25 / `letter-spacing: -0.01em`；正文 17px / 1.6、`--text-body`、`max-width: 34em`；进度卡/错误卡 12px 圆角、`--surface` 底、`--line` 边；主操作固定在底部纵向排列。
+- `.ended-error`：底色 `--danger-alert-bg`、文字与框内 `strong` 用 `--danger-alert-ink`（对比度例外见 §8.3）。
+
+### 6.12 首启与助记词（Onboarding）
+
+- **顶部导航**：`.ob-top`（`display: flex; align-items: center; gap: 10px; min-height: 32px; margin-bottom: 10px`）左侧为返回图标按钮（步骤 > 1 时显示 `.icon-btn.ob-back`：无边框透明底、24px `BackIcon`、`aria-label` = `Back` /「返回」，视觉 32×32、命中区 iOS/桌面 44px / Android 48dp；步骤 1 无返回），右侧为步骤号 `.ob-step`（12px `--text-muted`，`margin-left: auto`，如 `2 / 4`）。
+- **进度条与品牌**：`.ob-bar` 在导航行下方（`margin-bottom: 46px`），`.progress` 高 1px、`--line` 轨、`--accent-ink` 填充；`.ob-brand` 在进度条下方（K 图标 `.brand-mark` 26×26、2px `--accent-ink` 边、8px 圆角 + 17px/600 品牌名，`gap: 10px`、`margin-bottom: 12px`）。
+- **底部动作区 `.ob-actions`**：`padding: 10px 16px`、`background: var(--bg)`、纵向 `gap: 8px`、**无顶部分隔线**；只放主/次操作（`Continue` / `Start` / `Copy` / `I wrote it down`），不再有底部 Back 文字按钮。
+- **助记词展示 `.word-grid`**：3 列等宽 `grid-template-columns: repeat(3, 1fr)`、`gap: 8px`、`margin: 12px 0`；`.word` 卡片 `min-height: 42px`、`border: 0`、12px 圆角、15px、`--confirm-option-bg` 底、`overflow-wrap: anywhere`，序号 `b` 11px/600 `--text-faint`；≤359px 宽时字号 14.5px 保 3 列。
+- **抄写确认 `.confirm-block` / `.confirm-row`**：区块 `margin-bottom: 12px`、提示 `.tiny` `margin-bottom: 8px`；`.confirm-row` 2 列等宽 `gap: 12px`、`margin: 8px 0 16px`；选项 `.word` `min-height: 44px`（Android `48px`）、`border: 0`、11px 圆角、15px、`--confirm-option-bg` 底；选中 `.selected` 用 `--confirm-option-selected-bg`（`#54EFD1`）+ `--on-accent` 字。
+- **导入短语**：lede “Paste or type your recovery phrase.”；`#keel-import-words` 默认 `rows={2}`（两行）、随内容自适应增高、无聚焦环（见 §6.4）；点击字段弹出原生粘贴卡（见 §6.4、§9），粘贴仍走受控 textarea 的 `onChange`；不设自定义 Paste 按钮；词数 helper 三态（空 / 非法计数 / 合法 `12 words ✓`）与 `role="alert"` 错误行保持原逻辑。
+
+### 6.13 新建聊天页（New chat）
+
+- **整体**：全屏子页（页头返回 + 标题 `New chat`，隐藏底部 tab），`.new-chat` 纵向 `gap: 16px`。两步字段（地址 → 首条消息），但**无步骤条 / lede / 副标题 / Paste 按钮**；Step 1 地址框无可见 label 与 Required，仅 `aria-label` 与占位文案（见 §6.4）。
+- **Step 1 地址输入容器 `.new-chat-address-field`**：`--input-bg` 底、6px 圆角、`display: flex; align-items: center; gap: 8px; padding-right: 2px`；左侧多行自适应 `textarea#keel-new-address`（`rows={1}`、`enterKeyHint="next"`、透明无底、无聚焦环、`word-break: break-all`、剥除粘贴换行；见 §6.4），右侧内嵌主按钮 `.primary.new-chat-next`（`width: auto; height/min-height: 43px; padding: 0 12px; border-radius: 6px; font-size: 14px; white-space: nowrap`，空地址或查询中禁用；查询中显示 `Checking address…` /「正在检查地址…」，否则 `Next` /「下一步」）。地址 helper 与错误共用字段下同一槽位（错误 `role="alert"`、`aria-invalid` / `aria-describedby`）。Enter 等价点击 Next（忽略 IME 组字）；点击字段在 iOS / Android 弹出原生粘贴卡（见 §9）。
+- **扫码入口 `.new-chat-scan`**：位于地址行下方独立整行的列表行按钮——`min-height: 80px`、`margin: 8px 0 32px`、`padding: 18px 14px 18px 10px`、`1px solid var(--line)`、14px 圆角、`--surface` 底、`:active` `--surface-2`、禁用 `opacity: 0.55`；左侧 `.new-chat-scan-icon` 28×28 盒内 26px `ScanFrameIcon`（`--accent-ink`、描边 1.8 圆头），中间 `.new-chat-scan-title` 16px/600 `--text` + `.new-chat-scan-sub` 13px `--text-muted`（`gap: 2px`），右侧 `.new-chat-scan-chevron` `›` 20px `--accent-ink`；仅 `scanEntryAvailable` 时渲染，查询中禁用。
+- **本人分享区 `.new-chat-share-block`**：居中纵向 `gap: 8px`；提示 `.new-chat-share-prompt` 15px/600 `--text`；说明 `.new-chat-share-hint` 见 `.hint`（`max-width: 280px`）。`.new-chat-share-card` 无边框/无底色/无圆角，纵向居中 `gap: 10px`：220×220 本人二维码 `.qr-frame.new-chat-share-qr`（透明底、二维码模块 `fill: var(--text)`）、标题 `.new-chat-share-title` 15px/600（`My Keel address` /「我的 Keel 地址」）、可选中完整地址 `.new-chat-share-address.mono`（13px、`word-break: break-all`、居中、`user-select: text`）、全宽 `.secondary.new-chat-copy`（`min-height: 44px`、15px，文案 `Copy` /「复制」），其下 `.new-chat-copy-notice` `role="status"` 反馈（复用 `copyAddressText` 的成功/失败文案）。
+- **Step 2 收件人摘要 `.new-chat-recipient`**：`min-height: 56px`、`padding: 10px 12px 10px 14px`、`1px solid var(--line)`、12px 圆角、`--surface` 底、`gap: 12px`；左列 `.new-chat-recipient-text`：`To` 12px `--text-muted` + `shortAddress(resolvedAddress)` 15px/600 单行省略；右侧 `.new-chat-edit` 文本按钮 15px/600 `--accent-ink`、`min-height: 44px`。`First message` 字段保留可见 label + Required、请求语义说明 `.new-chat-note`、`Send request` 主按钮与 `min-height: 18px` 提示槽（空态显示 `sendHint`，有内容时隐藏但保留占位）；首条消息超限提示走 `.composer-limit`。
+
+### 6.14 修改密码页（Change password）
+
+- 三级整页：当前密码 / 新密码 / 确认三字段 + 字段提示；动作区仅保留全宽主按钮 `Save`（`primary`），**不再有 `Cancel` 次按钮**；返回页头或系统返回等价取消并丢弃输入。错误行位于动作区上方（`role="alert"`），提交中字段只读、Save 禁用。
 
 ---
 
@@ -497,6 +540,7 @@
 | 安全区 | Web 读 `env(safe-area-inset-*)` + 壳注入的 `--keel-native-*` 内边距 | `--keel-safe-bottom` 含 `--keel-nav-safe-bottom`（三键导航） | 无 |
 | 键盘 | 壳调整 WebView/视觉视口，Web 加 `html.keel-keyboard-open` | `interactive-widget=resizes-content` + `html.keel-keyboard-open` | — |
 | 原生桥缺失 | 回退到完整 Web 页头 + Web tab 栏（不出现空白或双栏） | 不适用 | — |
+| 原生粘贴菜单（`platform.presentPasteMenu`） | iOS 16+：`UIEditMenuInteraction` 系统编辑菜单，仅一个「Paste」项（`doc.on.clipboard` 图标 + 本地化标题），`preferredArrowDirection = Up` 使卡片紧挨光标**下方**；iOS 15：无 `UIEditMenuInteraction`，改由壳绘制受控原生按钮浮层（遮罩点击关闭）。弹出前在活跃可编辑字段上打唯一令牌，粘贴时校验令牌与字段仍活跃且非 disabled/readOnly/password/`.password-input`，失败关闭（不读剪贴板）；焦点转移 / 页面隐藏 / 页面卸载时自动收起。 | Android：`KeelPasteMenu.kt` 自绘原生 Popup 卡片（圆角表面：浅色 `#FFFFFF`、深色 `#1B2638` 对应语义表面/文字/描边，Paste 图标 + 文案），**光标下方优先**、空间不足翻到上方、夹紧在可见安全区内；点击才读剪贴板并 `insertText`，同样要求绑定目标仍是活跃且非敏感的可编辑字段；`focusout`/`focusin`/外部 `pointerdown`/`visibilitychange`/`pagehide`/`popstate`/`hashchange` 自动关闭。 | 无原生粘贴桥：保留 Web 输入框的系统粘贴菜单 |
 
 约束：
 
@@ -557,7 +601,11 @@
 | `packages/ui/test/systemBars.test.ts` | 主题与固定暗面层合成系统栏 `{ dark }` 的优先级 |
 | `packages/ui/test/lockScreenLayout.test.ts` | 锁定页图标 55×92、标题 22px、表单 302px、输入框复用全局无边框 6px 填充样式并叠加锁定页覆盖、解锁按钮为全局 `.primary`（6px 圆角）、键盘布局、中文文案 |
 | `packages/ui/test/globalControlsStyle.test.ts` | 全局输入框/文本域无边框、6px 圆角、浅色 `#EDEEEF` 底与聚焦内嵌环；`.profile-input` 同规则；`.primary` / `.secondary` / 桌面 `.tabbar-new` 6px 圆角 |
-| `packages/ui/test/layoutRedesign.test.ts` | 2 tab 布局、页头无返回/标题居中、44px 命中区与 130% 字号、浅色栏背景纯白、桌面侧栏 220px、设置分组与字号/行高、返回顺序 |
+| `packages/ui/test/layoutRedesign.test.ts` | 2 tab 布局、页头无返回/标题居中、44px 命中区与 130% 字号、浅色栏背景纯白、桌面侧栏 220px、设置分组与字号/行高、返回顺序；新建聊天页最终稿（无步骤条/Paste/label、多行自适应地址框 + 内嵌 Next、扫码行、分享卡二维码/地址/复制、Step 2 收件人摘要）；首启顶栏返回/步骤号/进度条/品牌顺序、助记词 `.word-grid` 与 `.confirm-row .word` 选中态 token |
+| `packages/ui/test/messageMenu.test.ts` | 消息长按浮动菜单几何（宽 104 / gap 4 / margin 12、优先气泡上方、顶部放下方、越界夹紧、缺锚点居中）与样式（玻璃卡片 22px 圆角、48px Copy 行、无标题/时间头、仅 Copy 一项） |
+| `packages/ui/test/mediaBubble.test.ts` | 图片气泡 `.msg-media` 150×200 上限、纯图自己气泡透明无内边距、发送中 150px 骨架 |
+| `packages/ui/test/iosPasteMenu.test.ts`、`client/android/src/platform.test.ts`、`client/android/src-tauri/gen/android/app/src/test/java/com/huaxia/keel/KeelPasteMenuTest.kt` | 共享 `usePasteMenu`（新建聊天地址 + 首启导入短语接线、程序化聚焦静默、光标框镜像定位）、iOS `UIEditMenuInteraction`/iOS 15 受控回退与目标令牌校验、Android 原生粘贴卡定位与目标校验 |
+| `packages/ui/test/onboardingFinal.test.ts` | 首启流程与顶栏/返回禁用、导入短语 textarea `rows={2}` 两行自适应与无聚焦环、词数 helper 三态、粘贴卡事件接线 |
 | `packages/ui/test/androidTabBar.test.ts` | Android 悬浮胶囊的隔离、毛玻璃 token、48dp、徽标、对比度、安全区与键盘隐藏、窄屏/横屏适配 |
 | `packages/ui/test/androidLauncherIcons.test.ts` | Android 各密度 launcher / 自适应 / 单色图标 |
 | `packages/ui/test/messageStatusIcon.test.ts` | 消息状态图标形状、颜色与无障碍属性 |
@@ -648,3 +696,8 @@ cd client/android/scripts/acceptance && KEEL_SERIAL=emulator-5554 ./run.sh 01
 | 2026-12-28 | 修订 35 | 设置页右侧值字号 17px→15px（-2px）、颜色改为 `#767A82`；设置行 `gap` 14px→6px（左标签与 chevron 间距 -8px）；同步 `layoutRedesign.test.ts` 与本文 §4.2、§5.1、§6.5 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、本文 |
 | 2026-12-29 | 修订 36 | 设置页会员行加高（`min-height: 72px`）并在左侧新增 VIP 徽章图标（`.vip-icon`，`--warn-dim` 底 + `--warn-ink` 皇冠 SVG，`NavIcons.tsx` 新增 `VipIcon`）；同步 `layoutRedesign.test.ts` 与本文 §6.5 | `packages/ui/src/styles.css`、`packages/ui/src/SettingsScreen.tsx`、`packages/ui/src/NavIcons.tsx`、`packages/ui/test/layoutRedesign.test.ts`、本文 |
 | 2026-12-29 | 修订 37 | 加号按钮边框颜色改为与 `+` 图标一致（`border-color: var(--text)`）；关闭相册弹框时指针点击不再回焦触发按钮，避免 iOS 关闭后 `+` 无法点击；同步 `chatQuietDock.test.ts` 与本文 §6.7 | `packages/ui/src/styles.css`、`packages/ui/src/ChatScreen.tsx`、`packages/ui/test/chatQuietDock.test.ts`、本文 |
+| 2026-12-30 | 修订 38 | **新建聊天页最终稿（更正修订 33）**：去掉步骤条、lede/副标题、Paste 按钮与地址框可见 label/Required（仅 `aria-label` + 占位 `“Paste to recognize” or enter address` /「「粘贴识别」或手动输入 Keel 地址」）；地址字段改为多行自适应 `textarea#keel-new-address`（`rows={1}`、随 `scrollHeight` 增高、去换行、Enter 前进且忽略 IME 组字），外容器 `.new-chat-address-field` 用 `--input-bg` / 6px 圆角并内嵌 43px 高 `.new-chat-next` 主按钮（14px/600、6px 圆角，查询中 `Checking address…`）；扫码行 `.new-chat-scan` 改为 `min-height: 80px`、`margin: 8px 0 32px`、`padding: 18px 14px 18px 10px`、14px 圆角列表行（26px 扫描图标、16px/600 标题、13px 副标题、20px chevron）；「分享你的地址」区块改为内嵌本人 220px 二维码（透明底、模块 `--text`）+ 15px/600 标题 + 可选中地址 + 全宽 44px 复制按钮 + `role="status"` 反馈，不再跳账号页；更新 §4.2、§5.1、§5.5、§6.4、§6.13、§11 | `packages/ui/src/NewChatScreen.tsx`、`packages/ui/src/i18n.ts`、`packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、本文 |
+| 2026-12-30 | 修订 39 | **共享原生粘贴菜单**：抽出 `packages/ui/src/pasteMenu.ts`（`usePasteMenu` + `caretRectForField`），新建聊天地址框与首启导入短语框共用；点击后下一帧用隐藏镜像定位光标并用 `platform.presentPasteMenu` 在光标旁弹出原生粘贴卡；程序化聚焦不弹、卸载取消挂起帧。iOS：`UIEditMenuInteraction` 单 Paste 项、箭头向上紧挨光标下方，iOS 15 改受控原生按钮浮层；`eb16bf3` 起弹出即令牌绑定目标字段，粘贴时重校验（disabled/readOnly/password/`.password-input` 与焦点转移一律失败关闭），焦点转移/隐藏/卸载自动收起。Android：`KeelPasteMenu.kt` 原生 Popup 卡片，光标下方优先、空间不足翻上方、夹紧安全区，点击才读剪贴板并同规则校验目标。更新 §1、§6.4、§9、§11 | `packages/ui/src/pasteMenu.ts`、`packages/ui/src/NewChatScreen.tsx`、`packages/ui/src/Onboarding.tsx`、`client/ios/src-tauri/gen/apple/Sources/keel-ios/NativeChromeBridge.mm`、`client/android/src-tauri/gen/android/app/src/main/java/com/huaxia/keel/KeelPasteMenu.kt`、`packages/ui/test/iosPasteMenu.test.ts`、`client/android/src/platform.test.ts`、`client/android/src-tauri/gen/android/app/src/test/java/com/huaxia/keel/KeelPasteMenuTest.kt`、本文 |
+| 2026-12-30 | 修订 40 | **首启布局与导入短语**：`.ob-top` 改为返回图标按钮（步骤 > 1，32×32 视觉 / 24px `BackIcon` / 透明无边框）+ 右侧步骤号，`.ob-bar` 1px 进度条置于其下（`margin-bottom: 46px`），`.ob-brand` 移至进度条下方，`.ob-actions` 无顶部分隔线且移除底部 Back 文字按钮；助记词 `.word-grid .word`（3 列、42px 高、12px 圆角、15px）与确认选项 `.confirm-row .word`（2 列、44px / Android 48px、11px 圆角、15px）统一 `--confirm-option-bg`，选中用 `--confirm-option-selected-bg #54EFD1` + `--on-accent`；导入短语 `#keel-import-words` 改为 `rows={2}` 两行自适应增高、`min-height: 0`、`overflow: hidden`、聚焦无 `box-shadow` 环，并接入原生粘贴卡。更新 §3.2、§4.2、§5.1、§5.2、§5.5、§6.4、§6.12、§11 | `packages/ui/src/Onboarding.tsx`、`packages/ui/src/styles.css`、`packages/ui/src/i18n.ts`、`packages/ui/test/layoutRedesign.test.ts`、`packages/ui/test/onboardingFinal.test.ts`、`packages/ui/test/iosPasteMenu.test.ts`、本文 |
+| 2026-12-30 | 修订 41 | **消息长按菜单与图片气泡**：消息长按菜单由底部 sheet 改为贴近气泡的浮动毛玻璃卡片 `.msg-menu`（透明全屏层 `.msg-menu-layer`、宽 104px、22px 圆角、`--menu-glass-bg` / `--menu-glass-border`、`blur(28px) saturate(1.8)`、双层阴影；单行 48px Copy 项 17px/500 + 20px 图标；`placeMessageMenu` 在气泡上方优先、下方回退、12px 边距夹紧、缺锚点居中），移除标题/Close/时间头；纯图片自己气泡改为透明无内边距，图片气泡上限 150×200px；新增 token `--menu-glass-bg`、`--menu-glass-border`。更新 §3.2、§5.1、§5.2、§5.3、§5.5、§6.7、§11 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/messageMenu.ts`、`packages/ui/src/styles.css`、`packages/ui/test/messageMenu.test.ts`、`packages/ui/test/mediaBubble.test.ts`、本文 |
+| 2026-12-30 | 修订 42 | 修改密码页移除动作区 `Cancel` 次按钮，仅保留全宽 `Save`（页头/系统返回等价取消并丢弃输入）；§3.2 补齐 `--envelope-bg` / `--envelope-bg-pressed` / `--envelope-border`（延迟解密信封，见 `ui.md` §2.19）、`--settings-value #767A82` 与 `--confirm-option-*` 速查；§6.11 记录 `.ended-error` 的 `--danger-alert-*` 配色。更新 §3.2、§6.11、§6.14、§11 | `packages/ui/src/SettingsScreen.tsx`、`packages/ui/test/settingsIa.test.ts`、`packages/ui/src/sessionEnded.css`、本文 |

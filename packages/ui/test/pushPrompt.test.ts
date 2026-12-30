@@ -818,7 +818,7 @@ test("KeelApp, Settings and ChatScreen wire push controls with capability gating
   );
   // AppTabs only reports Chats root as the strong-prompt surface and passes
   // the controller to Settings/Chat; hidden tabs are gated by active.
-  assert.match(appTabs, /tabs\.active === "chats" &&\s*atTabRoot\(tabs\) &&\s*!lockFailed &&\s*accountEntry === null/);
+  assert.match(appTabs, /tabs\.active === "chats" &&\s*atTabRoot\(tabs\) &&\s*!lockFailed/);
   assert.match(appTabs, /pushPrompt=\{pushPrompt\}/);
   assert.match(appTabs, /active=\{tabs\.active === tab\}/);
   assert.match(appTabs, /surfaceActive=\{surfaceActive\}/);

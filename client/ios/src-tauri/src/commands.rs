@@ -1275,6 +1275,29 @@ pub async fn clipboard_clear_if_unchanged(
     .map_err(|_| crate::error::internal())
 }
 
+/// Saves a base64 PNG (no `data:` prefix) to the system photo library for the
+/// Share your address page. Empty or malformed input fails as `INVALID_INPUT`
+/// before any UIKit call; a denied photo permission or a failed write answers
+/// `false` so the UI shows its failure notice.
+#[tauri::command]
+pub async fn save_image(
+    state: State<'_, CoreState>,
+    png_base64: String,
+    file_name: String,
+) -> Result<bool, CommandError> {
+    state.guard_command("save_image")?;
+    if !crate::image_save::is_safe_file_name(&file_name) {
+        return Err(crate::error::invalid_input());
+    }
+    let bytes = crate::image_save::decode_png(&png_base64)
+        .ok_or_else(crate::error::invalid_input)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::image_save::save_png_bytes_to_photos(bytes)
+    })
+    .await
+    .map_err(|_| crate::error::internal())
+}
+
 /// Hard limit for a forwarded console line; device log entries stay short and
 /// a runaway string cannot flood the log.
 const SHELL_LOG_MAX_BYTES: usize = 256;

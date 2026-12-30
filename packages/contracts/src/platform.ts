@@ -178,6 +178,14 @@ export interface PlatformAdapter {
   presentPasteMenu?(anchor: PasteMenuAnchor): void;
 
   /**
+   * Saves a PNG image (base64 without the `data:` prefix) to the device photo
+   * library. Optional; a missing method means the shell cannot save images
+   * and the UI treats the action as failed. Resolves `true` only after the
+   * image was stored.
+   */
+  saveImageToGallery?(pngBase64: string, fileName: string): Promise<boolean>;
+
+  /**
    * Whether this device and build offer camera scanning at all. Desktop and
    * shells that have not wired scanning answer false; callers treat a missing
    * member as false too.

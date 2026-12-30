@@ -310,6 +310,15 @@ impl AndroidPlatform {
         Ok(false)
     }
 
+    /// Host builds have no photo library; saving always fails closed.
+    pub fn save_image(
+        &self,
+        _png_base64: &str,
+        _file_name: &str,
+    ) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
     pub fn delete_biometric_key(&self) -> Result<(), PlatformError> {
         Err(PlatformError::new(PlatformErrorCode::NotConfigured))
     }
