@@ -21,14 +21,18 @@ static SINK: RwLock<Option<LogSink>> = RwLock::new(None);
 
 /// Installs or replaces the process-wide log sink. Returns the previous sink.
 pub fn set_sink(sink: LogSink) -> Option<LogSink> {
-    let mut guard = SINK.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = SINK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.replace(sink)
 }
 
 /// Removes the process-wide log sink, restoring the stderr fallback. Returns
 /// the sink that was installed.
 pub fn clear_sink() -> Option<LogSink> {
-    let mut guard = SINK.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = SINK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.take()
 }
 
@@ -72,36 +76,46 @@ mod tests {
         clear_sink();
         let first = Arc::new(Mutex::new(Vec::<String>::new()));
         let first_sink = Arc::clone(&first);
-        assert!(set_sink(Arc::new(move |line: &str| {
-            first_sink
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(line.to_owned());
-        }))
-        .is_none());
+        assert!(
+            set_sink(Arc::new(move |line: &str| {
+                first_sink
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(line.to_owned());
+            }))
+            .is_none()
+        );
         write(format_args!("keel-log-first"));
         assert_eq!(
-            *first.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            *first
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
             vec!["keel-log-first".to_owned()]
         );
 
         let second = Arc::new(Mutex::new(Vec::<String>::new()));
         let second_sink = Arc::clone(&second);
-        assert!(set_sink(Arc::new(move |line: &str| {
-            second_sink
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(line.to_owned());
-        }))
-        .is_some());
+        assert!(
+            set_sink(Arc::new(move |line: &str| {
+                second_sink
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(line.to_owned());
+            }))
+            .is_some()
+        );
         write(format_args!("keel-log-second-{}", 2));
         assert_eq!(
-            *first.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            *first
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
             vec!["keel-log-first".to_owned()],
             "the replaced sink is no longer called"
         );
         assert_eq!(
-            *second.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            *second
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
             vec!["keel-log-second-2".to_owned()],
             "the sink receives the exact formatted line without added fields"
         );
@@ -109,7 +123,9 @@ mod tests {
         assert!(clear_sink().is_some());
         write(format_args!("keel-log-fallback"));
         assert_eq!(
-            *second.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            *second
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
             vec!["keel-log-second-2".to_owned()],
             "clearing the sink restores the stderr fallback"
         );

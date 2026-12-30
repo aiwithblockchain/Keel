@@ -681,8 +681,7 @@ impl PushIntentController {
                     } else {
                         if was_disabled {
                             // Disabled -> Enabled only after the OS grant was observed.
-                            final_result =
-                                store_intent(self.backend.as_ref(), PushIntent::Enabled);
+                            final_result = store_intent(self.backend.as_ref(), PushIntent::Enabled);
                         }
                         if final_result.is_ok() {
                             final_result = self.backend.register_remote();
@@ -706,10 +705,7 @@ impl PushIntentController {
             ops.late_enable_generation = None;
             return;
         }
-        if matches!(
-            self.backend.cached_permission(),
-            Ok(PushPermission::Denied)
-        ) {
+        if matches!(self.backend.cached_permission(), Ok(PushPermission::Denied)) {
             ops.late_enable_generation = None;
         }
     }
@@ -2157,7 +2153,9 @@ mod tests {
         assert_eq!(backend.prompt_calls(), 1);
         assert_eq!(backend.register_calls(), 1);
 
-        controller.settle_late_enable().expect("settled marker is gone");
+        controller
+            .settle_late_enable()
+            .expect("settled marker is gone");
         assert_eq!(backend.register_calls(), 1);
     }
 

@@ -82,12 +82,7 @@ mod tests {
 
         let value = serde_json::to_value(&request).expect("serialize");
         assert_eq!(value, json!({"peer": "kl1abc", "category": "spam"}));
-        let mut keys: Vec<_> = value
-            .as_object()
-            .expect("object")
-            .keys()
-            .cloned()
-            .collect();
+        let mut keys: Vec<_> = value.as_object().expect("object").keys().cloned().collect();
         keys.sort();
         assert_eq!(keys, vec!["category".to_owned(), "peer".to_owned()]);
     }
@@ -117,7 +112,9 @@ mod tests {
             }))
             .is_err()
         );
-        assert!(serde_json::from_value::<ReportSubmitRequest>(json!({"category": "spam"})).is_err());
+        assert!(
+            serde_json::from_value::<ReportSubmitRequest>(json!({"category": "spam"})).is_err()
+        );
         assert!(serde_json::from_value::<ReportSubmitRequest>(json!({"peer": "kl1abc"})).is_err());
     }
 

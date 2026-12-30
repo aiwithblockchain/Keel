@@ -112,8 +112,8 @@ impl AppStoreVerifyRequest {
 /// ASCII-lowercased address as 64 lowercase hex characters. The address itself
 /// never leaves the device through this helper.
 pub fn account_tag(address: &str) -> String {
-    use std::fmt::Write as _;
     use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
 
     let canonical = address.trim().to_ascii_lowercase();
     let digest = Sha256::digest(canonical.as_bytes());
@@ -284,9 +284,11 @@ mod tests {
         assert_eq!(account_tag("0xAbCdEf"), account_tag("0xABCDEF"));
         assert_eq!(account_tag("  AbC  "), account_tag("abc"));
         assert_eq!(account_tag("abc").len(), 64);
-        assert!(account_tag("abc")
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        assert!(
+            account_tag("abc")
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
     }
 
     #[test]

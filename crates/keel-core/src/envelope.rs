@@ -414,10 +414,7 @@ impl fmt::Debug for InnerAttachment {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("duration_ms", &self.duration_ms)
-            .field(
-                "filename",
-                &self.filename.as_ref().map(|_| "<redacted>"),
-            )
+            .field("filename", &self.filename.as_ref().map(|_| "<redacted>"))
             .field("chunk_bytes", &self.chunk_bytes)
             .field("chunks", &self.chunks)
             .finish()
@@ -905,7 +902,7 @@ impl<'a> RawCbor<'a> {
         let major = initial >> 5;
         let info = initial & 0x1f;
         if info == 31 {
-            return matches!(major, 2 | 3 | 4 | 5).then_some((major, true, 0));
+            return matches!(major, 2..=5).then_some((major, true, 0));
         }
         let len = match info {
             0..=23 => u64::from(info),
@@ -921,8 +918,7 @@ impl<'a> RawCbor<'a> {
             27 => {
                 let bytes = self.take(8)?;
                 u64::from_be_bytes([
-                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
-                    bytes[7],
+                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                 ])
             }
             _ => return None,
@@ -1052,7 +1048,7 @@ fn sanitize_invalid_fn_text(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut cursor = RawCbor { bytes, pos: 0 };
     let mut out = Zeroizing::new(Vec::with_capacity(bytes.len() + 8));
     let mut changed = false;
-    cursor.copy_item(&mut *out, CborRole::TopMap, &mut changed, 0)?;
+    cursor.copy_item(&mut out, CborRole::TopMap, &mut changed, 0)?;
     if cursor.pos != bytes.len() || !changed {
         return None;
     }
@@ -1592,11 +1588,7 @@ mod tests {
         );
         let mut sanitized = sample_attachment();
         sanitized.filename = Some("../dir/ph\x00oto.jpg".into());
-        let built = media_inner(
-            INNER_IMAGE,
-            Some("cap"),
-            std::slice::from_ref(&sanitized),
-        );
+        let built = media_inner(INNER_IMAGE, Some("cap"), std::slice::from_ref(&sanitized));
         let parsed = parse_inner(&built).expect("sanitized parse");
         let InnerPayload::Media(media) = parsed else {
             panic!("media");
@@ -1689,7 +1681,11 @@ mod tests {
         // Invalid UTF-8 outside fn still rejects the frame (fail closed).
         let mut top_level = sample_attachment();
         top_level.filename = None;
-        let bytes = media_inner(INNER_IMAGE, Some("abcdefghi"), std::slice::from_ref(&top_level));
+        let bytes = media_inner(
+            INNER_IMAGE,
+            Some("abcdefghi"),
+            std::slice::from_ref(&top_level),
+        );
         let position = bytes
             .windows(needle.len())
             .position(|window| window == needle)
@@ -1730,12 +1726,8 @@ mod tests {
     fn fn_tolerance_accepts_nesting_within_the_depth_limit() {
         let mut attachment = sample_attachment();
         attachment.filename = Some("abcdefghi".into());
-        let mut bytes = media_inner(
-            INNER_IMAGE,
-            Some("cap"),
-            std::slice::from_ref(&attachment),
-        )
-        .to_vec();
+        let mut bytes =
+            media_inner(INNER_IMAGE, Some("cap"), std::slice::from_ref(&attachment)).to_vec();
         let needle = b"abcdefghi";
         let position = bytes
             .windows(needle.len())
@@ -1962,7 +1954,10 @@ mod tests {
         let three_days = text_inner_with_exp("hello", Some(&profile), Some(259_200));
         let parsed = parse_inner_with_meta(&three_days).expect("text 3d exp");
         assert_eq!(parsed.exp, Some(259_200));
-        assert_ne!(three_days, text_inner_with_exp("hello", Some(&profile), None));
+        assert_ne!(
+            three_days,
+            text_inner_with_exp("hello", Some(&profile), None)
+        );
         assert_eq!(
             parse_inner(&text).expect("payload"),
             InnerPayload::Text("hello".into())

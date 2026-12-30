@@ -705,6 +705,7 @@ impl MessagingService {
     /// replaying. Used by media upload/ack, whose body is not JSON. The upload
     /// path supplies a retry guard so cancellation, a lock, or background
     /// pause stops transport retries instead of replaying ciphertext.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn authorized_raw(
         &self,
         method: HttpMethod,
@@ -1140,7 +1141,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         Harness {
@@ -1288,7 +1290,8 @@ mod tests {
                     crate::SettingsStore::open(self.db_path.with_file_name("settings.json"), 60)
                         .expect("settings"),
                 ),
-                Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+                Arc::new(crate::messaging::events::NoopSink)
+                    as Arc<dyn crate::messaging::events::MessagingEventSink>,
             )
             .expect("service")
         }
@@ -2586,7 +2589,10 @@ mod tests {
             seen = &mut seen => seen.expect("refresh reached the transport"),
             _ = &mut refresh => panic!("refresh finished before the gate"),
         }
-        h.service.vault().lock().expect("lock closes the network gate");
+        h.service
+            .vault()
+            .lock()
+            .expect("lock closes the network gate");
         h.gate_release.send(()).expect("release");
         let error = refresh.await.expect_err("locked gate rejects the refresh");
         assert_eq!(error.code, ErrorCode::Network);
@@ -2600,7 +2606,10 @@ mod tests {
     async fn http_authorized_local_credential_failure_returns_auth_failed_without_4401_stop() {
         let harness = store_harness("http-legacy-no-stop");
         let service = harness.service();
-        harness.store.store("refresh-1").expect("store legacy token");
+        harness
+            .store
+            .store("refresh-1")
+            .expect("store legacy token");
         let error = service
             .authorized_json(HttpMethod::Get, "/v1/directory/x", None)
             .await
@@ -2731,7 +2740,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         GatedHarness {
@@ -2919,7 +2929,8 @@ mod tests {
                     crate::SettingsStore::open(dir.path().join("settings.json"), 60)
                         .expect("settings"),
                 ),
-                Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+                Arc::new(crate::messaging::events::NoopSink)
+                    as Arc<dyn crate::messaging::events::MessagingEventSink>,
             )
             .expect("service"),
         );
@@ -3025,7 +3036,8 @@ mod tests {
                     crate::SettingsStore::open(dir.path().join("settings.json"), 60)
                         .expect("settings"),
                 ),
-                Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+                Arc::new(crate::messaging::events::NoopSink)
+                    as Arc<dyn crate::messaging::events::MessagingEventSink>,
             )
             .expect("service"),
         );
@@ -3177,7 +3189,8 @@ mod tests {
                     crate::SettingsStore::open(dir.path().join("settings.json"), 60)
                         .expect("settings"),
                 ),
-                Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+                Arc::new(crate::messaging::events::NoopSink)
+                    as Arc<dyn crate::messaging::events::MessagingEventSink>,
             )
             .expect("service"),
         );
@@ -3496,7 +3509,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
 
@@ -3857,7 +3871,8 @@ mod tests {
                 crate::SettingsStore::open(harness.db_path.with_file_name("settings.json"), 60)
                     .expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         harness.vault.lock().expect("lock");

@@ -902,25 +902,13 @@ mod tests {
         let upload = upload_request();
         for stage in [NotSentStage::Tcp, NotSentStage::ConnectTimeout] {
             assert!(
-                should_retry_transport_failure(
-                    &upload,
-                    &TransportError::NotSent { stage },
-                    0
-                ),
+                should_retry_transport_failure(&upload, &TransportError::NotSent { stage }, 0),
                 "{stage:?} is a recoverable connect stage"
             );
         }
-        for stage in [
-            NotSentStage::Dns,
-            NotSentStage::Tls,
-            NotSentStage::Unknown,
-        ] {
+        for stage in [NotSentStage::Dns, NotSentStage::Tls, NotSentStage::Unknown] {
             assert!(
-                !should_retry_transport_failure(
-                    &upload,
-                    &TransportError::NotSent { stage },
-                    0
-                ),
+                !should_retry_transport_failure(&upload, &TransportError::NotSent { stage }, 0),
                 "{stage:?} must fail closed without replaying the body"
             );
         }
@@ -997,8 +985,7 @@ mod tests {
     async fn retry_backoff_wait_stops_when_gate_closes() {
         let checks = Arc::new(AtomicUsize::new(0));
         let guard_checks = Arc::clone(&checks);
-        let guard =
-            RetryGuard::from_fn(move || guard_checks.fetch_add(1, Ordering::SeqCst) >= 1);
+        let guard = RetryGuard::from_fn(move || guard_checks.fetch_add(1, Ordering::SeqCst) >= 1);
         let started = Instant::now();
         let completed = wait_for_retry_backoff(TRANSPORT_RETRY_BACKOFF, &guard).await;
         assert!(
@@ -1107,11 +1094,7 @@ mod tests {
 
     #[tokio::test]
     async fn permanent_not_sent_failures_never_replay_the_upload() {
-        for stage in [
-            NotSentStage::Tls,
-            NotSentStage::Dns,
-            NotSentStage::Unknown,
-        ] {
+        for stage in [NotSentStage::Tls, NotSentStage::Dns, NotSentStage::Unknown] {
             let request = upload_request();
             let attempts = Arc::new(AtomicUsize::new(0));
             let attempt_count = Arc::clone(&attempts);

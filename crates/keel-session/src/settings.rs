@@ -590,14 +590,19 @@ mod tests {
     #[test]
     fn persisted_invalid_fields_fail_closed_and_file_is_not_rewritten() {
         let dir = TestDir::new("invalid-persisted");
-        let original = br#"{"autoDecryptMessages":true,"autoLockMinutes":60,"messageExpirySecs":3600}"#;
+        let original =
+            br#"{"autoDecryptMessages":true,"autoLockMinutes":60,"messageExpirySecs":3600}"#;
         fs::write(dir.file(), original).expect("invalid expiry");
         let store = SettingsStore::open(dir.file(), 60).expect("open");
         assert!(!store.settings_get().auto_decrypt_messages);
         assert!(!store.auto_decrypt_messages_enabled());
         let error = store.settings_get_result().expect_err("fail-closed read");
         assert_eq!(error.code, ErrorCode::Internal);
-        assert_eq!(fs::read(dir.file()).expect("file"), original, "not rewritten");
+        assert_eq!(
+            fs::read(dir.file()).expect("file"),
+            original,
+            "not rewritten"
+        );
 
         let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
         assert!(!reopened.auto_decrypt_messages_enabled());
@@ -661,7 +666,11 @@ mod tests {
             store.settings_get_result().expect_err("failed read").code,
             ErrorCode::Internal
         );
-        assert_eq!(fs::read(dir.file()).expect("file"), corrupt, "not rewritten");
+        assert_eq!(
+            fs::read(dir.file()).expect("file"),
+            corrupt,
+            "not rewritten"
+        );
         assert_eq!(
             store.settings_get().auto_lock_minutes,
             60,
@@ -755,10 +764,7 @@ mod tests {
                 "null-lock-with-true",
                 br#"{"autoDecryptMessages":true,"autoLockMinutes":null}"#.as_slice(),
             ),
-            (
-                "null-lock-only",
-                br#"{"autoLockMinutes":null}"#.as_slice(),
-            ),
+            ("null-lock-only", br#"{"autoLockMinutes":null}"#.as_slice()),
             (
                 "null-interval",
                 br#"{"autoDecryptMessages":true,"cacheCleanupInterval":null}"#.as_slice(),
@@ -774,7 +780,11 @@ mod tests {
                 ErrorCode::Internal,
                 "{name}"
             );
-            assert_eq!(fs::read(dir.file()).expect("file"), raw, "{name}: not rewritten");
+            assert_eq!(
+                fs::read(dir.file()).expect("file"),
+                raw,
+                "{name}: not rewritten"
+            );
             let reopened = SettingsStore::open(dir.file(), 60).expect("reopen");
             assert!(!reopened.auto_decrypt_messages_enabled(), "{name}: restart");
             assert_eq!(
@@ -782,7 +792,11 @@ mod tests {
                 ErrorCode::Internal,
                 "{name}: restart"
             );
-            assert_eq!(fs::read(dir.file()).expect("file"), raw, "{name}: restart file");
+            assert_eq!(
+                fs::read(dir.file()).expect("file"),
+                raw,
+                "{name}: restart file"
+            );
         }
     }
 
@@ -941,7 +955,10 @@ mod tests {
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).expect("writable");
 
         assert!(result.is_err(), "write fails closed");
-        assert!(!store.settings_get().auto_decrypt_messages, "memory unchanged");
+        assert!(
+            !store.settings_get().auto_decrypt_messages,
+            "memory unchanged"
+        );
         assert_eq!(fs::read(dir.file()).expect("file"), before);
     }
 }

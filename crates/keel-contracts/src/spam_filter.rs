@@ -207,10 +207,7 @@ fn hostnames(text: &str) -> Vec<String> {
         let mut label_start = index;
         let mut labels = 0usize;
         let mut tld_start = None;
-        loop {
-            let Some(after_dot) = parse_label(bytes, label_start) else {
-                break;
-            };
+        while let Some(after_dot) = parse_label(bytes, label_start) {
             labels += 1;
             let mut tld_end = after_dot;
             while tld_end < bytes.len() && bytes[tld_end].is_ascii_lowercase() {
@@ -222,13 +219,13 @@ fn hostnames(text: &str) -> Vec<String> {
             }
             label_start = after_dot;
         }
-        if labels > 0 {
-            if let Some((_, tld_end)) = tld_start {
-                let matched = String::from_utf8_lossy(&bytes[index..tld_end]).into_owned();
-                hosts.push(matched);
-                index = tld_end;
-                continue;
-            }
+        if labels > 0
+            && let Some((_, tld_end)) = tld_start
+        {
+            let matched = String::from_utf8_lossy(&bytes[index..tld_end]).into_owned();
+            hosts.push(matched);
+            index = tld_end;
+            continue;
         }
         index += 1;
     }

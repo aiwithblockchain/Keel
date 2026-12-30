@@ -1329,10 +1329,7 @@ mod tests {
         assert_eq!(vault.address().expect("address"), COMM_ADDRESS_24);
         assert_eq!(vault.lsk().expect("lsk"), &[0x03; LSK_LEN]);
         let phrase = vault.export_mnemonic(PASSWORD).expect("mnemonic");
-        assert_eq!(
-            phrase.as_str(),
-            mnemonic.phrase().expect("phrase").as_str()
-        );
+        assert_eq!(phrase.as_str(), mnemonic.phrase().expect("phrase").as_str());
 
         let created =
             Vault::create_with_material(&mnemonic, PASSWORD, &material()).expect("create");
@@ -1369,13 +1366,10 @@ mod tests {
         assert_eq!(untouched.address().expect("address"), COMM_ADDRESS_24);
         assert_eq!(untouched.lsk().expect("lsk"), &[0x03; LSK_LEN]);
         let phrase = untouched.export_mnemonic(PASSWORD).expect("mnemonic");
-        assert_eq!(
-            phrase.as_str(),
-            mnemonic.phrase().expect("phrase").as_str()
-        );
+        assert_eq!(phrase.as_str(), mnemonic.phrase().expect("phrase").as_str());
 
-        let created = Vault::create_with_material(&mnemonic, PASSWORD, &duress_material())
-            .expect("create");
+        let created =
+            Vault::create_with_material(&mnemonic, PASSWORD, &duress_material()).expect("create");
         assert_eq!(
             hex::encode(created.to_bytes().expect("bytes")),
             FIXED_DURESS_KEYSTORE_24_HEX
@@ -1397,8 +1391,9 @@ mod tests {
     fn enabled_and_disabled_24_word_keystores_have_the_same_shape() {
         let disabled = Vault::create_with_material(&test_mnemonic_24(), PASSWORD, &material())
             .expect("create");
-        let enabled = Vault::create_with_material(&test_mnemonic_24(), PASSWORD, &duress_material())
-            .expect("create");
+        let enabled =
+            Vault::create_with_material(&test_mnemonic_24(), PASSWORD, &duress_material())
+                .expect("create");
 
         assert_eq!(
             disabled.to_bytes().expect("bytes").len(),

@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use keel_contracts::error::ErrorCode;
 use keel_contracts::messaging::{
-    AvatarSource, BlockListRequest, BlockListResponse, BlockRequest, ConversationListResponse, DeliveryStatus,
-    MessageAckRequest, MessageDirection, MessageFailureKind, MessageKind, MessageListRequest, MessagePeerGetRequest,
-    MessageRetryRequest, MessageSendRequest, MessageStatus, MessageRevealRequest, PeerProfileGetRequest,
-    ProfileSetRequest, Relation, RelationsSyncRequest, RequestAcceptRequest, RequestListResponse,
-    RequestRejectRequest, SyncPullRequest,
+    AvatarSource, BlockListRequest, BlockListResponse, BlockRequest, ConversationListResponse,
+    DeliveryStatus, MessageAckRequest, MessageDirection, MessageFailureKind, MessageKind,
+    MessageListRequest, MessagePeerGetRequest, MessageRetryRequest, MessageRevealRequest,
+    MessageSendRequest, MessageStatus, PeerProfileGetRequest, ProfileSetRequest, Relation,
+    RelationsSyncRequest, RequestAcceptRequest, RequestListResponse, RequestRejectRequest,
+    SyncPullRequest,
 };
 use keel_contracts::push::{NotificationPermission, PushState};
 use keel_contracts::settings::{SettingsPatch, SettingsUpdateRequest};
@@ -20,16 +21,16 @@ use keel_core::keys::comm_key;
 use keel_core::{KeyPair, Mnemonic, envelope};
 use serde_json::{Value, json};
 
-use super::MessagingService;
 use super::LoginBoundary;
+use super::MessagingService;
 use super::ReadyOrigin;
 use super::error::{TransportError, UnansweredKind};
 use super::events::{MessagingEvent, MessagingEventSink};
 use super::http;
 use super::messages::{InboundFailure, TerminalReason};
-use super::tokens::RefreshTokenStore;
 use super::profile::effective_avatar;
 use super::rows;
+use super::tokens::RefreshTokenStore;
 use super::transport::{HttpRequest, HttpResponse, HttpTransport, MockHttp};
 use crate::StorageGate;
 use crate::store::FileStore;
@@ -2100,11 +2101,7 @@ async fn conversation_local_delete_clears_local_data_and_hides_until_new_inbound
         rows::DIRECTION_OUT,
         Some(media_rel),
     );
-    let media_path = harness
-        ._dir
-        .path()
-        .join("media-objects")
-        .join(media_rel);
+    let media_path = harness._dir.path().join("media-objects").join(media_rel);
     std::fs::create_dir_all(media_path.parent().expect("parent")).expect("media dir");
     std::fs::write(&media_path, b"ciphertext").expect("write media");
 
@@ -2182,7 +2179,10 @@ async fn conversation_local_delete_clears_local_data_and_hides_until_new_inbound
     assert_eq!(counts, (0, 2, 0, 0));
 
     assert_eq!(
-        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_address)
+            .expect("relation"),
         Relation::Accepted
     );
     let profile = harness
@@ -2296,20 +2296,10 @@ async fn conversation_local_delete_with_media_cleanup_returns_only_this_peers_me
     let (peer1_key, peer1) = peer_with([0x71; 16]);
     let (peer2_key, peer2) = peer_with([0x72; 16]);
     assert!(apply_inbound_text_from(
-        &harness,
-        &peer1_key,
-        &peer1,
-        [0x71; 16],
-        "one",
-        5
+        &harness, &peer1_key, &peer1, [0x71; 16], "one", 5
     ));
     assert!(apply_inbound_text_from(
-        &harness,
-        &peer2_key,
-        &peer2,
-        [0x72; 16],
-        "two",
-        6
+        &harness, &peer2_key, &peer2, [0x72; 16], "two", 6
     ));
     harness
         .service
@@ -2448,16 +2438,10 @@ async fn conversation_local_delete_logs_cleanup_failures_and_still_commits() {
     );
     // Directories at the file paths make both unlink attempts fail even
     // though the paths resolve; deletion must still commit and return Ok.
-    let media_path = harness
-        ._dir
-        .path()
-        .join("media-objects/recv/media-fail.ct");
+    let media_path = harness._dir.path().join("media-objects/recv/media-fail.ct");
     std::fs::create_dir_all(&media_path).expect("blocked media dir");
     std::fs::write(media_path.join("keep"), b"x").expect("keep media dir non-empty");
-    let temp_path = harness
-        ._dir
-        .path()
-        .join("media-tmp/kernel/media-fail.view");
+    let temp_path = harness._dir.path().join("media-tmp/kernel/media-fail.view");
     std::fs::create_dir_all(&temp_path).expect("blocked temp dir");
     std::fs::write(temp_path.join("keep"), b"x").expect("keep temp dir non-empty");
     harness
@@ -2486,7 +2470,10 @@ async fn conversation_local_delete_logs_cleanup_failures_and_still_commits() {
     assert_eq!(response.address, peer_address);
     assert_eq!(media_ids, vec!["media-fail".to_owned()]);
     assert!(media_path.exists(), "failed media unlink stays for sweep");
-    assert!(temp_path.exists(), "failed temp unlink stays for later cleanup");
+    assert!(
+        temp_path.exists(),
+        "failed temp unlink stays for later cleanup"
+    );
 
     let counts: (i64, i64, i64) = db
         .with_connection(|connection| {
@@ -2533,15 +2520,15 @@ async fn conversation_local_delete_logs_cleanup_failures_and_still_commits() {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
     assert!(
-        lines.iter().any(|line| {
-            line == r#"{"m":"cleanup","stage":"media_delete_failed","count":1}"#
-        }),
+        lines
+            .iter()
+            .any(|line| { line == r#"{"m":"cleanup","stage":"media_delete_failed","count":1}"# }),
         "media failure logged: {lines:?}"
     );
     assert!(
-        lines.iter().any(|line| {
-            line == r#"{"m":"cleanup","stage":"temp_delete_failed","count":1}"#
-        }),
+        lines
+            .iter()
+            .any(|line| { line == r#"{"m":"cleanup","stage":"temp_delete_failed","count":1}"# }),
         "temp failure logged: {lines:?}"
     );
 }
@@ -2677,10 +2664,7 @@ async fn conversation_local_delete_gate_failures_leave_state_untouched() {
         rows::DIRECTION_IN,
         Some("recv/media-gate.ct"),
     );
-    let media_path = harness
-        ._dir
-        .path()
-        .join("media-objects/recv/media-gate.ct");
+    let media_path = harness._dir.path().join("media-objects/recv/media-gate.ct");
     std::fs::create_dir_all(media_path.parent().expect("parent")).expect("media dir");
     std::fs::write(&media_path, b"ciphertext").expect("write media");
 
@@ -3388,12 +3372,9 @@ async fn requests_and_blocks_update_the_relation_state() {
     assert_eq!(blocks.blocks.len(), 1);
     assert_eq!(blocks.blocks[0].blocked_at, 111);
 
-    harness.mock.push(
-        200,
-        json!({"unblockedAt": 222u64})
-            .to_string()
-            .into_bytes(),
-    );
+    harness
+        .mock
+        .push(200, json!({"unblockedAt": 222u64}).to_string().into_bytes());
     let removed = harness
         .service
         .block_remove(BlockRequest {
@@ -4094,12 +4075,9 @@ async fn blocking_hides_the_conversation_and_unblocking_restores_it() {
         .expect("count");
     assert_eq!(stored, 2, "blocking keeps the local message history");
 
-    harness.mock.push(
-        200,
-        json!({"unblockedAt": 222u64})
-            .to_string()
-            .into_bytes(),
-    );
+    harness
+        .mock
+        .push(200, json!({"unblockedAt": 222u64}).to_string().into_bytes());
     harness
         .service
         .block_remove(BlockRequest {
@@ -4173,12 +4151,9 @@ async fn unblocking_restores_a_pure_inbound_accepted_conversation() {
         .conversations;
     assert!(conversations.is_empty(), "a blocked peer leaves the list");
 
-    harness.mock.push(
-        200,
-        json!({"unblockedAt": 222u64})
-            .to_string()
-            .into_bytes(),
-    );
+    harness
+        .mock
+        .push(200, json!({"unblockedAt": 222u64}).to_string().into_bytes());
     harness
         .service
         .block_remove(BlockRequest {
@@ -4521,9 +4496,9 @@ async fn a_failed_refresh_emits_a_logged_out_session_event() {
         .expect("a stopped 4401 status");
     let logout_at = events
         .iter()
-        .position(|event| {
-            matches!(event, MessagingEvent::SessionUpdated(payload) if !payload.logged_in)
-        })
+        .position(
+            |event| matches!(event, MessagingEvent::SessionUpdated(payload) if !payload.logged_in),
+        )
         .expect("a logged-out session event");
     assert!(
         status_at < logout_at,
@@ -6316,10 +6291,18 @@ async fn relations_sync_merges_without_downgrading() {
         .relations_sync(RelationsSyncRequest { cursor: None })
         .await
         .expect("sync");
-    assert_eq!(response.updated, 4, "base accepted merges under a local block");
+    assert_eq!(
+        response.updated, 4,
+        "base accepted merges under a local block"
+    );
     assert!(response.next.is_none());
 
-    let relation = |peer: &str| harness.service.effective_relation_of(peer).expect("relation");
+    let relation = |peer: &str| {
+        harness
+            .service
+            .effective_relation_of(peer)
+            .expect("relation")
+    };
     assert_eq!(
         relation(&blocked_peer),
         Relation::Blocked,
@@ -6418,7 +6401,10 @@ async fn relations_sync_failures_leave_local_state_untouched() {
         .expect_err("offline");
     assert_eq!(error.code, ErrorCode::Network);
     assert_eq!(
-        harness.service.effective_relation_of(&peer_a).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_a)
+            .expect("relation"),
         Relation::None
     );
 
@@ -6441,7 +6427,10 @@ async fn relations_sync_failures_leave_local_state_untouched() {
         .expect_err("invalid peer");
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert_eq!(
-        harness.service.effective_relation_of(&peer_a).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_a)
+            .expect("relation"),
         Relation::None,
         "the valid row in the failed page is not applied"
     );
@@ -7034,6 +7023,7 @@ fn set_message_expiry(harness: &Harness, secs: Option<u64>) {
         .expect("set message expiry");
 }
 
+#[allow(clippy::type_complexity)]
 fn expiry_row(
     harness: &Harness,
     id: &str,
@@ -7805,11 +7795,7 @@ async fn mark_read_backparse_caps_batches_per_call_and_finishes_on_next_calls() 
                      (id, direction, peer, kind, status, sent_at, created_at, local_seq, \
                       envelope, unread, exp_checked) \
                      VALUES (?1, 1, ?2, 1, 'delivered', 100, 100, ?3, X'00', 1, 0)",
-                    rusqlite::params![
-                        format!("cap-{index}"),
-                        &peer_address,
-                        index + 1
-                    ],
+                    rusqlite::params![format!("cap-{index}"), &peer_address, index + 1],
                 )?;
             }
             transaction.commit()?;
@@ -8507,7 +8493,11 @@ async fn media_ack_expired_uncleaned_or_tombstoned_row_is_already_acked_without_
     assert!(expired_ack.already_acked);
     assert_eq!(expired_ack.acked_at, None);
     assert_eq!(harness.mock.requests().len(), before);
-    assert_eq!(ack_row(&harness), None, "early already_acked never writes acked_at");
+    assert_eq!(
+        ack_row(&harness),
+        None,
+        "early already_acked never writes acked_at"
+    );
 
     harness
         .service
@@ -8580,9 +8570,15 @@ async fn background_pause_stops_expiry_batches_until_resumed() {
 
     // A pause that only closes the DB gate (e.g. racing the worker's pause
     // flag) still short-circuits cleanup instead of touching SQLite.
-    harness.service.db().set_paused(harness.service.gate(), true);
+    harness
+        .service
+        .db()
+        .set_paused(harness.service.gate(), true);
     assert!(!harness.service.expiry_cleanup_batch_for_test());
-    harness.service.db().set_paused(harness.service.gate(), false);
+    harness
+        .service
+        .db()
+        .set_paused(harness.service.gate(), false);
 }
 
 #[tokio::test]
@@ -8668,7 +8664,8 @@ async fn cleanup_batch_is_capped_at_200_and_emits_only_when_rows_were_deleted() 
         "expiry-batch-cap",
         false,
         Arc::clone(&clock) as Arc<dyn super::clock::Clock>,
-    );    let (_, peer_address) = peer();
+    );
+    let (_, peer_address) = peer();
     for index in 0..205i64 {
         let expire_at = if index == 204 {
             1_700_000_000_000
@@ -9252,10 +9249,7 @@ fn materialize_holding_locks_completes_with_startup_cleanup_without_deadlock_or_
         std::path::Path::new(&path).is_file(),
         "live temp view remains registered"
     );
-    assert_eq!(
-        std::fs::read_dir(&temp_dir).expect("temp dir").count(),
-        1
-    );
+    assert_eq!(std::fs::read_dir(&temp_dir).expect("temp dir").count(), 1);
     let handles = harness
         .service
         .media_handles
@@ -9911,7 +9905,9 @@ impl MessagingEventSink for HookedCollector {
     }
 }
 
-fn expired_events_in(events: &[MessagingEvent]) -> Vec<keel_contracts::events::MessagesExpiredPayload> {
+fn expired_events_in(
+    events: &[MessagingEvent],
+) -> Vec<keel_contracts::events::MessagesExpiredPayload> {
     events
         .iter()
         .filter_map(|event| match event {
@@ -9979,7 +9975,14 @@ fn insert_nl_media(
               chunk_bytes, chunks, direction, created_at) \
              VALUES (?1, ?2, ?3, ?4, 'att-nl', 'media', 'image', 'image/jpeg', 5, \
               X'00', X'00', X'00', ?5, 1, 1, 1, ?6, 1)",
-            rusqlite::params![media_id, media_id, message_id, peer, ciphertext_path, direction],
+            rusqlite::params![
+                media_id,
+                media_id,
+                message_id,
+                peer,
+                ciphertext_path,
+                direction
+            ],
         )?;
         Ok(())
     })
@@ -10114,9 +10117,7 @@ impl FlakyTokenStore {
 }
 
 impl super::tokens::RefreshTokenStore for FlakyTokenStore {
-    fn load(
-        &self,
-    ) -> Result<Option<zeroize::Zeroizing<String>>, super::tokens::TokenError> {
+    fn load(&self) -> Result<Option<zeroize::Zeroizing<String>>, super::tokens::TokenError> {
         if self.fail_load.load(Ordering::SeqCst) {
             return Err(super::tokens::TokenError::Storage);
         }
@@ -10156,10 +10157,8 @@ fn set_expire_at(db: &Arc<super::db::MessageDb>, id: &str, expire_at: i64) {
 }
 
 fn message_count_where(db: &Arc<super::db::MessageDb>, sql: &str) -> i64 {
-    db.with_connection(|connection| {
-        Ok(connection.query_row(sql, [], |row| row.get(0))?)
-    })
-    .expect("count query")
+    db.with_connection(|connection| Ok(connection.query_row(sql, [], |row| row.get(0))?))
+        .expect("count query")
 }
 
 #[tokio::test]
@@ -10200,16 +10199,111 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
     })
     .expect("metadata");
 
-    insert_nl_message(&db, "nl-in", &peer1, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "nl-out-sending", &peer1, rows::DIRECTION_OUT, 1, "sending", 2, 0, None, None, true);
-    insert_nl_message(&db, "nl-out-failed", &peer1, rows::DIRECTION_OUT, 1, "failed", 3, 0, None, Some("terminal"), true);
-    insert_nl_message(&db, "nl-media", &peer1, rows::DIRECTION_IN, 2, "delivered", 4, 1, None, None, true);
-    insert_nl_message(&db, "nl-placeholder", &peer2, rows::DIRECTION_IN, 2, "delivered", 5, 0, Some("undecryptable"), None, false);
-    insert_nl_message(&db, "nl-in-2", &peer2, rows::DIRECTION_IN, 1, "delivered", 6, 1, None, None, true);
-    insert_nl_message(&db, "nl-blocked", &peer3, rows::DIRECTION_OUT, 1, "failed", 7, 0, None, Some("network"), true);
+    insert_nl_message(
+        &db,
+        "nl-in",
+        &peer1,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-out-sending",
+        &peer1,
+        rows::DIRECTION_OUT,
+        1,
+        "sending",
+        2,
+        0,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-out-failed",
+        &peer1,
+        rows::DIRECTION_OUT,
+        1,
+        "failed",
+        3,
+        0,
+        None,
+        Some("terminal"),
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-media",
+        &peer1,
+        rows::DIRECTION_IN,
+        2,
+        "delivered",
+        4,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-placeholder",
+        &peer2,
+        rows::DIRECTION_IN,
+        2,
+        "delivered",
+        5,
+        0,
+        Some("undecryptable"),
+        None,
+        false,
+    );
+    insert_nl_message(
+        &db,
+        "nl-in-2",
+        &peer2,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        6,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-blocked",
+        &peer3,
+        rows::DIRECTION_OUT,
+        1,
+        "failed",
+        7,
+        0,
+        None,
+        Some("network"),
+        true,
+    );
     let ciphertext_rel = "recv/nl-media.ct";
-    insert_nl_media(&db, "nl-media", "nl-media", &peer1, rows::DIRECTION_IN, Some(ciphertext_rel));
-    let ciphertext_path = harness._dir.path().join("media-objects").join(ciphertext_rel);
+    insert_nl_media(
+        &db,
+        "nl-media",
+        "nl-media",
+        &peer1,
+        rows::DIRECTION_IN,
+        Some(ciphertext_rel),
+    );
+    let ciphertext_path = harness
+        ._dir
+        .path()
+        .join("media-objects")
+        .join(ciphertext_rel);
     std::fs::create_dir_all(ciphertext_path.parent().expect("parent")).expect("media dir");
     std::fs::write(&ciphertext_path, b"ciphertext").expect("write ciphertext");
     let all_ids = [
@@ -10236,16 +10330,25 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
     let new_db = Arc::clone(service.db());
 
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         7,
         "NewLogin open_ready must not clear messages before a verified login"
     );
     assert!(expired_events_in(&events.events()).is_empty());
-    harness.vault.network_enable().expect("enable network for login");
+    harness
+        .vault
+        .network_enable()
+        .expect("enable network for login");
     login_service(&harness, &service).await;
 
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         7
     );
     assert_eq!(
@@ -10261,7 +10364,10 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
         message_count_where(&new_db, "SELECT count(*) FROM media_objects"),
         0
     );
-    assert!(!ciphertext_path.exists(), "Phase B removes registered ciphertext");
+    assert!(
+        !ciphertext_path.exists(),
+        "Phase B removes registered ciphertext"
+    );
 
     // Metadata tables and base relations survive; local block state and
     // cleanup markers are preserved across logout/login as well.
@@ -10280,8 +10386,16 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
             Ok(out)
         })
         .expect("relations");
-    assert!(relations.iter().any(|(peer, relation, _, _)| peer == &peer1 && relation == "accepted"));
-    assert!(relations.iter().any(|(peer, relation, _, _)| peer == &peer2 && relation == "accepted"));
+    assert!(
+        relations
+            .iter()
+            .any(|(peer, relation, _, _)| peer == &peer1 && relation == "accepted")
+    );
+    assert!(
+        relations
+            .iter()
+            .any(|(peer, relation, _, _)| peer == &peer2 && relation == "accepted")
+    );
     let local_blocks: Vec<(String, i64)> = new_db
         .with_connection(|connection| {
             let mut statement =
@@ -10305,31 +10419,32 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
         })
         .expect("marker query");
     assert_eq!(peer3_marker, 1);
-    let (nickname, avatar, note, cursor): (Option<String>, Option<i64>, Option<String>, i64) = new_db
-        .with_connection(|connection| {
-            let nickname = connection.query_row(
-                "SELECT nickname FROM peer_profiles WHERE peer = ?1",
-                [&peer1],
-                |row| row.get(0),
-            )?;
-            let avatar = connection.query_row(
-                "SELECT avatar_id FROM peer_profiles WHERE peer = ?1",
-                [&peer1],
-                |row| row.get(0),
-            )?;
-            let note = connection.query_row(
-                "SELECT note FROM contact_notes WHERE peer = ?1",
-                [&peer1],
-                |row| row.get(0),
-            )?;
-            let cursor = connection.query_row(
-                "SELECT last_applied_seq FROM sync_state WHERE scope = ?1",
-                [rows::SCOPE_INBOUND],
-                |row| row.get(0),
-            )?;
-            Ok((nickname, avatar, note, cursor))
-        })
-        .expect("metadata preserved");
+    let (nickname, avatar, note, cursor): (Option<String>, Option<i64>, Option<String>, i64) =
+        new_db
+            .with_connection(|connection| {
+                let nickname = connection.query_row(
+                    "SELECT nickname FROM peer_profiles WHERE peer = ?1",
+                    [&peer1],
+                    |row| row.get(0),
+                )?;
+                let avatar = connection.query_row(
+                    "SELECT avatar_id FROM peer_profiles WHERE peer = ?1",
+                    [&peer1],
+                    |row| row.get(0),
+                )?;
+                let note = connection.query_row(
+                    "SELECT note FROM contact_notes WHERE peer = ?1",
+                    [&peer1],
+                    |row| row.get(0),
+                )?;
+                let cursor = connection.query_row(
+                    "SELECT last_applied_seq FROM sync_state WHERE scope = ?1",
+                    [rows::SCOPE_INBOUND],
+                    |row| row.get(0),
+                )?;
+                Ok((nickname, avatar, note, cursor))
+            })
+            .expect("metadata preserved");
     assert_eq!(
         (nickname, avatar, note, cursor),
         (Some("Nova".into()), Some(7), Some("local note".into()), 42)
@@ -10362,7 +10477,11 @@ async fn next_login_open_ready_clears_all_surviving_rows_and_preserves_metadata(
         assert!(*deleted_at > 0);
     }
     let conversations = service.conversation_list().expect("conversations");
-    assert_eq!(conversations.conversations.len(), 2, "blocked peer stays hidden");
+    assert_eq!(
+        conversations.conversations.len(),
+        2,
+        "blocked peer stays hidden"
+    );
     let peer1_summary = conversations
         .conversations
         .iter()
@@ -10468,14 +10587,21 @@ async fn lock_unlock_new_login_build_and_failed_logins_preserve_messages_until_v
         rows::DIRECTION_IN,
         Some(ciphertext_rel),
     );
-    let ciphertext_path = harness._dir.path().join("media-objects").join(ciphertext_rel);
+    let ciphertext_path = harness
+        ._dir
+        .path()
+        .join("media-objects")
+        .join(ciphertext_rel);
     std::fs::create_dir_all(ciphertext_path.parent().expect("parent")).expect("media dir");
     std::fs::write(&ciphertext_path, b"ciphertext").expect("write ciphertext");
     set_message_expiry(&harness, Some(0));
 
     harness.vault.lock().expect("lock");
     harness.vault.unlock(PASSWORD).expect("unlock");
-    harness.vault.network_enable().expect("enable network after unlock");
+    harness
+        .vault
+        .network_enable()
+        .expect("enable network after unlock");
     let events = Collector::new();
     let service = open_boundary_service(
         &harness,
@@ -10486,7 +10612,10 @@ async fn lock_unlock_new_login_build_and_failed_logins_preserve_messages_until_v
     )
     .expect("NewLogin after lock");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         2,
         "unlock/NewLogin build keeps local messages before login"
     );
@@ -10520,7 +10649,10 @@ async fn lock_unlock_new_login_build_and_failed_logins_preserve_messages_until_v
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Internal);
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         2,
         "failed logins never clear messages"
     );
@@ -10539,19 +10671,28 @@ async fn lock_unlock_new_login_build_and_failed_logins_preserve_messages_until_v
     )
     .expect("cold NewLogin");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         2
     );
     login_service(&harness, &service).await;
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         2
     );
     assert_eq!(
         message_count_where(service.db(), "SELECT count(*) FROM media_objects"),
         0
     );
-    assert!(!ciphertext_path.exists(), "verified login runs boundary Phase B");
+    assert!(
+        !ciphertext_path.exists(),
+        "verified login runs boundary Phase B"
+    );
     let expired = expired_events_in(&cold_events.events());
     assert_eq!(expired.len(), 1);
     let mut ids = expired[0].message_ids.clone();
@@ -10582,13 +10723,19 @@ async fn lock_unlock_new_login_build_and_failed_logins_preserve_messages_until_v
     );
     service.session_logout().expect("logout");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         1
     );
     assert_eq!(expired_events_in(&cold_events.events()).len(), 1);
     login_service(&harness, &service).await;
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0
     );
     let expired = expired_events_in(&cold_events.events());
@@ -10733,7 +10880,10 @@ fn next_login_batches_over_200_and_splits_more_than_600_media_ids() {
         .expect("boundary cleanup");
 
     assert_eq!(
-        message_count_where(&db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            &db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         205
     );
     assert_eq!(
@@ -10741,13 +10891,20 @@ fn next_login_batches_over_200_and_splits_more_than_600_media_ids() {
         0
     );
     let events = expired_events(&harness);
-    assert_eq!(events.len(), 3, "first batch 1000 media -> 600 + 400, then 5 rows");
+    assert_eq!(
+        events.len(),
+        3,
+        "first batch 1000 media -> 600 + 400, then 5 rows"
+    );
     let mut seen_messages = std::collections::HashSet::new();
     let mut seen_media = std::collections::HashSet::new();
     for event in &events {
         let mut local_ids = std::collections::HashSet::new();
         for id in &event.message_ids {
-            assert!(local_ids.insert(id.clone()), "messageIds unique within an event");
+            assert!(
+                local_ids.insert(id.clone()),
+                "messageIds unique within an event"
+            );
             seen_messages.insert(id.clone());
         }
         assert!(event.media_ids.len() <= 600);
@@ -10819,7 +10976,10 @@ fn next_login_watermark_keeps_concurrently_inserted_new_row() {
         .expect("boundary cleanup");
 
     assert_eq!(
-        message_count_where(&db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            &db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         201,
         "only rows at or below the first-batch watermark are tombstoned"
     );
@@ -10836,10 +10996,12 @@ fn next_login_watermark_keeps_concurrently_inserted_new_row() {
     assert!(envelope.is_some(), "new row keeps its content");
     let events = expired_events_in(&hooked.events());
     assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|event| !event
-        .message_ids
-        .iter()
-        .any(|id| id == "nl-new-during-cleanup")));
+    assert!(events.iter().all(|event| {
+        !event
+            .message_ids
+            .iter()
+            .any(|id| id == "nl-new-during-cleanup")
+    }));
     let total: usize = events.iter().map(|event| event.message_ids.len()).sum();
     assert_eq!(total, 201);
 }
@@ -10917,7 +11079,10 @@ fn next_login_post_boundary_sync_pull_keeps_new_row_and_replay_stays_dead() {
     assert!(old_deleted.is_some() && old_envelope.is_none());
     assert_eq!(new_deleted, None);
     assert!(new_envelope.is_some());
-    assert!(new_seq > old_seq, "post-boundary row sits above the watermark");
+    assert!(
+        new_seq > old_seq,
+        "post-boundary row sits above the watermark"
+    );
 
     // Replaying the tombstoned frame is consumed without resurrecting it.
     assert!(
@@ -11008,15 +11173,24 @@ async fn next_login_open_ready_snapshots_setting_and_next_start_uses_new_value()
     .expect("snapshot clean");
     let new_db = Arc::clone(service.db());
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         201,
         "NewLogin open_ready must not run the deferred cleanup before login"
     );
     assert!(hooked.events().is_empty());
-    harness.vault.network_enable().expect("enable network for login");
+    harness
+        .vault
+        .network_enable()
+        .expect("enable network for login");
     login_service(&harness, &service).await;
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         201,
         "snapshot Some(0) governs the whole cleanup even after settings change"
     );
@@ -11104,24 +11278,32 @@ async fn next_login_between_batch_epoch_abort_emits_once_and_retry_cleans_remain
     )
     .expect("NewLogin service");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         201,
         "NewLogin open_ready preserves messages before login"
     );
-    harness.vault.network_enable().expect("enable network for login");
+    harness
+        .vault
+        .network_enable()
+        .expect("enable network for login");
     login_service(&harness, &service).await;
     assert!(
         service.session_status().expect("status").logged_in,
         "post-login cleanup failure must not roll back the verified login"
     );
-    assert!(service.db().is_open(), "post-login abort must not close the DB");
+    assert!(
+        service.db().is_open(),
+        "post-login abort must not close the DB"
+    );
     let first_events = expired_events_in(&hooked.events());
     assert_eq!(first_events.len(), 1);
     assert_eq!(first_events[0].message_ids.len(), 200);
     let committed_ids: std::collections::HashSet<String> =
         first_events[0].message_ids.iter().cloned().collect();
-    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
-        .expect("raw db");
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
     let deleted: i64 = raw
         .query_row(
             "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
@@ -11238,8 +11420,7 @@ fn next_login_lock_hook_between_batches_aborts_and_emits_once() {
     let events = expired_events_in(&hooked.events());
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].message_ids.len(), 200);
-    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
-        .expect("raw db");
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
     let remaining: i64 = raw
         .query_row(
             "SELECT count(*) FROM messages WHERE deleted_at IS NULL",
@@ -11305,16 +11486,111 @@ async fn cold_start_new_login_valid_credential_clears_before_first_open() {
     })
     .expect("metadata");
 
-    insert_nl_message(&db, "nl-in", &peer1, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "nl-out-sending", &peer1, rows::DIRECTION_OUT, 1, "sending", 2, 0, None, None, true);
-    insert_nl_message(&db, "nl-out-failed", &peer1, rows::DIRECTION_OUT, 1, "failed", 3, 0, None, Some("terminal"), true);
-    insert_nl_message(&db, "nl-media", &peer1, rows::DIRECTION_IN, 2, "delivered", 4, 1, None, None, true);
-    insert_nl_message(&db, "nl-placeholder", &peer2, rows::DIRECTION_IN, 2, "delivered", 5, 0, Some("undecryptable"), None, false);
-    insert_nl_message(&db, "nl-in-2", &peer2, rows::DIRECTION_IN, 1, "delivered", 6, 1, None, None, true);
-    insert_nl_message(&db, "nl-blocked", &peer3, rows::DIRECTION_OUT, 1, "failed", 7, 0, None, Some("network"), true);
+    insert_nl_message(
+        &db,
+        "nl-in",
+        &peer1,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-out-sending",
+        &peer1,
+        rows::DIRECTION_OUT,
+        1,
+        "sending",
+        2,
+        0,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-out-failed",
+        &peer1,
+        rows::DIRECTION_OUT,
+        1,
+        "failed",
+        3,
+        0,
+        None,
+        Some("terminal"),
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-media",
+        &peer1,
+        rows::DIRECTION_IN,
+        2,
+        "delivered",
+        4,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-placeholder",
+        &peer2,
+        rows::DIRECTION_IN,
+        2,
+        "delivered",
+        5,
+        0,
+        Some("undecryptable"),
+        None,
+        false,
+    );
+    insert_nl_message(
+        &db,
+        "nl-in-2",
+        &peer2,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        6,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-blocked",
+        &peer3,
+        rows::DIRECTION_OUT,
+        1,
+        "failed",
+        7,
+        0,
+        None,
+        Some("network"),
+        true,
+    );
     let ciphertext_rel = "recv/nl-media.ct";
-    insert_nl_media(&db, "nl-media", "nl-media", &peer1, rows::DIRECTION_IN, Some(ciphertext_rel));
-    let ciphertext_path = harness._dir.path().join("media-objects").join(ciphertext_rel);
+    insert_nl_media(
+        &db,
+        "nl-media",
+        "nl-media",
+        &peer1,
+        rows::DIRECTION_IN,
+        Some(ciphertext_rel),
+    );
+    let ciphertext_path = harness
+        ._dir
+        .path()
+        .join("media-objects")
+        .join(ciphertext_rel);
     std::fs::create_dir_all(ciphertext_path.parent().expect("parent")).expect("media dir");
     std::fs::write(&ciphertext_path, b"ciphertext").expect("write ciphertext");
     let all_ids = [
@@ -11345,12 +11621,18 @@ async fn cold_start_new_login_valid_credential_clears_before_first_open() {
     let new_db = Arc::clone(service.db());
     assert!(new_db.is_open());
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0,
         "all surviving rows are tombstoned before the service is returned"
     );
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         7
     );
     assert_eq!(
@@ -11367,7 +11649,10 @@ async fn cold_start_new_login_valid_credential_clears_before_first_open() {
         message_count_where(&new_db, "SELECT count(*) FROM media_objects"),
         0
     );
-    assert!(!ciphertext_path.exists(), "Phase B removes registered ciphertext");
+    assert!(
+        !ciphertext_path.exists(),
+        "Phase B removes registered ciphertext"
+    );
     let expired = expired_events_in(&events.events());
     assert_eq!(expired.len(), 1, "one committed batch emits one event");
     let mut emitted_ids = expired[0].message_ids.clone();
@@ -11396,16 +11681,27 @@ async fn cold_start_new_login_valid_credential_clears_before_first_open() {
             Ok(out)
         })
         .expect("prefs");
-    assert!(prefs.iter().any(|(peer, pinned, folded, unread)| peer == &peer1
-        && *pinned == 1
-        && *folded == 0
-        && *unread == 0));
-    assert!(prefs.iter().any(|(peer, pinned, folded, unread)| peer == &peer2
-        && *pinned == 0
-        && *folded == 1
-        && *unread == 0));
+    assert!(
+        prefs
+            .iter()
+            .any(|(peer, pinned, folded, unread)| peer == &peer1
+                && *pinned == 1
+                && *folded == 0
+                && *unread == 0)
+    );
+    assert!(
+        prefs
+            .iter()
+            .any(|(peer, pinned, folded, unread)| peer == &peer2
+                && *pinned == 0
+                && *folded == 1
+                && *unread == 0)
+    );
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM relations WHERE relation = 'accepted'"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM relations WHERE relation = 'accepted'"
+        ),
         2
     );
     let (nickname, note, cursor): (Option<String>, Option<String>, i64) = new_db
@@ -11433,7 +11729,10 @@ async fn cold_start_new_login_valid_credential_clears_before_first_open() {
         (Some("Nova".into()), Some("local note".into()), 42)
     );
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM local_blocks WHERE blocked_at = 50"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM local_blocks WHERE blocked_at = 50"
+        ),
         1
     );
     assert_eq!(
@@ -11457,8 +11756,32 @@ async fn cold_start_new_login_offline_valid_credential_still_clears() {
     );
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "nl-off-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "nl-off-2", &peer, rows::DIRECTION_OUT, 1, "failed", 2, 0, None, Some("network"), true);
+    insert_nl_message(
+        &db,
+        "nl-off-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-off-2",
+        &peer,
+        rows::DIRECTION_OUT,
+        1,
+        "failed",
+        2,
+        0,
+        None,
+        Some("network"),
+        true,
+    );
     set_message_expiry(&harness, Some(0));
     db.close();
     let store = Arc::new(FlakyTokenStore::new());
@@ -11466,7 +11789,10 @@ async fn cold_start_new_login_offline_valid_credential_still_clears() {
     store.store_raw(&encoded);
     match super::tokens::decode(&encoded) {
         super::tokens::CredentialState::Valid(credential) => {
-            assert!(credential.refresh_expires_at > now_ms, "fixture is unexpired");
+            assert!(
+                credential.refresh_expires_at > now_ms,
+                "fixture is unexpired"
+            );
         }
         _ => panic!("fixture must decode as a current credential"),
     }
@@ -11482,15 +11808,24 @@ async fn cold_start_new_login_offline_valid_credential_still_clears() {
     )
     .expect("offline cold start still clears from the local credential");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0
     );
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         2
     );
     assert_eq!(expired_events_in(&events.events()).len(), 1);
-    assert!(auth_request_urls(&harness.mock).is_empty(), "offline cleanup never calls challenge/verify/login");
+    assert!(
+        auth_request_urls(&harness.mock).is_empty(),
+        "offline cleanup never calls challenge/verify/login"
+    );
 }
 
 #[tokio::test]
@@ -11498,8 +11833,32 @@ async fn resume_with_valid_credential_and_zero_never_clears_next_login() {
     let harness = harness("nl-resume-valid", false);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "nl-res-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "nl-res-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "nl-res-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-res-2",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
     set_message_expiry(&harness, Some(0));
     db.close();
     let store = Arc::new(FlakyTokenStore::new());
@@ -11516,7 +11875,10 @@ async fn resume_with_valid_credential_and_zero_never_clears_next_login() {
         )
         .expect("Resume build");
         assert_eq!(
-            message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+            message_count_where(
+                service.db(),
+                "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+            ),
             2,
             "Resume attempt {attempt} never runs NextLogin cleanup"
         );
@@ -11530,8 +11892,32 @@ async fn assert_new_login_skips_and_defers(name: &str, stored: impl FnOnce(&Harn
     let harness = harness(name, false);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "skip-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "skip-2", &peer, rows::DIRECTION_IN, 2, "delivered", 2, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "skip-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "skip-2",
+        &peer,
+        rows::DIRECTION_IN,
+        2,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
     set_message_expiry(&harness, Some(0));
     db.close();
     let store = Arc::new(FlakyTokenStore::new());
@@ -11547,20 +11933,39 @@ async fn assert_new_login_skips_and_defers(name: &str, stored: impl FnOnce(&Harn
     )
     .expect("open_ready skips without a usable stored credential");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         2,
         "{name}: rows survive open_ready"
     );
-    assert!(expired_events_in(&events.events()).is_empty(), "{name}: no open-time cleanup event");
-    assert!(auth_request_urls(&harness.mock).is_empty(), "{name}: open_ready never talks to /v1/auth");
-    harness.vault.network_enable().expect("enable network for login");
+    assert!(
+        expired_events_in(&events.events()).is_empty(),
+        "{name}: no open-time cleanup event"
+    );
+    assert!(
+        auth_request_urls(&harness.mock).is_empty(),
+        "{name}: open_ready never talks to /v1/auth"
+    );
+    harness
+        .vault
+        .network_enable()
+        .expect("enable network for login");
     login_service(&harness, &service).await;
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0,
         "{name}: verified session_login runs the deferred cleanup"
     );
-    assert_eq!(expired_events_in(&events.events()).len(), 1, "{name}: deferred cleanup emits once");
+    assert_eq!(
+        expired_events_in(&events.events()).len(),
+        1,
+        "{name}: deferred cleanup emits once"
+    );
 }
 
 #[tokio::test]
@@ -11589,7 +11994,19 @@ async fn new_login_no_token_ok_defers_to_verified_login() {
     let harness = harness("nl-no-token-defer", false);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "nl-no-token", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "nl-no-token",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
     set_message_expiry(&harness, Some(0));
     db.close();
     let events = Collector::new();
@@ -11602,15 +12019,24 @@ async fn new_login_no_token_ok_defers_to_verified_login() {
     )
     .expect("empty token store opens without cleanup");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         1
     );
     assert!(expired_events_in(&events.events()).is_empty());
     assert!(auth_request_urls(&harness.mock).is_empty());
-    harness.vault.network_enable().expect("enable network for login");
+    harness
+        .vault
+        .network_enable()
+        .expect("enable network for login");
     login_service(&harness, &service).await;
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0
     );
     assert_eq!(expired_events_in(&events.events()).len(), 1);
@@ -11621,8 +12047,32 @@ async fn new_login_settings_read_failed_skips_without_delete() {
     let harness = harness("nl-settings-read-failed", false);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "nl-bad-settings-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "nl-bad-settings-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "nl-bad-settings-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-bad-settings-2",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
     set_message_expiry(&harness, Some(0));
     db.close();
     let settings_path = harness._dir.path().join("settings.json");
@@ -11631,7 +12081,10 @@ async fn new_login_settings_read_failed_skips_without_delete() {
     let settings = Arc::new(
         crate::SettingsStore::open(settings_path.as_path(), 60).expect("open corrupt settings"),
     );
-    assert!(settings.settings_get_result().is_err(), "fixture is read_failed");
+    assert!(
+        settings.settings_get_result().is_err(),
+        "fixture is read_failed"
+    );
     let store = Arc::new(FlakyTokenStore::new());
     store.store_raw(&valid_own_credential(&harness));
     let events = Collector::new();
@@ -11645,7 +12098,10 @@ async fn new_login_settings_read_failed_skips_without_delete() {
     )
     .expect("read_failed settings skip cleanup without blocking open_ready");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         2,
         "read_failed settings never delete messages"
     );
@@ -11664,7 +12120,19 @@ async fn new_login_setting_none_skips() {
     let harness = harness("nl-setting-none", false);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "nl-none-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "nl-none-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
     db.close();
     let store = Arc::new(FlakyTokenStore::new());
     store.store_raw(&valid_own_credential(&harness));
@@ -11679,16 +12147,25 @@ async fn new_login_setting_none_skips() {
     )
     .expect("setting None skips NextLogin cleanup");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         1,
         "a valid credential with setting None deletes nothing"
     );
     assert!(expired_events_in(&events.events()).is_empty());
     assert!(auth_request_urls(&harness.mock).is_empty());
-    harness.vault.network_enable().expect("enable network for login");
+    harness
+        .vault
+        .network_enable()
+        .expect("enable network for login");
     login_service(&harness, &service).await;
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         1,
         "deferred post-login cleanup also respects setting None"
     );
@@ -11715,8 +12192,32 @@ async fn new_login_token_read_error_fails_closed_and_retries() {
     let harness = harness("nl-token-read-fail", false);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "nl-read-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "nl-read-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "nl-read-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-read-2",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
     set_message_expiry(&harness, Some(0));
     db.close();
     let store = Arc::new(FlakyTokenStore::new());
@@ -11794,7 +12295,10 @@ async fn new_login_token_read_error_fails_closed_and_retries() {
         .expect("deleted");
     drop(raw);
     assert_eq!((alive, deleted), (2, 0), "fail-closed deletes nothing");
-    assert!(store.has_token(), "a token read failure keeps the stored credential");
+    assert!(
+        store.has_token(),
+        "a token read failure keeps the stored credential"
+    );
 
     // Retry (the shell keeps the login boundary when open_ready returns Err).
     store.set_fail_load(false);
@@ -11809,11 +12313,17 @@ async fn new_login_token_read_error_fails_closed_and_retries() {
     )
     .expect("retry succeeds once the token store recovers");
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0
     );
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         2
     );
     assert_eq!(expired_events_in(&events.events()).len(), 1);
@@ -11876,7 +12386,10 @@ async fn cold_start_next_login_snapshot_zero_ignores_mid_cleanup_setting_change(
     .expect("snapshot Some(0) cleans the whole run");
     let new_db = Arc::clone(service.db());
     assert_eq!(
-        message_count_where(&new_db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            &new_db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         201,
         "the snapshot Some(0) governs the whole cleanup even after settings change"
     );
@@ -11886,7 +12399,19 @@ async fn cold_start_next_login_snapshot_zero_ignores_mid_cleanup_setting_change(
         None,
         "concurrent settings update persisted"
     );
-    insert_nl_message(&new_db, "nl-cs-after-change", &peer, rows::DIRECTION_IN, 1, "delivered", 202, 1, None, None, true);
+    insert_nl_message(
+        &new_db,
+        "nl-cs-after-change",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        202,
+        1,
+        None,
+        None,
+        true,
+    );
     new_db.close();
 
     // Next cold start uses the new value (None): the new row survives.
@@ -11901,7 +12426,10 @@ async fn cold_start_next_login_snapshot_zero_ignores_mid_cleanup_setting_change(
     )
     .expect("next start with setting None");
     assert_eq!(
-        message_count_where(restarted.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            restarted.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         1,
         "setting None no longer runs NextLogin cleanup"
     );
@@ -11915,7 +12443,19 @@ async fn cold_start_next_login_snapshot_zero_ignores_mid_cleanup_setting_change(
     settings
         .settings_update(SettingsUpdateRequest { patch })
         .expect("set expiry back to 0");
-    insert_nl_message(restarted.db(), "nl-cs-after-zero-again", &peer, rows::DIRECTION_IN, 1, "delivered", 203, 1, None, None, true);
+    insert_nl_message(
+        restarted.db(),
+        "nl-cs-after-zero-again",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        203,
+        1,
+        None,
+        None,
+        true,
+    );
     restarted.db().close();
 
     // Setting back to 0 cleans the remaining rows on the next NewLogin.
@@ -11930,7 +12470,10 @@ async fn cold_start_next_login_snapshot_zero_ignores_mid_cleanup_setting_change(
     )
     .expect("config back to 0 cleans on the next boundary");
     assert_eq!(
-        message_count_where(again.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            again.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0
     );
     let again_events = expired_events_in(&events.events());
@@ -11939,7 +12482,10 @@ async fn cold_start_next_login_snapshot_zero_ignores_mid_cleanup_setting_change(
     ids.sort();
     assert_eq!(
         ids,
-        vec!["nl-cs-after-change".to_owned(), "nl-cs-after-zero-again".to_owned()]
+        vec![
+            "nl-cs-after-change".to_owned(),
+            "nl-cs-after-zero-again".to_owned()
+        ]
     );
 }
 
@@ -11950,7 +12496,19 @@ async fn cold_start_next_login_abort_fails_closed_and_preserves_b1() {
     let db = Arc::clone(harness.service.db());
     // One row is already wall-clock expired: B1 commits and emits it before the
     // NextLogin cleanup starts.
-    insert_nl_message(&db, "nl-b1-expired", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "nl-b1-expired",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
     set_expire_at(&db, "nl-b1-expired", 1);
     for index in 0..201i64 {
         insert_nl_message(
@@ -11996,7 +12554,11 @@ async fn cold_start_next_login_abort_fails_closed_and_preserves_b1() {
     .expect("epoch move between NextLogin batches fails closed");
     assert_eq!(error.code, ErrorCode::VaultLocked);
     let events = expired_events_in(&hooked.events());
-    assert_eq!(events.len(), 2, "B1 event and the first NextLogin batch event each emitted once");
+    assert_eq!(
+        events.len(),
+        2,
+        "B1 event and the first NextLogin batch event each emitted once"
+    );
     assert_eq!(events[0].message_ids, vec!["nl-b1-expired".to_owned()]);
     assert_eq!(events[1].message_ids.len(), 200);
     let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
@@ -12015,9 +12577,15 @@ async fn cold_start_next_login_abort_fails_closed_and_preserves_b1() {
         )
         .expect("remaining");
     drop(raw);
-    assert_eq!(deleted, 201, "B1 batch + first NextLogin batch stay tombstoned");
+    assert_eq!(
+        deleted, 201,
+        "B1 batch + first NextLogin batch stay tombstoned"
+    );
     assert_eq!(remaining, 1, "the uncommitted batch is preserved");
-    assert!(store.has_token(), "epoch abort does not clear the credential");
+    assert!(
+        store.has_token(),
+        "epoch abort does not clear the credential"
+    );
 
     // Retry (the shell keeps the login boundary): only the remaining row is
     // cleared, and already-committed rows are never emitted again.
@@ -12032,12 +12600,18 @@ async fn cold_start_next_login_abort_fails_closed_and_preserves_b1() {
     )
     .expect("retry clears the remainder");
     assert_eq!(
-        message_count_where(retry.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            retry.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0
     );
     let retry_events = expired_events_in(&events.events());
     assert_eq!(retry_events.len(), 1);
-    assert_eq!(retry_events[0].message_ids, vec!["nl-cs-abort-200".to_owned()]);
+    assert_eq!(
+        retry_events[0].message_ids,
+        vec!["nl-cs-abort-200".to_owned()]
+    );
 }
 
 #[test]
@@ -12116,7 +12690,10 @@ fn cold_start_lock_hook_after_snapshot_before_first_batch() {
     .expect("Resume after unlock opens with the closed DB replaced");
     assert!(resumed.db().is_open());
     assert_eq!(
-        message_count_where(resumed.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            resumed.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         3,
         "Resume never clears the preserved rows"
     );
@@ -12128,8 +12705,32 @@ fn cold_start_locked_vault_with_valid_credential_returns_vault_locked() {
     let harness = harness("nl-coldstart-vault-locked", false);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "nl-locked-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "nl-locked-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "nl-locked-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-locked-2",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
     set_message_expiry(&harness, Some(0));
     db.close();
     let store = Arc::new(FlakyTokenStore::new());
@@ -12166,8 +12767,32 @@ async fn cold_start_cleanup_then_explicit_session_login_no_duplicate() {
     let harness = harness("nl-coldstart-then-login", false);
     let (_, peer) = peer();
     let db = Arc::clone(harness.service.db());
-    insert_nl_message(&db, "nl-dup-1", &peer, rows::DIRECTION_IN, 1, "delivered", 1, 1, None, None, true);
-    insert_nl_message(&db, "nl-dup-2", &peer, rows::DIRECTION_IN, 1, "delivered", 2, 1, None, None, true);
+    insert_nl_message(
+        &db,
+        "nl-dup-1",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        1,
+        1,
+        None,
+        None,
+        true,
+    );
+    insert_nl_message(
+        &db,
+        "nl-dup-2",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        2,
+        1,
+        None,
+        None,
+        true,
+    );
     set_message_expiry(&harness, Some(0));
     db.close();
     let store = Arc::new(FlakyTokenStore::new());
@@ -12184,13 +12809,19 @@ async fn cold_start_cleanup_then_explicit_session_login_no_duplicate() {
     .expect("cold start clears");
     assert_eq!(expired_events_in(&events.events()).len(), 1);
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0
     );
 
     // An explicit verified login afterwards re-runs the deferred cleanup loop,
     // which is a no-op while no live rows exist: no duplicate event.
-    harness.vault.network_enable().expect("enable network for login");
+    harness
+        .vault
+        .network_enable()
+        .expect("enable network for login");
     login_service(&harness, &service).await;
     assert!(service.session_status().expect("status").logged_in);
     assert_eq!(
@@ -12201,14 +12832,32 @@ async fn cold_start_cleanup_then_explicit_session_login_no_duplicate() {
 
     // Existing deferred semantics: a row inserted by direct API after the
     // open-time cleanup is cleared by the next explicit verified login.
-    insert_nl_message(service.db(), "nl-after-open", &peer, rows::DIRECTION_IN, 1, "delivered", 3, 1, None, None, true);
+    insert_nl_message(
+        service.db(),
+        "nl-after-open",
+        &peer,
+        rows::DIRECTION_IN,
+        1,
+        "delivered",
+        3,
+        1,
+        None,
+        None,
+        true,
+    );
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         1
     );
     login_service(&harness, &service).await;
     assert_eq!(
-        message_count_where(service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
+        message_count_where(
+            service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NULL"
+        ),
         0,
         "explicit session_login keeps its existing deferred cleanup behavior"
     );
@@ -12297,9 +12946,15 @@ fn next_login_phase_a_commits_without_file_io_and_detaches_handles() {
         "phase A detaches the handle in memory"
     );
     assert!(temp.is_file(), "phase A performs no temp deletion");
-    assert!(ciphertext.is_file(), "phase A performs no ciphertext deletion");
+    assert!(
+        ciphertext.is_file(),
+        "phase A performs no ciphertext deletion"
+    );
     assert_eq!(
-        message_count_where(harness.service.db(), "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            harness.service.db(),
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         1
     );
     assert_eq!(
@@ -12338,7 +12993,10 @@ fn next_login_phase_b_entry_epoch_failure_emits_once_and_cleans_temp_and_residua
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_empty()
     );
-    assert!(ciphertext.is_file(), "entry epoch failure keeps ciphertext like B1");
+    assert!(
+        ciphertext.is_file(),
+        "entry epoch failure keeps ciphertext like B1"
+    );
 }
 
 #[test]
@@ -12404,7 +13062,10 @@ fn next_login_phase_b_success_rechecks_residual_handles_and_emits_after_end_epoc
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].message_ids, vec!["nl-pb-end".to_owned()]);
     assert!(!temp.exists() && !residual.exists());
-    assert!(!ciphertext.exists(), "successful Phase B removes ciphertext");
+    assert!(
+        !ciphertext.exists(),
+        "successful Phase B removes ciphertext"
+    );
     assert!(
         harness
             .service
@@ -12466,8 +13127,7 @@ fn next_login_phase_a_failure_fails_closed_without_event() {
     assert_eq!(error.code, ErrorCode::Internal);
     assert!(!harness.service.db().is_open());
     assert!(expired_events(&harness).is_empty());
-    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
-        .expect("raw db");
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
     let deleted: i64 = raw
         .query_row(
             "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
@@ -12519,8 +13179,7 @@ async fn post_login_cleanup_phase_a_failure_keeps_verified_login_and_open_db() {
         "credentials written before cleanup stay persisted"
     );
     assert!(expired_events(&harness).is_empty());
-    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
-        .expect("raw db");
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
     let deleted: i64 = raw
         .query_row(
             "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
@@ -12560,8 +13219,7 @@ fn next_login_epoch_move_before_cleanup_fails_closed_without_event() {
     assert_eq!(error.code, ErrorCode::VaultLocked);
     assert!(!harness.service.db().is_open());
     assert!(expired_events(&harness).is_empty());
-    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db"))
-        .expect("raw db");
+    let raw = rusqlite::Connection::open(harness._dir.path().join("messages.db")).expect("raw db");
     let deleted: i64 = raw
         .query_row(
             "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL",
@@ -12605,7 +13263,10 @@ fn next_login_event_is_emitted_without_leaving_any_lock_held() {
         .service
         .run_login_boundary_cleanup()
         .expect("cleanup");
-    assert!(lease_free.load(Ordering::SeqCst), "no lease/read guard held");
+    assert!(
+        lease_free.load(Ordering::SeqCst),
+        "no lease/read guard held"
+    );
     assert!(media_free.load(Ordering::SeqCst), "media_ops released");
     assert_eq!(expired_events_in(&hooked.events()).len(), 1);
 }
@@ -12676,8 +13337,14 @@ async fn resume_with_zero_setting_keeps_live_rows_and_runs_b1_wall_clock_cleanup
             Ok((live, expired))
         })
         .expect("rows");
-    assert_eq!(live_deleted, None, "Resume never runs the NextLogin full clear");
-    assert!(expired_deleted.is_some(), "B1 wall-clock cleanup still runs");
+    assert_eq!(
+        live_deleted, None,
+        "Resume never runs the NextLogin full clear"
+    );
+    assert!(
+        expired_deleted.is_some(),
+        "B1 wall-clock cleanup still runs"
+    );
     let emitted = expired_events_in(&events.events());
     assert_eq!(emitted.len(), 1);
     assert_eq!(emitted[0].message_ids, vec!["nl-resume-expired".to_owned()]);
@@ -12753,7 +13420,10 @@ async fn new_login_with_nonzero_setting_only_runs_b1_wall_clock_cleanup() {
     assert!(expired_deleted.is_some());
     let emitted = expired_events_in(&events.events());
     assert_eq!(emitted.len(), 1);
-    assert_eq!(emitted[0].message_ids, vec!["nl-nonzero-expired".to_owned()]);
+    assert_eq!(
+        emitted[0].message_ids,
+        vec!["nl-nonzero-expired".to_owned()]
+    );
 }
 
 #[test]
@@ -12808,7 +13478,10 @@ fn next_login_cleanup_is_clock_independent() {
         .run_login_boundary_cleanup()
         .expect("clock-independent cleanup");
     assert_eq!(
-        message_count_where(&db, "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"),
+        message_count_where(
+            &db,
+            "SELECT count(*) FROM messages WHERE deleted_at IS NOT NULL"
+        ),
         2,
         "NextLogin clears rows regardless of clock or expire_at"
     );
@@ -12884,7 +13557,9 @@ async fn send_zero_three_day_snapshots_and_retry_keep_original_expiry() {
     harness.mock.push_fn(accepted(7));
     harness
         .service
-        .message_retry(MessageRetryRequest { id: zero_id.clone() })
+        .message_retry(MessageRetryRequest {
+            id: zero_id.clone(),
+        })
         .await
         .expect("retry zero");
     let wire = harness.mock.requests().last().expect("wire").clone();
@@ -12941,7 +13616,9 @@ async fn send_zero_three_day_snapshots_and_retry_keep_original_expiry() {
     harness.mock.push_fn(accepted(8));
     harness
         .service
-        .message_retry(MessageRetryRequest { id: three_id.clone() })
+        .message_retry(MessageRetryRequest {
+            id: three_id.clone(),
+        })
         .await
         .expect("retry three");
     let wire = harness.mock.requests().last().expect("wire").clone();
@@ -13034,7 +13711,10 @@ async fn inbound_three_day_expiry_full_chain_and_truncation() {
     assert!(expired.3.is_some());
     assert!(expired.6.is_none() && expired.7.is_none());
     assert_eq!(expired_events(&harness).len(), 1);
-    assert_eq!(expired_events(&harness)[0].message_ids, vec![applied.message_id]);
+    assert_eq!(
+        expired_events(&harness)[0].message_ids,
+        vec![applied.message_id]
+    );
 
     // The outbound builder never emits 604801; craft an inbound frame that
     // carries it so the inbound clamp (1..=604800) is exercised end to end.
@@ -13083,7 +13763,10 @@ async fn inbound_three_day_expiry_full_chain_and_truncation() {
         .apply_inbound_classified(&tampered, 7)
         .expect("terminal frame handled")
         .expect("placeholder inserted");
-    assert_eq!(placeholder_of(&harness, &id).as_deref(), Some("undecryptable"));
+    assert_eq!(
+        placeholder_of(&harness, &id).as_deref(),
+        Some("undecryptable")
+    );
     let placeholder_row = expiry_row(&harness, &id);
     assert_eq!(placeholder_row.0, None);
     assert_eq!(placeholder_row.2, None);
@@ -13134,7 +13817,10 @@ async fn media_filename_round_trip_sanitizes_send_and_tolerates_bad_inbound() {
     let envelope::InnerPayload::Media(media) = parsed.payload else {
         panic!("media inner");
     };
-    assert_eq!(media.attachments[0].filename.as_deref(), Some("My Photo.jpg"));
+    assert_eq!(
+        media.attachments[0].filename.as_deref(),
+        Some("My Photo.jpg")
+    );
     let listed = harness
         .service
         .message_list(MessageListRequest {
@@ -13602,7 +14288,10 @@ fn next_login_phase_b_post_verify_epoch_failure_emits_once_and_removes_temp() {
     let events = expired_events(&harness);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].message_ids, vec!["nl-pb-post".to_owned()]);
-    assert!(!temp.exists(), "post-verify epoch failure still removes temp");
+    assert!(
+        !temp.exists(),
+        "post-verify epoch failure still removes temp"
+    );
     assert!(
         ciphertext.is_file(),
         "post-verify epoch failure keeps ciphertext like B1"
@@ -13624,20 +14313,41 @@ async fn blocked_send_and_retry_reuse_the_failed_row() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Blocked);
-    assert_eq!(row_count(&harness), 1, "one failed row for the blocked send");
+    assert_eq!(
+        row_count(&harness),
+        1,
+        "one failed row for the blocked send"
+    );
     let id = message_id_for(&harness, &peer_address);
     assert_eq!(row_status(&harness, &id), "failed");
     assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("blocked"));
-    assert!(!harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        !harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert_eq!(
-        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_address)
+            .expect("relation"),
         Relation::None
     );
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::None
     );
-    assert!(harness.service.pending_receipt_ids().expect("pending").is_empty());
+    assert!(
+        harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .is_empty()
+    );
 
     let listed = harness
         .service
@@ -13714,7 +14424,10 @@ async fn blocked_send_and_retry_reuse_the_failed_row() {
     assert_eq!(row_failure_kind(&harness, &id), None);
     assert_eq!(row_count(&harness), 1);
     assert_eq!(
-        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_address)
+            .expect("relation"),
         Relation::Requested
     );
 
@@ -13862,14 +14575,25 @@ async fn peer_side_block_keeps_accepted_base_relation_and_conversation() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Blocked);
-    assert!(!harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        !harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert_eq!(
-        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_address)
+            .expect("relation"),
         Relation::Accepted,
         "a remote block never writes local_blocks or relation=blocked"
     );
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::Accepted
     );
     let listed = harness
@@ -13979,7 +14703,11 @@ async fn message_send_first_request_cap_reads_base_relation() {
     harness.mock.push_error(blocked_server_error());
     let error = harness
         .service
-        .message_send(send_request(&peer_address, "client-large", &"a".repeat(5 * 1024)))
+        .message_send(send_request(
+            &peer_address,
+            "client-large",
+            &"a".repeat(5 * 1024),
+        ))
         .await
         .unwrap_err();
     assert_eq!(
@@ -14038,14 +14766,25 @@ async fn block_add_on_accepted_skips_sync_and_keeps_history() {
         requests_before + 1,
         "accepted base needs no cleanup marker or full sync"
     );
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(!harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::Accepted
     );
     assert_eq!(
-        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_address)
+            .expect("relation"),
         Relation::Blocked
     );
     assert_eq!(harness.service.blocked_count().expect("count"), 1);
@@ -14127,21 +14866,35 @@ async fn block_add_requested_keeps_content_when_full_sync_finds_accepted() {
         .await
         .expect("block");
     assert_eq!(blocked.blocked_at, 111);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(
         !harness.service.has_marker(&peer_address).expect("marker"),
         "an accepted full-sync proof clears the cleanup marker"
     );
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::Accepted
     );
     assert_eq!(
-        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_address)
+            .expect("relation"),
         Relation::Blocked
     );
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &peer_address),
+        1
+    );
     assert_eq!(
         peer_table_count(&harness, "conversation_prefs", &peer_address),
         1
@@ -14177,17 +14930,28 @@ async fn block_add_failed_resolution_keeps_marker_and_protected_content() {
         .await
         .expect("block_add itself succeeds");
     assert_eq!(blocked.blocked_at, 111);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(
         harness.service.has_marker(&peer_address).expect("marker"),
         "a failed full sync keeps the protection lock"
     );
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::Requested
     );
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &peer_address),
+        1
+    );
     assert_eq!(
         peer_table_count(&harness, "conversation_prefs", &peer_address),
         1
@@ -14217,9 +14981,17 @@ async fn request_reject_purges_only_after_success_and_keeps_state_on_409() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
-    assert!(!harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        !harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &peer_address),
+        1
+    );
     assert_eq!(
         peer_table_count(&harness, "conversation_prefs", &peer_address),
         1
@@ -14236,18 +15008,32 @@ async fn request_reject_purges_only_after_success_and_keeps_state_on_409() {
         .await
         .expect("reject");
     assert_eq!(rejected.blocked_at, 55);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(!harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::None
     );
     assert_eq!(
-        harness.service.effective_relation_of(&peer_address).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&peer_address)
+            .expect("relation"),
         Relation::Blocked
     );
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 0);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 0);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &peer_address),
+        0
+    );
     assert_eq!(
         peer_table_count(&harness, "conversation_prefs", &peer_address),
         0
@@ -14292,10 +15078,18 @@ async fn request_accept_with_local_block_returns_conflict_and_keeps_marker() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::Requested
     );
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
@@ -14338,7 +15132,12 @@ async fn block_remove_with_marker_fails_closed_then_purges_after_full_sync() {
             .all(|request| request.method != super::transport::HttpMethod::Delete),
         "a failed sync must never call DELETE"
     );
-    assert!(harness.service.has_local_block(&blocked_peer).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&blocked_peer)
+            .expect("block")
+    );
     assert!(harness.service.has_marker(&blocked_peer).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &blocked_peer), 1);
     assert_eq!(harness.service.blocked_count().expect("count"), 1);
@@ -14379,17 +15178,28 @@ async fn block_remove_with_marker_fails_closed_then_purges_after_full_sync() {
         .await
         .expect("remove");
     assert_eq!(removed.unblocked_at, Some(222));
-    assert!(!harness.service.has_local_block(&blocked_peer).expect("block"));
+    assert!(
+        !harness
+            .service
+            .has_local_block(&blocked_peer)
+            .expect("block")
+    );
     assert!(!harness.service.has_marker(&blocked_peer).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &blocked_peer), 0);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &blocked_peer), 0);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &blocked_peer),
+        0
+    );
     assert_eq!(
         peer_table_count(&harness, "conversation_prefs", &blocked_peer),
         0
     );
     assert_eq!(peer_table_count(&harness, "relations", &blocked_peer), 0);
     assert_eq!(
-        harness.service.effective_relation_of(&other_peer).expect("other"),
+        harness
+            .service
+            .effective_relation_of(&other_peer)
+            .expect("other"),
         Relation::Accepted
     );
     assert_eq!(harness.service.blocked_count().expect("count"), 0);
@@ -14463,10 +15273,7 @@ async fn block_list_active_accepted_and_requested_clears_markers_but_keeps_locks
         .await
         .expect("block list");
     assert_eq!(listed.blocks.len(), 2);
-    assert!(listed
-        .blocks
-        .iter()
-        .all(|block| block.blocked_at == 111));
+    assert!(listed.blocks.iter().all(|block| block.blocked_at == 111));
     for peer in [&accepted_peer, &requested_peer] {
         assert!(harness.service.has_local_block(peer).expect("block"));
         assert!(
@@ -14504,13 +15311,23 @@ async fn block_list_active_accepted_and_requested_clears_markers_but_keeps_locks
         })
         .await
         .expect("remove accepted block");
-    assert!(!harness
-        .service
-        .has_local_block(&accepted_peer)
-        .expect("block"));
-    assert!(harness.service.has_local_block(&requested_peer).expect("block"));
+    assert!(
+        !harness
+            .service
+            .has_local_block(&accepted_peer)
+            .expect("block")
+    );
+    assert!(
+        harness
+            .service
+            .has_local_block(&requested_peer)
+            .expect("block")
+    );
     assert_eq!(
-        harness.service.effective_relation_of(&accepted_peer).expect("relation"),
+        harness
+            .service
+            .effective_relation_of(&accepted_peer)
+            .expect("relation"),
         Relation::Accepted
     );
     let conversations = harness
@@ -14576,7 +15393,10 @@ async fn block_list_inactive_none_or_rejected_clears_locks_without_purge() {
         Relation::None
     );
     assert_eq!(
-        harness.service.base_relation_of(&rejected_peer).expect("base"),
+        harness
+            .service
+            .base_relation_of(&rejected_peer)
+            .expect("base"),
         Relation::Rejected
     );
     assert_eq!(
@@ -14639,11 +15459,15 @@ async fn block_list_full_sync_errors_keep_marker_lock_and_content() {
     harness.mock.push(200, active.clone());
     harness.mock.push(
         200,
-        json!({"relations": [], "next": "loopCursor"}).to_string().into_bytes(),
+        json!({"relations": [], "next": "loopCursor"})
+            .to_string()
+            .into_bytes(),
     );
     harness.mock.push(
         200,
-        json!({"relations": [], "next": "loopCursor"}).to_string().into_bytes(),
+        json!({"relations": [], "next": "loopCursor"})
+            .to_string()
+            .into_bytes(),
     );
     let error = harness
         .service
@@ -14678,10 +15502,18 @@ async fn block_list_full_sync_errors_keep_marker_lock_and_content() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Network);
 
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &peer_address),
+        1
+    );
     assert_eq!(
         peer_table_count(&harness, "conversation_prefs", &peer_address),
         1
@@ -14752,7 +15584,10 @@ async fn block_list_does_not_clear_a_marker_created_during_sync() {
         .await
         .expect("block list");
     assert!(
-        harness.service.has_local_block(&frozen_peer).expect("block"),
+        harness
+            .service
+            .has_local_block(&frozen_peer)
+            .expect("block"),
         "the frozen active block stays"
     );
     assert!(!harness.service.has_marker(&frozen_peer).expect("marker"));
@@ -14766,10 +15601,12 @@ async fn block_list_does_not_clear_a_marker_created_during_sync() {
         "mid-sync markers survive to the next round"
     );
     assert_eq!(peer_table_count(&harness, "messages", &new_peer), 1);
-    assert!(listed
-        .blocks
-        .iter()
-        .any(|block| block.address == frozen_peer || block.address == new_peer));
+    assert!(
+        listed
+            .blocks
+            .iter()
+            .any(|block| block.address == frozen_peer || block.address == new_peer)
+    );
 }
 
 #[tokio::test]
@@ -14831,10 +15668,18 @@ async fn block_list_active_rejected_purges_pending_and_keeps_lock() {
         .expect("block list");
     assert_eq!(listed.blocks.len(), 1);
     assert_eq!(listed.blocks[0].address, peer_address);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(!harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 0);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 0);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &peer_address),
+        0
+    );
     assert_eq!(
         peer_table_count(&harness, "conversation_prefs", &peer_address),
         0
@@ -14873,7 +15718,10 @@ async fn undelivered_receipt_does_not_settle_past_local_block_or_missing_row() {
         Relation::Requested,
         "a local block keeps a late undelivered receipt from settling the request"
     );
-    assert_eq!(row_failure_kind(&harness, &blocked_id).as_deref(), Some("terminal"));
+    assert_eq!(
+        row_failure_kind(&harness, &blocked_id).as_deref(),
+        Some("terminal")
+    );
 
     let (_, purged_peer) = peer_with([0x92; 16]);
     let purged_id = network_failed_send(&harness, &purged_peer, "client-purged").await;
@@ -14954,10 +15802,18 @@ async fn block_list_partial_page_failure_merges_base_only_and_keeps_marker() {
         Relation::Accepted,
         "the already-merged page keeps its base relation update"
     );
-    assert!(harness.service.has_local_block(&blocked_peer).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&blocked_peer)
+            .expect("block")
+    );
     assert!(harness.service.has_marker(&blocked_peer).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &blocked_peer), 1);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &blocked_peer), 1);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &blocked_peer),
+        1
+    );
     assert_eq!(
         peer_table_count(&harness, "conversation_prefs", &blocked_peer),
         1
@@ -14997,7 +15853,9 @@ async fn request_reject_serializes_with_block_list_calibration() {
         gate.pre_entered = true;
         cvar.notify_all();
         while !gate.release_pre {
-            gate = cvar.wait(gate).unwrap_or_else(|poisoned| poisoned.into_inner());
+            gate = cvar
+                .wait(gate)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         HttpResponse {
             status: 200,
@@ -15037,7 +15895,10 @@ async fn request_reject_serializes_with_block_list_calibration() {
         let mut gate = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         while !gate.pre_entered {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(!remaining.is_zero(), "block_list pre snapshot never started");
+            assert!(
+                !remaining.is_zero(),
+                "block_list pre snapshot never started"
+            );
             let (next, _) = cvar
                 .wait_timeout(gate, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -15071,7 +15932,10 @@ async fn request_reject_serializes_with_block_list_calibration() {
         cvar.notify_all();
     }
 
-    let listed = list_task.await.expect("join block_list").expect("block list");
+    let listed = list_task
+        .await
+        .expect("join block_list")
+        .expect("block list");
     let rejected = reject_task
         .await
         .expect("join request_reject")
@@ -15082,7 +15946,12 @@ async fn request_reject_serializes_with_block_list_calibration() {
         "request_reject must not hit the network while block_list holds block_sync_guard"
     );
     assert!(listed.blocks.is_empty());
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(!harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 0);
     assert_eq!(harness.service.blocked_count().expect("count"), 1);
@@ -15132,13 +16001,21 @@ async fn block_list_delivered_history_fails_closed_without_purge() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Network);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(
         harness.service.has_marker(&peer_address).expect("marker"),
         "delivered history keeps the protection lock and marker"
     );
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::Accepted
     );
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
@@ -15176,14 +16053,22 @@ async fn request_reject_delivered_history_fails_closed_with_protection() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Network);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(
         harness.service.has_marker(&peer_address).expect("marker"),
         "server-confirmed reject records the block but refuses to purge history"
     );
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::Requested
     );
     assert_eq!(harness.service.blocked_count().expect("count"), 1);
@@ -15220,7 +16105,12 @@ async fn request_reject_purges_delivered_inbound_pending_request() {
         .await
         .expect("reject");
     assert_eq!(rejected.blocked_at, 66);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(!harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 0);
     assert_eq!(peer_table_count(&harness, "relations", &peer_address), 0);
@@ -15255,7 +16145,10 @@ async fn block_remove_inactive_delete_failure_keeps_local_block_until_retry() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Network);
     assert!(
-        harness.service.has_local_block(&peer_address).expect("block"),
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block"),
         "DELETE failure keeps the protection lock"
     );
     assert!(!harness.service.has_marker(&peer_address).expect("marker"));
@@ -15283,7 +16176,12 @@ async fn block_remove_inactive_delete_failure_keeps_local_block_until_retry() {
         requests_before + 1,
         "retry with no marker calls DELETE directly"
     );
-    assert!(!harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        !harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert_eq!(harness.service.blocked_count().expect("count"), 0);
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
 }
@@ -15322,7 +16220,12 @@ async fn block_remove_resolves_other_inactive_markers_without_keeping_their_lock
         .expect("remove target");
     assert_eq!(removed.unblocked_at, Some(222));
     for peer_address in [&target_peer, &other_peer] {
-        assert!(!harness.service.has_local_block(peer_address).expect("block"));
+        assert!(
+            !harness
+                .service
+                .has_local_block(peer_address)
+                .expect("block")
+        );
         assert!(!harness.service.has_marker(peer_address).expect("marker"));
         assert_eq!(
             harness
@@ -15334,7 +16237,10 @@ async fn block_remove_resolves_other_inactive_markers_without_keeping_their_lock
     }
     assert_eq!(harness.service.blocked_count().expect("count"), 0);
     assert_eq!(peer_table_count(&harness, "messages", &other_peer), 1);
-    assert_eq!(peer_table_count(&harness, "conversation_prefs", &other_peer), 1);
+    assert_eq!(
+        peer_table_count(&harness, "conversation_prefs", &other_peer),
+        1
+    );
 }
 
 #[tokio::test]
@@ -15375,10 +16281,18 @@ async fn block_list_budget_exhaustion_aborts_and_keeps_marker() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Network);
     assert_eq!(counter.load(Ordering::SeqCst), 512);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
-    assert_eq!(peer_table_count(&harness, "client_id_map", &peer_address), 1);
+    assert_eq!(
+        peer_table_count(&harness, "client_id_map", &peer_address),
+        1
+    );
 }
 
 #[tokio::test]
@@ -15417,11 +16331,19 @@ async fn block_list_full_sync_epoch_bump_aborts_and_keeps_marker() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::VaultLocked);
-    assert!(harness.service.has_local_block(&peer_address).expect("block"));
+    assert!(
+        harness
+            .service
+            .has_local_block(&peer_address)
+            .expect("block")
+    );
     assert!(harness.service.has_marker(&peer_address).expect("marker"));
     assert_eq!(peer_table_count(&harness, "messages", &peer_address), 1);
     assert_eq!(
-        harness.service.base_relation_of(&peer_address).expect("base"),
+        harness
+            .service
+            .base_relation_of(&peer_address)
+            .expect("base"),
         Relation::Requested
     );
 }
@@ -15566,11 +16488,13 @@ async fn resend_moves_failed_row_to_sending_and_crash_reconciles_to_pollable_fai
     );
     assert_eq!(row_status(&harness, &id), "failed");
     assert_eq!(row_failure_kind(&harness, &id).as_deref(), Some("network"));
-    assert!(harness
-        .service
-        .pending_receipt_ids()
-        .expect("pending")
-        .contains(&id));
+    assert!(
+        harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .contains(&id)
+    );
 
     let (_, crash_peer) = peer_with([0xA8; 16]);
     harness.mock.push_error(blocked_server_error());
@@ -15592,11 +16516,13 @@ async fn resend_moves_failed_row_to_sending_and_crash_reconciles_to_pollable_fai
             Ok(())
         })
         .expect("simulate crash after pre-delivery commit");
-    assert!(harness
-        .service
-        .pending_receipt_ids()
-        .expect("pending")
-        .contains(&crash_id));
+    assert!(
+        harness
+            .service
+            .pending_receipt_ids()
+            .expect("pending")
+            .contains(&crash_id)
+    );
     harness.service.db().close();
     let reopened = super::db::MessageDb::open(harness._dir.path().join("messages.db"))
         .expect("reopen after crash");
@@ -15613,7 +16539,6 @@ async fn resend_moves_failed_row_to_sending_and_crash_reconciles_to_pollable_fai
         })
         .expect("reconciled crash row");
 }
-
 
 // ---------------------------------------------------------------------------
 // Delayed decrypt: autoDecryptMessages off, sealed list, single reveal,
@@ -15671,7 +16596,9 @@ fn harness_with_broken_settings(name: &str, network: bool) -> Harness {
         Arc::clone(&gate),
         ReadyOrigin::CommitOrImport,
         LoginBoundary::Resume,
-        Arc::new(crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings")),
+        Arc::new(
+            crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
+        ),
         Arc::clone(&events) as Arc<dyn MessagingEventSink>,
     )
     .expect("service");
@@ -15704,7 +16631,10 @@ fn message_list_delayed_mode_seals_content_and_preserves_metadata_and_placeholde
         5,
     ));
     let (bytes, _) = inbound_media_object(&harness);
-    harness.service.apply_inbound(&bytes, 6).expect("media inbound");
+    harness
+        .service
+        .apply_inbound(&bytes, 6)
+        .expect("media inbound");
     let media_id = harness
         .service
         .db()
@@ -15789,10 +16719,20 @@ fn message_list_delayed_mode_seals_content_and_preserves_metadata_and_placeholde
     let text = by_id[text_id_text.as_str()];
     assert_eq!(text.sealed, None);
     assert_eq!(text.text.as_deref(), Some("secret body"));
-    assert!(serde_json::to_value(text).expect("json").get("sealed").is_none());
+    assert!(
+        serde_json::to_value(text)
+            .expect("json")
+            .get("sealed")
+            .is_none()
+    );
     let media = by_id[media_id.as_str()];
     assert_eq!(media.sealed, None);
-    assert!(media.attachments.as_ref().is_some_and(|items| items.len() == 1));
+    assert!(
+        media
+            .attachments
+            .as_ref()
+            .is_some_and(|items| items.len() == 1)
+    );
     assert_eq!(by_id[poison_id_text.as_str()].undecodable, Some(true));
 }
 
@@ -15816,7 +16756,10 @@ async fn message_reveal_decrypts_one_row_without_mutating_state_or_leaking_misse
         5,
     ));
     let (media_bytes, _) = inbound_media_object(&harness);
-    harness.service.apply_inbound(&media_bytes, 6).expect("media");
+    harness
+        .service
+        .apply_inbound(&media_bytes, 6)
+        .expect("media");
     let media_id = harness
         .service
         .db()
@@ -15831,13 +16774,20 @@ async fn message_reveal_decrypts_one_row_without_mutating_state_or_leaking_misse
     let poison_id = [0xC2u8; 16];
     let poison_id_text = http::base64url_encode(&poison_id);
     let poison = seal_poison_inbound(&harness, &peer_key, &peer_address, poison_id);
-    harness.service.apply_inbound(&poison, 7).expect("placeholder");
+    harness
+        .service
+        .apply_inbound(&poison, 7)
+        .expect("placeholder");
 
     // Accepted conversations allow both inbound and outbound rows.
     harness.mock.push_fn(accepted(30));
     harness
         .service
-        .message_send(send_request(&peer_address, "client-reveal-out", "outbound secret"))
+        .message_send(send_request(
+            &peer_address,
+            "client-reveal-out",
+            "outbound secret",
+        ))
         .await
         .expect("send outbound");
     let outbound_id = harness
@@ -15856,10 +16806,24 @@ async fn message_reveal_decrypts_one_row_without_mutating_state_or_leaking_misse
     let unknown_id = [0x7Eu8; 16];
     let unknown_id_text = http::base64url_encode(&unknown_id);
     let unknown = seal_unsupported_inbound(&harness, &peer_key, &peer_address, unknown_id);
-    harness.service.apply_inbound(&unknown, 14).expect("unknown inbound");
+    harness
+        .service
+        .apply_inbound(&unknown, 14)
+        .expect("unknown inbound");
     let requests_before_reveal = harness.mock.requests().len();
 
-    let states = |id: &str| -> (Option<i64>, i64, String, i64, i64, Option<i64>, Option<i64>, Option<Vec<u8>>, Option<Vec<u8>>) {
+    #[allow(clippy::type_complexity)]
+    let states = |id: &str| -> (
+        Option<i64>,
+        i64,
+        String,
+        i64,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+    ) {
         harness
             .service
             .db()
@@ -15927,7 +16891,12 @@ async fn message_reveal_decrypts_one_row_without_mutating_state_or_leaking_misse
         })
         .expect("reveal media");
     assert_eq!(media.kind, MessageKind::Media);
-    assert!(media.attachments.as_ref().is_some_and(|items| items.len() == 1));
+    assert!(
+        media
+            .attachments
+            .as_ref()
+            .is_some_and(|items| items.len() == 1)
+    );
     let media_json = serde_json::to_value(&media).expect("json");
     assert!(media_json.get("status").is_none());
     assert!(media_json.get("sentAt").is_none());
@@ -16024,7 +16993,10 @@ async fn message_reveal_decrypts_one_row_without_mutating_state_or_leaking_misse
             message_id: latest_id_text.clone(),
         })
         .expect("requested preview row reveal");
-    assert_eq!(preview_revealed.text.as_deref(), Some("latest pending secret"));
+    assert_eq!(
+        preview_revealed.text.as_deref(),
+        Some("latest pending secret")
+    );
     assert_eq!(
         harness
             .service
@@ -16293,7 +17265,10 @@ async fn request_list_withholds_preview_but_keeps_filter_and_preview_message_id(
     assert!(first.filtered, "spam verdict still computed internally");
     let second = by_peer[peer2_address.as_str()];
     assert_eq!(second.preview, None);
-    assert_eq!(second.preview_message_id.as_deref(), Some(id2_text.as_str()));
+    assert_eq!(
+        second.preview_message_id.as_deref(),
+        Some(id2_text.as_str())
+    );
     assert!(!second.filtered, "bit.ly.evil.com is not bit.ly");
     let third = by_peer[peer3_address.as_str()];
     assert_eq!(third.preview, None);
@@ -16443,7 +17418,14 @@ async fn corrupt_settings_fail_closed_for_messaging_and_recover_on_explicit_save
         Some("gift card secret")
     );
     harness.mock.push(200, server);
-    let requests = harness.service.request_list().await.expect("recovered list");
-    assert_eq!(requests.requests[0].preview.as_deref(), Some("gift card secret"));
+    let requests = harness
+        .service
+        .request_list()
+        .await
+        .expect("recovered list");
+    assert_eq!(
+        requests.requests[0].preview.as_deref(),
+        Some("gift card secret")
+    );
     assert!(requests.requests[0].filtered);
 }

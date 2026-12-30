@@ -18,7 +18,10 @@ use super::http;
 use super::relations::{RemoteState, canonical_entries};
 use super::rows;
 use super::transport::HttpMethod;
-use super::{internal_error, lock_media_ops, log_cleanup_failure, log_temp_delete_failures, remove_temp_paths, vault_locked_error};
+use super::{
+    internal_error, lock_media_ops, log_cleanup_failure, log_temp_delete_failures,
+    remove_temp_paths, vault_locked_error,
+};
 
 /// Budget for a complete relations walk. At the server's 500-row page size
 /// this still covers far more than the documented practical ceiling; exhausting
@@ -79,6 +82,7 @@ pub(crate) fn ensure_cleanup_marker_in_tx(
 /// (without deleting anything) when delivered history is present. A delivered
 /// outbound row is accepted history; a delivered inbound row is only pending
 /// request content when the base relation is `requested`/`rejected`.
+#[allow(clippy::type_complexity)]
 pub(crate) fn purge_unaccepted_pending_in_tx(
     transaction: &rusqlite::Transaction<'_>,
     peer: &str,
@@ -111,9 +115,8 @@ pub(crate) fn purge_unaccepted_pending_in_tx(
         }
     }
     let media = {
-        let mut statement = transaction.prepare(
-            "SELECT media_id, ciphertext_path FROM media_objects WHERE peer = ?1",
-        )?;
+        let mut statement = transaction
+            .prepare("SELECT media_id, ciphertext_path FROM media_objects WHERE peer = ?1")?;
         let rows = statement.query_map([peer], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let mut out = Vec::new();
         for row in rows {
@@ -189,7 +192,8 @@ impl MessagingService {
         let (_, peer) = rows::peer_key(&request.address)?;
         if self.has_marker(&peer)? {
             let pre = self.fetch_block_snapshot().await?;
-            self.resolve_markers_with_snapshot(&pre, Some(peer.as_str())).await?;
+            self.resolve_markers_with_snapshot(&pre, Some(peer.as_str()))
+                .await?;
             if self.has_marker(&peer)? {
                 return Err(retryable_sync_error());
             }
@@ -327,7 +331,9 @@ impl MessagingService {
                         return Err(retryable_sync_error());
                     }
                     if next.len() > 96
-                        || !next.chars().all(|character| character.is_ascii_alphanumeric())
+                        || !next
+                            .chars()
+                            .all(|character| character.is_ascii_alphanumeric())
                         || !seen_cursors.insert(next.clone())
                     {
                         return Err(retryable_sync_error());
@@ -402,11 +408,11 @@ impl MessagingService {
                                         )
                                         .optional()?;
                                     match remote_state {
-                                        Some(RemoteState::Rejected) => {
+                                        Some(RemoteState::Rejected)
                                             if !matches!(
                                                 current_relation.as_deref(),
                                                 Some("accepted") | Some("rejected")
-                                            ) {
+                                            ) => {
                                                 transaction.execute(
                                                     "INSERT INTO relations (peer, relation, blocked_at, cooldown_until, updated_at) \
                                                      VALUES (?1, 'rejected', NULL, NULL, ?2) \
@@ -415,7 +421,6 @@ impl MessagingService {
                                                     rusqlite::params![peer, now],
                                                 )?;
                                             }
-                                        }
                                         None => {
                                             if matches!(
                                                 current_relation.as_deref(),
@@ -475,11 +480,11 @@ impl MessagingService {
     fn read_local_blocks(&self) -> Result<Vec<BlockedAddress>, CommandError> {
         self.db
             .with_connection(|connection| {
-                let mut statement = connection.prepare(
-                    "SELECT peer, blocked_at FROM local_blocks ORDER BY peer",
-                )?;
-                let rows = statement
-                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+                let mut statement = connection
+                    .prepare("SELECT peer, blocked_at FROM local_blocks ORDER BY peer")?;
+                let rows = statement.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?;
                 let mut out = Vec::new();
                 for row in rows {
                     let (peer, blocked_at) = row?;

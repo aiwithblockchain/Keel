@@ -1640,17 +1640,17 @@ mod tests {
             blocked_at: 42,
         };
         let value = serde_json::to_value(&blocked).expect("serialize");
-        assert_eq!(
-            value,
-            json!({ "address": "kl1example", "blockedAt": 42 })
-        );
+        assert_eq!(value, json!({ "address": "kl1example", "blockedAt": 42 }));
         assert!(value.get("cooldownUntil").is_none());
     }
 
     #[test]
     fn block_list_request_defaults_and_serializes_local_only() {
         let default = BlockListRequest::default();
-        assert_eq!(serde_json::to_value(&default).expect("serialize"), json!({}));
+        assert_eq!(
+            serde_json::to_value(&default).expect("serialize"),
+            json!({})
+        );
         let decoded: BlockListRequest = serde_json::from_value(json!({})).expect("decode");
         assert_eq!(decoded.local_only, None);
         let local = BlockListRequest {
@@ -1687,7 +1687,12 @@ mod tests {
             client_id: Some("c1".into()),
             failure_kind: None,
         };
-        assert!(serde_json::to_value(&base).unwrap().get("failureKind").is_none());
+        assert!(
+            serde_json::to_value(&base)
+                .unwrap()
+                .get("failureKind")
+                .is_none()
+        );
         let blocked = Message {
             failure_kind: Some(MessageFailureKind::Blocked),
             ..base
@@ -2154,9 +2159,10 @@ mod tests {
         assert_eq!(minimal.kind, MessageKind::Media);
         assert!(minimal.text.is_none());
         assert!(minimal.attachments.is_none());
-        let unknown: MessageRevealResponse =
-            serde_json::from_value(json!({"id": "m1", "kind": {"kind": "unknown", "innerKind": 99}}))
-                .expect("unknown kind");
+        let unknown: MessageRevealResponse = serde_json::from_value(
+            json!({"id": "m1", "kind": {"kind": "unknown", "innerKind": 99}}),
+        )
+        .expect("unknown kind");
         assert_eq!(unknown.kind, MessageKind::Unknown { inner_kind: 99 });
     }
 }

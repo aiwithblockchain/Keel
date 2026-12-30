@@ -365,9 +365,10 @@ impl std::error::Error for DbError {
         match self {
             Self::Io(error) => Some(error),
             Self::Open(error) | Self::Sqlite(error) => Some(error),
-            Self::UnsupportedSchema(_) | Self::Closed | Self::Paused | Self::EpochChanged { .. } => {
-                None
-            }
+            Self::UnsupportedSchema(_)
+            | Self::Closed
+            | Self::Paused
+            | Self::EpochChanged { .. } => None,
         }
     }
 }
@@ -2361,9 +2362,8 @@ mod tests {
 
         let markers: Vec<(String, String)> = db
             .with_connection(|connection| {
-                let mut statement = connection.prepare(
-                    "SELECT peer, marker_id FROM block_cleanup_pending ORDER BY peer",
-                )?;
+                let mut statement = connection
+                    .prepare("SELECT peer, marker_id FROM block_cleanup_pending ORDER BY peer")?;
                 let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
                 let mut out = Vec::new();
                 for row in rows {
@@ -2392,9 +2392,8 @@ mod tests {
         let reopened = MessageDb::open(&path).expect("reopen");
         let markers_after: Vec<(String, String)> = reopened
             .with_connection(|connection| {
-                let mut statement = connection.prepare(
-                    "SELECT peer, marker_id FROM block_cleanup_pending ORDER BY peer",
-                )?;
+                let mut statement = connection
+                    .prepare("SELECT peer, marker_id FROM block_cleanup_pending ORDER BY peer")?;
                 let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
                 let mut out = Vec::new();
                 for row in rows {
@@ -2486,10 +2485,7 @@ mod tests {
             touched = true;
             Ok(())
         });
-        assert!(matches!(
-            guarded,
-            Err(GuardedError::Inner(DbError::Paused))
-        ));
+        assert!(matches!(guarded, Err(GuardedError::Inner(DbError::Paused))));
         assert!(!touched, "paused guarded entry must not touch SQLite");
 
         db.set_paused(&gate, false);

@@ -12,7 +12,7 @@ use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded
 use super::profile::effective_avatar;
 use super::rows;
 use super::{
-    MessagingService, log_cleanup_failure, log_temp_delete_failures, lock_media_ops,
+    MessagingService, lock_media_ops, log_cleanup_failure, log_temp_delete_failures,
     remove_temp_paths,
 };
 use crate::storage::GuardedError;
@@ -238,12 +238,12 @@ impl MessagingService {
         let (_, peer) = rows::peer_key(address)?;
         let epoch = self.storage_epoch();
         let gate = Arc::clone(self.gate());
-        let guard = gate
-            .read()
-            .map_err(|error| guarded_db_error("conversation_local_delete", GuardedError::Gate(error)))?;
-        guard
-            .check_epoch(epoch)
-            .map_err(|error| guarded_db_error("conversation_local_delete", GuardedError::Gate(error)))?;
+        let guard = gate.read().map_err(|error| {
+            guarded_db_error("conversation_local_delete", GuardedError::Gate(error))
+        })?;
+        guard.check_epoch(epoch).map_err(|error| {
+            guarded_db_error("conversation_local_delete", GuardedError::Gate(error))
+        })?;
         let media_guard = lock_media_ops(&self.media_ops);
         let now = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
         let media = self
@@ -255,7 +255,8 @@ impl MessagingService {
                     let mut statement = transaction.prepare(
                         "SELECT media_id, ciphertext_path FROM media_objects WHERE peer = ?1",
                     )?;
-                    let iter = statement.query_map([&peer], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                    let iter =
+                        statement.query_map([&peer], |row| Ok((row.get(0)?, row.get(1)?)))?;
                     let mut out = Vec::new();
                     for row in iter {
                         out.push(row?);
@@ -336,10 +337,7 @@ impl MessagingService {
             log_cleanup_failure("media_delete_failed", media_delete_failed);
         }
         log_temp_delete_failures(temp_failed);
-        Ok((
-            ConversationLocalDeleteResponse { address: peer },
-            media_ids,
-        ))
+        Ok((ConversationLocalDeleteResponse { address: peer }, media_ids))
     }
 
     fn set_conversation_preference(

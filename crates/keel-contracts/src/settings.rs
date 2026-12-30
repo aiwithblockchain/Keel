@@ -227,8 +227,7 @@ mod tests {
             serde_json::from_value(json!({"autoDecryptMessages": false})).expect("set auto");
         assert_eq!(set_auto.auto_decrypt_messages, Some(false));
         assert!(
-            serde_json::from_value::<SettingsPatch>(json!({"autoDecryptMessages": null}))
-                .is_err(),
+            serde_json::from_value::<SettingsPatch>(json!({"autoDecryptMessages": null})).is_err(),
             "explicit null is not a valid patch value"
         );
     }

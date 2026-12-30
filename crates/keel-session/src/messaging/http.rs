@@ -287,10 +287,8 @@ pub async fn request_raw_with_guard(
         follow_redirects: true,
         // Downloads are GETs and uploads are idempotent on (owner, upload_id):
         // replaying either after a transport failure is safe.
-        retry_transport_failure: matches!(
-            class,
-            RequestClass::Upload | RequestClass::Download
-        ) || matches!(method, HttpMethod::Get),
+        retry_transport_failure: matches!(class, RequestClass::Upload | RequestClass::Download)
+            || matches!(method, HttpMethod::Get),
         retry_guard,
     };
     let response = transport.send(request).await?;

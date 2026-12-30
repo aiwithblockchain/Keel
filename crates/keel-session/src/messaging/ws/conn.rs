@@ -6,8 +6,8 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -414,9 +414,7 @@ mod tests {
     use super::*;
 
     fn test_request() -> Request {
-        "ws://127.0.0.1/"
-            .into_client_request()
-            .expect("request")
+        "ws://127.0.0.1/".into_client_request().expect("request")
     }
 
     #[tokio::test]
@@ -454,9 +452,11 @@ mod tests {
 
     #[tokio::test]
     async fn connect_any_handshake_fails_when_no_address_resolved() {
-        assert!(connect_any_handshake(test_request(), Vec::new())
-            .await
-            .is_err());
+        assert!(
+            connect_any_handshake(test_request(), Vec::new())
+                .await
+                .is_err()
+        );
     }
 
     #[test]

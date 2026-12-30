@@ -406,9 +406,11 @@ fn cleanup_boundary_rows_in_tx(
         Some(value) => value,
         None => {
             let value: i64 = transaction
-                .query_row("SELECT COALESCE(MAX(local_seq), 0) FROM messages", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT COALESCE(MAX(local_seq), 0) FROM messages",
+                    [],
+                    |row| row.get(0),
+                )
                 .map_err(DbError::Sqlite)?;
             *watermark = Some(value);
             value
@@ -631,10 +633,10 @@ impl MessagingService {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             for media_id in &batch.media_ids {
-                if let Some(path) = handles.remove(media_id) {
-                    if !temp_paths.iter().any(|existing| existing == &path) {
-                        temp_paths.push(path);
-                    }
+                if let Some(path) = handles.remove(media_id)
+                    && !temp_paths.iter().any(|existing| existing == &path)
+                {
+                    temp_paths.push(path);
                 }
             }
         }
@@ -861,10 +863,7 @@ impl MessagingService {
         let mut watermark: Option<i64> = None;
         loop {
             if self.gate.epoch() != expected_epoch {
-                return Err(self.handle_boundary_cleanup_abort(
-                    fail_closed,
-                    vault_locked_error(),
-                ));
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, vault_locked_error()));
             }
             if self.expiry_cancel.is_cancelled() {
                 return Err(self.handle_boundary_cleanup_abort(fail_closed, internal_error()));
@@ -880,10 +879,7 @@ impl MessagingService {
             };
             if lease.epoch() != expected_epoch {
                 drop(lease);
-                return Err(self.handle_boundary_cleanup_abort(
-                    fail_closed,
-                    vault_locked_error(),
-                ));
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, vault_locked_error()));
             }
             if self.expiry_cancel.is_cancelled() {
                 drop(lease);
@@ -910,10 +906,7 @@ impl MessagingService {
             self.finish_boundary_batch(batch);
 
             if self.gate.epoch() != expected_epoch {
-                return Err(self.handle_boundary_cleanup_abort(
-                    fail_closed,
-                    vault_locked_error(),
-                ));
+                return Err(self.handle_boundary_cleanup_abort(fail_closed, vault_locked_error()));
             }
             if self.expiry_cancel.is_cancelled() {
                 return Err(self.handle_boundary_cleanup_abort(fail_closed, internal_error()));
@@ -2116,7 +2109,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("db");
         service.tokens().store("refresh-token").expect("store");
@@ -2155,7 +2149,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         store.store("refresh-injected").expect("store");
@@ -2209,7 +2204,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         assert!(Arc::ptr_eq(service.gate(), &gate));
@@ -2265,7 +2261,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .err()
         .expect("a latched gate must refuse the build");
@@ -2294,7 +2291,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         assert_eq!(service.base_url(), "https://api.test");
@@ -2323,7 +2321,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         ) {
             Ok(_) => panic!("plaintext remote base must be rejected"),
             Err(error) => error,
@@ -2355,7 +2354,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .err()
         .expect("a locked vault must refuse the build");
@@ -2386,7 +2386,8 @@ mod tests {
             Arc::new(
                 crate::SettingsStore::open(dir.path().join("settings.json"), 60).expect("settings"),
             ),
-            Arc::new(crate::messaging::events::NoopSink) as Arc<dyn crate::messaging::events::MessagingEventSink>,
+            Arc::new(crate::messaging::events::NoopSink)
+                as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service");
         assert!(service.db().is_open());

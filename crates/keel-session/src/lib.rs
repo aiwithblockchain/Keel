@@ -356,8 +356,8 @@ pub use cache::{
 pub use messaging::media_files::MEDIA_OBJECTS_DIR;
 pub use messaging::membership::{AppAccountTokenResponse, AppStoreVerifyRequest, MembershipStatus};
 pub use network::NetworkGate;
-pub use push_registration::{PushPlatform, PushRegistration};
 pub(crate) use push_registration::PushStateStore;
+pub use push_registration::{PushPlatform, PushRegistration};
 pub use settings::{CleanupResult, SettingsStore};
 pub use storage::{GateError, GuardedError, Lease, ReadGuard, StorageGate};
 pub use store::{FileStore, StoreError, WipeOutcome};
@@ -404,8 +404,7 @@ pub struct BiometricSnapshot {
 }
 
 /// Future returned by [`SessionEnv::push_set_enabled`].
-pub type PushEnableFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), CommandError>> + Send + 'a>>;
+pub type PushEnableFuture<'a> = Pin<Box<dyn Future<Output = Result<(), CommandError>> + Send + 'a>>;
 
 /// Platform state injected into the session.
 ///
@@ -3386,7 +3385,10 @@ mod tests {
         set_dir_mode(dir.path(), 0o700);
 
         assert_eq!(outcome, WipeOutcome::Truncated);
-        assert!(store.path().exists(), "the placeholder stays when unlink fails");
+        assert!(
+            store.path().exists(),
+            "the placeholder stays when unlink fails"
+        );
         assert_eq!(
             std::fs::metadata(store.path()).expect("metadata").len(),
             0,
@@ -3403,10 +3405,7 @@ mod tests {
         std::fs::write(store.path(), b"secret").expect("write");
 
         assert_eq!(store.wipe_keeping_placeholder(), WipeOutcome::Truncated);
-        assert_eq!(
-            std::fs::metadata(store.path()).expect("metadata").len(),
-            0
-        );
+        assert_eq!(std::fs::metadata(store.path()).expect("metadata").len(), 0);
         assert_eq!(store.wipe(), WipeOutcome::Removed);
         assert!(!store.path().exists());
     }
@@ -4014,13 +4013,19 @@ mod tests {
         );
         set_dir_mode(dir.path(), 0o700);
 
-        assert_eq!(*env.calls.lock().expect("calls"), vec!["bio-ref".to_string()]);
+        assert_eq!(
+            *env.calls.lock().expect("calls"),
+            vec!["bio-ref".to_string()]
+        );
         assert!(!session.wipe_failed());
         assert!(
             !dir.path().join("keystore.v1.wipe-pending").exists(),
             "the marker could not be written"
         );
-        assert!(path.exists(), "the zero-length placeholder stays for startup");
+        assert!(
+            path.exists(),
+            "the zero-length placeholder stays for startup"
+        );
         assert_eq!(std::fs::metadata(&path).expect("metadata").len(), 0);
         assert_eq!(
             session.status().expect("status").state,

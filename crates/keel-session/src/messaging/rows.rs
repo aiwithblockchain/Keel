@@ -117,7 +117,8 @@ impl MessagingService {
     /// Decrypted text of the peer's latest locally stored inbound text message.
     #[cfg(test)]
     pub(crate) fn latest_inbound_text(&self, peer: &str) -> Option<String> {
-        self.latest_inbound_preview(peer).map(|(_, text)| text.to_string())
+        self.latest_inbound_preview(peer)
+            .map(|(_, text)| text.to_string())
     }
 
     /// Encrypts local plaintext with the vault's LSK.
@@ -144,6 +145,7 @@ impl MessagingService {
     /// Writes a base relation (`requested` / `accepted` / `rejected`). Block
     /// state lives in `local_blocks`; the legacy blocked columns stay declared
     /// for old databases but are never read or written non-NULL again.
+    #[cfg(test)]
     pub(crate) fn set_relation(
         &self,
         peer: &str,
@@ -174,11 +176,9 @@ impl MessagingService {
     pub(crate) fn blocked_count(&self) -> Result<u32, CommandError> {
         self.db
             .with_connection(|connection| {
-                let count: i64 = connection.query_row(
-                    "SELECT COUNT(*) FROM local_blocks",
-                    [],
-                    |row| row.get(0),
-                )?;
+                let count: i64 =
+                    connection
+                        .query_row("SELECT COUNT(*) FROM local_blocks", [], |row| row.get(0))?;
                 Ok(u32::try_from(count).unwrap_or(0))
             })
             .map_err(CommandError::from)

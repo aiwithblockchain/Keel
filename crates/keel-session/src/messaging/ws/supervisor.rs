@@ -48,10 +48,11 @@ const WAKE_RECONCILE_TIMEOUT: Duration = Duration::from_millis(150);
 const BACKOFF_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 
 #[cfg(test)]
+type WsAuthFailedTestHook = std::cell::RefCell<Option<Box<dyn FnOnce(&MessagingService)>>>;
+
+#[cfg(test)]
 thread_local! {
-    static WS_AUTH_FAILED_TEST_HOOK: std::cell::RefCell<
-        Option<Box<dyn FnOnce(&MessagingService)>>,
-    > = const { std::cell::RefCell::new(None) };
+    static WS_AUTH_FAILED_TEST_HOOK: WsAuthFailedTestHook = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1404,9 +1405,10 @@ mod tests {
             Arc::clone(&events) as Arc<dyn crate::messaging::events::MessagingEventSink>,
         )
         .expect("service")
-        .with_ws_connector(connector.unwrap_or_else(|| {
-            Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>
-        }));
+        .with_ws_connector(
+            connector
+                .unwrap_or_else(|| Arc::clone(&ws) as Arc<dyn super::super::conn::WsConnector>),
+        );
         Harness {
             vault,
             service,
@@ -1692,9 +1694,7 @@ mod tests {
                 .iter()
                 .skip(after_event)
                 .filter_map(|event| match event {
-                    MessagingEvent::WsStatus(payload) if predicate(payload) => {
-                        Some(payload.clone())
-                    }
+                    MessagingEvent::WsStatus(payload) if predicate(payload) => Some(*payload),
                     _ => None,
                 })
                 .next()
@@ -4806,10 +4806,9 @@ mod tests {
                 Ok(())
             })
             .expect("seed pending receipt");
-        harness.http.push(
-            200,
-            json!({ "statuses": [] }).to_string().into_bytes(),
-        );
+        harness
+            .http
+            .push(200, json!({ "statuses": [] }).to_string().into_bytes());
 
         let first = MockWs::new();
         first.queue_json(&auth_ok());

@@ -8,8 +8,8 @@ use keel_contracts::media::MediaKind;
 use keel_contracts::messaging::{
     AVATAR_POOL_SIZE, DeliveryStatus, Message, MessageAckRequest, MessageAckResponse,
     MessageAttachment, MessageDirection, MessageFailureKind, MessageKind, MessageListRequest,
-    MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse, MessageRevealRequest,
-    MessageRevealResponse, MessageRetryRequest, MessageRetryResponse, MessageSendRequest,
+    MessageListResponse, MessagePeerGetRequest, MessagePeerGetResponse, MessageRetryRequest,
+    MessageRetryResponse, MessageRevealRequest, MessageRevealResponse, MessageSendRequest,
     MessageSendResponse, MessageStatus, Relation, is_valid_message_id,
 };
 use keel_contracts::settings::is_transmissible_message_expiry_secs;
