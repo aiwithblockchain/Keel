@@ -4,6 +4,7 @@ use std::io::Write as _;
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -1568,6 +1569,73 @@ struct AppLifecycleState {
     last_emitted_active: Option<bool>,
 }
 
+struct BackgroundPauseWorkerContext {
+    slot: Arc<Mutex<Option<Arc<MessagingService>>>>,
+    desired: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
+    pause_ops: Arc<Mutex<()>>,
+    #[cfg(test)]
+    applications: Arc<Mutex<Vec<bool>>>,
+    #[cfg(test)]
+    apply_hook: Arc<Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>>,
+    #[cfg(test)]
+    applied_generation: Arc<AtomicU64>,
+}
+
+/// Serial background worker for kernel messaging pause transitions. The
+/// kernel's pause path may wait on active DB work and checkpoint WAL, so it
+/// never runs on the lifecycle/UI thread or while holding the messaging slot
+/// lock. Each wake reconciles the latest desired value and cached service,
+/// so a stale transition cannot overwrite a newer request.
+fn run_background_pause_worker(
+    receiver: Receiver<()>,
+    context: BackgroundPauseWorkerContext,
+) {
+    let mut last_generation = 0u64;
+    let mut last_service: Weak<MessagingService> = Weak::new();
+    loop {
+        loop {
+            let generation_snapshot = context.generation.load(Ordering::SeqCst);
+            let service = {
+                let slot = lock(&context.slot);
+                slot.as_ref().cloned()
+            };
+            let same_service = match (&service, last_service.upgrade()) {
+                (Some(current), Some(previous)) => Arc::ptr_eq(current, &previous),
+                (None, None) => true,
+                _ => false,
+            };
+            if generation_snapshot == last_generation && same_service {
+                break;
+            }
+            if let Some(service) = service {
+                let _ops = lock(&context.pause_ops);
+                let paused = context.desired.load(Ordering::SeqCst);
+                #[cfg(test)]
+                {
+                    let hook = lock(&context.apply_hook).clone();
+                    if let Some(hook) = hook {
+                        hook(paused);
+                    }
+                    lock(&context.applications).push(paused);
+                }
+                service.set_background_paused(paused);
+                last_service = Arc::downgrade(&service);
+            } else {
+                last_service = Weak::new();
+            }
+            last_generation = generation_snapshot;
+            #[cfg(test)]
+            context
+                .applied_generation
+                .store(generation_snapshot, Ordering::SeqCst);
+        }
+        if receiver.recv().is_err() {
+            break;
+        }
+    }
+}
+
 struct CoreInner {
     platform: Arc<AndroidPlatform>,
     data_dir: Result<PathBuf, PlatformError>,
@@ -1597,7 +1665,10 @@ struct CoreInner {
     /// its database permanently, so a locked instance is only usable for reads
     /// that already fail closed. Shell-local mutex: the kernel lock hook never
     /// takes it, so construction may call into the vault while it is held.
-    messaging: Mutex<Option<Arc<MessagingService>>>,
+    messaging: Arc<Mutex<Option<Arc<MessagingService>>>>,
+    /// Serializes service builds/retirements while `open_ready` runs and
+    /// while a freshly built service is paused before entering the cache.
+    messaging_build_ops: Mutex<()>,
     /// WS supervisor for the current messaging generation; a rebuilt service
     /// gets a fresh one. Stopped on lock and logout. Shared with the
     /// supervisor task, which clears its own slot when the loop ends without
@@ -1693,10 +1764,16 @@ struct CoreInner {
     /// Desired background pause for the kernel messaging service (upload
     /// retry guard and expiry worker). Kept on the shell so a service built
     /// while backgrounded inherits the closed gate.
-    messaging_background_paused: AtomicBool,
-    /// Serializes pause transitions so a stale transition cannot overwrite a
-    /// newer one between the atomic store and the service call.
-    messaging_background_pause_ops: Mutex<()>,
+    messaging_background_paused: Arc<AtomicBool>,
+    /// Monotonic desired-state generation advanced on every pause/resume
+    /// request change; the background worker converges to the latest value.
+    messaging_background_generation: Arc<AtomicU64>,
+    /// Serializes kernel pause transitions and fresh-service pause adoption
+    /// off the lifecycle/lock path.
+    messaging_background_pause_ops: Arc<Mutex<()>>,
+    /// Lazily started serial pause worker; dropping the sender on CoreInner
+    /// drop wakes and stops the worker.
+    messaging_background_worker_sender: Mutex<Option<Sender<()>>>,
     /// Hard-lock threshold mirrored from the persisted settings (minutes →
     /// ms). Read once per resume decision so a settings change cannot split
     /// one evaluation between two thresholds.
@@ -1774,6 +1851,20 @@ struct CoreInner {
     /// Test-only trace of every `set_messaging_background_paused` call.
     #[cfg(test)]
     background_paused_calls: Mutex<Vec<bool>>,
+    /// Test-only trace of every pause value actually applied to a kernel
+    /// service (worker or synchronous fail-closed fallback).
+    #[cfg(test)]
+    background_pause_applications: Arc<Mutex<Vec<bool>>>,
+    /// Test-only hook invoked after reading the latest pause value and before
+    /// applying it to the kernel service.
+    #[cfg(test)]
+    background_pause_apply_hook: Arc<Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>>,
+    /// Test-only generation last reconciled by the background worker.
+    #[cfg(test)]
+    background_pause_worker_applied_generation: Arc<AtomicU64>,
+    /// Test-only failure injection for spawning the background worker.
+    #[cfg(test)]
+    fail_background_worker_spawn: AtomicBool,
     /// Test-only trace of the pause value applied to each fresh service build.
     #[cfg(test)]
     service_build_background_paused: Mutex<Vec<bool>>,
@@ -3872,7 +3963,8 @@ impl CoreInner {
             settings: Mutex::new(None),
             terms: Mutex::new(None),
             cleanup_failures: AtomicU32::new(0),
-            messaging: Mutex::new(None),
+            messaging: Arc::new(Mutex::new(None)),
+            messaging_build_ops: Mutex::new(()),
             ws: Arc::new(Mutex::new(None)),
             messaging_events: Arc::new(TauriMessagingSink {
                 app: OnceLock::new(),
@@ -3907,8 +3999,10 @@ impl CoreInner {
             background_at_ms: Mutex::new(None),
             soft_locked: AtomicBool::new(false),
             app_lifecycle: Mutex::new(AppLifecycleState::default()),
-            messaging_background_paused: AtomicBool::new(false),
-            messaging_background_pause_ops: Mutex::new(()),
+            messaging_background_paused: Arc::new(AtomicBool::new(false)),
+            messaging_background_generation: Arc::new(AtomicU64::new(0)),
+            messaging_background_pause_ops: Arc::new(Mutex::new(())),
+            messaging_background_worker_sender: Mutex::new(None),
             hard_lock_ms: AtomicU64::new(DEFAULT_HARD_LOCK_MS),
             webview_clear_only_hold: AtomicBool::new(false),
             erase_failed: AtomicBool::new(false),
@@ -3961,6 +4055,14 @@ impl CoreInner {
             notifications_after_cas_hook: Mutex::new(None),
             #[cfg(test)]
             background_paused_calls: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            background_pause_applications: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(test)]
+            background_pause_apply_hook: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
+            background_pause_worker_applied_generation: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            fail_background_worker_spawn: AtomicBool::new(false),
             #[cfg(test)]
             service_build_background_paused: Mutex::new(Vec::new()),
         }
@@ -4774,10 +4876,13 @@ impl CoreInner {
         stop_scanner_for_invalidation();
         let _ = crate::voice_route::release();
         crate::voice_route::set_proximity(false);
-        self.stop_messaging_ws();
-        if let Some(old) = lock(&self.messaging).take() {
-            old.db().close();
-            drop(old);
+        {
+            let _build_ops = lock(&self.messaging_build_ops);
+            self.stop_messaging_ws();
+            if let Some(old) = lock(&self.messaging).take() {
+                old.db().close();
+                drop(old);
+            }
         }
         self.service_generation.fetch_add(1, Ordering::SeqCst);
         self.clear_all_previews();
@@ -5169,6 +5274,7 @@ impl CoreInner {
         origin: ReadyOrigin,
         remediation: bool,
     ) -> Result<Arc<MessagingService>, CommandError> {
+        let _build_ops = lock(&self.messaging_build_ops);
         let unlocked = self.is_unlocked();
         let mut slot = lock(&self.messaging);
         // Cache-hit defense (NL-2): a pending login boundary must never be
@@ -5270,10 +5376,12 @@ impl CoreInner {
             events,
         ) {
             Ok(service) => {
-                let background_paused = self.messaging_background_paused.load(Ordering::SeqCst);
-                service.set_background_paused(background_paused);
                 #[cfg(test)]
-                lock(&self.service_build_background_paused).push(background_paused);
+                {
+                    let background_paused =
+                        self.messaging_background_paused.load(Ordering::SeqCst);
+                    lock(&self.service_build_background_paused).push(background_paused);
+                }
                 #[cfg(test)]
                 let service = match lock(&self.test_ws).clone() {
                     Some(ws) => service.with_ws_connector(ws),
@@ -5302,59 +5410,182 @@ impl CoreInner {
                 return Err(error);
             }
         };
-        // A rebuilt service supersedes the previous generation's supervisor.
-        self.stop_messaging_ws();
-        *slot = Some(Arc::clone(&service));
+        // The rebuilt service may need to wait for active DB work/checkpoint
+        // while adopting the background pause; release the slot lock first.
+        drop(slot);
+        self.cache_rebuilt_service_with_background_pause(&service);
         Ok(service)
     }
 
-    fn apply_messaging_background_paused(&self, paused: bool) {
-        self.messaging_background_paused
-            .store(paused, Ordering::SeqCst);
+    fn apply_messaging_background_pause_to_service(
+        &self,
+        service: &MessagingService,
+        paused: bool,
+    ) {
         #[cfg(test)]
-        lock(&self.background_paused_calls).push(paused);
+        {
+            let hook = lock(&self.background_pause_apply_hook).clone();
+            if let Some(hook) = hook {
+                hook(paused);
+            }
+            lock(&self.background_pause_applications).push(paused);
+        }
+        service.set_background_paused(paused);
+    }
+
+    /// Must be called under `app_lifecycle` when the lifecycle is the race
+    /// authority, so the desired value and the authorization check share one
+    /// critical section.
+    fn store_messaging_background_paused_locked(&self, paused: bool) -> bool {
+        let previous = self
+            .messaging_background_paused
+            .swap(paused, Ordering::SeqCst);
+        if previous != paused {
+            self.messaging_background_generation
+                .fetch_add(1, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn wake_or_spawn_background_pause_worker(&self) -> bool {
+        let mut sender_guard = lock(&self.messaging_background_worker_sender);
+        if let Some(sender) = sender_guard.as_ref() {
+            if sender.send(()).is_ok() {
+                return true;
+            }
+            *sender_guard = None;
+        }
+        #[cfg(test)]
+        if self.fail_background_worker_spawn.load(Ordering::SeqCst) {
+            return false;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let context = BackgroundPauseWorkerContext {
+            slot: Arc::clone(&self.messaging),
+            desired: Arc::clone(&self.messaging_background_paused),
+            generation: Arc::clone(&self.messaging_background_generation),
+            pause_ops: Arc::clone(&self.messaging_background_pause_ops),
+            #[cfg(test)]
+            applications: Arc::clone(&self.background_pause_applications),
+            #[cfg(test)]
+            apply_hook: Arc::clone(&self.background_pause_apply_hook),
+            #[cfg(test)]
+            applied_generation: Arc::clone(&self.background_pause_worker_applied_generation),
+        };
+        match std::thread::Builder::new()
+            .name("keel-bg-pause".to_owned())
+            .spawn(move || run_background_pause_worker(receiver, context))
+        {
+            Ok(_handle) => {
+                *sender_guard = Some(sender);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn apply_messaging_background_pause_synchronously(&self) {
+        let _ops = lock(&self.messaging_background_pause_ops);
         let service = {
             let slot = lock(&self.messaging);
             slot.as_ref().cloned()
         };
-        if let Some(service) = service {
-            service.set_background_paused(paused);
+        let Some(service) = service else {
+            return;
+        };
+        let paused = self.messaging_background_paused.load(Ordering::SeqCst);
+        self.apply_messaging_background_pause_to_service(&service, paused);
+    }
+
+    fn publish_messaging_background_pause_request(&self, paused: bool, changed: bool) {
+        #[cfg(test)]
+        lock(&self.background_paused_calls).push(paused);
+        #[cfg(not(test))]
+        let _ = paused;
+        let has_worker = lock(&self.messaging_background_worker_sender).is_some();
+        if !changed && !has_worker {
+            return;
+        }
+        if !self.wake_or_spawn_background_pause_worker() {
+            log_warn("background pause worker unavailable; applying pause synchronously");
+            self.apply_messaging_background_pause_synchronously();
         }
     }
 
-    /// Sets the desired background pause and applies it to the cached service
-    /// if one exists. The service call runs after releasing the slot lock.
+    /// Sets the desired background pause and delivers it to the serial worker.
+    /// The kernel call never runs on the caller's lifecycle/UI thread.
     fn set_messaging_background_paused(&self, paused: bool) {
-        let _ops = lock(&self.messaging_background_pause_ops);
-        self.apply_messaging_background_paused(paused);
+        let changed = self.store_messaging_background_paused_locked(paused);
+        self.publish_messaging_background_pause_request(paused, changed);
     }
 
     /// Clears the background pause only when native foreground authorization
-    /// is currently complete. Backgrounding remains winning across a race.
+    /// is currently complete. Backgrounding remains winning across a race
+    /// because the check and desired-state write share `app_lifecycle`.
     fn clear_messaging_background_paused_for_authorized_foreground(&self) {
-        let _ops = lock(&self.messaging_background_pause_ops);
-        let authorized = {
+        let changed = {
             let state = lock(&self.app_lifecycle);
-            state.decisions_in_flight == 0
+            let authorized = state.decisions_in_flight == 0
                 && state.native_observed
                 && state.native_foreground
-                && state.foreground_authorized == Some(state.generation)
+                && state.foreground_authorized == Some(state.generation);
+            if !authorized {
+                return;
+            }
+            self.store_messaging_background_paused_locked(false)
         };
-        if authorized {
-            self.apply_messaging_background_paused(false);
-        }
+        self.publish_messaging_background_pause_request(false, changed);
     }
 
     /// Clears the pause for unlock/new-vault/session-login paths unless the
     /// native lifecycle explicitly reports background.
     fn clear_messaging_background_paused_for_unlock(&self) {
-        let _ops = lock(&self.messaging_background_pause_ops);
-        let explicitly_backgrounded = {
+        let changed = {
             let state = lock(&self.app_lifecycle);
-            state.native_observed && !state.native_foreground
+            let explicitly_backgrounded = state.native_observed && !state.native_foreground;
+            if explicitly_backgrounded {
+                return;
+            }
+            self.store_messaging_background_paused_locked(false)
         };
-        if !explicitly_backgrounded {
-            self.apply_messaging_background_paused(false);
+        self.publish_messaging_background_pause_request(false, changed);
+    }
+
+    /// Adopts a freshly built service without holding the messaging slot lock
+    /// across the kernel pause/checkpoint wait. The new service is asserted to
+    /// the latest desired state before it becomes visible in the cache, and
+    /// rechecked after publication while `pause_ops` still excludes the worker.
+    fn cache_rebuilt_service_with_background_pause(&self, service: &Arc<MessagingService>) {
+        let _ops = lock(&self.messaging_background_pause_ops);
+        let mut applied = false;
+        loop {
+            let desired = self.messaging_background_paused.load(Ordering::SeqCst);
+            if desired == applied {
+                break;
+            }
+            self.apply_messaging_background_pause_to_service(service, desired);
+            applied = desired;
+            if self.messaging_background_paused.load(Ordering::SeqCst) == applied {
+                break;
+            }
+        }
+        self.stop_messaging_ws();
+        {
+            let mut slot = lock(&self.messaging);
+            *slot = Some(Arc::clone(service));
+        }
+        loop {
+            let desired = self.messaging_background_paused.load(Ordering::SeqCst);
+            if desired == applied {
+                break;
+            }
+            self.apply_messaging_background_pause_to_service(service, desired);
+            applied = desired;
+            if self.messaging_background_paused.load(Ordering::SeqCst) == applied {
+                break;
+            }
         }
     }
 
@@ -5362,6 +5593,7 @@ impl CoreInner {
     /// stop the supervisor, drop and close the cached service, then advance
     /// the login boundary so the next build runs the NewLogin path.
     fn retire_messaging_generation(&self) {
+        let _build_ops = lock(&self.messaging_build_ops);
         self.stop_messaging_ws();
         if let Some(old) = lock(&self.messaging).take() {
             old.db().close();
@@ -6058,6 +6290,7 @@ impl CoreInner {
         // Close the gate first: no new request may start, and the kernel
         // discards anything that was already in flight.
         session.network_gate().disable();
+        let build_ops_guard = lock(&self.messaging_build_ops);
         self.stop_messaging_ws();
         if let Some(service) = lock(&self.messaging).as_ref() {
             service.erase_credentials();
@@ -6093,6 +6326,7 @@ impl CoreInner {
             _ => true,
         };
         *lock(&self.messaging) = None;
+        drop(build_ops_guard);
         // The erased account must never reuse a cached generation: the next
         // build is a NewLogin boundary that also retires any stale slot.
         self.login_boundary_gen.fetch_add(1, Ordering::SeqCst);
@@ -8072,7 +8306,7 @@ impl CoreInner {
         // `on_backgrounded` keeps the first `background_at_ms` and
         // `login_boundary_gen` is untouched. Subscribers are idempotent for a
         // repeated background.
-        {
+        let changed = {
             let mut state = lock(&self.app_lifecycle);
             state.native_observed = true;
             state.native_foreground = false;
@@ -8080,9 +8314,11 @@ impl CoreInner {
             state.pending_native_authorization = None;
             state.generation = state.generation.wrapping_add(1);
             state.last_emitted_active = Some(false);
+            let changed = self.store_messaging_background_paused_locked(true);
             self.events.emit_app_background();
-        }
-        self.set_messaging_background_paused(true);
+            changed
+        };
+        self.publish_messaging_background_pause_request(true, changed);
         self.reset_notifications_ready();
         match self.sample_clock() {
             Some(now) => self.on_backgrounded(now),
@@ -22501,6 +22737,349 @@ mod tests {
         assert_eq!(
             inner.platform.clear_delivered_notifications_attempts(),
             0
+        );
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct BackgroundPauseHookState {
+        block_first: bool,
+        first_value: Option<bool>,
+        entered: bool,
+        released: bool,
+        calls: Vec<bool>,
+    }
+
+    struct BackgroundPauseHookControl {
+        state: Mutex<BackgroundPauseHookState>,
+        wake: Condvar,
+    }
+
+    impl BackgroundPauseHookControl {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(BackgroundPauseHookState {
+                    block_first: true,
+                    first_value: None,
+                    entered: false,
+                    released: false,
+                    calls: Vec::new(),
+                }),
+                wake: Condvar::new(),
+            }
+        }
+
+        fn install(inner: &CoreInner) -> Arc<Self> {
+            let control = Arc::new(Self::new());
+            let hook_control = Arc::clone(&control);
+            *lock(&inner.background_pause_apply_hook) = Some(Arc::new(move |paused| {
+                let mut state = lock(&hook_control.state);
+                state.calls.push(paused);
+                if state.block_first {
+                    state.block_first = false;
+                    state.first_value = Some(paused);
+                    state.entered = true;
+                    hook_control.wake.notify_all();
+                    while !state.released {
+                        state = match hook_control.wake.wait(state) {
+                            Ok(guard) => guard,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                    }
+                }
+            }));
+            control
+        }
+
+        fn wait_entered(&self) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut state = lock(&self.state);
+            loop {
+                if state.entered {
+                    return true;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, timeout) = match self.wake.wait_timeout(state, deadline - now) {
+                    Ok(result) => result,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                state = next;
+                if timeout.timed_out() && !state.entered {
+                    return false;
+                }
+            }
+        }
+
+        fn release(&self) {
+            let mut state = lock(&self.state);
+            state.released = true;
+            self.wake.notify_all();
+        }
+
+        fn first_value(&self) -> Option<bool> {
+            lock(&self.state).first_value
+        }
+
+        fn calls(&self) -> Vec<bool> {
+            lock(&self.state).calls.clone()
+        }
+    }
+
+    fn wait_background_pause_worker_converged(inner: &CoreInner, expected: bool) -> bool {
+        nl2_wait_until(Duration::from_secs(3), || {
+            let desired_generation = inner.messaging_background_generation.load(Ordering::SeqCst);
+            let applied_generation = inner
+                .background_pause_worker_applied_generation
+                .load(Ordering::SeqCst);
+            if applied_generation < desired_generation
+                || inner.messaging_background_paused.load(Ordering::SeqCst) != expected
+            {
+                return false;
+            }
+            let applications = lock(&inner.background_pause_applications);
+            applications.last().copied() == Some(expected)
+        })
+    }
+
+    #[test]
+    fn background_gate_worker_latest_true_then_false_wins() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-worker-true-false");
+        let inner = Arc::new(inner);
+        lock(&inner.background_paused_calls).clear();
+        lock(&inner.background_pause_applications).clear();
+        let control = BackgroundPauseHookControl::install(&inner);
+
+        inner.set_messaging_background_paused(true);
+        assert!(control.wait_entered(), "worker blocks in first pause apply");
+        assert_eq!(control.first_value(), Some(true));
+        assert!(
+            lock(&inner.background_pause_applications).is_empty(),
+            "worker is blocked before recording the first apply"
+        );
+
+        inner.set_messaging_background_paused(false);
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        control.release();
+        assert!(
+            wait_background_pause_worker_converged(&inner, false),
+            "worker converges to the latest unpaused request"
+        );
+        {
+            let applications = lock(&inner.background_pause_applications);
+            assert_eq!(applications.as_slice(), &[true, false]);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            lock(&inner.background_pause_applications).last().copied(),
+            Some(false),
+            "older paused request must not overwrite a newer unpause"
+        );
+        assert_eq!(control.calls(), vec![true, false]);
+        *lock(&inner.background_pause_apply_hook) = None;
+        clear_messaging_slot(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_worker_latest_false_then_true_wins() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-worker-false-true");
+        let inner = Arc::new(inner);
+        inner.set_messaging_background_paused(true);
+        assert!(
+            wait_background_pause_worker_converged(&inner, true),
+            "initial pause reaches the worker"
+        );
+        lock(&inner.background_paused_calls).clear();
+        lock(&inner.background_pause_applications).clear();
+        let control = BackgroundPauseHookControl::install(&inner);
+
+        inner.set_messaging_background_paused(false);
+        assert!(control.wait_entered(), "worker blocks in first unpause apply");
+        assert_eq!(control.first_value(), Some(false));
+        assert!(
+            lock(&inner.background_pause_applications).is_empty(),
+            "worker is blocked before recording the first apply"
+        );
+
+        inner.set_messaging_background_paused(true);
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        control.release();
+        assert!(
+            wait_background_pause_worker_converged(&inner, true),
+            "worker converges to the latest paused request"
+        );
+        {
+            let applications = lock(&inner.background_pause_applications);
+            assert_eq!(applications.as_slice(), &[false, true]);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            lock(&inner.background_pause_applications).last().copied(),
+            Some(true),
+            "older unpause request must not overwrite a newer pause"
+        );
+        assert_eq!(control.calls(), vec![false, true]);
+        *lock(&inner.background_pause_apply_hook) = None;
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_worker_spawn_failure_applies_synchronously_fail_closed() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-worker-spawn-fail");
+        let inner = Arc::new(inner);
+        lock(&inner.background_paused_calls).clear();
+        lock(&inner.background_pause_applications).clear();
+        inner
+            .fail_background_worker_spawn
+            .store(true, Ordering::SeqCst);
+
+        inner.set_messaging_background_paused(true);
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert!(
+            lock(&inner.messaging_background_worker_sender).is_none(),
+            "failed worker spawn must not retain a sender"
+        );
+        assert_eq!(
+            lock(&inner.background_pause_applications).as_slice(),
+            &[true],
+            "spawn failure applies the pause synchronously fail-closed"
+        );
+        assert_eq!(
+            inner
+                .background_pause_worker_applied_generation
+                .load(Ordering::SeqCst),
+            0,
+            "synchronous fallback does not pretend the worker applied it"
+        );
+
+        inner.set_messaging_background_paused(false);
+        assert!(!inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert!(
+            lock(&inner.messaging_background_worker_sender).is_none(),
+        );
+        assert_eq!(
+            lock(&inner.background_pause_applications).as_slice(),
+            &[true, false],
+            "spawn failure applies the unpause synchronously as well"
+        );
+
+        inner.set_messaging_background_paused(true);
+        inner.set_messaging_background_paused(true);
+        assert_eq!(
+            lock(&inner.background_pause_applications).as_slice(),
+            &[true, false, true],
+            "unchanged repeated requests do not repeat kernel transitions"
+        );
+        assert_eq!(
+            lock(&inner.background_paused_calls).as_slice(),
+            &[true, false, true, true]
+        );
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_open_ready_inherits_without_slot_lock_or_unpaused_window() {
+        let dir = temp_dir("bg-gate-open-ready-slot");
+        let _address = locked_vault_fixture(&dir);
+        let (inner, _clock, _events) = test_core_ports(dir.clone());
+        let inner = Arc::new(inner);
+        inner.on_native_app_lifecycle("background");
+        assert!(inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert!(lock(&inner.messaging_background_worker_sender).is_some());
+        lock(&inner.background_pause_applications).clear();
+        let control = BackgroundPauseHookControl::install(&inner);
+
+        let unlock_inner = Arc::clone(&inner);
+        let handle = std::thread::spawn(move || unlock_inner.unlock(PASSWORD));
+        assert!(
+            control.wait_entered(),
+            "builder blocks while adopting the inherited pause"
+        );
+        assert_eq!(control.first_value(), Some(true));
+        assert!(
+            nl2_wait_until(Duration::from_secs(2), || inner.messaging
+                .try_lock()
+                .is_ok()),
+            "builder must not hold the messaging slot lock while pausing"
+        );
+        assert!(
+            lock(&inner.messaging).is_none(),
+            "fresh service is not published before its inherited pause applies"
+        );
+        assert!(
+            lock(&inner.background_pause_applications).is_empty(),
+            "blocked builder has not completed the pause apply yet"
+        );
+
+        control.release();
+        let status = handle.join().expect("unlock thread").expect("unlock");
+        assert_eq!(status.state, VaultState::Unlocked);
+        assert_eq!(
+            lock(&inner.service_build_background_paused).last(),
+            Some(&true),
+            "first build recorded the background desired state"
+        );
+        assert_eq!(
+            lock(&inner.background_pause_applications).last(),
+            Some(&true),
+            "fresh service was paused before publication"
+        );
+        assert!(
+            lock(&inner.messaging).is_some(),
+            "service is cached after the inherited pause applied"
+        );
+        assert!(
+            inner.messaging_background_paused.load(Ordering::SeqCst),
+            "background desired state stays paused after first build"
+        );
+        *lock(&inner.background_pause_apply_hook) = None;
+        nl2_shutdown(&inner);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_gate_destroy_background_then_resume_recovers_via_worker() {
+        let (dir, inner, _clock, _events) = imported_core("bg-gate-destroy-resume");
+        let inner = Arc::new(inner);
+        lock(&inner.background_paused_calls).clear();
+        lock(&inner.background_pause_applications).clear();
+
+        inner.on_native_app_lifecycle("background");
+        assert!(
+            wait_background_pause_worker_converged(&inner, true),
+            "background from detach pauses the cached service via worker"
+        );
+        assert_eq!(
+            lock(&inner.background_pause_applications).last().copied(),
+            Some(true)
+        );
+
+        inner.on_native_app_lifecycle("resume");
+        assert!(
+            nl2_wait_until(Duration::from_secs(3), || {
+                let state = lock(&inner.app_lifecycle);
+                state.decisions_in_flight == 0
+                    && state.foreground_authorized == Some(state.generation)
+                    && !inner.messaging_background_paused.load(Ordering::SeqCst)
+            }),
+            "resume authorization clears the desired pause"
+        );
+        assert!(
+            wait_background_pause_worker_converged(&inner, false),
+            "resume clears the cached service pause via worker"
+        );
+        assert_eq!(
+            lock(&inner.background_pause_applications).last().copied(),
+            Some(false)
+        );
+        assert_eq!(
+            lock(&inner.background_paused_calls).last().copied(),
+            Some(false)
         );
         nl2_shutdown(&inner);
         let _ = std::fs::remove_dir_all(&dir);
