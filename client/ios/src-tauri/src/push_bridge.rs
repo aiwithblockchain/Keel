@@ -401,6 +401,20 @@ impl WakeState {
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static WAKE_STATE: Mutex<WakeState> = Mutex::new(WakeState::new());
 
+// Wake callbacks (UNUserNotificationCenter delegate in PushBridge.mm) and
+// APNs token callbacks arrive on the main queue; the cached-permission
+// callback runs on UNUserNotificationCenter completion handlers, which are
+// not guaranteed to be on the main queue. `set_*_hook` registers during shell
+// setup. The hook slot (Mutex) and its pending replay flag (AtomicBool) are
+// deliberately separate, so route (clone hook, then call/store pending) and
+// register (replace hook, then replay pending) are not one atomic step: a
+// callback racing registration may see the old/None hook or leave `pending`
+// set after the replay check. No event is lost, but a token/permission/wake
+// notification can wait until a later `set_*_hook` replay (a route with a
+// hook present calls the hook without clearing `pending`). Follow-up
+// hardening: guard each hook and its pending flag under one mutex (or route
+// and replay while holding the slot lock) so a callback cannot miss a hook
+// installed concurrently.
 static TOKEN_HOOK: Mutex<Option<TokenHook>> = Mutex::new(None);
 static PENDING_TOKEN_REFRESH: AtomicBool = AtomicBool::new(false);
 static PERMISSION_HOOK: Mutex<Option<PermissionHook>> = Mutex::new(None);
@@ -952,6 +966,15 @@ pub(crate) fn retry_app_badge_on_foreground(dir: Option<&Path>) {
     }
 }
 
+// Called synchronously from the kernel session event sink, which must stay
+// lock-free with respect to messaging/DB locks. The epoch bump, tombstone
+// write and pending-flag write therefore run without APP_BADGE_OPS_LOCK and
+// are not atomic with the lock_app_badge_ops() paths (e.g. a foreground reset
+// or note-new-session can interleave between them); the spawned worker
+// re-checks the epoch under the lock and cancels stale work, and the pending
+// flag is written fail-closed before it starts. Follow-up hardening:
+// serialize the synchronous portion through a dedicated queue/actor so epoch,
+// tombstone and flag are published as one ordered step.
 pub(crate) fn handle_session_invalidated_app_badge(dir: Option<&Path>) {
     let epoch = APP_BADGE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     #[cfg(test)]

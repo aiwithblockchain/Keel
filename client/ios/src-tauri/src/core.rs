@@ -1106,6 +1106,22 @@ struct CoreInner {
     /// Serializes background teardown against foreground completion so the WS
     /// start and the background stop cannot invert.
     lifecycle_gate: Mutex<()>,
+    /// Latest lifecycle background-pause request for the messaging service.
+    /// This desired state is updated atomically on the lifecycle thread; only
+    /// the background pause worker applies it to the service (waiting for
+    /// active DB work and the WAL checkpoint), never the UI/lifecycle lock.
+    messaging_background_paused: AtomicBool,
+    /// Monotonic counter bumped with every desired pause-state change.
+    messaging_pause_generation: AtomicU64,
+    /// Highest generation the background pause worker has applied (or
+    /// observed with no cached service).
+    messaging_pause_applied_generation: AtomicU64,
+    /// Ensures at most one background pause worker thread runs at a time.
+    messaging_pause_worker_active: AtomicBool,
+    /// Condvar pair waking resume paths/tests waiting for the worker; the
+    /// applied generation itself stays atomic.
+    messaging_pause_progress: Mutex<()>,
+    messaging_pause_wake: Condvar,
     /// Test-only override for [`soft_lock_gate`](Self::soft_lock_gate); the
     /// production gate stays closed until biometric enrollment (B1) lands.
     #[cfg(test)]
@@ -1119,6 +1135,15 @@ struct CoreInner {
     /// Test-only trace of every `set_messaging_background_paused` call.
     #[cfg(test)]
     background_paused_calls: Mutex<Vec<bool>>,
+    /// Test-only injection: fail the next pause-worker thread spawn so the
+    /// synchronous fail-closed fallback can be exercised deterministically.
+    #[cfg(test)]
+    fail_next_messaging_pause_worker_spawn: AtomicBool,
+    /// Test-only hook run after the foreground resume retrieves/builds the
+    /// messaging service and before it re-acquires `lifecycle_gate` to start
+    /// the supervisor; lets tests simulate a background takeover mid-resume.
+    #[cfg(test)]
+    foreground_resume_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test-only ports overriding the production HTTP/token/WS construction.
     #[cfg(test)]
     test_messaging_ports: Mutex<Option<TestMessagingPorts>>,
@@ -1292,6 +1317,12 @@ impl CoreState {
             app_active: AtomicBool::new(false),
             lifecycle_epoch: AtomicU64::new(0),
             lifecycle_gate: Mutex::new(()),
+            messaging_background_paused: AtomicBool::new(false),
+            messaging_pause_generation: AtomicU64::new(0),
+            messaging_pause_applied_generation: AtomicU64::new(0),
+            messaging_pause_worker_active: AtomicBool::new(false),
+            messaging_pause_progress: Mutex::new(()),
+            messaging_pause_wake: Condvar::new(),
             #[cfg(test)]
             soft_lock_gate_override: AtomicBool::new(false),
             #[cfg(test)]
@@ -1300,6 +1331,10 @@ impl CoreState {
             cover_actions: Mutex::new(Vec::new()),
             #[cfg(test)]
             background_paused_calls: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            fail_next_messaging_pause_worker_spawn: AtomicBool::new(false),
+            #[cfg(test)]
+            foreground_resume_hook: Mutex::new(None),
             #[cfg(test)]
             test_messaging_ports: Mutex::new(None),
             #[cfg(test)]
@@ -4605,7 +4640,7 @@ impl CoreInner {
     /// Marks the authoritative state background BEFORE emitting the signal so
     /// a subscription query racing the event still observes fail-closed
     /// background, then runs the lifecycle bridge or fail-closed lock.
-    fn handle_native_will_resign_active_with<F>(&self, emit_background: F)
+    fn handle_native_will_resign_active_with<F>(self: &Arc<Self>, emit_background: F)
     where
         F: FnOnce(),
     {
@@ -4688,7 +4723,7 @@ impl CoreInner {
     /// Bumps the lifecycle epoch and stops messaging under the same gate the
     /// foreground completion uses, so a background event landing while a
     /// foreground task is in flight always wins and leaves the WS stopped.
-    fn begin_background_transition(&self) {
+    fn begin_background_transition(self: &Arc<Self>) {
         let _gate = lock(&self.lifecycle_gate);
         self.lifecycle_epoch.fetch_add(1, Ordering::SeqCst);
         // iOS suspends sockets while backgrounded; stop the supervisor now so
@@ -4699,7 +4734,7 @@ impl CoreInner {
         self.stop_messaging_ws();
     }
 
-    fn on_backgrounded_lifecycle(&self, monotonic_ms: u64) {
+    fn on_backgrounded_lifecycle(self: &Arc<Self>, monotonic_ms: u64) {
         self.begin_background_transition();
         // Backgrounding is a stop we asked for, not a camera failure, so the
         // camera stops silently: `start_failed` means the session could not
@@ -4788,29 +4823,47 @@ impl CoreInner {
             }
         }
         let mut foreground_applied = false;
+        let mut resume_epoch = None;
+        // Clone the cached service BEFORE taking `lifecycle_gate`: a lazy
+        // service build may hold the messaging slot, and the main-thread
+        // background transition must never wait on the gate while we block
+        // on that slot. A service installed during the wait starts with fresh
+        // connections, so skipping the reset for it is correct.
+        let cached_service = if decision_ok {
+            self.try_cached_messaging_service()
+        } else {
+            None
+        };
         if decision_ok {
             let _gate = lock(&self.lifecycle_gate);
             if self.lifecycle_epoch.load(Ordering::SeqCst) == epoch {
                 self.set_messaging_background_paused(false);
-                self.reset_cached_messaging_connections();
-                after_decision();
-                if !self.session_invalidation_active() && action.resume_messaging {
-                    // A hard lock already stopped the supervisor and closed the
-                    // gate; only an unlocked vault reconnects.
-                    self.resume_messaging_if_unlocked();
-                    // If a supervisor survived in its reconnect backoff, cut
-                    // the wait short now that the app is in front again.
-                    self.wake_messaging_ws();
+                if let Some(service) = cached_service.as_ref() {
+                    service.transport().reset_connections();
                 }
+                after_decision();
                 foreground_applied = true;
+                if action.resume_messaging {
+                    // The service build/reconnect runs after the gate is
+                    // released: a lazy SQLite/service build must never block
+                    // the main-thread background transition waiting on
+                    // `lifecycle_gate`.
+                    resume_epoch = Some(epoch);
+                }
             } else {
                 crate::log::log_line(
                     "keel-ios: foreground completion superseded by background",
                 );
             }
         }
+        if let Some(epoch) = resume_epoch {
+            self.resume_messaging_after_foreground(epoch);
+        }
         self.settle_foreground_hold(hold_id, decision_ok);
-        if decision_ok && foreground_applied {
+        if decision_ok
+            && foreground_applied
+            && self.lifecycle_epoch.load(Ordering::SeqCst) == epoch
+        {
             if self.session_invalidation_active() {
                 if self.invalidation.cleanup_pending.load(Ordering::SeqCst)
                     && !self.retry_pending_invalidation_cleanup()
@@ -5327,6 +5380,12 @@ impl CoreInner {
                 return Err(error);
             }
         };
+        if self
+            .messaging_background_paused
+            .load(Ordering::SeqCst)
+        {
+            service.set_background_paused(true);
+        }
         // A rebuilt service supersedes the previous generation's supervisor.
         self.stop_messaging_ws();
         *slot = Some(Arc::clone(&service));
@@ -5396,7 +5455,19 @@ impl CoreInner {
     /// failures, so it stays idle until login or unlock restores one.
     fn start_messaging_ws(self: &Arc<Self>, service: Arc<MessagingService>) {
         let logged_in = matches!(service.session_status(), Ok(status) if status.logged_in);
-        if !logged_in {
+        self.start_messaging_ws_with_login(service, logged_in);
+    }
+
+    /// Supervisor start with `session_status()` already resolved by the
+    /// caller, so a lifecycle gate section never reads the token store. The
+    /// background-pause state is re-checked so no path can start a supervisor
+    /// while the app is paused in the background.
+    fn start_messaging_ws_with_login(
+        self: &Arc<Self>,
+        service: Arc<MessagingService>,
+        logged_in: bool,
+    ) {
+        if !logged_in || self.messaging_background_paused.load(Ordering::SeqCst) {
             return;
         }
         let mut slot = lock(&self.ws);
@@ -5441,6 +5512,13 @@ impl CoreInner {
     /// Guarded so a lock, closed network gate or terminal invalidation never
     /// wakes a dead session.
     fn wake_messaging_ws(&self) {
+        let cached_service = self.try_cached_messaging_service();
+        self.wake_messaging_ws_with_service(cached_service.as_ref());
+    }
+
+    /// Wakes a backed-off supervisor using a service clone obtained outside
+    /// `lifecycle_gate`; never takes the messaging slot lock inside the gate.
+    fn wake_messaging_ws_with_service(&self, cached_service: Option<&Arc<MessagingService>>) {
         if self.session_invalidation_active() || !self.is_unlocked() {
             return;
         }
@@ -5450,7 +5528,9 @@ impl CoreInner {
         if !session.network_enabled() {
             return;
         }
-        self.reset_cached_messaging_connections();
+        if let Some(service) = cached_service {
+            service.transport().reset_connections();
+        }
         if let Some(ws) = lock(&self.ws).as_ref() {
             ws.wake.send_modify(|value| *value = value.wrapping_add(1));
         }
@@ -5476,15 +5556,160 @@ impl CoreInner {
         }
     }
 
-    fn set_messaging_background_paused(&self, paused: bool) {
+    /// Records the desired background-pause state atomically and kicks the
+    /// background worker. The lifecycle/UI thread never applies the pause
+    /// itself: `MessagingService::set_background_paused(true)` waits for
+    /// active DB work and runs a WAL checkpoint, which must stay off the UI
+    /// and `lifecycle_gate` threads.
+    fn set_messaging_background_paused(self: &Arc<Self>, paused: bool) {
         #[cfg(test)]
         lock(&self.background_paused_calls).push(paused);
-        let service = {
-            let slot = lock(&self.messaging);
-            slot.as_ref().cloned()
-        };
-        if let Some(service) = service {
-            service.set_background_paused(paused);
+        self.messaging_background_paused
+            .store(paused, Ordering::SeqCst);
+        self.messaging_pause_generation.fetch_add(1, Ordering::SeqCst);
+        self.kick_messaging_pause_worker();
+    }
+
+    /// Starts the single background pause worker unless one is already
+    /// running. A running worker re-reads the latest generation/desired state
+    /// after each apply, so a kick that lands mid-apply is never lost.
+    fn kick_messaging_pause_worker(self: &Arc<Self>) {
+        if self
+            .messaging_pause_worker_active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        if let Err(error) = self.spawn_messaging_pause_worker_thread() {
+            // Thread creation failure is an exceptional path (for example
+            // process resource exhaustion). Fail closed by draining the pause
+            // state synchronously on this caller: background pause must still
+            // reach the cached DB/expiry worker (SIGBUS protection), and
+            // resume waiters must observe the applied generation. The active
+            // flag stays set so concurrent kicks collapse into this loop.
+            log_warn(&format!(
+                "messaging pause worker spawn failed ({error}); applying synchronously"
+            ));
+            self.drain_messaging_pause_worker();
+        }
+    }
+
+    fn spawn_messaging_pause_worker_thread(self: &Arc<Self>) -> std::io::Result<std::thread::JoinHandle<()>> {
+        #[cfg(test)]
+        if self
+            .fail_next_messaging_pause_worker_spawn
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "injected messaging pause worker spawn failure",
+            ));
+        }
+        let inner = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("keel-msg-pause".into())
+            .spawn(move || inner.drain_messaging_pause_worker())
+    }
+
+    /// Serializes pause/resume application off the lifecycle thread. Each
+    /// iteration snapshots the latest desired state, applies it to the cached
+    /// service (if any) and only then publishes progress; if a newer
+    /// generation arrived while blocked/applying it loops and applies the
+    /// latest value, so an older `true` can never overwrite a newer `false`.
+    /// Runs on the pause worker thread, or synchronously on the caller only
+    /// when thread creation failed.
+    fn drain_messaging_pause_worker(&self) {
+        loop {
+            let target_generation = self.messaging_pause_generation.load(Ordering::SeqCst);
+            let desired_paused = self.messaging_background_paused.load(Ordering::SeqCst);
+            let service = {
+                let slot = lock(&self.messaging);
+                slot.as_ref().cloned()
+            };
+            if let Some(service) = service {
+                service.set_background_paused(desired_paused);
+            }
+            {
+                let _progress = lock(&self.messaging_pause_progress);
+                self.messaging_pause_applied_generation
+                    .fetch_max(target_generation, Ordering::SeqCst);
+                self.messaging_pause_wake.notify_all();
+            }
+            if self.messaging_pause_generation.load(Ordering::SeqCst) != target_generation {
+                continue;
+            }
+            self.messaging_pause_worker_active
+                .store(false, Ordering::SeqCst);
+            if self.messaging_pause_generation.load(Ordering::SeqCst) == target_generation {
+                self.notify_messaging_pause_waiters();
+                break;
+            }
+            if self
+                .messaging_pause_worker_active
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                // A concurrent kick already started the next worker.
+                self.notify_messaging_pause_waiters();
+                break;
+            }
+        }
+    }
+
+    fn notify_messaging_pause_waiters(&self) {
+        let _progress = lock(&self.messaging_pause_progress);
+        self.messaging_pause_wake.notify_all();
+    }
+
+    /// Waits (off the lifecycle gate) until the background worker has applied
+    /// at least `generation`. Returns false when the worker is not running and
+    /// the generation will not be applied (for example a spawn failure), so
+    /// resume paths fail closed instead of hanging.
+    fn wait_for_messaging_pause_applied(&self, generation: u64) -> bool {
+        let mut progress = lock(&self.messaging_pause_progress);
+        loop {
+            if self
+                .messaging_pause_applied_generation
+                .load(Ordering::SeqCst)
+                >= generation
+            {
+                return true;
+            }
+            if !self.messaging_pause_worker_active.load(Ordering::SeqCst) {
+                return false;
+            }
+            progress = match self.messaging_pause_wake.wait(progress) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+    }
+
+    /// Test/teardown helper: waits for the current generation to be applied
+    /// and the background worker thread to finish holding its `Arc`.
+    #[cfg(test)]
+    fn wait_for_messaging_pause_idle(&self) {
+        let generation = self.messaging_pause_generation.load(Ordering::SeqCst);
+        let _ = self.wait_for_messaging_pause_applied(generation);
+        let mut progress = lock(&self.messaging_pause_progress);
+        while self.messaging_pause_worker_active.load(Ordering::SeqCst) {
+            progress = match self.messaging_pause_wake.wait(progress) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+    }
+
+    /// Non-blocking cached-service lookup for lifecycle paths that must not
+    /// wait on a lazy service build holding the `messaging` slot lock.
+    fn try_cached_messaging_service(&self) -> Option<Arc<MessagingService>> {
+        match self.messaging.try_lock() {
+            Ok(slot) => slot.as_ref().cloned(),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                poisoned.into_inner().as_ref().cloned()
+            }
+            Err(std::sync::TryLockError::WouldBlock) => None,
         }
     }
 
@@ -5492,36 +5717,91 @@ impl CoreInner {
     /// active. iOS may close sockets while suspended, and reusing one makes
     /// the first foreground request hang until its read timeout.
     fn reset_cached_messaging_connections(&self) {
-        let service = {
-            let slot = lock(&self.messaging);
-            slot.as_ref().cloned()
-        };
-        if let Some(service) = service {
+        if let Some(service) = self.try_cached_messaging_service() {
             service.transport().reset_connections();
         }
     }
 
-    /// Foreground reconnection: a hard lock already stopped the supervisor
-    /// and closed the network gate, so only an unlocked vault resumes.
-    fn resume_messaging_if_unlocked(self: &Arc<Self>) {
-        if self.session_invalidation_active() {
+    /// Heavy half of the foreground resume, called after `complete_foreground`
+    /// releases `lifecycle_gate`. Retrieving/building the messaging service
+    /// can open SQLite, so it must stay outside the gate the main-thread
+    /// background transition needs. Before starting the supervisor, the gate
+    /// is re-acquired and the epoch/foreground state are checked again: a
+    /// background transition that landed while the service was built wins and
+    /// leaves the supervisor stopped.
+    /// Shared foreground gate for both resume paths: the vault must still be
+    /// unlocked and valid, the app must be active, the desired messaging state
+    /// must not be background-paused, and the lifecycle epoch observed when
+    /// the resume started must still be current.
+    fn messaging_resume_allowed(&self, epoch: u64) -> bool {
+        !self.session_invalidation_active()
+            && self.is_unlocked()
+            && self.app_active.load(Ordering::SeqCst)
+            && !self.messaging_background_paused.load(Ordering::SeqCst)
+            && self.lifecycle_epoch.load(Ordering::SeqCst) == epoch
+    }
+
+    fn resume_messaging_after_foreground(self: &Arc<Self>, epoch: u64) {
+        if !self.messaging_resume_allowed(epoch) {
+            crate::log::log_line(
+                "keel-ios: foreground messaging resume superseded by background",
+            );
             return;
         }
-        if self.is_unlocked() {
-            self.resume_messaging();
+        let service = self.messaging().ok();
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.foreground_resume_hook).take() {
+            hook();
         }
+        if !self.messaging_resume_allowed(epoch) {
+            crate::log::log_line(
+                "keel-ios: foreground messaging resume superseded by background",
+            );
+            return;
+        }
+        // Wait off `lifecycle_gate` for the queued unpause (or takeover pause)
+        // to reach the cached service before starting the supervisor.
+        let pause_generation = self.messaging_pause_generation.load(Ordering::SeqCst);
+        if !self.wait_for_messaging_pause_applied(pause_generation) {
+            log_warn("messaging pause state not applied; foreground resume skipped");
+            return;
+        }
+        let logged_in = service
+            .as_ref()
+            .map(|service| matches!(service.session_status(), Ok(status) if status.logged_in));
+        let _gate = lock(&self.lifecycle_gate);
+        if !self.messaging_resume_allowed(epoch) {
+            crate::log::log_line(
+                "keel-ios: foreground messaging resume superseded by background",
+            );
+            return;
+        }
+        if let (Some(service), Some(logged_in)) = (service.as_ref(), logged_in) {
+            // A hard lock already stopped the supervisor and closed the gate;
+            // only an unlocked vault reconnects. `start_messaging_ws` itself
+            // requires a logged-in session and is idempotent while a live
+            // supervisor occupies the slot.
+            self.start_messaging_ws_with_login(Arc::clone(service), logged_in);
+        }
+        // If a supervisor survived in its reconnect backoff, cut the wait
+        // short now that the app is in front again. Reuse the service clone
+        // obtained outside `lifecycle_gate` so waking never waits on the
+        // messaging slot lock inside the gate.
+        self.wake_messaging_ws_with_service(service.as_ref());
     }
 
     /// Unlock tail, run in the same blocking task as the unlock itself
     /// (design §5.5): build the ready service first, then open the network gate
-    /// and start the supervisor on that service. A failed build — or a failed
-    /// enable — is logged only; the vault stays unlocked and Home's
+    /// and start the supervisor on that service. The resume is guarded by the
+    /// current lifecycle epoch, authoritative foreground state and desired
+    /// pause state at entry and again under `lifecycle_gate`, so a background
+    /// takeover during a slow build is never overwritten and no network gate
+    /// or supervisor starts while the app is backgrounded. A failed build — or
+    /// a failed enable — is logged only; the vault stays unlocked and Home's
     /// `network_enable` retries later.
     fn resume_after_unlock(self: &Arc<Self>) {
-        if self.session_invalidation_active() {
-            return;
-        }
-        if !self.is_unlocked() {
+        let epoch = self.lifecycle_epoch.load(Ordering::SeqCst);
+        if !self.messaging_resume_allowed(epoch) {
             return;
         }
         let service = match self.messaging() {
@@ -5534,23 +5814,54 @@ impl CoreInner {
                 return;
             }
         };
-        service.set_background_paused(false);
+        if !self.messaging_resume_allowed(epoch) {
+            crate::log::log_line(
+                "keel-ios: unlock messaging resume superseded by background",
+            );
+            return;
+        }
+        let pause_generation = self.messaging_pause_generation.load(Ordering::SeqCst);
+        if !self.wait_for_messaging_pause_applied(pause_generation) {
+            log_warn("messaging pause state not applied; unlock resume skipped");
+            return;
+        }
+        let logged_in = matches!(service.session_status(), Ok(status) if status.logged_in);
+        let _gate = lock(&self.lifecycle_gate);
+        if !self.messaging_resume_allowed(epoch) {
+            crate::log::log_line(
+                "keel-ios: unlock messaging resume superseded by background",
+            );
+            return;
+        }
         if let Ok(session) = self.session() {
             if session.network_enable().is_err() {
                 log_warn("network gate enable failed after unlock; supervisor stays down");
                 return;
             }
         }
+        self.start_messaging_ws_with_login(Arc::clone(&service), logged_in);
+        drop(_gate);
+        if !self.messaging_resume_allowed(epoch) {
+            return;
+        }
         let push_service = Arc::clone(&service);
         let push_lock = Arc::clone(&self.push_lock);
         let inner = Arc::clone(self);
         let badge_dir = self.app_badge_state_dir();
+        if !self.messaging_resume_allowed(epoch) {
+            return;
+        }
         let _ = crate::push_bridge::resume_app_badge_display_if_pending(badge_dir.as_deref());
         let _ = crate::push_bridge::arm_app_badge_calibration(badge_dir.as_deref());
-        self.start_messaging_ws(service);
         self.maybe_clear_delivered_notifications();
         tauri::async_runtime::spawn(async move {
+            if !inner.messaging_resume_allowed(epoch) {
+                return;
+            }
             let _push_guard = push_lock.lock().await;
+            if !inner.messaging_resume_allowed(epoch) {
+                return;
+            }
             inner.settle_late_push_enable();
             push_service.sync_push_registration().await;
         });
@@ -7777,10 +8088,18 @@ mod tests {
             app_active: AtomicBool::new(false),
             lifecycle_epoch: AtomicU64::new(0),
             lifecycle_gate: Mutex::new(()),
+            messaging_background_paused: AtomicBool::new(false),
+            messaging_pause_generation: AtomicU64::new(0),
+            messaging_pause_applied_generation: AtomicU64::new(0),
+            messaging_pause_worker_active: AtomicBool::new(false),
+            messaging_pause_progress: Mutex::new(()),
+            messaging_pause_wake: Condvar::new(),
             soft_lock_gate_override: AtomicBool::new(false),
             lock_failure_override: AtomicBool::new(false),
             cover_actions: Mutex::new(Vec::new()),
             background_paused_calls: Mutex::new(Vec::new()),
+            fail_next_messaging_pause_worker_spawn: AtomicBool::new(false),
+            foreground_resume_hook: Mutex::new(None),
             test_messaging_ports: Mutex::new(None),
             open_ready_calls: Mutex::new(Vec::new()),
             after_ready_before_cas: Mutex::new(None),
@@ -8631,6 +8950,7 @@ mod tests {
             !state.inner.session().expect("session").network_enabled(),
             "a lock closes the network gate"
         );
+        state.inner.set_app_active(true);
 
         state.unlock(PASSWORD.to_owned()).await.expect("unlock");
 
@@ -8660,6 +8980,7 @@ mod tests {
             })
             .expect("import");
         let _ = mock_relations_service(&state.inner).await;
+        state.inner.set_app_active(true);
 
         state.inner.resume_after_unlock();
 
@@ -8686,6 +9007,7 @@ mod tests {
             })
             .expect("import");
         let _ = mock_relations_service(&state.inner).await;
+        state.inner.set_app_active(true);
 
         state.inner.resume_after_unlock();
         let first = lock(&state.inner.ws)
@@ -11481,6 +11803,676 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn background_takeover_during_foreground_resume_does_not_start_the_supervisor() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("foreground-resume-race");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        state.inner.begin_background_transition();
+        state.inner.set_app_active(false);
+        assert!(
+            lock(&state.inner.ws).is_none(),
+            "background must stop the login supervisor before foreground resumes"
+        );
+        let epoch = state.inner.lifecycle_epoch.load(Ordering::SeqCst);
+
+        // The background transition lands after the service is ready but
+        // before the foreground resume re-checks the epoch and starts the
+        // supervisor.
+        let inner_for_hook = Arc::clone(&state.inner);
+        *lock(&state.inner.foreground_resume_hook) = Some(Box::new(move || {
+            inner_for_hook.begin_background_transition();
+            inner_for_hook.set_app_active(false);
+        }));
+        let inner_for_decision = Arc::clone(&state.inner);
+        state.inner.complete_foreground(
+            epoch,
+            ForegroundAction {
+                lock_elapsed: None,
+                resume_messaging: true,
+            },
+            None,
+            None,
+            move || {
+                inner_for_decision.set_app_active(true);
+            },
+        );
+
+        assert!(
+            lock(&state.inner.ws).is_none(),
+            "a background takeover mid-resume must leave the supervisor stopped"
+        );
+        assert!(!state.inner.app_active.load(Ordering::SeqCst));
+        assert_eq!(
+            state.inner.lifecycle_epoch.load(Ordering::SeqCst),
+            epoch + 1,
+            "the takeover bumped the lifecycle epoch once"
+        );
+        assert_eq!(
+            lock(&state.inner.background_paused_calls).last(),
+            Some(&true),
+            "the background takeover must re-pause messaging"
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn normal_foreground_resume_starts_one_supervisor_and_does_not_duplicate() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("foreground-resume-normal");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        state.inner.begin_background_transition();
+        state.inner.set_app_active(false);
+        assert!(lock(&state.inner.ws).is_none());
+        let epoch = state.inner.lifecycle_epoch.load(Ordering::SeqCst);
+
+        let inner_for_decision = Arc::clone(&state.inner);
+        state.inner.complete_foreground(
+            epoch,
+            ForegroundAction {
+                lock_elapsed: None,
+                resume_messaging: true,
+            },
+            None,
+            None,
+            move || {
+                inner_for_decision.set_app_active(true);
+            },
+        );
+        assert_eq!(state.inner.app_state_name(), "active");
+        let first = lock(&state.inner.ws)
+            .as_ref()
+            .map(|ws| ws.shutdown.subscribe())
+            .expect("a normal foreground must resume the WS supervisor");
+        assert!(!*first.borrow(), "the resumed supervisor must stay live");
+
+        let inner_for_second = Arc::clone(&state.inner);
+        state.inner.complete_foreground(
+            epoch,
+            ForegroundAction {
+                lock_elapsed: None,
+                resume_messaging: true,
+            },
+            None,
+            None,
+            move || {
+                inner_for_second.set_app_active(true);
+            },
+        );
+        let second = lock(&state.inner.ws)
+            .as_ref()
+            .map(|ws| ws.shutdown.subscribe())
+            .expect("the supervisor must stay in the slot");
+        assert!(
+            first.same_channel(&second),
+            "a repeated foreground completion must not stack another supervisor"
+        );
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn background_transition_does_not_wait_for_a_lazy_service_build() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, state) = imported_shell_state("slow-service-build-bg-pause");
+        let baseline = Arc::strong_count(&state.inner);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *lock(&state.inner.after_ready_before_cas) = Some(Box::new(move || {
+            entered_tx.send(()).unwrap();
+            release_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("test releases the service build");
+        }));
+
+        let builder_inner = Arc::clone(&state.inner);
+        let builder = std::thread::spawn(move || builder_inner.messaging());
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("lazy service build reached open_ready hook");
+
+        // The build holds the messaging slot lock at its open_ready hook; a
+        // main-thread background transition must still return promptly.
+        let (bg_done_tx, bg_done_rx) = std::sync::mpsc::channel();
+        let bg_inner = Arc::clone(&state.inner);
+        let bg_thread = std::thread::spawn(move || {
+            bg_inner.begin_background_transition();
+            let _ = bg_done_tx.send(());
+        });
+        let bg_returned = bg_done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .is_ok();
+
+        release_tx.send(()).unwrap();
+        let service = builder
+            .join()
+            .expect("builder thread")
+            .expect("lazy service build succeeds");
+        bg_thread.join().expect("background thread");
+        assert!(
+            bg_returned,
+            "background transition must not wait on a lazy service build"
+        );
+        assert_eq!(state.inner.lifecycle_epoch.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            lock(&state.inner.background_paused_calls).last(),
+            Some(&true),
+            "background transition recorded the pause request"
+        );
+        assert!(
+            lock(&state.inner.ws).is_none(),
+            "no supervisor may start while the background pause is active"
+        );
+        assert!(
+            matches!(
+                service.db().with_connection(|_| Ok(())),
+                Err(keel_session::messaging::db::DbError::Paused)
+            ),
+            "a service built while background pause is set must be paused at installation"
+        );
+
+        // The off-thread retry (spawned because the slot was busy) must also
+        // finish before teardown so no helper thread touches the temp dir.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&state.inner) > baseline
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            Arc::strong_count(&state.inner),
+            baseline,
+            "the background pause retry thread must finish"
+        );
+
+        let epoch = state.inner.lifecycle_epoch.load(Ordering::SeqCst);
+        let inner_for_decision = Arc::clone(&state.inner);
+        state.inner.set_app_active(false);
+        state.inner.complete_foreground(
+            epoch,
+            ForegroundAction {
+                lock_elapsed: None,
+                resume_messaging: true,
+            },
+            None,
+            None,
+            move || {
+                inner_for_decision.set_app_active(true);
+            },
+        );
+        assert!(
+            service.db().with_connection(|_| Ok(())).is_ok(),
+            "the next foreground must unpause the newly installed service"
+        );
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[test]
+    fn foreground_completion_does_not_hold_the_gate_on_a_lazy_service_build() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.blocking_lock();
+        let (dir, state) = imported_shell_state("foreground-lazy-build-gate");
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *lock(&state.inner.after_ready_before_cas) = Some(Box::new(move || {
+            entered_tx.send(()).unwrap();
+            release_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("test releases the lazy service build");
+        }));
+
+        let builder_inner = Arc::clone(&state.inner);
+        let builder = std::thread::spawn(move || builder_inner.messaging());
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("lazy build reached open_ready hook");
+
+        // complete_foreground must finish its gate section (including the
+        // pooled-connection reset) without waiting on the messaging slot held
+        // by the lazy build; its later service fetch blocks outside the gate.
+        let epoch = state.inner.lifecycle_epoch.load(Ordering::SeqCst);
+        let (decision_tx, decision_rx) = std::sync::mpsc::channel();
+        let fg_inner = Arc::clone(&state.inner);
+        let active_inner = Arc::clone(&state.inner);
+        let foreground = std::thread::spawn(move || {
+            foreground_decision(epoch, fg_inner, active_inner, decision_tx);
+        });
+        let decision_observed = decision_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+
+        // The main-thread background transition must also return promptly
+        // while the lazy build still holds the messaging slot.
+        let (bg_done_tx, bg_done_rx) = std::sync::mpsc::channel();
+        let bg_inner = Arc::clone(&state.inner);
+        let background = std::thread::spawn(move || {
+            bg_inner.begin_background_transition();
+            bg_inner.set_app_active(false);
+            let _ = bg_done_tx.send(());
+        });
+        let bg_returned = bg_done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+
+        release_tx.send(()).unwrap();
+        let service = builder
+            .join()
+            .expect("builder thread")
+            .expect("lazy service build succeeds");
+        foreground.join().expect("foreground thread");
+        background.join().expect("background thread");
+
+        assert!(
+            decision_observed,
+            "complete_foreground's gate section must not wait on the messaging slot"
+        );
+        assert!(
+            bg_returned,
+            "background transition must not wait on a lazy build or a blocked foreground gate"
+        );
+        assert_eq!(state.inner.lifecycle_epoch.load(Ordering::SeqCst), epoch + 1);
+        assert!(!state.inner.app_active.load(Ordering::SeqCst));
+        assert!(state.inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert!(lock(&state.inner.ws).is_none());
+        assert!(
+            matches!(
+                service.db().with_connection(|_| Ok(())),
+                Err(keel_session::messaging::db::DbError::Paused)
+            ),
+            "the service built while background pause is set must be paused"
+        );
+        state.inner.wait_for_messaging_pause_idle();
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    fn foreground_decision(
+        epoch: u64,
+        inner: Arc<CoreInner>,
+        active_inner: Arc<CoreInner>,
+        decision_tx: std::sync::mpsc::Sender<()>,
+    ) {
+        inner.complete_foreground(
+            epoch,
+            ForegroundAction {
+                lock_elapsed: None,
+                resume_messaging: true,
+            },
+            None,
+            None,
+            move || {
+                active_inner.set_app_active(true);
+                let _ = decision_tx.send(());
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn foreground_wake_does_not_hold_the_gate_on_the_messaging_slot() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("foreground-wake-slot-gate");
+        let service = state.inner.messaging().expect("cached service");
+        state.inner.set_app_active(true);
+        let epoch = state.inner.lifecycle_epoch.load(Ordering::SeqCst);
+
+        let (hook_entered_tx, hook_entered_rx) = std::sync::mpsc::channel();
+        let (slot_held_tx, slot_held_rx) = std::sync::mpsc::channel();
+        *lock(&state.inner.foreground_resume_hook) = Some(Box::new(move || {
+            let _ = hook_entered_tx.send(());
+            let _ = slot_held_rx.recv_timeout(Duration::from_secs(5));
+        }));
+        let resume_inner = Arc::clone(&state.inner);
+        let resume = std::thread::spawn(move || resume_inner.resume_messaging_after_foreground(epoch));
+        hook_entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("foreground resume reached its hook");
+
+        // Hold the messaging slot lock while the resume continues into the
+        // lifecycle gate; the wake path must use the pre-cloned service.
+        let slot_guard = lock(&state.inner.messaging);
+        slot_held_tx.send(()).unwrap();
+        let (bg_done_tx, bg_done_rx) = std::sync::mpsc::channel();
+        let bg_inner = Arc::clone(&state.inner);
+        let background = std::thread::spawn(move || {
+            bg_inner.begin_background_transition();
+            bg_inner.set_app_active(false);
+            let _ = bg_done_tx.send(());
+        });
+        let bg_returned = bg_done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        drop(slot_guard);
+        resume.join().expect("foreground resume thread");
+        background.join().expect("background thread");
+
+        assert!(
+            bg_returned,
+            "background transition must not wait on the foreground gate while the messaging slot is held"
+        );
+        assert_eq!(state.inner.lifecycle_epoch.load(Ordering::SeqCst), epoch + 1);
+        assert!(!state.inner.app_active.load(Ordering::SeqCst));
+        assert!(state.inner.messaging_background_paused.load(Ordering::SeqCst));
+        state.inner.wait_for_messaging_pause_idle();
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn background_transition_applies_pause_synchronously_when_worker_spawn_fails() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("bg-pause-spawn-fail");
+        let _ = mock_relations_service(&state.inner).await;
+        let service = state.inner.messaging().expect("cached service");
+        state
+            .inner
+            .fail_next_messaging_pause_worker_spawn
+            .store(true, Ordering::SeqCst);
+
+        state.inner.begin_background_transition();
+
+        assert!(
+            !state
+                .inner
+                .messaging_pause_worker_active
+                .load(Ordering::SeqCst),
+            "the synchronous fallback must drain and leave no worker active"
+        );
+        assert_eq!(
+            state
+                .inner
+                .messaging_pause_applied_generation
+                .load(Ordering::SeqCst),
+            state.inner.messaging_pause_generation.load(Ordering::SeqCst),
+            "the fallback must publish the applied generation"
+        );
+        assert!(
+            matches!(
+                service.db().with_connection(|_| Ok(())),
+                Err(keel_session::messaging::db::DbError::Paused)
+            ),
+            "a worker spawn failure must still pause the cached service fail-closed"
+        );
+        assert_eq!(lock(&state.inner.background_paused_calls).last(), Some(&true));
+
+        state.inner.set_messaging_background_paused(false);
+        let generation = state.inner.messaging_pause_generation.load(Ordering::SeqCst);
+        assert!(state.inner.wait_for_messaging_pause_applied(generation));
+        assert!(
+            service.db().with_connection(|_| Ok(())).is_ok(),
+            "resume works normally once the worker can be spawned again"
+        );
+        state.inner.wait_for_messaging_pause_idle();
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn background_transition_does_not_wait_for_active_db_work_on_a_cached_service() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("cached-service-bg-pause");
+        let _ = mock_relations_service(&state.inner).await;
+        let service = state.inner.messaging().expect("cached service");
+
+        // Hold an active DB operation so the kernel pause path would block
+        // until it drains and checkpoints. The lifecycle transition must
+        // still return promptly on the calling thread.
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let db_service = Arc::clone(&service);
+        let db_thread = std::thread::spawn(move || {
+            db_service.db().with_connection(|_| {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("test releases active DB work");
+                Ok(())
+            })
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("active DB work entered");
+
+        let (bg_done_tx, bg_done_rx) = std::sync::mpsc::channel();
+        let bg_inner = Arc::clone(&state.inner);
+        let bg_thread = std::thread::spawn(move || {
+            bg_inner.begin_background_transition();
+            let _ = bg_done_tx.send(());
+        });
+        let bg_returned = bg_done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        release_tx.send(()).unwrap();
+        assert!(
+            matches!(db_thread.join().expect("db thread"), Ok(())),
+            "the active DB operation completes"
+        );
+        bg_thread.join().expect("background thread");
+        assert!(
+            bg_returned,
+            "background transition must not wait on active DB work/checkpoint"
+        );
+        let generation = state.inner.messaging_pause_generation.load(Ordering::SeqCst);
+        assert!(
+            state.inner.wait_for_messaging_pause_applied(generation),
+            "the background worker must apply the pause"
+        );
+        assert!(
+            matches!(
+                service.db().with_connection(|_| Ok(())),
+                Err(keel_session::messaging::db::DbError::Paused)
+            ),
+            "the cached service is paused once the worker runs"
+        );
+        assert_eq!(lock(&state.inner.background_paused_calls).as_slice(), &[true]);
+
+        // A resume request arriving after the pause must win over it, even
+        // with repeated kicks: the worker re-reads the latest desired state.
+        state.inner.set_messaging_background_paused(false);
+        state.inner.set_messaging_background_paused(false);
+        let generation = state.inner.messaging_pause_generation.load(Ordering::SeqCst);
+        assert!(state.inner.wait_for_messaging_pause_applied(generation));
+        assert!(
+            service.db().with_connection(|_| Ok(())).is_ok(),
+            "a newer resume must unpause the cached service"
+        );
+
+        // Deterministic ordering: a pause request blocked on active DB work
+        // must not overwrite a newer resume request queued while it waits.
+        let (entered2_tx, entered2_rx) = std::sync::mpsc::channel();
+        let (release2_tx, release2_rx) = std::sync::mpsc::channel();
+        let db_service2 = Arc::clone(&service);
+        let db_thread2 = std::thread::spawn(move || {
+            db_service2.db().with_connection(|_| {
+                entered2_tx.send(()).unwrap();
+                release2_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("test releases second active DB op");
+                Ok(())
+            })
+        });
+        entered2_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second active DB work entered");
+        state.inner.begin_background_transition();
+        state.inner.set_messaging_background_paused(false);
+        release2_tx.send(()).unwrap();
+        assert!(matches!(db_thread2.join().expect("db thread 2"), Ok(())));
+        let generation = state.inner.messaging_pause_generation.load(Ordering::SeqCst);
+        assert!(state.inner.wait_for_messaging_pause_applied(generation));
+        assert!(
+            service.db().with_connection(|_| Ok(())).is_ok(),
+            "an in-flight background pause must not overwrite the newer resume"
+        );
+        assert_eq!(
+            lock(&state.inner.background_paused_calls).last(),
+            Some(&false)
+        );
+        state.inner.wait_for_messaging_pause_idle();
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn unlock_resume_during_slow_build_is_superseded_by_background() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("unlock-slow-bg-takeover");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        state.inner.set_app_active(true);
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        state.inner.unlock(PASSWORD).expect("unlock");
+        assert!(
+            !state.inner.session().expect("session").network_enabled(),
+            "the hard lock closed the network gate"
+        );
+        assert!(lock(&state.inner.ws).is_none());
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *lock(&state.inner.after_ready_before_cas) = Some(Box::new(move || {
+            entered_tx.send(()).unwrap();
+            release_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("test releases the slow unlock build");
+        }));
+        let resume_inner = Arc::clone(&state.inner);
+        let resume_thread = std::thread::spawn(move || resume_inner.resume_after_unlock());
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("unlock rebuild reached open_ready hook");
+        let epoch_before = state.inner.lifecycle_epoch.load(Ordering::SeqCst);
+
+        // Background takeover lands while the unlock rebuild is blocked.
+        state.inner.begin_background_transition();
+        state.inner.set_app_active(false);
+        release_tx.send(()).unwrap();
+        resume_thread.join().expect("unlock resume thread");
+
+        assert_eq!(
+            state.inner.lifecycle_epoch.load(Ordering::SeqCst),
+            epoch_before + 1
+        );
+        assert!(!state.inner.app_active.load(Ordering::SeqCst));
+        assert!(
+            state
+                .inner
+                .messaging_background_paused
+                .load(Ordering::SeqCst)
+        );
+        assert!(
+            !state.inner.session().expect("session").network_enabled(),
+            "a background takeover during unlock must not reopen the network gate"
+        );
+        assert!(
+            lock(&state.inner.ws).is_none(),
+            "a background takeover during unlock must not start the supervisor"
+        );
+        let service = state.inner.messaging().expect("built service");
+        assert!(
+            matches!(
+                service.db().with_connection(|_| Ok(())),
+                Err(keel_session::messaging::db::DbError::Paused)
+            ),
+            "the service built during background takeover must be paused"
+        );
+        state.inner.wait_for_messaging_pause_idle();
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn unlock_resume_requires_active_foreground_and_matching_epoch() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("unlock-resume-foreground-guard");
+        let address = shell_address(&state);
+        let http = Arc::new(MockHttp::new());
+        let tokens = Arc::new(MemoryTokenStore::new());
+        let ws = PendingWsConnector::new();
+        install_ports(
+            &state.inner,
+            Arc::clone(&http),
+            Arc::clone(&tokens) as Arc<dyn RefreshTokenStore>,
+            Some(Arc::clone(&ws) as Arc<dyn WsConnector>),
+        );
+        push_login_responses(&http, &address);
+        state.session_login().await.expect("login");
+        state.inner.set_app_active(true);
+        state
+            .inner
+            .lock_with_reason(VaultLockReason::Manual)
+            .expect("lock");
+        state.inner.unlock(PASSWORD).expect("unlock");
+        assert!(!state.inner.session().expect("session").network_enabled());
+
+        // A stale foreground epoch invalidated during the rebuild must block
+        // resume even though app_active still reads active.
+        let inner_for_hook = Arc::clone(&state.inner);
+        *lock(&state.inner.after_ready_before_cas) = Some(Box::new(move || {
+            inner_for_hook.lifecycle_epoch.fetch_add(1, Ordering::SeqCst);
+        }));
+        state.inner.resume_after_unlock();
+        assert!(
+            !state.inner.session().expect("session").network_enabled(),
+            "a stale foreground epoch must not reopen the network gate"
+        );
+        assert!(
+            lock(&state.inner.ws).is_none(),
+            "a stale foreground epoch must not start the supervisor"
+        );
+
+        // A background app state must block resume.
+        state.inner.set_app_active(false);
+        state.inner.resume_after_unlock();
+        assert!(
+            !state.inner.session().expect("session").network_enabled(),
+            "background must not reopen the network gate"
+        );
+        assert!(
+            lock(&state.inner.ws).is_none(),
+            "background must not start the supervisor"
+        );
+
+        // Active foreground with the current epoch resumes normally.
+        state.inner.set_app_active(true);
+        state.inner.resume_after_unlock();
+        assert!(
+            state.inner.session().expect("session").network_enabled(),
+            "the active foreground with a current epoch reopens the network gate"
+        );
+        assert!(
+            lock(&state.inner.ws).is_some(),
+            "the active foreground with a current epoch starts the supervisor"
+        );
+        state.inner.wait_for_messaging_pause_idle();
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
     async fn native_became_active_path_keeps_query_background_until_lock_then_activates() {
         let (dir, inner, clock, events) = imported_core("native-active-query-order");
         let inner = Arc::new(inner);
@@ -11907,6 +12899,7 @@ mod tests {
     }
 
     fn teardown_shell_state(state: &CoreState, dir: &Path) {
+        state.inner.wait_for_messaging_pause_idle();
         state.inner.stop_messaging_ws();
         *lock(&state.inner.messaging) = None;
         let _ = std::fs::remove_dir_all(dir);
@@ -12341,6 +13334,7 @@ mod tests {
         assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
         assert!(!first.db().is_open());
         state.inner.unlock(PASSWORD).expect("unlock hard lock");
+        state.inner.set_app_active(true);
         state.inner.resume_after_unlock();
         assert_eq!(state.inner.login_boundary_gen.load(Ordering::SeqCst), 0);
         assert_eq!(
