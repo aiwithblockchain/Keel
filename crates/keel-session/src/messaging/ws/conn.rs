@@ -22,9 +22,10 @@ pub type WsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Whole-connect budget (DNS + TCP + TLS + upgrade). Keeps a stalled cellular
 /// path from hanging the supervisor for long before it can retry.
-const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-/// DNS must not consume the whole budget and starve the TCP attempts.
-const WS_DNS_TIMEOUT: Duration = Duration::from_secs(5);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// DNS must not consume the whole budget and starve the TCP attempts; 3 s
+/// leaves 7 s of the 10 s total for racing TCP/TLS/upgrade attempts.
+const WS_DNS_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WsEvent {
@@ -68,22 +69,27 @@ impl WsConnector for TungsteniteConnector {
     ) -> WsFuture<'a, Result<Box<dyn WsConnection>, TransportError>> {
         Box::pin(async move {
             let started = Instant::now();
-            match tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_ws(url)).await {
-                Ok(Ok(stream)) => {
+            match with_connect_timeout(WS_CONNECT_TIMEOUT, connect_ws(url)).await {
+                Ok(stream) => {
                     log_ws_connect("ok", started);
                     Ok(Box::new(TungsteniteConnection { stream }) as Box<dyn WsConnection>)
                 }
-                Ok(Err(stage)) => {
+                Err(stage) => {
                     log_ws_connect(stage, started);
-                    Err(TransportError::Offline)
-                }
-                Err(_) => {
-                    log_ws_connect("timeout", started);
                     Err(TransportError::Offline)
                 }
             }
         })
     }
+}
+
+async fn with_connect_timeout<F, T>(budget: Duration, future: F) -> Result<T, &'static str>
+where
+    F: Future<Output = Result<T, &'static str>>,
+{
+    tokio::time::timeout(budget, future)
+        .await
+        .map_err(|_| "timeout")?
 }
 
 /// Resolves and connects with a bounded budget: the platform resolver may
@@ -450,5 +456,35 @@ mod tests {
         assert!(connect_any_handshake(test_request(), Vec::new())
             .await
             .is_err());
+    }
+
+    #[test]
+    fn ws_connect_budget_leaves_handshake_room_after_dns_timeout() {
+        assert!(
+            WS_DNS_TIMEOUT <= Duration::from_secs(3),
+            "DNS sub-timeout must stay at or below 3 s"
+        );
+        let handshake_budget = WS_CONNECT_TIMEOUT.saturating_sub(WS_DNS_TIMEOUT);
+        assert!(
+            handshake_budget >= Duration::from_secs(7),
+            "DNS timeout must leave at least 7 s for TCP/TLS/upgrade, got {handshake_budget:?}"
+        );
+        assert!(
+            WS_CONNECT_TIMEOUT <= Duration::from_secs(12),
+            "whole-connect budget must remain bounded"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_connect_total_budget_still_times_out_a_stalled_connect() {
+        let started = Instant::now();
+        let stalled = std::future::pending::<Result<(), &'static str>>();
+        let error = with_connect_timeout(Duration::from_millis(100), stalled).await;
+        assert_eq!(error, Err("timeout"));
+        assert!(
+            started.elapsed() >= Duration::from_millis(70),
+            "the total connect budget must wait for its deadline: {:?}",
+            started.elapsed()
+        );
     }
 }
