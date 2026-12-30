@@ -129,6 +129,10 @@
   max-width: 360px;
 }
 
+.ended-dialog h2:focus {
+  outline: none;
+}
+
 .ended-dialog .dialog-note {
   margin: 0;
   font-size: 12px;

@@ -467,7 +467,8 @@ test("the root gate owns terminal session end; ChatsScreen never re-dials", () =
     assert.equal(copy.verifyTitle.length > 0, true);
     assert.equal(copy.verifyBody.length > 0, true);
     assert.equal(copy.unlock.length > 0, true);
-    assert.equal(copy.useBiometrics.length > 0, true);
+    assert.equal(STRINGS[locale].lock.biometricPrompting.length > 0, true);
+    assert.equal(STRINGS[locale].lock.retryBiometrics.length > 0, true);
     assert.equal(copy.busy.length > 0, true);
     assert.equal(copy.retry.length > 0, true);
     assert.equal(copy.offline.length > 0, true);

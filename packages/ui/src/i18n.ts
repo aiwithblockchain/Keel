@@ -228,7 +228,8 @@ export interface Strings {
     unlock: string;
     unlocking: string;
     usePassword: string;
-    useBiometrics: string;
+    biometricPrompting: string;
+    retryBiometrics: string;
     softLede: string;
     softUnavailable: string;
     biometricFailed: string;
@@ -254,7 +255,6 @@ export interface Strings {
     verifyTitle: string;
     verifyBody: string;
     unlock: string;
-    useBiometrics: string;
     busy: string;
     reloginProgress: string;
     retry: string;
@@ -1245,7 +1245,8 @@ const en: Strings = {
     unlock: "Unlock",
     unlocking: "Unlocking…",
     usePassword: "Use password",
-    useBiometrics: "Use biometrics",
+    biometricPrompting: "Verifying biometrics…",
+    retryBiometrics: "Retry biometrics",
     softLede: "Use biometrics to continue.",
     softUnavailable: "Biometrics are not available. Use your password.",
     biometricFailed: "Biometric unlock failed. Use your password.",
@@ -1278,7 +1279,6 @@ const en: Strings = {
     verifyBody:
       "Enter your password or use biometrics to sign in here and sign out the other device.",
     unlock: "Unlock and sign in",
-    useBiometrics: "Use biometrics",
     busy: "Signing in…",
     reloginProgress: "Restoring connection, please wait",
     retry: "Try again",
@@ -2345,7 +2345,8 @@ const zhHans: Strings = {
     unlock: "解锁",
     unlocking: "解锁中…",
     usePassword: "使用密码",
-    useBiometrics: "使用生物识别",
+    biometricPrompting: "正在验证生物识别…",
+    retryBiometrics: "重试生物识别",
     softLede: "使用生物识别继续。",
     softUnavailable: "生物识别不可用。请使用密码。",
     biometricFailed: "生物识别解锁失败，请使用密码。",
@@ -2376,7 +2377,6 @@ const zhHans: Strings = {
     verifyTitle: "验证身份",
     verifyBody: "输入密码或使用生物识别，以重新登录并使其他设备下线。",
     unlock: "解锁并重新登录",
-    useBiometrics: "使用生物识别",
     busy: "正在重新登录…",
     reloginProgress: "正在恢复连接，请稍候",
     retry: "重试",

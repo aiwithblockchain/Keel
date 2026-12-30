@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CommandError, VaultStatus } from "@keel/contracts";
 
+import { clearSoftLockAttempt } from "./biometricAttempts.ts";
 import { useDialogFocus } from "./dialogFocus.ts";
 import type { Strings } from "./i18n.ts";
 import { PasswordInput } from "./PasswordInput.tsx";
@@ -19,6 +20,8 @@ import {
   rememberLoginCooldownUntil,
   singleFlight,
 } from "./sessionAutoLogin.ts";
+import { useAutoBiometricPrompt } from "./useAutoBiometricPrompt.ts";
+import { useBiometricLockout } from "./useBiometricLockout.ts";
 import { useSystemBarsSurface } from "./SystemBarsProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
 import "./sessionEnded.css";
@@ -50,6 +53,7 @@ export function SessionEndedScreen({
   useSystemBarsSurface("lock");
 
   const [stage, setStage] = useState<Stage>("gate");
+  const [verifyOpenSeq, setVerifyOpenSeq] = useState(0);
   const [password, setPassword] = useState("");
   const [verifyError, setVerifyError] = useState("");
   const [verifyBusy, setVerifyBusy] = useState(false);
@@ -63,6 +67,7 @@ export function SessionEndedScreen({
   const [clock, setClock] = useState(() => Date.now());
 
   const mountedRef = useRef(true);
+  const autoBiometricAttemptRef = useRef<number | null>(null);
   const stageRef = useRef(stage);
   stageRef.current = stage;
   const verifyInFlight = useRef(false);
@@ -86,6 +91,28 @@ export function SessionEndedScreen({
   const rateLimitLeftMs = rateLimitRemaining(cooldownUntil, clock);
   const rateLimitWaiting = rateLimitLeftMs > 0;
   const rateLimitLeft = rateLimitClock(rateLimitLeftMs);
+  const bioLockout = useBiometricLockout();
+
+  const autoBiometric = useAutoBiometricPrompt({
+    enabled:
+      stage === "verify" &&
+      canBiometric &&
+      !rateLimitWaiting &&
+      !bioLockout.active,
+    attemptKey: `${getSessionInvalidationEpoch()}:${verifyOpenSeq}`,
+    onPrompt: (attemptId) => {
+      autoBiometricAttemptRef.current = attemptId;
+      void verifyBiometric();
+    },
+  });
+  const autoAttemptPending =
+    stage === "verify" &&
+    canBiometric &&
+    !rateLimitWaiting &&
+    !bioLockout.active &&
+    !autoBiometric.consumed;
+  const { consume: consumeAutoAttempt, settle: settleAutoAttempt } =
+    autoBiometric;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -93,6 +120,12 @@ export function SessionEndedScreen({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (stage === "verify" && bioLockout.active && !autoBiometric.consumed) {
+      consumeAutoAttempt();
+    }
+  }, [stage, bioLockout.active, autoBiometric.consumed, consumeAutoAttempt]);
 
   useEffect(() => {
     const clear = () => setPassword("");
@@ -148,6 +181,7 @@ export function SessionEndedScreen({
     if (verifyInFlight.current || bioInFlight.current || reloginInFlight.current) {
       return;
     }
+    autoBiometricAttemptRef.current = null;
     setStage("gate");
     setPassword("");
     setVerifyError("");
@@ -162,6 +196,7 @@ export function SessionEndedScreen({
           !bioInFlight.current &&
           !reloginInFlight.current
         ) {
+          autoBiometricAttemptRef.current = null;
           setStage("gate");
           setPassword("");
           setVerifyError("");
@@ -175,7 +210,11 @@ export function SessionEndedScreen({
     stage !== "gate" && !reloginBusy,
     dialogRef,
     closeModal,
-    stage === "verify" ? 'input[type="password"]' : undefined,
+    stage === "verify"
+      ? autoAttemptPending
+        ? "#keel-session-ended-verify-title"
+        : 'input[type="password"]'
+      : undefined,
   );
 
   function focusPassword() {
@@ -188,6 +227,8 @@ export function SessionEndedScreen({
   }
 
   function openVerify() {
+    autoBiometricAttemptRef.current = null;
+    setVerifyOpenSeq((seq) => seq + 1);
     setPassword("");
     setVerifyError("");
     setStage("verify");
@@ -285,7 +326,11 @@ export function SessionEndedScreen({
   }
 
   async function verifyPassword() {
-    if (verifyInFlight.current || reloginInFlight.current) {
+    if (
+      verifyInFlight.current ||
+      bioInFlight.current ||
+      reloginInFlight.current
+    ) {
       return;
     }
     if (rateLimitRemaining(cooldownRef.current, Date.now()) > 0) {
@@ -296,6 +341,7 @@ export function SessionEndedScreen({
       focusPassword();
       return;
     }
+    consumeAutoAttempt();
     const attemptEpoch = getSessionInvalidationEpoch();
     verifyInFlight.current = true;
     setVerifyError("");
@@ -311,7 +357,9 @@ export function SessionEndedScreen({
         setStage("gate");
         setVerifyError("");
         void beginRelogin(attemptEpoch);
+        clearSoftLockAttempt();
       } else if (next.state === "uninitialized") {
+        clearSoftLockAttempt();
         onUninitialized();
       } else {
         setVerifyError(t.lock.failed);
@@ -348,19 +396,31 @@ export function SessionEndedScreen({
   }
 
   async function verifyBiometric() {
+    const autoAttemptId = autoBiometricAttemptRef.current;
+    autoBiometricAttemptRef.current = null;
     if (
       bioInFlight.current ||
       verifyInFlight.current ||
       reloginInFlight.current ||
-      !canBiometric
+      !canBiometric ||
+      (autoAttemptId === null && autoAttemptPending)
     ) {
+      if (autoAttemptId !== null) {
+        settleAutoAttempt(autoAttemptId, "failed");
+      }
       return;
     }
     if (rateLimitRemaining(cooldownRef.current, Date.now()) > 0) {
+      if (autoAttemptId !== null) {
+        settleAutoAttempt(autoAttemptId, "failed");
+      }
       return;
     }
     const unlockBiometric = core.vaultUnlockBiometric;
     if (typeof unlockBiometric !== "function") {
+      if (autoAttemptId !== null) {
+        settleAutoAttempt(autoAttemptId, "failed");
+      }
       return;
     }
     const attemptEpoch = getSessionInvalidationEpoch();
@@ -369,7 +429,17 @@ export function SessionEndedScreen({
     setBioBusy(true);
     try {
       const next = await unlockBiometric.call(core);
-      if (!mountedRef.current) {
+      const outcome =
+        next.state === "unlocked"
+          ? "unlocked"
+          : next.state === "uninitialized"
+            ? "uninitialized"
+            : "failed";
+      const decision =
+        autoAttemptId !== null
+          ? settleAutoAttempt(autoAttemptId, outcome)
+          : "consumed";
+      if (!mountedRef.current || decision === "stale") {
         return;
       }
       if (next.state === "unlocked") {
@@ -377,30 +447,52 @@ export function SessionEndedScreen({
         setStage("gate");
         setVerifyError("");
         void beginRelogin(attemptEpoch);
+        clearSoftLockAttempt();
       } else if (next.state === "uninitialized") {
+        clearSoftLockAttempt();
         onUninitialized();
       } else {
         setVerifyError(t.lock.biometricFailed);
         focusPassword();
       }
     } catch (failure) {
-      if (!mountedRef.current) {
+      const error = failure as CommandError | null;
+      const code = error?.code;
+      const outcome =
+        code === "BIOMETRIC_KEY_INVALIDATED"
+          ? "invalidated"
+          : code === "BIOMETRIC_LOCKOUT"
+            ? "lockout"
+            : code === "BIOMETRIC_CANCELLED"
+              ? "cancelled"
+              : "failed";
+      const decision =
+        autoAttemptId !== null
+          ? settleAutoAttempt(autoAttemptId, outcome)
+          : "consumed";
+      if (!mountedRef.current || decision === "stale") {
         return;
       }
-      const error = failure as CommandError | null;
-      if (error?.code === "BIOMETRIC_KEY_INVALIDATED") {
+      if (code === "BIOMETRIC_KEY_INVALIDATED") {
         setBioSuppressed(true);
         setVerifyError(t.lock.biometricFailed);
-      } else if (error?.code === "BIOMETRIC_LOCKOUT") {
-        setVerifyError(
-          t.lock.biometricLockout(
-            Math.ceil((error.retryAfterMs ?? 30_000) / 1000),
-          ),
-        );
+        focusPassword();
+      } else if (code === "BIOMETRIC_LOCKOUT") {
+        bioLockout.start(error?.retryAfterMs ?? 30_000);
+        setVerifyError("");
+        focusPassword();
+      } else if (code === "BIOMETRIC_CANCELLED") {
+        if (decision === "retryable") {
+          // Left the foreground mid-prompt: keep waiting and re-prompt on
+          // return; do not focus the password or consume the attempt.
+          return;
+        }
+        setVerifyError("");
+        focusPassword();
       } else {
         setVerifyError(t.lock.biometricFailed);
+        focusPassword();
       }
-      focusPassword();
     } finally {
       bioInFlight.current = false;
       if (mountedRef.current) {
@@ -409,6 +501,9 @@ export function SessionEndedScreen({
     }
   }
 
+  const lockoutMessage = bioLockout.active
+    ? t.lock.biometricLockout(bioLockout.remainingSeconds)
+    : "";
   const expired = invalidated.closeCode !== 4409;
   const title = expired ? copy.expiredTitle : copy.title;
   const body = expired ? copy.expiredBody : copy.body;
@@ -530,7 +625,7 @@ export function SessionEndedScreen({
               </>
             ) : (
               <>
-                <h2 id="keel-session-ended-verify-title">
+                <h2 id="keel-session-ended-verify-title" tabIndex={-1}>
                   {copy.verifyTitle}
                 </h2>
                 <p id="keel-session-ended-verify-body">{copy.verifyBody}</p>
@@ -552,7 +647,13 @@ export function SessionEndedScreen({
                     value={password}
                     placeholder={t.lock.passwordPlaceholder}
                     disabled={verifyBusy || bioBusy}
-                    onChange={(event) => setPassword(event.target.value)}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setPassword(next);
+                      if (next !== "") {
+                        consumeAutoAttempt();
+                      }
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {
                         void verifyPassword();
@@ -560,6 +661,11 @@ export function SessionEndedScreen({
                     }}
                   />
                 </div>
+                {lockoutMessage ? (
+                  <p className="lock-error" role="alert">
+                    {lockoutMessage}
+                  </p>
+                ) : null}
                 {verifyError ? (
                   <p className="lock-error" role="alert">
                     {verifyError}
@@ -577,13 +683,26 @@ export function SessionEndedScreen({
                   </button>
                   {canBiometric ? (
                     <button
-                      className={`secondary${bioBusy ? " disabled" : ""}`}
+                      className={`secondary${
+                        bioBusy || autoAttemptPending ? " disabled" : ""
+                      }`}
                       type="button"
-                      disabled={verifyBusy || bioBusy || reloginBusy}
-                      aria-busy={bioBusy || undefined}
-                      onClick={() => void verifyBiometric()}
+                      disabled={
+                        verifyBusy ||
+                        bioBusy ||
+                        reloginBusy ||
+                        autoAttemptPending ||
+                        bioLockout.active
+                      }
+                      aria-busy={bioBusy || autoAttemptPending || undefined}
+                      onClick={() => {
+                        autoBiometricAttemptRef.current = null;
+                        void verifyBiometric();
+                      }}
                     >
-                      {copy.useBiometrics}
+                      {bioBusy || autoAttemptPending
+                        ? t.lock.biometricPrompting
+                        : t.lock.retryBiometrics}
                     </button>
                   ) : null}
                   <button

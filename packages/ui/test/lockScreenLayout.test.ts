@@ -116,7 +116,7 @@ test("duress wipe on unlock returns to onboarding without flashing the wrong-pas
   );
   assert.match(
     authFailed,
-    /return core\s*\.vaultStatus\(\)\s*\.then\(\(status\) => \{\s*if \(status\.state === "uninitialized"\) \{\s*onResetToOnboarding\(\);\s*\} else \{\s*setError\(copy\.wrongPassword\);/,
+    /return core\s*\.vaultStatus\(\)\s*\.then\(\(status\) => \{\s*if \(\s*!mountedRef\.current \|\|\s*activeOperationRef\.current !== token\s*\) \{\s*return;\s*\}\s*if \(status\.state === "uninitialized"\) \{\s*clearSoftLockAttempt\(\);\s*onResetToOnboarding\(\);\s*\} else \{\s*setError\(copy\.wrongPassword\);/,
   );
 });
 
@@ -155,5 +155,8 @@ test("unlock keeps busy through the status read and skips it for other failures"
   const authFailed = unlockCatch();
   assert.match(authFailed, /return core\s*\.vaultStatus\(\)/);
   assert.doesNotMatch(authFailed, /setBusy\(false\)/);
-  assert.match(body, /\.finally\(\(\) => \{\s*setBusy\(false\);\s*\}\);/);
+  assert.match(
+    body,
+    /\.finally\(\(\) => \{\s*if \(activeOperationRef\.current === token\) \{\s*busyRef\.current = false;\s*if \(mountedRef\.current\) \{\s*setBusy\(false\);\s*\}\s*\}\s*\}\);/,
+  );
 });

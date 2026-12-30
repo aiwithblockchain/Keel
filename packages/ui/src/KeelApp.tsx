@@ -26,6 +26,7 @@ import {
   isAccountDeleteGateBlocking,
   type AccountDeleteGate,
 } from "./accountDeletion.ts";
+import { clearSoftLockAttempt } from "./biometricAttempts.ts";
 import { displayAddress } from "./chats.ts";
 import {
   connectionBanner,
@@ -2307,6 +2308,7 @@ export function KeelApp({
    */
   function resetAfterErase() {
     clearAllOnWipe();
+    clearSoftLockAttempt();
     onboardingCreatedRef.current = false;
     clearPendingPushTarget();
     permissionSetup.setupCancel();
@@ -2627,6 +2629,7 @@ export function KeelApp({
             // next one (same reset as `resetAfterErase`, minus the deletion
             // gate owned by the shell).
             clearAllOnWipe();
+            clearSoftLockAttempt();
             onboardingCreatedRef.current = false;
             clearPendingPushTarget();
             permissionSetup.setupCancel();

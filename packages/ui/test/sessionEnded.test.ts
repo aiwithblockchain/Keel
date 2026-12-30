@@ -223,7 +223,8 @@ test("SessionEndedScreen is a static, full-screen third screen without sensitive
     assert.ok(copy.verifyTitle.length > 0);
     assert.ok(copy.verifyBody.length > 0);
     assert.ok(copy.unlock.length > 0);
-    assert.ok(copy.useBiometrics.length > 0);
+    assert.ok(STRINGS[locale].lock.biometricPrompting.length > 0);
+    assert.ok(STRINGS[locale].lock.retryBiometrics.length > 0);
     assert.ok(copy.busy.length > 0);
     assert.ok(copy.reloginProgress.length > 0);
     assert.ok(copy.retry.length > 0);
@@ -267,7 +268,6 @@ test("sessionEnded copy exactly matches Steven's final copy table", () => {
     verifyTitle: "验证身份",
     verifyBody: "输入密码或使用生物识别，以重新登录并使其他设备下线。",
     unlock: "解锁并重新登录",
-    useBiometrics: "使用生物识别",
     busy: "正在重新登录…",
     reloginProgress: "正在恢复连接，请稍候",
     retry: "重试",
@@ -292,7 +292,6 @@ test("sessionEnded copy exactly matches Steven's final copy table", () => {
     verifyBody:
       "Enter your password or use biometrics to sign in here and sign out the other device.",
     unlock: "Unlock and sign in",
-    useBiometrics: "Use biometrics",
     busy: "Signing in…",
     reloginProgress: "Restoring connection, please wait",
     retry: "Try again",
@@ -439,7 +438,8 @@ test("relogin requires confirm, fresh unlock verification and only then sessionL
   assert.match(biometric, /const next = await unlockBiometric\.call\(core\);/);
   assert.match(biometric, /if \(next\.state === "unlocked"\) \{\s*onVerified\(next\);\s*setStage\("gate"\);\s*setVerifyError\(""\);\s*void beginRelogin\(attemptEpoch\);/);
   assert.match(biometric, /BIOMETRIC_KEY_INVALIDATED[\s\S]*?setBioSuppressed\(true\)/);
-  assert.match(biometric, /BIOMETRIC_LOCKOUT[\s\S]*?biometricLockout/);
+  assert.match(biometric, /BIOMETRIC_LOCKOUT[\s\S]*?bioLockout\.start\(/);
+  assert.match(screen, /t\.lock\.biometricLockout\(bioLockout\.remainingSeconds\)/);
   assert.doesNotMatch(biometric, /sessionLogin/);
   // Password is cleared on background, input never shows plaintext.
   assert.match(screen, /document\.visibilityState === "hidden"[\s\S]*?setPassword\(""\)/);
@@ -451,7 +451,26 @@ test("relogin requires confirm, fresh unlock verification and only then sessionL
   const mountsOrEffects = screen.match(/useEffect\([\s\S]*?\}, \[[^\]]*\]\);/g) ?? [];
   for (const effect of mountsOrEffects) {
     assert.doesNotMatch(effect, /beginRelogin|sessionLogin|vaultUnlock/);
+    assert.doesNotMatch(effect, /verifyBiometric|verifyPassword|core\.|networkEnable/);
+    if (/autoBiometric|consumeAutoAttempt/.test(effect)) {
+      assert.match(effect, /stage === "verify" && bioLockout\.active/);
+      assert.match(effect, /consumeAutoAttempt\(\)/);
+    }
   }
+  // Auto biometrics may only re-enter the guarded verify function.
+  const autoConfig = slice(
+    screen,
+    "const autoBiometric = useAutoBiometricPrompt({",
+    "const autoAttemptPending =",
+  );
+  assert.match(
+    autoConfig,
+    /onPrompt: \(attemptId\) => \{\s*autoBiometricAttemptRef\.current = attemptId;\s*void verifyBiometric\(\);\s*\},/,
+  );
+  assert.doesNotMatch(
+    autoConfig,
+    /core\.|sessionLogin|beginRelogin|verifyPassword|networkEnable|vaultUnlock/,
+  );
 });
 
 test("relogin is single-flight and keeps NETWORK, RATE_LIMITED and AUTH_FAILED on the gate", () => {
@@ -550,7 +569,7 @@ test("reloginBusy shows an accessible progress state and returns cleanly on succ
 
   // The third screen consumes back and never surfaces tab controls.
   const back = slice(screen, "platform.subscribeBackButton(() => {", "}),\n    [platform],");
-  assert.match(back, /if \([\s\S]*?stageRef\.current !== "gate"[\s\S]*?!verifyInFlight\.current[\s\S]*?!bioInFlight\.current[\s\S]*?!reloginInFlight\.current[\s\S]*?\) \{\s*setStage\("gate"\);/);
+  assert.match(back, /if \([\s\S]*?stageRef\.current !== "gate"[\s\S]*?!verifyInFlight\.current[\s\S]*?!bioInFlight\.current[\s\S]*?!reloginInFlight\.current[\s\S]*?\) \{\s*autoBiometricAttemptRef\.current = null;\s*setStage\("gate"\);/);
   assert.match(back, /return true;/);
   assert.doesNotMatch(back, /return false;/);
   assert.doesNotMatch(screen, /AppTabs|activeTab|tab-exit/i);

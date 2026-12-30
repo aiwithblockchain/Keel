@@ -11,6 +11,11 @@ import lockedIcon1x from "../assets/locked-icon/locked-icon.png";
 import lockedIcon2x from "../assets/locked-icon/locked-icon@2x.png";
 import lockedIcon3x from "../assets/locked-icon/locked-icon@3x.png";
 
+import {
+  clearSoftLockAttempt,
+  softLockAttemptStore,
+} from "./biometricAttempts.ts";
+import type { AutoBiometricOutcome } from "./biometricAutoPrompt.ts";
 import type { Strings } from "./i18n.ts";
 import { PasswordInput } from "./PasswordInput.tsx";
 import { shouldActivateOnClick } from "./clickGuard.ts";
@@ -20,6 +25,8 @@ import {
   type UnlockGesture,
 } from "./lockGesture.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
+import { useAutoBiometricPrompt } from "./useAutoBiometricPrompt.ts";
+import { useBiometricLockout } from "./useBiometricLockout.ts";
 import { useSystemBarsSurface } from "./SystemBarsProvider.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -64,8 +71,19 @@ export function LockScreen({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [bioBusy, setBioBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(
+    () => mode === "soft" && softLockAttemptStore.read() !== null,
+  );
   const unlockGesture = useRef<UnlockGesture | null>(null);
   const lastUnlockPointerUp = useRef<number | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const activeOperationRef = useRef(0);
+  const busyRef = useRef(false);
+  const bioInFlightTokenRef = useRef(0);
+  const pendingAutoAttemptRef = useRef<number | null>(null);
+  const softFocusRef = useRef(false);
+  const bioLockout = useBiometricLockout();
   // Only the soft lock offers biometrics; a hard lock stays password-only.
   const canBiometric =
     mode === "soft" &&
@@ -75,6 +93,33 @@ export function LockScreen({
     status.strongBiometric &&
     !status.duressEnabled &&
     typeof core.vaultUnlockBiometric === "function";
+  const softPasswordFallback =
+    mode === "soft" && (showPassword || (status !== null && !canBiometric));
+
+  const autoBiometric = useAutoBiometricPrompt({
+    enabled:
+      mode === "soft" &&
+      canBiometric &&
+      !softPasswordFallback &&
+      !bioLockout.active,
+    attemptKey: mode === "soft" ? "soft" : mode,
+    store: softLockAttemptStore,
+    onPrompt: (attemptId) => {
+      pendingAutoAttemptRef.current = attemptId;
+      unlockBiometric();
+    },
+  });
+  const { consume: consumeAutoAttempt, settle: settleAutoAttempt } =
+    autoBiometric;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeOperationRef.current += 1;
+      bioInFlightTokenRef.current = 0;
+    };
+  }, []);
 
   // Keep the typed password out of memory/DOM while the app is backgrounded.
   // The error stays: a lock failure must still be explained on return.
@@ -96,8 +141,64 @@ export function LockScreen({
   // The lock screen cannot be dismissed with the system back button.
   useEffect(() => platform.subscribeBackButton(() => true), [platform]);
 
+  // No biometric offer: go straight to the local password form and keep it
+  // recorded so a remount does not suddenly start a biometric attempt.
+  useEffect(() => {
+    if (mode !== "soft" || status === null || canBiometric) {
+      return;
+    }
+    consumeAutoAttempt();
+    setShowPassword(true);
+  }, [mode, status, canBiometric, consumeAutoAttempt]);
+
+  // An active lockout from an earlier screen must not fire another prompt:
+  // show the password form with the retry button countdown disabled.
+  useEffect(() => {
+    if (mode !== "soft" || !bioLockout.active) {
+      return;
+    }
+    consumeAutoAttempt();
+    setShowPassword(true);
+  }, [mode, bioLockout.active, consumeAutoAttempt]);
+
+  // Hard/failed locks never offer biometrics; drop any soft-lock attempt state
+  // and invalidate an in-flight soft biometric result.
+  useEffect(() => {
+    if (mode === "soft") {
+      return;
+    }
+    consumeAutoAttempt();
+    clearSoftLockAttempt();
+    activeOperationRef.current += 1;
+    bioInFlightTokenRef.current = 0;
+    busyRef.current = false;
+    setBusy(false);
+    setBioBusy(false);
+  }, [mode, consumeAutoAttempt]);
+
+  useEffect(() => {
+    if (mode !== "soft" || !softPasswordFallback || softFocusRef.current) {
+      return;
+    }
+    softFocusRef.current = true;
+    focusPassword();
+  }, [mode, softPasswordFallback]);
+
+  function focusPassword() {
+    const focus = () => passwordInputRef.current?.focus();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(focus);
+    } else {
+      focus();
+    }
+  }
+
+  function interactionBusy() {
+    return busyRef.current || bioInFlightTokenRef.current !== 0;
+  }
+
   function unlock() {
-    if (busy) {
+    if (interactionBusy() || busy || bioBusy) {
       return;
     }
     if (!password) {
@@ -105,12 +206,21 @@ export function LockScreen({
       return;
     }
     setError("");
+    busyRef.current = true;
     setBusy(true);
+    const token = ++activeOperationRef.current;
     core
       .vaultUnlock(password)
       .then((status) => {
         setPassword("");
+        if (
+          !mountedRef.current ||
+          activeOperationRef.current !== token
+        ) {
+          return;
+        }
         if (status.state === "unlocked") {
+          clearSoftLockAttempt();
           onUnlocked();
         } else {
           setError(copy.failed);
@@ -118,6 +228,12 @@ export function LockScreen({
       })
       .catch((failure: CommandError) => {
         setPassword("");
+        if (
+          !mountedRef.current ||
+          activeOperationRef.current !== token
+        ) {
+          return;
+        }
         if (failure?.code !== "AUTH_FAILED") {
           setError(copy.failed);
           return;
@@ -130,39 +246,125 @@ export function LockScreen({
         return core
           .vaultStatus()
           .then((status) => {
+            if (
+              !mountedRef.current ||
+              activeOperationRef.current !== token
+            ) {
+              return;
+            }
             if (status.state === "uninitialized") {
+              clearSoftLockAttempt();
               onResetToOnboarding();
             } else {
               setError(copy.wrongPassword);
             }
           })
           .catch(() => {
+            if (
+              !mountedRef.current ||
+              activeOperationRef.current !== token
+            ) {
+              return;
+            }
             // Fail closed: an unreadable status never proves a wipe.
             setError(copy.wrongPassword);
           });
       })
       .finally(() => {
-        setBusy(false);
+        if (activeOperationRef.current === token) {
+          busyRef.current = false;
+          if (mountedRef.current) {
+            setBusy(false);
+          }
+        }
       });
   }
 
   function unlockBiometric() {
-    if (bioBusy || !core.vaultUnlockBiometric) {
+    const autoAttemptId = pendingAutoAttemptRef.current;
+    pendingAutoAttemptRef.current = null;
+    if (
+      interactionBusy() ||
+      !canBiometric ||
+      bioLockout.active ||
+      !core.vaultUnlockBiometric
+    ) {
+      if (autoAttemptId !== null) {
+        settleAutoAttempt(autoAttemptId, "failed");
+      }
       return;
     }
+    const runUnlock = core.vaultUnlockBiometric.bind(core);
+    const token = ++activeOperationRef.current;
+    bioInFlightTokenRef.current = token;
     setError("");
     setBioBusy(true);
-    core
-      .vaultUnlockBiometric()
+    runUnlock()
       .then((next) => {
-        if (next.state === "unlocked") {
-          onUnlocked();
-        } else {
-          setError(copy.biometricFailed);
+        const outcome: AutoBiometricOutcome =
+          next.state === "unlocked"
+            ? "unlocked"
+            : next.state === "uninitialized"
+              ? "uninitialized"
+              : "failed";
+        const decision =
+          autoAttemptId !== null
+            ? settleAutoAttempt(autoAttemptId, outcome)
+            : "consumed";
+        if (
+          !mountedRef.current ||
+          activeOperationRef.current !== token ||
+          decision === "stale"
+        ) {
+          return;
         }
+        if (next.state === "unlocked") {
+          clearSoftLockAttempt();
+          onUnlocked();
+          return;
+        }
+        if (next.state === "uninitialized") {
+          clearSoftLockAttempt();
+          onResetToOnboarding();
+          return;
+        }
+        setError(copy.biometricFailed);
+        setShowPassword(true);
+        focusPassword();
       })
       .catch((failure: CommandError) => {
-        if (failure?.code === "BIOMETRIC_KEY_INVALIDATED") {
+        const code = failure?.code;
+        const outcome: AutoBiometricOutcome =
+          code === "BIOMETRIC_KEY_INVALIDATED"
+            ? "invalidated"
+            : code === "BIOMETRIC_LOCKOUT"
+              ? "lockout"
+              : code === "BIOMETRIC_CANCELLED"
+                ? "cancelled"
+                : "failed";
+        const decision =
+          autoAttemptId !== null
+            ? settleAutoAttempt(autoAttemptId, outcome)
+            : "consumed";
+        if (
+          !mountedRef.current ||
+          activeOperationRef.current !== token ||
+          decision === "stale"
+        ) {
+          return;
+        }
+        if (code === "BIOMETRIC_CANCELLED") {
+          if (decision === "retryable") {
+            // Left the foreground mid-prompt (systemCancel/appCancel): do not
+            // consume the automatic opportunity; prompt again on return.
+            return;
+          }
+          setError("");
+          setShowPassword(true);
+          focusPassword();
+          return;
+        }
+        if (code === "BIOMETRIC_KEY_INVALIDATED") {
           // The shell discarded the dead wrap. Never treat this as an
           // unlock: hide the biometric offer and continue on the password
           // screen, where the bio-invalidated event also explains the reset.
@@ -170,19 +372,35 @@ export function LockScreen({
           onUsePassword();
           return;
         }
-        if (failure?.code === "BIOMETRIC_LOCKOUT") {
-          setError(
-            copy.biometricLockout(
-              Math.ceil((failure.retryAfterMs ?? 30_000) / 1000),
-            ),
-          );
-        } else {
-          setError(copy.biometricFailed);
+        if (code === "BIOMETRIC_LOCKOUT") {
+          bioLockout.start(failure?.retryAfterMs ?? 30_000);
+          setError("");
+          setShowPassword(true);
+          focusPassword();
+          return;
         }
+        setError(copy.biometricFailed);
+        setShowPassword(true);
+        focusPassword();
       })
       .finally(() => {
-        setBioBusy(false);
+        if (bioInFlightTokenRef.current === token) {
+          bioInFlightTokenRef.current = 0;
+          if (mountedRef.current) {
+            setBioBusy(false);
+          }
+        }
       });
+  }
+
+  function usePasswordFallback() {
+    consumeAutoAttempt();
+    pendingAutoAttemptRef.current = null;
+    activeOperationRef.current += 1;
+    bioInFlightTokenRef.current = 0;
+    setBioBusy(false);
+    setError("");
+    setShowPassword(true);
   }
 
   function retryLock() {
@@ -193,9 +411,21 @@ export function LockScreen({
     setBusy(true);
     core
       .vaultLock("manual")
-      .then(() => onLockRetried())
-      .catch(() => setError(copy.failed))
-      .finally(() => setBusy(false));
+      .then(() => {
+        if (mountedRef.current) {
+          onLockRetried();
+        }
+      })
+      .catch(() => {
+        if (mountedRef.current) {
+          setError(copy.failed);
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setBusy(false);
+        }
+      });
   }
 
   // Keep the password field focused: cancelling pointerdown stops the button
@@ -207,7 +437,7 @@ export function LockScreen({
   // the page, a stationary finger's pointerup must still match the press rect
   // (SEC-04).
   function onUnlockPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-    if (busy) {
+    if (interactionBusy()) {
       return;
     }
     event.preventDefault();
@@ -218,7 +448,7 @@ export function LockScreen({
   }
 
   function onUnlockPointerUp(event: ReactPointerEvent<HTMLButtonElement>) {
-    if (busy) {
+    if (interactionBusy()) {
       unlockGesture.current = null;
       return;
     }
@@ -245,7 +475,7 @@ export function LockScreen({
   }
 
   function onUnlockClick() {
-    if (busy) {
+    if (interactionBusy()) {
       return;
     }
     if (
@@ -255,6 +485,48 @@ export function LockScreen({
     }
     unlock();
   }
+
+  const lockoutMessage = bioLockout.active
+    ? copy.biometricLockout(bioLockout.remainingSeconds)
+    : "";
+  const passwordField = (
+    <div className="field">
+      <label className="sr-only" htmlFor="keel-lock-password">
+        {copy.passwordLabel}
+      </label>
+      <PasswordInput
+        t={t}
+        ref={passwordInputRef}
+        id="keel-lock-password"
+        autoCorrect="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        value={password}
+        placeholder={copy.passwordPlaceholder}
+        autoComplete="off"
+        disabled={busy || bioBusy}
+        onChange={(event) => setPassword(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            unlock();
+          }
+        }}
+      />
+    </div>
+  );
+  const unlockButton = (
+    <button
+      className={`primary${busy || bioBusy ? " disabled" : ""}`}
+      type="button"
+      disabled={busy || bioBusy}
+      onPointerDown={onUnlockPointerDown}
+      onPointerUp={onUnlockPointerUp}
+      onPointerCancel={clearUnlockGesture}
+      onClick={onUnlockClick}
+    >
+      {busy ? copy.unlocking : copy.unlock}
+    </button>
+  );
 
   return (
     <div className="lock-screen">
@@ -286,25 +558,65 @@ export function LockScreen({
             <div className="lock-head">
               <h1>{copy.title}</h1>
               <p className="lede">
-                {canBiometric ? copy.softLede : copy.softUnavailable}
+                {softPasswordFallback
+                  ? copy.defaultLede
+                  : status === null || canBiometric
+                    ? copy.softLede
+                    : copy.softUnavailable}
               </p>
+              {softPasswordFallback && bioInvalid ? (
+                <p className="lede bio-note">{copy.bioInvalidated}</p>
+              ) : null}
             </div>
           </div>
-          <div className="lock-main soft">
-            {canBiometric ? (
-              <button
-                className={`primary${bioBusy ? " disabled" : ""}`}
-                type="button"
-                disabled={bioBusy}
-                onClick={unlockBiometric}
-              >
-                {copy.useBiometrics}
-              </button>
-            ) : null}
-            {error ? <p className="lock-error">{error}</p> : null}
-            <button className="ghost" type="button" onClick={onUsePassword}>
-              {copy.usePassword}
-            </button>
+          <div className={`lock-main${softPasswordFallback ? "" : " soft"}`}>
+            {softPasswordFallback ? (
+              <>
+                {passwordField}
+                {lockoutMessage ? (
+                  <p className="lock-error">{lockoutMessage}</p>
+                ) : null}
+                {error ? <p className="lock-error">{error}</p> : null}
+                {unlockButton}
+                {canBiometric ? (
+                  <button
+                    className={`secondary${
+                      bioBusy || bioLockout.active ? " disabled" : ""
+                    }`}
+                    type="button"
+                    disabled={busy || bioBusy || bioLockout.active}
+                    aria-busy={bioBusy || undefined}
+                    onClick={() => {
+                      pendingAutoAttemptRef.current = null;
+                      unlockBiometric();
+                    }}
+                  >
+                    {bioBusy
+                      ? copy.biometricPrompting
+                      : copy.retryBiometrics}
+                  </button>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <button
+                  className="primary disabled"
+                  type="button"
+                  disabled
+                  aria-busy={true}
+                >
+                  {copy.biometricPrompting}
+                </button>
+                {error ? <p className="lock-error">{error}</p> : null}
+                <button
+                  className="ghost"
+                  type="button"
+                  onClick={usePasswordFallback}
+                >
+                  {copy.usePassword}
+                </button>
+              </>
+            )}
           </div>
         </>
       ) : (
@@ -322,39 +634,9 @@ export function LockScreen({
             </div>
           </div>
           <div className="lock-main">
-            <div className="field">
-              <label className="sr-only" htmlFor="keel-lock-password">
-                {copy.passwordLabel}
-              </label>
-              <PasswordInput
-                t={t}
-                id="keel-lock-password"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                value={password}
-                placeholder={copy.passwordPlaceholder}
-                autoComplete="off"
-                onChange={(event) => setPassword(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    unlock();
-                  }
-                }}
-              />
-            </div>
+            {passwordField}
             {error ? <p className="lock-error">{error}</p> : null}
-            <button
-              className={`primary${busy ? " disabled" : ""}`}
-              type="button"
-              disabled={busy}
-              onPointerDown={onUnlockPointerDown}
-              onPointerUp={onUnlockPointerUp}
-              onPointerCancel={clearUnlockGesture}
-              onClick={onUnlockClick}
-            >
-              {busy ? copy.unlocking : copy.unlock}
-            </button>
+            {unlockButton}
           </div>
         </>
       )}
