@@ -198,6 +198,9 @@ const EXPIRY_PASS_MAX_BATCHES: usize = 10;
 const EXPIRY_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn checkpoint_wal_guarded(db: &MessageDb, gate: &Arc<StorageGate>, epoch: u64) {
+    if db.is_paused() {
+        return;
+    }
     let _ = db.with_connection_guarded(gate, epoch, |connection, _guard| {
         let _ = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         Ok(())
@@ -642,7 +645,11 @@ impl MessagingService {
         drop(media_guard);
         drop(guard);
         log_temp_delete_failures(temp_failed);
-        if self.gate.epoch() == epoch && !self.expiry_cancel.is_cancelled() {
+        if self.gate.epoch() == epoch
+            && !self.expiry_cancel.is_cancelled()
+            && !self.expiry_cancel.is_paused()
+            && !self.db.is_paused()
+        {
             checkpoint_wal_guarded(&self.db, &self.gate, epoch);
             self.emit_expired_batch(&batch);
         }
@@ -770,7 +777,12 @@ impl MessagingService {
         let epoch = self.storage_epoch();
         let checkpoint_eligible = self.boundary_phase_b_cleanup(&batch, epoch);
         after_cleanup();
-        if checkpoint_eligible && self.gate.epoch() == epoch && !self.expiry_cancel.is_cancelled() {
+        if checkpoint_eligible
+            && self.gate.epoch() == epoch
+            && !self.expiry_cancel.is_cancelled()
+            && !self.expiry_cancel.is_paused()
+            && !self.db.is_paused()
+        {
             checkpoint_wal_guarded(&self.db, &self.gate, epoch);
         }
         self.emit_expired_batch(&batch);
@@ -970,7 +982,7 @@ fn cleanup_batch_guarded(ctx: &ExpiryCleanupContext<'_>) -> CleanupStep {
     if cancel.is_cancelled() {
         return CleanupStep::Stop;
     }
-    if cancel.is_paused() {
+    if cancel.is_paused() || db.is_paused() {
         return CleanupStep::Empty;
     }
     let guard = match gate.read() {
@@ -986,7 +998,7 @@ fn cleanup_batch_guarded(ctx: &ExpiryCleanupContext<'_>) -> CleanupStep {
     if cancel.is_cancelled() {
         return CleanupStep::Stop;
     }
-    if cancel.is_paused() {
+    if cancel.is_paused() || db.is_paused() {
         return CleanupStep::Empty;
     }
     let now = clock.now_ms();
@@ -1001,6 +1013,7 @@ fn cleanup_batch_guarded(ctx: &ExpiryCleanupContext<'_>) -> CleanupStep {
         Err(GuardedError::Gate(_)) => return CleanupStep::Stop,
         Err(GuardedError::Inner(DbError::Closed)) => return CleanupStep::Stop,
         Err(GuardedError::Inner(DbError::EpochChanged { .. })) => return CleanupStep::Stop,
+        Err(GuardedError::Inner(DbError::Paused)) => return CleanupStep::Empty,
         Err(GuardedError::Inner(_)) => return CleanupStep::Retry,
     };
     if batch.is_empty() {
@@ -1028,7 +1041,7 @@ fn cleanup_batch_guarded(ctx: &ExpiryCleanupContext<'_>) -> CleanupStep {
     drop(media_guard);
     drop(guard);
     log_temp_delete_failures(temp_failed);
-    if !cancel.is_cancelled() {
+    if !cancel.is_cancelled() && !cancel.is_paused() && !db.is_paused() {
         checkpoint_wal_guarded(db, gate, epoch);
     }
     CleanupStep::Committed(batch)
@@ -1052,7 +1065,7 @@ fn worker_backparse_batch(
     vault: &Arc<VaultSession>,
     cancel: &Arc<ExpiryCancel>,
 ) {
-    if cancel.is_cancelled() || cancel.is_paused() || !vault.is_unlocked() {
+    if cancel.is_cancelled() || cancel.is_paused() || db.is_paused() || !vault.is_unlocked() {
         return;
     }
     let rows = match db.with_connection_guarded(gate, epoch, |connection, _guard| {
@@ -1078,14 +1091,14 @@ fn worker_backparse_batch(
         Ok(rows) => rows,
         Err(_) => return,
     };
-    if rows.is_empty() || cancel.is_cancelled() || cancel.is_paused() {
+    if rows.is_empty() || cancel.is_cancelled() || cancel.is_paused() || db.is_paused() {
         return;
     }
     let attempted: Vec<(String, Option<u64>)> = rows
         .iter()
         .map(|row| (row.id.clone(), decrypt_inbound_exp(vault, row)))
         .collect();
-    if cancel.is_cancelled() || cancel.is_paused() {
+    if cancel.is_cancelled() || cancel.is_paused() || db.is_paused() {
         return;
     }
     let _ = db.with_connection_guarded(gate, epoch, |connection, inner_guard| {
@@ -1600,11 +1613,23 @@ impl MessagingService {
         })
     }
 
-    /// Pauses or resumes the periodic expiry worker. The iOS shell pauses it
-    /// while the app is backgrounded so the worker never reads SQLite WAL pages
-    /// from files locked by `NSFileProtectionComplete` (SIGBUS on page-in).
+    /// Pauses or resumes the periodic expiry worker and all database entry
+    /// points. The iOS shell pauses while the app is backgrounded so no path
+    /// reads SQLite WAL pages from files locked by `NSFileProtectionComplete`
+    /// (SIGBUS on page-in). Pausing blocks until active DB work drains, then
+    /// checkpoints the WAL; the caller must stay off the lifecycle/UI thread.
     pub fn set_background_paused(&self, paused: bool) {
-        self.expiry_cancel.set_paused(paused);
+        if paused {
+            // Stop new worker batches first, then close the DB gate and wait
+            // for any active operation before the paused checkpoint.
+            self.expiry_cancel.set_paused(true);
+            self.db.set_paused(&self.gate, true);
+        } else {
+            // Re-open the DB before waking the worker so it cannot start into
+            // DbError::Paused.
+            self.db.set_paused(&self.gate, false);
+            self.expiry_cancel.set_paused(false);
+        }
     }
 
     pub fn vault(&self) -> &Arc<VaultSession> {

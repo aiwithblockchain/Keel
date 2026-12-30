@@ -23,8 +23,9 @@ pub type WsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Whole-connect budget (DNS + TCP + TLS + upgrade). Keeps a stalled cellular
 /// path from hanging the supervisor for long before it can retry.
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// DNS must not consume the whole budget and starve the TCP attempts; 3 s
-/// leaves 7 s of the 10 s total for racing TCP/TLS/upgrade attempts.
+/// DNS must not consume the whole budget and starve the TCP attempts. A DNS
+/// lookup that succeeds within 3 s leaves at least 7 s of the 10 s total for
+/// racing TCP/TLS/upgrade attempts; a DNS timeout fails fast at 3 s.
 const WS_DNS_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -479,7 +480,12 @@ mod tests {
     async fn ws_connect_total_budget_still_times_out_a_stalled_connect() {
         let started = Instant::now();
         let stalled = std::future::pending::<Result<(), &'static str>>();
-        let error = with_connect_timeout(Duration::from_millis(100), stalled).await;
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            with_connect_timeout(Duration::from_millis(100), stalled),
+        )
+        .await
+        .expect("stalled connect must not hang the test");
         assert_eq!(error, Err("timeout"));
         assert!(
             started.elapsed() >= Duration::from_millis(70),

@@ -8,7 +8,7 @@ use keel_contracts::messaging::{
     ConversationMarkReadResponse, ConversationPreferenceResponse, ConversationSummary, Relation,
 };
 
-use super::db::{MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded_db_error};
+use super::db::{DbError, MESSAGE_COLUMNS, StoredMessage, commit_guarded, guarded_db_error};
 use super::profile::effective_avatar;
 use super::rows;
 use super::{
@@ -87,6 +87,9 @@ impl MessagingService {
         &self,
         address: &str,
     ) -> Result<ConversationMarkReadResponse, CommandError> {
+        if self.db.is_paused() {
+            return Err(CommandError::from(DbError::Paused));
+        }
         self.vault.chat_address()?;
         let (_, peer) = rows::peer_key(address)?;
         let epoch = self.storage_epoch();

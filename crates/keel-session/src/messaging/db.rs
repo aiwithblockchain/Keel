@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use keel_contracts::error::{CommandError, ErrorCode};
 use rusqlite::Connection;
@@ -332,6 +332,9 @@ pub enum DbError {
     UnsupportedSchema(u32),
     /// The database was closed by the lock hook; the caller must reopen it.
     Closed,
+    /// The shell paused background database access (lock screen / iOS file
+    /// protection); fail closed without touching SQLite until resumed.
+    Paused,
     /// The storage epoch moved between entry and commit; the write was
     /// abandoned. Distinct from [`Closed`](Self::Closed) so a guarded writer
     /// never reports a stale-generation abort as a closed database.
@@ -349,6 +352,7 @@ impl fmt::Display for DbError {
             Self::Sqlite(error) => write!(f, "database: {error}"),
             Self::UnsupportedSchema(version) => write!(f, "unsupported schema {version}"),
             Self::Closed => f.write_str("database is closed"),
+            Self::Paused => f.write_str("database is paused"),
             Self::EpochChanged { expected, actual } => {
                 write!(f, "storage epoch moved from {expected} to {actual}")
             }
@@ -361,7 +365,9 @@ impl std::error::Error for DbError {
         match self {
             Self::Io(error) => Some(error),
             Self::Open(error) | Self::Sqlite(error) => Some(error),
-            Self::UnsupportedSchema(_) | Self::Closed | Self::EpochChanged { .. } => None,
+            Self::UnsupportedSchema(_) | Self::Closed | Self::Paused | Self::EpochChanged { .. } => {
+                None
+            }
         }
     }
 }
@@ -384,7 +390,7 @@ impl DbError {
     /// keep the Stop path instead of being quarantined.
     pub(crate) fn is_transient(&self) -> bool {
         match self {
-            Self::Closed | Self::Io(_) => true,
+            Self::Closed | Self::Io(_) | Self::Paused => true,
             Self::Open(_) => false,
             Self::Sqlite(error) => !matches!(
                 error,
@@ -402,11 +408,102 @@ impl DbError {
     }
 }
 
+#[derive(Default)]
+struct PauseState {
+    paused: bool,
+    active: usize,
+}
+
+/// Serializes every database entry against background pause and tracks
+/// in-flight operations so `set_paused(true)` can wait for a quiet point
+/// before running `wal_checkpoint(TRUNCATE)`. Lock order:
+/// pause gate -> StorageGate.read -> database mutex.
+struct BackgroundPauseGate {
+    state: Mutex<PauseState>,
+    wake: Condvar,
+}
+
+struct PauseActiveGuard<'a> {
+    gate: &'a BackgroundPauseGate,
+}
+
+impl BackgroundPauseGate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(PauseState::default()),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn enter(&self) -> Result<PauseActiveGuard<'_>, DbError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.paused {
+            return Err(DbError::Paused);
+        }
+        state.active = state.active.saturating_add(1);
+        Ok(PauseActiveGuard { gate: self })
+    }
+
+    fn is_paused(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .paused
+    }
+
+    /// Marks the gate paused and blocks until every in-flight operation has
+    /// left. New callers observe paused immediately and fail with
+    /// [`DbError::Paused`] instead of joining the wait.
+    fn pause_and_wait(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.paused = true;
+        while state.active > 0 {
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    fn resume(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.paused = false;
+        self.wake.notify_all();
+    }
+}
+
+impl Drop for PauseActiveGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .gate
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.active = state.active.saturating_sub(1);
+        if state.active == 0 {
+            self.gate.wake.notify_all();
+        }
+    }
+}
+
 /// The messaging database, closed by the kernel lock hook. Once closed it
 /// stays closed; commands fail closed until the service is rebuilt.
 pub struct MessageDb {
     path: PathBuf,
     connection: Mutex<Option<Connection>>,
+    pause: BackgroundPauseGate,
+    /// Serializes pause/resume transitions so a resume cannot slip in while
+    /// the paused checkpoint is still running.
+    pause_transition: Mutex<()>,
 }
 
 impl MessageDb {
@@ -424,6 +521,8 @@ impl MessageDb {
         Ok(Self {
             path,
             connection: Mutex::new(Some(connection)),
+            pause: BackgroundPauseGate::new(),
+            pause_transition: Mutex::new(()),
         })
     }
 
@@ -436,9 +535,40 @@ impl MessageDb {
     }
 
     /// Closes the connection; the next [`with_connection`](Self::with_connection)
-    /// fails with [`DbError::Closed`]. Idempotent.
+    /// fails with [`DbError::Closed`]. Idempotent. Does not touch the
+    /// background pause gate so the lock hook can never deadlock on it.
     pub fn close(&self) {
         *self.lock() = None;
+    }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.pause.is_paused()
+    }
+
+    /// Pauses or resumes all database entry points. Pausing sets the gate
+    /// first (new callers fail closed with [`DbError::Paused`]), waits for
+    /// every in-flight operation to leave, then runs
+    /// `wal_checkpoint(TRUNCATE)` while the database is quiet. The caller must
+    /// invoke this off the UI/lifecycle lock; it may block on active work.
+    pub(crate) fn set_paused(&self, gate: &StorageGate, paused: bool) {
+        let _transition = self
+            .pause_transition
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !paused {
+            self.pause.resume();
+            return;
+        }
+        self.pause.pause_and_wait();
+        // No operation is active now; take the fence read side so the lock
+        // hook's write lease/close cannot race this checkpoint. A latched or
+        // closed gate simply skips the best-effort checkpoint.
+        if let Ok(_guard) = gate.read() {
+            let mut connection = self.lock();
+            if let Some(connection) = connection.as_mut() {
+                let _ = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+            }
+        }
     }
 
     /// Removes quarantined frames created before `cutoff_ms`.
@@ -474,7 +604,9 @@ impl MessageDb {
         &self,
         _lease: &crate::storage::Lease,
     ) -> Result<u64, DbError> {
-        self.with_connection(|connection| {
+        // The lock hook runs under the write lease and must not touch the
+        // pause gate; use direct connection access.
+        self.with_connection_locked(|connection| {
             Ok(connection.execute("DELETE FROM inbound_quarantine", [])? as u64)
         })
     }
@@ -517,6 +649,7 @@ impl MessageDb {
         &self,
         read: impl FnOnce(&mut Connection) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
+        let _active = self.pause.enter()?;
         let mut guard = self.lock();
         let connection = guard.as_mut().ok_or(DbError::Closed)?;
         read(connection)
@@ -555,6 +688,7 @@ impl MessageDb {
         expected_epoch: u64,
         write: impl FnOnce(&mut Connection, &ReadGuard<'g>) -> Result<T, DbError>,
     ) -> Result<T, GuardedError<DbError>> {
+        let _active = self.pause.enter().map_err(GuardedError::Inner)?;
         let guard = gate.read()?;
         guard.check_epoch(expected_epoch)?;
         let mut connection = self.lock();
@@ -562,6 +696,17 @@ impl MessageDb {
             .as_mut()
             .ok_or(GuardedError::Inner(DbError::Closed))?;
         write(conn, &guard).map_err(GuardedError::Inner)
+    }
+
+    /// Direct connection access for `*_locked` callers that already hold the
+    /// storage write lease (the lock hook). They must not touch the pause gate.
+    fn with_connection_locked<T>(
+        &self,
+        op: impl FnOnce(&mut Connection) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let mut guard = self.lock();
+        let connection = guard.as_mut().ok_or(DbError::Closed)?;
+        op(connection)
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Connection>> {
@@ -1153,6 +1298,10 @@ fn has_column(connection: &Connection, column: &str) -> Result<bool, DbError> {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
 
     use keel_core::Mnemonic;
     use keel_core::envelope;
@@ -2297,5 +2446,172 @@ mod tests {
             )
             .expect("legacy relation");
         assert_eq!(relation, "blocked");
+    }
+
+    #[test]
+    fn pause_gate_rejects_entries_and_maps_paused_fail_closed() {
+        assert!(DbError::Paused.is_transient());
+        assert_eq!(DbError::Paused.to_string(), "database is paused");
+        assert_eq!(
+            CommandError::from(DbError::Paused).code,
+            ErrorCode::Internal
+        );
+        assert_eq!(
+            guarded_db_error("test", GuardedError::Inner(DbError::Paused)).code,
+            ErrorCode::Internal
+        );
+
+        let dir = TestDir::new("pause-reject");
+        let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
+        let gate = StorageGate::new(dir.path());
+        db.set_paused(&gate, true);
+        assert!(db.is_paused());
+
+        let mut touched = false;
+        let read = db.with_connection(|_| {
+            touched = true;
+            Ok(())
+        });
+        assert!(matches!(read, Err(DbError::Paused)));
+        assert!(!touched, "paused with_connection must not touch SQLite");
+
+        let read_only = db.with_connection_read(|_| {
+            touched = true;
+            Ok(())
+        });
+        assert!(matches!(read_only, Err(DbError::Paused)));
+        assert!(!touched, "paused read entry must not touch SQLite");
+
+        let guarded = db.with_connection_guarded(&gate, gate.epoch(), |_, _| {
+            touched = true;
+            Ok(())
+        });
+        assert!(matches!(
+            guarded,
+            Err(GuardedError::Inner(DbError::Paused))
+        ));
+        assert!(!touched, "paused guarded entry must not touch SQLite");
+
+        db.set_paused(&gate, false);
+        assert!(!db.is_paused());
+        db.with_connection(|_| Ok(())).expect("resumed read");
+    }
+
+    #[test]
+    fn pause_waits_for_active_connection_then_checkpoints_wal() {
+        let dir = TestDir::new("pause-checkpoint");
+        let path = dir.path().join("messages.db");
+        let wal = dir.path().join("messages.db-wal");
+        let db = Arc::new(MessageDb::open(&path).expect("open"));
+        let gate = Arc::new(StorageGate::new(dir.path()));
+        db.with_connection(|connection| {
+            connection.pragma_update(None, "wal_autocheckpoint", 0)?;
+            Ok(())
+        })
+        .expect("disable autocheckpoint");
+
+        let wal_len = || std::fs::metadata(&wal).map(|meta| meta.len()).unwrap_or(0);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder_db = Arc::clone(&db);
+        let holder = thread::spawn(move || {
+            holder_db
+                .with_connection(|connection| {
+                    connection.execute(
+                        "INSERT INTO messages \
+                         (id, direction, peer, kind, status, sent_at, created_at, local_seq) \
+                         VALUES ('paused-row', 2, 'peer', 1, 'sent', 1, 1, 1)",
+                        [],
+                    )?;
+                    entered_tx.send(()).expect("entered");
+                    release_rx.recv().expect("release");
+                    Ok(())
+                })
+                .expect("holder write");
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("holder entered");
+        assert!(wal_len() > 0, "the write must leave WAL frames");
+
+        let (paused_tx, paused_rx) = mpsc::channel();
+        let pauser_db = Arc::clone(&db);
+        let pauser_gate = Arc::clone(&gate);
+        let pauser = thread::spawn(move || {
+            pauser_db.set_paused(&pauser_gate, true);
+            paused_tx.send(()).expect("paused");
+        });
+        let paused_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !db.is_paused() {
+            assert!(
+                std::time::Instant::now() < paused_deadline,
+                "pause did not set the gate"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            paused_rx.try_recv().is_err(),
+            "pause must block until the active connection leaves"
+        );
+        assert!(matches!(
+            db.with_connection(|_| Ok(())),
+            Err(DbError::Paused)
+        ));
+        assert!(
+            wal_len() > 0,
+            "checkpoint must be deferred while active work is still running"
+        );
+
+        release_tx.send(()).expect("release holder");
+        holder.join().expect("join holder");
+        paused_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("pause finished after release");
+        pauser.join().expect("join pauser");
+        assert_eq!(
+            wal_len(),
+            0,
+            "paused checkpoint must truncate the WAL after active work drains"
+        );
+        assert!(matches!(
+            db.with_connection(|_| Ok(())),
+            Err(DbError::Paused)
+        ));
+
+        db.set_paused(&gate, false);
+        let count: i64 = db
+            .with_connection(|connection| {
+                Ok(connection.query_row(
+                    "SELECT COUNT(*) FROM messages WHERE id = 'paused-row'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .expect("read after resume");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn lock_hook_close_and_locked_clear_bypass_pause_gate() {
+        let dir = TestDir::new("pause-lock-hook");
+        let db = MessageDb::open(dir.path().join("messages.db")).expect("open");
+        let gate = Arc::new(StorageGate::new(dir.path()));
+        db.set_paused(&gate, true);
+
+        let lease = gate.maintenance_lease().expect("maintenance lease");
+        assert_eq!(
+            db.clear_quarantine_locked(&lease).expect("locked clear"),
+            0,
+            "the lock hook's locked clear must not touch the pause gate"
+        );
+        drop(lease);
+
+        db.close();
+        assert!(!db.is_open(), "close must not wait for the pause gate");
+        db.set_paused(&gate, false);
+        assert!(matches!(
+            db.with_connection(|_| Ok(())),
+            Err(DbError::Closed)
+        ));
     }
 }

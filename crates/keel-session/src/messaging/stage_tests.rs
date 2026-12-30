@@ -1699,6 +1699,30 @@ async fn a_closed_database_is_transient() {
 }
 
 #[tokio::test]
+async fn a_paused_database_is_transient_before_any_placeholder() {
+    let harness = harness("poison-paused", false);
+    let (peer_key, peer_address) = peer();
+    let id = [0xC7; 16];
+    let bytes = seal_poison_inbound(&harness, &peer_key, &peer_address, id);
+    harness.service.set_background_paused(true);
+
+    assert_eq!(
+        harness
+            .service
+            .apply_inbound_classified(&bytes, 24)
+            .unwrap_err(),
+        InboundFailure::Transient,
+        "a paused database says nothing about the frame"
+    );
+    harness.service.set_background_paused(false);
+    assert_eq!(
+        placeholder_of(&harness, &http::base64url_encode(&id)),
+        None,
+        "a paused apply must not write a placeholder"
+    );
+}
+
+#[tokio::test]
 async fn message_send_rejects_unknown_kind() {
     let harness = harness("send-unknown-kind", true);
     login(&harness).await;
@@ -8529,11 +8553,15 @@ async fn background_pause_stops_expiry_batches_until_resumed() {
     );
 
     harness.service.set_background_paused(true);
+    assert!(harness.service.db().is_paused());
+    assert!(matches!(
+        harness.service.db().with_connection(|_| Ok(())),
+        Err(super::db::DbError::Paused)
+    ));
     assert!(
         !harness.service.expiry_cleanup_batch_for_test(),
         "a paused worker must not start a cleanup batch"
     );
-    assert_eq!(deleted_count(&harness), 0);
     super::reset_backparse_decrypt_count();
     harness.service.expiry_backparse_once_for_test();
     assert_eq!(
@@ -8543,11 +8571,94 @@ async fn background_pause_stops_expiry_batches_until_resumed() {
     );
 
     harness.service.set_background_paused(false);
+    assert!(!harness.service.db().is_paused());
     assert!(
         harness.service.expiry_cleanup_batch_for_test(),
         "resuming lets the cleanup batch run again"
     );
     assert_eq!(deleted_count(&harness), 1);
+
+    // A pause that only closes the DB gate (e.g. racing the worker's pause
+    // flag) still short-circuits cleanup instead of touching SQLite.
+    harness.service.db().set_paused(harness.service.gate(), true);
+    assert!(!harness.service.expiry_cleanup_batch_for_test());
+    harness.service.db().set_paused(harness.service.gate(), false);
+}
+
+#[tokio::test]
+async fn background_pause_fails_db_entries_and_lazy_backparse_closed() {
+    let harness = harness("pause-db-entries", false);
+    let (_, peer_address) = peer();
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO messages \
+                 (id, direction, peer, kind, status, sent_at, created_at, local_seq, \
+                  envelope, unread, exp_checked) \
+                 VALUES ('paused-backparse', 1, ?1, 1, 'delivered', 100, 100, 1, X'00', 1, 0)",
+                rusqlite::params![&peer_address],
+            )?;
+            Ok(())
+        })
+        .expect("seed paused row");
+
+    harness.service.set_background_paused(true);
+    assert!(harness.service.db().is_paused());
+    assert!(matches!(
+        harness.service.db().with_connection(|_| Ok(())),
+        Err(super::db::DbError::Paused)
+    ));
+    assert!(matches!(
+        harness.service.conversation_list(),
+        Err(error) if error.code == ErrorCode::Internal
+    ));
+    super::reset_backparse_decrypt_count();
+    let mark = harness.service.conversation_mark_read(&peer_address);
+    assert_eq!(
+        mark.expect_err("paused mark_read must fail closed").code,
+        ErrorCode::Internal
+    );
+    assert_eq!(
+        super::backparse_decrypt_count(),
+        0,
+        "paused lazy backparse must decrypt nothing"
+    );
+
+    harness.service.set_background_paused(false);
+    let row: (i64, i64) = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT unread, exp_checked FROM messages WHERE id = 'paused-backparse'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .expect("read after resume");
+    assert_eq!(row, (1, 0), "paused entries must leave the row untouched");
+}
+
+#[tokio::test]
+async fn background_pause_does_not_block_lock_hook() {
+    let harness = harness("pause-lock-hook", false);
+    harness.service.set_background_paused(true);
+    assert!(harness.service.db().is_paused());
+
+    let vault = Arc::clone(&harness.vault);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let _ = tx.send(vault.lock_session_invalidated());
+    });
+    let result = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("lock hook must not deadlock while the database is paused");
+    handle.join().expect("join lock hook thread");
+    assert!(result.is_ok(), "lock hook failed: {result:?}");
+    assert!(!harness.service.db().is_open());
+    harness.service.set_background_paused(false);
 }
 
 #[tokio::test]
