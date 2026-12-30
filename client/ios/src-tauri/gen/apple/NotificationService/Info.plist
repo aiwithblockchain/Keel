@@ -19,7 +19,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.3.75</string>
 	<key>CFBundleVersion</key>
-	<string>2612300435</string>
+	<string>1</string>
 	<key>KeelAppGroupIdentifier</key>
 	<string>$(KEEL_APP_GROUP_ID)</string>
 	<key>NSExtension</key>
