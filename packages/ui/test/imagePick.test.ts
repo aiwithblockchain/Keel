@@ -153,7 +153,25 @@ test("a second attach tap during the gate wait never starts a second picker", ()
     ),
     "utf8",
   );
-  assert.match(phpicker, /static PICKER_IN_FLIGHT: AtomicBool/);
+  const guard = readFileSync(
+    new URL(
+      "../../../client/ios/src-tauri/src/media/picker_guard.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    guard,
+    /static PICKER_IN_FLIGHT: AtomicBool = AtomicBool::new\(false\);/,
+  );
+  assert.match(
+    guard,
+    /impl PickerInFlight \{[\s\S]*?fn acquire\(\) -> Result<Self, CommandError> \{[\s\S]*?compare_exchange\(false, true, Ordering::AcqRel, Ordering::Acquire\)[\s\S]*?\.map_err\(\|_\| crate::error::conflict\(\)\)/,
+  );
+  assert.match(
+    guard,
+    /impl Drop for PickerInFlight \{[\s\S]*?PICKER_IN_FLIGHT\.store\(false, Ordering::Release\);/,
+  );
   assert.match(
     phpicker,
     /fn pick_image\(\)[\s\S]{0,200}PickerInFlight::acquire\(\)/,
@@ -162,4 +180,5 @@ test("a second attach tap during the gate wait never starts a second picker", ()
     phpicker,
     /fn pick_images\([\s\S]{0,200}PickerInFlight::acquire\(\)/,
   );
+  assert.equal((phpicker.match(/PickerInFlight::acquire\(\)/g) ?? []).length, 2);
 });
