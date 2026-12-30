@@ -78,7 +78,8 @@ test("text fields use 16px so mobile viewports do not zoom on focus", () => {
   );
   assert.match(ruleBody(styles, ".profile-input"), /font-size:\s*16px;/);
   const importArea = fieldTag(onboarding, "keel-import-words");
-  assert.match(importArea, /style=\{\{ minHeight: 160 \}\}/);
+  assert.match(importArea, /rows=\{2\}/);
+  assert.doesNotMatch(importArea, /minHeight: 160/);
   assert.doesNotMatch(importArea, /fontSize/);
 });
 
