@@ -32,7 +32,7 @@ import XCTest
 ///                  password the Chats root is back.
 /// 4. delete      → "What to delete" form, confirm dialog "Delete this account?",
 ///                  then onboarding "Create new identity".
-/// 5. about       → heading "Version" plus "<version> (numeric build)".
+/// 5. about       → heading "Version" plus "<version> (<derived build>)".
 final class KeelAcceptanceTests: XCTestCase {
     private enum Landing {
         case locked
@@ -627,10 +627,11 @@ final class KeelAcceptanceTests: XCTestCase {
             ).firstMatch.waitForExistence(timeout: 10),
             "About page did not open\n\(app.debugDescription)"
         )
-        // About renders `<marketing version> (<CFBundleVersion>)`; staging or
-        // debug builds can carry either the checked-in `1` or a timestamp, so
-        // require a three-part marketing version and a numeric build without
-        // pinning either to one release bump.
+        // About renders `<marketing version> (<derived build>)`; the display
+        // build is derived from the marketing version (major*1_000_000 +
+        // minor*1_000 + patch, matching Android), e.g. 0.3.74 (3074). Require
+        // a three-part marketing version and a numeric build without pinning
+        // either to one release bump.
         XCTAssertTrue(
             app.staticTexts.matching(
                 NSPredicate(

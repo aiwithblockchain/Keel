@@ -1,22 +1,21 @@
-import { readFileSync } from "node:fs";
-
 /**
- * Parses CFBundleVersion from an Info.plist. A missing, empty or unexpanded
- * Xcode placeholder (`$(...)`) fails closed as undefined so About falls back
- * to the plain marketing version instead of showing a made-up build.
+ * Derives the display-only About build number from the marketing version,
+ * matching Android's formula: major×1_000_000 + minor×1_000 + patch.
+ *
+ * A malformed version (missing/extra segments, suffix, v-prefix, non-numeric
+ * or out-of-safe-integer parts/result) fails closed as undefined so About
+ * falls back to the plain version. This never reads Info.plist: iOS keeps its
+ * timestamp bundle version for App Store Connect.
  */
-export function parseAppBuild(plist: string): string | undefined {
-  const match = plist.match(
-    /<key>CFBundleVersion<\/key>\s*<string>([^<]*)<\/string>/,
-  );
-  const value = match?.[1]?.trim();
-  return value && !value.includes("$(") ? value : undefined;
-}
-
-export function readAppBuild(path: string): string | undefined {
-  try {
-    return parseAppBuild(readFileSync(path, "utf8"));
-  } catch {
+export function derivedBuild(version: string): string | undefined {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (!match) return undefined;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (![major, minor, patch].every(Number.isSafeInteger)) {
     return undefined;
   }
+  const build = major * 1_000_000 + minor * 1_000 + patch;
+  return Number.isSafeInteger(build) ? String(build) : undefined;
 }

@@ -3,8 +3,9 @@
 declare const __APP_VERSION__: string;
 
 /**
- * CFBundleVersion read from Info.plist by vite.config.ts at bundle time
- * (undefined when the plist is missing or unparsable).
+ * Display build number derived from the marketing version by vite.config.ts
+ * (major×1_000_000 + minor×1_000 + patch, matching Android; undefined when
+ * the version is malformed). Not the Info.plist CFBundleVersion.
  */
 declare const __APP_BUILD__: string | undefined;
 

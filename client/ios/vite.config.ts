@@ -1,11 +1,9 @@
-import { fileURLToPath } from "node:url";
-
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
 import pkg from "./package.json";
 
-import { readAppBuild } from "./src/appBuild.ts";
+import { derivedBuild } from "./src/appBuild.ts";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -28,20 +26,14 @@ const annualProductId =
   "keel.membership.annual";
 
 /**
- * CFBundleVersion read from the iOS Info.plist at bundle time. The archive
- * wrapper injects the timestamp build number just before `tauri ios build`,
- * so the value here is the one App Store Connect will see. A missing or
- * unparsable plist yields undefined: About falls back to the plain version
- * rather than showing a made-up build.
+ * Display-only About build number derived from the marketing version in
+ * package.json (kept in sync with tauri.conf.json), matching Android:
+ * major×1_000_000 + minor×1_000 + patch. The iOS app's timestamp bundle
+ * version is untouched for App Store Connect. A malformed version yields
+ * undefined: About falls back to the plain version rather than showing a
+ * made-up build.
  */
-const appBuild = readAppBuild(
-  fileURLToPath(
-    new URL(
-      "./src-tauri/gen/apple/keel-ios_iOS/Info.plist",
-      import.meta.url,
-    ),
-  ),
-);
+const appBuild = derivedBuild(pkg.version);
 
 // The iOS shell now talks to the Rust core over Tauri IPC. The in-memory dev
 // core (@keel/ui/dev) must never be bundled again: the entry no longer imports
