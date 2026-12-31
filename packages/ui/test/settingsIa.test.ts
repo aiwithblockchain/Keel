@@ -323,7 +323,7 @@ test("the account page keeps address and danger rows; recovery needs onExport", 
 
   // The merged profile page is gone: the root card opens the account.
   assert.ok(!settings.includes('page === "profile"'));
-  assert.match(settings, /onClick=\{\(\) => setPage\("account"\)\}/);
+  assert.match(settings, /onClick=\{\(\) => showPage\("account"\)\}/);
 });
 
 test("the security group has lock, auto-decrypt, disappearing and blocked rows", () => {
@@ -1053,9 +1053,9 @@ test("paywall membership entry opens Settings membership once and focuses the ti
   );
   assert.match(
     settings,
-    /lastMembershipTokenRef\.current = token;[\s\S]*?setAskingPassword\(false\);[\s\S]*?setPassword\(""\);[\s\S]*?setError\(""\);[\s\S]*?pendingMembershipFocusRef\.current = true;[\s\S]*?setPage\("membership"\);/,
+    /lastMembershipTokenRef\.current = token;[\s\S]*?setAskingPassword\(false\);[\s\S]*?setPassword\(""\);[\s\S]*?setError\(""\);[\s\S]*?pendingMembershipFocusRef\.current = true;[\s\S]*?showPage\("membership"\);/,
   );
-  assert.match(settings, /\}, \[membershipEntry\?\.token\]\);/);
+  assert.match(settings, /\}, \[membershipEntry\?\.token, showPage\]\);/);
   assert.match(
     settings,
     /if \(page !== "membership" \|\| !pendingMembershipFocusRef\.current\) \{\s*return;\s*\}\s*pendingMembershipFocusRef\.current = false;\s*settingsTitleRef\.current\?\.focus\(\);/,
@@ -1068,9 +1068,26 @@ test("paywall membership entry opens Settings membership once and focuses the ti
   });
   assert.match(
     settings,
-    /else if \(page === "membership"\) \{[\s\S]*?setPage\("root"\);/,
+    /else if \(page === "membership"\) \{[\s\S]*?showPage\("root"\);/,
   );
 });
 
 
 
+
+test("each settings page keeps its own scroll position across navigation", () => {
+  assert.match(
+    settings,
+    /<div className="content settings" ref=\{contentRef\}>/,
+  );
+  assert.match(
+    settings,
+    /const showPage = useCallback\(\(next: SettingsPage\) => \{\s*const scroller = contentRef\.current;\s*if \(scroller\) \{\s*pageScrollRef\.current\[pageRef\.current\] = scroller\.scrollTop;\s*\}\s*setPage\(next\);\s*\}, \[\]\);/,
+  );
+  assert.match(
+    settings,
+    /useLayoutEffect\(\(\) => \{\s*const scroller = contentRef\.current;\s*if \(scroller\) \{\s*scroller\.scrollTop = pageScrollRef\.current\[page\] \?\? 0;\s*\}\s*\}, \[page\]\);/,
+  );
+  // A direct setPage call would bypass saving the page the reader leaves.
+  assert.equal((settings.match(/\bsetPage\(/g) ?? []).length, 1);
+});

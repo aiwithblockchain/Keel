@@ -145,8 +145,8 @@ test("the settings row icon slot is bare and larger", () => {
   const rule = slice(styles, ".settings-row-icon {", "}");
   assert.match(rule, /width: 28px;/);
   assert.match(rule, /height: 28px;/);
-  assert.match(rule, /color: var\(--text-body\);/);
-  assert.match(rule, /opacity: 0\.56;/);
+  assert.match(rule, /color: var\(--settings-value\);/);
+  assert.doesNotMatch(rule, /opacity:/);
   assert.doesNotMatch(rule, /background:/);
   assert.match(
     styles,
@@ -154,11 +154,35 @@ test("the settings row icon slot is bare and larger", () => {
   );
   const vipRule = slice(styles, ".vip-icon {", "}");
   assert.match(vipRule, /color: var\(--warn-ink\);/);
-  assert.match(vipRule, /opacity: 0\.56;/);
+  assert.doesNotMatch(vipRule, /opacity:/);
   assert.doesNotMatch(vipRule, /background:/);
   assert.match(
     styles,
     /\.vip-icon svg \{[^}]*width: 22px;[^}]*height: 22px;/,
+  );
+});
+
+test("App permissions rows share the bare icon and inset separator", () => {
+  const iconRule = slice(styles, ".perm-icon {", "}");
+  assert.match(iconRule, /width: 28px;/);
+  assert.match(iconRule, /height: 28px;/);
+  assert.match(iconRule, /color: var\(--text-body\);/);
+  assert.match(iconRule, /opacity: 0\.56;/);
+  assert.doesNotMatch(iconRule, /background:/);
+  assert.doesNotMatch(iconRule, /border:/);
+  assert.match(
+    styles,
+    /\.perm-icon > svg \{[^}]*width: 22px;[^}]*height: 22px;/,
+  );
+  const rowRule = slice(styles, ".perm-row {", "}");
+  assert.doesNotMatch(rowRule, /border-bottom:/);
+  assert.match(
+    styles,
+    /\.perm-row::after \{[^}]*left: 51px;[^}]*right: 0;[^}]*height: 1px;[^}]*background: var\(--line\);/,
+  );
+  assert.match(
+    styles,
+    /\.perm-row:last-child::after \{[^}]*display: none;/,
   );
 });
 

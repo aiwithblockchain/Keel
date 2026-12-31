@@ -44,6 +44,7 @@ import {
   createPeerCacheReconciler,
 } from "./delayedDecrypt/index.ts";
 import { exportClipboardCleanup } from "./exportSecret.ts";
+import { installFocusModality } from "./focusModality.ts";
 import { LockScreen } from "./LockScreen.tsx";
 import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
 import { PermissionSetup } from "./PermissionSetup.tsx";
@@ -417,6 +418,13 @@ export function KeelApp({
     return () => root.classList.remove("keel-platform-android");
   }, [platform.kind]);
 
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    return installFocusModality(document);
+  }, []);
+
   const [boot, setBoot] = useState<Boot>("loading");
   const bootRef = useRef(boot);
   bootRef.current = boot;
@@ -666,6 +674,7 @@ export function KeelApp({
     () => platform.getAppState() === "active",
   );
   const [mainSurfaceReady, setMainSurfaceReady] = useState(false);
+  const [chatsRootActive, setChatsRootActive] = useState(false);
   const [edgeSwipeRoute, setEdgeSwipeRoute] = useState<EdgeSwipeRouteStatus>({
     covered: false,
     blocked: false,
@@ -1895,7 +1904,8 @@ export function KeelApp({
     pageVisible &&
     !networkPermissionView.dialogOpen &&
     !permissionSetupActive &&
-    !(homeVisible && networkFailed);
+    !(homeVisible && networkFailed) &&
+    chatsRootActive;
 
   // Page-level pull-to-retry: the banner only reports status, and a downward
   // drag from anywhere on the page moves the body. The gesture machine lives in
@@ -2540,9 +2550,9 @@ export function KeelApp({
                   />
                 ) : (
                   <>
-                    <path d="M12 3l9 16H3z" />
-                    <path d="M12 10v4" />
-                    <path d="M12 17h.01" />
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 10.5v5" />
+                    <path d="M12 7.6h.01" />
                   </>
                 )}
               </svg>
@@ -2709,6 +2719,7 @@ export function KeelApp({
           onAuthFailed={clearPendingPushTarget}
           modalOpen={strongOpen || permissionSetupActive}
           onMainSurfaceChange={setMainSurfaceReady}
+          onChatsRootActiveChange={setChatsRootActive}
           onEdgeSwipeRouteChange={handleEdgeSwipeRouteChange}
         />
       )}

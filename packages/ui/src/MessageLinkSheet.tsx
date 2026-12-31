@@ -235,6 +235,7 @@ export function MessageLinkSheet({
           <button
             className="ghost"
             type="button"
+            data-native-close
             aria-label={t.close}
             onClick={close}
           >

@@ -48,11 +48,29 @@ test("the header menu exposes its actions as menu items", () => {
     menu,
     /ref=\{headerMenuListRef\}[\s\S]{0,80}aria-label=/,
   );
-  // Identity + Dock rows: contact, copy, report, block/unblock. Disappearing
-  // messages moved to Settings, so the conversation menu has no entry.
+  // Identity card + action rows: contact and copy live on the identity card,
+  // then report and block/unblock. Disappearing messages moved to Settings,
+  // so the conversation menu has no entry.
   assert.match(menu, /className="dock-identity"/);
   assert.match(menu, /t\.chat\.viewContact/);
   assert.match(menu, /t\.profile\.copyAddress/);
+  assert.match(
+    menu,
+    /<span className="addr mono">\{shortAddress\(address\)\}<\/span>\s*<button\s+className="dock-identity-copy"[\s\S]{0,200}aria-label=\{t\.profile\.copyAddress\}[\s\S]{0,120}void copyPeerAddress\(\)/,
+  );
+  assert.match(
+    menu,
+    /className="dock-identity-open"[\s\S]{0,120}aria-label=\{t\.chat\.viewContact\}[\s\S]{0,80}onClick=\{openPeerContact\}/,
+  );
+  // The old duplicate rows are gone from the action card.
+  assert.doesNotMatch(
+    menu,
+    /className="dock-row"[\s\S]{0,200}t\.chat\.viewContact/,
+  );
+  assert.doesNotMatch(
+    menu,
+    /className="dock-row"[\s\S]{0,200}t\.profile\.copyAddress/,
+  );
   assert.doesNotMatch(menu, /disappearing/i);
   assert.match(
     menu,
@@ -135,11 +153,13 @@ test("header and attach menus share the keyboard helper and roving tabindex", ()
     menu.indexOf("</button>", closeAt),
   );
   assert.doesNotMatch(closeButton, /role="menuitem"/);
-  // The first enabled menuitem in DOM order is View contact, not close/container.
-  const viewContactAt = menu.indexOf("t.chat.viewContact");
+  // Identity card (copy, then contact chevron) precedes the menu list; the
+  // first enabled menuitem in DOM order is Report conversation, not
+  // close/container.
   const copyAt = menu.indexOf("t.profile.copyAddress");
+  const viewContactAt = menu.indexOf("t.chat.viewContact");
   const reportAt = menu.indexOf("t.chat.reportConversation");
-  assert.ok(viewContactAt > 0 && copyAt > viewContactAt && reportAt > copyAt);
+  assert.ok(copyAt > 0 && viewContactAt > copyAt && reportAt > viewContactAt);
 });
 
 test("chat dialogs take their accessible name from the heading once", () => {

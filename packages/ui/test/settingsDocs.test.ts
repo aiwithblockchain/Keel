@@ -152,8 +152,9 @@ test("Settings renders structured docs in a focus-managed sheet", () => {
 test("doc reader typography and sticky header follow the design spec", () => {
   assert.match(
     styles,
-    /\.sheet\.doc \.sheet-head\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*2;[^}]*background:\s*var\(--sheet-bg\);[^}]*border-bottom:\s*1px solid var\(--line\);/,
+    /\.sheet\.doc \.sheet-head\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*2;[^}]*margin:\s*0 -16px 10px;[^}]*background:\s*var\(--sheet-bg\);[^}]*border-bottom:\s*1px solid var\(--line\);/,
   );
+  assert.match(styles, /\.sheet\.doc\s*\{\s*padding-top:\s*0;\s*\}/);
   assert.match(
     styles,
     /\.doc-body\s*\{[^}]*max-width:\s*68ch;[^}]*margin:\s*0 auto;[^}]*font-size:\s*17px;[^}]*line-height:\s*1\.7;[^}]*color:\s*var\(--doc-text\);/,

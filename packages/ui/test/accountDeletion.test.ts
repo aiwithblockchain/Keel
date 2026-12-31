@@ -1815,7 +1815,7 @@ test("the account page is mounted from the settings account card", () => {
   assert.match(sections, /page: "security"/);
   assert.match(settings, /SETTINGS_SECTIONS\.map/);
   assert.match(settings, /openSettingsPage\(entry\.page\)/);
-  assert.match(settings, /setPage\("account"\)/);
+  assert.match(settings, /showPage\("account"\)/);
   assert.match(settings, /<AccountPage/);
   assert.ok(!sections.includes("accountEntry"));
   assert.doesNotMatch(sections, /page:\s*"account"/);
@@ -2064,7 +2064,7 @@ test("deletion CSS uses semantic tokens, reduced motion and mobile touch targets
   assert.ok(start > 0 && gateAt > start);
   const added = styles.slice(start, gateAt);
   assert.doesNotMatch(added, /#[0-9a-f]{3,8}\b|rgba?\(/i);
-  assert.match(added, /var\(--warn\)/);
+  assert.match(added, /var\(--warning\)/);
   assert.match(added, /var\(--danger-border\)/);
   assert.match(added, /var\(--text\)/);
   assert.match(styles, /@keyframes account-spin/);

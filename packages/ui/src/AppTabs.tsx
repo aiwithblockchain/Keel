@@ -200,6 +200,7 @@ export function AppTabs({
   onAuthFailed,
   modalOpen = false,
   onMainSurfaceChange,
+  onChatsRootActiveChange,
   onEdgeSwipeRouteChange,
 }: {
   core: VaultCoreClient;
@@ -234,6 +235,8 @@ export function AppTabs({
   modalOpen?: boolean;
   /** Chats tab root is visible with no blocking page; strong prompt gate. */
   onMainSurfaceChange?: (ready: boolean) => void;
+  /** Chats list root is the active page (chat detail, requests and other tabs are not). */
+  onChatsRootActiveChange?: (active: boolean) => void;
   /** Reports route coverage and modal blockers to KeelApp's edge-swipe owner. */
   onEdgeSwipeRouteChange?: (status: EdgeSwipeRouteStatus) => void;
 }) {
@@ -478,9 +481,15 @@ export function AppTabs({
   useEffect(() => {
     onMainSurfaceChangeRef.current?.(mainSurfaceReady);
   }, [mainSurfaceReady]);
+  const onChatsRootActiveChangeRef = useRef(onChatsRootActiveChange);
+  onChatsRootActiveChangeRef.current = onChatsRootActiveChange;
+  useEffect(() => {
+    onChatsRootActiveChangeRef.current?.(chatsRootActive);
+  }, [chatsRootActive]);
   useEffect(
     () => () => {
       onMainSurfaceChangeRef.current?.(false);
+      onChatsRootActiveChangeRef.current?.(false);
     },
     [],
   );

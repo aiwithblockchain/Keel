@@ -1340,6 +1340,23 @@ test("the app-active banner gate preserves cold start and background recovery", 
   );
 });
 
+test("the connection banner is scoped to the Chats list root", () => {
+  const source = readKeelAppSource();
+  const condition = bannerVisibleCondition(source);
+  assert.match(condition, /chatsRootActive/, "banner renders only on the Chats list");
+  assert.match(source, /onChatsRootActiveChange=\{setChatsRootActive\}/);
+  const tabs = readFileSync(
+    new URL("../src/AppTabs.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    tabs,
+    /const chatsRootActive =\s*tabs\.active === "chats" &&\s*atTabRoot\(tabs\)/,
+  );
+  assert.match(tabs, /onChatsRootActiveChangeRef\.current\?\.\(chatsRootActive\)/);
+  assert.match(tabs, /onChatsRootActiveChangeRef\.current\?\.\(false\)/);
+});
+
 test("the connection module schedules no probe of its own", () => {
   const source = readFileSync(
     new URL("../src/connection.ts", import.meta.url),
@@ -1959,7 +1976,9 @@ test("the page wires a pull without stealing taps or scrolling", () => {
     bannerBlock,
     /terminal\s*\?\s*t\.connection\.offlineTerminal\s*:\s*probing/,
   );
-  assert.match(bannerBlock, /M12 3l9 16H3z/);
+  assert.match(bannerBlock, /<circle cx="12" cy="12" r="9" \/>/);
+  assert.match(bannerBlock, /<path d="M12 10\.5v5" \/>/);
+  assert.match(bannerBlock, /<path d="M12 7\.6h\.01" \/>/);
   assert.match(bannerBlock, /<span>\{label\}<\/span>/);
   // Tapping the strip opens the neutral dialog; it is not a retry button.
   assert.match(
@@ -1989,15 +2008,15 @@ test("the page wires a pull without stealing taps or scrolling", () => {
   );
   assert.match(
     styles,
-    /\.connection-banner \{[^}]*gap: 10px;[^}]*min-height: 52px;[^}]*color: var\(--danger-ink\);/s,
+    /\.connection-banner \{[^}]*gap: 10px;[^}]*min-height: 52px;[^}]*color: var\(--warning-ink\);/s,
   );
   assert.match(
     styles,
-    /\.connection-banner\.is-armed \{\s*background: var\(--danger-bg-armed\);\s*\}/,
+    /\.connection-banner\.is-armed \{\s*background: var\(--warning-dim-armed\);\s*\}/,
   );
   assert.match(
     styles,
-    /\.connection-banner\.is-terminal \{\s*background: var\(--danger-bg\);\s*\}/,
+    /\.connection-banner\.is-terminal \{\s*background: var\(--warning-dim\);\s*\}/,
   );
   assert.match(
     styles,

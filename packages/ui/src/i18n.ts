@@ -296,7 +296,6 @@ export interface Strings {
     shareAddress: string;
     requests: string;
     requestsAria: (count: number) => string;
-    review: string;
     pending: string;
     noMessages: string;
     newMessage: string;
@@ -356,6 +355,8 @@ export interface Strings {
     loading: string;
     inputPlaceholder: string;
     send: string;
+    sendToCurrentChat: string;
+    cancel: string;
     pendingNotice: string;
     newMessages: string;
     pendingPlaceholder: string;
@@ -1326,7 +1327,6 @@ const en: Strings = {
     shareAddress: "Share your address",
     requests: "Message requests",
     requestsAria: (count) => `Message requests, ${count} waiting`,
-    review: "Review ›",
     pending: "Pending",
     noMessages: "No messages yet",
     newMessage: "New message",
@@ -1385,6 +1385,8 @@ const en: Strings = {
     loading: "Loading messages…",
     inputPlaceholder: "Message",
     send: "Send",
+    sendToCurrentChat: "Send to current chat",
+    cancel: "Cancel",
     pendingNotice:
       "Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.",
     newMessages: "New messages",
@@ -2427,7 +2429,6 @@ const zhHans: Strings = {
     shareAddress: "分享你的地址",
     requests: "消息请求",
     requestsAria: (count) => `消息请求，${count} 条待处理`,
-    review: "查看 ›",
     pending: "待接受",
     noMessages: "还没有消息",
     newMessage: "新消息",
@@ -2486,6 +2487,8 @@ const zhHans: Strings = {
     loading: "正在加载消息…",
     inputPlaceholder: "消息",
     send: "发送",
+    sendToCurrentChat: "发送到当前聊天",
+    cancel: "取消",
     pendingNotice: "请求已发送，等待对方接受。对方接受后，你才能继续发送或添加图片和语音。",
     newMessages: "新消息",
     pendingPlaceholder: "等待对方接受…",

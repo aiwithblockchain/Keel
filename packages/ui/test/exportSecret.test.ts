@@ -1248,16 +1248,16 @@ test("actions keep the mnemonic hint and toast feedback in a reserved slot", () 
   assert.doesNotMatch(PAGE, /leaveNotice/);
 });
 
-test("critical countdown styles use warn tokens without animation", () => {
+test("critical countdown styles use warning tokens without animation", () => {
   const critical = cssRule(".export-timer.critical");
-  assert.match(critical, /border-color:\s*var\(--warn\)/);
-  assert.match(critical, /background:\s*var\(--warn-dim\)/);
+  assert.match(critical, /border-color:\s*var\(--warning\)/);
+  assert.match(critical, /background:\s*var\(--warning-dim\)/);
   for (const selector of [
     ".export-timer.critical .export-timer-row svg",
     ".export-timer.critical .export-timer-count",
     ".export-timer.critical .export-timer-fill",
   ]) {
-    assert.match(cssRule(selector), /(?:color|background):\s*var\(--warn-ink\)/);
+    assert.match(cssRule(selector), /(?:color|background):\s*var\(--warning-ink\)/);
   }
   const timerRule = cssRule(".export-timer");
   assert.doesNotMatch(timerRule, /animation|transition|@keyframes/);

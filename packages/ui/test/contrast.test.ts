@@ -111,6 +111,11 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--warn": "#E8B86D",
   "--warn-ink": "#8A5A0B",
   "--warn-dim": "#F7EBD6",
+  "--warning": "#F24554",
+  "--warning-ink": "#F24554",
+  "--warning-dim": "#FDE5E7",
+  "--warning-dim-armed": "#FBD3D7",
+  "--warning-border": "rgba(242, 69, 84, 0.35)",
   "--danger-ink": "#B42318",
   "--danger-soft": "#B42318",
   "--danger-bg": "#FDECEA",
@@ -127,6 +132,8 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--scrim-strong": "rgba(11, 18, 32, 0.55)",
   "--sheet-bg": "#FFFFFF",
   "--dialog-bg": "#FFFFFF",
+  "--media-sheet-bg": "#EDEDED",
+  "--media-cancel-bg": "#E1E1E1",
   "--input-bg": "#EDEEEF",
   "--input-bg-strong": "#EDEEEF",
   "--notice-bg": "rgba(11, 18, 32, 0.06)",
@@ -317,6 +324,11 @@ test("legacy dark tokens keep their original values and dark semantics match the
     "--danger-border-strong": "rgba(248, 113, 113, 0.5)",
     "--danger-alert-bg": "rgba(235, 46, 72, 0.1)",
     "--danger-alert-ink": "#EB2E48",
+    "--warning": "#F24554",
+    "--warning-ink": "#F24554",
+    "--warning-dim": "rgba(242, 69, 84, 0.14)",
+    "--warning-dim-armed": "rgba(242, 69, 84, 0.18)",
+    "--warning-border": "rgba(242, 69, 84, 0.35)",
     "--track-bg": "rgba(233, 244, 242, 0.12)",
     "--scrim": "rgba(11, 18, 32, 0.72)",
     "--scrim-dialog": "rgba(11, 18, 32, 0.76)",
@@ -325,6 +337,8 @@ test("legacy dark tokens keep their original values and dark semantics match the
     "--doc-text": "rgba(233, 244, 242, 0.82)",
     "--text-body": "rgba(233, 244, 242, 0.84)",
     "--shadow": "rgba(0, 0, 0, 0.35)",
+    "--media-sheet-bg": "#1C1C1E",
+    "--media-cancel-bg": "#2C2C2E",
   };
   for (const [name, expected] of Object.entries(expectedDarkSemantics)) {
     assert.equal(
@@ -383,6 +397,8 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
     ["--danger-soft", "--surface", 4.5],
     ["--text", "--dialog-bg", 4.5],
     ["--text-muted", "--sheet-bg", 4.5],
+    ["--text", "--media-sheet-bg", 4.5],
+    ["--text", "--media-cancel-bg", 4.5],
     ["--text", "--warn-dim", 4.5],
     ["--text-muted", "--warn-dim", 4.5],
     ["--text-body", "--bg", 4.5],
@@ -452,6 +468,21 @@ test("danger alert tokens keep their approved palette as a documented AA excepti
     );
     assert.equal(rounded(contrastRatio(ink, alertBackground)), expected);
   }
+});
+
+test("warning tokens keep #F24554 as a documented light-theme AA exception", () => {
+  // 2026-12-31 user decision: warning color is #F24554 (separate from Brass
+  // membership tokens). Dark passes AA; light ink on white (3.65:1), on the
+  // 14% tint (#FDE5E7, 3.05:1) and on the armed tint (#FBD3D7, 2.68:1) is
+  // below 4.5:1, kept as specified and pinned here instead of joining aaPairs.
+  assert.equal(rounded(contrastIn(darkBlock, "--warning-ink", "--bg")), 5.13);
+  assert.equal(rounded(contrastIn(darkBlock, "--warning-ink", "--warning-dim")), 5.16);
+  assert.equal(rounded(contrastIn(darkBlock, "--warning-ink", "--warning-dim-armed")), 4.93);
+  assert.equal(rounded(contrastIn(darkBlock, "--on-accent", "--warning")), 5.13);
+  assert.equal(rounded(contrastIn(lightBlock, "--on-accent", "--warning")), 5.13);
+  assert.equal(rounded(contrastIn(lightBlock, "--warning-ink", "--bg")), 3.65);
+  assert.equal(rounded(contrastIn(lightBlock, "--warning-ink", "--warning-dim")), 3.05);
+  assert.equal(rounded(contrastIn(lightBlock, "--warning-ink", "--warning-dim-armed")), 2.68);
 });
 
 test("the pre-script media fallback carries the exact same light semantic tokens", () => {

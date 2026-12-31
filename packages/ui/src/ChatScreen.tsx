@@ -601,6 +601,7 @@ export function ChatScreen({
   const headerDialogRef = useRef<HTMLDivElement | null>(null);
   const headerMenuListRef = useRef<HTMLDivElement | null>(null);
   const attachDialogRef = useRef<HTMLDivElement | null>(null);
+  const mediaDraftDialogRef = useRef<HTMLDivElement | null>(null);
   const attachMenuListRef = useRef<HTMLDivElement | null>(null);
   const attachButtonRef = useRef<HTMLButtonElement | null>(null);
   const attachClosePointerRef = useRef(false);
@@ -928,6 +929,13 @@ export function ChatScreen({
     attachDialogRef,
     closeAttachMenu,
     '[role="menuitem"]:not([disabled])',
+  );
+  useDialogFocus(
+    mediaFlow.phase === "preview",
+    mediaDraftDialogRef,
+    () => {
+      void sessionRef.current?.cancel();
+    },
   );
   useDialogFocus(blockConfirm, blockConfirmDialogRef, closeBlockConfirm);
   useDialogFocus(
@@ -1960,6 +1968,14 @@ export function ChatScreen({
     setBlockConfirm(true);
   }
 
+  function openPeerContact() {
+    // Re-read before opening so the page reflects the last message's profile
+    // snapshot.
+    void refreshPeerProfile();
+    setHeaderMenu(false);
+    setContactOpen(true);
+  }
+
   async function copyPeerAddress(): Promise<void> {
     const outcome = await copyAddressText(address);
     setAddressToast(
@@ -2464,6 +2480,10 @@ export function ChatScreen({
           viewerClosedAt.current = Date.now();
           setViewer(null);
           restoreViewerFocus(entry?.key);
+          return true;
+        }
+        if (mediaFlowRef.current.phase === "preview") {
+          void sessionRef.current?.cancel();
           return true;
         }
         if (attachMenuRef.current) {
@@ -4698,7 +4718,51 @@ export function ChatScreen({
           </p>
         ) : null}
 
-        {mediaFlow.phase !== "idle" && media ? (
+        {mediaFlow.phase === "preview" && media ? (
+          <div
+            ref={mediaDraftDialogRef}
+            className="sheet-wrap show media-draft-wrap"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="media-draft-title"
+          >
+            <div className="sheet media-draft-sheet">
+              <h2 id="media-draft-title" className="media-draft-title">
+                {t.chat.sendToCurrentChat}
+              </h2>
+              <div className="media-draft-preview">
+                <img
+                  className="media-draft-image"
+                  src={media.displayUrl(mediaFlow.image.previewPath)}
+                  alt={t.chat.photoPreview}
+                  onClick={(event) => {
+                    // Tapping the draft dismisses it exactly like Cancel; stop
+                    // the click so nothing underneath treats it as a fresh tap.
+                    event.stopPropagation();
+                    void sessionRef.current?.cancel();
+                  }}
+                />
+              </div>
+              <div className="media-draft-actions">
+                <button
+                  className="media-draft-cancel"
+                  type="button"
+                  onClick={() => void sessionRef.current?.cancel()}
+                >
+                  {t.chat.cancel}
+                </button>
+                <button
+                  className="media-draft-send"
+                  type="button"
+                  disabled={!online}
+                  onClick={() => void sendImageDraft()}
+                >
+                  {t.chat.send}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : mediaFlow.phase !== "idle" && media ? (
           <div className="media-draft">
             {mediaFlow.phase === "picking" ? (
               <p className="hint" role="status">
@@ -4719,16 +4783,6 @@ export function ChatScreen({
               />
             ) : null}
             <div className="media-draft-actions">
-              {mediaFlow.phase === "preview" ? (
-                <button
-                  className="primary"
-                  type="button"
-                  disabled={!online}
-                  onClick={() => void sendImageDraft()}
-                >
-                  {t.chat.send}
-                </button>
-              ) : null}
               {mediaFlow.phase === "failed" ? (
                 <button
                   className="secondary"
@@ -4766,6 +4820,7 @@ export function ChatScreen({
                 <button
                   className="ghost"
                   type="button"
+                  data-native-close
                   aria-label={t.report.close}
                   onPointerDown={() => {
                     attachClosePointerRef.current = true;
@@ -5275,6 +5330,7 @@ export function ChatScreen({
               <button
                 className="ghost"
                 type="button"
+                data-native-close
                 aria-label={t.report.close}
                 onClick={closeHeaderMenu}
               >
@@ -5298,48 +5354,32 @@ export function ChatScreen({
                     address,
                   )}
                 </div>
-                <div className="addr mono">{shortAddress(address)}</div>
+                <div className="dock-identity-addr">
+                  <span className="addr mono">{shortAddress(address)}</span>
+                  <button
+                    className="dock-identity-copy"
+                    type="button"
+                    aria-label={t.profile.copyAddress}
+                    onClick={() => void copyPeerAddress()}
+                  >
+                    <CopyIcon />
+                  </button>
+                </div>
               </div>
+              <button
+                className="dock-identity-open"
+                type="button"
+                aria-label={t.chat.viewContact}
+                onClick={openPeerContact}
+              >
+                <span aria-hidden="true">›</span>
+              </button>
             </div>
             <div
               ref={headerMenuListRef}
               role="menu"
               aria-labelledby="header-menu-title"
             >
-              <div className="dock-group-card">
-                <button
-                  className="dock-row"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    // Re-read before opening so the page reflects the last
-                    // message's profile snapshot.
-                    void refreshPeerProfile();
-                    setHeaderMenu(false);
-                    setContactOpen(true);
-                  }}
-                >
-                  <span className="grow">
-                    <span className="label">{t.chat.viewContact}</span>
-                  </span>
-                  <span className="chev" aria-hidden="true">
-                    ›
-                  </span>
-                </button>
-                <button
-                  className="dock-row"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => void copyPeerAddress()}
-                >
-                  <span className="grow">
-                    <span className="label">{t.profile.copyAddress}</span>
-                  </span>
-                  <span className="dock-row-icon" aria-hidden="true">
-                    <CopyIcon />
-                  </span>
-                </button>
-              </div>
               <div className="dock-group-card">
                 <button
                   className="dock-row"

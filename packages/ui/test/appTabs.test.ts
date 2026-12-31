@@ -263,7 +263,7 @@ test("root tabs carry no back arrow; every subpage has a real back", () => {
   // Settings: the back arrow is guarded by page !== "root".
   const settingsHeadStart = settings.indexOf('<div className="settings-head">');
   const settingsHeadEnd = settings.indexOf(
-    '<div className="content settings">',
+    '<div className="content settings"',
     settingsHeadStart,
   );
   assert.ok(settingsHeadStart >= 0 && settingsHeadEnd > settingsHeadStart);

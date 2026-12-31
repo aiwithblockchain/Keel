@@ -305,7 +305,7 @@ test("MessageEnvelope compact, live region, reduced-motion hooks and no body/med
   assert.match(envelopeCss, /border: 1px dashed var\(--envelope-border\);/);
   assert.match(envelopeCss, /border-radius: 16px;/);
   assert.match(envelopeCss, /width: 32px;\s*\n\s*height: 32px;/);
-  assert.match(envelopeCss, /\.msg-envelope-error \{\s*border-style: solid;\s*border-color: var\(--warn-ink\);/);
+  assert.match(envelopeCss, /\.msg-envelope-error \{\s*border-style: solid;\s*border-color: var\(--warning-ink\);/);
   assert.match(envelopeCss, /\.msg-envelope-compact \{\s*min-width: 0;\s*min-height: 48px;/);
   assert.match(envelopeCss, /\.msg-envelope-compact \{\s*min-width: 0;\s*min-height: 48px;[\s\S]*?border-radius: 14px;/);
   assert.match(envelopeCss, /\.msg-envelope-compact \.msg-envelope-icon \{\s*width: 26px;\s*height: 26px;/);

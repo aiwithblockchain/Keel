@@ -13,7 +13,7 @@
 1. **共享优先**：Android 与 iOS 的大部分 UI 都在 `packages/ui` 共用，改共享 UI 默认两端同时生效。确需平台差异时，只使用本文列出的平台入口（`html.keel-platform-android`、`html.keel-native-*-visible`、`platform.kind`），**不要把页面或组件复制成两套**。
 2. **只改 token，不写死颜色**：所有主题相关颜色都引用语义 token。`contrast.test.ts` 会拦截 `styles.css` / `membership.css` 规则里的硬编码颜色与 legacy token。
 3. **双主题同时成立**：新增或修改颜色必须同时更新三处且完全一致——`styles.css` 的 `:root`（深色）、`:root[data-theme="light"]`（浅色）、`@media (prefers-color-scheme: light)` 的首帧兜底块（`themeBootstrap.test.ts` / `contrast.test.ts` 校验）。
-4. **填充与文字分开**：强调填充用 `--accent`（其上文字 `--on-accent` 固定海军蓝）；浅底上的强调文字/图标/描边用 `--accent-ink`。会员/警示用 `--warn`（填充）/ `--warn-ink`（文字），危险用 `--danger` / `--danger-ink`。浅色主题下不要把 `#5EEAD4` / `#E8B86D` 直接当文字或描边色。
+4. **填充与文字分开**：强调填充用 `--accent`（其上文字 `--on-accent` 固定海军蓝）；浅底上的强调文字/图标/描边用 `--accent-ink`。会员用 `--warn`（填充）/ `--warn-ink`（文字）/ `--warn-dim`（浅底，Brass 金色），警告用 `--warning`（填充）/ `--warning-ink`（文字）/ `--warning-dim`（浅底，`#F24554`），危险用 `--danger` / `--danger-ink`。浅色主题下不要把 `#5EEAD4` / `#E8B86D` 直接当文字或描边色。
 5. **触控**：iOS / 桌面 ≥44px，Android ≥48dp。视觉尺寸可以更小，命中区用 `::after` 扩大。
 6. **固定深色面不随主题翻转**：扫码层 `.scan-*`、查看器 `.viewer*`、地址二维码 `.qr-frame`；系统栏明暗也按 `systemBars.ts` 的 fixed-dark 规则处理（见 §8）。
 7. **文案双语**：新增可见文案同时补 `packages/ui/src/i18n.ts` 的 `en` 与 `zh-Hans`，只走语义 key，不拼字符串。
@@ -128,13 +128,24 @@
 | `--focus-ring` | `#5eead4` | `#0B6E66` | `:focus-visible` 轮廓、输入聚焦内嵌环 |
 | `--caret` | `#54EFD1` | `#54EFD1` | 输入框聚焦光标（全局） |
 
-**会员 / 警示（Brass）**
+**会员（Brass）**
 
 | Token | 深色 | 浅色 | 用途 |
 |---|---|---|---|
-| `--warn` | `#e8b86d` | `#E8B86D` | 会员/警示填充 |
-| `--warn-ink` | `#e8b86d` | `#8A5A0B` | 浅底上的会员/警示文字与图标 |
-| `--warn-dim` | `rgba(232,184,109,0.14)` | `#F7EBD6` | 会员/警示浅底 |
+| `--warn` | `#e8b86d` | `#E8B86D` | 会员填充 |
+| `--warn-ink` | `#e8b86d` | `#8A5A0B` | 浅底上的会员文字与图标 |
+| `--warn-dim` | `rgba(232,184,109,0.14)` | `#F7EBD6` | 会员浅底 |
+
+**警告（Warning）**
+
+| Token | 深色 | 浅色 | 用途 |
+|---|---|---|---|
+| `--warning` | `#F24554` | `#F24554` | 警告填充/描边（`.account-sub-icon` 底、`.account-sub-card` 边） |
+| `--warning-ink` | `#F24554` | `#F24554` | 警告文字/图标/描边（连接横幅、延迟解密信封错误态、导出倒计时 critical；浅色为有意对比度例外，见 §8.3） |
+| `--warning-dim` | `rgba(242,69,84,0.14)` | `#FDE5E7` | 警告浅底（连接横幅底、terminal 态） |
+| `--warning-dim-armed` | `rgba(242,69,84,0.18)` | `#FBD3D7` | 连接横幅 armed 加深底 |
+| `--warning-border` | `rgba(242,69,84,0.35)` | `rgba(242,69,84,0.35)` | 警告边框（连接横幅下边） |
+| `--on-warning` | `#FFFFFF` | `#FFFFFF` | 警告填充上的文字（消息请求计数徽标；浅色 3.65:1，有意例外见 §8.3） |
 
 **危险与错误**
 
@@ -164,6 +175,8 @@
 | `--scrim-strong` | `rgba(11,18,32,0.94)` | `rgba(11,18,32,0.55)` | 全屏锁定/导出遮罩 |
 | `--sheet-bg` | `#0b1220` | `#FFFFFF` | 底部 sheet 底 |
 | `--dialog-bg` | `#0b1220` | `#FFFFFF` | 对话框底 |
+| `--media-sheet-bg` | `#1C1C1E` | `#EDEDED` | 图片发送确认 sheet 底（2026-12-31 截图参考） |
+| `--media-cancel-bg` | `#2C2C2E` | `#E1E1E1` | 图片发送确认 sheet「取消」按钮底 |
 | `--shadow` | `rgba(0,0,0,0.35)` | `rgba(11,18,32,0.12)` | 浮层/胶囊阴影 |
 | `--track-bg` | `rgba(233,244,242,0.12)` | `rgba(11,18,32,0.12)` | 进度/录音轨底 |
 | `--menu-glass-bg` | `rgba(24,34,48,0.86)` | `rgba(244,248,251,0.86)` | 消息长按浮动菜单玻璃底（`blur(28px) saturate(1.8)`） |
@@ -197,7 +210,7 @@
 
 - **禁止**在 `styles.css` / `membership.css` 的非固定规则里写 `#hex`、`rgb()`、`rgba()`；也禁止引用 legacy token（`--navy`、`--ice`、`--signal`、`--signal-dim`、`--muted`、`--muted-2`、`--card`、`--card-2`、`--brass`、`--brass-dim`、`--conn-*`）。这些只在 `:root` 里保留定义，当前规则使用数为 0。
 - 组件 TSX 里同样不写死颜色：图形用 `currentColor` 或 `var(--token)`；目前唯一白名单是 `devMediaAdapter.ts` 的 5 处（仅浏览器 dev 占位图）。
-- 浅色下 `--accent #5EEAD4` / `--warn #E8B86D` 只作**填充**；文字、图标、描边、focus ring 一律改用 `--accent-ink` / `--warn-ink` / `--focus-ring`。
+- 浅色下 `--accent #5EEAD4` / `--warn #E8B86D` 只作**填充**；文字、图标、描边、focus ring 一律改用 `--accent-ink` / `--warn-ink` / `--focus-ring`。警告场景统一用 `--warning` / `--warning-ink` / `--warning-dim`（`#F24554`），不要与会员 Brass token 混用；`--warning-ink` 浅色沿用 `#F24554`（有意对比度例外，见 §8.3）。
 - 只有两种强调来源：Signal Teal（日常）与 Brass（会员/高级）。不要新增第四个强调色；危险红不是强调色。
 - 选中态不能只靠颜色区分时（浅色 tab 选中项）补 `font-weight: 600` 或描边等非颜色线索。
 
@@ -335,7 +348,7 @@
 | 标题 | 20px / 600 / 行高 1.2 / 居中于整条栏（`position: absolute; left: 50%`），`max-width: calc(100% - 112px)` 单行省略 |
 | 操作区 | 32×32 视觉、44×44 命中；根页无返回箭头；Chats 根页右侧为 Lock now（锁）+ New chat（填充气泡加号）；子页左侧 Back、右侧按页面需要 |
 | 聊天页头 `.chat-head` | `padding: 7px 16px`（行高 52px + 1px 底边）；返回键右侧为头像 + 昵称（17px 600）+ 短地址/副标题（13px muted），整块 `flex: 1` 左对齐（`justify-content: flex-start`），右侧为 `⋯` 菜单；页头以下滚动内容中的消息时间/状态保持原有层级 |
-| 原生覆盖 | iOS 原生导航栏可见时（`html.keel-native-nav-visible`）Web 页头隐藏，内容顶部按 `--keel-native-nav-*` 让位；Android 始终使用 Web 页头。iOS 聊天页原生导航栏通过 `UINavigationItem.titleView` 渲染头像 + 昵称 + 短地址并整体左对齐（与 Android 一致），其他页面仍用系统居中标题/副标题；头像由 `nativeChrome.ts` 从 `.chat-avatar img` 生成 64×64 PNG data URL 传给原生 |
+| 原生覆盖 | iOS 原生导航栏可见时（`html.keel-native-nav-visible`）Web 页头隐藏，内容顶部按 `--keel-native-nav-*` 让位；Android 始终使用 Web 页头。iOS 聊天页原生导航栏通过 `UINavigationItem.titleView` 渲染头像 + 昵称 + 短地址并整体左对齐（与 Android 一致），其他页面仍用系统居中标题/副标题；头像由 `nativeChrome.ts` 从 `.chat-avatar img` 生成 64×64 PNG data URL 传给原生。原生栏叠加在 WebView 上，UIKit 感知不到网页滚动；`nativeChrome.ts` 上报 `nav.scrolled`（活动 `.content` 的 `scrollTop > 0.5`），`nativeChrome.ts` 同时上报 `nav.barBackground`（`--bar-bg`）与 `nav.barLine`（`--line`）hex 颜色，`NativeChromeBridge.mm` 在导航栏下方绘制同色背景与 1pt 分隔线（`gKeelNavBackdrop` / `gKeelNavBackdropLine`），内容上滑到导航栏下方时显示，回顶后隐藏 |
 
 ### 6.2 底部 tab 与导航
 
@@ -378,11 +391,11 @@
 
 - 设置分组 `.settings-card`：`1px solid var(--line)`、14px 圆角、`--surface` 底、`overflow: hidden`、`margin-bottom: 18px`；分组标题在卡外。
 - 设置行 `.settings-row`：左右 `16px`、上下 `16px`、`gap: 6px`；行间分隔线由 `::after` 绘制（`1px`、`--line`），普通行左起 `16px`，带图标徽章的行左起 `54px`（与文字左缘对齐）；主标签 17px 500，右侧值 15px `#767A82`（最长 150px 单行省略），可进入行在右侧显示 `--accent-ink` 的 chevron（20px）。
-- 设置行左侧图标 `.settings-row-icon`（2026-12-30，同日去底色放大并设 56% 不透明度）：设置根页全部行与锁定与密码、外观、关于子页列表行统一在标签前放 28×28px 无底色图标槽（`--text-body` 22px 线性图标，`opacity: 0.56`，来自 `SettingsIcons.tsx`，与标签间距 10px）；会员行用同尺寸 `.vip-icon` 图标槽（`--warn-ink` 皇冠，无底色，`opacity: 0.56`）。
-- 设置页会员行 `.settings-row.membership-row`：`min-height: 72px`（高于普通行），左侧 28×28px `.vip-icon` 图标槽（`--warn-ink` 皇冠图标，无底色，`opacity: 0.56`，与标签间距 10px）。
+- 设置行左侧图标 `.settings-row-icon`（2026-12-30，同日去底色放大；2026-12-31 起颜色与右侧值文字一致）：设置根页全部行与锁定与密码、外观、关于子页列表行统一在标签前放 28×28px 无底色图标槽（`--settings-value #767A82` 22px 线性图标，不设透明度，与右侧灰色值文字同色，来自 `SettingsIcons.tsx`，与标签间距 10px）；会员行用同尺寸 `.vip-icon` 图标槽（`--warn-ink` 皇冠，无底色，不设透明度）。
+- 设置页会员行 `.settings-row.membership-row`：`min-height: 72px`（高于普通行），左侧 28×28px `.vip-icon` 图标槽（`--warn-ink` 皇冠图标，无底色，不设透明度，与标签间距 10px）。
 - 危险行 `.settings-row.danger`：标签与 chevron 用 `--danger`，值仍保持 muted。
 - 会员值/日期用 `--warn-ink`（600）；普通值不能染成强调色。
-- 会话列表行 `.convo`：`padding: 14px 16px`、`gap: 12px`、行高约 76px，主区 `.convo-main` 间距 1px；头像 `.avatar` 48px 圆形无描边；右侧时间 `.convo-meta .tiny` 12px 等宽数字，颜色与锁定页副标题一致（`--lock-subtitle`：深色 `var(--text-muted)`、浅色 `#767A82`）；`.chats-list` 用 `margin-top: -16px` 抵消滚动区内边距，首行与后续行等高并紧贴页头/原生导航栏；行分隔线用 `.convo::after` 绝对定位（`left: 76px` = 16px 内边距 + 48px 头像 + 12px gap，`right: 0`，`height: 1px`，`--convo-separator`；浅色 `#F1F1F2`，深色沿用 `--line`），起点与 `.convo-name-text` 左缘对齐；左滑动作面板与确认弹层遵循 `ui.md` §2.11 与 `chats-swipe-actions-*` 文档。
+- 会话列表行 `.convo`：`padding: 14px 16px`、`gap: 12px`、行高约 76px，主区 `.convo-main` 间距 1px；头像 `.avatar` 48px 圆形无描边；右侧时间 `.convo-meta .tiny` 12px 等宽数字，颜色与锁定页副标题一致（`--lock-subtitle`：深色 `var(--text-muted)`、浅色 `#767A82`）；`.chats-list:first-child` 用 `margin-top: -16px` 抵消滚动区内边距，首行与后续行等高并紧贴页头/原生导航栏（上方有请求横幅/错误卡/检查条时不抵消，避免列表盖住提示框底边）；行分隔线用 `.convo::after` 绝对定位（`left: 76px` = 16px 内边距 + 48px 头像 + 12px gap，`right: 0`，`height: 1px`，`--convo-separator`；浅色 `#F1F1F2`，深色沿用 `--line`），起点与 `.convo-name-text` 左缘对齐；左滑动作面板与确认弹层遵循 `ui.md` §2.11 与 `chats-swipe-actions-*` 文档。
 - 资料/联系人卡片使用 14–15px 圆角 + 细边 + `--surface`，与设置卡同语言。
 
 ### 6.6 弹层：sheet 与 dialog
@@ -407,10 +420,11 @@
 - **气泡外时间 `.msg-meta`**：在气泡下方、气泡外部显示时间（自己的气泡后附带 `.msg-status` 送达/失败状态），11px、`--text-muted`、`gap: 4px`、`margin-top: 4px`、时间 `.msg-time` 不换行；仅连续同发件人一组的最后一条（`tail`）显示时间，前面的连续消息不显示时间（自己的状态图标仍逐条保留），无内容的 `.msg-meta` 不渲染；发件箱连续气泡同样仅在最后一条显示时间；对方行 `.msg-row.them .msg-meta` 左对齐（气泡左下角），自己行右对齐（气泡右下角）。失败消息的 Retry 按钮位于气泡左侧、与该气泡垂直居中（`.msg-line` 横向 flex、`align-items: center`、`gap: 8px`；重试按钮 44×44 命中区）。
 - **消息状态 `.msg-status`**：14×14 图标固定在最右侧位置（`MessageStatusIcon`，16 viewBox，stroke 1.75）；发送阶段（`sending`）仅显示环形 loading（淡色轨道 + 弧线）旋转、不显示状态文字，`sent` 单勾、`delivered` 双勾、`failed` 为红色实心圆底（`fill="currentColor"`）+ 白色感叹号 `!` 并用 `--msg-status-failed-ink`（600）、`expired` 用 `--msg-status-expired-ink`；失败/过期时状态文字放在图标之前；`wrap` 版最大宽度 `min(190px, calc(100% - 34px))`。
 - **系统提示条 `.notice`**：`margin: 8px 16px 0`、`padding: 8px 10px`、10px 圆角、`--surface` 底、13px muted；`.pending` 用 `--accent-dim` 底 + `--accent-ink`。
-- **连接横幅 `.connection-banner`**：固定红色一行，`min-height: 52px`、`padding: 10px 16px`、`--danger-bg` 底、`--danger-border` 下边、`--danger-ink` 字 17px 600；armed 态用 `--danger-bg-armed`；无按钮/倒计时/动画（spinner 除外）。
+- **连接横幅 `.connection-banner`**：固定警告色一行，`min-height: 52px`、`padding: 10px 16px`、`--warning-dim` 底、`--warning-border` 下边、`--warning-ink` 字 17px 600；armed 态用 `--warning-dim-armed`；无按钮/倒计时/动画（spinner 除外）。仅在聊天列表（Chats 根页）顶部显示；进入会话详情、消息请求、New chat、Settings 等页面时隐藏（`bannerVisible` 受 `AppTabs` 上报的 `chatsRootActive` 限定）。
   - **位置**：iOS 原生导航栏可见时位于原生页头下方（`.keel-app` 预留 `--keel-native-nav-h`）；Android、桌面与 iOS 回退等 Web 页头平台由 `html:not(.keel-native-nav-visible)` 规则把横幅绝对定位在页头正下方——`.chats-head` / `.settings-head` 下 57px（56px + 1px 边），`.chat-head` 下 53px（52px + 1px 边），`.content > .chats-head` 下 73px（内容区内 16px 缩进），`z-index: 6` 高于 `.tab-overlay`（5）避免聊天/新建等覆盖层挡住横幅。页头同时增加横幅高度（52px）的底部内边距让位（`.chat-head` 为 `calc(7px + 52px)`），内容从横幅下方开始，不遮挡。
 - **composer**：`padding: 10px 12px`、上分隔线；输入胶囊 `border-radius: 24px`、`--input-bg`（浅色 `#EDEEEF`）、**无边框**；输入区 16px、`min-height: 44px`、`max-height: 132px`，且 `.composer-input:focus` 不带内嵌 `box-shadow`/`outline`；加号/麦克风 36px（胶囊内麦克风 44px，麦克风图标 22px），加号按钮边框 2px 且边框色与图标同用 `--text`、用 24px 圆头描边 SVG（`stroke-linecap: round`）、`--text`（浅色即主题黑 `#0B1220`）且 members-only 不再降低不透明度、边框保持实线，发送 42px 圆 `--accent`（`::after` 命中区 44px）、内部 26px 圆头描边 SVG（长竖线 + 窄箭头）；麦克风 members-only 不再画虚线边框/轮廓；录音态 `.rec-panel` 16px 圆角、`--accent-dim` 底、`--accent-border-strong` 边；语音路由按钮 `.voice-route` 无边框无底色、图标 22px（触控仍 ≥44px）。
 - **新消息提示 `.new-messages`**：胶囊、`min-height: 44px`、`--surface-2` 底、`--accent-ink` 字 13px、`0 4px 14px var(--shadow)`。
+- **图片发送预览确认 sheet `.media-draft-sheet`**：单图选定后弹出内容自适应高度的底部 sheet（2026-12-31 用户反馈近全高太高，改为按内容高度贴底）——`.sheet-wrap.media-draft-wrap` 用 `--scrim` 遮罩并留顶部 `calc(env(safe-area-inset-top, 0px) + 8px)` 作为最大高度约束；`.sheet.media-draft-sheet` `display: flex; flex-direction: column; max-height: 100%`（无 `min-height`，高度随内容）、20px 顶圆角、无顶边、`--media-sheet-bg`、`padding: 22px 24px calc(24px + var(--keel-safe-bottom, 0px))`。左上标题「发送到当前聊天 / Send to current chat」15px/700 `--text`；`.media-draft-preview` 居中、`margin-top: 24px`，图片 `max-height: 136px`、`max-width: 100%`、`object-fit: contain`；`.media-draft-actions` 居中、`gap: 16px`、`margin-top: 24px`，左「取消」右「发送」，两按钮 `120×48px`、10px 圆角、17px/600（取消 `--media-cancel-bg` + `--text`，发送用应用主色 `--accent` + `--on-accent`，离线禁用）。`picking` / `failed` 仍用内联 `.media-draft` 卡片与重试/关闭；返回键、Escape、点图与取消均取消草稿并清理临时文件。
 - **Quiet Dock / 附件菜单 / 消息操作**：沿用底部 sheet 与 `.dock-*` 组件；具体交互见 `ui.md` §2.15 与 `prototype.md` §4.9。
 
 ### 6.8 空状态、提示与徽标
@@ -418,7 +432,7 @@
 - 空状态：居中，主标题 17px 600、说明 17px、操作区 `.empty-actions` 宽 `max-width: 260px`、纵向 `gap: 10px`；按钮 `.empty-cta` 用 `.primary`/`.secondary`。Chats 空态只给 New chat，不放地址/二维码。
 - 顶部通知条 `.network-notice`：`--surface-2` 底、`--line-strong` 下边、13px muted；与连接横幅同样位于 Web 页头下方，页头预留 61px 底部内边距（44px 按钮 + 16px 内边距 + 1px 边）。
 - Toast / inline 反馈：导出页 `.export-toast` 用 `--accent-dim` 底 + `--accent-border`（失败用危险 token）；错误文案 `--danger-ink`，成功/进行文案 `--accent-ink`。
-- 徽标 `.badge`：胶囊、11px 600 大写、`--line-strong` 边 + `--surface-2` 或透明底；`.badge.signal` 用 `--accent-ink` 描边文字；`.badge.pending` 用 `--accent-dim`；`.badge.expired` 用 muted。
+- 徽标 `.badge`：胶囊、11px 600 大写、`--line-strong` 边 + `--surface-2` 或透明底；`.badge.signal` 用 `--accent-ink` 描边文字；请求入口 `.request-banner .badge` 固定 `min-width: 24px; height: 24px; padding: 0 6px`、13px/600、`letter-spacing: 0`，`--warning` 实底无边框 + 白色数字（浅色对比度 3.65:1，属有意例外，见 §8.3），单位数保持正圆、多位数自然变胶囊，位于横幅右侧，其后保留独立的 `›` 箭头 `.request-chevron`（20px、`--text-muted`、无「查看」文字）；`.badge.pending` 用 `--accent-dim`；`.badge.expired` 用 muted。
 - 开关 `.switch`：44×26 轨、18px 滑块、`--surface-2` 底；开启时 `--accent` 填充 + `--accent-ink` 边、滑块 `--on-accent` 且平移 18px；过渡 180ms。
 - 分段/选项 `.choice`、`.auto-lock-option`、`.appearance-option`：选中时 `--accent-ink` 描边/文字 + `--accent-dim` 底（或加粗），未选中 `--text-muted`。
 
@@ -522,6 +536,7 @@
 - 浅色主题关键值：`--text #0B1220`、`--text-muted #52616B`、`--text-faint #5F6E78`、`--accent-ink #0B6E66`、`--warn-ink #8A5A0B`、`--danger #B42318`、`--border-control #7A8791`（对白底 3.68:1）、`--focus-ring #0B6E66`。
 - 固定深色面各自在其暗底上满足对比度（`contrast.test.ts` 单独断言）。
 - 有意例外（2026-12-28 用户确认）：`--danger-alert-ink #EB2E48` 在 `--danger-alert-bg`（`rgba(235,46,72,0.1)`）叠于 `--bg` 上时，深色 4.19:1、浅色 3.62:1，低于 4.5:1；因用户明确指定该配色，保留原值并记录为例外，`contrast.test.ts` 钉住该组实测比值，不加入 `aaPairs`。
+- 有意例外（2026-12-31 用户确认）：`--warning-ink #F24554` 深色对 `--bg` 5.13:1、对 `--warning-dim` 5.16:1、对 `--warning-dim-armed` 4.93:1 达标；浅色对白底 3.65:1、对 `--warning-dim #FDE5E7` 3.05:1、对 `--warning-dim-armed #FBD3D7` 2.68:1，低于 4.5:1；因用户明确指定警告色 `#F24554`，保留原值并记录为例外，`contrast.test.ts` 钉住该组实测比值，不加入 `aaPairs`。消息请求计数徽标 `--on-warning #FFFFFF` 叠在 `--warning #F24554` 上为 3.65:1（13px/600 小字），同样因用户指定红底白字记录为有意例外。
 - `contrast.test.ts` 强制：深色 legacy token 定义不变、浅色 token 与批准值一致、兜底块与浅色块一致、非固定面规则无硬编码色/legacy token、`packages/ui/src` 硬编码色白名单只允许 `devMediaAdapter.ts`。
 
 ---
@@ -701,3 +716,17 @@ cd client/android/scripts/acceptance && KEEL_SERIAL=emulator-5554 ./run.sh 01
 | 2026-12-30 | 修订 40 | **首启布局与导入短语**：`.ob-top` 改为返回图标按钮（步骤 > 1，32×32 视觉 / 24px `BackIcon` / 透明无边框）+ 右侧步骤号，`.ob-bar` 1px 进度条置于其下（`margin-bottom: 46px`），`.ob-brand` 移至进度条下方，`.ob-actions` 无顶部分隔线且移除底部 Back 文字按钮；助记词 `.word-grid .word`（3 列、42px 高、12px 圆角、15px）与确认选项 `.confirm-row .word`（2 列、44px / Android 48px、11px 圆角、15px）统一 `--confirm-option-bg`，选中用 `--confirm-option-selected-bg #54EFD1` + `--on-accent`；导入短语 `#keel-import-words` 改为 `rows={2}` 两行自适应增高、`min-height: 0`、`overflow: hidden`、聚焦无 `box-shadow` 环，并接入原生粘贴卡。更新 §3.2、§4.2、§5.1、§5.2、§5.5、§6.4、§6.12、§11 | `packages/ui/src/Onboarding.tsx`、`packages/ui/src/styles.css`、`packages/ui/src/i18n.ts`、`packages/ui/test/layoutRedesign.test.ts`、`packages/ui/test/onboardingFinal.test.ts`、`packages/ui/test/iosPasteMenu.test.ts`、本文 |
 | 2026-12-30 | 修订 41 | **消息长按菜单与图片气泡**：消息长按菜单由底部 sheet 改为贴近气泡的浮动毛玻璃卡片 `.msg-menu`（透明全屏层 `.msg-menu-layer`、宽 104px、22px 圆角、`--menu-glass-bg` / `--menu-glass-border`、`blur(28px) saturate(1.8)`、双层阴影；单行 48px Copy 项 17px/500 + 20px 图标；`placeMessageMenu` 在气泡上方优先、下方回退、12px 边距夹紧、缺锚点居中），移除标题/Close/时间头；纯图片自己气泡改为透明无内边距，图片气泡上限 150×200px；新增 token `--menu-glass-bg`、`--menu-glass-border`。更新 §3.2、§5.1、§5.2、§5.3、§5.5、§6.7、§11 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/messageMenu.ts`、`packages/ui/src/styles.css`、`packages/ui/test/messageMenu.test.ts`、`packages/ui/test/mediaBubble.test.ts`、本文 |
 | 2026-12-30 | 修订 42 | 修改密码页移除动作区 `Cancel` 次按钮，仅保留全宽 `Save`（页头/系统返回等价取消并丢弃输入）；§3.2 补齐 `--envelope-bg` / `--envelope-bg-pressed` / `--envelope-border`（延迟解密信封，见 `ui.md` §2.19）、`--settings-value #767A82` 与 `--confirm-option-*` 速查；§6.11 记录 `.ended-error` 的 `--danger-alert-*` 配色。更新 §3.2、§6.11、§6.14、§11 | `packages/ui/src/SettingsScreen.tsx`、`packages/ui/test/settingsIa.test.ts`、`packages/ui/src/sessionEnded.css`、本文 |
+| 2026-12-31 | 修订 43 | 警告色改为 `#F24554` 并与会员 Brass 拆分：新增 `--warning` / `--warning-ink` / `--warning-dim` token（深色/浅色/媒体回退三处一致；浅色 `--warning-ink` 为有意对比度例外，见 §8.3），延迟解密信封错误态（`.msg-envelope-error`）、导出倒计时 critical（`.export-timer.critical`）、删除账号订阅提醒（`.account-sub-card` / `.account-sub-icon`）从 `--warn*` 切到 `--warning*`；会员 VIP 皇冠、会员卡、价格与 `.member-dot` 继续使用 `--warn*`（Brass 金色）。更新 §1、§3.2、§3.4、§8.3、§11 | `packages/ui/src/styles.css`、`packages/ui/test/contrast.test.ts`、`packages/ui/test/exportSecret.test.ts`、`packages/ui/test/delayedDecryptUi.test.ts`、`packages/ui/test/accountDeletion.test.ts`、本文 |
+| 2026-12-31 | 修订 44 | iOS 原生导航栏滚动背景：`nativeChrome.ts` 新增 `nav.scrolled`（活动 `.content` 的 `scrollTop > 0.5`）及 `nav.barBackground` / `nav.barLine`（`--bar-bg` / `--line` hex）；`NativeChromeBridge.mm` 在导航栏下方绘制同色背景与 1pt 分隔线（`gKeelNavBackdrop` / `gKeelNavBackdropLine`），滚动后显示、回顶隐藏，解决内容上滑到透明导航栏下方无背景的问题；同步 `nativeChrome.test.ts` 与本文 §6.1 | `packages/ui/src/nativeChrome.ts`、`client/ios/src-tauri/gen/apple/Sources/keel-ios/NativeChromeBridge.mm`、`packages/ui/test/nativeChrome.test.ts`、本文 |
+| 2026-12-31 | 修订 45 | 修复聊天页「消息请求」提示框底部被裁切：`.chats-list` 的 `margin-top: -16px` 收窄为 `.chats-list:first-child`，仅在列表为 `.chats` 首个子元素时抵消滚动区顶内边距，上方有请求横幅/错误卡/检查条时不再以负边距压住提示框底边；同步 `layoutRedesign.test.ts` 与 `ui.md` | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 46 | 连接横幅 `.connection-banner` 从危险色切到警告色 `#F24554`：新增 `--warning-dim-armed`（深色 `rgba(242,69,84,0.18)` / 浅色 `#FBD3D7`）与 `--warning-border`（`rgba(242,69,84,0.35)`）token（三处一致），横幅底/下边/字与 armed、terminal 态分别改用 `--warning-dim` / `--warning-border` / `--warning-ink` / `--warning-dim-armed`；浅色 armed 对比度 2.68:1 并入 §8.3 有意例外。更新 §3.2、§6.7、§8.3、§11 | `packages/ui/src/styles.css`、`packages/ui/test/connection.test.ts`、`packages/ui/test/contrast.test.ts`、本文 |
+| 2026-12-31 | 修订 47 | 修复消息请求横幅计数徽标变形：新增 `.request-banner .badge { min-width: 22px; height: 22px; padding: 0 6px; }`，单位数保持 22×22 正圆、多位数横向自然变胶囊，不再因文字行高被拉成竖椭圆；同步 `layoutRedesign.test.ts`、`ui.md` 与 §6.8 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 48 | 消息请求横幅改版：`.request-banner` 去掉边框并改用 `--request-banner-bg` 背景（浅色 `#F7F9F8`、深色 `var(--surface)`）；计数徽标移至横幅右侧（原「查看 ›」位置）并改为 `--warning` 红底无边框 + `--on-warning` 白色数字；移除「查看 ›」文案与 `.request-banner .tiny` 样式、i18n `chats.review` 键；新增 `--on-warning` token；同步 `layoutRedesign.test.ts`、`ui.md` 与 §3.2、§6.8、§8.3 | `packages/ui/src/styles.css`、`packages/ui/src/ChatsScreen.tsx`、`packages/ui/src/i18n.ts`、`packages/ui/test/layoutRedesign.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 49 | 消息请求计数徽标字号放大：`.request-banner .badge` 由 11px/22×22 调整为 13px/600、`min-width: 24px; height: 24px`、`letter-spacing: 0`（用户反馈数字偏小）；同步 `layoutRedesign.test.ts`、`ui.md` 与 §6.8、§8.3 | `packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 50 | 消息请求横幅保留箭头：移除「查看」文字后新增独立 `.request-chevron`（`›`，20px、`--text-muted`）置于计数徽标右侧；同步 `ChatsScreen.tsx`、`layoutRedesign.test.ts`、`ui.md` 与 §6.8 | `packages/ui/src/ChatsScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 51 | 消息请求横幅内容垂直居中：`.request-banner` 改为 `display: block`（`text-align: left`），新增内层 `.request-banner-inner`（`display: flex; align-items: center; gap: 10px; min-height: 24px`）承载标题/徽标/箭头，避免 WebKit 在 button 直接作 flex 容器时不应用 `align-items` 导致内容偏顶；同步 `ChatsScreen.tsx`、`layoutRedesign.test.ts` 与 `ui.md` | `packages/ui/src/ChatsScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/test/layoutRedesign.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 52 | 设置行左侧图标颜色改为与右侧灰色值文字一致：`.settings-row-icon` 由 `color: var(--text-body)` + `opacity: 0.56` 改为 `color: var(--settings-value)`（`#767A82`）、去透明度；同步 `settingsIcons.test.ts` 与本文 §6.5、`ui.md` | `packages/ui/src/styles.css`、`packages/ui/test/settingsIcons.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 53 | 连接横幅仅在聊天列表（Chats 根页）顶部显示：`AppTabs` 新增 `onChatsRootActiveChange` 上报 `chatsRootActive`（`tabs.active === "chats" && atTabRoot(tabs)`），`KeelApp` 的 `bannerVisible` 增加 `chatsRootActive` 条件，进入会话详情、消息请求、New chat、Settings 等页面时隐藏横幅；同步 `connection.test.ts` 与本文 §6.7、§11 | `packages/ui/src/AppTabs.tsx`、`packages/ui/src/KeelApp.tsx`、`packages/ui/test/connection.test.ts`、本文 |
+| 2026-12-31 | 修订 54 | **发送图片预览改为确认 sheet**（按用户截图）：单图 `preview` 阶段由内联 `.media-draft` 卡片改为底部 sheet（`.sheet-wrap.media-draft-wrap` + `.sheet.media-draft-sheet`，顶部留 `safe-area-top + 8px`、20px 顶圆角、`--media-sheet-bg`），左上标题「发送到当前聊天 / Send to current chat」15px/700，预览居中 `max-height: 136px`，底部居中并排「取消」（左）与「发送」（右）`120×48` 圆角 10px 按钮；新增 token `--media-sheet-bg` / `--media-cancel-bg` / `--media-send-bg` / `--media-send-ink`（三处一致；白字绿底 2.34:1 记为 §8.3 有意例外）；新增 i18n `chat.sendToCurrentChat` / `chat.cancel`；接入 `useDialogFocus`（Escape 取消）与返回键取消；`picking` / `failed` 保留内联卡片；新增 `mediaDraftSheet.test.ts` 并同步 `contrast.test.ts`、`ui.md` §2.15 与本文 §3.2、§3.4、§6.7、§8.3、§11 | `packages/ui/src/ChatScreen.tsx`、`packages/ui/src/styles.css`、`packages/ui/src/i18n.ts`、`packages/ui/test/mediaDraftSheet.test.ts`、`packages/ui/test/contrast.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 55 | 发送图片确认 sheet 高度改为内容自适应（真机反馈近全高太遮挡）：`.sheet.media-draft-sheet` 去掉 `min-height: 100%` / `max-height: none`，改为 `max-height: 100%`，高度随标题/预览/按钮内容贴底；同步 `mediaDraftSheet.test.ts`、`ui.md` §2.15 与本文 §6.7 | `packages/ui/src/styles.css`、`packages/ui/test/mediaDraftSheet.test.ts`、`docs/design/ui.md`、本文 |
+| 2026-12-31 | 修订 56 | 发送图片确认 sheet「发送」按钮改用应用主色：`.media-draft-send` 背景 `var(--accent)`、文字 `var(--on-accent)`（与 `.primary` 一致），移除专用绿色 token `--media-send-bg` / `--media-send-ink` 与 §8.3 对比度例外；同步 `mediaDraftSheet.test.ts`、`contrast.test.ts`、`ui.md` §2.15 与本文 §3.2、§3.4、§6.7、§8.3 | `packages/ui/src/styles.css`、`packages/ui/test/mediaDraftSheet.test.ts`、`packages/ui/test/contrast.test.ts`、`docs/design/ui.md`、本文 |

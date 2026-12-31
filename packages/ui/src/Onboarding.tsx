@@ -1200,7 +1200,12 @@ export function Onboarding({
           <div className="sheet doc">
             <div className="sheet-head">
               <h2>{copy.docs[doc].title}</h2>
-              <button className="ghost" type="button" onClick={() => setDoc(null)}>
+              <button
+                className="ghost"
+                type="button"
+                data-native-close
+                onClick={() => setDoc(null)}
+              >
                 {t.close}
               </button>
             </div>
