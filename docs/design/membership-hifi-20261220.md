@@ -1,5 +1,9 @@
-# 会员订阅高保真 UI 设计稿与规格（v4，2026-12-21）
+# 会员订阅高保真 UI 设计稿与规格（v5，2026-12-31；v4 2026-12-21 基础上增补首购优惠）
 
+> 状态：**v5 高保真定稿（2026-12-31）：在 v4（2026-12-21）基础上按用户确认口径增补「季度会员首季 $0.99 首购优惠（iOS 先行）」**。本轮只写 `docs/design/**`、`docs/product/requirements.md`、`docs/design/brand.md` 与 `site-keel/terms/index.html`（仅年价统一 $359.99），不改 `packages/ui` / `client/**` / `crates/**` 等实现代码；实现批按 §3.2.1 与 §4 落地。文件名沿用 `membership-hifi-20261220.md` 以保留既有引用，内容版本为 v5。
+>
+> **2026-12-31 用户确认（首购优惠，iOS 先行）**：现有季度自动续订会员（`keel.membership.quarterly`，正常价 $105.99 / 3 个月）首季 $0.99，首季后按正常价 $105.99 / 3 个月自动续订；不设全局活动窗口；年度价统一 **$359.99**（官网价格页与条款、requirements、brand 的 $352.99 随本批改为 $359.99）；先只做 iOS，Android 证书到位后做同等功能；各区由商店等价价位点自动换算。机制：Apple 原生 Introductory Offer 挂在现有季度商品（Pay Up Front、1 期、3 个月、$0.99），不新建独立商品；资格由 Apple ID / 订阅组判定。**总架构师补充**：涉及「首次订阅 / 切换或重订不适用」的绝对表述需等沙盒实测 annual→quarterly 资格后定稿；当前统一按准确口径「每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准 / Each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet」。规格见 §3.2.1、文案表 §4、验收 HF-43～HF-49；高保真见 `membership-hifi-20261220.html` §1b 与 `membership-free-hifi-20261221.html` §3。
+>
 > 状态：**v4 高保真定稿（2026-12-21）：在 v3（2026-12-20）基础上按用户确认的 FREE 态方案 A 修订**。本轮只写 `docs/design/**`，不改代码、不动 `packages/ui` / `client/**` / `crates/**`；实现由主 PM 协调共享 UI 按 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md) 同批落地。文件名沿用 `membership-hifi-20261220.md` 以保留既有引用，内容版本为 v4。
 >
 > **2026-12-25 用户确认（待生效卡底部提示行）**：年度→季度降级待生效时，变更卡底部原禁用按钮「切换待生效 / Change pending」改为**纯提示行**（非按钮、不可点、无按钮边框/底色/最小高度）；保留「已请求变更方案 / Plan change requested」标题、「待生效 / Pending」徽标与 `pendingPlanChangeText` 正文结构不变；不改状态机/服务端/IPC/契约。**同批伴随 Nova 修复**：UI 本地 `pendingPlanChange` fallback marker 已退役（旧 `keel.membership.pendingPlanChange:*` 键仅清理、不读取、不阻断购买），待生效仅由服务端 `MembershipStatus.pendingProductId` 驱动（见 §3.6.2）；服务端/IPC/契约未变。规格见 §3.6.2、文案表 §4、验收 HF-11；高保真见 `membership-hifi-20261220.html`「PLUS · 变更待生效」帧。
@@ -39,7 +43,7 @@
 ### 1.3 视觉语言（与 D32 一致）
 
 - 视觉体系沿用 Navy `#0B1220` / Ice `#E9F4F2` / Signal `#5EEAD4` / Brass `#E8B86D` 与 D32 语义 token（`styles.css`），不新增硬编码颜色。
-- **Brass（`--warn-ink` / `--warn-dim`）**：已生效会员身份（PLUS 卡片/标题/徽标）、当前方案、价格、选中态、推荐标签。会员页的「品牌温度」只放在这里；**FREE / CHECKING / CHECK_FAILED / PROCESSING 的 hero 标题、卡片与状态文字不使用 Brass**（v4）。
+- **Brass（`--warn-ink` / `--warn-dim`）**：已生效会员身份（PLUS 卡片/标题/徽标）、当前方案、价格、选中态、推荐标签、首季优惠标签（2026-12-31 增补）。会员页的「品牌温度」只放在这里；**FREE / CHECKING / CHECK_FAILED / PROCESSING 的 hero 标题、卡片与状态文字不使用 Brass**（v4）。
 - **Signal（`--accent` / `--accent-ink` / `--accent-dim`）**：唯一主操作（订阅 / 变更方案）与同步中状态；浅色下 `--accent-ink` 收敛为 `#0B6E66` 保证文字对比。
 - **Danger（`--danger-*`）**：仅支付失败、校验失败/账号冲突、读取失败；到期/撤销使用中性说明，不用红色。
 - 卡片圆角 14px、描边 1px `--line`、内边距 14–15px；按钮圆角 12px、主按钮最小高 46px、次按钮/文字入口点击区 ≥44px；与 Settings 现有卡片语言一致。
@@ -122,6 +126,8 @@
 | `CHECKING` | 权益未知 | `CHECKING` + 中性标题「会员状态」+「正在检查会员状态…」 | 仅状态卡/检查说明（无 lede/无 Plus 身份） | 等待 | 方案、订阅、恢复、管理 |
 | `CHECKING_FAIL` | 权益未知，首次 GET 失败且无缓存 | `CHECKING` + 中性标题「会员状态」+ 错误提示 | 错误 + 重试 | 重试 | 方案、订阅、恢复、管理 |
 | `FREE` | `FREE`，无操作 | `FREE` + 状态「尚未订阅 Plus」+ 中性标题「免费版」+ 条件式 `freeLede`（无 Brass、无「会员跟随此地址」） | 升级区标题「升级到 Plus」（仅 iOS 展示方案分支）+ 既有地址绑定说明 + 两档方案（年度默认推荐、季度）+ 单一订阅按钮 + 恢复购买文字入口 + 自动续订小字 + 条款/隐私 | 选档、订阅、恢复 | 金色「Plus 会员」标题、管理订阅、当前方案卡、任何「已生效」暗示 |
+| `FREE · iOS 首购有资格`（2026-12-31） | `FREE`，`introOfferVisible === true` | 同 FREE（中性 hero）；季度卡 Brass 标签「首季 {offerPrice}」+ 裸优惠价 | 同 FREE；季度卡副文案「首季后 {price} / 3 个月自动续订」；选中季度时按钮「订阅 — {offerPrice}」+ 13px 披露（按钮下、恢复购买上）并隐藏页脚 `autoRenewNote` | 选档、订阅、恢复（同 FREE） | 年度改默认/加倒计时；优惠残留到年度卡/PLUS/Paywall/根页/Android/桌面；离线或受限时显示优惠 |
+| `FREE · 无资格 / 优惠已撤下`（2026-12-31） | `FREE`，`introOfferVisible === false` | 与现 FREE 原价 UI 逐字一致 | 季度卡 `3 个月 · 每 3 个月自动续订` + `{price} / 3 个月`；按钮 `订阅 — {price}`；页脚 `autoRenewNote` 正常显示 | 选档、订阅、恢复 | 任何优惠标签/披露、「优惠已结束 / 不符合资格」提示、缓存资格 |
 | `PURCHASING` | `FREE` + purchase 操作，系统订阅页展示中 | `PROCESSING` 轻量态：中性标题「会员状态」+「处理中…」（sync card「正在购买…」） | 无方案卡、无订阅/恢复/管理按钮 | 等待系统返回/取消 | 第二次购买/恢复；金色 Plus 身份 |
 | `AWAITING_APPROVAL`（首次） | `FREE` + approval 操作 | `PROCESSING` +「等待批准」 | 轻量等待卡「购买正在等待批准」+ 关闭提示文字入口 | 等待 `Transaction.updates` / 关闭提示（不取消请求） | 方案、购买、恢复、切换按钮 |
 | `CONFIRMING`（购买/恢复） | `FREE` + confirming 操作 | `PROCESSING` +「正在同步权益 / 正在恢复购买」 | 轻量同步卡「会员开通成功，正在同步权益…」/ 恢复 503 文案；无按钮 | 可离开页面；后台重试 + 轮询；启动时从 pending 恢复 | 任何购买/方案/恢复/管理 CTA；「失败」字样（除非最终 400/409） |
@@ -234,6 +240,68 @@
 - 地址绑定说明：既有 `addressBindingNote` 文案与「先于方案卡可见」位置保留（v3 安全提示口径）；在 v4 中性 FREE hero 下不再与「会员跟随此地址」重复。
 - 按钮禁用：`CHECKING`、离线（`离线：购买与恢复需要联网。`）或无购买能力（现有 unavailable 文案）；禁用视觉降阶但保留可读对比；被禁用的 plan 项不进入 radiogroup 焦点序列（当前选中项仍可达）。
 - 可访问性：方案列表 `role="radiogroup"`，每卡 `role="radio"` + `aria-checked`；升级区标题语义为 `<h3>`（位于 radiogroup 前）；主按钮可聚焦（focus ring `--focus-ring`）；文字入口语义为 `<button>`。
+
+#### 3.2.1 首购优惠（2026-12-31，iOS 先行）
+
+> 用户口径：现有季度自动续订会员（`keel.membership.quarterly`，正常价 $105.99 / 3 个月）首季 $0.99，首季后按正常价 $105.99 / 3 个月自动续订；不设全局活动窗口；年度价统一 $359.99；先只做 iOS；各区由商店等价价位点自动换算。机制：Apple 原生 Introductory Offer 挂现有季度商品（**Pay Up Front、1 期、3 个月、$0.99**），不新建独立商品。
+
+**展示门禁（单一派生布尔 `introOfferVisible`）**：
+
+```text
+introOfferVisible =
+  platform === "ios" && canPurchase && top === "FREE" &&
+  !offline && !store.purchaseBlocked && !operation && !checkingRetry &&
+  productsFresh === true &&            // 本次进入/回前台强制刷新已成功且非刷新中
+  products.quarterly?.displayPrice 非空 &&
+  products.quarterly.introOffer 非空 &&
+  introOffer.displayPrice 非空 &&
+  introOffer.paymentMode === "upfront" &&
+  introOffer.periodCount === 1 &&
+  introOffer.period.value === 3 && introOffer.period.unit === "month" &&
+  introOffer.eligible === true
+```
+
+- `introOfferVisible === false`（无资格、撤下、字段缺失、旧壳、加载/刷新失败、离线、受限、非 iOS、非 FREE、`canPurchase=false`）→ 标签、优惠价、`introOfferSub`、按钮价格、披露**全部**回原价 UI；不显示任何「优惠已结束 / 不符合资格」提示。所有优惠 UI 只读这一个布尔，不得出现「标签是优惠价、按钮是原价」的混合态。
+- 不硬编码 `$0.99` / `$105.99`；优惠价取 `introOffer.displayPrice`，正常价取 `products.quarterly.displayPrice`。
+
+**契约形状（实现批，`packages/contracts/src/membership.ts`）**：`PurchaseProduct` 增加可选字段，旧壳缺省/`null` 均不报错、不显示优惠：
+
+```ts
+introOffer?: {
+  displayPrice: string;               // StoreKit 本地化优惠价
+  paymentMode: "upfront" | "pay_as_you_go" | "free_trial";
+  periodCount: number;
+  period: { value: number; unit: "day" | "week" | "month" | "year" };
+  eligible: boolean;                  // 本次会话/本次刷新 StoreKit 资格
+} | null;
+```
+
+- 不复用 `PurchasePeriodUnit`（仅 `quarter | year`，表达不了 StoreKit 优惠周期）；`purchases.rs` 解析容忍缺省/`null` 并补旧 payload 单测；`StoreKitBridge.swift` 编码可选字段。
+- 仅接受 `upfront` + `periodCount === 1` + `3 month`（与 ASC 配置锁定一致）；ASC 最终若改 Pay As You Go 需按 `paymentMode`/周期分支文案后再放开。
+
+**刷新与清理（P1，`membershipPurchase.ts`）**：`#products` 现永久缓存且 `membershipProductsView` 只保留 `displayPrice`，必须改：
+
+- 会员页进入、App 回前台时**强制刷新** StoreKit 产品与资格并替换缓存；不复用旧 `#products`。
+- 购买/恢复/切换成功或最终失败后、`top` 从 PLUS/PROCESSING 回 FREE 时、`expireIfDue` 到期时、会话/账号重置（登出/换地址/擦除/`#sessionGeneration` 变化）时清空 `#products`（至少清空优惠/资格）并触发下次进入强制刷新。
+- 刷新中或刷新失败：`productsFresh = false` → `introOfferVisible = false`（即使旧缓存有值也不显示优惠）；购买/恢复按钮既有禁用逻辑不变。
+- 不把资格/优惠写入磁盘或持久存储；`membershipProductsView` / `MembershipProductPrices` 扩展透传 `introOffer`（含 `eligible`）到 `MembershipPage`（检查 `SettingsScreen` 传参路径不丢字段）。
+
+**展示规则（排布与推荐位不变）**：
+
+- 方案顺序保持**年度在上（默认选中、`推荐 / Recommended`）、季度在下**；不默认选季度、不加倒计时/「限时」话术。
+- 有资格（`introOfferVisible === true`）：仅季度卡新增 Brass `.plan-tag`「首季 {offerPrice} / First quarter {offerPrice}」；副文案替换为 `introOfferSub(price)`「3 个月 · 首季后 {price} / 3 个月自动续订 / 3 months · Then {price} every 3 months」；右侧显示**裸 `introOffer.displayPrice`**（不套 `priceQuarterly`，避免「US$0.99 / 3 个月」误读）。年度卡与其余状态不变。
+- 选中季度且 `introOfferVisible`：主按钮 `订阅 — {offerPrice}`（`subscribeWithPrice(offerPrice)`）；按钮正下方紧跟披露（`introOfferDisclosure`，13px/1.55 `--text-body`，不折叠不截断，不设 `role=status`；主按钮 `aria-describedby` 指向披露 id）；恢复购买在披露之下；**隐藏页脚 `autoRenewNote` 去重**（披露已含续订/取消/当期保留），切回年度或原价态恢复显示。
+- 选中年度：季度卡仍显示标签/优惠价/副文案（用户可看到优惠），主按钮与页脚保持原价态。
+- 无资格 / 优惠已撤下 / 数据缺失：季度卡、按钮、页脚与现版本逐字一致；无标签、无披露、无残留。
+- Paywall、Settings 根页、账号块、PROCESSING、PLUS（含变更卡/管理弹层）、跨端只读、Android、桌面**不改**。
+
+**320px / 200% 布局**：`.plan-card` 允许 `flex-wrap: wrap`；标签可换行独占一行；价格不截断（`white-space: nowrap`），必要时价格列整体换到下一行；披露不折叠、不截断。补 320×568 / 200% 高保真帧与验收。
+
+**首季内升级 / 取消提示（P2，本批不扩 `MembershipStatus`）**：`MembershipStatus` 无优惠字段，不能用 `isEligibleForIntroOffer` 反推当前周期；本批购买前披露已覆盖。若后续采纳：服务端从已验证交易/ASSN 推导 `introOfferActive?: boolean`（仅表示当前计费周期为首季；续订/切换/退款/到期清除）；客户端仅在 `currentPlan === "quarterly"` 且为 true 时在变更卡（可切换态，不追加到待生效卡）追加 `introOfferSwitchNote`、管理弹层追加 `introOfferManageNote`；缺失/false 不显示。
+
+**措辞待沙盒实测**：涉及「首次订阅 / 切换或重订不适用」的绝对表述，需等沙盒实测 annual→quarterly 资格后定稿；当前所有界面与条款统一用准确口径「每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准 / Each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet」。
+
+**条款双源（实现批，P1）**：`site-keel/terms/index.html` 与 App 内 `packages/ui/src/i18n.ts` 的 `onboarding.docs.terms`（en + zh-Hans）同批逐字更新：① 第一段「the same price is charged for the next period / 按当期价格扣款」改为按方案正常价续订、取消口径统一为至少在当前周期结束前 24 小时取消，整段替换为：en `Sending text messages is free. Receiving messages is never limited. A membership lets you send photos and voice messages, and other non-text types when we make them available. Membership is an auto-renewing subscription: $105.99 per quarter (90 days) or $359.99 per year (365 days). It renews automatically at the end of each period at the plan’s regular price, unless you cancel at least 24 hours before the current period ends. On iOS, purchases are billed through the App Store; on Android, through Google Play. We do not offer purchases on the web or desktop.`；zh `发送文字消息免费，接收消息始终不受限制。会员可发送图片与语音消息，以及我们后续提供的其他非文字类型。会员为自动续订订阅：季度（90 天）$105.99，年度（365 天）$359.99。每个周期结束时自动续订并按该方案的正常价格扣款，除非你在当前周期结束前至少 24 小时取消。iOS 购买通过 App Store 结算，Android 通过 Google Play 结算；网页与桌面端不提供购买入口。`（两源逐字一致）；② 新增首购优惠段（准确口径）：en `Introductory offers: we may from time to time offer a discounted first period for a plan — for example, $0.99 for the first quarter (3 months) of the Quarterly plan on iOS. Each Apple ID can use this offer once per subscription group; eligibility is shown on the store subscription sheet before you confirm. When the discounted period ends, the subscription renews automatically at the plan’s regular price shown at checkout (currently $105.99 per quarter) unless you cancel at least 24 hours before the current period ends. The price and eligibility shown on the store subscription sheet before you confirm prevail.`；zh `首购优惠：我们可能不时提供某个方案的折扣首期——例如 iOS 上季度方案的首季（3 个月）$0.99。每个 Apple ID 在同一订阅组仅可享受一次首购优惠；是否符合资格以你在确认前商店订阅确认页显示为准。折扣期结束后，订阅将按结账页面所示的正常价格自动续订（当前为每季度 $105.99），除非你在当前周期结束前至少 24 小时取消。价格与资格以你在确认前商店订阅确认页显示为准。`；③ 生效日期更新；开发期 `TERMS_VERSION` 保持 1，发布前再升 2；④ 年价统一 `$359.99`（本批已改 `site-keel/terms`、`requirements.md`、`brand.md`；App 内 Terms 随实现批同步）。
 
 ### 3.3 购买中（系统订阅页往返）
 
@@ -446,6 +514,7 @@
 
 > 新增/调整文案以实现阶段 `membershipI18n.ts` 键为准；本表与原型 HTML 使用同一份文本。价格一律由 `displayPrice` 注入，不写死在文案或逻辑中；徽标 `FREE / PLUS / PROCESSING / CHECKING` 中英文一致。**v4 新增键：`freeStatus`、`freeTitle`、`freeLede`、`statusTitle`、`upgradeHeading`（共 5 个，en 与 zh-Hans 同批）；`plusTitle` / `lede` 仅用于 PLUS 生效态。**
 > **2026-12-21 会话内会员门槛弹窗方案 A 文案调整**：改值 `paywallTitle` / `paywallBody`；新增 `paywallViewPlans` / `paywallViewStatus` / `paywallRedirectNote`；移除 `paywallRestore` 与 `chat.membersOnlyTitle/Body`；复用 `paywallNotNow` / `androidNote` / `desktopNote`；保留 `chat.membersOnlyShort`。弹窗内不再显示价格、订阅、恢复购买或自动续订长条款。
+> **2026-12-31 首购优惠（v5）新增键**：`introOfferTag`、`introOfferSub`、`introOfferDisclosure`（en + zh-Hans 同批，实现批落 `membershipI18n.ts`）；可选 P2（本批不显示）：`introOfferSwitchNote`、`introOfferManageNote`。绝对表述（首次订阅 / 切换或重订不适用）待沙盒实测 annual→quarterly 资格后定稿，当前统一用准确口径（见 §3.2.1）。
 
 | 场景/键 | English | 简体中文 |
 |---|---|---|
@@ -457,6 +526,11 @@
 | FREE 说明（新键 `freeLede`） | Receiving messages is always free. Subscribe to Plus to send photos and voice messages. | 接收消息永远免费。订阅 Plus 后可发送图片和语音消息。 |
 | 中性状态标题（新键 `statusTitle`；CHECKING / CHECK_FAILED / PROCESSING） | Membership status | 会员状态 |
 | 升级区标题（新键 `upgradeHeading`；仅 iOS FREE 方案区上方） | Upgrade to Plus | 升级到 Plus |
+| 首季优惠标签（新键 `introOfferTag(offerPrice)`；仅 `introOfferVisible`） | First quarter {offerPrice} | 首季 {offerPrice} |
+| 首季优惠季度副文案（新键 `introOfferSub(price)`；替换 `planQuarterlySub`） | 3 months · Then {price} every 3 months | 3 个月 · 首季后 {price} / 3 个月自动续订 |
+| 首季优惠披露（新键 `introOfferDisclosure(offerPrice, price)`；选中季度时按钮下方 13px `--text-body`，`aria-describedby` 关联） | Introductory offer: {offerPrice} for your first quarter, then {price} every 3 months. Each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet. Payment is charged to your Apple ID at confirmation. Auto-renews unless cancelled at least 24 hours before the period ends; manage or cancel in your App Store settings. Cancelling keeps access until the end of the current paid period. | 首购优惠：首季 {offerPrice}，之后每 3 个月 {price}。每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准。确认购买时向你的 Apple ID 扣款。除非至少在当前周期结束前 24 小时取消，否则自动续订；可在 App Store 账户设置中管理或取消。取消后当前已付费周期内仍可继续使用。 |
+| 首季内升级提示（P2 可选 `introOfferSwitchNote`，本批不显示；待沙盒实测 annual→quarterly 资格后定稿，当前不判断年度资格） | The first-quarter offer is limited to one use per Apple ID in this subscription group. Switching to Annual is charged at the regular Annual price; timing follows the App Store confirmation. | 首季优惠每个 Apple ID 在同一订阅组仅可使用一次。切换到年度订阅后按年度正常价计费；生效时间以 App Store 确认页为准。 |
+| 首季内管理提示（P2 可选 `introOfferManageNote`，本批不显示） | This membership started with the first-quarter offer. Renewal is at the regular price; eligibility for any later offer is shown on the App Store confirmation sheet. | 本次会员以首季优惠开始；续订按正常价计费；后续优惠资格以 App Store 确认页为准。 |
 | 徽标 | FREE / PLUS / PROCESSING / CHECKING | FREE / PLUS / PROCESSING / CHECKING |
 | 方案：年度名称 | Annual | 年度订阅 |
 | 方案：年度副文案 | 12 months · Auto-renews yearly | 12 个月 · 每 12 个月自动续订 |
@@ -551,7 +625,7 @@
 
 - **单飞与防重**：点击订阅/切换/恢复立即进入禁用态并用同步 ref 锁；`PURCHASING`/`RESTORING`/`CONFIRMING`/`AWAITING_APPROVAL` 期间冲突操作禁用；待确认状态无任何下单入口。PLUS 切换期间保留管理订阅，但禁止新的购买/切换/恢复。
 - **同档防重**：PLUS 页不渲染订阅按钮与方案选择；每个已订阅状态至多一个指向异档的变更卡；当前档永无可点购买/切换；`tier` 未知不显示变更卡。
-- **可访问性**：状态/进度/提示使用 `role="status"`（非打断）与 `role="alert"`（仅错误）；替换控件时保留/播报状态；方案列表方向键切换（选中项可聚焦，禁用项不进 tab 序）；触控目标 ≥44×44；焦点环 `--focus-ring`；弹层焦点圈闭并归还触发元素；同步动画遵守 `prefers-reduced-motion`；不依赖颜色单独传达状态（文字 + 圆点/形状）。待生效卡底部 `.change-hint` 为静态提示段落，不设 `role="status"`/`aria-live`、不可聚焦、不进入 tab 序；其字号/颜色与正文区分（12px/500 `--text-muted`），对比度 ≥4.5:1。
+- **可访问性**：状态/进度/提示使用 `role="status"`（非打断）与 `role="alert"`（仅错误）；替换控件时保留/播报状态；方案列表方向键切换（选中项可聚焦，禁用项不进 tab 序）；触控目标 ≥44×44；焦点环 `--focus-ring`；弹层焦点圈闭并归还触发元素；同步动画遵守 `prefers-reduced-motion`；不依赖颜色单独传达状态（文字 + 圆点/形状）。待生效卡底部 `.change-hint` 为静态提示段落，不设 `role="status"`/`aria-live`、不可聚焦、不进入 tab 序；其字号/颜色与正文区分（12px/500 `--text-muted`），对比度 ≥4.5:1。**首购优惠（v5）**：季度卡可访问名包含标签、裸优惠价、副文案与按钮价，信息完整；主按钮 `aria-describedby` 指向披露 id；披露为 13px `--text-body` 静态段落（不设 `role=status`），不折叠不截断。
 - **对比度**：浅色 `--warn-ink #8A5A0B` on `#F7EBD6`、`--accent-ink #0B6E66` on `#F4F8F7/#E3F3F0`、`--danger-ink #B42318` on `#FDECEA` 均满足正文/控件对比；主按钮 Signal 底 + Navy 字；深色 Brass/Ice 沿用既有通过值。原型按相同 token 编写，可直接切换核验。
 - **i18n**：英文文案较长时允许两行；按钮不换行挤压（必要时 13px/600）但不可截断价格；日期保持数字格式不随语言变长；`—` 使用 em dash；统一全角/半角标点与弯引号风格，原型与文案表逐字一致。
 - **日期格式化**：共用一个 helper（按设备本地时区输出 `YYYY-MM-DD HH:mm` + 时区偏移标注），会员页/根页/账号块/管理弹层共用；测试覆盖 en/zh、固定时区、跨年/闰年与 24h 边界；具体日期时间不可省略年份或被截断。
@@ -578,7 +652,7 @@
 ### 7.1 验收顺序（主 PM v3）
 
 1. **模拟器（StoreKit Testing）**：UI/客户端逻辑——FREE 页布局与文案、方案切换、系统页取消/成功返回、确认中轻量态、503/超时/429 重试与自动刷新（配合单测/可注入失败；Testing 交易不会让 staging 生效，P-9）、同档隐藏、双向切换入口/确认中/待生效、恢复各状态、日期格式、杀进程重放、浅色/深色/中英文、会话内门槛弹窗关闭/跳转会员页路径。
-2. **真机 Apple 沙盒**（`keel_tester@qq.com`）：端到端 P0——① 首次订阅成功（买完立刻 PLUS，之后无订阅按钮）；② 自动续约（优先季度等待 5–15 分钟，核对 `DID_RENEW`/`until` 顺延/UI 自动更新）；③ 季度 ↔ 年度双向切换（各一次，含延后生效观察）；随后恢复购买（含密码弹框与取消）、取消自动续订、取消购买负向、退款/撤销回 FREE。
+2. **真机 Apple 沙盒**（`keel_tester@qq.com`）：端到端 P0——① 首次订阅成功（买完立刻 PLUS，之后无订阅按钮）；② 自动续约（优先季度等待 5–15 分钟，核对 `DID_RENEW`/`until` 顺延/UI 自动更新）；③ 季度 ↔ 年度双向切换（各一次，含延后生效观察）；随后恢复购买（含密码弹框与取消）、取消自动续订、取消购买负向、退款/撤销回 FREE。**首购优惠（v5）**：需使用从未订阅过该订阅组的**新沙盒 Apple ID** 验有资格（首季 $0.99 → 下一期 $105.99）；再用已订阅/取消重订的账号验无资格；annual→quarterly 资格待本批沙盒实测后定稿绝对措辞。
 3. **证据**：状态截图按浅/深色与 en/zh 留档；系统订阅页、Apple ID 密码框、交易 ID 不截图；日志/服务端记录核对；D49/D50 修复前后对照。
 
 ### 7.2 用例清单
@@ -627,17 +701,26 @@
 | HF-40 | P1 | v4 中性状态 hero（CHECKING / CHECK_FAILED / PROCESSING） | 三类状态标题为「会员状态 / Membership status」、无 lede、无金色 Plus 身份；PROCESSING 各操作（购买中/待批准/确认中/恢复中/恢复待确认）由既有 sync card 显示具体进度、无方案/CTA；PLUS 切换中仍为金色 PLUS hero + 当前卡 |
 | HF-41 | P1 | v4 跨端只读与无购买 UI 平台 | 跨端只读 active PLUS 保持金色「PLUS / 会员已生效 / Plus 会员」+ 当前订阅卡 + 渠道说明，无升级标题/方案/订阅/恢复/管理/切换、不出现免费版文案；Android / 桌面 / Web 的 FREE 为中性免费版 hero + 平台说明，不渲染升级标题、方案、CTA 或恢复购买 |
 | HF-42 | P0 | 会话内会员门槛弹窗（2026-12-21 方案 A） | iOS FREE 被拦截：标题「需要 Plus 会员」/正文「接收消息和发送文字永远免费。发送图片或语音消息需要 Plus 会员。」/引导小字 +「查看会员方案」「暂不」，无价格/订阅/恢复/条款；主 CTA 关闭弹窗 → 设置 Tab 会员页；Android/桌面 FREE 同文案 + `androidNote`/`desktopNote` + 单一「关闭」，无购买 CTA/价格/恢复/跳会员页；旧「媒体功能仅限会员」inline notice 不再出现；会员页返回/系统返回回设置根页，切聊天 Tab 回原会话保留草稿/滚动；`ChatScreen` 无商品预加载 |
+| HF-43 | P0 | 首购优惠 · iOS FREE 有资格（年度选中） | 季度卡显示 Brass 标签「首季 {offerPrice}」、裸优惠价（不套「/ 3 个月」）与「首季后 {price} / 3 个月自动续订」；年度仍默认选中带「推荐」；主按钮「订阅 — {annual price}」；页脚 `autoRenewNote` 正常；年度卡不变 |
+| HF-44 | P0 | 首购优惠 · iOS FREE 有资格（季度选中） | 季度卡选中；主按钮「订阅 — {offerPrice}」；按钮下方 13px `--text-body` 披露（含准确口径、Apple ID 扣款、24 小时取消、App Store 管理/取消、当期保留），`aria-describedby` 关联；页脚 `autoRenewNote` 隐藏；恢复购买在披露下；切回年度恢复原价按钮与页脚 |
+| HF-45 | P0 | 首购优惠 · 无资格 / 优惠已撤下 | 季度卡、按钮、页脚与现版本逐字一致（`{price} / 3 个月`、`订阅 — {price}`、页脚 `autoRenewNote`）；无标签/披露/「优惠已结束」「不符合资格」提示 |
+| HF-46 | P0 | 首购优惠 · 刷新与清理（fail-closed） | 会员页进入/回前台强制刷新；购买→到期/退款回 FREE 不显示优惠；ASC/StoreKit Testing 撤 offer 后重新进入/回前台回原价；换账号/会话重置不继承资格；刷新中/失败 `productsFresh=false` 隐藏优惠；资格不落盘 |
+| HF-47 | P1 | 首购优惠 · 旧壳 / 缺字段 / 错误 paymentMode / 缺正常价 | 旧壳无 `introOffer` 字段解析不报错；`paymentMode` 非 `upfront`、`periodCount≠1`、周期非 3 个月、`eligible=false`、缺 `displayPrice` 均回原价 UI；不出现混合态；补 Rust `parse_products` 旧 payload 单测 |
+| HF-48 | P1 | 首购优惠 · 不扩散 | PLUS 当前卡/变更卡/管理弹层、跨端只读、Paywall、Settings 根页、账号徽标、PROCESSING、CHECKING、Android、桌面均无优惠标签/披露/价格变化；Paywall 仍无价格/促销 |
+| HF-49 | P1 | 首购优惠 · 布局、读屏与条款双源 | en/zh × 深浅色 × 320×568 / 200%：标签可换行、价格不截断、披露不折叠；读屏可读出标签/优惠价/续订价/披露；官网 Terms 与 App 内 Terms 会员段逐字一致（含年价 $359.99、准确口径、24 小时取消、生效日期）且与 UI 披露不矛盾 |
 
 ---
 
 ## 8. 原型文件说明
 
+- **v5 首购优惠增量（2026-12-31）**：`membership-free-hifi-20261221.html` 新增 §3 首购优惠帧（有资格年度/季度、无资格或撤下、320 窄屏）；`membership-hifi-20261220.html` 新增 §1b 同四帧，并补 `.intro-note`、`.plan-card` 换行与 `.phone.narrow` 样式。两文件均支持深/浅色、中/英文。
 - **v4 专用高保真**：`docs/design/membership-free-hifi-20261221.html` 自包含只读，覆盖现状 vs 方案 A FREE、PROCESSING、PLUS、跨端只读 PLUS、CHECKING、Android FREE；深/浅色、中/英文、375×812 / 390×844，可用 `?theme=light&lang=en&size=390`。
 - `docs/design/membership-hifi-20261220.html` 为全量自包含只读原型（无外链、无网络请求；文件名沿用 v3，FREE / PROCESSING / CHECKING hero 与升级区标题已同步 v4），顶部工具栏切换：
   - 主题：`深色 Dark`（默认，与现有 App 深色一致）/ `浅色 Light`（`data-theme="light"`，D32 浅色 token）；
   - 语言：`中文`（默认）/ `English`；也可用 URL 参数 `?theme=light&lang=en`。
 - 覆盖状态：
   1. FREE（默认年度 / 选中季度）
+  1b. 首购优惠（iOS，v5）：有资格年度选中 / 有资格季度选中（含披露与页脚去重）/ 无资格或优惠已撤下 / 320×568 窄屏
   2. 购买中（系统页往返占位说明）与确认中（D49 修复态）
   3. PLUS 年度（当前订阅卡、到期时间、自动续订中 + 唯一「切换到季度订阅」变更卡；附自动续订状态未知 / 已取消变体）与 PLUS 季度（唯一「切换到年度订阅」变更卡）
   4. 管理订阅弹层、季度 → 年度切换确认中（PLUS 当前卡保留 + 同步说明）、年度 → 季度到期后生效（待生效卡；底部为纯提示行，非按钮）
@@ -665,6 +748,17 @@
 3. **样式 token**：`.change-hint { margin: 0; font-size: 12px; line-height: 1.5; font-weight: 500; color: var(--text-muted); }`；无图标；间距沿用 `.change-card` 的 `gap: 8px`；`--text-muted` 深色约 5.87:1、浅色约 6.40:1（≥ 4.5:1 AA）。实现时移除 `.change-card > button` 的 44px/Android 48px 规则并新增 `.change-hint`。
 4. **文案/i18n**：新增 `pendingPlanChangeHint`（zh-Hans：`无需再次操作，到期后自动生效。`；en：`No further action needed — applies automatically when the current term ends.`）；退役 `pendingPlanChangeButton`；测试旧断言同步更新。
 5. **同步文件**：`membership-hifi-20261220.html`（待生效帧与说明；`.change-card` gap/padding 同步实现为 `8px/15px`）、`ui.md` §6.3、`prototype.md` §4.6.6、`membership-v4-handoff-20261221.md`、`membership-free-hifi-20261221.html`（状态机说明注记）、`storekit-membership-architecture-20261220.md`（本地 fallback 退役注记）；本轮不改代码。
+
+### 9.4 v5（2026-12-31）首购优惠（iOS 先行，用户确认）
+
+1. **口径**：季度自动续订首季 $0.99（Apple 原生 Introductory Offer 挂现有 `keel.membership.quarterly`，Pay Up Front、1 期、3 个月）；首季后按正常价 $105.99 / 3 个月自动续订；不设活动窗口；年度价统一 $359.99；iOS 先行，Android 后补同等功能；各区商店等价换算。
+2. **展示**：仅 `introOfferVisible === true`（§3.2.1 公式，含 `productsFresh`、`!offline`、`!purchaseBlocked`、`upfront`/1 期/3 个月、`eligible`、正常价存在）；年度保持默认推荐；季度卡 Brass 标签「首季 {offerPrice}」+ 裸优惠价 + `introOfferSub`；选中季度按钮 `订阅 — {offerPrice}` + 13px 披露 + 隐藏页脚 `autoRenewNote`；无资格/撤下/缺失/旧壳/刷新失败/离线/受限一律回原价 UI，无负面提示，不落盘。
+3. **数据与刷新（实现批 P1）**：`PurchaseProduct` 增可选 `introOffer`（独立周期形状 + `eligible`）；`membershipPurchase.ts` 强制刷新与清理触发（进入/回前台、购买/恢复/切换后、PLUS→FREE、到期、会话/账号重置）；视图透传；`purchases.rs`/`StoreKitBridge.swift` 容忍缺省。
+4. **文案与条款**：新增 `introOfferTag` / `introOfferSub` / `introOfferDisclosure`（en + zh-Hans，文案表 §4）；P2 可选 `introOfferSwitchNote` / `introOfferManageNote`（本批不显示，`MembershipStatus` 不扩）；绝对表述（首次订阅/切换重订不适用）待沙盒实测 annual→quarterly 资格后定稿，当前用准确口径「每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准」。条款双源（`site-keel/terms/index.html` + `packages/ui/src/i18n.ts` `onboarding.docs.terms`）实现批同批更新：改「同价续订」为按正常价、统一 24 小时取消口径、新增首购优惠段、更新生效日期；开发期 `TERMS_VERSION` 保持 1。
+5. **本批已改（仅文档/设计，不改实现代码）**：`membership-hifi-20261220.md`（本稿）、`membership-hifi-20261220.html`、`membership-free-hifi-20261221.html`、`docs/design/ui.md` §6.3、`docs/design/brand.md`（年价 $359.99）、`docs/product/requirements.md`（§7/§10.9 年价 $359.99、按正常价续订、首购优惠口径）、`site-keel/terms/index.html`（仅年价 $352.99→$359.99；会员段完整改写随实现批与 App 内 Terms 同步）、`site-keel/index.html`（价格页两处年价 $352.99→$359.99，Vera P1）、`docs/design/intro-promo-asc-checklist-20261231.md`（用户 ASC 操作清单，新增）、`docs/tech/requirements.md`（§2.5.8 年价 $359.99、按正常价格扣款）、`docs/tech/architecture.md`（§3.1.3 年价 $359.99）、`docs/tech/messaging-mvp-plan.md`（年价 $359.99 注记）、`docs/acceptance/final-acceptance-plan.md`（§3.11 年价 $359.99 注记）。Vera v5 复核回填：§3.2.1 补条款第一段完整 en/zh 替换句；`introOfferSwitchNote` 改为不判断年度资格（待沙盒实测 annual→quarterly 后定稿）；free-hifi 影响面与门禁摘要措辞、本 HTML 页脚 v5 版本号同步。
+6. **验收**：新增 HF-43～HF-49；真机沙盒需使用从未订阅过该订阅组的新沙盒 Apple ID；StoreKit Testing 模拟撤下；金额取实际 storefront `displayPrice`，不写死。
+7. **评审**：首轮设计评审报告 `vera-report-intro-promo-design-review-20261231.md`（SHA `e87e5352…`，v2 回填后无剩余阻塞项）；v5 高保真/文档复核报告 `vera-report-intro-promo-v5-review-20261231.md`（SHA `441ffd4d…`，有条件 PASS：P0 0 / P1 1 / P2 4 / P3 4）；回填后收口复核报告 `vera-report-intro-promo-v5-close-review-20261231.md`（SHA `8f1612b9…`，**PASS**，全部关闭，无新增）。已回填：P1 `site-keel/index.html` 两处年价 → $359.99；P2-1 §3.2.1 补第一段完整 en/zh 替换句；P2-2 技术/验收文档年价与续订口径更新；P2-3 `introOfferSwitchNote` 改为不判断年度资格（待沙盒实测）；P2-4 ASC 清单同步官网已统一；P3 页脚 v5、影响面与门禁摘要措辞。保留事项（非本轮缺陷，实现批/开发侧）：实际条款正文 `site-keel/terms` 与 `i18n.ts` 双源待实现批逐字更新；本地 `Keel.storekit` 订阅组等级顺序待开发侧同步。
+8. **ASC 用户操作清单**：主 PM 2026-12-31 转达用户指示——首购优惠先不写产品代码，待用户完成 ASC 配置、确认可落地且开发计划经用户确认开始后再实现；用户本人需在 ASC / 沙盒侧完成的步骤见 [intro-promo-asc-checklist-20261231.md](intro-promo-asc-checklist-20261231.md)（前置核对：协议、同订阅组、等级 Annual Level 1 / Quarterly Level 2、年度价 $359.99、季度正常价 $105.99；配置 Pay Up Front / 3 个月 / $0.99 首购优惠；沙盒账号 A/B/C 准备与 annual→quarterly 实测）。
 
 ### 9.1 本轮相对首版高保真稿的修订（对齐 v3 + Vera 两轮意见）
 

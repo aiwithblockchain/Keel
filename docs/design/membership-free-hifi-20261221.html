@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Keel · 会员页 FREE 态重设计 Hi-Fi 定稿（2026-12-21）</title>
+<title>Keel · 会员页 FREE 态重设计 Hi-Fi 定稿（2026-12-21；2026-12-31 首购优惠增量）</title>
 <style>
   :root {
     --bg: #0b1220;
@@ -177,7 +177,7 @@
   .m-note { margin: 0 2px; font-size: 11px; line-height: 1.55; color: var(--text-muted); }
   .m-plans { display: flex; flex-direction: column; gap: 10px; }
   .m-plan {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     width: 100%; text-align: left; padding: 15px; border: 1px solid var(--line);
     border-radius: 14px; background: var(--surface);
   }
@@ -223,6 +223,8 @@
   }
   .m-disabled-primary { min-height: 44px; width: 100%; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--text-muted); font: inherit; font-size: 14px; font-weight: 700; }
   .m-change-tag { font-size: 11px; font-weight: 600; color: var(--warn-ink); }
+  .m-intro-note { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-body); }
+  .phone.narrow { width: 320px; height: 568px; }
 
   .state-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
   .state-tabs button {
@@ -266,7 +268,7 @@
 </svg>
 
 <header class="toolbar">
-  <div class="toolbar-title">Keel · 会员页 FREE 态重设计<span>2026-12-21 · 已定稿（方案 A）</span></div>
+  <div class="toolbar-title">Keel · 会员页 FREE 态重设计<span>2026-12-21 已定稿（方案 A）· 2026-12-31 首购优惠增量</span></div>
   <div class="toolbar-spacer"></div>
   <span class="seg-label">Theme</span>
   <div class="seg" role="group" aria-label="Theme">
@@ -532,9 +534,159 @@
     </div>
   </section>
 
+  <section class="section" id="intro">
+    <h2><span class="zh">3 · 首购优惠（iOS · 2026-12-31 增量）</span><span class="en">3 · Introductory offer (iOS · 2026-12-31 increment)</span></h2>
+    <p class="lede"><span class="zh">仅当 <code>introOfferVisible</code> 为 true 时显示：iOS FREE、可购买、非离线/受限、商品强制刷新成功、StoreKit 返回 <code>introOffer</code>（upfront、1 期、3 个月）且 eligible、正常价存在。否则一律回原价 UI（无资格 / 撤下 / 缺失 / 旧壳 / 刷新失败）。年度仍默认推荐，不加倒计时。</span><span class="en">Shown only when <code>introOfferVisible</code> is true: iOS FREE, purchasable, online and not blocked, a fresh forced product refresh succeeded, StoreKit returns <code>introOffer</code> (upfront, 1 period, 3 months) with eligible, and the regular price exists. Otherwise everything falls back to the regular UI (not eligible / withdrawn / missing / old shell / refresh failed). Annual stays recommended; no countdown.</span></p>
+    <div class="spec-grid">
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Eligible · Annual</span><h3><span class="zh">有资格 · 默认年度</span><span class="en">Eligible · Annual selected</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row"><span class="m-badge">FREE</span><span class="m-status"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></div>
+                <h2 class="m-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+                <p class="m-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
+              </div>
+              <h3 class="m-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
+              <p class="m-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+              <div class="m-plans">
+                <div class="m-plan selected">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="m-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span><span class="m-plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span></span>
+                  <span class="m-price">$359.99<span class="zh"> / 年</span><span class="en"> / year</span></span>
+                </div>
+                <div class="m-plan">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span><span class="m-tag"><span class="zh">首季 $0.99</span><span class="en">First quarter $0.99</span></span></span><span class="m-plan-sub"><span class="zh">3 个月 · 首季后 $105.99 / 3 个月自动续订</span><span class="en">3 months · Then $105.99 every 3 months</span></span></span>
+                  <span class="m-price">$0.99</span>
+                </div>
+              </div>
+              <button class="m-primary" type="button"><span class="zh">订阅 — $359.99</span><span class="en">Subscribe — $359.99</span></button>
+              <div class="m-actions">
+                <button class="m-restore" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+                <p class="m-restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+              </div>
+              <p class="m-note"><span class="zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</span><span class="en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</span></p>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">年度仍默认选中且带「推荐」；季度卡只加 Brass 标签「首季 {offerPrice}」、裸优惠价与「首季后 {price} / 3 个月自动续订」副文案。选中年度时主按钮与页脚自动续订说明不变。</span><span class="en">Annual stays selected by default with “Recommended”; the Quarterly card only adds a Brass “First quarter {offerPrice}” tag, the bare offer price and the “Then {price} every 3 months” sub-line. With Annual selected, the CTA and footer auto-renew note stay unchanged.</span></p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag signal">Eligible · Quarterly</span><h3><span class="zh">有资格 · 选中季度</span><span class="en">Eligible · Quarterly selected</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row"><span class="m-badge">FREE</span><span class="m-status"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></div>
+                <h2 class="m-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+                <p class="m-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
+              </div>
+              <h3 class="m-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
+              <p class="m-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+              <div class="m-plans">
+                <div class="m-plan">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="m-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span><span class="m-plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span></span>
+                  <span class="m-price">$359.99<span class="zh"> / 年</span><span class="en"> / year</span></span>
+                </div>
+                <div class="m-plan selected">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span><span class="m-tag"><span class="zh">首季 $0.99</span><span class="en">First quarter $0.99</span></span></span><span class="m-plan-sub"><span class="zh">3 个月 · 首季后 $105.99 / 3 个月自动续订</span><span class="en">3 months · Then $105.99 every 3 months</span></span></span>
+                  <span class="m-price">$0.99</span>
+                </div>
+              </div>
+              <button class="m-primary" type="button"><span class="zh">订阅 — $0.99</span><span class="en">Subscribe — $0.99</span></button>
+              <p class="m-intro-note zh">首购优惠：首季 $0.99，之后每 3 个月 $105.99。每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准。确认购买时向你的 Apple ID 扣款。除非至少在当前周期结束前 24 小时取消，否则自动续订；可在 App Store 账户设置中管理或取消。取消后当前已付费周期内仍可继续使用。</p>
+              <p class="m-intro-note en">Introductory offer: $0.99 for your first quarter, then $105.99 every 3 months. Each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet. Payment is charged to your Apple ID at confirmation. Auto-renews unless cancelled at least 24 hours before the period ends; manage or cancel in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+              <div class="m-actions">
+                <button class="m-restore" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+                <p class="m-restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+              </div>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">选中季度：主按钮「订阅 — {offerPrice}」+ 13px <code>--text-body</code> 披露（<code>aria-describedby</code> 关联）+ 隐藏页脚自动续订说明去重；恢复购买在披露之下。切回年度恢复原价与页脚。</span><span class="en">Quarterly selected: “Subscribe — {offerPrice}” CTA + 13px <code>--text-body</code> disclosure (linked by <code>aria-describedby</code>) + footer auto-renew note hidden to avoid duplication; Restore sits below the disclosure. Switching back to Annual restores the regular CTA and footer.</span></p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">Regular · Not eligible / Withdrawn</span><h3><span class="zh">无资格 / 优惠已撤下 · 选中季度</span><span class="en">Not eligible / withdrawn · Quarterly selected</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row"><span class="m-badge">FREE</span><span class="m-status"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></div>
+                <h2 class="m-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+                <p class="m-lede"><span class="zh">接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</span><span class="en">Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</span></p>
+              </div>
+              <h3 class="m-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
+              <p class="m-note"><span class="zh">订阅权益绑定当前地址，请务必备份助记词；换地址后无法使用原订阅</span><span class="en">Subscription benefits are bound to this address. Back up your recovery phrase; after changing addresses, the original subscription can't be used.</span></p>
+              <div class="m-plans">
+                <div class="m-plan">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="m-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span><span class="m-plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span></span>
+                  <span class="m-price">$359.99<span class="zh"> / 年</span><span class="en"> / year</span></span>
+                </div>
+                <div class="m-plan selected">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span></span><span class="m-plan-sub"><span class="zh">3 个月 · 每 3 个月自动续订</span><span class="en">3 months · Auto-renews every 3 months</span></span></span>
+                  <span class="m-price">$105.99<span class="zh"> / 3 个月</span><span class="en"> / 3 months</span></span>
+                </div>
+              </div>
+              <button class="m-primary" type="button"><span class="zh">订阅 — $105.99</span><span class="en">Subscribe — $105.99</span></button>
+              <div class="m-actions">
+                <button class="m-restore" type="button"><span class="zh">恢复购买</span><span class="en">Restore purchases</span></button>
+                <p class="m-restore-hint"><span class="zh">通过 App Store 验证你的 Apple 账户</span><span class="en">Verified by the App Store with your Apple ID</span></p>
+              </div>
+              <p class="m-note"><span class="zh">除非在 App Store 设置中取消，否则每个周期自动续订；取消后当前已付费周期内仍可继续使用。</span><span class="en">Auto-renews each period unless cancelled in your App Store settings. Cancelling keeps access until the end of the current paid period.</span></p>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">三态统一回原价：无资格、优惠已撤下、字段缺失/旧壳、刷新失败、离线/受限时与现版本逐字一致；不显示「优惠已结束/不符合资格」，不缓存资格。</span><span class="en">All non-offer states return to the regular view: not eligible, offer withdrawn, missing fields/old shell, refresh failure, offline/blocked are word-for-word identical to the current version; no “offer ended / not eligible” copy and no persisted eligibility.</span></p>
+      </article>
+
+      <article class="specimen">
+        <div class="specimen-head"><span class="specimen-tag">Narrow · 320×568</span><h3><span class="zh">有资格 · 选中季度 · 320 窄屏</span><span class="en">Eligible · Quarterly selected · 320 narrow</span></h3></div>
+        <div class="single-phone-wrap"><div class="phone narrow"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="island"></span><span class="sys">Keel</span></div>
+          <div class="appbar"><button class="back-btn" type="button" aria-label="Back"><svg class="ic lg"><use href="#i-back"/></svg></button><h1><span class="zh">会员</span><span class="en">Membership</span></h1><span></span></div>
+          <div class="scroll">
+            <div class="m-page">
+              <div class="m-card">
+                <div class="m-badge-row"><span class="m-badge">FREE</span><span class="m-status"><span class="zh">尚未订阅 Plus</span><span class="en">Not subscribed to Plus</span></span></div>
+                <h2 class="m-title"><span class="zh">免费版</span><span class="en">Free plan</span></h2>
+              </div>
+              <h3 class="m-section-title"><span class="zh">升级到 Plus</span><span class="en">Upgrade to Plus</span></h3>
+              <div class="m-plans">
+                <div class="m-plan">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">年度订阅</span><span class="en">Annual</span><span class="m-tag"><span class="zh">推荐</span><span class="en">Recommended</span></span></span><span class="m-plan-sub"><span class="zh">12 个月 · 每 12 个月自动续订</span><span class="en">12 months · Auto-renews yearly</span></span></span>
+                  <span class="m-price">$359.99<span class="zh"> / 年</span><span class="en"> / year</span></span>
+                </div>
+                <div class="m-plan selected">
+                  <span class="m-plan-main"><span class="m-plan-name"><span class="zh">季度订阅</span><span class="en">Quarterly</span><span class="m-tag"><span class="zh">首季 $0.99</span><span class="en">First quarter $0.99</span></span></span><span class="m-plan-sub"><span class="zh">3 个月 · 首季后 $105.99 / 3 个月自动续订</span><span class="en">3 months · Then $105.99 every 3 months</span></span></span>
+                  <span class="m-price">$0.99</span>
+                </div>
+              </div>
+              <button class="m-primary" type="button"><span class="zh">订阅 — $0.99</span><span class="en">Subscribe — $0.99</span></button>
+              <p class="m-intro-note zh">首购优惠：首季 $0.99，之后每 3 个月 $105.99。每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准。确认购买时向你的 Apple ID 扣款。除非至少在当前周期结束前 24 小时取消，否则自动续订；可在 App Store 账户设置中管理或取消。取消后当前已付费周期内仍可继续使用。</p>
+              <p class="m-intro-note en">Introductory offer: $0.99 for your first quarter, then $105.99 every 3 months. Each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet. Payment is charged to your Apple ID at confirmation. Auto-renews unless cancelled at least 24 hours before the period ends; manage or cancel in your App Store settings. Cancelling keeps access until the end of the current paid period.</p>
+            </div>
+          </div>
+          <div class="tabbar"><span><svg class="ic"><use href="#i-chat"/></svg><span class="zh">聊天</span><span class="en">Chats</span></span><span class="on"><svg class="ic"><use href="#i-gear"/></svg><span class="zh">设置</span><span class="en">Settings</span></span></div>
+        </div></div></div>
+        <p class="specimen-note"><span class="zh">320px / 200%：<code>.plan-card</code> 允许换行；标签可独占一行，价格不截断（<code>white-space: nowrap</code>），必要时价格列换到下一行；披露不折叠不截断。</span><span class="en">320px / 200%: <code>.plan-card</code> wraps; the tag may take its own line, the price never truncates (<code>white-space: nowrap</code>) and the price column may wrap below; the disclosure is never collapsed or truncated.</span></p>
+      </article>
+    </div>
+  </section>
+
   <section class="section" id="spec">
-    <h2><span class="zh">3 · 文案与规范摘要</span><span class="en">3 · Copy and spec summary</span></h2>
-    <p class="lede"><span class="zh">新增键同时写入 en 与 zh-Hans；徽标保持英文大写；价格继续由 StoreKit displayPrice 注入。PLUS 既有文案与全部操作逻辑不变。</span><span class="en">New keys ship in both en and zh-Hans; badges stay uppercase; prices still come from StoreKit displayPrice. Existing PLUS copy and all behavior stay unchanged.</span></p>
+    <h2><span class="zh">4 · 文案与规范摘要</span><span class="en">4 · Copy and spec summary</span></h2>
+    <p class="lede"><span class="zh">新增键同时写入 en 与 zh-Hans；徽标保持英文大写；价格继续由 StoreKit displayPrice 注入。PLUS 既有文案与全部操作逻辑不变。2026-12-31 首购优惠增量新增 <code>introOfferTag</code> / <code>introOfferSub</code> / <code>introOfferDisclosure</code>（可选 P2：<code>introOfferSwitchNote</code> / <code>introOfferManageNote</code>，本批不显示）。</span><span class="en">New keys ship in both en and zh-Hans; badges stay uppercase; prices still come from StoreKit displayPrice. Existing PLUS copy and all behavior stay unchanged. The 2026-12-31 intro-offer increment adds <code>introOfferTag</code> / <code>introOfferSub</code> / <code>introOfferDisclosure</code> (optional P2: <code>introOfferSwitchNote</code> / <code>introOfferManageNote</code>, not shown in this batch).</span></p>
     <div class="table-wrap">
       <table>
         <thead><tr><th><span class="zh">键 / 状态</span><span class="en">Key / state</span></th><th>English</th><th>简体中文</th></tr></thead>
@@ -544,6 +696,11 @@
           <tr><td><code>freeLede</code></td><td>Receiving messages is always free. Subscribe to Plus to send photos and voice messages.</td><td>接收消息永远免费。订阅 Plus 后可发送图片和语音消息。</td></tr>
           <tr><td><code>statusTitle</code></td><td>Membership status</td><td>会员状态</td></tr>
           <tr><td><code>upgradeHeading</code></td><td>Upgrade to Plus</td><td>升级到 Plus</td></tr>
+          <tr><td><code>introOfferTag(offerPrice)</code></td><td>First quarter {offerPrice}</td><td>首季 {offerPrice}</td></tr>
+          <tr><td><code>introOfferSub(price)</code></td><td>3 months · Then {price} every 3 months</td><td>3 个月 · 首季后 {price} / 3 个月自动续订</td></tr>
+          <tr><td><code>introOfferDisclosure(offerPrice, price)</code></td><td>Introductory offer: {offerPrice} for your first quarter, then {price} every 3 months. Each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet. Payment is charged to your Apple ID at confirmation. Auto-renews unless cancelled at least 24 hours before the period ends; manage or cancel in your App Store settings. Cancelling keeps access until the end of the current paid period.</td><td>首购优惠：首季 {offerPrice}，之后每 3 个月 {price}。每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准。确认购买时向你的 Apple ID 扣款。除非至少在当前周期结束前 24 小时取消，否则自动续订；可在 App Store 账户设置中管理或取消。取消后当前已付费周期内仍可继续使用。</td></tr>
+          <tr><td><code>introOfferSwitchNote</code>（P2，待定；待沙盒实测 annual→quarterly 资格后定稿，当前不判断年度资格）</td><td>The first-quarter offer is limited to one use per Apple ID in this subscription group. Switching to Annual is charged at the regular Annual price; timing follows the App Store confirmation.</td><td>首季优惠每个 Apple ID 在同一订阅组仅可使用一次。切换到年度订阅后按年度正常价计费；生效时间以 App Store 确认页为准。</td></tr>
+          <tr><td><code>introOfferManageNote</code>（P2，待定）</td><td>This membership started with the first-quarter offer. Renewal is at the regular price; eligibility for any later offer is shown on the App Store confirmation sheet.</td><td>本次会员以首季优惠开始；续订按正常价计费；后续优惠资格以 App Store 确认页为准。</td></tr>
           <tr><td><code>plusTitle</code> / <code>lede</code></td><td>Plus membership / Send photos and voice messages. Receiving is always free. Membership follows this address.</td><td>Plus 会员 / 可发送图片与语音消息。接收永远免费。会员跟随此地址。</td></tr>
         </tbody>
       </table>
@@ -554,18 +711,24 @@
         <tbody>
           <tr><td><span class="zh">hero 状态分流</span><span class="en">Hero by state</span></td><td><span class="zh">PLUS → 金色 <code>plusTitle</code> + <code>lede</code>；FREE → 中性 <code>freeTitle</code> + <code>freeLede</code> + <code>freeStatus</code>；CHECKING / CHECK_FAILED / PROCESSING → 中性 <code>statusTitle</code>，不显示 lede</span><span class="en">PLUS → brass <code>plusTitle</code> + <code>lede</code>; FREE → neutral <code>freeTitle</code> + <code>freeLede</code> + <code>freeStatus</code>; CHECKING / CHECK_FAILED / PROCESSING → neutral <code>statusTitle</code>, no lede</span></td></tr>
           <tr><td><span class="zh">升级区标题</span><span class="en">Upgrade heading</span></td><td><span class="zh">仅 iOS FREE 展示方案列表的分支渲染；Android / 桌面 / Web 不渲染；位于方案列表之前</span><span class="en">Rendered only in the iOS FREE branch that shows plans; not on Android / desktop / web; sits above the plan list</span></td></tr>
-          <tr><td><span class="zh">颜色语义</span><span class="en">Color semantics</span></td><td><span class="zh"><code>.membership-title</code> 默认 <code>--text</code>；<code>.membership-card.plus .membership-title</code> 为 <code>--warn-ink</code>；Brass 仅用于 PLUS、选中方案、价格、推荐标签</span><span class="en"><code>.membership-title</code> defaults to <code>--text</code>; <code>.membership-card.plus .membership-title</code> uses <code>--warn-ink</code>; brass only for PLUS, selected plan, price and Recommended tag</span></td></tr>
+          <tr><td><span class="zh">颜色语义</span><span class="en">Color semantics</span></td><td><span class="zh"><code>.membership-title</code> 默认 <code>--text</code>；<code>.membership-card.plus .membership-title</code> 为 <code>--warn-ink</code>；Brass 仅用于 PLUS、选中方案、价格、推荐标签与首季优惠标签（2026-12-31 增补）</span><span class="en"><code>.membership-title</code> defaults to <code>--text</code>; <code>.membership-card.plus .membership-title</code> uses <code>--warn-ink</code>; brass only for PLUS, selected plan, price, Recommended tag and the first-quarter offer tag (added 2026-12-31)</span></td></tr>
           <tr><td><span class="zh">地址绑定说明</span><span class="en">Address-binding note</span></td><td><span class="zh">文案与位置保留（方案列表之前、购买前可见）；FREE 文案不再重复「会员跟随此地址」</span><span class="en">Copy and position kept (before plans, visible before purchase); FREE copy no longer repeats “Membership follows this address”</span></td></tr>
           <tr><td><span class="zh">操作与状态机</span><span class="en">Actions &amp; state machine</span></td><td><span class="zh">方案、价格、订阅、恢复、管理、切换、待生效、错误与到期提示全部不变；不硬编码价格（2026-12-25 仅待生效卡底部改为纯提示行，见 <code>membership-hifi-20261220.md</code> §3.6.2 / §9.3；状态机不变）</span><span class="en">Plans, prices, Subscribe, Restore, Manage, switch, pending change, errors and expiry unchanged; no hardcoded prices (2026-12-25: only the pending-change card footer becomes a plain hint line — see <code>membership-hifi-20261220.md</code> §3.6.2 / §9.3; state machine unchanged)</span></td></tr>
-          <tr><td><span class="zh">影响面</span><span class="en">Impact</span></td><td><span class="zh">共享 <code>packages/ui</code> 单实现，iOS / Android 同时生效；仅 <code>MembershipPage.tsx</code> / <code>membership.css</code> / <code>membershipI18n.ts</code> 与相关测试；不改壳、契约、服务端、Paywall、账号页</span><span class="en">One shared <code>packages/ui</code> implementation for iOS and Android; only <code>MembershipPage.tsx</code> / <code>membership.css</code> / <code>membershipI18n.ts</code> and tests; no shell, contracts, server, Paywall or account-page changes</span></td></tr>
+          <tr><td><span class="zh">影响面</span><span class="en">Impact</span></td><td><span class="zh">共享 <code>packages/ui</code> 单实现（v4 共享 UI 双端生效；首购优惠仅 iOS）；v4 仅 <code>MembershipPage.tsx</code> / <code>membership.css</code> / <code>membershipI18n.ts</code> 与相关测试；不改壳、契约、服务端、Paywall、账号页。2026-12-31 首购优惠（iOS 先行）另需 <code>packages/contracts/src/membership.ts</code>、<code>purchases.rs</code>、<code>StoreKitBridge.swift</code>、<code>membershipPurchase.ts</code>（强制刷新/清理）与 Terms 双源（<code>i18n.ts</code> + <code>site-keel/terms</code>），本稿仍只读不实现</span><span class="en">One shared <code>packages/ui</code> implementation (v4 shared UI applies to iOS and Android; the intro offer is iOS only); v4 touched only <code>MembershipPage.tsx</code> / <code>membership.css</code> / <code>membershipI18n.ts</code> and tests; no shell, contracts, server, Paywall or account-page changes. The 2026-12-31 intro offer (iOS first) additionally needs <code>packages/contracts/src/membership.ts</code>, <code>purchases.rs</code>, <code>StoreKitBridge.swift</code>, <code>membershipPurchase.ts</code> (forced refresh/cleanup) and dual-source Terms (<code>i18n.ts</code> + <code>site-keel/terms</code>); this draft stays read-only</span></td></tr>
+          <tr><td><span class="zh">首购优惠门禁</span><span class="en">Intro-offer gate</span></td><td><span class="zh">单一 <code>introOfferVisible</code>：iOS、可购买、FREE、非离线/受限、强制刷新成功（<code>productsFresh === true</code>）、<code>introOffer</code>（upfront、1 期、3 个月）且 eligible、正常价存在；任一不满足即原价 UI；不缓存资格、不落盘</span><span class="en">Single <code>introOfferVisible</code>: iOS, purchasable, FREE, online and not blocked, fresh forced refresh succeeded (<code>productsFresh === true</code>), <code>introOffer</code> (upfront, 1 period, 3 months) with eligible, and regular price present; any miss returns the regular UI; eligibility is never cached or persisted</span></td></tr>
         </tbody>
       </table>
     </div>
   </section>
 
   <section class="section" id="decisions">
-    <h2><span class="zh">4 · 用户已确认（2026-12-21）</span><span class="en">4 · User-approved decisions (2026-12-21)</span></h2>
+    <h2><span class="zh">5 · 用户已确认（2026-12-21 / 2026-12-31）</span><span class="en">5 · User-approved decisions (2026-12-21 / 2026-12-31)</span></h2>
     <div class="decision-grid">
+      <div class="decision-card">
+        <div class="q">Q4 · 2026-12-31</div>
+        <h4><span class="zh">首购优惠（iOS 先行，已确认）</span><span class="en">Introductory offer (iOS first, approved)</span></h4>
+        <p><span class="zh">现有季度自动续订会员首季 $0.99，首季后按正常价 $105.99 / 3 个月自动续订；不设全局活动窗口；年度价统一 $359.99；Android 证书到位后再做同等功能。绝对表述（首次订阅 / 切换或重订不适用）待沙盒实测 annual→quarterly 资格后定稿；当前按「每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准」。</span><span class="en">First quarter $0.99 on the existing Quarterly auto-renewable subscription, then the regular $105.99 every 3 months; no global campaign window; annual price unified at $359.99; Android follows once certificates are ready. Absolute wording (first-time subscribers / not available on switch or resubscribe) awaits sandbox testing of annual→quarterly eligibility; current wording is “each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet”.</span></p>
+      </div>
       <div class="decision-card">
         <div class="q">Q1</div>
         <h4><span class="zh">Q1 采用方案 A（已确认）</span><span class="en">Q1 Plan A approved</span></h4>
@@ -585,8 +748,8 @@
   </section>
 
   <footer class="foot">
-    <div class="zh">配套评审：<code>docs/design/membership-free-review-20261221.md</code> · 正式规格：<code>docs/design/membership-hifi-20261220.md</code>（v4） · 实现交接：<code>docs/design/membership-v4-handoff-20261221.md</code> · 本文件为只读高保真定稿（用户 2026-12-21 已确认方案 A），不改实现代码。</div>
-    <div class="en">Review: <code>docs/design/membership-free-review-20261221.md</code> · Final spec: <code>docs/design/membership-hifi-20261220.md</code> (v4) · Handoff: <code>docs/design/membership-v4-handoff-20261221.md</code> · Read-only high-fidelity final (Plan A approved 2026-12-21); no implementation code.</div>
+    <div class="zh">配套评审：<code>docs/design/membership-free-review-20261221.md</code> · 正式规格：<code>docs/design/membership-hifi-20261220.md</code>（v5，含 2026-12-31 首购优惠增量） · 实现交接：<code>docs/design/membership-v4-handoff-20261221.md</code> · 本文件为只读高保真定稿（用户 2026-12-21 已确认方案 A；2026-12-31 首购优惠增量），不改实现代码。</div>
+    <div class="en">Review: <code>docs/design/membership-free-review-20261221.md</code> · Final spec: <code>docs/design/membership-hifi-20261220.md</code> (v5, including the 2026-12-31 intro-offer increment) · Handoff: <code>docs/design/membership-v4-handoff-20261221.md</code> · Read-only high-fidelity final (Plan A approved 2026-12-21; 2026-12-31 intro-offer increment); no implementation code.</div>
   </footer>
 </main>
 
