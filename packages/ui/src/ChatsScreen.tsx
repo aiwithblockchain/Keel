@@ -63,6 +63,7 @@ import {
   singleFlight,
 } from "./sessionAutoLogin.ts";
 import { messageExpiry } from "./messageExpiry.ts";
+import { decideRefreshFailure } from "./chatsRefreshRecovery.ts";
 import { clearPeerOnLocalDelete } from "./delayedDecrypt/index.ts";
 import {
   beginDeleteCleanupForAddress,
@@ -209,6 +210,10 @@ export function ChatsScreen({
   confirmAddressRef.current = confirmAddress;
   const [actionToast, setActionToast] = useState("");
   const actionToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const refreshRetryAttemptRef = useRef(0);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const listRef = useRef<HTMLDivElement | null>(null);
   const orderedAddressesRef = useRef<string[]>([]);
@@ -279,6 +284,11 @@ export function ChatsScreen({
       mounted.current = false;
       retryingRef.current = false;
       pendingWakeRef.current = false;
+      if (refreshRetryTimerRef.current !== null) {
+        clearTimeout(refreshRetryTimerRef.current);
+        refreshRetryTimerRef.current = null;
+      }
+      refreshRetryAttemptRef.current = 0;
       logConversationDiagnostic("unmount", {
         rowCount: diagnosticCountsRef.current.rows,
         uniqueKeyCount: diagnosticCountsRef.current.uniqueKeys,
@@ -354,11 +364,20 @@ export function ChatsScreen({
     setConfirmAddress(null);
   }
 
+  const clearRefreshRetry = useCallback(() => {
+    if (refreshRetryTimerRef.current !== null) {
+      clearTimeout(refreshRetryTimerRef.current);
+      refreshRetryTimerRef.current = null;
+    }
+    refreshRetryAttemptRef.current = 0;
+  }, []);
+
   const resetConversationSession = useCallback(() => {
     actionsEpochRef.current += 1;
     optimisticRef.current.clear();
     actionInFlightRef.current.clear();
     addressCommandsRef.current.clear();
+    clearRefreshRetry();
     setSwipeOpenAddress(null);
     setActionAddress(null);
     setConfirmAddress(null);
@@ -368,7 +387,7 @@ export function ChatsScreen({
       clearTimeout(actionToastTimer.current);
       actionToastTimer.current = null;
     }
-  }, []);
+  }, [clearRefreshRetry]);
 
   // A row that disappears from the authoritative list (blocked elsewhere,
   // deleted on another screen) cannot leave a stale tray or modal behind.
@@ -527,15 +546,17 @@ export function ChatsScreen({
 
   // Pulls the server's relation pages into local rows. Triggers (login
   // bootstrap, foreground, `relation-updated`) all funnel through the list
-  // refresh; the throttle counts from the last completion, so a dead relay is
-  // retried at most once per interval. Any failure stays silent and the local
-  // rows are kept.
+  // refresh. The throttle counts from the last successful completion, so a
+  // failed relay sync is retried on the next trigger while a healthy one is
+  // limited to once per interval. Any failure stays silent and the local rows
+  // are kept.
   const runRelationSync = useMemo(
     () =>
-      singleFlight(async () => {
+      singleFlight(async (): Promise<boolean> => {
         const sync = core.relationsSync;
         if (typeof sync !== "function") {
-          return;
+          relationsLastCompletedAt.current = Date.now();
+          return true;
         }
         try {
           await runRelationPages((cursor) => sync.call(core, cursor), {
@@ -543,10 +564,12 @@ export function ChatsScreen({
             isCancelled: () => !signedIn.current,
           });
         } catch {
-          // Silent by design; the list read below reports its own errors.
-        } finally {
-          relationsLastCompletedAt.current = Date.now();
+          // Silent by design; the list read reports its own errors. Do not
+          // advance the throttle on failure.
+          return false;
         }
+        relationsLastCompletedAt.current = Date.now();
+        return true;
       }),
     [core],
   );
@@ -560,8 +583,7 @@ export function ChatsScreen({
     ) {
       return false;
     }
-    await runRelationSync();
-    return true;
+    return runRelationSync();
   }, [runRelationSync]);
 
   const runOnce = useCallback(async () => {
@@ -606,23 +628,6 @@ export function ChatsScreen({
       if (!isRequestGenerationCurrent(requestEpoch)) {
         return;
       }
-      // The local list paints first: the relay sync (including the token
-      // refresh it may wait on) must not delay unlock → home. A finished
-      // merge re-reads the list once, and the throttle keeps that read from
-      // starting another sync.
-      if (gateOpen) {
-        void syncRelations().then((ran) => {
-          if (
-            ran &&
-            mounted.current &&
-            signedIn.current &&
-            !document.hidden &&
-            isRequestGenerationCurrent(requestEpoch)
-          ) {
-            void refreshListRef.current();
-          }
-        });
-      }
       // The list is local SQLite and paints immediately. requests and blocked
       // peers are server reads: awaiting them would put the first screen
       // behind the post-unlock token refresh on a slow link. They run after
@@ -652,6 +657,7 @@ export function ChatsScreen({
         shownCount: shown.length,
         visibility: conversationVisibility(),
       });
+      clearRefreshRetry();
       setConversations(shown);
       setErrorCode("");
       setRefreshErrorCode("");
@@ -662,6 +668,23 @@ export function ChatsScreen({
       const nextPhase = shown.length > 0 ? "ready" : "empty";
       loadedPhaseRef.current = nextPhase;
       setPhase(nextPhase);
+      // Start the relay sync only after the local list read succeeded, so a
+      // foreground unpause/DB readiness race cannot make it fail and consume
+      // the throttle. It still runs off the paint path: a finished merge
+      // re-reads the list once.
+      if (gateOpen) {
+        void syncRelations().then((ran) => {
+          if (
+            ran &&
+            mounted.current &&
+            signedIn.current &&
+            !document.hidden &&
+            isRequestGenerationCurrent(requestEpoch)
+          ) {
+            void refreshListRef.current();
+          }
+        });
+      }
       const demoCount =
         __KEEL_DEMO__ === true
           ? demoRequests({
@@ -763,19 +786,63 @@ export function ChatsScreen({
           loadedPhaseRef.current = "ready";
           setRefreshErrorCode("");
           setPhase("ready");
+          clearRefreshRetry();
           return;
         }
       }
-      if (hasLoadedRef.current) {
-        setRefreshErrorCode(code ?? "INTERNAL");
+      const decision = decideRefreshFailure({
+        hasCache: hasLoadedRef.current,
+        code,
+        attempt: refreshRetryAttemptRef.current,
+      });
+      if (decision.action === "retry") {
+        // A brief foreground/unlock transition can answer conversation_list
+        // with Paused -> INTERNAL before the shell finishes unpausing SQLite.
+        // Keep the old list (or the cold-start skeleton) and retry silently;
+        // only a failure that outlives the bounded attempts is surfaced.
+        setErrorCode("");
+        if (hasLoadedRef.current) {
+          setRefreshErrorCode("");
+          setPhase(loadedPhaseRef.current);
+        } else {
+          setPhase((current) => (current === "error" ? "loading" : current));
+        }
+        if (refreshRetryTimerRef.current === null) {
+          refreshRetryAttemptRef.current = decision.nextAttempt ?? 0;
+          refreshRetryTimerRef.current = scheduleConversationTimer(() => {
+            refreshRetryTimerRef.current = null;
+            if (
+              mounted.current &&
+              !document.hidden &&
+              signedIn.current &&
+              !deleteFlowActiveRef.current &&
+              !deleteRecoveryPendingRef.current
+            ) {
+              void refreshListRef.current();
+            }
+          }, decision.delayMs ?? 0);
+        }
+        return;
+      }
+      clearRefreshRetry();
+      if (decision.action === "cached-hint") {
+        setRefreshErrorCode(decision.code);
         setErrorCode("");
         setPhase(loadedPhaseRef.current);
         return;
       }
-      setErrorCode(code ?? "INTERNAL");
+      setErrorCode(decision.code);
       setPhase("error");
     }
-  }, [core, openGate, syncRelations, mounted, t, isRequestGenerationCurrent]);
+  }, [
+    core,
+    openGate,
+    syncRelations,
+    mounted,
+    t,
+    isRequestGenerationCurrent,
+    clearRefreshRetry,
+  ]);
 
   // Returns a promise that settles after every queued rerun has finished, so
   // callers (the push-wake checking strip in particular) can wait for the data
@@ -841,6 +908,7 @@ export function ChatsScreen({
         bootstrapPending.current = true;
         return;
       }
+      clearRefreshRetry();
       // A live RATE_LIMITED cooldown blocks every trigger — mount, network
       // ready, returning to the page and the manual Retry alike — so the
       // server is not asked again before its own wait expires. This runs
@@ -971,6 +1039,7 @@ export function ChatsScreen({
     openGate,
     loginOnce,
     isRequestGenerationCurrent,
+    clearRefreshRetry,
   ]);
 
   const verifyVaultRecovery = useCallback(
@@ -1114,6 +1183,7 @@ export function ChatsScreen({
         // The shared dialog owns the failed judgment; keep the error card.
         return;
       }
+      clearRefreshRetry();
       if (result === "ready") {
         onlineEpoch.current += 1;
         setOnline(true);
@@ -1127,7 +1197,7 @@ export function ChatsScreen({
       // No shared machine, no probe or no conclusion: retry locally once.
       fallback();
     },
-    [bootstrap, refreshList],
+    [bootstrap, refreshList, clearRefreshRetry],
   );
 
   useEffect(() => {
@@ -1235,6 +1305,26 @@ export function ChatsScreen({
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [bootstrap, mounted, refreshList, retryVaultRecovery]);
+
+  // The iOS shell emits app-active when foreground completion starts. The
+  // WebView visibility event can arrive earlier or later, so refresh on the
+  // authoritative app-active signal too; refreshList coalesces overlaps and
+  // the transient-failure policy absorbs an unpause still in flight.
+  useEffect(() => {
+    const stop = platform.subscribeAppState((state) => {
+      if (
+        state !== "active" ||
+        !mounted.current ||
+        document.hidden ||
+        !signedIn.current ||
+        deleteRecoveryPendingRef.current
+      ) {
+        return;
+      }
+      void refreshList();
+    });
+    return stop;
+  }, [platform, mounted, refreshList]);
 
   // Everything that can change the list refreshes it; the in-flight dedupe
   // collapses a burst of events into at most one extra read.
@@ -2247,18 +2337,10 @@ export function ChatsScreen({
 
         {phase === "ready" || phase === "empty" ? (
           <>
-            {refreshErrorCode ? (
+            {refreshErrorCode === "RATE_LIMITED" ? (
               <div className="chats-error refresh-error" role="alert">
                 <strong>{t.chats.errorTitle}</strong>
-                <p className="hint">
-                  {refreshErrorCode === "NETWORK"
-                    ? online
-                      ? t.chats.errorNetwork
-                      : t.chats.errorOffline
-                    : refreshErrorCode === "RATE_LIMITED"
-                      ? t.chats.rateLimitBody
-                      : t.chats.errorGeneric}
-                </p>
+                <p className="hint">{t.chats.rateLimitBody}</p>
                 {refreshErrorCode === "RATE_LIMITED" && rateLimitWaiting ? (
                   <p className="hint">
                     {t.chats.rateLimitWait(rateLimitLeft)}
@@ -2285,10 +2367,6 @@ export function ChatsScreen({
                     if (retryVaultRecovery()) {
                       return;
                     }
-                    if (refreshErrorCode === "NETWORK") {
-                      void retryConnection(() => void refreshList());
-                      return;
-                    }
                     if (signedIn.current) {
                       void refreshList();
                       return;
@@ -2301,6 +2379,45 @@ export function ChatsScreen({
                     : retrying
                       ? t.chats.retrying
                       : t.retry}
+                </button>
+              </div>
+            ) : refreshErrorCode ? (
+              <div
+                className="refresh-strip refresh-error-hint"
+                role="alert"
+              >
+                <span className="refresh-error-hint-text">
+                  {refreshErrorCode === "NETWORK"
+                    ? online
+                      ? t.chats.errorNetwork
+                      : t.chats.errorOffline
+                    : t.chats.errorGeneric}
+                </span>
+                <span className="chats-error-ref mono">
+                  {t.chats.errorRef(refreshErrorCode || "INTERNAL")}
+                </span>
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={retrying}
+                  aria-busy={retrying || undefined}
+                  onClick={() => {
+                    if (retryVaultRecovery()) {
+                      return;
+                    }
+                    if (refreshErrorCode === "NETWORK") {
+                      void retryConnection(() => void refreshList());
+                      return;
+                    }
+                    clearRefreshRetry();
+                    if (signedIn.current) {
+                      void refreshList();
+                      return;
+                    }
+                    void bootstrap();
+                  }}
+                >
+                  {retrying ? t.chats.retrying : t.retry}
                 </button>
               </div>
             ) : null}

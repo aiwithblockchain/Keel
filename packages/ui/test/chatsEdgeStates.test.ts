@@ -266,18 +266,39 @@ test("Chats keeps its cached list and request count on refresh failure", () => {
   assert.match(chats, /hasLoadedRef\.current = true;/);
   assert.match(
     chats,
-    /if \(hasLoadedRef\.current\) \{\s*setRefreshErrorCode\(code \?\? "INTERNAL"\);\s*setErrorCode\(""\);\s*setPhase\(loadedPhaseRef\.current\);\s*return;\s*\}\s*setErrorCode\(code \?\? "INTERNAL"\);\s*setPhase\("error"\);/,
+    /const decision = decideRefreshFailure\(\{\s*hasCache: hasLoadedRef\.current,\s*code,\s*attempt: refreshRetryAttemptRef\.current,\s*\}\);/,
+  );
+  assert.match(
+    chats,
+    /if \(decision\.action === "retry"\) \{[\s\S]*?refreshRetryTimerRef\.current = scheduleConversationTimer\(/,
+    "transient refresh failures retry silently from one bounded timer",
+  );
+  assert.match(
+    chats,
+    /if \(decision\.action === "cached-hint"\) \{\s*setRefreshErrorCode\(decision\.code\);\s*setErrorCode\(""\);\s*setPhase\(loadedPhaseRef\.current\);\s*return;\s*\}/,
+    "a persistent cached failure keeps the list and shows only a hint",
+  );
+  assert.match(
+    chats,
+    /setErrorCode\(decision\.code\);\s*setPhase\("error"\);/,
     "only a cold start without cache replaces the page",
   );
   assert.match(chats, /const \[refreshErrorCode, setRefreshErrorCode\] = useState\(""\)/);
   assert.match(chats, /setRefreshErrorCode\(""\);/);
   assert.match(
     chats,
-    /\{refreshErrorCode \? \(\s*<div className="chats-error refresh-error" role="alert">/,
+    /\{refreshErrorCode === "RATE_LIMITED" \? \(\s*<div className="chats-error refresh-error" role="alert">/,
+  );
+  assert.match(
+    chats,
+    /\) : refreshErrorCode \? \(\s*<div\s+className="refresh-strip refresh-error-hint"\s+role="alert"\s*>/,
+    "other cached failures render a compact hint instead of the error card",
   );
   assert.match(chats, /\{t\.chats\.errorRef\(refreshErrorCode \|\| "INTERNAL"\)\}/);
   // The cached error renders alongside the request banner and list.
-  const cachedStart = chats.indexOf("{refreshErrorCode ? (");
+  const cachedStart = chats.indexOf(
+    '{refreshErrorCode === "RATE_LIMITED" ? (',
+  );
   const listStart = chats.indexOf('<div className="chats-list">', cachedStart);
   assert.ok(cachedStart > 0 && listStart > cachedStart);
   assert.match(chats.slice(cachedStart, listStart), /className="request-banner"/);

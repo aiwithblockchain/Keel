@@ -145,7 +145,7 @@ test("pre-transition list fulfill and reject paths are generation-checked", () =
     "!isRequestGenerationCurrent(requestEpoch)",
   );
   const authBranch = catchBody.indexOf('if (code === "AUTH_FAILED")');
-  const firstErrorWrite = catchBody.indexOf('setErrorCode(code ?? "INTERNAL")');
+  const firstErrorWrite = catchBody.indexOf("setErrorCode(decision.code)");
   assert.ok(staleReturn >= 0);
   assert.ok(staleReturn < authBranch);
   assert.ok(staleReturn < firstErrorWrite);
@@ -393,7 +393,11 @@ test("manual Retry clears the epoch marker and forces a fresh status check", () 
   );
   const retryCalls =
     chats.match(/if \(retryVaultRecovery\(\)\) \{\s*return;\s*\}/g) ?? [];
-  assert.equal(retryCalls.length, 3, "full-page, rate-limit and inline Retry");
+  assert.equal(
+    retryCalls.length,
+    4,
+    "full-page, rate-limit, inline card and inline hint Retry",
+  );
   const fullPageRetry = sliceFrom(
     chats,
     "// A vault-status failure keeps the deletion recovery hold;",
@@ -541,7 +545,7 @@ test("Settings remount and tab switches cannot clear active deletion flow", () =
 test("ordinary AUTH_FAILED and real INTERNAL handling remain present", () => {
   assert.match(runOnce, /if \(code === "AUTH_FAILED"\)/);
   assert.match(runOnce, /onAuthFailedRef\.current\?\.\(\)/);
-  assert.match(runOnce, /setErrorCode\(code \?\? "INTERNAL"\);\s*setPhase\("error"\);/);
+  assert.match(runOnce, /setErrorCode\(decision\.code\);\s*setPhase\("error"\);/);
   assert.match(bootstrap, /if \(code === "AUTH_FAILED"\)/);
   assert.match(bootstrap, /setErrorCode\(code\);\s*setPhase\("error"\);/);
   assert.match(

@@ -3349,6 +3349,29 @@ button.perm-row:focus-visible {
   animation: pulse-dot 1.2s ease-in-out infinite;
 }
 
+.refresh-strip.refresh-error-hint {
+  flex-wrap: wrap;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.refresh-error-hint-text {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.refresh-error-hint .chats-error-ref {
+  flex-basis: 100%;
+  order: 3;
+}
+
+.refresh-error-hint .secondary {
+  width: auto;
+  margin-left: auto;
+  padding: 8px 14px;
+  font-size: 14px;
+}
+
 @keyframes pulse-dot {
   0%,
   100% {

@@ -75,16 +75,19 @@ test("a cancelled sync stops between pages", async () => {
   assert.equal(result.lastCursor, "c2");
 });
 
-test("the bootstrap starts the relation pages without blocking the local list read", () => {
+test("the bootstrap paints the local list before starting the relation pages", () => {
   const source = readFileSync(
     new URL("../src/ChatsScreen.tsx", import.meta.url),
     "utf8",
   );
-  const sync = source.indexOf("syncRelations()");
   const list = source.indexOf("core.conversationList()");
-  assert.ok(sync >= 0, "the bootstrap starts the relation sync");
+  const sync = source.indexOf("syncRelations().then");
   assert.ok(list >= 0, "the bootstrap reads the list");
-  assert.ok(sync < list, "the sync starts before the list read");
+  assert.ok(sync >= 0, "the bootstrap starts the relation sync");
+  assert.ok(
+    list < sync,
+    "the relation sync starts only after the local list read succeeds",
+  );
   assert.ok(
     !source.includes("await syncRelations()"),
     "the local list must not wait on the relay sync",

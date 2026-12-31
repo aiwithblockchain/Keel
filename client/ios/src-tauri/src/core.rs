@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use keel_contracts::account::{
     AccountDeletePhase, AccountDeleteRequest, AccountDeleteResponse, AccountDeleteStatusResponse,
@@ -698,6 +698,64 @@ impl Drop for BioOpsPermit {
     }
 }
 
+const FOREGROUND_MESSAGING_PAUSE_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct MessagingPauseState {
+    desired_paused: bool,
+    generation: u64,
+    applied_generation: u64,
+    worker_active: bool,
+}
+
+/// Single-lock publication for the background-pause desired state, its
+/// generation, the applied generation and the single worker claim. Publishing
+/// all four together removes the window where a waiter could see a new desired
+/// value with an old generation, or a bumped generation before the worker was
+/// claimed.
+struct MessagingPauseGate {
+    state: Mutex<MessagingPauseState>,
+    wake: Condvar,
+}
+
+impl MessagingPauseGate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(MessagingPauseState::default()),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn desired_paused(&self) -> bool {
+        lock(&self.state).desired_paused
+    }
+
+    fn generation(&self) -> u64 {
+        lock(&self.state).generation
+    }
+
+    #[cfg(test)]
+    fn applied_generation(&self) -> u64 {
+        lock(&self.state).applied_generation
+    }
+
+    #[cfg(test)]
+    fn worker_active(&self) -> bool {
+        lock(&self.state).worker_active
+    }
+
+    #[cfg(test)]
+    fn snapshot(&self) -> (bool, u64, u64, bool) {
+        let state = lock(&self.state);
+        (
+            state.desired_paused,
+            state.generation,
+            state.applied_generation,
+            state.worker_active,
+        )
+    }
+}
+
 /// Where lock-state events go. Production forwards them to the Tauri app;
 /// tests record them without a runtime.
 pub trait EventSink: Send + Sync {
@@ -1107,21 +1165,11 @@ struct CoreInner {
     /// start and the background stop cannot invert.
     lifecycle_gate: Mutex<()>,
     /// Latest lifecycle background-pause request for the messaging service.
-    /// This desired state is updated atomically on the lifecycle thread; only
-    /// the background pause worker applies it to the service (waiting for
-    /// active DB work and the WAL checkpoint), never the UI/lifecycle lock.
-    messaging_background_paused: AtomicBool,
-    /// Monotonic counter bumped with every desired pause-state change.
-    messaging_pause_generation: AtomicU64,
-    /// Highest generation the background pause worker has applied (or
-    /// observed with no cached service).
-    messaging_pause_applied_generation: AtomicU64,
-    /// Ensures at most one background pause worker thread runs at a time.
-    messaging_pause_worker_active: AtomicBool,
-    /// Condvar pair waking resume paths/tests waiting for the worker; the
-    /// applied generation itself stays atomic.
-    messaging_pause_progress: Mutex<()>,
-    messaging_pause_wake: Condvar,
+    /// Desired state, generation, applied generation and the single worker
+    /// claim are published together under one lock; only the background pause
+    /// worker applies the state to the service (waiting for active DB work and
+    /// the WAL checkpoint), never the UI/lifecycle lock.
+    messaging_pause: MessagingPauseGate,
     /// Test-only override for [`soft_lock_gate`](Self::soft_lock_gate); the
     /// production gate stays closed until biometric enrollment (B1) lands.
     #[cfg(test)]
@@ -1317,12 +1365,7 @@ impl CoreState {
             app_active: AtomicBool::new(false),
             lifecycle_epoch: AtomicU64::new(0),
             lifecycle_gate: Mutex::new(()),
-            messaging_background_paused: AtomicBool::new(false),
-            messaging_pause_generation: AtomicU64::new(0),
-            messaging_pause_applied_generation: AtomicU64::new(0),
-            messaging_pause_worker_active: AtomicBool::new(false),
-            messaging_pause_progress: Mutex::new(()),
-            messaging_pause_wake: Condvar::new(),
+            messaging_pause: MessagingPauseGate::new(),
             #[cfg(test)]
             soft_lock_gate_override: AtomicBool::new(false),
             #[cfg(test)]
@@ -1569,7 +1612,7 @@ impl CoreState {
         let result = async {
             // Build the service first: it creates the kernel media dirs, so a
             // first command cannot be rejected for a missing base directory.
-            let service = self.inner.messaging()?;
+            let service = self.foreground_messaging().await?;
             self.check_media_handle(&request.plaintext)?;
             service.media_upload(request).await
         }
@@ -1587,7 +1630,7 @@ impl CoreState {
             // below re-checks it, so a lock or erase that won the race leaves
             // no plaintext in `received/` (design §5.3④).
             let expected = self.inner.capture_storage_epoch()?;
-            let service = self.inner.messaging()?;
+            let service = self.foreground_messaging().await?;
             let mut response = service.media_download(request).await?;
             self.adopt_downloaded(&mut response, expected, &service)?;
             Ok(response)
@@ -1711,7 +1754,7 @@ impl CoreState {
         request: MediaAckRequest,
     ) -> Result<MediaAckResponse, CommandError> {
         self.inner.guard_not_invalidated()?;
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.media_ack(request).await
     }
 
@@ -2456,11 +2499,39 @@ impl CoreState {
         result
     }
 
+    /// Runs a blocking messaging command off the async runtime after waiting
+    /// for any pending foreground unpause. All messaging reads/writes share
+    /// this path so a foreground command cannot hit `DbError::Paused` while
+    /// the lifecycle worker is still unpausing SQLite.
+    async fn with_foreground_messaging<T, F>(&self, operation: F) -> Result<T, CommandError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<MessagingService>) -> Result<T, CommandError> + Send + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        tauri::async_runtime::spawn_blocking(move || {
+            let service = inner.foreground_messaging()?;
+            operation(service)
+        })
+        .await
+        .map_err(|_| error::internal())?
+    }
+
+    /// Async-kernel variant of [`Self::with_foreground_messaging`]: resolves
+    /// the foreground-ready service on the blocking pool, then lets the
+    /// command await its kernel network/database work on the async runtime.
+    async fn foreground_messaging(&self) -> Result<Arc<MessagingService>, CommandError> {
+        let inner = Arc::clone(&self.inner);
+        tauri::async_runtime::spawn_blocking(move || inner.foreground_messaging())
+            .await
+            .map_err(|_| error::internal())?
+    }
+
     pub async fn directory_lookup(
         &self,
         request: DirectoryLookupRequest,
     ) -> Result<DirectoryLookupResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.directory_lookup(request).await
     }
 
@@ -2468,7 +2539,7 @@ impl CoreState {
         &self,
         request: MessageSendRequest,
     ) -> Result<MessageSendResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.message_send(request).await
     }
 
@@ -2476,7 +2547,7 @@ impl CoreState {
         &self,
         request: MessageRetryRequest,
     ) -> Result<MessageRetryResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.message_retry(request).await
     }
 
@@ -2484,7 +2555,7 @@ impl CoreState {
         &self,
         request: MessageAckRequest,
     ) -> Result<MessageAckResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.message_ack(request).await
     }
 
@@ -2492,47 +2563,37 @@ impl CoreState {
         &self,
         request: MessageListRequest,
     ) -> Result<MessageListResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.message_list(request))
+        self.with_foreground_messaging(move |service| service.message_list(request))
             .await
-            .map_err(|_| error::internal())?
     }
 
     pub async fn message_reveal(
         &self,
         request: MessageRevealRequest,
     ) -> Result<MessageRevealResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.message_reveal(request))
+        self.with_foreground_messaging(move |service| service.message_reveal(request))
             .await
-            .map_err(|_| error::internal())?
     }
 
     pub async fn message_peer_get(
         &self,
         request: MessagePeerGetRequest,
     ) -> Result<MessagePeerGetResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.message_peer_get(request))
+        self.with_foreground_messaging(move |service| service.message_peer_get(request))
             .await
-            .map_err(|_| error::internal())?
     }
 
     pub async fn conversation_list(&self) -> Result<ConversationListResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.conversation_list())
+        self.with_foreground_messaging(|service| service.conversation_list())
             .await
-            .map_err(|_| error::internal())?
     }
 
     pub async fn conversation_mark_read(
         &self,
         address: String,
     ) -> Result<ConversationMarkReadResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.conversation_mark_read(&address))
+        self.with_foreground_messaging(move |service| service.conversation_mark_read(&address))
             .await
-            .map_err(|_| error::internal())?
     }
 
     pub async fn conversation_pin_set(
@@ -2540,10 +2601,10 @@ impl CoreState {
         address: String,
         pinned: bool,
     ) -> Result<ConversationPreferenceResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.conversation_pin_set(&address, pinned))
-            .await
-            .map_err(|_| error::internal())?
+        self.with_foreground_messaging(move |service| {
+            service.conversation_pin_set(&address, pinned)
+        })
+        .await
     }
 
     pub async fn conversation_fold_set(
@@ -2551,10 +2612,10 @@ impl CoreState {
         address: String,
         folded: bool,
     ) -> Result<ConversationPreferenceResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.conversation_fold_set(&address, folded))
-            .await
-            .map_err(|_| error::internal())?
+        self.with_foreground_messaging(move |service| {
+            service.conversation_fold_set(&address, folded)
+        })
+        .await
     }
 
     pub async fn conversation_marked_unread_set(
@@ -2562,26 +2623,23 @@ impl CoreState {
         address: String,
         marked_unread: bool,
     ) -> Result<ConversationPreferenceResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || {
+        self.with_foreground_messaging(move |service| {
             service.conversation_marked_unread_set(&address, marked_unread)
         })
         .await
-        .map_err(|_| error::internal())?
     }
 
     pub async fn conversation_local_delete(
         &self,
         address: String,
     ) -> Result<ConversationLocalDeleteResponse, CommandError> {
-        let service = self.inner.messaging()?;
         let cleanup_dir = self.media_data_dir().ok();
         let locks = Arc::clone(&self.inner.received_locks);
-        let (response, media_ids) = tauri::async_runtime::spawn_blocking(move || {
-            service.conversation_local_delete_with_media_cleanup(&address)
-        })
-        .await
-        .map_err(|_| error::internal())??;
+        let (response, media_ids) = self
+            .with_foreground_messaging(move |service| {
+                service.conversation_local_delete_with_media_cleanup(&address)
+            })
+            .await?;
         if !media_ids.is_empty() {
             match cleanup_dir {
                 Some(data_dir) => {
@@ -2597,29 +2655,27 @@ impl CoreState {
         &self,
         request: SyncPullRequest,
     ) -> Result<SyncPullResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.sync_pull(request))
+        self.with_foreground_messaging(move |service| service.sync_pull(request))
             .await
-            .map_err(|_| error::internal())?
     }
 
     pub async fn report_submit(
         &self,
         request: ReportSubmitRequest,
     ) -> Result<ReportSubmitResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.report_submit(request).await
     }
 
     pub async fn membership_status(&self) -> Result<MembershipStatus, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.membership_status().await
     }
 
     pub async fn membership_app_account_token(
         &self,
     ) -> Result<AppAccountTokenResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.membership_app_account_token().await
     }
 
@@ -2627,7 +2683,7 @@ impl CoreState {
         &self,
         request: AppStoreVerifyRequest,
     ) -> Result<MembershipStatus, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.membership_submit_appstore(request).await
     }
 
@@ -2655,7 +2711,7 @@ impl CoreState {
     }
 
     pub async fn request_list(&self) -> Result<RequestListResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.request_list().await
     }
 
@@ -2663,7 +2719,7 @@ impl CoreState {
         &self,
         request: RequestAcceptRequest,
     ) -> Result<ConversationSummary, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.request_accept(request).await
     }
 
@@ -2671,12 +2727,12 @@ impl CoreState {
         &self,
         request: RequestRejectRequest,
     ) -> Result<RequestRejectResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.request_reject(request).await
     }
 
     pub async fn block_add(&self, request: BlockRequest) -> Result<BlockedAddress, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.block_add(request).await
     }
 
@@ -2684,7 +2740,7 @@ impl CoreState {
         &self,
         request: BlockRequest,
     ) -> Result<BlockRemoveResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.block_remove(request).await
     }
 
@@ -2692,17 +2748,15 @@ impl CoreState {
         &self,
         request: BlockListRequest,
     ) -> Result<BlockListResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.block_list(request).await
     }
 
     /// This device's own profile; synchronous kernel DB read kept off the
     /// async runtime like `conversation_list`.
     pub async fn profile_get(&self) -> Result<ProfileGetResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.profile_get())
+        self.with_foreground_messaging(|service| service.profile_get())
             .await
-            .map_err(|_| error::internal())?
     }
 
     /// Partial profile update: an absent key leaves the field alone, an
@@ -2711,10 +2765,8 @@ impl CoreState {
         &self,
         request: ProfileSetRequest,
     ) -> Result<ProfileSetResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.profile_set(request))
+        self.with_foreground_messaging(move |service| service.profile_set(request))
             .await
-            .map_err(|_| error::internal())?
     }
 
     /// Stored profile and local note for one peer.
@@ -2722,10 +2774,8 @@ impl CoreState {
         &self,
         request: PeerProfileGetRequest,
     ) -> Result<PeerProfileGetResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.peer_profile_get(request))
+        self.with_foreground_messaging(move |service| service.peer_profile_get(request))
             .await
-            .map_err(|_| error::internal())?
     }
 
     /// Sets or clears the local note for one peer.
@@ -2733,17 +2783,15 @@ impl CoreState {
         &self,
         request: ContactNoteSetRequest,
     ) -> Result<ContactNoteSetResponse, CommandError> {
-        let service = self.inner.messaging()?;
-        tauri::async_runtime::spawn_blocking(move || service.contact_note_set(request))
+        self.with_foreground_messaging(move |service| service.contact_note_set(request))
             .await
-            .map_err(|_| error::internal())?
     }
 
     pub async fn relations_sync(
         &self,
         request: RelationsSyncRequest,
     ) -> Result<RelationsSyncResponse, CommandError> {
-        let service = self.inner.messaging()?;
+        let service = self.foreground_messaging().await?;
         service.relations_sync(request).await
     }
 
@@ -5380,10 +5428,7 @@ impl CoreInner {
                 return Err(error);
             }
         };
-        if self
-            .messaging_background_paused
-            .load(Ordering::SeqCst)
-        {
+        if self.messaging_pause.desired_paused() {
             service.set_background_paused(true);
         }
         // A rebuilt service supersedes the previous generation's supervisor.
@@ -5467,7 +5512,7 @@ impl CoreInner {
         service: Arc<MessagingService>,
         logged_in: bool,
     ) {
-        if !logged_in || self.messaging_background_paused.load(Ordering::SeqCst) {
+        if !logged_in || self.messaging_pause.desired_paused() {
             return;
         }
         let mut slot = lock(&self.ws);
@@ -5556,29 +5601,28 @@ impl CoreInner {
         }
     }
 
-    /// Records the desired background-pause state atomically and kicks the
-    /// background worker. The lifecycle/UI thread never applies the pause
+    /// Records the desired background-pause state and claims the single
+    /// worker under one lock. The lifecycle/UI thread never applies the pause
     /// itself: `MessagingService::set_background_paused(true)` waits for
     /// active DB work and runs a WAL checkpoint, which must stay off the UI
     /// and `lifecycle_gate` threads.
     fn set_messaging_background_paused(self: &Arc<Self>, paused: bool) {
         #[cfg(test)]
         lock(&self.background_paused_calls).push(paused);
-        self.messaging_background_paused
-            .store(paused, Ordering::SeqCst);
-        self.messaging_pause_generation.fetch_add(1, Ordering::SeqCst);
-        self.kick_messaging_pause_worker();
-    }
-
-    /// Starts the single background pause worker unless one is already
-    /// running. A running worker re-reads the latest generation/desired state
-    /// after each apply, so a kick that lands mid-apply is never lost.
-    fn kick_messaging_pause_worker(self: &Arc<Self>) {
-        if self
-            .messaging_pause_worker_active
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let spawn_worker = {
+            let mut state = lock(&self.messaging_pause.state);
+            state.desired_paused = paused;
+            state.generation = state.generation.wrapping_add(1);
+            if state.worker_active {
+                false
+            } else {
+                state.worker_active = true;
+                true
+            }
+        };
+        if !spawn_worker {
+            // The running worker re-reads desired/generation after its current
+            // apply, so a toggle landing mid-apply is never lost.
             return;
         }
         if let Err(error) = self.spawn_messaging_pause_worker_thread() {
@@ -5587,15 +5631,30 @@ impl CoreInner {
             // state synchronously on this caller: background pause must still
             // reach the cached DB/expiry worker (SIGBUS protection), and
             // resume waiters must observe the applied generation. The active
-            // flag stays set so concurrent kicks collapse into this loop.
+            // claim stays set so concurrent toggles collapse into this loop.
             log_warn(&format!(
                 "messaging pause worker spawn failed ({error}); applying synchronously"
             ));
-            self.drain_messaging_pause_worker();
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.drain_messaging_pause_worker();
+            }))
+            .is_err();
+            if panicked {
+                log_warn("messaging pause synchronous fallback panicked; resetting worker state");
+                self.reset_messaging_pause_worker_after_panic();
+            }
         }
     }
 
-    fn spawn_messaging_pause_worker_thread(self: &Arc<Self>) -> std::io::Result<std::thread::JoinHandle<()>> {
+    fn reset_messaging_pause_worker_after_panic(&self) {
+        let mut state = lock(&self.messaging_pause.state);
+        state.worker_active = false;
+        self.messaging_pause.wake.notify_all();
+    }
+
+    fn spawn_messaging_pause_worker_thread(
+        self: &Arc<Self>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
         #[cfg(test)]
         if self
             .fail_next_messaging_pause_worker_spawn
@@ -5609,20 +5668,31 @@ impl CoreInner {
         let inner = Arc::clone(self);
         std::thread::Builder::new()
             .name("keel-msg-pause".into())
-            .spawn(move || inner.drain_messaging_pause_worker())
+            .spawn(move || {
+                let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    inner.drain_messaging_pause_worker();
+                }))
+                .is_err();
+                if panicked {
+                    log_warn("messaging pause worker panicked; resetting worker state");
+                    inner.reset_messaging_pause_worker_after_panic();
+                }
+            })
     }
 
     /// Serializes pause/resume application off the lifecycle thread. Each
-    /// iteration snapshots the latest desired state, applies it to the cached
-    /// service (if any) and only then publishes progress; if a newer
-    /// generation arrived while blocked/applying it loops and applies the
-    /// latest value, so an older `true` can never overwrite a newer `false`.
-    /// Runs on the pause worker thread, or synchronously on the caller only
-    /// when thread creation failed.
+    /// iteration snapshots the latest desired state under the pause lock,
+    /// applies it to the cached service (if any) and only then publishes
+    /// progress; if a newer generation arrived while blocked/applying it loops
+    /// and applies the latest value, so an older `true` can never overwrite a
+    /// newer `false`. Runs on the pause worker thread, or synchronously on the
+    /// caller only when thread creation failed.
     fn drain_messaging_pause_worker(&self) {
         loop {
-            let target_generation = self.messaging_pause_generation.load(Ordering::SeqCst);
-            let desired_paused = self.messaging_background_paused.load(Ordering::SeqCst);
+            let (target_generation, desired_paused) = {
+                let state = lock(&self.messaging_pause.state);
+                (state.generation, state.desired_paused)
+            };
             let service = {
                 let slot = lock(&self.messaging);
                 slot.as_ref().cloned()
@@ -5630,71 +5700,108 @@ impl CoreInner {
             if let Some(service) = service {
                 service.set_background_paused(desired_paused);
             }
-            {
-                let _progress = lock(&self.messaging_pause_progress);
-                self.messaging_pause_applied_generation
-                    .fetch_max(target_generation, Ordering::SeqCst);
-                self.messaging_pause_wake.notify_all();
-            }
-            if self.messaging_pause_generation.load(Ordering::SeqCst) != target_generation {
+            let mut state = lock(&self.messaging_pause.state);
+            state.applied_generation = state.applied_generation.max(target_generation);
+            self.messaging_pause.wake.notify_all();
+            if state.generation != target_generation {
+                drop(state);
                 continue;
             }
-            self.messaging_pause_worker_active
-                .store(false, Ordering::SeqCst);
-            if self.messaging_pause_generation.load(Ordering::SeqCst) == target_generation {
-                self.notify_messaging_pause_waiters();
-                break;
-            }
-            if self
-                .messaging_pause_worker_active
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
-                // A concurrent kick already started the next worker.
-                self.notify_messaging_pause_waiters();
-                break;
-            }
+            state.worker_active = false;
+            self.messaging_pause.wake.notify_all();
+            break;
         }
-    }
-
-    fn notify_messaging_pause_waiters(&self) {
-        let _progress = lock(&self.messaging_pause_progress);
-        self.messaging_pause_wake.notify_all();
     }
 
     /// Waits (off the lifecycle gate) until the background worker has applied
     /// at least `generation`. Returns false when the worker is not running and
-    /// the generation will not be applied (for example a spawn failure), so
-    /// resume paths fail closed instead of hanging.
+    /// the generation will not be applied (for example a spawn failure or a
+    /// worker panic), so resume paths fail closed instead of hanging.
     fn wait_for_messaging_pause_applied(&self, generation: u64) -> bool {
-        let mut progress = lock(&self.messaging_pause_progress);
+        let deadline = Instant::now() + FOREGROUND_MESSAGING_PAUSE_WAIT_TIMEOUT;
+        let mut state = lock(&self.messaging_pause.state);
         loop {
-            if self
-                .messaging_pause_applied_generation
-                .load(Ordering::SeqCst)
-                >= generation
-            {
+            if state.applied_generation >= generation {
                 return true;
             }
-            if !self.messaging_pause_worker_active.load(Ordering::SeqCst) {
+            if !state.worker_active {
                 return false;
             }
-            progress = match self.messaging_pause_wake.wait(progress) {
-                Ok(guard) => guard,
+            let now = Instant::now();
+            if now >= deadline {
+                log_warn("messaging pause apply wait timed out");
+                return false;
+            }
+            let (guard, wait) = match self
+                .messaging_pause
+                .wake
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+            {
+                Ok(pair) => pair,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            state = guard;
+            if wait.timed_out() && state.applied_generation < generation {
+                log_warn("messaging pause apply wait timed out");
+                return false;
+            }
         }
     }
 
-    /// Test/teardown helper: waits for the current generation to be applied
-    /// and the background worker thread to finish holding its `Arc`.
+    /// Waits off the async runtime until the queued foreground unpause has
+    /// reached the cached messaging service. Takes desired/generation/applied
+    /// under one lock, so a foreground read cannot observe a half-published
+    /// toggle. While a background pause is desired (or a background takeover
+    /// superseded the resume) returns false immediately; a worker failure or
+    /// timeout also fails closed instead of parking a blocking thread forever.
+    fn wait_for_foreground_messaging_resume(&self) -> bool {
+        let deadline = Instant::now() + FOREGROUND_MESSAGING_PAUSE_WAIT_TIMEOUT;
+        let mut state = lock(&self.messaging_pause.state);
+        loop {
+            if state.desired_paused {
+                return false;
+            }
+            if state.applied_generation >= state.generation {
+                return true;
+            }
+            if !state.worker_active {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                log_warn("foreground messaging unpause wait timed out");
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (guard, wait) = match self.messaging_pause.wake.wait_timeout(state, remaining) {
+                Ok(pair) => pair,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state = guard;
+            if wait.timed_out() && state.applied_generation < state.generation {
+                log_warn("foreground messaging unpause wait timed out");
+                return false;
+            }
+        }
+    }
+
+    /// Common foreground entry for messaging commands: waits for a pending
+    /// foreground unpause before touching the database, and fails closed when
+    /// a background pause is desired or the worker cannot settle.
+    fn foreground_messaging(&self) -> Result<Arc<MessagingService>, CommandError> {
+        if !self.wait_for_foreground_messaging_resume() {
+            return Err(error::internal());
+        }
+        self.messaging()
+    }
+
+    /// Test/teardown helper: waits for the background worker thread to finish
+    /// its current generation and release its `Arc`.
     #[cfg(test)]
     fn wait_for_messaging_pause_idle(&self) {
-        let generation = self.messaging_pause_generation.load(Ordering::SeqCst);
-        let _ = self.wait_for_messaging_pause_applied(generation);
-        let mut progress = lock(&self.messaging_pause_progress);
-        while self.messaging_pause_worker_active.load(Ordering::SeqCst) {
-            progress = match self.messaging_pause_wake.wait(progress) {
+        let mut state = lock(&self.messaging_pause.state);
+        while state.worker_active {
+            state = match self.messaging_pause.wake.wait(state) {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
@@ -5737,7 +5844,7 @@ impl CoreInner {
         !self.session_invalidation_active()
             && self.is_unlocked()
             && self.app_active.load(Ordering::SeqCst)
-            && !self.messaging_background_paused.load(Ordering::SeqCst)
+            && !self.messaging_pause.desired_paused()
             && self.lifecycle_epoch.load(Ordering::SeqCst) == epoch
     }
 
@@ -5761,7 +5868,7 @@ impl CoreInner {
         }
         // Wait off `lifecycle_gate` for the queued unpause (or takeover pause)
         // to reach the cached service before starting the supervisor.
-        let pause_generation = self.messaging_pause_generation.load(Ordering::SeqCst);
+        let pause_generation = self.messaging_pause.generation();
         if !self.wait_for_messaging_pause_applied(pause_generation) {
             log_warn("messaging pause state not applied; foreground resume skipped");
             return;
@@ -5820,7 +5927,7 @@ impl CoreInner {
             );
             return;
         }
-        let pause_generation = self.messaging_pause_generation.load(Ordering::SeqCst);
+        let pause_generation = self.messaging_pause.generation();
         if !self.wait_for_messaging_pause_applied(pause_generation) {
             log_warn("messaging pause state not applied; unlock resume skipped");
             return;
@@ -8088,12 +8195,7 @@ mod tests {
             app_active: AtomicBool::new(false),
             lifecycle_epoch: AtomicU64::new(0),
             lifecycle_gate: Mutex::new(()),
-            messaging_background_paused: AtomicBool::new(false),
-            messaging_pause_generation: AtomicU64::new(0),
-            messaging_pause_applied_generation: AtomicU64::new(0),
-            messaging_pause_worker_active: AtomicBool::new(false),
-            messaging_pause_progress: Mutex::new(()),
-            messaging_pause_wake: Condvar::new(),
+            messaging_pause: MessagingPauseGate::new(),
             soft_lock_gate_override: AtomicBool::new(false),
             lock_failure_override: AtomicBool::new(false),
             cover_actions: Mutex::new(Vec::new()),
@@ -12088,7 +12190,7 @@ mod tests {
         );
         assert_eq!(state.inner.lifecycle_epoch.load(Ordering::SeqCst), epoch + 1);
         assert!(!state.inner.app_active.load(Ordering::SeqCst));
-        assert!(state.inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert!(state.inner.messaging_pause.desired_paused());
         assert!(lock(&state.inner.ws).is_none());
         assert!(
             matches!(
@@ -12165,8 +12267,314 @@ mod tests {
         );
         assert_eq!(state.inner.lifecycle_epoch.load(Ordering::SeqCst), epoch + 1);
         assert!(!state.inner.app_active.load(Ordering::SeqCst));
-        assert!(state.inner.messaging_background_paused.load(Ordering::SeqCst));
+        assert!(state.inner.messaging_pause.desired_paused());
         state.inner.wait_for_messaging_pause_idle();
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn foreground_conversation_list_waits_for_pending_unpause() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("foreground-list-waits-unpause");
+        let _ = mock_relations_service(&state.inner).await;
+        let service = state.inner.messaging().expect("cached service");
+
+        // Hold an active DB operation so the background pause worker cannot
+        // finish while the lifecycle moves to background and then foreground.
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let db_service = Arc::clone(&service);
+        let db_thread = std::thread::spawn(move || {
+            db_service.db().with_connection(|_| {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("test releases active DB work");
+                Ok(())
+            })
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("active DB work entered");
+
+        state.inner.begin_background_transition();
+        state.inner.set_app_active(false);
+        // The foreground transition queues an unpause while the worker is
+        // still blocked on the active operation.
+        state.inner.set_messaging_background_paused(false);
+        state.inner.set_app_active(true);
+        let generation = state.inner.messaging_pause.generation();
+        assert!(
+            state.inner.messaging_pause.applied_generation() < generation,
+            "the unpause must still be pending when conversation_list starts"
+        );
+
+        // Without waiting, this would read the still-paused DB and fail with
+        // DbError::Paused -> INTERNAL. Release the active work after the
+        // command has started waiting; it must then succeed.
+        let release_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = release_tx.send(());
+        });
+        let result = tokio::time::timeout(Duration::from_secs(5), state.conversation_list())
+            .await
+            .expect("conversation_list finishes after the unpause")
+            .expect(
+                "foreground conversation_list waits for unpause instead of returning Paused/INTERNAL",
+            );
+        assert!(result.conversations.is_empty());
+        release_thread.join().expect("release thread");
+        assert!(matches!(db_thread.join().expect("db thread"), Ok(())));
+
+        state.inner.wait_for_messaging_pause_idle();
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn foreground_message_list_waits_for_pending_unpause() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("foreground-message-list-waits-unpause");
+        let _ = mock_relations_service(&state.inner).await;
+        let service = state.inner.messaging().expect("cached service");
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let db_service = Arc::clone(&service);
+        let db_thread = std::thread::spawn(move || {
+            db_service.db().with_connection(|_| {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("test releases active DB work");
+                Ok(())
+            })
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("active DB work entered");
+
+        state.inner.begin_background_transition();
+        state.inner.set_app_active(false);
+        state.inner.set_messaging_background_paused(false);
+        state.inner.set_app_active(true);
+        let generation = state.inner.messaging_pause.generation();
+        assert!(
+            state.inner.messaging_pause.applied_generation() < generation,
+            "the unpause must still be pending when message_list starts"
+        );
+
+        let release_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let _ = release_tx.send(());
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            state.message_list(MessageListRequest {
+                address: CONVERSATION_PEER_B.to_owned(),
+                before_seq: None,
+                limit: 10,
+            }),
+        )
+        .await
+        .expect("message_list finishes after the unpause")
+        .expect(
+            "foreground message_list waits for unpause instead of returning Paused/INTERNAL",
+        );
+        assert!(result.messages.is_empty());
+        release_thread.join().expect("release thread");
+        assert!(matches!(db_thread.join().expect("db thread"), Ok(())));
+
+        state.inner.wait_for_messaging_pause_idle();
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn foreground_waiters_block_until_queued_unpause_is_applied() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("foreground-waiters-queued-unpause");
+        let _ = mock_relations_service(&state.inner).await;
+        let service = state.inner.messaging().expect("cached service");
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let db_service = Arc::clone(&service);
+        let db_thread = std::thread::spawn(move || {
+            db_service.db().with_connection(|_| {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("test releases active DB work");
+                Ok(())
+            })
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("active DB work entered");
+
+        // The pause worker blocks on the active DB operation. The unpause
+        // request lands while that worker is still busy, so the desired state
+        // and the applied state are temporarily different.
+        state.inner.begin_background_transition();
+        state.inner.set_messaging_background_paused(false);
+        let generation = state.inner.messaging_pause.generation();
+        assert!(state.inner.messaging_pause.worker_active());
+        assert!(
+            state.inner.messaging_pause.applied_generation() < generation,
+            "the unpause must still be pending while the worker is blocked"
+        );
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let mut waiters = Vec::new();
+        for _ in 0..4 {
+            let inner = Arc::clone(&state.inner);
+            let done_tx = done_tx.clone();
+            waiters.push(std::thread::spawn(move || {
+                let resumed = inner.wait_for_foreground_messaging_resume();
+                let db_unpaused = resumed
+                    && inner
+                        .messaging()
+                        .ok()
+                        .map(|service| service.db().with_connection(|_| Ok(())).is_ok())
+                        .unwrap_or(false);
+                let _ = done_tx.send((resumed, db_unpaused));
+            }));
+        }
+        drop(done_tx);
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(120)).is_err(),
+            "no waiter may return true or false while the queued unpause is unapplied"
+        );
+
+        release_tx.send(()).unwrap();
+        assert!(matches!(db_thread.join().expect("db thread"), Ok(())));
+        for _ in 0..4 {
+            let (resumed, db_unpaused) = done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("waiter finishes once the unpause is applied");
+            assert!(resumed, "the queued foreground unpause must be observed");
+            assert!(
+                db_unpaused,
+                "returning true must mean the database is unpaused"
+            );
+        }
+        for waiter in waiters {
+            waiter.join().expect("waiter thread");
+        }
+        state.inner.wait_for_messaging_pause_idle();
+        let (desired, generation, applied, worker_active) =
+            state.inner.messaging_pause.snapshot();
+        assert!(!desired);
+        assert_eq!(applied, generation);
+        assert!(!worker_active);
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn foreground_messaging_fails_closed_while_background_pause_is_desired() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("foreground-fail-closed-background");
+        let _ = mock_relations_service(&state.inner).await;
+        let service = state.inner.messaging().expect("cached service");
+
+        state.inner.begin_background_transition();
+        let generation = state.inner.messaging_pause.generation();
+        assert!(state.inner.wait_for_messaging_pause_applied(generation));
+        let request = || MessageListRequest {
+            address: CONVERSATION_PEER_B.to_owned(),
+            before_seq: None,
+            limit: 10,
+        };
+        let message_error = state
+            .message_list(request())
+            .await
+            .expect_err("background desired pause must fail closed");
+        assert_eq!(message_error.code, ErrorCode::Internal);
+        let list_error = state
+            .conversation_list()
+            .await
+            .expect_err("conversation_list must fail closed in background");
+        assert_eq!(list_error.code, ErrorCode::Internal);
+
+        state.inner.set_messaging_background_paused(false);
+        state.inner.wait_for_messaging_pause_idle();
+        state
+            .message_list(request())
+            .await
+            .expect("foreground message_list succeeds after unpause");
+        drop(service);
+        teardown_shell_state(&state, &dir);
+    }
+
+    #[tokio::test]
+    async fn concurrent_pause_toggles_settle_to_latest_desired_state() {
+        let _guard = crate::purchases::REPLAY_TEST_LOCK.lock().await;
+        let (dir, state) = imported_shell_state("concurrent-pause-toggle");
+        let _ = mock_relations_service(&state.inner).await;
+        let service = state.inner.messaging().expect("cached service");
+        state.inner.begin_background_transition();
+
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let mut togglers = Vec::new();
+        for thread_index in 0..2 {
+            let inner = Arc::clone(&state.inner);
+            let barrier = Arc::clone(&barrier);
+            togglers.push(std::thread::spawn(move || {
+                barrier.wait();
+                for round in 0..100 {
+                    inner.set_messaging_background_paused((round + thread_index) % 2 == 0);
+                }
+            }));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let resumed_count = Arc::new(AtomicUsize::new(0));
+        let mut waiters = Vec::new();
+        for _ in 0..2 {
+            let inner = Arc::clone(&state.inner);
+            let stop = Arc::clone(&stop);
+            let resumed_count = Arc::clone(&resumed_count);
+            waiters.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    if inner.wait_for_foreground_messaging_resume() {
+                        resumed_count.fetch_add(1, Ordering::SeqCst);
+                    }
+                    std::thread::yield_now();
+                }
+            }));
+        }
+        barrier.wait();
+        for toggler in togglers {
+            toggler.join().expect("toggler thread");
+        }
+        state.inner.set_messaging_background_paused(false);
+        stop.store(true, Ordering::SeqCst);
+        for waiter in waiters {
+            waiter.join().expect("waiter thread");
+        }
+        let generation = state.inner.messaging_pause.generation();
+        assert!(state.inner.wait_for_messaging_pause_applied(generation));
+        state.inner.wait_for_messaging_pause_idle();
+        let (desired, generation, applied, worker_active) =
+            state.inner.messaging_pause.snapshot();
+        assert!(!desired);
+        assert_eq!(applied, generation);
+        assert!(!worker_active);
+        assert!(
+            service.db().with_connection(|_| Ok(())).is_ok(),
+            "the final foreground unpause must leave the database usable"
+        );
+        state
+            .message_list(MessageListRequest {
+                address: CONVERSATION_PEER_B.to_owned(),
+                before_seq: None,
+                limit: 10,
+            })
+            .await
+            .expect("message_list succeeds after concurrent toggles settle");
+        let _ = resumed_count.load(Ordering::SeqCst);
         drop(service);
         teardown_shell_state(&state, &dir);
     }
@@ -12185,18 +12593,12 @@ mod tests {
         state.inner.begin_background_transition();
 
         assert!(
-            !state
-                .inner
-                .messaging_pause_worker_active
-                .load(Ordering::SeqCst),
+            !state.inner.messaging_pause.worker_active(),
             "the synchronous fallback must drain and leave no worker active"
         );
         assert_eq!(
-            state
-                .inner
-                .messaging_pause_applied_generation
-                .load(Ordering::SeqCst),
-            state.inner.messaging_pause_generation.load(Ordering::SeqCst),
+            state.inner.messaging_pause.applied_generation(),
+            state.inner.messaging_pause.generation(),
             "the fallback must publish the applied generation"
         );
         assert!(
@@ -12209,7 +12611,7 @@ mod tests {
         assert_eq!(lock(&state.inner.background_paused_calls).last(), Some(&true));
 
         state.inner.set_messaging_background_paused(false);
-        let generation = state.inner.messaging_pause_generation.load(Ordering::SeqCst);
+        let generation = state.inner.messaging_pause.generation();
         assert!(state.inner.wait_for_messaging_pause_applied(generation));
         assert!(
             service.db().with_connection(|_| Ok(())).is_ok(),
@@ -12263,7 +12665,7 @@ mod tests {
             bg_returned,
             "background transition must not wait on active DB work/checkpoint"
         );
-        let generation = state.inner.messaging_pause_generation.load(Ordering::SeqCst);
+        let generation = state.inner.messaging_pause.generation();
         assert!(
             state.inner.wait_for_messaging_pause_applied(generation),
             "the background worker must apply the pause"
@@ -12281,7 +12683,7 @@ mod tests {
         // with repeated kicks: the worker re-reads the latest desired state.
         state.inner.set_messaging_background_paused(false);
         state.inner.set_messaging_background_paused(false);
-        let generation = state.inner.messaging_pause_generation.load(Ordering::SeqCst);
+        let generation = state.inner.messaging_pause.generation();
         assert!(state.inner.wait_for_messaging_pause_applied(generation));
         assert!(
             service.db().with_connection(|_| Ok(())).is_ok(),
@@ -12309,7 +12711,7 @@ mod tests {
         state.inner.set_messaging_background_paused(false);
         release2_tx.send(()).unwrap();
         assert!(matches!(db_thread2.join().expect("db thread 2"), Ok(())));
-        let generation = state.inner.messaging_pause_generation.load(Ordering::SeqCst);
+        let generation = state.inner.messaging_pause.generation();
         assert!(state.inner.wait_for_messaging_pause_applied(generation));
         assert!(
             service.db().with_connection(|_| Ok(())).is_ok(),
@@ -12378,12 +12780,7 @@ mod tests {
             epoch_before + 1
         );
         assert!(!state.inner.app_active.load(Ordering::SeqCst));
-        assert!(
-            state
-                .inner
-                .messaging_background_paused
-                .load(Ordering::SeqCst)
-        );
+        assert!(state.inner.messaging_pause.desired_paused());
         assert!(
             !state.inner.session().expect("session").network_enabled(),
             "a background takeover during unlock must not reopen the network gate"
