@@ -122,10 +122,11 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   assert.match(page, /const topRaw = membershipTopState\(store, now\);/);
   assert.match(page, /const pageState: MembershipPageState = canPurchase/);
   assert.match(page, /membershipStoreKitManaged\(status, now, controller\.products\)/);
-  // FREE layer only: plans, subscribe, restore text-entry.
+  // FREE layer only: plans and subscribe; the restore entry is not rendered
+  // on the purchasable FREE page (user request 2026-12-31).
   assert.match(page, /\{top === "FREE" && !neutralHero \?/);
-  assert.match(page, /className="membership-restore-link"/);
-  assert.match(page, /t\.restoreHint/);
+  assert.doesNotMatch(page, /membership-restore-link|membership-restore-hint/);
+  assert.doesNotMatch(page, /t\.restoreHint|\bt\.restore\b|controller\.restore/);
   assert.match(page, /disabled=\{!purchaseReady\}/);
   assert.match(page, /!store\.purchaseBlocked/);
   assert.match(page, /selectedProductMissing/);
@@ -500,13 +501,19 @@ test("Android membership page hides App Store/Apple copy and shows Google Play r
     assert.doesNotMatch(note, /App Store|Apple ID/);
   }
   assert.match(page, /const iosStore = platform === "ios";/);
-  // FREE purchase/restore/Apple hints live only in the iOSStore branch.
+  // FREE purchase surfaces live only in the iOSStore branch; Android/desktop
+  // keep the platformNote branch, and the purchasable FREE page no longer
+  // renders a restore entry.
   const freeStart = page.indexOf('{top === "FREE" && !neutralHero ?');
   const plusStart = page.indexOf('{top === "PLUS" && status ?');
   const freeBranch = page.slice(freeStart, plusStart);
   assert.match(
     freeBranch,
-    /iosStore \? \([\s\S]*?t\.restoreHint[\s\S]*?\) : \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
+    /iosStore \? \([\s\S]*?t\.subscribeWithPrice\(price\)[\s\S]*?<\/>\s*\)\s*:\s*\(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
+  );
+  assert.doesNotMatch(
+    freeBranch,
+    /membership-restore-link|membership-restore-hint|\bt\.restore\b|t\.restoreHint|controller\.restore/,
   );
   // PLUS: StoreKit manage/pill/change gating includes iOS host only.
   assert.match(
@@ -555,6 +562,42 @@ test("Android membership page hides App Store/Apple copy and shows Google Play r
     assert.doesNotMatch(t.androidNote, /App Store|Apple ID/);
     assert.match(t.androidNote, /Google Play/);
   }
+});
+
+test("purchasable iOS FREE page drops the restore entry while keeping plans, subscribe and notices", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  const freeStart = page.indexOf('{top === "FREE" && !neutralHero ?');
+  const plusStart = page.indexOf('{top === "PLUS" && status ?');
+  const freeBranch = page.slice(freeStart, plusStart);
+  // No restore button/hint/controller entry on the page at all.
+  assert.doesNotMatch(page, /membership-restore-link|membership-restore-hint/);
+  assert.doesNotMatch(page, /t\.restoreHint|\bt\.restore\b|controller\.restore|restoreReady/);
+  // i18n keys stay available even though the button is not rendered.
+  assert.equal(en.restore, "Restore purchases");
+  assert.equal(zh.restore, "恢复购买");
+  assert.equal(en.restoreHint, "Verified by the App Store with your Apple ID");
+  assert.equal(zh.restoreHint, "通过 App Store 验证你的 Apple 账户");
+  // Plans, subscribe button and purchase gate still render in the iOS branch.
+  assert.match(
+    freeBranch,
+    /iosStore \? \([\s\S]*?className="plan-wrap"[\s\S]*?\{planCards\}[\s\S]*?className="membership-actions"[\s\S]*?disabled=\{!purchaseReady\}[\s\S]*?controller\.purchase\(plan\)[\s\S]*?\{price \? t\.subscribeWithPrice\(price\) : t\.subscribe\}[\s\S]*?<\/>\s*\)\s*:\s*\(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)/,
+  );
+  // #8a unbound-ended FREE shows the neutral ended notice, never a restore CTA.
+  assert.match(
+    page,
+    /canPurchase &&\s*top === "FREE" &&\s*\(store\.unboundEnded \|\| store\.localExpiredOwn\)\s*\?\s*t\.unboundEndedNote/,
+  );
+  assert.equal(
+    en.unboundEndedNote,
+    "Your previous subscription has ended. You can subscribe again.",
+  );
+  assert.equal(zh.unboundEndedNote, "此前的订阅已结束，可重新订阅。");
+  // Android/desktop (!canPurchase) branches are untouched: platformNote only.
+  assert.match(
+    freeBranch,
+    /\)\s*:\s*\(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)\s*\)\s*:\s*\(\s*<p className="membership-note">\{t\.desktopNote\}<\/p>\s*\)/,
+  );
 });
 
 test("P2-1 awaiting-not-approved copy: FREE offers subscribe again, PLUS switch stays short", () => {

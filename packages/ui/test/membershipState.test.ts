@@ -1830,7 +1830,10 @@ test("the paywall cuts over to navigation and keeps touch targets at 44/48", () 
     "utf8",
   );
   assert.match(page, /\{!canPurchase \? \(\s*<p className="membership-note">\{t\.purchaseUnavailable\}/);
-  assert.match(page, /t\.restoreHint/);
+  // The restore entry is no longer rendered on the purchasable FREE page;
+  // subscribe remains the primary FREE action.
+  assert.doesNotMatch(page, /t\.restoreHint|membership-restore-link|membership-restore-hint|\bt\.restore\b/);
+  assert.match(page, /onClick=\{\(\) => void controller\.purchase\(plan\)\}/);
   assert.match(
     paywall,
     /\{platform === "ios" && !canViewPlans \? \(\s*<p className="membership-note">\{t\.purchaseUnavailable\}/,

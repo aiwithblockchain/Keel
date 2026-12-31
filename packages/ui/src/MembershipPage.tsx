@@ -397,14 +397,6 @@ export function MembershipPage({
     !checkingRetry &&
     !store.purchaseBlocked &&
     !selectedProductMissing;
-  const restoreReady =
-    mobileStore &&
-    canPurchase &&
-    top === "FREE" &&
-    !neutralHero &&
-    !offline &&
-    !operation &&
-    !checkingRetry;
   const processing = operation
     ? processingCopy(t, operation)
     : top === "PROCESSING"
@@ -950,15 +942,6 @@ export function MembershipPage({
                 >
                   {price ? t.subscribeWithPrice(price) : t.subscribe}
                 </button>
-                <button
-                  className="membership-restore-link"
-                  type="button"
-                  disabled={!restoreReady}
-                  onClick={() => void controller.restore()}
-                >
-                  {t.restore}
-                </button>
-                <p className="membership-restore-hint">{t.restoreHint}</p>
               </div>
               {!canPurchase ? (
                 <p className="membership-note">{t.purchaseUnavailable}</p>
