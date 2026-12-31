@@ -89,6 +89,16 @@ export interface PurchaseRestoreResult {
 
 export type PendingMembershipKind = "purchase" | "restore" | "switch";
 
+/** Origin kind of a persisted conflict hint; unknown covers legacy/missing context. */
+export type ConflictHintKind = PendingMembershipKind | "unknown";
+
+/** Minimal persisted conflict hint (address hash + kind + timestamp; no ids). */
+export interface MembershipConflictHint {
+  kind: ConflictHintKind;
+  /** Unix milliseconds when the conflict was recorded. */
+  at: number;
+}
+
 /** Non-sensitive permanent failure code exposed with a cleared pending summary. */
 export type PendingMembershipErrorCode =
   | "INVALID_INPUT"
@@ -140,6 +150,58 @@ export interface PendingMembershipSummary {
    * or successful settlement, and omitted by older shells.
    */
   lastError?: PendingMembershipErrorCode;
+  /**
+   * Optional minimal persisted conflict hint for the current account
+   * (kind + recorded time only; no transaction ids/tokens). Returned even when
+   * there are no pending entries; omitted by older shells. Only used after the
+   * entitlement probe confirms a bound-other conflict.
+   */
+  conflictHint?: MembershipConflictHint;
+}
+
+/** Local read-only StoreKit audit state for one subscription chain. */
+export type SubscriptionAuditState =
+  | "active"
+  | "grace"
+  | "billing_retry"
+  | "expired"
+  | "revoked"
+  | "unknown";
+
+/** One original-transaction chain reported by the local StoreKit audit. */
+export interface SubscriptionAuditChain {
+  originalTransactionId: string;
+  productId: string;
+  state: SubscriptionAuditState;
+  /** Unix milliseconds; omitted when the chain has no expiration date. */
+  expiresAtMs?: number;
+  /** Unix milliseconds; present when the chain was revoked. */
+  revokedAtMs?: number;
+}
+
+/** Result of the local-only StoreKit subscription audit. */
+export interface SubscriptionAuditResult {
+  chains: SubscriptionAuditChain[];
+}
+
+/** Options for the local StoreKit audit; `sync` only for explicit user recheck. */
+export interface SubscriptionAuditOptions {
+  /** true only when the user taps “Check again” (calls `AppStore.sync`). */
+  sync?: boolean;
+}
+
+/** Server-side ownership verdict for one original transaction id. */
+export type OwnershipCheckStatus = "bound_other" | "owned_current" | "unbound";
+
+/** Ownership verdict echoed for one requested original transaction id. */
+export interface OwnershipCheckResultItem {
+  originalTransactionId: string;
+  status: OwnershipCheckStatus;
+}
+
+/** Result of the read-only server ownership check (1–4 ids per request). */
+export interface OwnershipCheckResult {
+  results: OwnershipCheckResultItem[];
 }
 
 /**
@@ -185,4 +247,29 @@ export interface PurchaseAdapter {
    * hydration without flashing FREE.
    */
   pendingMembership?(): Promise<PendingMembershipSummary>;
+  /**
+   * Optional local-only StoreKit audit (iOS). Missing methods fail closed in
+   * the shared UI; `sync` is true only for an explicit user recheck.
+   */
+  subscriptionAudit?(options: SubscriptionAuditOptions): Promise<SubscriptionAuditResult>;
+  /**
+   * Optional read-only server ownership check for 1–4 original transaction
+   * ids; missing methods fail closed in the shared UI.
+   */
+  ownershipCheck?(ids: string[]): Promise<OwnershipCheckResult>;
+  /**
+   * Optional iOS-only submit for an already-owned active chain (no
+   * `AppStore.sync`, no pending/lastError writes); missing methods fail closed.
+   */
+  submitOwnedTransaction?(originalTransactionId: string): Promise<MembershipStatus>;
+  /**
+   * Optional iOS-only persisted conflict hint writer; idempotent, no-op on
+   * older shells or non-iOS platforms.
+   */
+  recordConflictHint?(kind: ConflictHintKind): Promise<void>;
+  /**
+   * Optional iOS-only persisted conflict hint clearer for the current account;
+   * missing methods are a no-op on older shells or non-iOS platforms.
+   */
+  clearConflictHint?(): Promise<void>;
 }
