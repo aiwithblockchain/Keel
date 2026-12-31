@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 
+import type { AppState } from "@keel/contracts";
+
 import { isEditableElement } from "./keyboardDismiss.ts";
 
 /**
@@ -33,6 +35,13 @@ export const KEYBOARD_MIN_INSET_PX = 120;
  * and break the next keyboard detection. Wait this long before refreshing.
  */
 export const BASELINE_SETTLE_MS = 300;
+
+/**
+ * A foreground return after a system sheet (Apple ID login, AppStore.sync)
+ * can leave WebKit's visual viewport stale without firing resize/focusout.
+ * Re-apply once now and once after the sheet/keyboard has finished closing.
+ */
+export const FOREGROUND_RESYNC_MS = 300;
 
 export interface KeyboardBaselineInput {
   /** Resting innerHeight sampled while no editor had focus. */
@@ -169,6 +178,71 @@ export function viewportLayout(metrics: ViewportMetrics): ViewportLayout {
   };
 }
 
+export interface ShellViewportInput extends ViewportMetrics {
+  innerHeight: number;
+  baselineHeight: number;
+  coarsePointer: boolean;
+  /** Whether document.activeElement is a web input, textarea or contenteditable. */
+  editableFocused: boolean;
+  /** ms since the last focusout, or null when no focus loss is pending. */
+  sinceFocusLostMs: number | null;
+}
+
+export interface ShellViewportLayout extends ViewportLayout {
+  /**
+   * The visual viewport is smaller than the layout viewport without a web
+   * editor owning the keyboard: a stale system-sheet/keyboard remnant.
+   */
+  staleVisual: boolean;
+}
+
+/**
+ * Resolves the shell geometry from both viewport signals. A visual shrink of
+ * at least a keyboard without a web editable focus (and outside the focusout
+ * settle window) is not trusted: iOS system sheets can leave WebKit's visual
+ * viewport stuck at the keyboard height after they close. In that state the
+ * shell keeps the layout height and drops the pan offset instead of leaving a
+ * dead band below the app. A real keyboard (editable focused) and Android's
+ * adjustResize baseline path stay on the existing visual/baseline behavior.
+ */
+export function shellViewportLayout(
+  input: ShellViewportInput,
+): ShellViewportLayout {
+  const base = viewportLayout(input);
+  const inFocusSettle =
+    input.sinceFocusLostMs !== null &&
+    input.sinceFocusLostMs < BASELINE_SETTLE_MS;
+  const staleVisual =
+    !input.editableFocused &&
+    !inFocusSettle &&
+    input.layoutHeight - input.visualHeight >= KEYBOARD_MIN_INSET_PX;
+  if (staleVisual) {
+    return {
+      height: Math.max(0, Math.round(input.layoutHeight)),
+      offsetTop: 0,
+      keyboardOpen: false,
+      staleVisual: true,
+    };
+  }
+  return {
+    height: base.height,
+    offsetTop: base.offsetTop,
+    keyboardOpen: keyboardOpenFor({
+      layoutHeight: input.layoutHeight,
+      visualHeight: input.visualHeight,
+      innerHeight: input.innerHeight,
+      baselineHeight: input.baselineHeight,
+      coarsePointer: input.coarsePointer,
+    }),
+    staleVisual: false,
+  };
+}
+
+/** Minimal app-state source accepted by the viewport hook (platform adapter). */
+export interface ViewportAppStateSource {
+  subscribeAppState(listener: (state: AppState) => void): () => void;
+}
+
 /** Touch platforms report a coarse primary pointer; desktop reports fine. */
 export const MOBILE_POINTER_QUERY = "(pointer: coarse)";
 
@@ -190,8 +264,12 @@ export function shouldAnchorViewport(
  * Keeps `--keel-vv-height`, `--keel-vv-top` and the `keel-keyboard-open` class
  * in step with the visual viewport on touch platforms. Desktop and browsers
  * without `visualViewport` keep the CSS `100dvh` fallback and no overrides.
+ * When an app-state source is provided, returning to the foreground also
+ * re-applies the layout (immediately and after {@link FOREGROUND_RESYNC_MS}).
  */
-export function useVisualViewportLayout(): void {
+export function useVisualViewportLayout(
+  appState?: ViewportAppStateSource,
+): void {
   useEffect(() => {
     const viewport =
       typeof window === "undefined" ? undefined : window.visualViewport;
@@ -225,13 +303,17 @@ export function useVisualViewportLayout(): void {
      * window, and any part the visual viewport already hides must not be
      * padded again.
      */
-    const writeSafeBottom = (keyboardOpen: boolean): void => {
+    const writeSafeBottom = (
+      keyboardOpen: boolean,
+      visualOffsetTop: number,
+      visualHeight: number,
+    ): void => {
       const effective = effectiveNavInset({
         keyboardOpen,
         rawInsetPx: readCssPx("--keel-nav-inset"),
         viewHeightPx: readCssPx("--keel-view-height"),
-        visualOffsetTop: viewport.offsetTop,
-        visualHeight: viewport.height,
+        visualOffsetTop,
+        visualHeight,
       });
       if (effective === null) {
         // No platform value (iOS) or no strip to reserve: leave the CSS
@@ -245,19 +327,30 @@ export function useVisualViewportLayout(): void {
     let focusLostAt: number | null = null;
     let focusTimer = 0;
     let settleTimer = 0;
+    let foregroundTimer = 0;
     const apply = () => {
       const innerHeight = Math.round(window.innerHeight);
+      const editableFocused = isEditableElement(document.activeElement);
+      const sinceFocusLostMs =
+        focusLostAt === null ? null : performance.now() - focusLostAt;
       baselineHeight = nextKeyboardBaseline({
         baselineHeight,
         innerHeight,
-        editableFocused: isEditableElement(document.activeElement),
-        sinceFocusLostMs:
-          focusLostAt === null ? null : performance.now() - focusLostAt,
+        editableFocused,
+        sinceFocusLostMs,
       });
-      const layout = viewportLayout({
+      const metrics = {
         layoutHeight: document.documentElement.clientHeight,
         visualHeight: viewport.height,
         visualOffsetTop: viewport.offsetTop,
+      };
+      const layout = shellViewportLayout({
+        ...metrics,
+        innerHeight,
+        baselineHeight,
+        coarsePointer: coarse,
+        editableFocused,
+        sinceFocusLostMs,
       });
       // A page created hidden reports 0 for both: drop every override so the
       // CSS fallback (100dvh, no offset, no keyboard class) is consistent
@@ -272,15 +365,12 @@ export function useVisualViewportLayout(): void {
       }
       root.style.setProperty("--keel-vv-height", `${layout.height}px`);
       root.style.setProperty("--keel-vv-top", `${layout.offsetTop}px`);
-      const keyboardOpen = keyboardOpenFor({
-        layoutHeight: document.documentElement.clientHeight,
-        visualHeight: viewport.height,
-        innerHeight,
-        baselineHeight,
-        coarsePointer: coarse,
-      });
-      root.classList.toggle("keel-keyboard-open", keyboardOpen);
-      writeSafeBottom(keyboardOpen);
+      root.classList.toggle("keel-keyboard-open", layout.keyboardOpen);
+      writeSafeBottom(
+        layout.keyboardOpen,
+        layout.staleVisual ? 0 : viewport.offsetTop,
+        layout.staleVisual ? layout.height : viewport.height,
+      );
     };
     // focusout fires before activeElement settles and before the IME resizes
     // the viewport, so re-apply on the next task; the baseline itself waits for
@@ -300,6 +390,18 @@ export function useVisualViewportLayout(): void {
       settleTimer = window.setTimeout(apply, BASELINE_SETTLE_MS);
       scheduleApply();
     };
+    const onAppState = (state: AppState) => {
+      clearTimeout(foregroundTimer);
+      if (state !== "active") {
+        return;
+      }
+      apply();
+      foregroundTimer = window.setTimeout(apply, FOREGROUND_RESYNC_MS);
+    };
+    const stopAppState =
+      appState && typeof appState.subscribeAppState === "function"
+        ? appState.subscribeAppState(onAppState)
+        : null;
     apply();
     // The platform rewrites its raw inset variables on insets/layout changes
     // that do not always fire a resize; recompute whenever the root style
@@ -320,6 +422,8 @@ export function useVisualViewportLayout(): void {
     return () => {
       clearTimeout(focusTimer);
       clearTimeout(settleTimer);
+      clearTimeout(foregroundTimer);
+      stopAppState?.();
       observer?.disconnect();
       viewport.removeEventListener("resize", apply);
       viewport.removeEventListener("scroll", apply);
@@ -334,5 +438,5 @@ export function useVisualViewportLayout(): void {
       root.style.removeProperty("--keel-vv-top");
       root.style.removeProperty("--keel-nav-safe-bottom");
     };
-  }, []);
+  }, [appState]);
 }

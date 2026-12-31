@@ -4,11 +4,13 @@ import test from "node:test";
 
 import {
   BASELINE_SETTLE_MS,
+  FOREGROUND_RESYNC_MS,
   KEYBOARD_MIN_INSET_PX,
   MOBILE_POINTER_QUERY,
   effectiveNavInset,
   keyboardOpenFor,
   nextKeyboardBaseline,
+  shellViewportLayout,
   shouldAnchorViewport,
   viewportLayout,
 } from "../src/viewport.ts";
@@ -265,6 +267,144 @@ test("browser chrome changes do not count as a keyboard", () => {
   assert.equal(keyboard.keyboardOpen, true);
 });
 
+test("a stale visual shrink without an editable focus falls back to the layout viewport", () => {
+  // After Apple ID / AppStore.sync system sheets close, WebKit can leave the
+  // visual viewport at the keyboard height without firing resize/focusout.
+  // No web editor owns the keyboard here, so the shell must not stay clipped.
+  const stale = shellViewportLayout({
+    layoutHeight: 874,
+    visualHeight: 478,
+    visualOffsetTop: 396,
+    innerHeight: 478,
+    baselineHeight: 874,
+    coarsePointer: true,
+    editableFocused: false,
+    sinceFocusLostMs: null,
+  });
+  assert.deepEqual(stale, {
+    height: 874,
+    offsetTop: 0,
+    keyboardOpen: false,
+    staleVisual: true,
+  });
+});
+
+test("a real web keyboard still anchors the shell to the visual viewport", () => {
+  const open = shellViewportLayout({
+    layoutHeight: 874,
+    visualHeight: 478,
+    visualOffsetTop: 396,
+    innerHeight: 478,
+    baselineHeight: 874,
+    coarsePointer: true,
+    editableFocused: true,
+    sinceFocusLostMs: null,
+  });
+  assert.deepEqual(open, {
+    height: 478,
+    offsetTop: 396,
+    keyboardOpen: true,
+    staleVisual: false,
+  });
+});
+
+test("the focusout settle window keeps the visual keyboard until it expires", () => {
+  const settling = shellViewportLayout({
+    layoutHeight: 874,
+    visualHeight: 478,
+    visualOffsetTop: 396,
+    innerHeight: 478,
+    baselineHeight: 874,
+    coarsePointer: true,
+    editableFocused: false,
+    sinceFocusLostMs: BASELINE_SETTLE_MS - 1,
+  });
+  assert.deepEqual(settling, {
+    height: 478,
+    offsetTop: 396,
+    keyboardOpen: true,
+    staleVisual: false,
+  });
+  const settled = shellViewportLayout({
+    layoutHeight: 874,
+    visualHeight: 478,
+    visualOffsetTop: 396,
+    innerHeight: 478,
+    baselineHeight: 874,
+    coarsePointer: true,
+    editableFocused: false,
+    sinceFocusLostMs: BASELINE_SETTLE_MS,
+  });
+  assert.deepEqual(settled, {
+    height: 874,
+    offsetTop: 0,
+    keyboardOpen: false,
+    staleVisual: true,
+  });
+});
+
+test("Android adjustResize keeps its baseline-driven keyboard state", () => {
+  const open = shellViewportLayout({
+    layoutHeight: 578,
+    visualHeight: 578,
+    visualOffsetTop: 0,
+    innerHeight: 578,
+    baselineHeight: 915,
+    coarsePointer: true,
+    editableFocused: true,
+    sinceFocusLostMs: null,
+  });
+  assert.deepEqual(open, {
+    height: 578,
+    offsetTop: 0,
+    keyboardOpen: true,
+    staleVisual: false,
+  });
+  const closed = shellViewportLayout({
+    layoutHeight: 915,
+    visualHeight: 915,
+    visualOffsetTop: 0,
+    innerHeight: 915,
+    baselineHeight: 915,
+    coarsePointer: true,
+    editableFocused: false,
+    sinceFocusLostMs: null,
+  });
+  assert.deepEqual(closed, {
+    height: 915,
+    offsetTop: 0,
+    keyboardOpen: false,
+    staleVisual: false,
+  });
+});
+
+test("foreground recovery re-applies the layout immediately and after the resync delay", () => {
+  assert.equal(FOREGROUND_RESYNC_MS, 300);
+  assert.match(viewport, /subscribeAppState\(onAppState\)/);
+  assert.match(
+    viewport,
+    /const onAppState = \(state: AppState\) => \{[\s\S]{0,160}if \(state !== "active"\) \{[\s\S]{0,80}return;[\s\S]{0,100}apply\(\);[\s\S]{0,120}foregroundTimer = window\.setTimeout\(apply, FOREGROUND_RESYNC_MS\);/,
+  );
+  assert.match(
+    viewport,
+    /clearTimeout\(foregroundTimer\);[\s\S]{0,120}stopAppState\?\.\(\);/,
+  );
+  assert.match(
+    viewport,
+    /root\.style\.setProperty\("--keel-vv-height", `\$\{layout\.height\}px`\);/,
+  );
+  assert.match(
+    viewport,
+    /root\.classList\.toggle\("keel-keyboard-open", layout\.keyboardOpen\);/,
+  );
+  // The stale branch feeds the layout viewport into the safe-bottom inset
+  // computation so the navigation strip is not double-counted.
+  assert.match(
+    viewport,
+    /writeSafeBottom\(\s*layout\.keyboardOpen,\s*layout\.staleVisual \? 0 : viewport\.offsetTop,\s*layout\.staleVisual \? layout\.height : viewport\.height,\s*\);/,
+  );
+});
+
 test("a zero visual height falls back to the layout viewport", () => {
   assert.equal(
     viewportLayout({ layoutHeight: 700, visualHeight: 0, visualOffsetTop: 0 })
@@ -333,7 +473,7 @@ test("the open keyboard leaves exactly one bottom inset", () => {
 });
 
 test("KeelApp installs the viewport sync", () => {
-  assert.match(keelApp, /useVisualViewportLayout\(\)/);
+  assert.match(keelApp, /useVisualViewportLayout\(platform\)/);
 });
 
 test("the tab bar stays after the panels, so it anchors to the shell bottom", () => {

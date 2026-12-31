@@ -364,8 +364,10 @@ export function KeelApp({
     void delayedDecryptSetting.load();
   }, [delayedDecryptSetting]);
   // The shell is fixed to the visual viewport so the keyboard cannot push the
-  // tab bar off-screen or leave a gap under it.
-  useVisualViewportLayout();
+  // tab bar off-screen or leave a gap under it. Foreground recovery also
+  // re-applies the layout after system sheets/keyboards leave WebKit's visual
+  // viewport stale.
+  useVisualViewportLayout(platform);
 
   // Tapping outside an editor puts the keyboard away on every screen; the iOS
   // shell also removes WebKit's input accessory view.
