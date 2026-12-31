@@ -2897,6 +2897,7 @@ export function SettingsScreen({
               <button
                 className="ghost"
                 type="button"
+                data-native-close
                 aria-label={t.report.close}
                 disabled={expiryBusy}
                 onClick={closeExpiryDialog}
@@ -3022,7 +3023,12 @@ export function SettingsScreen({
           <div className="sheet" ref={linkDialogRef}>
             <div className="sheet-head">
               <h2 id="keel-link-title">{link.label}</h2>
-              <button className="ghost" type="button" onClick={closeLink}>
+              <button
+                className="ghost"
+                type="button"
+                data-native-close
+                onClick={closeLink}
+              >
                 {t.close}
               </button>
             </div>

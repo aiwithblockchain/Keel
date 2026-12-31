@@ -1375,6 +1375,11 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
     }
     gKeelSheetCloseButton.hidden = !closeVisible;
     gKeelSheetCloseHitButton.hidden = !closeVisible;
+    id closeDisabledValue = [sheetClose objectForKey:@"disabled"];
+    BOOL closeDisabled = [closeDisabledValue isKindOfClass:[NSNumber class]] &&
+                         [(NSNumber *)closeDisabledValue boolValue];
+    gKeelSheetCloseButton.enabled = !closeDisabled;
+    gKeelSheetCloseHitButton.enabled = closeVisible && !closeDisabled;
 
     [gKeelChromeOverlay setNeedsLayout];
     [gKeelChromeOverlay layoutIfNeeded];

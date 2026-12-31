@@ -103,6 +103,7 @@ export function AvatarPicker({
           <button
             className="icon-btn"
             type="button"
+            data-native-close
             aria-label={t.close}
             onClick={onClose}
           >

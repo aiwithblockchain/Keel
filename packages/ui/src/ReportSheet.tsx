@@ -218,6 +218,7 @@ export function ReportSheet({
           <button
             className="ghost"
             type="button"
+            data-native-close
             disabled={submitting}
             aria-label={t.report.close}
             onClick={requestClose}

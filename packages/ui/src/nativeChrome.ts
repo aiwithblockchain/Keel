@@ -504,8 +504,16 @@ function handleNativeAction(payload: unknown): void {
     );
     if (
       closeButton !== null &&
-      closeButton.closest("[hidden], [inert]") === null
+      closeButton.closest("[hidden], [inert]") === null &&
+      !(closeButton as HTMLButtonElement).disabled
     ) {
+      // Some sheets arm a pointer-down guard so a touch close does not hand
+      // focus back to the trigger; mirror the native tap as a pointerdown.
+      const pointerDown =
+        typeof PointerEvent === "function"
+          ? new PointerEvent("pointerdown", { bubbles: true })
+          : new Event("pointerdown", { bubbles: true });
+      closeButton.dispatchEvent(pointerDown);
       closeButton.click();
     }
     return;

@@ -4774,6 +4774,7 @@ export function ChatScreen({
                 <button
                   className="ghost"
                   type="button"
+                  data-native-close
                   aria-label={t.report.close}
                   onPointerDown={() => {
                     attachClosePointerRef.current = true;
@@ -5283,6 +5284,7 @@ export function ChatScreen({
               <button
                 className="ghost"
                 type="button"
+                data-native-close
                 aria-label={t.report.close}
                 onClick={closeHeaderMenu}
               >
