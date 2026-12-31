@@ -2038,13 +2038,22 @@ test("account deletion copy is symmetric, complete and has no 7-day reminder", (
   // No deferred 7-day reminder anywhere in the deletion copy.
   assert.doesNotMatch(JSON.stringify(en), /7\s*day/i);
   assert.doesNotMatch(JSON.stringify(zh), /7\s*天/);
-  // Q3 membership copy remains synchronized in both locales.
+  // Q3 membership copy remains synchronized in both locales (v3.4 wording:
+  // Keel accounts are named explicitly and no "cancel then resubscribe" advice).
   const men = MEMBERSHIP_STRINGS.en;
   const mzh = MEMBERSHIP_STRINGS["zh-Hans"];
-  assert.match(men.restoreNone, /original account was deleted/);
-  assert.match(mzh.restoreNone, /原账号已删除/);
-  assert.match(men.errorConflict, /original account was deleted/);
-  assert.match(mzh.errorConflict, /原账号已删除/);
+  assert.match(men.restoreNone, /another Keel account/);
+  assert.match(men.restoreNone, /original Keel account/);
+  assert.match(mzh.restoreNone, /另一个 Keel 账号/);
+  assert.match(mzh.restoreNone, /原 Keel 账号/);
+  assert.match(men.errorConflict, /another Keel account/);
+  assert.match(men.errorConflict, /original Keel account/);
+  assert.match(men.errorConflict, /contact support/);
+  assert.match(mzh.errorConflict, /另一个 Keel 账号/);
+  assert.match(mzh.errorConflict, /原 Keel 账号/);
+  assert.match(mzh.errorConflict, /联系支持/);
+  assert.doesNotMatch(men.restoreNone, /cancel the current subscription/i);
+  assert.doesNotMatch(men.errorConflict, /cancel this subscription in the App Store first/i);
   assert.match(men.addressBindingNote, /deleting your server account/i);
   assert.match(mzh.addressBindingNote, /删除服务端账号/);
 });

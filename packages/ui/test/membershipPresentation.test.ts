@@ -22,6 +22,7 @@ import {
 const read = (path: string) =>
   readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
 const page = read("MembershipPage.tsx");
+const accountPage = read("AccountPage.tsx");
 const paywall = read("MembershipPaywall.tsx");
 const settings = read("SettingsScreen.tsx");
 const provider = read("CoreProvider.tsx");
@@ -59,7 +60,7 @@ test("paywall renders read-only explanation, status and close/navigation actions
   );
   assert.match(
     paywall,
-    /\{free \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
+    /\bfree \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
   );
   assert.match(
     paywall,
@@ -118,10 +119,11 @@ test("paywall auto-closes only when a non-PLUS open becomes PLUS", () => {
 });
 
 test("membership page enforces two-layer state and B6 read-only gating", () => {
-  assert.match(page, /const top = membershipTopState\(store, now\);/);
+  assert.match(page, /const topRaw = membershipTopState\(store, now\);/);
+  assert.match(page, /const pageState: MembershipPageState = canPurchase/);
   assert.match(page, /membershipStoreKitManaged\(status, now, controller\.products\)/);
   // FREE layer only: plans, subscribe, restore text-entry.
-  assert.match(page, /\{top === "FREE" \?/);
+  assert.match(page, /\{top === "FREE" && !neutralHero \?/);
   assert.match(page, /className="membership-restore-link"/);
   assert.match(page, /t\.restoreHint/);
   assert.match(page, /disabled=\{!purchaseReady\}/);
@@ -134,7 +136,7 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
   assert.match(page, /\{top === "PROCESSING" && processing \?/);
   const processingCard = page.slice(
     page.indexOf('top === "PROCESSING" && processing'),
-    page.indexOf('{top === "FREE" ?'),
+    page.indexOf('{top === "FREE" && !neutralHero ?'),
   );
   assert.match(processingCard, /membership-sync-card/);
   assert.doesNotMatch(processingCard, /plan-card|restore-link|subscribe/);
@@ -194,11 +196,23 @@ test("membership page enforces two-layer state and B6 read-only gating", () => {
 
 test("settings root and account block stay in sync with top state and date helper", () => {
   assert.match(settings, /const membershipTop = membershipTopState\(membershipStore, Date\.now\(\)\);/);
-  assert.match(settings, /const membershipProcessing = membershipTop === "PROCESSING";/);
+  assert.match(settings, /const membershipPage = membershipController\.pageState\(Date\.now\(\)\);/);
+  assert.match(
+    settings,
+    /const membershipProcessing =\s*membershipTop === "PROCESSING" \|\| membershipPage === "PROCESSING";/,
+  );
   assert.match(settings, /membershipDisplayChecking/);
-  assert.match(settings, /membershipTop === "CHECKING" \|\| membershipTop === "CHECK_FAILED"/);
+  assert.match(settings, /membershipTop === "CHECKING" \|\|/);
+  assert.match(settings, /membershipTop === "CHECK_FAILED"/);
   assert.match(settings, /membershipAccountPhase/);
-  assert.match(settings, /membershipCanUpgrade=\{\s*membershipCanPurchase && membershipTop === "FREE"\s*\}/);
+  assert.match(
+    settings,
+    /membershipCanUpgrade=\{\s*membershipCanPurchase && membershipPage === "FREE"\s*\}/,
+  );
+  assert.match(
+    settings,
+    /membershipPurchaseAllowed=\{\s*membershipPage === "FREE" \|\| membershipPage === "PLUS"\s*\}/,
+  );
   assert.match(settings, /formatMembershipDate\(membershipSnapshot\.status\.until\)/);
   assert.match(settings, /membershipT\.checkingValue/);
   assert.match(settings, /membershipT\.processingValue/);
@@ -210,8 +224,11 @@ test("settings root and account block stay in sync with top state and date helpe
   assert.match(settings, /membershipT=\{accountMembershipT\}/);
   assert.match(settings, /membershipPhase=\{membershipAccountPhase\}/);
   assert.match(settings, /badgeFree: membershipT\.badgeProcessing/);
-  // Shared page receives store/controller products and canPurchase.
+  // Shared page receives store/controller products, canPurchase, offline and
+  // the support link route.
   assert.match(settings, /<MembershipPage[\s\S]*?products=\{membershipProducts\}/);
+  assert.match(settings, /<MembershipPage[\s\S]*?offline=\{!membershipOnline\}/);
+  assert.match(settings, /<MembershipPage[\s\S]*?onOpenSupport=\{\(\) =>/);
   assert.match(settings, /void membershipController\.loadProducts\(\);/);
 });
 
@@ -274,7 +291,7 @@ test("membership hero branches by top state and reserves brass for PLUS", () => 
   const hero = page.slice(heroStart, heroEnd);
   assert.match(
     hero,
-    /const heroStatus = top === "FREE" \? t\.freeStatus : headerValue;/,
+    /const heroStatus = neutralHero\s*\?\s*null\s*:\s*top === "FREE"\s*\?\s*t\.freeStatus\s*:\s*headerValue;/,
   );
   assert.match(
     hero,
@@ -282,11 +299,11 @@ test("membership hero branches by top state and reserves brass for PLUS", () => 
   );
   assert.match(
     hero,
-    /const heroTitle =\s*top === "PLUS"\s*\?\s*t\.plusTitle\s*:\s*top === "FREE"\s*\?\s*t\.freeTitle\s*:\s*t\.statusTitle;/,
+    /const heroTitle = neutralHero\s*\?\s*t\.statusTitle\s*:\s*top === "PLUS"\s*\?\s*t\.plusTitle\s*:\s*top === "FREE"\s*\?\s*t\.freeTitle\s*:\s*t\.statusTitle;/,
   );
   assert.match(
     hero,
-    /const heroLede =\s*top === "PLUS" \? t\.lede : top === "FREE" \? t\.freeLede : null;/,
+    /const heroLede = neutralHero\s*\?\s*null\s*:\s*top === "PLUS"\s*\?\s*t\.lede\s*:\s*top === "FREE"\s*\?\s*t\.freeLede\s*:\s*null;/,
   );
   // Cross-channel/source never changes the hero: active PLUS stays PLUS,
   // inactive remains FREE; only active PLUS takes the brass card/title.
@@ -312,13 +329,13 @@ test("membership hero branches by top state and reserves brass for PLUS", () => 
 test("upgrade heading renders only in the iOS FREE purchase branch before plans", () => {
   assert.match(
     page,
-    /const showUpgradeHeading = top === "FREE" && iosStore;/,
+    /const showUpgradeHeading = top === "FREE" && iosStore && !neutralHero;/,
   );
   const headingAt = page.indexOf(
     '<h3 className="membership-upgrade-heading">{t.upgradeHeading}</h3>',
   );
-  const addressAt = page.indexOf("{t.addressBindingNote}");
-  const freeAt = page.indexOf('{top === "FREE" ?');
+  const addressAt = page.indexOf("t.addressBindingNote");
+  const freeAt = page.indexOf('{top === "FREE" && !neutralHero ?');
   const plansAt = page.indexOf('className="plan-wrap"');
   assert.ok(headingAt > 0, "upgrade heading is rendered");
   assert.ok(
@@ -436,11 +453,11 @@ test("membership i18n has en/zh parity and high-fidelity copy", () => {
   assert.equal(zh.restoreStagedNotice, "已开始恢复购买，确认将自动重试。");
   assert.equal(
     en.restoreNone,
-    "No purchases to restore. If the original account was deleted, cancel the current subscription in the store and subscribe again.",
+    "No purchases to restore. If this subscription belongs to another Keel account, it can’t be restored to the current account. Manage it in the App Store or sign in with the original Keel account.",
   );
   assert.equal(
     zh.restoreNone,
-    "没有可恢复的购买。若原账号已删除，请在商店取消当前订阅后重新订阅。",
+    "没有可恢复的购买。若此订阅属于另一个 Keel 账号，无法在当前账号恢复；请在 App Store 管理订阅或使用原 Keel 账号登录。",
   );
   assert.equal(en.restoreActive, "Membership active.");
   assert.equal(zh.restoreActive, "会员已生效。");
@@ -484,7 +501,7 @@ test("Android membership page hides App Store/Apple copy and shows Google Play r
   }
   assert.match(page, /const iosStore = platform === "ios";/);
   // FREE purchase/restore/Apple hints live only in the iOSStore branch.
-  const freeStart = page.indexOf('{top === "FREE" ?');
+  const freeStart = page.indexOf('{top === "FREE" && !neutralHero ?');
   const plusStart = page.indexOf('{top === "PLUS" && status ?');
   const freeBranch = page.slice(freeStart, plusStart);
   assert.match(
@@ -620,12 +637,12 @@ test("membership page cold-start ended notice renders for expired/revoked FREE a
   );
   assert.match(
     page,
-    /\{\(top === "FREE" \|\| top === "PLUS"\) && noticeText \? \(\s*<p className="membership-note" role="status">\s*\{noticeText\}\s*<\/p>\s*\) : null\}/,
+    /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) && noticeText \? \(\s*<p className="membership-note" role="status">\s*\{noticeText\}\s*<\/p>\s*\) : null\}/,
   );
 });
 
 test("membership page hides store notices during PROCESSING and keeps FREE expiry notice", () => {
-  const guard = '{(top === "FREE" || top === "PLUS") && noticeText ? (';
+  const guard = '{!neutralHero && (top === "FREE" || top === "PLUS") && noticeText ? (';
   const noticeStart = page.indexOf(guard);
   assert.ok(noticeStart > 0, "noticeText is gated to FREE/PLUS top states");
   const noticeEnd = page.indexOf(") : null}", noticeStart);
@@ -654,7 +671,7 @@ test("membership page hides store notices during PROCESSING and keeps FREE expir
   );
   // PROCESSING renders its sync card and never the notice text.
   const processingStart = page.indexOf('{top === "PROCESSING" && processing ?');
-  const processingEnd = page.indexOf('{top === "FREE" ?', processingStart);
+  const processingEnd = page.indexOf('{top === "FREE" && !neutralHero ?', processingStart);
   assert.ok(processingStart > 0 && processingEnd > processingStart);
   const processingBlock = page.slice(processingStart, processingEnd);
   assert.match(processingBlock, /membership-sync-card/);
@@ -706,13 +723,14 @@ test("P2-1 membership page keeps store notices while ChatScreen drops paywall fl
   // Contracts carry the optional non-sensitive permanent failure signal.
   assert.match(
     i18n,
-    /restoreNone:\s*"No purchases to restore\. If the original account was deleted, cancel the current subscription in the store and subscribe again\."/,
+    /restoreNone:\s*"No purchases to restore\. If this subscription belongs to another Keel account, it can’t be restored to the current account\. Manage it in the App Store or sign in with the original Keel account\."/,
   );
 });
 
 test("membership page shows the address-binding warning in FREE and PLUS in both locales", () => {
   const en = MEMBERSHIP_STRINGS.en;
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  // !canPurchase (Android/desktop/web) keeps the existing generic store copy.
   assert.equal(
     en.addressBindingNote,
     "Subscription benefits are bound to this address. After deleting your server account or changing addresses, the original subscription can’t be restored or used; cancel it in the store before subscribing again.",
@@ -721,17 +739,23 @@ test("membership page shows the address-binding warning in FREE and PLUS in both
     zh.addressBindingNote,
     "订阅权益绑定当前地址；删除服务端账号或更换地址后，原订阅无法恢复或使用；再订阅前请先在商店取消当前订阅。",
   );
+  // canPurchase/iOS gets the App Store ownership wording.
+  assert.match(en.addressBindingNotePurchasable, /Manage it in the App Store/);
+  assert.match(en.addressBindingNotePurchasable, /another Keel account/);
+  assert.match(zh.addressBindingNotePurchasable, /可在 App Store 管理订阅/);
+  assert.match(zh.addressBindingNotePurchasable, /另一个 Keel 账号/);
+  assert.doesNotMatch(en.addressBindingNotePurchasable, /cancel[^.]*subscribe again/i);
   const render =
-    /\{top === "FREE" \|\| top === "PLUS" \? \(\s*<p className="membership-note">\{t\.addressBindingNote\}<\/p>\s*\) : null\}/;
+    /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) \? \(\s*<p className="membership-note">\s*\{canPurchase \? t\.addressBindingNotePurchasable : t\.addressBindingNote\}\s*<\/p>\s*\) : null\}/;
   assert.match(page, render);
-  const noteAt = page.indexOf("{t.addressBindingNote}");
-  const freeAt = page.indexOf('{top === "FREE" ?');
+  const noteAt = page.indexOf("{canPurchase ? t.addressBindingNotePurchasable : t.addressBindingNote}");
+  const freeAt = page.indexOf('{top === "FREE" && !neutralHero ?');
   assert.ok(
     noteAt > 0 && noteAt < freeAt,
     "the warning renders before FREE plan cards, subscribe and restore",
   );
   // The existing store-notice gate stays intact and single-sited.
-  assert.match(page, /\{\(top === "FREE" \|\| top === "PLUS"\) && noticeText \?/);
+  assert.match(page, /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) && noticeText \?/);
   assert.equal(page.split("{noticeText}").length - 1, 1);
 });
 
@@ -740,19 +764,26 @@ test("manual membership conflicts retain the localized 409 copy and error render
   const zh = MEMBERSHIP_STRINGS["zh-Hans"];
   assert.equal(
     en.errorConflict,
-    "This subscription is linked to another account and can’t be moved here. If the original account was deleted, cancel this subscription in the App Store first, then subscribe again. Otherwise, sign in with the original account or restore purchases.",
+    "This subscription is linked to another Keel account or can’t be linked to the current account. Manage it in the App Store, sign in with the original Keel account, or contact support.",
   );
   assert.equal(
     zh.errorConflict,
-    "该订阅已绑定另一个账号，无法迁移到当前账号。若原账号已删除，请先在 App Store 取消当前订阅，再重新订阅；否则请用原账号登录或恢复购买。",
+    "该订阅已绑定另一个 Keel 账号，或无法关联到当前账号。可在 App Store 管理订阅、使用原 Keel 账号登录，或联系支持。",
   );
   assert.equal(membershipErrorStrings("MEMBERSHIP_CONFLICT", "en"), en.errorConflict);
   assert.equal(
     membershipErrorStrings("MEMBERSHIP_CONFLICT", "zh-Hans"),
     zh.errorConflict,
   );
+  // Legacy error banner stays for non-blocked errors; blocked pages hide it and
+  // never render the old 409 banner.
+  assert.match(
+    page,
+    /\{!neutralHero && errorText \? \(\s*<div className="membership-notice" role="alert">/,
+  );
   assert.match(page, /store\.error[\s\S]*?membershipErrorStrings\(store\.error\.code, t\.locale\)/);
-  assert.match(page, /\{errorText \? \(\s*<div className="membership-notice" role="alert">/);
+  assert.doesNotMatch(en.errorConflict, /cancel this subscription in the App Store first/i);
+  assert.doesNotMatch(zh.errorConflict, /先.*取消.*再重新订阅/);
 });
 
 test("cross-channel PLUS is read-only and uses source-aware channel notes", () => {
@@ -843,10 +874,694 @@ test("cross-channel PLUS is read-only and uses source-aware channel notes", () =
   assert.match(footerExpr, /crossChannelReadOnly\s*\?\s*""/);
   // FREE keeps the existing Android note and purchase/unavailable behavior.
   const freeBranch = page.slice(
-    page.indexOf('{top === "FREE" ?'),
+    page.indexOf('{top === "FREE" && !neutralHero ?'),
     page.indexOf('{top === "PLUS" && status ?'),
   );
   assert.match(freeBranch, /platformNote/);
   assert.match(freeBranch, /t\.purchaseUnavailable/);
   assert.match(page, /const platformNote =\s*platform === "android"\s*\? t\.androidNote/);
+});
+
+test("v3.4 page derives probe-aware state and neutral hero for blocked/unbound/failed", () => {
+  assert.match(
+    page,
+    /const pageState: MembershipPageState = canPurchase\s*\?\s*controller\.pageState\(now\)\s*:\s*topRaw;/,
+  );
+  assert.match(page, /const blocked = canPurchase && pageState === "BLOCKED";/);
+  assert.match(
+    page,
+    /const blockedUnbound = canPurchase && pageState === "BLOCKED_UNBOUND";/,
+  );
+  assert.match(
+    page,
+    /const probeFailedView = canPurchase && pageState === "PROBE_FAILED";/,
+  );
+  assert.match(
+    page,
+    /const neutralHero = blocked \|\| blockedUnbound \|\| probeFailedView;/,
+  );
+  assert.match(
+    page,
+    /const top: MembershipTopState =\s*canPurchase && topRaw === "FREE" && pageState === "CHECKING"\s*\?\s*"CHECKING"\s*:\s*canPurchase && topRaw === "FREE" && pageState === "PROCESSING"\s*\?\s*"PROCESSING"\s*:\s*topRaw;/,
+  );
+  assert.match(
+    page,
+    /const probeChecking =\s*canPurchase && topRaw === "FREE" && top === "CHECKING";/,
+  );
+  assert.match(
+    page,
+    /const showUpgradeHeading = top === "FREE" && iosStore && !neutralHero;/,
+  );
+  assert.match(
+    page,
+    /const checkingLabel = probeChecking \? t\.checkingEntitlement : t\.checkingStatus;/,
+  );
+  // Neutral hero: FREE badge, no status pill/lede, title is "Membership status".
+  const heroStart = page.indexOf("const heroStatus =");
+  const heroEnd = page.indexOf("const platformNote =", heroStart);
+  const hero = page.slice(heroStart, heroEnd);
+  assert.match(hero, /const heroStatus = neutralHero\s*\?\s*null\s*:/);
+  assert.match(hero, /const heroTitle = neutralHero\s*\?\s*t\.statusTitle\s*:/);
+  assert.match(hero, /const heroLede = neutralHero\s*\?\s*null\s*:/);
+  assert.match(page, /const badgeClass = neutralHero\s*\?\s*""\s*:/);
+  assert.match(page, /const badgeText = neutralHero\s*\?\s*t\.badgeFree\s*:/);
+  // The hero title and the conflict card title come from distinct sources.
+  assert.match(
+    page,
+    /const conflictTitle = blocked\s*\?\s*conflictKind === "active_other"\s*\?\s*t\.conflictActiveTitle\s*:\s*conflictKind === "expired_other"\s*\?\s*t\.conflictExpiredTitle\s*:\s*conflictKind === "unknown"\s*\?\s*t\.conflictUnknownTitle\s*:\s*t\.conflictNeutralTitle\s*:\s*blockedUnbound\s*\?\s*store\.unboundState === "active"\s*\?\s*t\.unboundActiveTitle\s*:\s*t\.unboundUnknownTitle\s*:\s*"";/,
+  );
+  assert.match(
+    page,
+    /const conflictUnconfirmedPurchase = ownership\?\.detectedVia === "purchase";/,
+  );
+  assert.match(
+    page,
+    /const conflictBody = blocked\s*\?\s*conflictKind === "active_other"\s*\?\s*t\.conflictActiveBody\s*:\s*conflictKind === "expired_other"\s*\?\s*t\.conflictExpiredBody\s*:\s*conflictKind === "unknown"\s*\?\s*t\.conflictUnknownBody\s*:\s*conflictUnconfirmedPurchase\s*\?\s*t\.conflictPurchaseBodyUnconfirmed\s*:\s*t\.conflictUnconfirmedBody\s*:\s*blockedUnbound\s*\?\s*store\.unboundState === "active"\s*\?\s*t\.unboundActiveBody\s*:\s*t\.unboundUnknownBody\s*:\s*"";/,
+  );
+  // Before ownership-check confirms bound_other the card body never asserts
+  // another Keel account: purchase uses the #22 neutral body, other sources
+  // use the dedicated neutral body.
+  assert.match(
+    page,
+    /conflictKind === null[\s\S]*?|conflictUnconfirmedPurchase/,
+  );
+  assert.doesNotMatch(
+    page,
+    /conflictKind === null\s*\?\s*t\.conflictUnknownBody/,
+  );
+  assert.match(
+    page,
+    /const conflictPrimaryRecheck = blocked && conflictKind === "expired_other";/,
+  );
+});
+
+test("v3.4 blocked and unbound cards render neutral structure, actions, support and hide purchase surfaces", () => {
+  const cardStart = page.indexOf("{blocked || blockedUnbound ? (");
+  const cardEnd = page.indexOf("{probeFailedView ? (");
+  assert.ok(cardStart > 0 && cardEnd > cardStart, "conflict card slice exists");
+  const card = page.slice(cardStart, cardEnd);
+  assert.match(card, /className="membership-conflict-card"/);
+  assert.match(card, /role="status"/);
+  assert.match(card, /aria-labelledby="membership-conflict-title"/);
+  assert.match(card, /tabIndex=\{-1\}/);
+  assert.match(
+    card,
+    /<h3\s*id="membership-conflict-title"\s*className="membership-conflict-title"\s*ref=\{conflictTitleRef\}\s*tabIndex=\{-1\}\s*>\s*\{conflictTitle\}\s*<\/h3>/,
+  );
+  assert.match(card, /<p className="membership-conflict-body">\{conflictBody\}<\/p>/);
+  assert.match(card, /className="membership-note membership-conflict-recent">\s*\{t\.conflictRecentPurchaseNote\}/);
+  assert.match(
+    card,
+    /\{offline \? \(\s*<p className="membership-note" role="status">\s*\{t\.offlineNote\}\s*<\/p>\s*\) : null\}/,
+  );
+  assert.match(
+    card,
+    /\{conflictRecheckFailed \? \(\s*<p className="membership-note" role="status">\s*\{t\.probeFailedBody\}\s*<\/p>\s*\) : null\}/,
+  );
+  // expired_other leads with Check again; other kinds lead with Manage.
+  const branchStart = card.indexOf("{conflictPrimaryRecheck ? (");
+  const branchSplit = card.indexOf(") : (", branchStart);
+  assert.ok(branchStart > 0 && branchSplit > branchStart, "action branches exist");
+  const recheckBranch = card.slice(branchStart, branchSplit);
+  assert.match(recheckBranch, /className="primary"[\s\S]*?disabled=\{conflictActionsDisabled\}[\s\S]*?aria-busy=\{rechecking\}[\s\S]*?onClick=\{\(\) => void runRecheck\(\)\}[\s\S]*?\{rechecking \? t\.conflictRechecking : t\.conflictRecheck\}/);
+  assert.match(recheckBranch, /className="secondary"[\s\S]*?disabled=\{rechecking\}[\s\S]*?onClick=\{\(\) => void controller\.openManagement\(\)\}[\s\S]*?\{t\.conflictManageStore\}/);
+  const manageBranch = card.slice(
+    branchSplit,
+    card.indexOf("</div>", branchSplit),
+  );
+  assert.match(manageBranch, /className="primary"[\s\S]*?disabled=\{rechecking\}[\s\S]*?onClick=\{\(\) => void controller\.openManagement\(\)\}[\s\S]*?\{t\.conflictManageStore\}/);
+  assert.match(manageBranch, /className="secondary"[\s\S]*?disabled=\{conflictActionsDisabled\}[\s\S]*?aria-busy=\{rechecking\}[\s\S]*?onClick=\{\(\) => void runRecheck\(\)\}[\s\S]*?\{rechecking \? t\.conflictRechecking : t\.conflictRecheck\}/);
+  // Login hint + support guide are shown only for blocked (bound_other), never
+  // for the non-conflict unbound cards.
+  assert.match(
+    card,
+    /\{blocked \? \(\s*<>\s*<p className="membership-note">\{t\.conflictLoginHint\}<\/p>\s*<p className="membership-note">\{t\.conflictSupportGuide\}<\/p>\s*<\/>\s*\) : null\}/,
+  );
+  assert.equal(card.match(/conflictLoginHint/g)?.length, 1);
+  assert.equal(card.match(/conflictSupportGuide/g)?.length, 1);
+  // Management failures render inside the card without touching conflict state.
+  assert.match(
+    card,
+    /\{store\.error\?\.scope === "management" \? \(\s*<p className="membership-note" role="status">\s*\{membershipErrorStrings\(store\.error\.code, t\.locale\)\}\s*<\/p>\s*\) : null\}/,
+  );
+  assert.match(
+    card,
+    /\{onOpenSupport \? \(\s*<button\s*className="membership-link membership-conflict-support"\s*type="button"\s*onClick=\{onOpenSupport\}\s*>\s*\{t\.conflictSupport\}\s*<\/button>\s*\) : null\}/,
+  );
+  // Blocked/unbound cards never render plans, prices, subscribe or restore.
+  assert.doesNotMatch(
+    card,
+    /controller\.purchase|controller\.restore|planCards|plan-card|subscribeWithPrice|t\.subscribe\b|priceAnnual|priceQuarterly|membership-restore-link/,
+  );
+  // All other purchase surfaces are gated off for the neutral hero.
+  assert.match(page, /\{!neutralHero && bannerText \? \(/);
+  assert.match(page, /\{!neutralHero && errorText \? \(/);
+  assert.match(page, /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) && noticeText \? \(/);
+  assert.match(page, /\{!neutralHero && \(top === "FREE" \|\| top === "PLUS"\) \? \(\s*<p className="membership-note">\s*\{canPurchase \? t\.addressBindingNotePurchasable : t\.addressBindingNote\}\s*<\/p>\s*\) : null\}/);
+  assert.match(page, /\{showUpgradeHeading \? \(/);
+  assert.match(page, /\{top === "FREE" && !neutralHero \? \(/);
+  assert.match(page, /const footerNote = neutralHero\s*\?\s*""\s*:/);
+  assert.match(page, /const showFooter = top === "FREE" \|\| top === "PLUS" \|\| top === "PROCESSING";/);
+  assert.equal(page.match(/t\.freeStatus/g)?.length, 1);
+  assert.equal(page.match(/t\.freeLede/g)?.length, 1);
+  assert.equal(page.match(/t\.autoRenewNote/g)?.length, 1);
+  // PLUS is never hidden by probe states.
+  assert.match(page, /\{top === "PLUS" && status \? \(/);
+});
+
+test("v3.4 probe failed and probe checking render retry/checking states without conflict or purchase copy", () => {
+  const failedStart = page.indexOf("{probeFailedView ? (");
+  const failedEnd = page.indexOf('{top === "PROCESSING" && processing ? (');
+  assert.ok(failedStart > 0 && failedEnd > failedStart, "probe failed card slice exists");
+  const failedCard = page.slice(failedStart, failedEnd);
+  assert.match(failedCard, /className="membership-conflict-card"/);
+  assert.match(failedCard, /role="status"/);
+  assert.match(failedCard, /aria-labelledby="membership-probe-failed-title"/);
+  assert.match(
+    failedCard,
+    /<h3\s*id="membership-probe-failed-title"\s*className="membership-conflict-title"\s*ref=\{conflictTitleRef\}\s*tabIndex=\{-1\}\s*>\s*\{t\.probeFailedTitle\}\s*<\/h3>/,
+  );
+  assert.match(failedCard, /<p className="membership-conflict-body">\{t\.probeFailedBody\}<\/p>/);
+  assert.match(
+    failedCard,
+    /\{offline \? \(\s*<p className="membership-note" role="status">\s*\{t\.offlineNote\}\s*<\/p>\s*\) : null\}/,
+  );
+  assert.match(
+    failedCard,
+    /<button\s*className="primary"\s*type="button"\s*disabled=\{rechecking \|\| probeBackoffMs > 0\}\s*aria-busy=\{rechecking\}\s*onClick=\{\(\) => void runRecheck\(\)\}\s*>\s*\{rechecking \? t\.conflictRechecking : t\.probeFailedRetry\}\s*<\/button>/,
+  );
+  assert.match(
+    failedCard,
+    /<button\s*className="secondary"\s*type="button"\s*disabled=\{rechecking\}\s*onClick=\{\(\) => void controller\.openManagement\(\)\}\s*>\s*\{t\.conflictManageStore\}\s*<\/button>/,
+  );
+  assert.match(
+    failedCard,
+    /\{store\.error\?\.scope === "management" \? \(\s*<p className="membership-note" role="status">\s*\{membershipErrorStrings\(store\.error\.code, t\.locale\)\}\s*<\/p>\s*\) : null\}/,
+  );
+  assert.match(
+    failedCard,
+    /\{onOpenSupport \? \(\s*<button\s*className="membership-link membership-conflict-support"\s*type="button"\s*onClick=\{onOpenSupport\}\s*>\s*\{t\.conflictSupport\}\s*<\/button>\s*\) : null\}/,
+  );
+  assert.doesNotMatch(
+    failedCard,
+    /conflictNeutralTitle|conflictActiveTitle|conflictExpiredTitle|conflictUnknownTitle|unboundActiveTitle|unboundUnknownTitle|conflictPurchaseTitle|conflictPurchaseBody|conflictRecentPurchaseNote|conflictLoginHint|controller\.purchase|controller\.restore|planCards|plan-card|subscribeWithPrice|t\.subscribe\b|membership-restore-link/,
+  );
+  // Backoff derives from the failed probe's Retry-After window.
+  assert.match(
+    page,
+    /const probeBackoffMs =\s*probe\.status === "failed" &&\s*probe\.failedAt !== undefined &&\s*probe\.retryAfterMs !== undefined\s*\?\s*Math\.max\(0, probe\.failedAt \+ probe\.retryAfterMs - now\)\s*:\s*0;/,
+  );
+  // Probe-checking uses the entitlement-specific checking copy in the hero.
+  assert.match(
+    page,
+    /\{checkingLabel\}\s*<\/p>\s*\)\s*\) : null\}\s*<\/div>\s*\{!neutralHero && errorText \?/,
+  );
+  assert.equal(page.match(/\{checkingLabel\}/g)?.length, 2);
+});
+
+test("v3.4 recheck disables with aria-busy, restores focus and #22 uses a sticky top role=alert", () => {
+  const recheckStart = page.indexOf("const runRecheck = useCallback");
+  const recheckEnd = page.indexOf("// After the blocked-card recheck settles", recheckStart);
+  assert.ok(recheckStart > 0 && recheckEnd > recheckStart, "runRecheck slice exists");
+  const runRecheck = page.slice(recheckStart, recheckEnd);
+  assert.match(runRecheck, /if \(rechecking\) \{\s*return;\s*\}/);
+  assert.match(runRecheck, /setRechecking\(true\);/);
+  assert.match(runRecheck, /await controller\.recheckEntitlement\(\);/);
+  assert.doesNotMatch(
+    runRecheck,
+    /runEntitlementProbe\(\{ sync: false, reason: "recheck" \}\)/,
+  );
+  assert.match(
+    runRecheck,
+    /finally \{\s*if \(mountedRef\.current\) \{\s*setRechecking\(false\);\s*\}\s*\}/,
+  );
+  assert.match(
+    page,
+    /useEffect\(\(\) => \{\s*if \(wasRecheckingRef\.current && !rechecking && mountedRef\.current\) \{\s*conflictTitleRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}\s*wasRecheckingRef\.current = rechecking;\s*\}, \[rechecking\]\);/,
+  );
+  assert.match(page, /const conflictActionsDisabled = rechecking \|\| offline;/);
+  // #22 strong prompt: role=alert at the very top, permanent, no retry button,
+  // neutral copy until ownership-check confirms bound_other.
+  const alertStart = page.indexOf("{conflictAlert ? (");
+  const heroStart = page.indexOf("<div className={`membership-card");
+  assert.ok(alertStart > 0 && heroStart > alertStart, "alert renders above hero card");
+  const alert = page.slice(alertStart, heroStart);
+  assert.match(alert, /className="membership-conflict-alert" role="alert"/);
+  assert.match(alert, /\{t\.conflictPurchaseTitle\}/);
+  assert.match(alert, /conflictAlertBody/);
+  assert.doesNotMatch(alert, /button|onClick|onClose|dismiss|purchase|restore|subscribe/);
+  assert.match(
+    page,
+    /const conflictAlert =\s*blocked &&\s*\(store\.purchaseConflict !== null \|\|\s*\(conflictConfirmed &&\s*\(conflictHintKind === "purchase" \|\| conflictHintKind === "switch"\)\)\);/,
+  );
+  const alertConfirmed = page.slice(
+    page.indexOf("const conflictAlertConfirmed ="),
+    page.indexOf("const conflictAlertBody ="),
+  );
+  assert.match(alertConfirmed, /conflictConfirmed &&/);
+  assert.match(alertConfirmed, /store\.purchaseConflict\?\.confirmed === true/);
+  assert.match(alertConfirmed, /conflictHintKind === "purchase"/);
+  assert.match(alertConfirmed, /conflictHintKind === "switch"/);
+  assert.match(alertConfirmed, /\);/);
+  assert.match(
+    page,
+    /const conflictAlertBody = conflictAlertConfirmed\s*\?\s*t\.conflictPurchaseBody\s*:\s*t\.conflictPurchaseBodyUnconfirmed;/,
+  );
+});
+
+test("v3.4 TTL-stale probe re-arms read-only from the page tick, iOS-purchasable only", () => {
+  assert.match(
+    page,
+    /if \(canPurchase && platform === "ios"\) \{\s*\/\/ A TTL-stale probe leaves the page in CHECKING;[\s\S]*?controller\.ensureProbeCurrent\("ttl"\);\s*\}/,
+  );
+  const tickStart = page.indexOf("const timer = setInterval(() => {");
+  const tickEnd = page.indexOf("}, 30_000);", tickStart);
+  assert.ok(tickStart > 0 && tickEnd > tickStart, "tick slice exists");
+  const tick = page.slice(tickStart, tickEnd);
+  assert.match(tick, /store\.expireIfDue\(next\);/);
+  assert.match(
+    tick,
+    /if \(canPurchase && platform === "ios"\) \{[\s\S]*?controller\.ensureProbeCurrent\("ttl"\);/,
+  );
+  assert.doesNotMatch(tick, /sync: true|subscriptionAudit|ownershipCheck/);
+});
+
+test("v3.4 paywall gates blocked/unbound/failed/checking and preserves non-purchasable fallback", () => {
+  assert.match(paywall, /const canPurchase = controller\.canPurchase\(\);/);
+  assert.match(
+    paywall,
+    /const pageState = canPurchase \? controller\.pageState\(now\) : top;/,
+  );
+  assert.match(paywall, /const blocked = canPurchase && pageState === "BLOCKED";/);
+  assert.match(
+    paywall,
+    /const unbound = canPurchase && pageState === "BLOCKED_UNBOUND";/,
+  );
+  assert.match(
+    paywall,
+    /const probeFailed = canPurchase && pageState === "PROBE_FAILED";/,
+  );
+  assert.match(
+    paywall,
+    /const probeChecking =\s*canPurchase && pageState === "CHECKING" && top === "FREE";/,
+  );
+  assert.match(
+    paywall,
+    /const probeGate = blocked \|\| unbound \|\| probeFailed \|\| probeChecking;/,
+  );
+  const noticeStart = paywall.indexOf("{probeChecking ? (");
+  const actionsStart = paywall.indexOf('<div className="dialog-actions">');
+  assert.ok(noticeStart > 0 && actionsStart > noticeStart, "paywall notice slice exists");
+  const notice = paywall.slice(noticeStart, actionsStart);
+  assert.match(notice, /\{probeChecking \? \([\s\S]*?\{t\.checkingEntitlement\}[\s\S]*?\) : probeFailed \? \(/);
+  assert.match(
+    notice,
+    /\) : probeFailed \? \([\s\S]*?<strong>\{t\.probeFailedTitle\}<\/strong>[\s\S]*?\{t\.probeFailedBody\}[\s\S]*?\) : blocked \|\| unbound \? \(/,
+  );
+  assert.match(
+    notice,
+    /\) : blocked \|\| unbound \? \([\s\S]*?<strong>\{conflictTitle\}<\/strong>[\s\S]*?\{t\.conflictRecentPurchaseNote\}[\s\S]*?\) : checking \? \(/,
+  );
+  assert.doesNotMatch(
+    notice,
+    /plan-card|planCards|subscribe|price|controller\.purchase|controller\.restore|paywallViewPlans/,
+  );
+  const actions = paywall.slice(actionsStart);
+  assert.match(
+    actions,
+    /\{probeGate \? \(\s*<>\s*\{onOpenMembership \? \(\s*<button\s*className="primary"\s*type="button"\s*onClick=\{handleOpenMembership\}\s*>\s*\{t\.paywallViewStatus\}\s*<\/button>\s*\) : null\}\s*<button\s*className="secondary"[\s\S]*?\{t\.paywallNotNow\}[\s\S]*?\) : free \? \(/,
+  );
+  const probeGateActions = actions.slice(
+    actions.indexOf("{probeGate ? ("),
+    actions.indexOf(") : free ? ("),
+  );
+  assert.doesNotMatch(
+    probeGateActions,
+    /paywallViewPlans|t\.subscribe|price|controller\.purchase|controller\.restore|plan-card/,
+  );
+  // The legacy generic CHECKING and FREE branches still exist behind the gate.
+  assert.match(actions, /\) : free \? \(/);
+  assert.match(actions, /\) : checking \? \(/);
+});
+
+test("v3.4 settings/account/chat consumers gate on derived membership state and pass offline", () => {
+  const canPurchaseAt = settings.indexOf(
+    "const membershipCanPurchase = canPurchaseMembership(platform, core);",
+  );
+  const pageStateAt = settings.indexOf(
+    "const membershipPage = membershipController.pageState(Date.now());",
+  );
+  assert.ok(
+    canPurchaseAt > 0 && pageStateAt > canPurchaseAt,
+    "canPurchase is derived before the page state",
+  );
+  assert.match(
+    settings,
+    /const membershipProcessing =\s*membershipTop === "PROCESSING" \|\| membershipPage === "PROCESSING";/,
+  );
+  assert.match(
+    settings,
+    /\(membershipCanPurchase && membershipPage === "CHECKING"\)/,
+  );
+  assert.match(
+    settings,
+    /membershipCanUpgrade=\{\s*membershipCanPurchase && membershipPage === "FREE"\s*\}/,
+  );
+  assert.match(
+    settings,
+    /membershipPurchaseAllowed=\{\s*membershipPage === "FREE" \|\| membershipPage === "PLUS"\s*\}/,
+  );
+  assert.match(
+    settings,
+    /readOnline\(typeof navigator === "undefined" \? null : navigator\)/,
+  );
+  assert.match(settings, /window\.addEventListener\("online", update\);/);
+  assert.match(settings, /window\.addEventListener\("offline", update\);/);
+  assert.match(settings, /window\.removeEventListener\("online", update\);/);
+  assert.match(settings, /window\.removeEventListener\("offline", update\);/);
+  assert.match(settings, /offline=\{!membershipOnline\}/);
+  assert.match(
+    settings,
+    /onOpenSupport=\{\(\) =>\s*openLink\(SUPPORT_CONTACTS\.supportUrl, t\.settings\.rows\.support\)\s*\}/,
+  );
+  // AccountPage CTA requires both the upgrade capability and purchasable state.
+  assert.match(accountPage, /membershipPurchaseAllowed = true,/);
+  assert.match(
+    accountPage,
+    /\) : membershipPhase === "expired" &&\s*membershipCanUpgrade &&\s*membershipPurchaseAllowed \? \(/,
+  );
+  assert.equal(accountPage.match(/membershipPurchaseAllowed/g)?.length, 3);
+  // ChatScreen keeps routing through MembershipPaywall only.
+  assert.match(chat, /<MembershipPaywall/);
+  assert.doesNotMatch(
+    chat,
+    /membershipPageState|BLOCKED_UNBOUND|PROBE_FAILED|conflictNeutralTitle|ownershipConflict|purchaseConflict|entitlementProbe/,
+  );
+});
+
+test("v3.4 Android canPurchase=false keeps legacy copy and page branches", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(
+    en.androidNote,
+    "Membership is managed in Google Play. This device shows the current status only.",
+  );
+  assert.equal(zh.androidNote, "会员由 Google Play 管理；本设备仅显示当前状态。");
+  assert.equal(
+    en.membershipEnded,
+    "Your membership has ended. You can subscribe again.",
+  );
+  assert.equal(zh.membershipEnded, "会员已到期，可重新订阅。");
+  assert.equal(
+    en.desktopNote,
+    "Membership is managed in the iOS or Android app. This device shows the current status only.",
+  );
+  assert.match(
+    page,
+    /const platformNote =\s*platform === "android"\s*\? t\.androidNote\s*:\s*platform !== "ios"\s*\?\s*t\.desktopNote\s*:\s*"";/,
+  );
+  const freeBranch = page.slice(
+    page.indexOf('{top === "FREE" && !neutralHero ?'),
+    page.indexOf('{top === "PLUS" && status ?'),
+  );
+  assert.match(
+    freeBranch,
+    /mobileStore \? \(\s*iosStore \? \(\s*<>/,
+  );
+  assert.match(
+    freeBranch,
+    /\) : \(\s*<p className="membership-note">\{platformNote\}<\/p>\s*\)\s*\) : \(\s*<p className="membership-note">\{t\.desktopNote\}<\/p>\s*\)/,
+    "Android FREE branch renders only the Google Play platform note",
+  );
+  // Page state never enters blocked/probe states when !canPurchase.
+  assert.match(
+    page,
+    /const pageState: MembershipPageState = canPurchase\s*\?\s*controller\.pageState\(now\)\s*:\s*topRaw;/,
+  );
+  assert.match(
+    page,
+    /const blocked = canPurchase && pageState === "BLOCKED";/,
+  );
+  // Legacy addressBindingNote and membershipEnded stay for !canPurchase.
+  assert.match(
+    page,
+    /\{canPurchase \? t\.addressBindingNotePurchasable : t\.addressBindingNote\}/,
+  );
+  assert.match(
+    page,
+    /store\.notice === "membershipEnded"\s*\?\s*canPurchase\s*\?\s*fullUntil\s*\?\s*t\.expiredOwnNote\(fullUntil\)\s*:\s*t\.unboundEndedNote\s*:\s*t\.membershipEnded/,
+  );
+  // #8a neutral ended note is gated to canPurchase FREE.
+  assert.match(
+    page,
+    /canPurchase &&\s*top === "FREE" &&\s*\(store\.unboundEnded \|\| store\.localExpiredOwn\)\s*\?\s*t\.unboundEndedNote/,
+  );
+  // Paywall's probe gate is canPurchase-gated too (falls back to top state).
+  assert.match(
+    paywall,
+    /const pageState = canPurchase \? controller\.pageState\(now\) : top;/,
+  );
+  // Page entry only refreshes/loads products; probe/audit/ownership belong to
+  // the controller and are platform-gated there.
+  assert.doesNotMatch(page, /subscriptionAudit|ownershipCheck|sync: true/);
+});
+
+test("v3.4 conflict copy, curly apostrophes and locale parity", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.equal(en.conflictNeutralTitle, "Membership not active");
+  assert.equal(zh.conflictNeutralTitle, "会员未生效");
+  assert.equal(en.conflictActiveTitle, "Subscription active on another Keel account");
+  assert.equal(zh.conflictActiveTitle, "订阅正在另一个 Keel 账号生效");
+  assert.equal(
+    en.conflictActiveBody,
+    "This Apple ID’s subscription is active on another Keel account. You can’t use, restore, or buy it with the current Keel account. Cancelling the subscription won’t move it here. Manage it in the App Store, or sign in with the original Keel account.",
+  );
+  assert.equal(
+    zh.conflictActiveBody,
+    "当前 Apple 账户（Apple ID）的订阅正在另一个 Keel 账号上生效，当前 Keel 账号无法使用、恢复或购买它。取消订阅不会把会员转移过来。可前往 App Store 管理订阅，或使用原 Keel 账号登录。",
+  );
+  assert.equal(en.conflictExpiredTitle, "Subscription linked to another Keel account");
+  assert.equal(zh.conflictExpiredTitle, "订阅绑定在另一个 Keel 账号");
+  assert.equal(
+    en.conflictExpiredBody,
+    "This Apple ID’s previous subscription has expired and is still linked to another Keel account. Subscribing again would keep the same subscription record and won’t activate on the current Keel account. Don’t subscribe again here. Sign in with the original Keel account; if the original account was deleted, is being deleted, or you can’t access it, check again or contact support.",
+  );
+  assert.equal(
+    zh.conflictExpiredBody,
+    "当前 Apple 账户（Apple ID）的历史订阅已过期，并仍绑定在另一个 Keel 账号。再次订阅会沿用同一订阅记录，无法在当前 Keel 账号生效。请不要在此账号重复订阅。请使用原 Keel 账号登录；如原账号已删除、正在删除或无法登录，请重新检查或联系支持。",
+  );
+  assert.equal(en.conflictUnknownTitle, "Subscription linked to another Keel account");
+  assert.equal(zh.conflictUnknownTitle, "订阅绑定在另一个 Keel 账号");
+  assert.equal(
+    en.conflictUnknownBody,
+    "This Apple ID’s subscription record is linked to another Keel account or can’t be linked to the current Keel account, so the current Keel account can’t buy or restore it. Sign in with the original Keel account, or contact support.",
+  );
+  assert.equal(
+    zh.conflictUnknownBody,
+    "当前 Apple 账户（Apple ID）的订阅记录已绑定另一个 Keel 账号，或无法关联到当前 Keel 账号，当前 Keel 账号无法购买或恢复此订阅。请使用原 Keel 账号登录，或联系支持。",
+  );
+  assert.equal(
+    en.conflictUnconfirmedBody,
+    "We can’t confirm which Keel account this subscription belongs to right now. Don’t subscribe again here. Check again, or contact support.",
+  );
+  assert.equal(
+    zh.conflictUnconfirmedBody,
+    "暂时无法确认此订阅在当前 Keel 账号的归属，请不要重复订阅。请重新检查，或联系支持。",
+  );
+  // The neutral unconfirmed card body never asserts another Keel account.
+  for (const neutral of [en.conflictUnconfirmedBody, zh.conflictUnconfirmedBody]) {
+    assert.doesNotMatch(neutral, /another Keel account|另一个 Keel 账号/);
+  }
+  assert.equal(en.unboundActiveTitle, "Subscription still active in the App Store");
+  assert.equal(zh.unboundActiveTitle, "订阅仍在 App Store 生效");
+  assert.equal(
+    en.unboundActiveBody,
+    "This Apple ID still has a Keel subscription that’s active in the App Store, but it can’t be used or restored with the current Keel account. Manage or cancel it in the App Store. You can subscribe again after it ends.",
+  );
+  assert.equal(
+    zh.unboundActiveBody,
+    "此 Apple 账户（Apple ID）仍有一项 Keel 订阅在 App Store 生效，但无法在当前 Keel 账号使用或恢复。请在 App Store 中管理或取消该订阅；订阅结束后可重新订阅。",
+  );
+  assert.equal(en.unboundUnknownTitle, "Subscription record in the App Store");
+  assert.equal(zh.unboundUnknownTitle, "App Store 中的订阅记录");
+  assert.equal(
+    en.unboundUnknownBody,
+    "This Apple ID still has a Keel subscription record in the App Store, but it can’t be used or restored with the current Keel account. Manage or cancel it in the App Store before subscribing again.",
+  );
+  assert.equal(
+    zh.unboundUnknownBody,
+    "此 Apple 账户（Apple ID）在 App Store 仍有 Keel 订阅记录，但无法在当前 Keel 账号使用或恢复。请在 App Store 中管理或取消该订阅后再重新订阅。",
+  );
+  assert.equal(en.unboundEndedNote, "Your previous subscription has ended. You can subscribe again.");
+  assert.equal(zh.unboundEndedNote, "此前的订阅已结束，可重新订阅。");
+  assert.equal(
+    en.conflictRecentPurchaseNote,
+    "If you recently completed a purchase in the App Store and membership isn’t active, manage the subscription in the App Store or contact support.",
+  );
+  assert.equal(
+    zh.conflictRecentPurchaseNote,
+    "如果你最近在 App Store 完成了购买但会员未生效，请在 App Store 管理订阅或联系支持。",
+  );
+  assert.equal(
+    en.conflictPurchaseTitle,
+    "The App Store completed this transaction — membership not active",
+  );
+  assert.equal(zh.conflictPurchaseTitle, "App Store 已完成此次交易，但会员未生效");
+  assert.equal(
+    en.conflictPurchaseBodyUnconfirmed,
+    "The App Store completed this transaction, but this subscription belongs to another Keel account or can’t be linked to the current Keel account, and it isn’t active on the current Keel account. Don’t purchase again. Manage the subscription in the App Store, or contact support if you need help.",
+  );
+  assert.equal(
+    zh.conflictPurchaseBodyUnconfirmed,
+    "App Store 已完成此次交易，但该订阅属于另一个 Keel 账号，或无法关联到当前 Keel 账号，未在当前账号生效。请勿重复购买。可前往 App Store 管理订阅；如需协助，请联系支持。",
+  );
+  assert.equal(
+    en.conflictPurchaseBody,
+    "The App Store completed this transaction, but this subscription belongs to another Keel account and isn’t active on the current Keel account. Don’t purchase again. Manage the subscription in the App Store, or contact support if you need help.",
+  );
+  assert.equal(
+    zh.conflictPurchaseBody,
+    "App Store 已完成此次交易，但该订阅属于另一个 Keel 账号，未在当前 Keel 账号生效。请勿重复购买。可前往 App Store 管理订阅；如需协助，请联系支持。",
+  );
+  assert.equal(en.conflictManageStore, "Manage subscription in the App Store");
+  assert.equal(zh.conflictManageStore, "在 App Store 中管理订阅");
+  assert.equal(en.conflictRecheck, "Check again");
+  assert.equal(zh.conflictRecheck, "重新检查");
+  assert.equal(en.conflictRechecking, "Checking…");
+  assert.equal(zh.conflictRechecking, "正在检查…");
+  assert.equal(en.conflictSupport, "Contact support");
+  assert.equal(zh.conflictSupport, "联系支持");
+  assert.equal(
+    en.conflictSupportGuide,
+    "If the original Keel account was deleted or you can’t access it, contact support: Settings → Help & legal → Support.",
+  );
+  assert.equal(
+    zh.conflictSupportGuide,
+    "若原 Keel 账号已删除或无法登录，请联系支持：设置 → 帮助与法律 → 支持。",
+  );
+  assert.equal(
+    en.conflictLoginHint,
+    "To use this subscription, sign out of the current Keel account and sign in with the original one in Settings.",
+  );
+  assert.equal(
+    zh.conflictLoginHint,
+    "如需使用此订阅，请在设置中退出当前 Keel 账号，并使用原 Keel 账号登录。",
+  );
+  assert.equal(en.checkingEntitlement, "Checking your subscription…");
+  assert.equal(zh.checkingEntitlement, "正在检查订阅状态…");
+  assert.equal(en.probeFailedTitle, "Couldn’t check your subscription status");
+  assert.equal(zh.probeFailedTitle, "暂时无法确认订阅状态");
+  assert.equal(
+    en.probeFailedBody,
+    "We couldn’t check your subscription status right now. You can’t subscribe or restore purchases until your subscription status is confirmed. Try again, or manage your subscription in the App Store.",
+  );
+  assert.equal(
+    zh.probeFailedBody,
+    "暂时无法确认订阅状态，确认前无法订阅或恢复购买。请重试；也可以在 App Store 中管理订阅。",
+  );
+  assert.equal(en.probeFailedRetry, "Try again");
+  assert.equal(zh.probeFailedRetry, "重试");
+  assert.equal(
+    en.expiredOwnNote("Jan 1, 2026"),
+    "Your membership ended on Jan 1, 2026. You can subscribe again.",
+  );
+  assert.equal(
+    zh.expiredOwnNote("2026年1月1日"),
+    "会员已于 2026年1月1日 到期，可重新订阅。",
+  );
+  assert.equal(
+    en.addressBindingNotePurchasable,
+    "Subscription benefits are bound to the current address. After deleting your server account or changing addresses, the original subscription can’t be restored or used here. Manage it in the App Store; if it still belongs to another Keel account, subscribing again won’t move it here. If the original Keel account was deleted, check the subscription status again before subscribing.",
+  );
+  assert.equal(
+    zh.addressBindingNotePurchasable,
+    "订阅权益绑定当前地址；删除服务端账号或更换地址后，原订阅无法在当前地址恢复或使用。可在 App Store 管理订阅；若订阅仍属于另一个 Keel 账号，重新订阅不会迁移到这里。如原 Keel 账号已删除，请重新检查订阅状态后再订阅。",
+  );
+  // English copy uses typographic apostrophes only.
+  const enNewCopy = [
+    en.conflictActiveBody,
+    en.conflictExpiredBody,
+    en.conflictUnknownBody,
+    en.conflictUnconfirmedBody,
+    en.unboundActiveBody,
+    en.unboundUnknownBody,
+    en.conflictRecentPurchaseNote,
+    en.conflictPurchaseBodyUnconfirmed,
+    en.conflictPurchaseBody,
+    en.conflictSupportGuide,
+    en.conflictLoginHint,
+    en.checkingEntitlement,
+    en.probeFailedTitle,
+    en.probeFailedBody,
+    en.addressBindingNotePurchasable,
+    en.expiredOwnNote("Jan 1, 2026"),
+  ];
+  for (const copy of enNewCopy) {
+    assert.ok(!copy.includes("'"), `straight apostrophe in: ${copy}`);
+  }
+  assert.ok(en.probeFailedTitle.includes("’"));
+  assert.ok(en.conflictPurchaseBody.includes("isn’t"));
+  assert.ok(en.conflictPurchaseBody.includes("Don’t"));
+  // Hero title and card titles are always distinct.
+  for (const strings of [en, zh]) {
+    for (const title of [
+      strings.conflictNeutralTitle,
+      strings.conflictActiveTitle,
+      strings.conflictExpiredTitle,
+      strings.conflictUnknownTitle,
+      strings.unboundActiveTitle,
+      strings.unboundUnknownTitle,
+      strings.probeFailedTitle,
+    ]) {
+      assert.notEqual(title, strings.statusTitle);
+    }
+  }
+});
+
+test("v3.4 conflict CSS covers 44pt targets, wrapping and semantic tokens", () => {
+  assert.doesNotMatch(css, /(?:#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\()/);
+  assert.doesNotMatch(css, /var\(--navy/);
+  for (const cls of [
+    ".membership-conflict-alert",
+    ".membership-conflict-alert-title",
+    ".membership-conflict-alert-body",
+    ".membership-conflict-card",
+    ".membership-conflict-title",
+    ".membership-conflict-title:focus-visible",
+    ".membership-conflict-body",
+    ".membership-conflict-recent",
+    ".membership-conflict-actions > button",
+    ".membership-conflict-support",
+    ".membership-conflict-support:focus-visible",
+    ".membership-conflict-actions > button:focus-visible",
+  ]) {
+    assert.ok(css.includes(cls), `missing CSS rule ${cls}`);
+  }
+  const added = css.slice(css.indexOf(".membership-conflict-alert"));
+  assert.match(added, /\.membership-conflict-alert \{[^}]*border: 1px solid var\(--warn-ink\);/);
+  assert.match(added, /\.membership-conflict-card \{[^}]*outline: none;/);
+  assert.match(
+    added,
+    /\.membership-conflict-title \{[^}]*overflow-wrap: anywhere;/,
+  );
+  assert.match(
+    added,
+    /\.membership-conflict-body \{[^}]*overflow-wrap: anywhere;/,
+  );
+  assert.match(
+    added,
+    /\.membership-conflict-recent \{[^}]*overflow-wrap: anywhere;/,
+  );
+  assert.match(
+    added,
+    /\.membership-conflict-actions > button \{[^}]*min-height: 44px;[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/,
+  );
+  assert.match(
+    added,
+    /\.membership-conflict-support \{[^}]*align-self: flex-start;[^}]*min-height: 44px;/,
+  );
+  assert.match(added, /outline: 2px solid var\(--accent-ink\);/);
+  assert.doesNotMatch(added, /white-space:\s*nowrap/);
+  assert.doesNotMatch(added, /(?:min-width|width):\s*\d{3,}px/);
 });

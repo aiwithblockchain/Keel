@@ -28,9 +28,12 @@ import {
   membershipTierPlan,
   membershipTopState,
   type MembershipOperationPhase,
+  type MembershipPageState,
   type MembershipPlanName,
   type MembershipProductPrices,
   type MembershipStore,
+  type MembershipTopState,
+  type OwnershipConflictKind,
 } from "./membershipState.ts";
 import type { VaultCoreClient } from "./types.ts";
 
@@ -146,6 +149,7 @@ export function MembershipPage({
   products = null,
   offline = false,
   onOpenDoc,
+  onOpenSupport,
   backRef,
 }: {
   core?: VaultCoreClient;
@@ -156,6 +160,8 @@ export function MembershipPage({
   products?: MembershipProducts | null;
   offline?: boolean;
   onOpenDoc?: (doc: "terms" | "privacy") => void;
+  /** Routes to Settings → Help & legal → Support from the blocked cards. */
+  onOpenSupport?: () => void;
   /** Settings owns system back; an open Manage dialog closes before the page. */
   backRef?: { current: (() => boolean) | null };
 }) {
@@ -167,9 +173,12 @@ export function MembershipPage({
   const [plan, setPlan] = useState<MembershipPlan>("annual");
   const [now, setNow] = useState(() => Date.now());
   const [checkingRetry, setCheckingRetry] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const manageDialogRef = useRef<HTMLDivElement | null>(null);
   const manageReturnRef = useRef<HTMLElement | null>(null);
+  const conflictTitleRef = useRef<HTMLHeadingElement | null>(null);
+  const wasRecheckingRef = useRef(false);
   const mountedRef = useRef(true);
   useDialogFocus(manageOpen, manageDialogRef, closeManage);
 
@@ -190,9 +199,14 @@ export function MembershipPage({
       const next = Date.now();
       setNow(next);
       store.expireIfDue(next);
+      if (canPurchase && platform === "ios") {
+        // A TTL-stale probe leaves the page in CHECKING; re-arm the read-only
+        // probe (never AppStore.sync) instead of waiting for the slow tick.
+        controller.ensureProbeCurrent("ttl");
+      }
     }, 30_000);
     return () => clearInterval(timer);
-  }, [store]);
+  }, [canPurchase, controller, platform, store]);
 
   // Local expiry tick keeps the date/remaining text and FREE transition exact
   // even before the confirmation/refresh request returns.
@@ -244,6 +258,26 @@ export function MembershipPage({
     [],
   );
 
+  const phase = membershipPhase(snapshot, now);
+  const topRaw = membershipTopState(store, now);
+  const pageState: MembershipPageState = canPurchase
+    ? controller.pageState(now)
+    : topRaw;
+  const blocked = canPurchase && pageState === "BLOCKED";
+  const blockedUnbound = canPurchase && pageState === "BLOCKED_UNBOUND";
+  const probeFailedView = canPurchase && pageState === "PROBE_FAILED";
+  const neutralHero = blocked || blockedUnbound || probeFailedView;
+  // Probe-gated states render through the existing CHECKING/PROCESSING shells;
+  // blocked/unbound/failed use the neutral page and hide the FREE/PLUS bodies.
+  const top: MembershipTopState =
+    canPurchase && topRaw === "FREE" && pageState === "CHECKING"
+      ? "CHECKING"
+      : canPurchase && topRaw === "FREE" && pageState === "PROCESSING"
+        ? "PROCESSING"
+        : topRaw;
+  const probeChecking =
+    canPurchase && topRaw === "FREE" && top === "CHECKING";
+
   const runRefresh = useCallback(async () => {
     setCheckingRetry(true);
     try {
@@ -255,8 +289,30 @@ export function MembershipPage({
     }
   }, [controller]);
 
-  const phase = membershipPhase(snapshot, now);
-  const top = membershipTopState(store, now);
+  const runRecheck = useCallback(async () => {
+    if (rechecking) {
+      return;
+    }
+    setRechecking(true);
+    try {
+      // A user-triggered "Check again" always runs the audit with AppStore.sync,
+      // including retries from PROBE_FAILED (v3.4 §2.3); a failed recheck keeps
+      // the current card and never clears the conflict.
+      await controller.recheckEntitlement();
+    } finally {
+      if (mountedRef.current) {
+        setRechecking(false);
+      }
+    }
+  }, [controller, rechecking]);
+
+  // After the blocked-card recheck settles, return focus to the card title.
+  useEffect(() => {
+    if (wasRecheckingRef.current && !rechecking && mountedRef.current) {
+      conflictTitleRef.current?.focus({ preventScroll: true });
+    }
+    wasRecheckingRef.current = rechecking;
+  }, [rechecking]);
   const active = phase === "active";
   const mobileStore = platform === "ios" || platform === "android";
   const iosStore = platform === "ios";
@@ -307,14 +363,22 @@ export function MembershipPage({
     : "";
   const noticeText =
     store.notice === "membershipEnded"
-      ? t.membershipEnded
+      ? canPurchase
+        ? fullUntil
+          ? t.expiredOwnNote(fullUntil)
+          : t.unboundEndedNote
+        : t.membershipEnded
       : store.notice === "awaitingNotApproved"
         ? active
           ? t.awaitingNotApprovedSwitch
           : t.awaitingNotApproved
         : store.notice === "restoreNone"
           ? t.restoreNone
-          : "";
+          : canPurchase &&
+              top === "FREE" &&
+              (store.unboundEnded || store.localExpiredOwn)
+            ? t.unboundEndedNote
+            : "";
   const bannerText =
     store.banner === "welcome"
       ? t.welcomeBanner
@@ -327,6 +391,7 @@ export function MembershipPage({
     mobileStore &&
     canPurchase &&
     top === "FREE" &&
+    !neutralHero &&
     !offline &&
     !operation &&
     !checkingRetry &&
@@ -336,10 +401,15 @@ export function MembershipPage({
     mobileStore &&
     canPurchase &&
     top === "FREE" &&
+    !neutralHero &&
     !offline &&
     !operation &&
     !checkingRetry;
-  const processing = operation ? processingCopy(t, operation) : null;
+  const processing = operation
+    ? processingCopy(t, operation)
+    : top === "PROCESSING"
+      ? processingCopy(t, null)
+      : null;
 
   function restoreManageFocus() {
     const returnTo = manageReturnRef.current;
@@ -379,16 +449,18 @@ export function MembershipPage({
     group.querySelector<HTMLButtonElement>(`[data-plan="${next}"]`)?.focus();
   }
 
-  const badgeClass =
-    top === "PLUS"
+  const badgeClass = neutralHero
+    ? ""
+    : top === "PLUS"
       ? " plus"
       : top === "FREE"
         ? ""
         : top === "PROCESSING"
           ? " processing"
           : "";
-  const badgeText =
-    top === "PLUS"
+  const badgeText = neutralHero
+    ? t.badgeFree
+    : top === "PLUS"
       ? t.badgePlus
       : top === "FREE"
         ? t.badgeFree
@@ -410,18 +482,94 @@ export function MembershipPage({
         ? t.processingValue
         : null;
 
-  const heroStatus = top === "FREE" ? t.freeStatus : headerValue;
+  // Blocked / unbound / probe-failed pages use a neutral hero (FREE badge,
+  // "Membership status") with no subtitle; state titles live in the card only.
+  const heroStatus = neutralHero
+    ? null
+    : top === "FREE"
+      ? t.freeStatus
+      : headerValue;
   const heroStatusClass =
     top === "PLUS" ? "membership-renew" : "membership-renew neutral";
-  const heroTitle =
-    top === "PLUS"
+  const heroTitle = neutralHero
+    ? t.statusTitle
+    : top === "PLUS"
       ? t.plusTitle
       : top === "FREE"
         ? t.freeTitle
         : t.statusTitle;
-  const heroLede =
-    top === "PLUS" ? t.lede : top === "FREE" ? t.freeLede : null;
-  const showUpgradeHeading = top === "FREE" && iosStore;
+  const heroLede = neutralHero
+    ? null
+    : top === "PLUS"
+      ? t.lede
+      : top === "FREE"
+        ? t.freeLede
+        : null;
+  const showUpgradeHeading = top === "FREE" && iosStore && !neutralHero;
+  const checkingLabel = probeChecking ? t.checkingEntitlement : t.checkingStatus;
+
+  const ownership = store.ownershipConflict;
+  const conflictConfirmed = ownership?.confirmed === true;
+  const conflictKind: OwnershipConflictKind | null = conflictConfirmed
+    ? (ownership?.kind ?? null)
+    : null;
+  const conflictTitle = blocked
+    ? conflictKind === "active_other"
+      ? t.conflictActiveTitle
+      : conflictKind === "expired_other"
+        ? t.conflictExpiredTitle
+        : conflictKind === "unknown"
+          ? t.conflictUnknownTitle
+          : t.conflictNeutralTitle
+    : blockedUnbound
+      ? store.unboundState === "active"
+        ? t.unboundActiveTitle
+        : t.unboundUnknownTitle
+      : "";
+  const conflictUnconfirmedPurchase = ownership?.detectedVia === "purchase";
+  const conflictBody = blocked
+    ? conflictKind === "active_other"
+      ? t.conflictActiveBody
+      : conflictKind === "expired_other"
+        ? t.conflictExpiredBody
+        : conflictKind === "unknown"
+          ? t.conflictUnknownBody
+          : conflictUnconfirmedPurchase
+            ? t.conflictPurchaseBodyUnconfirmed
+            : t.conflictUnconfirmedBody
+    : blockedUnbound
+      ? store.unboundState === "active"
+        ? t.unboundActiveBody
+        : t.unboundUnknownBody
+      : "";
+  // expired_other leads with "Check again"; other blocked/unbound kinds lead
+  // with "Manage subscription in the App Store".
+  const conflictPrimaryRecheck = blocked && conflictKind === "expired_other";
+  const conflictHintKind = store.conflictHint?.kind ?? null;
+  const conflictAlert =
+    blocked &&
+    (store.purchaseConflict !== null ||
+      (conflictConfirmed &&
+        (conflictHintKind === "purchase" || conflictHintKind === "switch")));
+  const conflictAlertConfirmed =
+    conflictConfirmed &&
+    (store.purchaseConflict?.confirmed === true ||
+      conflictHintKind === "purchase" ||
+      conflictHintKind === "switch");
+  const conflictAlertBody = conflictAlertConfirmed
+    ? t.conflictPurchaseBody
+    : t.conflictPurchaseBodyUnconfirmed;
+  const conflictRecheckFailed =
+    (blocked || blockedUnbound) &&
+    store.entitlementProbe.recheckFailed === true;
+  const probe = store.entitlementProbe;
+  const probeBackoffMs =
+    probe.status === "failed" &&
+    probe.failedAt !== undefined &&
+    probe.retryAfterMs !== undefined
+      ? Math.max(0, probe.failedAt + probe.retryAfterMs - now)
+      : 0;
+  const conflictActionsDisabled = rechecking || offline;
   const platformNote =
     platform === "android"
       ? t.androidNote
@@ -438,8 +586,9 @@ export function MembershipPage({
       : channelNote
     : platformNote;
   const showAutoRenewStatus = managed || crossChannelReadOnly;
-  const footerNote =
-    platform === "android"
+  const footerNote = neutralHero
+    ? ""
+    : platform === "android"
       ? top === "PROCESSING"
         ? platformNote
         : ""
@@ -489,10 +638,19 @@ export function MembershipPage({
 
   return (
     <div className="membership-page">
-      {bannerText ? (
+      {!neutralHero && bannerText ? (
         <div className="membership-banner" role="status">
           <span aria-hidden="true">✓</span>
           <span>{bannerText}</span>
+        </div>
+      ) : null}
+
+      {conflictAlert ? (
+        <div className="membership-conflict-alert" role="alert">
+          <h3 className="membership-conflict-alert-title">
+            {t.conflictPurchaseTitle}
+          </h3>
+          <p className="membership-conflict-alert-body">{conflictAlertBody}</p>
         </div>
       ) : null}
 
@@ -529,18 +687,18 @@ export function MembershipPage({
               </>
             ) : (
               <p className="membership-checking" role="status">
-                {t.checkingStatus}
+                {checkingLabel}
               </p>
             )
           ) : (
             <p className="membership-checking" role="status">
-              {t.checkingStatus}
+              {checkingLabel}
             </p>
           )
         ) : null}
       </div>
 
-      {errorText ? (
+      {!neutralHero && errorText ? (
         <div className="membership-notice" role="alert">
           <p>{errorText}</p>
           {store.purchaseBlocked ? (
@@ -558,7 +716,7 @@ export function MembershipPage({
         </div>
       ) : null}
 
-      {(top === "FREE" || top === "PLUS") && noticeText ? (
+      {!neutralHero && (top === "FREE" || top === "PLUS") && noticeText ? (
         <p className="membership-note" role="status">
           {noticeText}
         </p>
@@ -568,16 +726,170 @@ export function MembershipPage({
         <h3 className="membership-upgrade-heading">{t.upgradeHeading}</h3>
       ) : null}
 
-      {top === "FREE" || top === "PLUS" ? (
-        <p className="membership-note">{t.addressBindingNote}</p>
+      {!neutralHero && (top === "FREE" || top === "PLUS") ? (
+        <p className="membership-note">
+          {canPurchase ? t.addressBindingNotePurchasable : t.addressBindingNote}
+        </p>
       ) : null}
 
-      {top === "FREE" || top === "PLUS" ? (
+      {!neutralHero && (top === "FREE" || top === "PLUS") ? (
         offline ? (
           <p className="membership-note" role="status">
             {t.offlineNote}
           </p>
         ) : null
+      ) : null}
+
+      {blocked || blockedUnbound ? (
+        <div
+          className="membership-conflict-card"
+          role="status"
+          aria-labelledby="membership-conflict-title"
+          tabIndex={-1}
+        >
+          <h3
+            id="membership-conflict-title"
+            className="membership-conflict-title"
+            ref={conflictTitleRef}
+            tabIndex={-1}
+          >
+            {conflictTitle}
+          </h3>
+          <p className="membership-conflict-body">{conflictBody}</p>
+          <p className="membership-note membership-conflict-recent">
+            {t.conflictRecentPurchaseNote}
+          </p>
+          {offline ? (
+            <p className="membership-note" role="status">
+              {t.offlineNote}
+            </p>
+          ) : null}
+          {conflictRecheckFailed ? (
+            <p className="membership-note" role="status">
+              {t.probeFailedBody}
+            </p>
+          ) : null}
+          <div className="membership-actions membership-conflict-actions">
+            {conflictPrimaryRecheck ? (
+              <>
+                <button
+                  className="primary"
+                  type="button"
+                  disabled={conflictActionsDisabled}
+                  aria-busy={rechecking}
+                  onClick={() => void runRecheck()}
+                >
+                  {rechecking ? t.conflictRechecking : t.conflictRecheck}
+                </button>
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={rechecking}
+                  onClick={() => void controller.openManagement()}
+                >
+                  {t.conflictManageStore}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  className="primary"
+                  type="button"
+                  disabled={rechecking}
+                  onClick={() => void controller.openManagement()}
+                >
+                  {t.conflictManageStore}
+                </button>
+                <button
+                  className="secondary"
+                  type="button"
+                  disabled={conflictActionsDisabled}
+                  aria-busy={rechecking}
+                  onClick={() => void runRecheck()}
+                >
+                  {rechecking ? t.conflictRechecking : t.conflictRecheck}
+                </button>
+              </>
+            )}
+          </div>
+          {blocked ? (
+            <>
+              <p className="membership-note">{t.conflictLoginHint}</p>
+              <p className="membership-note">{t.conflictSupportGuide}</p>
+            </>
+          ) : null}
+          {store.error?.scope === "management" ? (
+            <p className="membership-note" role="status">
+              {membershipErrorStrings(store.error.code, t.locale)}
+            </p>
+          ) : null}
+          {onOpenSupport ? (
+            <button
+              className="membership-link membership-conflict-support"
+              type="button"
+              onClick={onOpenSupport}
+            >
+              {t.conflictSupport}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {probeFailedView ? (
+        <div
+          className="membership-conflict-card"
+          role="status"
+          aria-labelledby="membership-probe-failed-title"
+          tabIndex={-1}
+        >
+          <h3
+            id="membership-probe-failed-title"
+            className="membership-conflict-title"
+            ref={conflictTitleRef}
+            tabIndex={-1}
+          >
+            {t.probeFailedTitle}
+          </h3>
+          <p className="membership-conflict-body">{t.probeFailedBody}</p>
+          {offline ? (
+            <p className="membership-note" role="status">
+              {t.offlineNote}
+            </p>
+          ) : null}
+          <div className="membership-actions membership-conflict-actions">
+            <button
+              className="primary"
+              type="button"
+              disabled={rechecking || probeBackoffMs > 0}
+              aria-busy={rechecking}
+              onClick={() => void runRecheck()}
+            >
+              {rechecking ? t.conflictRechecking : t.probeFailedRetry}
+            </button>
+            <button
+              className="secondary"
+              type="button"
+              disabled={rechecking}
+              onClick={() => void controller.openManagement()}
+            >
+              {t.conflictManageStore}
+            </button>
+          </div>
+          {store.error?.scope === "management" ? (
+            <p className="membership-note" role="status">
+              {membershipErrorStrings(store.error.code, t.locale)}
+            </p>
+          ) : null}
+          {onOpenSupport ? (
+            <button
+              className="membership-link membership-conflict-support"
+              type="button"
+              onClick={onOpenSupport}
+            >
+              {t.conflictSupport}
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       {top === "PROCESSING" && processing ? (
@@ -615,7 +927,7 @@ export function MembershipPage({
         </div>
       ) : null}
 
-      {top === "FREE" ? (
+      {top === "FREE" && !neutralHero ? (
         <>
           {mobileStore ? (
             iosStore ? (

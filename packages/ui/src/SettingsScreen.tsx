@@ -35,6 +35,7 @@ import {
   subscribeDemo,
 } from "./demo/demoStore.ts";
 import { MembershipPage } from "./MembershipPage.tsx";
+import { readOnline } from "./accountDeletion.ts";
 import {
   formatMembershipDate,
   membershipStrings,
@@ -81,6 +82,7 @@ import {
   messageExpiryLabel,
   normalizeMessageExpirySetting,
   SETTINGS_SECTIONS,
+  SUPPORT_CONTACTS,
   type MessageExpirySetting,
   type SettingsDocument,
 } from "./settingsSections.ts";
@@ -558,18 +560,26 @@ export function SettingsScreen({
     typeof document !== "undefined" ? document.documentElement.lang : "",
   );
   const membershipT = membershipStrings(membershipLocale);
+  const membershipCanPurchase = canPurchaseMembership(platform, core);
   const membershipPhaseNow = membershipPhase(membershipSnapshot, Date.now());
   const membershipChecking = membershipPhaseNow === "unknown";
   const membershipActive = membershipPhaseNow === "active";
   const membershipTop = membershipTopState(membershipStore, Date.now());
-  const membershipProcessing = membershipTop === "PROCESSING";
+  // Shared derived state (probe/conflict aware only where purchases exist;
+  // Android falls straight back to the top state).
+  const membershipPage = membershipController.pageState(Date.now());
+  const membershipProcessing =
+    membershipTop === "PROCESSING" || membershipPage === "PROCESSING";
   // A cached expired snapshot must still display CHECKING while the first
-  // GET/pending hydrate settles or fails closed.
+  // GET/pending hydrate settles, fails closed, or the iOS ownership probe for
+  // a FREE answer has not completed.
   const membershipDisplayChecking =
     membershipChecking ||
     (!membershipActive &&
       !membershipProcessing &&
-      (membershipTop === "CHECKING" || membershipTop === "CHECK_FAILED"));
+      (membershipTop === "CHECKING" ||
+        membershipTop === "CHECK_FAILED" ||
+        (membershipCanPurchase && membershipPage === "CHECKING")));
   const membershipAccountPhase = membershipActive
     ? "active"
     : membershipDisplayChecking
@@ -600,7 +610,6 @@ export function SettingsScreen({
     membershipSnapshot && membershipSnapshot.status.until > 0
       ? formatMembershipDate(membershipSnapshot.status.until)
       : undefined;
-  const membershipCanPurchase = canPurchaseMembership(platform, core);
   const membershipProducts = membershipProductsView(
     membershipController.products,
   );
@@ -614,6 +623,21 @@ export function SettingsScreen({
   );
   const pendingReturnRef = useRef<{ kind: PermissionRowKind } | null>(null);
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [membershipOnline, setMembershipOnline] = useState(() =>
+    readOnline(typeof navigator === "undefined" ? null : navigator),
+  );
+  useEffect(() => {
+    const update = () =>
+      setMembershipOnline(
+        readOnline(typeof navigator === "undefined" ? null : navigator),
+      );
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
 
   useEffect(() => {
     if (page !== "membership" || !membershipCanPurchase) {
@@ -2328,7 +2352,10 @@ export function SettingsScreen({
             membershipPhase={membershipAccountPhase}
             membershipUntilLabel={membershipUntilLabel}
             membershipCanUpgrade={
-              membershipCanPurchase && membershipTop === "FREE"
+              membershipCanPurchase && membershipPage === "FREE"
+            }
+            membershipPurchaseAllowed={
+              membershipPage === "FREE" || membershipPage === "PLUS"
             }
             onOpenMembership={() => setPage("membership")}
           />
@@ -2647,7 +2674,11 @@ export function SettingsScreen({
             platform={platform.kind}
             canPurchase={membershipCanPurchase}
             products={membershipProducts}
+            offline={!membershipOnline}
             onOpenDoc={openDoc}
+            onOpenSupport={() =>
+              openLink(SUPPORT_CONTACTS.supportUrl, t.settings.rows.support)
+            }
             backRef={membershipBackRef}
           />
         ) : null}

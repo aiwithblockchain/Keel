@@ -43,6 +43,7 @@ export function AccountPage({
   membershipPhase,
   membershipUntilLabel,
   membershipCanUpgrade = false,
+  membershipPurchaseAllowed = true,
   onOpenMembership,
 }: {
   core: VaultCoreClient;
@@ -70,6 +71,11 @@ export function AccountPage({
   membershipUntilLabel?: string;
   /** True only where the store can actually sell (iOS today). */
   membershipCanUpgrade?: boolean;
+  /**
+   * False while the membership page is blocked/checking/failed (or probe not
+   * done); suppresses the upgrade CTA even when a past expiry is cached.
+   */
+  membershipPurchaseAllowed?: boolean;
   onOpenMembership?: () => void;
 }) {
   const { address, loggedIn } = useSessionView();
@@ -483,7 +489,9 @@ export function AccountPage({
                 <p className="membership-note">
                   {membershipT.memberUntil(membershipUntilLabel)}
                 </p>
-              ) : membershipPhase === "expired" && membershipCanUpgrade ? (
+              ) : membershipPhase === "expired" &&
+                membershipCanUpgrade &&
+                membershipPurchaseAllowed ? (
                 <div className="membership-actions">
                   <button
                     className="primary"

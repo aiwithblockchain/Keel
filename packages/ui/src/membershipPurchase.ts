@@ -1,7 +1,9 @@
 import type {
   AppAccountTokenResponse,
   AppStoreVerifyRequest,
+  ConflictHintKind,
   MembershipStatus,
+  OwnershipCheckStatus,
   PendingMembershipContext,
   PendingMembershipErrorCode,
   PendingMembershipOrigin,
@@ -9,6 +11,8 @@ import type {
   PlatformAdapter,
   PurchaseAdapter,
   PurchaseProduct,
+  SubscriptionAuditChain,
+  SubscriptionAuditResult,
 } from "@keel/contracts";
 import { MEMBERSHIP_PRODUCT_IDS } from "@keel/contracts";
 
@@ -16,11 +20,15 @@ import {
   AWAITING_APPROVAL_TTL_MS,
   MEMBERSHIP_CONFIRM_POLL_DELAYS_MS,
   MEMBERSHIP_PRE_GATE_REFRESH_TIMEOUT_MS,
+  MEMBERSHIP_PROBE_TTL_MS,
   MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS,
   PENDING_DRAIN_RETRY_DELAYS_MS,
+  classifyOwnershipConflictKind,
   clearAwaitingApproval,
   clearLastErrorAck,
   clearPendingPlanChange,
+  hadMembership,
+  membershipPageState,
   membershipPhase,
   membershipPlanForProductId,
   membershipStoreKitManaged,
@@ -34,14 +42,17 @@ import {
   writeAwaitingApproval,
   writeLastErrorAck,
   type AwaitingApprovalMarker,
+  type EntitlementProbeFailureReason,
   type MembershipCore,
   type MembershipOperation,
   type MembershipOperationKind,
+  type MembershipPageState,
   type MembershipPhase,
   type MembershipPlanName,
   type MembershipProductPrices,
   type MembershipStorage,
   type MembershipStore,
+  type OwnershipConflictKind,
 } from "./membershipState.ts";
 
 export { PENDING_DRAIN_RETRY_DELAYS_MS } from "./membershipState.ts";
@@ -183,6 +194,30 @@ export interface PendingStoreOutcome {
   status: MembershipStatus | null;
   /** First permanent 400/409 failure encountered while draining updates. */
   errorCode?: PendingMembershipErrorCode | string;
+  /** Conflict origin for the persisted conflict hint when errorCode is 409. */
+  hintKind?: ConflictHintKind;
+  /** Retry-After floor carried by a retryable drain submission failure. */
+  retryAfterMs?: number;
+}
+
+/** How long one owned chain may be auto-submitted again for a session key. */
+export const MEMBERSHIP_OWNED_SUBMIT_COOLDOWN_MS = 60_000;
+
+export type EntitlementProbeReason =
+  | "preflight"
+  | "restore"
+  | "purchase"
+  | "drain"
+  | "recheck"
+  | "ttl";
+
+export interface ProbeOutcome {
+  result: "done" | "failed" | "skipped" | "stale";
+  conflict: OwnershipConflictKind | null;
+  unbound: "active" | "unknown" | null;
+  reason: EntitlementProbeReason | "";
+  failure?: EntitlementProbeFailureReason;
+  retryAfterMs?: number;
 }
 
 /** Error carrying a stable shell/contract error code for localized copy. */
@@ -357,11 +392,12 @@ async function submitOne(
   core: MembershipServer,
   request: AppStoreVerifyRequest,
   context: PendingMembershipContext | undefined,
-  events?: MembershipFlowEvents,
 ): Promise<{
   status: MembershipStatus | null;
   pendingConfirmation: boolean;
   retryAfterMs?: number;
+  /** Set only for retryable failures; callers decide when to notify. */
+  retryableError?: unknown;
 }> {
   const submit = requireSubmit(core);
   const origin = context?.origin ?? "manual";
@@ -387,11 +423,11 @@ async function submitOne(
     iapLog(
       `stage=js_submit_err permanent=false code=${code} pending_confirmation=true retry_ms=${retryAfterMs ?? 0}`,
     );
-    events?.onRetryable?.(error, { retryAfterMs });
     return {
       status: null,
       pendingConfirmation: true,
       ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      retryableError: error,
     };
   }
 }
@@ -494,9 +530,11 @@ export async function purchaseMembershipPlan(
       deps.core,
       { transactionId: outcome.transactionId },
       context,
-      deps.events,
     );
     if (submitted.pendingConfirmation) {
+      deps.events?.onRetryable?.(submitted.retryableError, {
+        retryAfterMs: submitted.retryAfterMs,
+      });
       return {
         result: "purchased",
         status: null,
@@ -554,6 +592,8 @@ async function drainPending(
   let pendingConfirmation = false;
   let status: MembershipStatus | null = null;
   let errorCode: string | undefined;
+  let hintKind: ConflictHintKind | undefined;
+  let retryAfterMs: number | undefined;
   for (const item of pending) {
     const transactionId = item.transactionId.trim();
     if (!transactionId || seen.has(transactionId)) {
@@ -569,10 +609,38 @@ async function drainPending(
         deps.core,
         { transactionId },
         context,
-        deps.events,
       );
       if (outcome.pendingConfirmation) {
+        // A shell-side marker can reject an in-flight redelivery with
+        // APPSTORE_UNAVAILABLE; if the transaction is no longer pending the
+        // rejection was an already-suppressed delivery, not a retry signal.
+        let suppressed = false;
+        if (
+          iapErrorCode(outcome.retryableError) === "APPSTORE_UNAVAILABLE" &&
+          typeof purchases.takePendingTransactions === "function"
+        ) {
+          try {
+            const remaining = await purchases.takePendingTransactions();
+            suppressed = !remaining.some(
+              (entry) => entry.transactionId.trim() === transactionId,
+            );
+          } catch {
+            suppressed = false;
+          }
+        }
+        if (suppressed) {
+          iapLog(
+            `stage=js_drain_suppressed origin=${drainOrigin} reason=not_pending`,
+          );
+          continue;
+        }
         pendingConfirmation = true;
+        if (outcome.retryAfterMs !== undefined) {
+          retryAfterMs = outcome.retryAfterMs;
+        }
+        deps.events?.onRetryable?.(outcome.retryableError, {
+          retryAfterMs: outcome.retryAfterMs,
+        });
       } else if (outcome.status) {
         submitted += 1;
         status = outcome.status;
@@ -586,6 +654,9 @@ async function drainPending(
         `stage=${drainOrigin === "auto" ? "js_auto_drain_permanent" : "js_manual_drain_permanent"} code=${iapSafeCode(code)}`,
       );
       autoDrain?.recordPermanentFailure(transactionId, code);
+      if (code === "MEMBERSHIP_CONFLICT" && hintKind === undefined) {
+        hintKind = context.kind;
+      }
       if (errorCode === undefined) {
         errorCode = code;
       }
@@ -602,6 +673,8 @@ async function drainPending(
     pendingConfirmation,
     status,
     ...(errorCode !== undefined ? { errorCode } : {}),
+    ...(hintKind !== undefined ? { hintKind } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
   };
 }
 
@@ -813,13 +886,15 @@ export async function restoreMembershipPurchases(
           deps.core,
           { originalTransactionId },
           context,
-          deps.events,
         );
         if (outcome.pendingConfirmation) {
           pendingConfirmation = true;
           if (outcome.retryAfterMs !== undefined) {
             retryAfterMs = outcome.retryAfterMs;
           }
+          deps.events?.onRetryable?.(outcome.retryableError, {
+            retryAfterMs: outcome.retryAfterMs,
+          });
         } else if (outcome.status) {
           submitted += 1;
           status = outcome.status;
@@ -842,16 +917,19 @@ export async function restoreMembershipPurchases(
     if (updates.status) {
       status = updates.status;
     }
-    if (submitted === 0 && !pendingConfirmation && firstPermanentFailure !== null) {
-      throw firstPermanentFailure;
+    if (updates.retryAfterMs !== undefined && retryAfterMs === undefined) {
+      retryAfterMs = updates.retryAfterMs;
     }
-    if (
-      submitted === 0 &&
-      !pendingConfirmation &&
-      firstPermanentFailure === null &&
-      updates.errorCode !== undefined
-    ) {
-      throw new MembershipFlowError(updates.errorCode);
+    // Any permanent 409 conflict (own original, another chain, or a drained
+    // update) must surface even when other chains were submitted successfully.
+    const permanentFailure: unknown =
+      firstPermanentFailure !== null
+        ? firstPermanentFailure
+        : updates.errorCode !== undefined
+          ? new MembershipFlowError(updates.errorCode)
+          : null;
+    if (permanentFailure !== null && !pendingConfirmation) {
+      throw permanentFailure;
     }
     if (deps.confirmWithGet !== false && (submitted > 0 || originals.length > 0)) {
       status = await confirmMembership(deps.core, status);
@@ -986,6 +1064,15 @@ export class MembershipController {
   #lastErrorAcked: string | null = null;
   #lastErrorsInFlight = new Set<string>();
   #autoDrainRejected = new Set<string>();
+  #probeInFlight: {
+    key: string;
+    promise: Promise<ProbeOutcome>;
+  } | null = null;
+  #ownedSubmitted = new Map<string, number>();
+  #hintWritten = false;
+  #hintKind: ConflictHintKind | null = null;
+  #hintAt = 0;
+  #hintWriteInFlight = 0;
 
   constructor(deps: MembershipControllerDeps) {
     this.#store = deps.store;
@@ -1024,6 +1111,20 @@ export class MembershipController {
 
   canPurchase(): boolean {
     return canPurchaseMembership(this.#platform, this.#core);
+  }
+
+  /** Derived page state (probe/conflict aware when purchases are available). */
+  pageState(now = this.#now()): MembershipPageState {
+    return membershipPageState(this.#store, now, this.canPurchase());
+  }
+
+  #platformCanProbe(): boolean {
+    return (
+      this.#platform.kind === "ios" &&
+      this.canPurchase() &&
+      typeof this.#platform.purchases === "object" &&
+      this.#platform.purchases !== null
+    );
   }
 
   /** Subscribes to app-state/pending signals and external store changes. */
@@ -1116,6 +1217,10 @@ export class MembershipController {
       this.#timedOutSwitchTarget = null;
       this.#pendingCleared = null;
       this.#clearSwitchConfirmTimer();
+      this.#probeInFlight = null;
+      this.#ownedSubmitted.clear();
+      this.#resetHintMemory();
+      this.#store.resetProbeState();
       return;
     }
     if (this.#store.address !== view.address) {
@@ -1127,6 +1232,10 @@ export class MembershipController {
       return;
     }
     this.#autoDrainRejected.clear();
+    this.#probeInFlight = null;
+    this.#ownedSubmitted.clear();
+    this.#resetHintMemory();
+    this.#store.resetProbeState();
     if (this.#sessionAddress) {
       clearPendingPlanChange(this.#storage, this.#sessionAddress);
       clearAwaitingApproval(this.#storage, this.#sessionAddress);
@@ -1195,6 +1304,9 @@ export class MembershipController {
     }
     await refreshMembership(this.#store, this.#core, this.#now());
     this.#reconcile();
+    if (this.pageState() === "PROBE_FAILED") {
+      await this.runEntitlementProbe({ sync: false, reason: "preflight" });
+    }
   }
 
   async refreshNow(): Promise<MembershipPhase> {
@@ -1259,6 +1371,11 @@ export class MembershipController {
     if (outcome.errorCode) {
       // Automatic drains are not user actions: permanent failures stay silent
       // here and never pre-show store error or consume a manual prompt.
+      if (outcome.errorCode === "MEMBERSHIP_CONFLICT") {
+        // DEF-0337: no lastErrors, no popup. Keep a minimal persisted hint so
+        // the next confirmed probe can attach the #22 strong prompt.
+        void this.#recordConflictHint(outcome.hintKind ?? "unknown");
+      }
       void this.refreshNow();
     }
     if (outcome.pendingConfirmation || outcome.submitted > 0) {
@@ -1293,6 +1410,823 @@ export class MembershipController {
     );
   }
 
+  /** User-triggered “Check again”: runs the audit with AppStore.sync. */
+  async recheckEntitlement(): Promise<ProbeOutcome> {
+    return this.runEntitlementProbe({ sync: true, reason: "recheck" });
+  }
+
+  /**
+   * Read-only ownership preflight (v3.4 §2.3): local StoreKit audit →
+   * server ownership check → authoritative GET, then classify the result.
+   * `!canPurchase` (Android/desktop/web) is a strict no-op: no adapter call,
+   * no ownership request and no conflict state is written.
+   */
+  async runEntitlementProbe(
+    options: { sync?: boolean; reason?: EntitlementProbeReason } = {},
+  ): Promise<ProbeOutcome> {
+    const sync = options.sync === true;
+    const reason = options.reason ?? "preflight";
+    const store = this.#store;
+    const skipped: ProbeOutcome = {
+      result: "skipped",
+      conflict: null,
+      unbound: null,
+      reason,
+    };
+    if (!this.#platformCanProbe()) {
+      return skipped;
+    }
+    if (!this.#loggedIn || !store.address) {
+      return skipped;
+    }
+    const epoch = store.epoch;
+    const generation = this.#sessionGeneration;
+    const address = store.address;
+    if (address !== this.#sessionAddress) {
+      return skipped;
+    }
+    const key = `${epoch}:${generation}:${address}`;
+    if (this.#probeInFlight) {
+      return this.#probeInFlight.key === key
+        ? this.#probeInFlight.promise
+        : skipped;
+    }
+    const now = this.#now();
+    const probe = store.entitlementProbe;
+    const scoped = probe.address === address && probe.epoch === epoch;
+    if (!sync) {
+      const ownership = store.ownershipConflict;
+      const conflictKind = ownership?.kind ?? null;
+      const clean =
+        ownership === null &&
+        store.purchaseConflict === null &&
+        store.unboundState === null;
+      if (
+        clean &&
+        scoped &&
+        probe.status === "done" &&
+        probe.checkedAt !== undefined &&
+        now - probe.checkedAt < MEMBERSHIP_PROBE_TTL_MS &&
+        !probe.inFlight
+      ) {
+        return {
+          result: "done",
+          conflict: conflictKind,
+          unbound: store.unboundState,
+          reason,
+        };
+      }
+      if (
+        scoped &&
+        probe.status === "failed" &&
+        probe.failedAt !== undefined &&
+        (probe.retryAfterMs ?? 0) > now - probe.failedAt
+      ) {
+        return {
+          result: "failed",
+          conflict: conflictKind,
+          unbound: store.unboundState,
+          reason,
+          ...(probe.reason ? { failure: probe.reason } : {}),
+          ...(probe.retryAfterMs !== undefined
+            ? { retryAfterMs: probe.retryAfterMs }
+            : {}),
+        };
+      }
+    }
+    if (this.#flowBusy || store.operation || probe.ownedSubmitting) {
+      return skipped;
+    }
+    const entry: { key: string; promise: Promise<ProbeOutcome> } = {
+      key,
+      promise: Promise.resolve(skipped),
+    };
+    const ctx = {
+      sync,
+      reason,
+      epoch,
+      generation,
+      address,
+      startedAt: this.#now(),
+    };
+    this.#probeInFlight = entry;
+    entry.promise = this.#executeProbe(ctx).finally(() => {
+      if (this.#probeInFlight === entry) {
+        this.#probeInFlight = null;
+      }
+      this.#scheduleReconcile();
+    });
+    return entry.promise;
+  }
+
+  async #executeProbe(ctx: {
+    sync: boolean;
+    reason: EntitlementProbeReason;
+    epoch: number;
+    generation: number;
+    address: string;
+    startedAt: number;
+  }): Promise<ProbeOutcome> {
+    const store = this.#store;
+    const purchases = this.#platform.purchases;
+    const scopeOk = (): boolean =>
+      store.epoch === ctx.epoch &&
+      this.#sessionGeneration === ctx.generation &&
+      store.address === ctx.address &&
+      this.#loggedIn &&
+      store.address === this.#sessionAddress;
+    const stale: ProbeOutcome = {
+      result: "stale",
+      conflict: null,
+      unbound: null,
+      reason: ctx.reason,
+    };
+    const flowToken = this.#beginFlow();
+    try {
+      if (!scopeOk()) {
+        return stale;
+      }
+      store.beginProbe({ sync: ctx.sync });
+      if (!scopeOk()) {
+        return stale;
+      }
+      const auditFn =
+        purchases && typeof purchases.subscriptionAudit === "function"
+          ? purchases.subscriptionAudit.bind(purchases)
+          : null;
+      if (!auditFn) {
+        return this.#failProbe(ctx, "local", undefined, scopeOk);
+      }
+      let audit: SubscriptionAuditResult;
+      try {
+        audit = await auditFn({ sync: ctx.sync });
+      } catch (error) {
+        if (!scopeOk()) {
+          return stale;
+        }
+        return this.#failProbe(
+          ctx,
+          "local",
+          membershipRetryAfterMs(error),
+          scopeOk,
+        );
+      }
+      if (!scopeOk()) {
+        return stale;
+      }
+      if (!audit || !Array.isArray(audit.chains)) {
+        return this.#failProbe(ctx, "local", undefined, scopeOk);
+      }
+      const chains: SubscriptionAuditChain[] = [];
+      const seenIds = new Set<string>();
+      const validStates = new Set([
+        "active",
+        "grace",
+        "billing_retry",
+        "expired",
+        "revoked",
+        "unknown",
+      ]);
+      for (const raw of audit.chains) {
+        if (
+          !raw ||
+          typeof raw.originalTransactionId !== "string" ||
+          raw.originalTransactionId.trim() === "" ||
+          typeof raw.state !== "string" ||
+          !validStates.has(raw.state)
+        ) {
+          return this.#failProbe(ctx, "local", undefined, scopeOk);
+        }
+        const id = raw.originalTransactionId.trim();
+        if (seenIds.has(id)) {
+          continue;
+        }
+        seenIds.add(id);
+        chains.push({ ...raw, originalTransactionId: id });
+      }
+      if (chains.length > 4) {
+        // More chains than the ownership-check contract allows: fail closed,
+        // never silently drop or split requests to bypass rate limits.
+        return this.#failProbe(ctx, "local", undefined, scopeOk);
+      }
+      let ownership: Map<string, OwnershipCheckStatus> | null = null;
+      if (chains.length > 0) {
+        const checkFn =
+          purchases && typeof purchases.ownershipCheck === "function"
+            ? purchases.ownershipCheck.bind(purchases)
+            : null;
+        if (!checkFn) {
+          return this.#failProbe(ctx, "local", undefined, scopeOk);
+        }
+        const ids = chains.map((chain) => chain.originalTransactionId);
+        let check: Awaited<ReturnType<NonNullable<PurchaseAdapter["ownershipCheck"]>>>;
+        try {
+          check = await checkFn(ids);
+        } catch (error) {
+          if (!scopeOk()) {
+            return stale;
+          }
+          return this.#failProbe(
+            ctx,
+            "server",
+            membershipRetryAfterMs(error),
+            scopeOk,
+          );
+        }
+        if (!scopeOk()) {
+          return stale;
+        }
+        if (!check || !Array.isArray(check.results)) {
+          return this.#failProbe(ctx, "server", undefined, scopeOk);
+        }
+        const map = new Map<string, OwnershipCheckStatus>();
+        for (const item of check.results) {
+          if (
+            !item ||
+            typeof item.originalTransactionId !== "string" ||
+            (item.status !== "bound_other" &&
+              item.status !== "owned_current" &&
+              item.status !== "unbound")
+          ) {
+            return this.#failProbe(ctx, "server", undefined, scopeOk);
+          }
+          map.set(item.originalTransactionId.trim(), item.status);
+        }
+        if (ids.some((id) => !map.has(id))) {
+          return this.#failProbe(ctx, "server", undefined, scopeOk);
+        }
+        ownership = map;
+      }
+      // Authoritative entitlement read; PLUS always wins and clears conflict.
+      const polled = await pollMembershipStatus(store, this.#core, this.#now());
+      if (!scopeOk() || polled.stale) {
+        return stale;
+      }
+      if (polled.failed) {
+        return this.#failProbe(
+          ctx,
+          "server",
+          polled.retryAfterMs,
+          scopeOk,
+        );
+      }
+      const now = this.#now();
+      const snapshot = store.getSnapshot();
+      if (snapshot && membershipPhase(snapshot, now) === "active") {
+        store.setOwnershipConflict(null);
+        store.setPurchaseConflict(null);
+        store.setUnboundState(null);
+        store.setUnboundEnded(false);
+        store.setLocalExpiredOwn(false);
+        if (this.#hintArrivedDuringProbe(ctx.startedAt)) {
+          // A conflict hint written while this probe ran stays until a probe
+          // started after the hint confirms the state.
+          store.completeProbeDone({ checkedAt: now });
+          return { result: "done", conflict: null, unbound: null, reason: ctx.reason };
+        }
+        await this.#clearPersistedConflictHint();
+        if (!scopeOk()) {
+          return stale;
+        }
+        store.completeProbeDone({ checkedAt: now });
+        return { result: "done", conflict: null, unbound: null, reason: ctx.reason };
+      }
+      const chainById = new Map(
+        chains.map((chain) => [chain.originalTransactionId, chain]),
+      );
+      const boundOther: SubscriptionAuditChain[] = [];
+      const owned: SubscriptionAuditChain[] = [];
+      const unbound: SubscriptionAuditChain[] = [];
+      for (const [id, status] of ownership ?? []) {
+        const chain = chainById.get(id);
+        if (!chain) {
+          continue;
+        }
+        if (status === "bound_other") {
+          boundOther.push(chain);
+        } else if (status === "owned_current") {
+          owned.push(chain);
+        } else {
+          unbound.push(chain);
+        }
+      }
+      if (boundOther.length > 0) {
+        const kind = classifyOwnershipConflictKind(boundOther);
+        const existing = store.ownershipConflict;
+        const stickyPurchase = store.purchaseConflict !== null;
+        await this.#restoreConflictHintBeforeBlock(scopeOk);
+        if (!scopeOk()) {
+          return stale;
+        }
+        const detectedVia =
+          stickyPurchase && existing?.detectedVia === "purchase"
+            ? "purchase"
+            : ctx.reason === "restore"
+              ? "restore"
+              : ctx.reason === "purchase"
+                ? "purchase"
+                : ctx.reason === "drain"
+                  ? "drain"
+                  : "preflight";
+        store.setOwnershipConflict({
+          kind,
+          detectedVia,
+          checkedAt: now,
+          confirmed: true,
+        });
+        if (stickyPurchase) {
+          store.setPurchaseConflict({
+            ...(store.purchaseConflict as NonNullable<
+              MembershipStore["purchaseConflict"]
+            >),
+            kind,
+            confirmed: true,
+          });
+        }
+        store.setUnboundState(null);
+        store.setUnboundEnded(false);
+        store.setLocalExpiredOwn(false);
+        store.completeProbeDone({ checkedAt: now });
+        return { result: "done", conflict: kind, unbound: null, reason: ctx.reason };
+      }
+      const ownedActive = owned.find(
+        (chain) => chain.state === "active" || chain.state === "grace",
+      );
+      if (ownedActive) {
+        const submitFn =
+          purchases && typeof purchases.submitOwnedTransaction === "function"
+            ? purchases.submitOwnedTransaction.bind(purchases)
+            : null;
+        if (!submitFn) {
+          return this.#failProbe(ctx, "local", undefined, scopeOk);
+        }
+        const submitKey = `${ctx.epoch}:${ctx.generation}:${ctx.address}:${ownedActive.originalTransactionId}`;
+        const last = this.#ownedSubmitted.get(submitKey);
+        if (
+          last !== undefined &&
+          now - last < MEMBERSHIP_OWNED_SUBMIT_COOLDOWN_MS
+        ) {
+          // Same chain already submitted this session: never loop; fail closed.
+          return this.#failProbe(ctx, "server", undefined, scopeOk);
+        }
+        this.#ownedSubmitted.set(submitKey, now);
+        store.setOwnedSubmitting(true);
+        let status: MembershipStatus | null = null;
+        let submitThrew = false;
+        let submitError: unknown = null;
+        try {
+          status = await submitFn(ownedActive.originalTransactionId);
+        } catch (error) {
+          submitThrew = true;
+          submitError = error;
+        } finally {
+          if (scopeOk()) {
+            store.setOwnedSubmitting(false);
+          }
+        }
+        if (!scopeOk()) {
+          return stale;
+        }
+        await this.loadPendingSummary("refresh");
+        if (!scopeOk()) {
+          return stale;
+        }
+        if (submitThrew) {
+          const code = membershipErrorCode(submitError);
+          if (code === "MEMBERSHIP_CONFLICT") {
+            const at = this.#now();
+            const kind = classifyOwnershipConflictKind(
+              owned.length > 0 ? owned : [ownedActive],
+            );
+            store.setOwnershipConflict({
+              kind,
+              detectedVia: "purchase",
+              checkedAt: at,
+              confirmed: true,
+            });
+            store.setPurchaseConflict({
+              kind,
+              confirmed: true,
+              detectedVia: "probe",
+              at,
+            });
+            void this.#recordConflictHint("purchase");
+            store.completeProbeDone({ checkedAt: at });
+            return {
+              result: "done",
+              conflict: kind,
+              unbound: null,
+              reason: ctx.reason,
+            };
+          }
+          return this.#failProbe(
+            ctx,
+            code === "INVALID_INPUT" ? "local" : "server",
+            membershipRetryAfterMs(submitError),
+            scopeOk,
+          );
+        }
+        if (status) {
+          store.apply(status, this.#now(), store.nextRequestSeq());
+          if (!scopeOk()) {
+            return stale;
+          }
+          if (membershipPhase(store.getSnapshot(), this.#now()) === "active") {
+            store.setOwnershipConflict(null);
+            store.setPurchaseConflict(null);
+            store.setUnboundState(null);
+            store.setUnboundEnded(false);
+            store.setLocalExpiredOwn(false);
+            await this.#clearPersistedConflictHint();
+            if (!scopeOk()) {
+              return stale;
+            }
+            store.completeProbeDone({ checkedAt: this.#now() });
+            return {
+              result: "done",
+              conflict: null,
+              unbound: null,
+              reason: ctx.reason,
+            };
+          }
+          // Server answered non-active for an owned active/grace chain: fail
+          // closed so the user cannot buy again on top of an unresolved chain.
+          return this.#failProbe(ctx, "local", undefined, scopeOk);
+        }
+        return this.#failProbe(ctx, "server", undefined, scopeOk);
+      }
+      if (store.purchaseConflict !== null) {
+        // Sticky #22 conflict: never clear the strong prompt or fall back to a
+        // purchasable FREE (including #8a) on unbound/owned/expired results.
+        store.completeProbeDone({ checkedAt: now });
+        return {
+          result: "done",
+          conflict: store.ownershipConflict?.kind ?? null,
+          unbound: null,
+          reason: ctx.reason,
+        };
+      }
+      if (
+        owned.some(
+          (chain) =>
+            chain.state === "billing_retry" || chain.state === "unknown",
+        )
+      ) {
+        return this.#failProbe(ctx, "local", undefined, scopeOk);
+      }
+      const unboundActive = unbound.some(
+        (chain) => chain.state === "active" || chain.state === "grace",
+      );
+      const unboundUnknown =
+        !unboundActive &&
+        unbound.some(
+          (chain) =>
+            chain.state === "billing_retry" || chain.state === "unknown",
+        );
+      const unboundEnded = unbound.some(
+        (chain) => chain.state === "expired" || chain.state === "revoked",
+      );
+      const ownedExpired = owned.some((chain) => chain.state === "expired");
+      store.setOwnershipConflict(null);
+      if (unboundActive || unboundUnknown) {
+        store.setUnboundState(unboundActive ? "active" : "unknown");
+        store.setUnboundEnded(false);
+        store.setLocalExpiredOwn(false);
+        if (this.#hintArrivedDuringProbe(ctx.startedAt)) {
+          store.invalidateProbe();
+          return {
+            result: "done",
+            conflict: null,
+            unbound: unboundActive ? "active" : "unknown",
+            reason: ctx.reason,
+          };
+        }
+        await this.#clearPersistedConflictHint();
+        if (!scopeOk()) {
+          return stale;
+        }
+        store.completeProbeDone({ checkedAt: now });
+        return {
+          result: "done",
+          conflict: null,
+          unbound: unboundActive ? "active" : "unknown",
+          reason: ctx.reason,
+        };
+      }
+      store.setUnboundState(null);
+      store.setUnboundEnded(unboundEnded);
+      store.setLocalExpiredOwn(
+        ownedExpired || Boolean(snapshot && hadMembership(snapshot.status)),
+      );
+      if (this.#hintArrivedDuringProbe(ctx.startedAt)) {
+        store.invalidateProbe();
+        return { result: "done", conflict: null, unbound: null, reason: ctx.reason };
+      }
+      await this.#clearPersistedConflictHint();
+      if (!scopeOk()) {
+        return stale;
+      }
+      store.completeProbeDone({ checkedAt: now });
+      return { result: "done", conflict: null, unbound: null, reason: ctx.reason };
+    } finally {
+      this.#releaseFlow(flowToken);
+    }
+  }
+
+  #failProbe(
+    ctx: {
+      sync: boolean;
+      reason: EntitlementProbeReason;
+      epoch: number;
+      generation: number;
+      address: string;
+      startedAt: number;
+    },
+    failure: EntitlementProbeFailureReason,
+    retryAfterMs: number | undefined,
+    scopeOk: () => boolean,
+  ): ProbeOutcome {
+    if (!scopeOk()) {
+      return {
+        result: "stale",
+        conflict: null,
+        unbound: null,
+        reason: ctx.reason,
+      };
+    }
+    const store = this.#store;
+    const blocking =
+      store.ownershipConflict !== null || store.unboundState !== null;
+    if (ctx.sync && blocking) {
+      store.restoreProbeAfterRecheckFailure({
+        reason: failure,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      });
+    } else {
+      store.failProbe({
+        reason: failure,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        failedAt: this.#now(),
+        sync: ctx.sync,
+      });
+    }
+    return {
+      result: "failed",
+      conflict: store.ownershipConflict?.kind ?? null,
+      unbound: store.unboundState,
+      reason: ctx.reason,
+      failure,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    };
+  }
+
+  async #recordConflictHint(kind: ConflictHintKind): Promise<void> {
+    const store = this.#store;
+    const at = this.#now();
+    store.setConflictHint({ kind, at });
+    this.#hintWritten = true;
+    this.#hintKind = kind;
+    this.#hintAt = at;
+    this.#invalidateFreshProbeForHint();
+    const purchases = this.#platform.purchases;
+    const fn =
+      purchases && typeof purchases.recordConflictHint === "function"
+        ? purchases.recordConflictHint.bind(purchases)
+        : null;
+    if (!fn) {
+      return;
+    }
+    this.#hintWriteInFlight += 1;
+    try {
+      await fn(kind);
+    } catch {
+      // Best-effort; the Rust submit paths also write the hint.
+    } finally {
+      this.#hintWriteInFlight -= 1;
+    }
+  }
+
+  /**
+   * A conflict hint invalidates a clean done probe so the page stops offering
+   * purchasable FREE until a probe started after the hint re-verifies it.
+   * PLUS keeps the non-blocking hint for a later confirmed bound_other block.
+   */
+  #invalidateFreshProbeForHint(): void {
+    const store = this.#store;
+    const snapshot = store.getSnapshot();
+    const now = this.#now();
+    if (snapshot && membershipPhase(snapshot, now) === "active") {
+      return;
+    }
+    if (
+      store.ownershipConflict !== null ||
+      store.purchaseConflict !== null ||
+      store.unboundState !== null
+    ) {
+      return;
+    }
+    if (this.#probeInFlight) {
+      // A probe already running picks this up when it settles.
+      return;
+    }
+    if (store.entitlementProbe.status === "done") {
+      store.invalidateProbe();
+      this.#scheduleReconcile();
+    }
+  }
+
+  /** True when a conflict hint was written after the probe started. */
+  #hintArrivedDuringProbe(startedAt: number): boolean {
+    return this.#hintAt > startedAt;
+  }
+
+  /**
+   * Restores the in-memory conflict hint before a confirmed bound_other block:
+   * a PLUS round clears the in-memory hint while the persisted switch hint
+   * stays in the shell pending store.
+   */
+  async #restoreConflictHintBeforeBlock(
+    scopeOk: () => boolean,
+  ): Promise<void> {
+    const store = this.#store;
+    if (store.conflictHint !== null) {
+      return;
+    }
+    if (!this.#hintWritten && this.#hintKind === null) {
+      return;
+    }
+    const purchases = this.#platform.purchases;
+    const fn =
+      purchases && typeof purchases.pendingMembership === "function"
+        ? purchases.pendingMembership.bind(purchases)
+        : null;
+    if (fn) {
+      try {
+        const summary = await fn();
+        if (!scopeOk()) {
+          return;
+        }
+        if (summary && summary.conflictHint !== undefined) {
+          this.#hintWritten = true;
+          this.#hintKind = summary.conflictHint.kind;
+          this.#hintAt = summary.conflictHint.at;
+          store.setConflictHint(summary.conflictHint);
+        } else {
+          // The shell is authoritative: no persisted hint remains.
+          this.#resetHintMemory();
+        }
+        return;
+      } catch {
+        // Fall through to the in-memory hint.
+      }
+    }
+    if (this.#hintWritten && this.#hintKind !== null) {
+      store.setConflictHint({ kind: this.#hintKind, at: this.#hintAt });
+    }
+  }
+
+  #resetHintMemory(): void {
+    this.#hintWritten = false;
+    this.#hintKind = null;
+    this.#hintAt = 0;
+  }
+
+  async #clearPersistedConflictHint(): Promise<void> {
+    const store = this.#store;
+    const hadHint = store.conflictHint !== null || this.#hintWritten;
+    if (store.conflictHint !== null) {
+      store.setConflictHint(null);
+    }
+    this.#resetHintMemory();
+    if (!hadHint) {
+      return;
+    }
+    const purchases = this.#platform.purchases;
+    const fn =
+      purchases && typeof purchases.clearConflictHint === "function"
+        ? purchases.clearConflictHint.bind(purchases)
+        : null;
+    if (!fn) {
+      return;
+    }
+    try {
+      await fn();
+    } catch {
+      // Best-effort; Rust also clears on purchase/restore start and account switch.
+    }
+  }
+
+  /**
+   * Page tick hook: re-arms a stale read-only probe (never AppStore.sync) when
+   * a TTL-expired answer left the page in CHECKING. Reuses every guard of the
+   * reactive trigger, including single-flight and Android/desktop no-op.
+   */
+  ensureProbeCurrent(reason: "ttl" | "preflight" = "ttl"): void {
+    this.#maybeStartProbe(reason);
+  }
+
+  /** Reactive probe trigger evaluated from reconcile on store changes. */
+  #maybeStartProbe(reason: EntitlementProbeReason = "preflight"): void {
+    if (!this.#platformCanProbe() || !this.#loggedIn) {
+      return;
+    }
+    const store = this.#store;
+    const now = this.#now();
+    const snapshot = store.getSnapshot();
+    if (!snapshot || store.address === "" || store.address !== this.#sessionAddress) {
+      return;
+    }
+    if (membershipPhase(snapshot, now) === "active") {
+      // PLUS keeps a persisted switch hint for a later confirmed block; the
+      // in-memory hint was already cleared by the active apply.
+      return;
+    }
+    if (!this.#appActive || this.#locked) {
+      return;
+    }
+    if (store.pendingHydration !== "loaded") {
+      return;
+    }
+    // A non-conflict shell lastError prompt is consumed after the authoritative
+    // GET. Starting the probe first would hold the flow token and make
+    // #consumeLastError drop the prompt as an active flow (skipIfFlowActive).
+    const pendingSummary = store.pendingSummary;
+    if (
+      pendingSummary?.pending === false &&
+      pendingSummary.lastError &&
+      pendingSummary.lastError !== "MEMBERSHIP_CONFLICT" &&
+      pendingSummary.origin !== "auto" &&
+      !this.#lastErrorConsumed(pendingSummary.lastError)
+    ) {
+      return;
+    }
+    if (this.#flowBusy || this.#probeInFlight) {
+      return;
+    }
+    if (store.operation || store.entitlementProbe.ownedSubmitting) {
+      return;
+    }
+    if (store.pendingSummary?.pending === true) {
+      return;
+    }
+    if (membershipPageState(store, now, true) !== "CHECKING") {
+      return;
+    }
+    void this.runEntitlementProbe({ sync: false, reason });
+  }
+
+  /**
+   * FREE action guard: a fresh done probe with no conflict/unbound state is
+   * required. A stale done probe is rescanned once without AppStore.sync.
+   */
+  async #ensureActionProbe(): Promise<boolean> {
+    const store = this.#store;
+    if (!this.#platformCanProbe()) {
+      return false;
+    }
+    if (!this.#loggedIn || !store.address || store.address !== this.#sessionAddress) {
+      return false;
+    }
+    const now = this.#now();
+    const probe = store.entitlementProbe;
+    const scoped = probe.address === store.address && probe.epoch === store.epoch;
+    if (
+      store.ownershipConflict !== null ||
+      store.purchaseConflict !== null ||
+      store.unboundState !== null
+    ) {
+      return false;
+    }
+    if (probe.ownedSubmitting || probe.inFlight) {
+      return false;
+    }
+    if (!scoped || probe.status !== "done" || probe.checkedAt === undefined) {
+      return false;
+    }
+    if (now - probe.checkedAt < MEMBERSHIP_PROBE_TTL_MS) {
+      return true;
+    }
+    const outcome = await this.runEntitlementProbe({
+      sync: false,
+      reason: "purchase",
+    });
+    if (outcome.result !== "done") {
+      return false;
+    }
+    if (
+      store.ownershipConflict !== null ||
+      store.purchaseConflict !== null ||
+      store.unboundState !== null
+    ) {
+      return false;
+    }
+    const after = store.entitlementProbe;
+    if (after.ownedSubmitting || after.inFlight || after.status !== "done") {
+      return false;
+    }
+    return membershipPageState(store, this.#now(), true) === "FREE";
+  }
+
   /**
    * Purchase or switch entry. Guards synchronously: a busy flow, CHECKING,
    * an active operation or the same plan never reaches StoreKit. A pre-GET
@@ -1301,9 +2235,8 @@ export class MembershipController {
   async purchase(
     plan: MembershipPlanName,
   ): Promise<MembershipPurchaseOutcome | null> {
-    const now = this.#now();
+    let now = this.#now();
     const store = this.#store;
-    const snapshot = store.getSnapshot();
     if (this.#flowBusy || store.operation) {
       return null;
     }
@@ -1316,14 +2249,46 @@ export class MembershipController {
     ) {
       return null;
     }
+    let snapshot = store.getSnapshot();
+    if (!snapshot) {
+      return null;
+    }
+    let phase = membershipPhase(snapshot, now);
+    if (phase !== "active") {
+      // FREE purchase requires a fresh, conflict-free preflight probe. Blocked
+      // / failed / unbound states refuse outright; a stale done probe is
+      // rescanned once without AppStore.sync.
+      const state = membershipPageState(store, now, true);
+      if (
+        state === "BLOCKED" ||
+        state === "BLOCKED_UNBOUND" ||
+        state === "PROBE_FAILED" ||
+        state === "PROCESSING" ||
+        state === "CHECK_FAILED"
+      ) {
+        return null;
+      }
+      const cleared = await this.#ensureActionProbe();
+      if (!cleared) {
+        return null;
+      }
+      if (this.#flowBusy || store.operation) {
+        return null;
+      }
+      snapshot = store.getSnapshot();
+      if (!snapshot) {
+        return null;
+      }
+      now = this.#now();
+      phase = membershipPhase(snapshot, now);
+      if (phase !== "active" && membershipPageState(store, now, true) !== "FREE") {
+        return null;
+      }
+    }
     const top = membershipTopState(store, now);
     if (top !== "FREE" && top !== "PLUS") {
       return null;
     }
-    if (!snapshot) {
-      return null;
-    }
-    const phase = membershipPhase(snapshot, now);
     let kind: "purchase" | "switch" = phase === "active" ? "switch" : "purchase";
     let fromEntitlement: "free" | "plus" =
       phase === "active" ? "plus" : "free";
@@ -1566,10 +2531,49 @@ export class MembershipController {
         code !== "PENDING_TARGET" &&
         code !== "IN_FLIGHT"
       ) {
-        store.setError({
-          scope: "purchase",
-          code,
-        });
+        if (code === "MEMBERSHIP_CONFLICT" && kind === "purchase") {
+          // #22: charged but conflicted purchase. Sticky blocked state +
+          // strong prompt; the follow-up probe classifies the chain kind but
+          // must never clear the conflict or return to purchasable FREE.
+          const at = this.#now();
+          store.setOwnershipConflict({
+            kind: null,
+            detectedVia: "purchase",
+            checkedAt: at,
+            confirmed: false,
+          });
+          store.setPurchaseConflict({
+            kind: null,
+            confirmed: false,
+            detectedVia: "purchase",
+            at,
+          });
+          store.setUnboundState(null);
+          store.setUnboundEnded(false);
+          store.setLocalExpiredOwn(false);
+          void this.#recordConflictHint("purchase");
+          iapLog(
+            `stage=js_operation_phase from=${fromPhase} to=BLOCKED reason=purchase_conflict code=MEMBERSHIP_CONFLICT`,
+          );
+          queueMicrotask(() => {
+            void this.runEntitlementProbe({
+              sync: false,
+              reason: "purchase",
+            });
+          });
+          return null;
+        }
+        if (code === "MEMBERSHIP_CONFLICT") {
+          // PLUS→PLUS switch conflict: keep PLUS, non-blocking copy, and
+          // persist a switch hint for a later confirmed bound_other block.
+          store.setError({ scope: "purchase", code });
+          void this.#recordConflictHint("switch");
+        } else {
+          store.setError({
+            scope: "purchase",
+            code,
+          });
+        }
       }
       iapLog(
         `stage=js_operation_phase from=${fromPhase} to=none reason=permanent_error code=${iapSafeCode(code)}`,
@@ -1614,17 +2618,51 @@ export class MembershipController {
 
   /** Restore entry (FREE only). Cancellation is silent; never downgrades PLUS. */
   async restore(): Promise<MembershipRestoreOutcome | null> {
-    const now = this.#now();
+    let now = this.#now();
     const store = this.#store;
-    const snapshot = store.getSnapshot();
     if (this.#flowBusy || store.operation) {
       return null;
     }
     if (!this.canPurchase()) {
       return null;
     }
+    if (
+      store.pendingHydration === "loading" ||
+      store.pendingHydration === "failed"
+    ) {
+      return null;
+    }
+    let snapshot = store.getSnapshot();
+    if (!snapshot || membershipPhase(snapshot, now) === "active") {
+      return null;
+    }
+    const state = membershipPageState(store, now, true);
+    if (
+      state === "BLOCKED" ||
+      state === "BLOCKED_UNBOUND" ||
+      state === "PROBE_FAILED" ||
+      state === "PROCESSING" ||
+      state === "CHECK_FAILED"
+    ) {
+      return null;
+    }
+    const cleared = await this.#ensureActionProbe();
+    if (!cleared) {
+      return null;
+    }
+    if (this.#flowBusy || store.operation) {
+      return null;
+    }
+    snapshot = store.getSnapshot();
+    now = this.#now();
+    if (!snapshot || membershipPhase(snapshot, now) === "active") {
+      return null;
+    }
+    if (membershipPageState(store, now, true) !== "FREE") {
+      return null;
+    }
     const top = membershipTopState(store, now);
-    if (top !== "FREE" || !snapshot) {
+    if (top !== "FREE") {
       return null;
     }
     const flow = this.#beginFlow();
@@ -1797,6 +2835,25 @@ export class MembershipController {
       this.stopQuickPolling();
       store.clearOperation();
       const code = membershipErrorCode(failure);
+      if (code === "MEMBERSHIP_CONFLICT") {
+        const at = this.#now();
+        store.setOwnershipConflict({
+          kind: null,
+          detectedVia: "restore",
+          checkedAt: at,
+          confirmed: false,
+        });
+        store.setUnboundState(null);
+        store.setUnboundEnded(false);
+        void this.#recordConflictHint("restore");
+        iapLog(
+          `stage=js_operation_phase from=${fromPhase} to=BLOCKED reason=restore_conflict code=MEMBERSHIP_CONFLICT kind=restore`,
+        );
+        queueMicrotask(() => {
+          void this.runEntitlementProbe({ sync: false, reason: "restore" });
+        });
+        return null;
+      }
       store.setError({
         scope: "restore",
         code,
@@ -1819,18 +2876,22 @@ export class MembershipController {
 
   async openManagement(): Promise<void> {
     const store = this.#store;
-    store.setError(null);
+    if (store.error?.scope === "management") {
+      // Clear a previous management-scope failure before retrying so a
+      // successful open never leaves the stale error on the blocked card.
+      store.setError(null);
+    }
     try {
       await openMembershipManagement({
         purchases: this.#platform.purchases,
       });
     } catch (failure) {
+      // Never clear or bypass a blocked conflict: report a non-conflict
+      // management failure and let the page show it inside the blocked card.
       store.setError({
         scope: "management",
         code: membershipErrorCode(failure),
       });
-    } finally {
-      void this.refreshNow();
     }
   }
 
@@ -2186,6 +3247,14 @@ export class MembershipController {
       } else {
         this.#store.setPendingSummary(summary);
       }
+      if (summary.conflictHint !== undefined) {
+        this.#hintWritten = true;
+        this.#hintKind = summary.conflictHint.kind;
+        this.#hintAt = summary.conflictHint.at;
+      } else if (this.#hintWriteInFlight === 0) {
+        // The shell is authoritative when it reports no persisted hint.
+        this.#resetHintMemory();
+      }
       this.#reconcile();
       const operation = this.#store.operation;
       if (summary.pending === true || !summary.lastError) {
@@ -2204,6 +3273,7 @@ export class MembershipController {
       } else if (
         summary.pending === false &&
         summary.lastError &&
+        summary.lastError !== "MEMBERSHIP_CONFLICT" &&
         summary.origin !== "auto" &&
         operation === null
       ) {
@@ -2277,7 +3347,19 @@ export class MembershipController {
       if (hydrated && summary?.pending) {
         this.#clearAwaitingMarker();
         const suppressed = this.#timedOutPendingSummaryKey === summaryKey;
-        if (!suppressed && !operation && (snapshot !== null || store.readSettled)) {
+        const probe = store.entitlementProbe;
+        const probeFailed =
+          probe.address === address &&
+          probe.epoch === store.epoch &&
+          probe.status === "failed";
+        // Confirmed blocks/unbound cards and PROBE_FAILED outrank stale
+        // pending entries: never fabricate a PROCESSING overlay for them.
+        const gateSuppressed =
+          store.ownershipConflict !== null ||
+          store.purchaseConflict !== null ||
+          store.unboundState !== null ||
+          probeFailed;
+        if (!suppressed && !gateSuppressed && !operation && (snapshot !== null || store.readSettled)) {
           const fromEntitlement =
             summary.fromEntitlement === "plus" ? "plus" : "free";
           const kind =
@@ -2388,6 +3470,7 @@ export class MembershipController {
           this.#reconcileActiveOperation(snapshot.status, operation);
         }
       }
+      this.#maybeStartProbe();
     } finally {
       this.#reconciling = false;
     }
@@ -2704,6 +3787,10 @@ export class MembershipController {
         `stage=ui_state old=${beforeTop} new=${afterTop} reason=server_status`,
       );
     }
+    if (this.#hintWritten) {
+      // A confirmed active entitlement supersedes any persisted conflict hint.
+      void this.#clearPersistedConflictHint();
+    }
   }
 
   #lastErrorIdentity(
@@ -2773,6 +3860,11 @@ export class MembershipController {
     if (options.origin === "auto") {
       return false;
     }
+    // A legacy persisted MEMBERSHIP_CONFLICT never renders the old error
+    // banner or blocks directly; only a fresh probe decides (weak signal).
+    if (code === "MEMBERSHIP_CONFLICT") {
+      return false;
+    }
     const identity = this.#lastErrorIdentity(code);
     if (!identity || this.#lastErrorConsumed(code)) {
       return false;
@@ -2825,7 +3917,27 @@ export class MembershipController {
     failureCode: PendingMembershipErrorCode | undefined,
     scope: "purchase" | "restore",
   ): void {
-    if (!failureCode || this.#lastErrorConsumed(failureCode)) {
+    if (!failureCode) {
+      return;
+    }
+    if (failureCode === "MEMBERSHIP_CONFLICT") {
+      const snapshot = this.#store.getSnapshot();
+      if (snapshot && membershipPhase(snapshot, this.#now()) === "active") {
+        // PLUS→PLUS switch: keep PLUS with the non-blocking conflict copy and
+        // persist a switch hint for a later confirmed bound_other block.
+        if (!this.#lastErrorConsumed(failureCode)) {
+          this.#store.setError({ scope, code: failureCode });
+          this.#markLastErrorConsumed(failureCode);
+        }
+        void this.#recordConflictHint("switch");
+        return;
+      }
+      // Automatic replay / pending entry conflict: silent (DEF-0337). Keep a
+      // minimal persisted hint; the next confirmed probe shows the block.
+      void this.#recordConflictHint(scope === "restore" ? "restore" : "purchase");
+      return;
+    }
+    if (this.#lastErrorConsumed(failureCode)) {
       return;
     }
     this.#store.setError({ scope, code: failureCode });

@@ -5,11 +5,16 @@ import test from "node:test";
 import type {
   AppStoreVerifyRequest,
   MembershipStatus,
+  OwnershipCheckStatus,
   PendingMembershipContext,
+  PendingMembershipSummary,
   PendingPurchaseTransaction,
   PlatformAdapter,
   PurchaseAdapter,
   PurchaseProduct,
+  SubscriptionAuditChain,
+  SubscriptionAuditResult,
+  SubscriptionAuditState,
 } from "@keel/contracts";
 
 import {
@@ -23,6 +28,7 @@ import {
 } from "../src/membershipI18n.ts";
 import {
   MembershipFlowError,
+  MembershipController,
   canPurchaseMembership,
   drainPendingStoreTransactions,
   indexMembershipProducts,
@@ -35,6 +41,11 @@ import {
   startPendingStoreDrain,
   type PendingStoreOutcome,
 } from "../src/membershipPurchase.ts";
+import {
+  MEMBERSHIP_PROBE_TTL_MS,
+  createMembershipStore,
+  membershipPageState,
+} from "../src/membershipState.ts";
 
 function status(overrides: Partial<MembershipStatus> = {}): MembershipStatus {
   return { active: true, until: 4_000_000, tier: "annual", source: "ios", ...overrides };
@@ -350,7 +361,7 @@ test("restore reports staged confirmation when submission is transient", async (
   assert.equal(outcome.pendingConfirmation, true);
 });
 
-test("restore skips a permanently conflicted original and still submits later ones", async () => {
+test("restore submits later originals but a conflict is never swallowed by submitted>0", async () => {
   const submitted: AppStoreVerifyRequest[] = [];
   const adapter = fakeAdapter({
     restore: async () => ({
@@ -366,18 +377,18 @@ test("restore skips a permanently conflicted original and still submits later on
     }
     return status({ until: 5_000_000 });
   };
-  const outcome = await restoreMembershipPurchases({
-    core: spy.core,
-    platform: fakePlatform(adapter),
-  });
+  await assert.rejects(
+    restoreMembershipPurchases({
+      core: spy.core,
+      platform: fakePlatform(adapter),
+    }),
+    (error: unknown) => membershipErrorCode(error) === "MEMBERSHIP_CONFLICT",
+  );
   assert.deepEqual(submitted, [
     { originalTransactionId: "orig-bad" },
     { originalTransactionId: "orig-good" },
   ]);
-  assert.equal(outcome.submitted, 1);
-  assert.equal(outcome.pendingConfirmation, false);
-  assert.equal(outcome.status?.until, 12_000_000);
-  assert.equal(spy.calls.status, 1);
+  assert.equal(spy.calls.status, 0);
 });
 
 test("restore rejects with the first permanent failure when every original conflicts", async () => {
@@ -753,7 +764,7 @@ test("account block shows tier/expiry and gates upgrade to purchasable hosts", (
   assert.match(account, /membershipT\.upgrade/);
   assert.match(
     settings,
-    /membershipCanUpgrade=\{\s*membershipCanPurchase && membershipTop === "FREE"\s*\}/,
+    /membershipCanUpgrade=\{\s*membershipCanPurchase && membershipPage === "FREE"\s*\}/,
   );
   assert.doesNotMatch(account, /\$\d|¥\d/);
 });
@@ -952,4 +963,1218 @@ test("a VAULT_LOCKED manual submit is retryable and keeps the manual origin cont
   assert.equal(contexts.length, 1);
   assert.equal(contexts[0]?.context?.origin, "manual");
   assert.equal(contexts[0]?.request.transactionId, "tx-vault");
+});
+
+/* -------------------------------------------------------------------------- */
+/* Ownership preflight probe / controller (v3.4 shared UI batch 1)            */
+/* -------------------------------------------------------------------------- */
+
+const PROBE_NOW = 5_000_000;
+
+function freeStatus(): MembershipStatus {
+  return status({ active: false, until: 0, tier: "", source: "" });
+}
+
+function activeStatus(
+  overrides: Partial<MembershipStatus> = {},
+): MembershipStatus {
+  return status({ active: true, until: 9_000_000, ...overrides });
+}
+
+function chain(
+  originalTransactionId: string,
+  state: SubscriptionAuditState,
+  productId: string = MEMBERSHIP_PRODUCT_IDS.annual,
+): SubscriptionAuditChain {
+  return { originalTransactionId, productId, state };
+}
+
+function defer<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flush(rounds = 4): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+interface ProbeHarness {
+  store: ReturnType<typeof createMembershipStore>;
+  controller: MembershipController;
+  calls: {
+    audit: Array<{ sync?: boolean }>;
+    ownership: string[][];
+    submitOwned: string[];
+    purchase: number;
+    restore: number;
+    products: number;
+    manage: number;
+    recordHint: string[];
+    clearHint: number;
+    status: number;
+    submit: AppStoreVerifyRequest[];
+  };
+  setStatus(status: MembershipStatus | (() => Promise<MembershipStatus>)): void;
+  setSubmitError(error: unknown): void;
+  setSubmitAnswer(status: MembershipStatus): void;
+  advance(ms: number): void;
+  start(): Promise<void>;
+}
+
+function probeHarness(
+  options: {
+    kind?: PlatformAdapter["kind"];
+    adapter?: Partial<PurchaseAdapter>;
+    pendingMembership?: () => Promise<PendingMembershipSummary>;
+    manageError?: unknown;
+  } = {},
+): ProbeHarness {
+  let now = PROBE_NOW;
+  const store = createMembershipStore();
+  const calls: ProbeHarness["calls"] = {
+    audit: [],
+    ownership: [],
+    submitOwned: [],
+    purchase: 0,
+    restore: 0,
+    products: 0,
+    manage: 0,
+    recordHint: [],
+    clearHint: 0,
+    status: 0,
+    submit: [],
+  };
+  let statusAnswer: MembershipStatus | (() => Promise<MembershipStatus>) =
+    freeStatus();
+  let submitError: unknown;
+  let submitAnswer: MembershipStatus = activeStatus();
+  const adapter: PurchaseAdapter = fakeAdapter({
+    purchase: async () => {
+      calls.purchase += 1;
+      return {
+        result: "purchased",
+        transactionId: "tx-buy",
+        originalTransactionId: "orig-buy",
+      };
+    },
+    restore: async () => {
+      calls.restore += 1;
+      return { transactionIds: [], originalTransactionIds: [] };
+    },
+    products: async () => {
+      calls.products += 1;
+      return [
+        product(MEMBERSHIP_PRODUCT_IDS.annual, "year", "$359.99"),
+        product(MEMBERSHIP_PRODUCT_IDS.quarterly, "quarter", "$105.99"),
+      ];
+    },
+    manageSubscriptions: async () => {
+      calls.manage += 1;
+      const manageError =
+        typeof options.manageError === "function"
+          ? (options.manageError as () => unknown)()
+          : options.manageError;
+      if (manageError !== undefined) {
+        throw manageError;
+      }
+    },
+    subscriptionAudit: async (opts) => {
+      calls.audit.push(opts ?? {});
+      return { chains: [] };
+    },
+    ownershipCheck: async (ids) => {
+      calls.ownership.push(ids);
+      return {
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "unbound" as OwnershipCheckStatus,
+        })),
+      };
+    },
+    submitOwnedTransaction: async (id) => {
+      calls.submitOwned.push(id);
+      return submitAnswer;
+    },
+    recordConflictHint: async (kind) => {
+      calls.recordHint.push(kind);
+    },
+    clearConflictHint: async () => {
+      calls.clearHint += 1;
+    },
+    ...(options.pendingMembership
+      ? { pendingMembership: options.pendingMembership }
+      : {}),
+    ...options.adapter,
+  });
+  const core = {
+    membershipStatus: async () => {
+      calls.status += 1;
+      return typeof statusAnswer === "function"
+        ? await statusAnswer()
+        : statusAnswer;
+    },
+    membershipAppAccountToken: async () => ({ token: "app-token" }),
+    membershipSubmitAppstore: async (request: AppStoreVerifyRequest) => {
+      calls.submit.push(request);
+      if (submitError !== undefined) {
+        throw submitError;
+      }
+      return submitAnswer;
+    },
+  };
+  const platform = {
+    kind: options.kind ?? ("ios" as PlatformAdapter["kind"]),
+    purchases: adapter,
+    getAppState: () => "active" as const,
+    subscribeAppState: () => () => undefined,
+  };
+  const controller = new MembershipController({
+    store,
+    core,
+    platform,
+    storage: null,
+    now: () => now,
+  });
+  return {
+    store,
+    controller,
+    calls,
+    setStatus(next) {
+      statusAnswer = next;
+    },
+    setSubmitError(error) {
+      submitError = error;
+    },
+    setSubmitAnswer(next) {
+      submitAnswer = next;
+    },
+    advance(ms) {
+      now += ms;
+    },
+    async start() {
+      controller.start();
+      controller.syncSession({ loggedIn: true, address: "kl1probeaddress" });
+      await flush();
+    },
+  };
+}
+
+test("preflight is a strict no-op on Android/desktop (canPurchase=false)", async () => {
+  for (const kind of ["android", "macos"] as const) {
+    const h = probeHarness({ kind });
+    await h.start();
+    h.store.apply(freeStatus(), PROBE_NOW);
+    await flush();
+    assert.equal(h.controller.canPurchase(), false);
+    assert.equal(h.calls.audit.length, 0, `${kind}: no audit request`);
+    assert.equal(h.calls.ownership.length, 0, `${kind}: no ownership request`);
+    assert.equal(h.store.ownershipConflict, null);
+    assert.equal(h.store.entitlementProbe.status, "idle");
+    // Android/desktop keep the legacy top-state: FREE renders androidNote.
+    assert.equal(h.controller.pageState(), "FREE");
+    assert.equal(
+      membershipPageState(h.store, PROBE_NOW, false),
+      "FREE",
+    );
+    // Programmatic purchase/restore stay refused without an iOS host.
+    assert.equal(await h.controller.purchase("annual"), null);
+    assert.equal(await h.controller.restore(), null);
+    assert.equal(await h.controller.recheckEntitlement().then((o) => o.result), "skipped");
+    assert.equal(h.calls.purchase, 0);
+    assert.equal(h.calls.restore, 0);
+  }
+});
+
+test("cold start settles FREE into CHECKING and the auto probe confirms FREE", async () => {
+  const h = probeHarness();
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  // Synchronous first frame: cached FREE must not show purchase entries yet.
+  assert.equal(h.controller.pageState(), "CHECKING");
+  await flush();
+  assert.equal(h.calls.audit.length, 1);
+  assert.deepEqual(h.calls.audit[0], { sync: false });
+  assert.equal(h.calls.ownership.length, 0, "no chains skips ownership check");
+  assert.equal(h.store.entitlementProbe.status, "done");
+  assert.equal(h.store.entitlementProbe.checkedAt, PROBE_NOW);
+  assert.equal(h.controller.pageState(), "FREE");
+  // Fresh probe is reused inside TTL: no extra audit on repeated refresh.
+  await h.controller.refreshNow();
+  await flush();
+  assert.equal(h.calls.audit.length, 1);
+});
+
+test("missing audit/ownership methods fail closed to PROBE_FAILED and block purchase/restore", async () => {
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: undefined,
+      ownershipCheck: undefined,
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.store.entitlementProbe.status, "failed");
+  assert.equal(h.store.entitlementProbe.reason, "local");
+  assert.equal(h.controller.pageState(), "PROBE_FAILED");
+  assert.equal(await h.controller.purchase("annual"), null);
+  assert.equal(await h.controller.restore(), null);
+  assert.equal(h.calls.purchase, 0);
+  assert.equal(h.calls.restore, 0);
+  assert.equal(h.store.ownershipConflict, null, "failure never claims a conflict");
+});
+
+test("bound_other classifies active_other > expired_other > unknown", async () => {
+  const cases: Array<{
+    states: SubscriptionAuditState[];
+    kind: "active_other" | "expired_other" | "unknown";
+  }> = [
+    { states: ["expired", "active"], kind: "active_other" },
+    { states: ["unknown", "expired"], kind: "expired_other" },
+    { states: ["grace", "billing_retry"], kind: "unknown" },
+    { states: ["revoked"], kind: "unknown" },
+  ];
+  for (const entry of cases) {
+    const audit: SubscriptionAuditResult = {
+      chains: entry.states.map((state, i) => chain(`orig-${i}`, state)),
+    };
+    const h = probeHarness({
+      adapter: {
+        subscriptionAudit: async () => audit,
+        ownershipCheck: async (ids) => ({
+          results: ids.map((id) => ({
+            originalTransactionId: id,
+            status: "bound_other" as const,
+          })),
+        }),
+      },
+    });
+    await h.start();
+    h.store.apply(freeStatus(), PROBE_NOW);
+    await flush();
+    assert.equal(h.controller.pageState(), "BLOCKED", entry.states.join(","));
+    assert.equal(h.store.ownershipConflict?.kind, entry.kind);
+    assert.equal(h.store.ownershipConflict?.confirmed, true);
+    assert.equal(h.store.ownershipConflict?.detectedVia, "preflight");
+    assert.equal(await h.controller.purchase("annual"), null);
+    assert.equal(await h.controller.restore(), null);
+    assert.equal(h.calls.purchase, 0);
+    assert.equal(h.calls.restore, 0);
+  }
+});
+
+test("owned_current active chain auto-submits once and returns PLUS", async () => {
+  const audit: SubscriptionAuditResult = { chains: [chain("orig-owned", "active")] };
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
+        return audit;
+      },
+      ownershipCheck: async (ids) => {
+        h.calls.ownership.push(ids);
+        return {
+          results: ids.map((id) => ({
+            originalTransactionId: id,
+            status: "owned_current" as const,
+          })),
+        };
+      },
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.deepEqual(h.calls.submitOwned, ["orig-owned"]);
+  assert.deepEqual(h.calls.submit, [], "dedicated submit, not manual submit");
+  assert.equal(h.store.entitlementProbe.ownedSubmitting, false);
+  assert.equal(h.controller.pageState(), "PLUS");
+  assert.equal(h.store.ownershipConflict, null);
+
+  // Non-active answer for an owned active/grace chain fails closed instead of
+  // returning to a purchasable FREE.
+  const h2 = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => audit,
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "owned_current" as const,
+        })),
+      }),
+    },
+  });
+  h2.setSubmitAnswer(freeStatus());
+  await h2.start();
+  h2.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.deepEqual(h2.calls.submitOwned, ["orig-owned"]);
+  assert.equal(h2.controller.pageState(), "PROBE_FAILED");
+  assert.equal(await h2.controller.purchase("annual"), null);
+  assert.equal(h2.calls.purchase, 0);
+  // Repeated refresh inside the 60s cooldown never resubmits the same chain.
+  h2.setStatus(freeStatus());
+  await h2.controller.refreshNow();
+  await flush();
+  assert.equal(h2.calls.submitOwned.length, 1);
+});
+
+test("submitOwned 409 blocks with sticky #22 conflict and a purchase hint", async () => {
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => ({
+        chains: [chain("orig-owned", "active")],
+      }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "owned_current" as const,
+        })),
+      }),
+      submitOwnedTransaction: async (id) => {
+        h.calls.submitOwned.push(id);
+        throw { code: "MEMBERSHIP_CONFLICT" };
+      },
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "BLOCKED");
+  assert.equal(h.store.purchaseConflict?.confirmed, true);
+  assert.equal(h.store.purchaseConflict?.kind, "active_other");
+  assert.equal(h.store.ownershipConflict?.detectedVia, "purchase");
+  assert.ok(h.calls.recordHint.includes("purchase"));
+  assert.equal(await h.controller.purchase("annual"), null);
+  assert.equal(h.calls.purchase, 0);
+
+  // Retryable submit failure fails closed as PROBE_FAILED (no conflict).
+  const h2 = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => ({
+        chains: [chain("orig-owned", "active")],
+      }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "owned_current" as const,
+        })),
+      }),
+      submitOwnedTransaction: async () => {
+        throw { code: "APPSTORE_UNAVAILABLE", retryAfterMs: 5_000 };
+      },
+    },
+  });
+  await h2.start();
+  h2.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h2.controller.pageState(), "PROBE_FAILED");
+  assert.equal(h2.store.entitlementProbe.reason, "server");
+  assert.equal(h2.store.entitlementProbe.retryAfterMs, 5_000);
+  assert.equal(h2.store.ownershipConflict, null);
+});
+
+test("unbound chains split into #8a FREE, UNBOUND_ACTIVE and UNBOUND_UNKNOWN", async () => {
+  const cases: Array<{
+    state: SubscriptionAuditState;
+    page: "FREE" | "BLOCKED_UNBOUND";
+    unbound: "active" | "unknown" | null;
+    ended: boolean;
+  }> = [
+    { state: "expired", page: "FREE", unbound: null, ended: true },
+    { state: "revoked", page: "FREE", unbound: null, ended: true },
+    { state: "active", page: "BLOCKED_UNBOUND", unbound: "active", ended: false },
+    { state: "grace", page: "BLOCKED_UNBOUND", unbound: "active", ended: false },
+    { state: "billing_retry", page: "BLOCKED_UNBOUND", unbound: "unknown", ended: false },
+    { state: "unknown", page: "BLOCKED_UNBOUND", unbound: "unknown", ended: false },
+  ];
+  for (const entry of cases) {
+    const h = probeHarness({
+      adapter: {
+        subscriptionAudit: async () => ({ chains: [chain("orig-u", entry.state)] }),
+        ownershipCheck: async (ids) => ({
+          results: ids.map((id) => ({
+            originalTransactionId: id,
+            status: "unbound" as const,
+          })),
+        }),
+      },
+    });
+    await h.start();
+    h.store.apply(freeStatus(), PROBE_NOW);
+    await flush();
+    assert.equal(h.controller.pageState(), entry.page, entry.state);
+    assert.equal(h.store.unboundState, entry.unbound, entry.state);
+    assert.equal(h.store.unboundEnded, entry.ended, entry.state);
+    assert.equal(h.store.ownershipConflict, null, entry.state);
+    if (entry.page === "BLOCKED_UNBOUND") {
+      assert.equal(await h.controller.purchase("annual"), null);
+      assert.equal(await h.controller.restore(), null);
+      assert.equal(h.calls.purchase, 0);
+      assert.equal(h.calls.restore, 0);
+    }
+  }
+});
+
+test("GET PLUS wins over a bound_other verdict and clears conflict + hint", async () => {
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => ({
+        chains: [chain("orig-x", "expired")],
+      }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "bound_other" as const,
+        })),
+      }),
+    },
+  });
+  h.setStatus(activeStatus());
+  await h.start();
+  h.store.setConflictHint({ kind: "purchase", at: PROBE_NOW });
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "PLUS");
+  assert.equal(h.store.ownershipConflict, null);
+  assert.equal(h.store.purchaseConflict, null);
+  assert.equal(h.store.unboundState, null);
+  assert.equal(h.store.conflictHint, null);
+});
+
+test("probe failures are PROBE_FAILED (never a conflict) and honor Retry-After", async () => {
+  // Local audit failure.
+  const local = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => {
+        throw { code: "INTERNAL" };
+      },
+    },
+  });
+  await local.start();
+  local.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(local.controller.pageState(), "PROBE_FAILED");
+  assert.equal(local.store.entitlementProbe.reason, "local");
+  assert.equal(local.store.ownershipConflict, null);
+
+  // Server 429 with Retry-After: backoff suppresses immediate auto retries.
+  let auditCalls = 0;
+  const server = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => {
+        auditCalls += 1;
+        return { chains: [chain("orig-r", "active")] };
+      },
+      ownershipCheck: async () => {
+        throw { code: "RATE_LIMITED", retryAfterMs: 5_000 };
+      },
+    },
+  });
+  await server.start();
+  server.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(server.controller.pageState(), "PROBE_FAILED");
+  assert.equal(server.store.entitlementProbe.reason, "server");
+  assert.equal(server.store.entitlementProbe.retryAfterMs, 5_000);
+  assert.equal(server.store.ownershipConflict, null);
+  assert.equal(auditCalls, 1);
+  const backoff = await server.controller.runEntitlementProbe({ reason: "preflight" });
+  assert.equal(backoff.result, "failed");
+  assert.equal(auditCalls, 1, "no network call inside the Retry-After floor");
+
+  // More than 4 chains fails closed without calling ownership check.
+  const tooMany = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => ({
+        chains: [
+          chain("o1", "active"),
+          chain("o2", "active"),
+          chain("o3", "active"),
+          chain("o4", "active"),
+          chain("o5", "active"),
+        ],
+      }),
+    },
+  });
+  await tooMany.start();
+  tooMany.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(tooMany.controller.pageState(), "PROBE_FAILED");
+  assert.equal(tooMany.calls.ownership.length, 0);
+});
+
+test("force recheck runs sync=true; failure keeps the block, success clears it", async () => {
+  let mode: "bound" | "fail" | "empty" = "bound";
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
+        if (mode === "fail") {
+          throw { code: "INTERNAL" };
+        }
+        if (mode === "empty") {
+          return { chains: [] };
+        }
+        return { chains: [chain("orig-b", "expired")] };
+      },
+      ownershipCheck: async (ids) => {
+        h.calls.ownership.push(ids);
+        return {
+          results: ids.map((id) => ({
+            originalTransactionId: id,
+            status: "bound_other" as const,
+          })),
+        };
+      },
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "BLOCKED");
+  assert.equal(h.store.ownershipConflict?.kind, "expired_other");
+
+  mode = "fail";
+  h.advance(1_000);
+  const failed = await h.controller.recheckEntitlement();
+  assert.equal(failed.result, "failed");
+  assert.deepEqual(h.calls.audit.at(-1), { sync: true });
+  assert.equal(h.controller.pageState(), "BLOCKED", "failed recheck keeps the card");
+  assert.equal(h.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(h.store.entitlementProbe.recheckFailed, true);
+  assert.equal(h.store.entitlementProbe.status, "done");
+
+  mode = "empty";
+  h.advance(1_000);
+  const ok = await h.controller.recheckEntitlement();
+  assert.equal(ok.result, "done");
+  assert.deepEqual(h.calls.audit.at(-1), { sync: true });
+  assert.equal(h.controller.pageState(), "FREE");
+  assert.equal(h.store.ownershipConflict, null);
+});
+
+test("purchase/restore guards: fresh probe required, stale rescans without sync, ownedSubmitting blocks", async () => {
+  const h = probeHarness();
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "FREE");
+  assert.equal(h.calls.audit.length, 1);
+
+  // Fresh done probe → purchase proceeds (pre-gate GET + purchase + submit).
+  const bought = await h.controller.purchase("annual");
+  assert.equal(bought?.result, "purchased");
+  assert.equal(h.calls.purchase, 1);
+  assert.equal(h.controller.pageState(), "PLUS");
+
+  // Fresh FREE again; make the probe stale: purchase rescans (sync=false)
+  // once before ordering.
+  const h2 = probeHarness();
+  await h2.start();
+  h2.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h2.calls.audit.length, 1);
+  h2.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+  assert.equal(h2.controller.pageState(), "CHECKING", "stale probe is not FREE");
+  const restored = await h2.controller.restore();
+  assert.equal(restored?.pendingConfirmation, false);
+  assert.equal(h2.calls.audit.length, 2);
+  assert.deepEqual(h2.calls.audit[1], { sync: false });
+  assert.equal(h2.calls.restore, 1);
+
+  // ownedSubmitting drives PROCESSING and rejects purchase/restore.
+  h2.store.setOwnedSubmitting(true);
+  await flush();
+  assert.equal(h2.controller.pageState(), "PROCESSING");
+  assert.equal(await h2.controller.purchase("annual"), null);
+  assert.equal(await h2.controller.restore(), null);
+  assert.equal(h2.calls.purchase, 0);
+  assert.equal(h2.calls.restore, 1);
+  h2.store.setOwnedSubmitting(false);
+});
+
+test("purchase guard refuses when re-probe finds a conflict or probe failed", async () => {
+  let mode: "empty" | "bound" | "fail" = "empty";
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => {
+        if (mode === "fail") {
+          throw { code: "INTERNAL" };
+        }
+        return mode === "bound"
+          ? { chains: [chain("orig-c", "active")] }
+          : { chains: [] };
+      },
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "bound_other" as const,
+        })),
+      }),
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "FREE");
+
+  mode = "bound";
+  h.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+  assert.equal(await h.controller.purchase("annual"), null);
+  assert.equal(h.calls.purchase, 0);
+  assert.equal(h.controller.pageState(), "BLOCKED");
+
+  mode = "fail";
+  const h2 = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => {
+        throw { code: "INTERNAL" };
+      },
+    },
+  });
+  await h2.start();
+  h2.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h2.controller.pageState(), "PROBE_FAILED");
+  h2.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+  assert.equal(await h2.controller.purchase("annual"), null);
+  assert.equal(h2.calls.purchase, 0);
+});
+
+test("purchase 409 sets sticky #22 conflict that unbound/owned/failure never clears", async () => {
+  const build = (after: "unbound" | "owned" | "fail" | "bound") => {
+    let phase: "initial" | "after" = "initial";
+    const h = probeHarness({
+      adapter: {
+        subscriptionAudit: async () => {
+          if (phase === "initial") {
+            return { chains: [] };
+          }
+          if (after === "fail") {
+            throw { code: "INTERNAL" };
+          }
+          if (after === "unbound") {
+            return { chains: [chain("orig-y", "expired")] };
+          }
+          if (after === "owned") {
+            return { chains: [chain("orig-y", "revoked")] };
+          }
+          return { chains: [chain("orig-y", "active")] };
+        },
+        ownershipCheck: async (ids) => ({
+          results: ids.map((id) => ({
+            originalTransactionId: id,
+            status:
+              after === "unbound"
+                ? ("unbound" as const)
+                : after === "owned"
+                  ? ("owned_current" as const)
+                  : ("bound_other" as const),
+          })),
+        }),
+      },
+    });
+    h.setSubmitError({ code: "MEMBERSHIP_CONFLICT" });
+    return {
+      h,
+      switchPhase() {
+        phase = "after";
+      },
+    };
+  };
+  for (const after of ["unbound", "owned", "fail", "bound"] as const) {
+    const { h, switchPhase } = build(after);
+    await h.start();
+    h.store.apply(freeStatus(), PROBE_NOW);
+    await flush();
+    assert.equal(h.controller.pageState(), "FREE");
+    assert.equal(await h.controller.purchase("annual"), null);
+    // Sticky conflict is visible immediately on the 409.
+    assert.equal(h.controller.pageState(), "BLOCKED", after);
+    assert.equal(h.store.purchaseConflict?.confirmed, false);
+    assert.equal(h.store.ownershipConflict?.detectedVia, "purchase");
+    assert.ok(h.calls.recordHint.includes("purchase"));
+    assert.equal(h.store.error, null, "no legacy errorConflict banner");
+    // Follow-up probe from the 409 itself runs with the old (empty) audit.
+    await flush();
+    // A later probe (stale) classifies or fails, never clearing the prompt.
+    switchPhase();
+    h.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+    await h.controller.runEntitlementProbe({ reason: "purchase" });
+    await flush();
+    assert.equal(h.controller.pageState(), "BLOCKED", `${after}: stays blocked`);
+    assert.notEqual(h.store.purchaseConflict, null, `${after}: strong prompt kept`);
+    assert.equal(h.store.unboundState, null, `${after}: no #8a free`);
+    assert.equal(await h.controller.purchase("annual"), null);
+    assert.equal(h.calls.purchase, 1, `${after}: second purchase refused`);
+    if (after === "bound") {
+      assert.equal(h.store.ownershipConflict?.confirmed, true);
+      assert.equal(h.store.ownershipConflict?.kind, "active_other");
+      assert.equal(h.store.purchaseConflict?.kind, "active_other");
+      assert.equal(h.store.purchaseConflict?.confirmed, true);
+    } else {
+      assert.equal(h.store.purchaseConflict?.confirmed, false);
+    }
+  }
+});
+
+test("PLUS→PLUS switch 409 keeps PLUS as a non-blocking error and writes a switch hint", async () => {
+  const h = probeHarness();
+  h.setStatus(status({ active: true, until: 9_000_000, tier: "quarterly", productId: MEMBERSHIP_PRODUCT_IDS.quarterly }));
+  h.setSubmitError({ code: "MEMBERSHIP_CONFLICT" });
+  await h.start();
+  h.store.apply(
+    status({
+      active: true,
+      until: 9_000_000,
+      tier: "quarterly",
+      productId: MEMBERSHIP_PRODUCT_IDS.quarterly,
+    }),
+    PROBE_NOW,
+  );
+  await flush();
+  assert.equal(h.controller.pageState(), "PLUS");
+  assert.equal(h.calls.audit.length, 0, "no probe while PLUS");
+  const outcome = await h.controller.purchase("annual");
+  assert.equal(outcome, null);
+  assert.equal(h.calls.purchase, 1);
+  assert.equal(h.controller.pageState(), "PLUS");
+  assert.equal(h.store.ownershipConflict, null);
+  assert.equal(h.store.purchaseConflict, null);
+  assert.deepEqual(h.store.error, { scope: "purchase", code: "MEMBERSHIP_CONFLICT" });
+  assert.ok(h.calls.recordHint.includes("switch"));
+  await flush();
+  assert.equal(
+    h.calls.clearHint,
+    0,
+    "PLUS keeps the persisted switch hint for a later confirmed bound_other block",
+  );
+});
+
+test("restore 409 blocks with detectedVia restore and the probe confirms the kind", async () => {
+  let phase: "initial" | "after" = "initial";
+  const h = probeHarness({
+    adapter: {
+      restore: async () => {
+        h.calls.restore += 1;
+        return { transactionIds: [], originalTransactionIds: ["orig-r"] };
+      },
+      subscriptionAudit: async () => {
+        if (phase === "initial") {
+          return { chains: [] };
+        }
+        return { chains: [chain("orig-r", "expired")] };
+      },
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: phase === "initial" ? ("unbound" as const) : ("bound_other" as const),
+        })),
+      }),
+    },
+  });
+  h.setSubmitError({ code: "MEMBERSHIP_CONFLICT" });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  phase = "after";
+  assert.equal(await h.controller.restore(), null);
+  assert.equal(h.calls.restore, 1);
+  assert.equal(h.controller.pageState(), "BLOCKED");
+  assert.equal(h.store.ownershipConflict?.detectedVia, "restore");
+  assert.equal(h.store.error, null);
+  assert.ok(h.calls.recordHint.includes("restore"));
+  // Until ownership-check confirms bound_other the card is neutral (#P1):
+  // no kind and no "another Keel account" body is asserted.
+  assert.equal(
+    h.store.ownershipConflict?.confirmed,
+    false,
+    "unconfirmed block before the follow-up probe settles",
+  );
+  assert.equal(h.store.ownershipConflict?.kind, null);
+  await flush();
+  assert.equal(h.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(h.store.ownershipConflict?.confirmed, true);
+  assert.equal(h.store.purchaseConflict, null);
+});
+
+test("drainPending skips APPSTORE_UNAVAILABLE rejections whose transaction is gone, else retries", async () => {
+  const contexts: unknown[] = [];
+  void contexts;
+  let takeCalls = 0;
+  let retryables = 0;
+  const adapter = fakeAdapter({
+    takePendingTransactions: async (): Promise<PendingPurchaseTransaction[]> => {
+      takeCalls += 1;
+      // First take lists the item; the suppression recheck returns empty.
+      return takeCalls === 1
+        ? [{ transactionId: "tx-m", originalTransactionId: "orig-m" }]
+        : [];
+    },
+  });
+  const outcome = await drainPendingStoreTransactions({
+    core: {
+      membershipSubmitAppstore: async () => {
+        throw { code: "APPSTORE_UNAVAILABLE" };
+      },
+    },
+    platform: fakePlatform(adapter),
+    events: {
+      onRetryable: () => {
+        retryables += 1;
+      },
+    },
+  });
+  assert.equal(takeCalls, 2);
+  assert.equal(outcome.pendingConfirmation, false);
+  assert.equal(outcome.submitted, 0);
+  assert.equal(retryables, 0, "suppressed delivery is not a retry signal");
+  assert.equal(outcome.errorCode, undefined);
+
+  // Recheck failure (locked vault) falls back to the existing retryable flow.
+  let take2 = 0;
+  let retry2 = 0;
+  const adapter2 = fakeAdapter({
+    takePendingTransactions: async (): Promise<PendingPurchaseTransaction[]> => {
+      take2 += 1;
+      if (take2 === 1) {
+        return [{ transactionId: "tx-l", originalTransactionId: "orig-l" }];
+      }
+      throw { code: "VAULT_LOCKED" };
+    },
+  });
+  const outcome2 = await drainPendingStoreTransactions({
+    core: {
+      membershipSubmitAppstore: async () => {
+        throw { code: "APPSTORE_UNAVAILABLE" };
+      },
+    },
+    platform: fakePlatform(adapter2),
+    events: {
+      onRetryable: () => {
+        retry2 += 1;
+      },
+    },
+  });
+  assert.equal(take2, 2);
+  assert.equal(outcome2.pendingConfirmation, true);
+  assert.equal(retry2, 1);
+
+  // Other retryable codes keep the existing flow without a recheck.
+  let take3 = 0;
+  let retry3 = 0;
+  const adapter3 = fakeAdapter({
+    takePendingTransactions: async (): Promise<PendingPurchaseTransaction[]> => {
+      take3 += 1;
+      return [{ transactionId: "tx-n", originalTransactionId: "orig-n" }];
+    },
+  });
+  const outcome3 = await drainPendingStoreTransactions({
+    core: {
+      membershipSubmitAppstore: async () => {
+        throw { code: "NETWORK" };
+      },
+    },
+    platform: fakePlatform(adapter3),
+    events: {
+      onRetryable: () => {
+        retry3 += 1;
+      },
+    },
+  });
+  assert.equal(take3, 1);
+  assert.equal(outcome3.pendingConfirmation, true);
+  assert.equal(retry3, 1);
+});
+
+test("auto drain 409 invalidates a fresh probe: bound_other re-probe blocks with #22 hint, clean re-probe clears it", async () => {
+  let phase: "initial" | "bound" = "initial";
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
+        return phase === "bound"
+          ? { chains: [chain("orig-d", "active")] }
+          : { chains: [] };
+      },
+      ownershipCheck: async (ids) => {
+        h.calls.ownership.push(ids);
+        return {
+          results: ids.map((id) => ({
+            originalTransactionId: id,
+            status: "bound_other" as const,
+          })),
+        };
+      },
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "FREE");
+  assert.equal(h.calls.audit.length, 1);
+  // Rust auto replay wrote a purchase hint and exposed it via the summary.
+  h.calls.recordHint.length = 0;
+  phase = "bound";
+  h.controller.handleDrainOutcome({
+    submitted: 0,
+    pendingConfirmation: false,
+    status: null,
+    errorCode: "MEMBERSHIP_CONFLICT",
+    hintKind: "purchase",
+  });
+  // The hint invalidates the fresh done probe immediately: no purchasable FREE
+  // window until a new probe started after the hint re-verifies ownership.
+  assert.notEqual(h.controller.pageState(), "FREE");
+  await flush();
+  assert.equal(h.store.error, null, "DEF-0337: no error banner");
+  assert.deepEqual(h.calls.recordHint, ["purchase"]);
+  assert.ok(h.calls.audit.length >= 2, "hint forces a fresh read-only probe");
+  assert.ok(h.calls.audit.every((call) => call.sync === false));
+  assert.equal(h.controller.pageState(), "BLOCKED");
+  assert.equal(h.store.ownershipConflict?.kind, "active_other");
+  assert.equal(h.store.ownershipConflict?.confirmed, true);
+  assert.equal(h.store.purchaseConflict, null, "hint alone never sets the sticky prompt");
+  assert.equal(h.store.conflictHint?.kind, "purchase");
+  // A hint followed by a clean re-probe clears it and returns to FREE.
+  const clean = probeHarness();
+  await clean.start();
+  clean.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(clean.controller.pageState(), "FREE");
+  assert.equal(clean.calls.audit.length, 1);
+  clean.calls.recordHint.length = 0;
+  clean.controller.handleDrainOutcome({
+    submitted: 0,
+    pendingConfirmation: false,
+    status: null,
+    errorCode: "MEMBERSHIP_CONFLICT",
+    hintKind: "restore",
+  });
+  await flush();
+  assert.ok(clean.calls.audit.length >= 2, "re-probe after hint");
+  assert.ok(clean.calls.audit.every((call) => call.sync === false));
+  assert.equal(clean.calls.clearHint >= 1, true, "clean probe clears the hint");
+  assert.equal(clean.store.conflictHint, null);
+  assert.equal(clean.store.ownershipConflict, null);
+  assert.equal(clean.store.unboundState, null);
+  assert.equal(clean.controller.pageState(), "FREE");
+  assert.equal(clean.store.error, null);
+});
+
+test("legacy persisted MEMBERSHIP_CONFLICT lastError never renders the old banner", async () => {
+  const h = probeHarness({
+    pendingMembership: async () => ({
+      pending: false,
+      count: 0,
+      lastError: "MEMBERSHIP_CONFLICT",
+      origin: "manual",
+      kind: "purchase",
+      conflictHint: { kind: "restore", at: PROBE_NOW - 1_000 },
+    }),
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.store.error, null, "old banner suppressed");
+  assert.equal(h.controller.pageState(), "FREE");
+  // The clean probe confirmed no conflict and cleared the stale hint.
+  assert.equal(h.store.conflictHint, null);
+  assert.ok(h.calls.clearHint >= 1);
+});
+
+test("openManagement failure keeps the blocked conflict intact and a successful retry clears the stale error", async () => {
+  let failManagement = true;
+  const h = probeHarness({
+    manageError: () => (failManagement ? { code: "NETWORK" } : undefined),
+    adapter: {
+      subscriptionAudit: async () => ({
+        chains: [chain("orig-o", "expired")],
+      }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "bound_other" as const,
+        })),
+      }),
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "BLOCKED");
+  await h.controller.openManagement();
+  assert.deepEqual(h.store.error, { scope: "management", code: "NETWORK" });
+  assert.equal(h.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(h.controller.pageState(), "BLOCKED");
+  await h.controller.refreshNow();
+  await flush();
+  assert.equal(h.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(h.controller.pageState(), "BLOCKED");
+  assert.deepEqual(
+    h.store.error,
+    { scope: "management", code: "NETWORK" },
+    "ordinary refresh never clears a management-scope error",
+  );
+  // A later successful open clears the stale management-scope error up front
+  // and leaves the blocked conflict intact.
+  failManagement = false;
+  await h.controller.openManagement();
+  assert.equal(h.store.error, null);
+  assert.equal(h.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(h.store.ownershipConflict?.confirmed, true);
+  assert.equal(h.controller.pageState(), "BLOCKED");
+});
+
+test("stale pending does not mask a confirmed block", async () => {
+  let summary: PendingMembershipSummary = { pending: false, count: 0 };
+  const h = probeHarness({
+    pendingMembership: async () => summary,
+    adapter: {
+      subscriptionAudit: async () => ({
+        chains: [chain("orig-s", "expired")],
+      }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "bound_other" as const,
+        })),
+      }),
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "BLOCKED");
+  summary = {
+    pending: true,
+    count: 1,
+    kind: "purchase",
+    origin: "auto",
+    startedAt: PROBE_NOW,
+  };
+  const loaded = await h.controller.loadPendingSummary("refresh");
+  await flush();
+  assert.equal(loaded?.pending, true);
+  assert.equal(h.store.operation, null, "no stale PROCESSING overlay");
+  assert.equal(h.controller.pageState(), "BLOCKED");
+});
+
+test("probe is single-flight and a late response after account switch is discarded", async () => {
+  const gate = defer<SubscriptionAuditResult>();
+  let auditCalls = 0;
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async () => {
+        auditCalls += 1;
+        return await gate.promise;
+      },
+      ownershipCheck: async (ids) => ({
+        results: ids.map((id) => ({
+          originalTransactionId: id,
+          status: "bound_other" as const,
+        })),
+      }),
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  // Sync trigger uses the in-flight probe instead of starting a second one.
+  const second = h.controller.runEntitlementProbe({ reason: "preflight" });
+  assert.equal(auditCalls, 1);
+  // Switch account before the slow audit resolves.
+  h.controller.syncSession({ loggedIn: true, address: "kl1otheraddress" });
+  await flush();
+  gate.resolve({ chains: [chain("orig-late", "active")] });
+  const outcome = await second;
+  await flush();
+  assert.equal(outcome.result, "stale");
+  assert.equal(auditCalls, 1);
+  assert.equal(h.store.ownershipConflict, null, "late response discarded");
+  assert.equal(h.store.address, "kl1otheraddress");
+});
+
+test("TTL-stale probe is re-armed read-only by ensureProbeCurrent without AppStore.sync", async () => {
+  const h = probeHarness();
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "FREE");
+  assert.equal(h.calls.audit.length, 1);
+  assert.deepEqual(h.calls.audit[0], { sync: false });
+
+  h.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+  assert.equal(h.controller.pageState(), "CHECKING", "TTL-stale FREE falls back to CHECKING");
+  h.controller.ensureProbeCurrent("ttl");
+  await flush();
+  assert.equal(h.calls.audit.length, 2, "page tick re-arms exactly one read-only probe");
+  assert.deepEqual(h.calls.audit[1], { sync: false });
+  assert.ok(h.calls.audit.every((call) => call.sync === false));
+  assert.equal(h.controller.pageState(), "FREE");
+
+  // While the probe is fresh, a tick is a no-op (no extra requests); Android
+  // and non-purchasable hosts never probe at all.
+  h.controller.ensureProbeCurrent("ttl");
+  await flush();
+  assert.equal(h.calls.audit.length, 2);
+
+  const android = probeHarness({ kind: "android" });
+  await android.start();
+  android.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  android.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+  android.controller.ensureProbeCurrent("ttl");
+  await flush();
+  assert.equal(android.calls.audit.length, 0);
+  assert.equal(android.controller.pageState(), "FREE");
+});
+
+test("a conflict hint written while an audit probe is in flight is not cleared by that stale clean result", async () => {
+  const gates: Array<ReturnType<typeof defer<SubscriptionAuditResult>>> = [];
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
+        const gate = defer<SubscriptionAuditResult>();
+        gates.push(gate);
+        return await gate.promise;
+      },
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "CHECKING");
+  assert.equal(gates.length, 1);
+  // A drain conflict hint arrives while the first audit is still in flight.
+  h.advance(5_000);
+  h.controller.handleDrainOutcome({
+    submitted: 0,
+    pendingConfirmation: false,
+    status: null,
+    errorCode: "MEMBERSHIP_CONFLICT",
+    hintKind: "purchase",
+  });
+  await flush();
+  // The stale clean audit settles: it must not clear the hint or return FREE.
+  gates[0]?.resolve({ chains: [] });
+  await flush();
+  assert.notEqual(h.controller.pageState(), "FREE");
+  assert.equal(h.store.conflictHint?.kind, "purchase");
+  assert.ok(h.calls.audit.length >= 2, "a probe started after the hint re-runs");
+  // The follow-up probe (started after the hint) is clean: it clears the hint.
+  gates[1]?.resolve({ chains: [] });
+  await flush();
+  assert.equal(h.controller.pageState(), "FREE");
+  assert.equal(h.store.conflictHint, null);
+  assert.ok(h.calls.clearHint >= 1);
 });

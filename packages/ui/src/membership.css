@@ -556,3 +556,89 @@ html.keel-platform-android .membership-manage-button {
   line-height: 1.55;
   color: var(--text-muted);
 }
+
+.membership-conflict-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--warn-ink);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 12px 14px;
+}
+
+.membership-conflict-alert-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.membership-conflict-alert-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.membership-conflict-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 15px;
+  outline: none;
+}
+
+.membership-conflict-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.membership-conflict-title:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+.membership-conflict-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.membership-conflict-recent {
+  overflow-wrap: anywhere;
+}
+
+.membership-conflict-actions > button {
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.membership-conflict-support {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.membership-conflict-support:focus-visible,
+.membership-conflict-actions > button:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}

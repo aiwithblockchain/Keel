@@ -143,6 +143,39 @@ export interface MembershipStrings {
   errorUnavailable: string;
   errorNetwork: string;
   errorGeneric: string;
+  /** Ownership-preflight / conflict copy (v3.4 §2.7; canPurchase paths). */
+  conflictNeutralTitle: string;
+  conflictActiveTitle: string;
+  conflictActiveBody: string;
+  conflictExpiredTitle: string;
+  conflictExpiredBody: string;
+  conflictUnknownTitle: string;
+  conflictUnknownBody: string;
+  /** Neutral blocked-card body until ownership-check confirms bound_other. */
+  conflictUnconfirmedBody: string;
+  unboundActiveTitle: string;
+  unboundActiveBody: string;
+  unboundUnknownTitle: string;
+  unboundUnknownBody: string;
+  unboundEndedNote: string;
+  conflictRecentPurchaseNote: string;
+  conflictPurchaseTitle: string;
+  conflictPurchaseBodyUnconfirmed: string;
+  conflictPurchaseBody: string;
+  conflictManageStore: string;
+  conflictRecheck: string;
+  conflictRechecking: string;
+  conflictSupport: string;
+  conflictSupportGuide: string;
+  conflictLoginHint: string;
+  checkingEntitlement: string;
+  probeFailedTitle: string;
+  probeFailedBody: string;
+  probeFailedRetry: string;
+  /** Neutral own-expiry hint for canPurchase/iOS (`#5`); Android keeps membershipEnded. */
+  expiredOwnNote: (date: string) => string;
+  /** Rewritten binding note for canPurchase/iOS; Android keeps addressBindingNote. */
+  addressBindingNotePurchasable: string;
 }
 
 export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
@@ -221,7 +254,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     restored: "Membership restored.",
     restoreActive: "Membership active.",
     restoreNone:
-      "No purchases to restore. If the original account was deleted, cancel the current subscription in the store and subscribe again.",
+      "No purchases to restore. If this subscription belongs to another Keel account, it can’t be restored to the current account. Manage it in the App Store or sign in with the original Keel account.",
     restoreUnavailable: "Restore purchases is unavailable on this device.",
     restoreStagedNotice:
       "Restore started. Confirmation will retry automatically.",
@@ -305,13 +338,58 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     membershipEnded:
       "Your membership has ended. You can subscribe again.",
     errorConflict:
-      "This subscription is linked to another account and can’t be moved here. If the original account was deleted, cancel this subscription in the App Store first, then subscribe again. Otherwise, sign in with the original account or restore purchases.",
+      "This subscription is linked to another Keel account or can’t be linked to the current account. Manage it in the App Store, sign in with the original Keel account, or contact support.",
     errorValidation:
       "Purchase validation failed. Subscribe again or restore purchases.",
     errorUnavailable: "The App Store is unavailable right now. Try again later.",
     errorNetwork:
       "Couldn’t reach the server. Check your connection and try again.",
     errorGeneric: "Membership could not be updated. Try again.",
+    conflictNeutralTitle: "Membership not active",
+    conflictActiveTitle: "Subscription active on another Keel account",
+    conflictActiveBody:
+      "This Apple ID’s subscription is active on another Keel account. You can’t use, restore, or buy it with the current Keel account. Cancelling the subscription won’t move it here. Manage it in the App Store, or sign in with the original Keel account.",
+    conflictExpiredTitle: "Subscription linked to another Keel account",
+    conflictExpiredBody:
+      "This Apple ID’s previous subscription has expired and is still linked to another Keel account. Subscribing again would keep the same subscription record and won’t activate on the current Keel account. Don’t subscribe again here. Sign in with the original Keel account; if the original account was deleted, is being deleted, or you can’t access it, check again or contact support.",
+    conflictUnknownTitle: "Subscription linked to another Keel account",
+    conflictUnknownBody:
+      "This Apple ID’s subscription record is linked to another Keel account or can’t be linked to the current Keel account, so the current Keel account can’t buy or restore it. Sign in with the original Keel account, or contact support.",
+    conflictUnconfirmedBody:
+      "We can’t confirm which Keel account this subscription belongs to right now. Don’t subscribe again here. Check again, or contact support.",
+    unboundActiveTitle: "Subscription still active in the App Store",
+    unboundActiveBody:
+      "This Apple ID still has a Keel subscription that’s active in the App Store, but it can’t be used or restored with the current Keel account. Manage or cancel it in the App Store. You can subscribe again after it ends.",
+    unboundUnknownTitle: "Subscription record in the App Store",
+    unboundUnknownBody:
+      "This Apple ID still has a Keel subscription record in the App Store, but it can’t be used or restored with the current Keel account. Manage or cancel it in the App Store before subscribing again.",
+    unboundEndedNote:
+      "Your previous subscription has ended. You can subscribe again.",
+    conflictRecentPurchaseNote:
+      "If you recently completed a purchase in the App Store and membership isn’t active, manage the subscription in the App Store or contact support.",
+    conflictPurchaseTitle:
+      "The App Store completed this transaction — membership not active",
+    conflictPurchaseBodyUnconfirmed:
+      "The App Store completed this transaction, but this subscription belongs to another Keel account or can’t be linked to the current Keel account, and it isn’t active on the current Keel account. Don’t purchase again. Manage the subscription in the App Store, or contact support if you need help.",
+    conflictPurchaseBody:
+      "The App Store completed this transaction, but this subscription belongs to another Keel account and isn’t active on the current Keel account. Don’t purchase again. Manage the subscription in the App Store, or contact support if you need help.",
+    conflictManageStore: "Manage subscription in the App Store",
+    conflictRecheck: "Check again",
+    conflictRechecking: "Checking…",
+    conflictSupport: "Contact support",
+    conflictSupportGuide:
+      "If the original Keel account was deleted or you can’t access it, contact support: Settings → Help & legal → Support.",
+    conflictLoginHint:
+      "To use this subscription, sign out of the current Keel account and sign in with the original one in Settings.",
+    checkingEntitlement: "Checking your subscription…",
+    probeFailedTitle: "Couldn’t check your subscription status",
+    probeFailedBody:
+      "We couldn’t check your subscription status right now. You can’t subscribe or restore purchases until your subscription status is confirmed. Try again, or manage your subscription in the App Store.",
+    probeFailedRetry: "Try again",
+    expiredOwnNote: (date) =>
+      `Your membership ended on ${date}. You can subscribe again.`,
+    addressBindingNotePurchasable:
+      "Subscription benefits are bound to the current address. After deleting your server account or changing addresses, the original subscription can’t be restored or used here. Manage it in the App Store; if it still belongs to another Keel account, subscribing again won’t move it here. If the original Keel account was deleted, check the subscription status again before subscribing.",
   },
   "zh-Hans": {
     locale: "zh-Hans",
@@ -387,7 +465,7 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     restored: "会员已恢复。",
     restoreActive: "会员已生效。",
     restoreNone:
-      "没有可恢复的购买。若原账号已删除，请在商店取消当前订阅后重新订阅。",
+      "没有可恢复的购买。若此订阅属于另一个 Keel 账号，无法在当前账号恢复；请在 App Store 管理订阅或使用原 Keel 账号登录。",
     restoreUnavailable: "此设备暂时无法恢复购买。",
     restoreStagedNotice: "已开始恢复购买，确认将自动重试。",
     restoreStagedSub:
@@ -460,11 +538,53 @@ export const MEMBERSHIP_STRINGS: Record<Locale, MembershipStrings> = {
     purchaseFailed: "购买未完成，请重试。",
     membershipEnded: "会员已到期，可重新订阅。",
     errorConflict:
-      "该订阅已绑定另一个账号，无法迁移到当前账号。若原账号已删除，请先在 App Store 取消当前订阅，再重新订阅；否则请用原账号登录或恢复购买。",
+      "该订阅已绑定另一个 Keel 账号，或无法关联到当前账号。可在 App Store 管理订阅、使用原 Keel 账号登录，或联系支持。",
     errorValidation: "交易校验失败，请重新订阅或恢复购买。",
     errorUnavailable: "App Store 暂时不可用，请稍后重试。",
     errorNetwork: "无法连接服务器，请检查网络后重试。",
     errorGeneric: "会员状态更新失败，请重试。",
+    conflictNeutralTitle: "会员未生效",
+    conflictActiveTitle: "订阅正在另一个 Keel 账号生效",
+    conflictActiveBody:
+      "当前 Apple 账户（Apple ID）的订阅正在另一个 Keel 账号上生效，当前 Keel 账号无法使用、恢复或购买它。取消订阅不会把会员转移过来。可前往 App Store 管理订阅，或使用原 Keel 账号登录。",
+    conflictExpiredTitle: "订阅绑定在另一个 Keel 账号",
+    conflictExpiredBody:
+      "当前 Apple 账户（Apple ID）的历史订阅已过期，并仍绑定在另一个 Keel 账号。再次订阅会沿用同一订阅记录，无法在当前 Keel 账号生效。请不要在此账号重复订阅。请使用原 Keel 账号登录；如原账号已删除、正在删除或无法登录，请重新检查或联系支持。",
+    conflictUnknownTitle: "订阅绑定在另一个 Keel 账号",
+    conflictUnknownBody:
+      "当前 Apple 账户（Apple ID）的订阅记录已绑定另一个 Keel 账号，或无法关联到当前 Keel 账号，当前 Keel 账号无法购买或恢复此订阅。请使用原 Keel 账号登录，或联系支持。",
+    conflictUnconfirmedBody:
+      "暂时无法确认此订阅在当前 Keel 账号的归属，请不要重复订阅。请重新检查，或联系支持。",
+    unboundActiveTitle: "订阅仍在 App Store 生效",
+    unboundActiveBody:
+      "此 Apple 账户（Apple ID）仍有一项 Keel 订阅在 App Store 生效，但无法在当前 Keel 账号使用或恢复。请在 App Store 中管理或取消该订阅；订阅结束后可重新订阅。",
+    unboundUnknownTitle: "App Store 中的订阅记录",
+    unboundUnknownBody:
+      "此 Apple 账户（Apple ID）在 App Store 仍有 Keel 订阅记录，但无法在当前 Keel 账号使用或恢复。请在 App Store 中管理或取消该订阅后再重新订阅。",
+    unboundEndedNote: "此前的订阅已结束，可重新订阅。",
+    conflictRecentPurchaseNote:
+      "如果你最近在 App Store 完成了购买但会员未生效，请在 App Store 管理订阅或联系支持。",
+    conflictPurchaseTitle: "App Store 已完成此次交易，但会员未生效",
+    conflictPurchaseBodyUnconfirmed:
+      "App Store 已完成此次交易，但该订阅属于另一个 Keel 账号，或无法关联到当前 Keel 账号，未在当前账号生效。请勿重复购买。可前往 App Store 管理订阅；如需协助，请联系支持。",
+    conflictPurchaseBody:
+      "App Store 已完成此次交易，但该订阅属于另一个 Keel 账号，未在当前 Keel 账号生效。请勿重复购买。可前往 App Store 管理订阅；如需协助，请联系支持。",
+    conflictManageStore: "在 App Store 中管理订阅",
+    conflictRecheck: "重新检查",
+    conflictRechecking: "正在检查…",
+    conflictSupport: "联系支持",
+    conflictSupportGuide:
+      "若原 Keel 账号已删除或无法登录，请联系支持：设置 → 帮助与法律 → 支持。",
+    conflictLoginHint:
+      "如需使用此订阅，请在设置中退出当前 Keel 账号，并使用原 Keel 账号登录。",
+    checkingEntitlement: "正在检查订阅状态…",
+    probeFailedTitle: "暂时无法确认订阅状态",
+    probeFailedBody:
+      "暂时无法确认订阅状态，确认前无法订阅或恢复购买。请重试；也可以在 App Store 中管理订阅。",
+    probeFailedRetry: "重试",
+    expiredOwnNote: (date) => `会员已于 ${date} 到期，可重新订阅。`,
+    addressBindingNotePurchasable:
+      "订阅权益绑定当前地址；删除服务端账号或更换地址后，原订阅无法在当前地址恢复或使用。可在 App Store 管理订阅；若订阅仍属于另一个 Keel 账号，重新订阅不会迁移到这里。如原 Keel 账号已删除，请重新检查订阅状态后再订阅。",
   },
 };
 

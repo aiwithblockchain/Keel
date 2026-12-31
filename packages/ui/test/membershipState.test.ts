@@ -7,6 +7,7 @@ import type { AppState, MembershipStatus } from "@keel/contracts";
 import {
   MEMBERSHIP_OFFLINE_GRACE_MS,
   MEMBERSHIP_PRE_GATE_REFRESH_TIMEOUT_MS,
+  MEMBERSHIP_PROBE_TTL_MS,
   MEMBERSHIP_REFRESH_BACKOFF_MS,
   MEMBERSHIP_REFRESH_MIN_INTERVAL_MS,
   MEMBERSHIP_REFRESH_TICK_MS,
@@ -16,6 +17,7 @@ import {
   hadMembership,
   mediaGateDecision,
   membershipEnforced,
+  membershipPageState,
   membershipPhase,
   membershipPlanForArrow,
   membershipRefreshFailed,
@@ -27,6 +29,7 @@ import {
   startMembershipRefreshLoop,
   syncMembershipSession,
 } from "../src/membershipState.ts";
+import type { MembershipTopState } from "../src/membershipState.ts";
 import {
   MEMBERSHIP_STRINGS,
   membershipErrorStrings,
@@ -1269,7 +1272,7 @@ test("the paywall is read-only: no purchase, restore, product or price path", ()
   // No price, subscribe, restore or docs controls remain in the actions.
   assert.match(
     paywallSource,
-    /\{free \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
+    /\bfree \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
     "FREE shows the plan CTA only with a plan page, otherwise a single Close",
   );
   assert.match(
@@ -1397,7 +1400,7 @@ test("the membership copy matches the high-fidelity table in both locales", () =
   assert.equal(en.restoreActive, "Membership active.");
   assert.equal(
     en.restoreNone,
-    "No purchases to restore. If the original account was deleted, cancel the current subscription in the store and subscribe again.",
+    "No purchases to restore. If this subscription belongs to another Keel account, it can’t be restored to the current account. Manage it in the App Store or sign in with the original Keel account.",
   );
   assert.equal(
     en.restoreStagedNotice,
@@ -1501,7 +1504,7 @@ test("the membership page shows checking, processing, current plan and platform 
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(page, /const top = membershipTopState\(store, now\);/);
+  assert.match(page, /const topRaw = membershipTopState\(store, now\);/);
   assert.match(page, /top === "CHECKING" \|\| top === "CHECK_FAILED"/);
   assert.match(page, /t\.checkingFailed/);
   assert.match(page, /t\.checkingRetry/);
@@ -1675,9 +1678,9 @@ test("unknown entitlement is CHECKING and blocks purchase and Restore", () => {
     new URL("../src/MembershipPage.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(page, /const top = membershipTopState\(store, now\);/);
+  assert.match(page, /const topRaw = membershipTopState\(store, now\);/);
   assert.match(page, /top === "CHECKING" \|\| top === "CHECK_FAILED"/);
-  assert.match(page, /top === "FREE" \?/);
+  assert.match(page, /top === "FREE" && !neutralHero \?/);
   assert.match(page, /top === "PLUS" && status \?/);
   const store = createMembershipStore();
   assert.equal(membershipTopState(store, 10), "CHECKING");
@@ -1835,7 +1838,7 @@ test("the paywall cuts over to navigation and keeps touch targets at 44/48", () 
   assert.doesNotMatch(paywall, /onRestore|restoreUnavailable|offlineNote/);
   assert.match(
     paywall,
-    /\{checking \? \(\s*checkFailed \? \([\s\S]*?\) : \(/,
+    /\bchecking \? \(\s*checkFailed \? \([\s\S]*?\) : \(/,
     "checking branch owns the check copy",
   );
   assert.match(
@@ -1884,7 +1887,7 @@ test("Android and desktop FREE paywalls show the platform note and a single Clos
   );
   assert.match(
     paywallSource,
-    /\{free \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
+    /\bfree \? \(\s*canViewPlans && onOpenMembership \? \([\s\S]*?t\.paywallViewPlans[\s\S]*?t\.paywallNotNow[\s\S]*?\) : \([\s\S]*?\{t\.close\}/,
     "the fallback FREE branch has only the Close button",
   );
   assert.match(paywallSource, /\{t\.close\}/);
@@ -1912,4 +1915,308 @@ test("removed paywall restore and inline notice copy are gone, short lock copy s
   );
   assert.doesNotMatch(i18nSource, /membersOnlyTitle|membersOnlyBody/);
   assert.match(i18nSource, /membersOnlyShort:/);
+});
+
+/* -------------------------------------------------------------------------- */
+/* v3.4 ownership-preflight state model, page state and copy (batch 1)       */
+/* -------------------------------------------------------------------------- */
+
+test("membershipPhase requires active===true and until strictly after now", () => {
+  const store = createMembershipStore();
+  store.apply(status({ active: false, until: 50_000, tier: "annual", source: "ios" }), 1_000);
+  assert.equal(store.phase(2_000), "expired", "until alone never grants PLUS");
+  assert.equal(membershipTopState(store, 2_000), "FREE");
+
+  const plus = createMembershipStore();
+  plus.apply(status({ active: true, until: 50_000 }), 1_000);
+  assert.equal(plus.phase(49_999), "active");
+  assert.equal(plus.phase(50_000), "expired");
+});
+
+test("apply clears conflict/probe/unbound on PLUS and detects wasActive via status.active", () => {
+  const store = createMembershipStore();
+  store.switchAccount("kl1phaseaddress");
+  store.apply(status({ active: false, until: 0, tier: "", source: "" }), 1_000);
+  assert.equal(membershipPageState(store, 1_000, false), "FREE");
+
+  // A downgrade apply from active:false (even with future until) is not "wasActive".
+  store.apply(status({ active: false, until: 9_000, tier: "annual", source: "ios" }), 2_000);
+  assert.equal(store.notice, null, "no ended notice without a real active state");
+  assert.equal(membershipTopState(store, 2_000), "FREE");
+
+  store.apply(status({ active: true, until: 9_000 }), 3_000);
+  assert.equal(membershipTopState(store, 3_000), "PLUS");
+  store.setOwnershipConflict({
+    kind: "expired_other",
+    detectedVia: "preflight",
+    checkedAt: 3_000,
+    confirmed: true,
+  });
+  store.setPurchaseConflict({
+    kind: null,
+    confirmed: false,
+    detectedVia: "purchase",
+    at: 3_000,
+  });
+  store.setUnboundState("active");
+  store.setUnboundEnded(true);
+  store.setLocalExpiredOwn(true);
+  store.setConflictHint({ kind: "purchase", at: 3_000 });
+  store.beginProbe({ sync: false });
+  assert.equal(store.entitlementProbe.status, "checking");
+
+  // An active authoritative answer supersedes every probe/conflict state.
+  store.apply(status({ active: true, until: 9_000 }), 4_000);
+  assert.equal(store.ownershipConflict, null);
+  assert.equal(store.purchaseConflict, null);
+  assert.equal(store.unboundState, null);
+  assert.equal(store.unboundEnded, false);
+  assert.equal(store.localExpiredOwn, false);
+  assert.equal(store.conflictHint, null);
+  assert.equal(store.entitlementProbe.status, "idle");
+  assert.equal(store.entitlementProbe.inFlight, false);
+});
+
+test("membershipPageState falls back to the legacy top state when !canPurchase", () => {
+  const cases: Array<{
+    setup: (store: MembershipStore) => void;
+    top: MembershipTopState;
+  }> = [
+    { setup: () => {}, top: "CHECKING" },
+    {
+      setup: (store) => {
+        store.markReadSettled();
+        store.noteFailure();
+      },
+      top: "CHECK_FAILED",
+    },
+    {
+      setup: (store) => {
+        store.completePendingHydration({ pending: false, count: 0 });
+        store.apply(status({ active: false, until: 0, tier: "", source: "" }), 1_000);
+      },
+      top: "FREE",
+    },
+    {
+      setup: (store) => {
+        store.completePendingHydration({ pending: false, count: 0 });
+        store.apply(status({ active: true, until: 9_000 }), 1_000);
+      },
+      top: "PLUS",
+    },
+  ];
+  for (const entry of cases) {
+    const store = createMembershipStore();
+    store.switchAccount("kl1androidaddress");
+    entry.setup(store);
+    const top = membershipTopState(store, 1_000);
+    assert.equal(top, entry.top);
+    // Android/desktop/web: Android note renders from FREE even with probe idle.
+    assert.equal(membershipPageState(store, 1_000, false), entry.top);
+    assert.equal(membershipPageState(store, 1_000), entry.top);
+  }
+});
+
+test("membershipPageState (canPurchase) follows the v3.4 priority order", () => {
+  const now = 5_000_000;
+  // 1. No snapshot: operation/pending → PROCESSING, failed → CHECK_FAILED.
+  const empty = createMembershipStore();
+  empty.switchAccount("kl1stateaddress");
+  assert.equal(membershipPageState(empty, now, true), "CHECKING");
+  empty.setOperation({
+    kind: "purchase",
+    phase: "PURCHASING",
+    fromEntitlement: "free",
+    startedAt: now,
+  });
+  assert.equal(membershipPageState(empty, now, true), "PROCESSING");
+  empty.setOperation(null);
+  empty.failPendingHydration();
+  assert.equal(membershipPageState(empty, now, true), "CHECK_FAILED");
+
+  const make = () => {
+    const store = createMembershipStore();
+    store.switchAccount("kl1stateaddress");
+    store.completePendingHydration({ pending: false, count: 0 });
+    store.apply(status({ active: false, until: 0, tier: "", source: "" }), now);
+    return store;
+  };
+  // Cached FREE + probe idle: first frame must be CHECKING (fail-closed).
+  const free = make();
+  assert.equal(membershipPageState(free, now, true), "CHECKING");
+  free.beginProbe({ sync: false });
+  assert.equal(membershipPageState(free, now, true), "CHECKING");
+  free.failProbe({ reason: "local", failedAt: now, sync: false });
+  assert.equal(membershipPageState(free, now, true), "PROBE_FAILED");
+  // probe failed outranks a stale pending summary.
+  free.setPendingSummary({ pending: true, count: 1, startedAt: now });
+  assert.equal(membershipPageState(free, now, true), "PROBE_FAILED");
+  free.setPendingSummary({ pending: false, count: 0 });
+  free.completeProbeDone({ checkedAt: now });
+  assert.equal(membershipPageState(free, now, true), "FREE");
+  // Probe results expire after the TTL.
+  assert.equal(
+    membershipPageState(free, now + MEMBERSHIP_PROBE_TTL_MS, true),
+    "CHECKING",
+  );
+  // ownedSubmitting (owned-current sync) outranks pending.
+  free.setOwnedSubmitting(true);
+  free.setPendingSummary({ pending: true, count: 1, startedAt: now });
+  assert.equal(membershipPageState(free, now, true), "PROCESSING");
+  free.setOwnedSubmitting(false);
+  free.setPendingSummary({ pending: false, count: 0 });
+  // Stale pending (without operation) drives PROCESSING in normal FREE.
+  free.setPendingSummary({ pending: true, count: 1, startedAt: now });
+  assert.equal(membershipPageState(free, now, true), "PROCESSING");
+  free.setPendingSummary({ pending: false, count: 0 });
+
+  // Confirmed block/unbound outrank stale pending.
+  const blocked = make();
+  blocked.setPendingSummary({ pending: true, count: 1, startedAt: now });
+  blocked.setOwnershipConflict({
+    kind: "expired_other",
+    detectedVia: "preflight",
+    checkedAt: now,
+    confirmed: true,
+  });
+  assert.equal(membershipPageState(blocked, now, true), "BLOCKED");
+  blocked.setOwnershipConflict(null);
+  blocked.setUnboundState("active");
+  assert.equal(membershipPageState(blocked, now, true), "BLOCKED_UNBOUND");
+  blocked.setUnboundState("unknown");
+  assert.equal(membershipPageState(blocked, now, true), "BLOCKED_UNBOUND");
+
+  // pendingHydration failed on cached FREE → CHECK_FAILED.
+  const hydration = make();
+  hydration.failPendingHydration();
+  assert.equal(membershipPageState(hydration, now, true), "CHECK_FAILED");
+
+  // PLUS wins over everything.
+  const plus = make();
+  plus.apply(status({ active: true, until: now + 60_000 }), now);
+  plus.setPendingSummary({ pending: true, count: 1, startedAt: now });
+  assert.equal(membershipPageState(plus, now, true), "PLUS");
+});
+
+test("resetProbeState clears conflict, probe and hint state", () => {
+  const store = createMembershipStore();
+  store.switchAccount("kl1resetaddress");
+  store.completePendingHydration({
+    pending: false,
+    count: 0,
+    conflictHint: { kind: "switch", at: 1_000 },
+  });
+  assert.deepEqual(store.conflictHint, { kind: "switch", at: 1_000 });
+  store.setUnboundEnded(true);
+  store.setLocalExpiredOwn(true);
+  store.setOwnershipConflict({
+    kind: "active_other",
+    detectedVia: "purchase",
+    checkedAt: 1_000,
+    confirmed: false,
+  });
+  store.beginProbe({ sync: true });
+  store.resetProbeState();
+  assert.equal(store.conflictHint, null);
+  assert.equal(store.unboundEnded, false);
+  assert.equal(store.localExpiredOwn, false);
+  assert.equal(store.ownershipConflict, null);
+  assert.equal(store.purchaseConflict, null);
+  assert.equal(store.unboundState, null);
+  assert.equal(store.entitlementProbe.status, "idle");
+  assert.equal(store.entitlementProbe.sync, false);
+});
+
+test("own conflict copy (v3.4 §2.7) is complete in both locales with curly apostrophes", () => {
+  const en = MEMBERSHIP_STRINGS.en;
+  const zh = MEMBERSHIP_STRINGS["zh-Hans"];
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
+  assert.equal(en.conflictNeutralTitle, "Membership not active");
+  assert.equal(zh.conflictNeutralTitle, "会员未生效");
+  assert.equal(en.conflictActiveTitle, "Subscription active on another Keel account");
+  assert.equal(zh.conflictActiveTitle, "订阅正在另一个 Keel 账号生效");
+  assert.equal(en.conflictExpiredTitle, "Subscription linked to another Keel account");
+  assert.equal(zh.conflictExpiredTitle, "订阅绑定在另一个 Keel 账号");
+  assert.match(en.conflictActiveBody, /^This Apple ID’s subscription is active on another Keel account\./);
+  assert.match(en.conflictExpiredBody, /Subscribing again would keep the same subscription record and won’t activate/);
+  assert.match(en.conflictUnknownBody, /can’t be linked to the current Keel account/);
+  assert.equal(en.unboundActiveTitle, "Subscription still active in the App Store");
+  assert.equal(zh.unboundActiveTitle, "订阅仍在 App Store 生效");
+  assert.equal(en.unboundUnknownTitle, "Subscription record in the App Store");
+  assert.equal(en.unboundEndedNote, "Your previous subscription has ended. You can subscribe again.");
+  assert.equal(zh.unboundEndedNote, "此前的订阅已结束，可重新订阅。");
+  assert.equal(
+    en.conflictRecentPurchaseNote,
+    "If you recently completed a purchase in the App Store and membership isn’t active, manage the subscription in the App Store or contact support.",
+  );
+  assert.equal(en.conflictPurchaseTitle, "The App Store completed this transaction — membership not active");
+  assert.equal(zh.conflictPurchaseTitle, "App Store 已完成此次交易，但会员未生效");
+  assert.match(en.conflictPurchaseBodyUnconfirmed, /isn’t active on the current Keel account\. Don’t purchase again\./);
+  assert.match(en.conflictPurchaseBody, /belongs to another Keel account and isn’t active/);
+  assert.equal(en.conflictManageStore, "Manage subscription in the App Store");
+  assert.equal(zh.conflictManageStore, "在 App Store 中管理订阅");
+  assert.equal(en.conflictRecheck, "Check again");
+  assert.equal(zh.conflictRecheck, "重新检查");
+  assert.equal(en.conflictRechecking, "Checking…");
+  assert.equal(zh.conflictRechecking, "正在检查…");
+  assert.equal(en.conflictSupport, "Contact support");
+  assert.equal(zh.conflictSupport, "联系支持");
+  assert.equal(zh.checkingEntitlement, "正在检查订阅状态…");
+  assert.equal(en.probeFailedTitle, "Couldn’t check your subscription status");
+  assert.equal(zh.probeFailedTitle, "暂时无法确认订阅状态");
+  assert.equal(en.probeFailedRetry, "Try again");
+  assert.equal(zh.probeFailedRetry, "重试");
+  assert.equal(en.expiredOwnNote("2027-01-01 10:00"), "Your membership ended on 2027-01-01 10:00. You can subscribe again.");
+  assert.equal(zh.expiredOwnNote("2027-01-01 10:00"), "会员已于 2027-01-01 10:00 到期，可重新订阅。");
+  // Rewritten legacy strings: no more "cancel then resubscribe" guidance.
+  assert.equal(
+    en.restoreNone,
+    "No purchases to restore. If this subscription belongs to another Keel account, it can’t be restored to the current account. Manage it in the App Store or sign in with the original Keel account.",
+  );
+  assert.equal(
+    zh.restoreNone,
+    "没有可恢复的购买。若此订阅属于另一个 Keel 账号，无法在当前账号恢复；请在 App Store 管理订阅或使用原 Keel 账号登录。",
+  );
+  assert.equal(
+    en.errorConflict,
+    "This subscription is linked to another Keel account or can’t be linked to the current account. Manage it in the App Store, sign in with the original Keel account, or contact support.",
+  );
+  assert.equal(
+    zh.errorConflict,
+    "该订阅已绑定另一个 Keel 账号，或无法关联到当前账号。可在 App Store 管理订阅、使用原 Keel 账号登录，或联系支持。",
+  );
+  // Platform split: Android/desktop keep the generic store wording; only the
+  // canPurchase/iOS variants mention the App Store.
+  assert.equal(
+    en.addressBindingNote,
+    "Subscription benefits are bound to this address. After deleting your server account or changing addresses, the original subscription can’t be restored or used; cancel it in the store before subscribing again.",
+  );
+  assert.equal(
+    zh.addressBindingNote,
+    "订阅权益绑定当前地址；删除服务端账号或更换地址后，原订阅无法恢复或使用；再订阅前请先在商店取消当前订阅。",
+  );
+  assert.match(en.addressBindingNotePurchasable, /Manage it in the App Store/);
+  assert.match(zh.addressBindingNotePurchasable, /可在 App Store 管理订阅/);
+  assert.equal(en.membershipEnded, "Your membership has ended. You can subscribe again.");
+  assert.equal(zh.membershipEnded, "会员已到期，可重新订阅。");
+  // No stray straight apostrophes in the new copy.
+  for (const key of [
+    "conflictActiveBody",
+    "conflictExpiredBody",
+    "conflictUnknownBody",
+    "unboundActiveBody",
+    "unboundUnknownBody",
+    "conflictRecentPurchaseNote",
+    "conflictPurchaseBodyUnconfirmed",
+    "conflictPurchaseBody",
+    "conflictSupportGuide",
+    "conflictLoginHint",
+    "probeFailedTitle",
+    "probeFailedBody",
+    "restoreNone",
+    "addressBindingNotePurchasable",
+    "errorConflict",
+  ] as const) {
+    assert.doesNotMatch(en[key], /'/, `en.${key} uses curly apostrophes`);
+  }
 });

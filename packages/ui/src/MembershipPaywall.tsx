@@ -49,6 +49,32 @@ export function MembershipPaywall({
   const snapshot = store.getSnapshot();
   const operation = store.operation;
   const top = membershipTopState(store, now);
+  // Probe-aware states only exist where purchases are possible (iOS); Android
+  // and desktop fall through to the unchanged top-state layout.
+  const canPurchase = controller.canPurchase();
+  const pageState = canPurchase ? controller.pageState(now) : top;
+  const blocked = canPurchase && pageState === "BLOCKED";
+  const unbound = canPurchase && pageState === "BLOCKED_UNBOUND";
+  const probeFailed = canPurchase && pageState === "PROBE_FAILED";
+  const probeChecking =
+    canPurchase && pageState === "CHECKING" && top === "FREE";
+  const probeGate = blocked || unbound || probeFailed || probeChecking;
+  const ownership = store.ownershipConflict;
+  const conflictKind =
+    ownership?.confirmed === true ? (ownership.kind ?? null) : null;
+  const conflictTitle = blocked
+    ? conflictKind === "active_other"
+      ? t.conflictActiveTitle
+      : conflictKind === "expired_other"
+        ? t.conflictExpiredTitle
+        : conflictKind === "unknown"
+          ? t.conflictUnknownTitle
+          : t.conflictNeutralTitle
+    : unbound
+      ? store.unboundState === "active"
+        ? t.unboundActiveTitle
+        : t.unboundUnknownTitle
+      : "";
   // Opening while already PLUS keeps the read-only status page open. Only a
   // non-PLUS open that later becomes authoritative PLUS auto-closes.
   const wasNotPlusRef = useRef(top !== "PLUS");
@@ -197,7 +223,25 @@ export function MembershipPaywall({
           </p>
         ) : null}
 
-        {checking ? (
+        {probeChecking ? (
+          <p className="membership-note" role="status">
+            {t.checkingEntitlement}
+          </p>
+        ) : probeFailed ? (
+          <div className="membership-notice" role="status">
+            <p>
+              <strong>{t.probeFailedTitle}</strong>
+            </p>
+            <p>{t.probeFailedBody}</p>
+          </div>
+        ) : blocked || unbound ? (
+          <div className="membership-notice" role="status">
+            <p>
+              <strong>{conflictTitle}</strong>
+            </p>
+            <p>{t.conflictRecentPurchaseNote}</p>
+          </div>
+        ) : checking ? (
           checkFailed ? (
             <div className="membership-notice" role="alert">
               <p>{t.checkingFailed}</p>
@@ -242,7 +286,26 @@ export function MembershipPaywall({
         )}
 
         <div className="dialog-actions">
-          {free ? (
+          {probeGate ? (
+            <>
+              {onOpenMembership ? (
+                <button
+                  className="primary"
+                  type="button"
+                  onClick={handleOpenMembership}
+                >
+                  {t.paywallViewStatus}
+                </button>
+              ) : null}
+              <button
+                className="secondary"
+                type="button"
+                onClick={onClose}
+              >
+                {t.paywallNotNow}
+              </button>
+            </>
+          ) : free ? (
             canViewPlans && onOpenMembership ? (
               <>
                 <button

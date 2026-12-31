@@ -46,6 +46,7 @@ import {
 } from "../src/membershipI18n.ts";
 import {
   PENDING_DRAIN_RETRY_DELAYS_MS,
+  membershipPageState,
   membershipStoreKitManaged,
   membershipTopState,
 } from "../src/membershipState.ts";
@@ -140,6 +141,15 @@ function makeHarness(input: {
     },
     manageSubscriptions: async () => undefined,
     takePendingTransactions: async () => [],
+    // v3.4 ownership preflight: by default the local audit finds no chains so
+    // the probe finishes cleanly and FREE purchase/restore guards open.
+    subscriptionAudit: async () => ({ chains: [] }),
+    ownershipCheck: async (ids) => ({
+      results: ids.map((originalTransactionId) => ({
+        originalTransactionId,
+        status: "owned_current" as const,
+      })),
+    }),
     ...(input.pending ? { pendingMembership: input.pending } : {}),
     ...input.adapter,
   };
@@ -334,7 +344,9 @@ test("verified purchase starts immediate GET poll and turns PLUS before POST res
   const harness = makeHarness({
     status: async () => {
       getCalls += 1;
-      if (getCalls <= 2) {
+      // Initial GET + preflight probe GET + pre-GET see FREE; the immediate
+      // confirmation GET after verification sees active.
+      if (getCalls <= 3) {
         return freeStatus();
       }
       return activeStatus({ tier: "annual" });
@@ -358,7 +370,11 @@ test("verified purchase starts immediate GET poll and turns PLUS before POST res
   t.mock.timers.tick(0);
   await flush();
   await flush();
-  assert.equal(getCalls, 3, "initial GET + pre-GET + immediate confirmation GET");
+  assert.equal(
+    getCalls,
+    4,
+    "initial GET + probe GET + pre-GET + immediate confirmation GET",
+  );
   assert.equal(
     membershipTopState(harness.store, harness.clock.value),
     "PLUS",
@@ -407,7 +423,7 @@ test("POST 503 + GET inactive stays CONFIRMING with retryAfterMs; GET active com
   t.mock.timers.reset();
 });
 
-test("POST permanent conflict clears operation, shows error and stays FREE", async (t) => {
+test("POST permanent conflict blocks with sticky neutral conflict, clears operation and stays FREE", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   let current = freeStatus();
   const harness = makeHarness({
@@ -422,12 +438,23 @@ test("POST permanent conflict clears operation, shows error and stays FREE", asy
   assert.equal(outcome, null);
   await flush();
   assert.equal(harness.store.operation, null);
-  assert.equal(harness.store.error?.code, "MEMBERSHIP_CONFLICT");
+  assert.equal(harness.store.error, null, "no legacy errorConflict banner");
+  assert.equal(harness.store.notice, null);
+  assert.equal(harness.store.banner, null);
   assert.equal(
     membershipTopState(harness.store, harness.clock.value),
     "FREE",
   );
-  assert.equal(harness.store.banner, null);
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "BLOCKED",
+  );
+  assert.equal(harness.store.purchaseConflict?.detectedVia, "purchase");
+  assert.equal(harness.store.purchaseConflict?.confirmed, false);
+  assert.equal(harness.store.ownershipConflict?.detectedVia, "purchase");
+  assert.equal(harness.store.ownershipConflict?.confirmed, false);
+  assert.equal(harness.store.ownershipConflict?.kind, null);
+  assert.equal(harness.store.conflictHint?.kind, "purchase");
   harness.controller.stop();
   t.mock.timers.reset();
 });
@@ -1244,7 +1271,9 @@ test("restore cancel is silent; empty restore reconciles GET for none or active"
   const activeAlready = makeHarness({
     status: async () => {
       getCount += 1;
-      return getCount === 1 ? freeStatus() : activeStatus();
+      // Initial GET + preflight probe GET see FREE; the empty restore's
+      // reconcile GET sees active.
+      return getCount <= 2 ? freeStatus() : activeStatus();
     },
     adapter: {
       restore: async () => ({ transactionIds: [], originalTransactionIds: [] }),
@@ -2077,14 +2106,27 @@ test("PLUS awaiting approval hydrates as PLUS overlay with dismiss and TTL expir
   t.mock.timers.reset();
 });
 
-test("restore conflict surfaces error, stays FREE and does not show restoreNone", async (t) => {
+test("restore conflict enters neutral BLOCKED conflict, stays FREE and does not show restoreNone", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let auditChains: {
+    originalTransactionId: string;
+    productId: string;
+    state: "expired";
+  }[] = [];
+  let ownership: "owned_current" | "bound_other" = "owned_current";
   const harness = makeHarness({
     status: async () => freeStatus(),
     adapter: {
       restore: async () => ({
         transactionIds: [],
         originalTransactionIds: ["orig-1"],
+      }),
+      subscriptionAudit: async () => ({ chains: auditChains }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((originalTransactionId) => ({
+          originalTransactionId,
+          status: ownership,
+        })),
       }),
     },
     submit: async () => {
@@ -2093,20 +2135,44 @@ test("restore conflict surfaces error, stays FREE and does not show restoreNone"
   });
   await harness.controller.refreshNow();
   await flush();
+  auditChains = [
+    {
+      originalTransactionId: "orig-1",
+      productId: MEMBERSHIP_PRODUCT_IDS.annual,
+      state: "expired",
+    },
+  ];
+  ownership = "bound_other";
   const outcome = await harness.controller.restore();
   assert.equal(outcome, null);
   await flush();
-  assert.equal(harness.store.error?.code, "MEMBERSHIP_CONFLICT");
-  assert.equal(harness.store.error?.scope, "restore");
+  await flush();
+  assert.equal(harness.store.error, null, "no legacy errorConflict banner");
   assert.equal(harness.store.notice, null);
   assert.equal(harness.store.operation, null);
+  assert.equal(harness.store.banner, null);
   assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "BLOCKED",
+  );
+  assert.equal(harness.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(harness.store.ownershipConflict?.confirmed, true);
+  assert.equal(harness.store.ownershipConflict?.detectedVia, "restore");
+  assert.equal(harness.store.purchaseConflict, null);
+  assert.equal(harness.store.conflictHint?.kind, "restore");
   harness.controller.stop();
   t.mock.timers.reset();
 });
 
-test("restore surfaces a drained pending-update conflict as a restore-scope error", async (t) => {
+test("restore surfaces a drained pending-update conflict as a restore-origin BLOCKED conflict", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let auditChains: {
+    originalTransactionId: string;
+    productId: string;
+    state: "expired";
+  }[] = [];
+  let ownership: "owned_current" | "bound_other" = "owned_current";
   const harness = makeHarness({
     status: async () => freeStatus(),
     adapter: {
@@ -2117,6 +2183,13 @@ test("restore surfaces a drained pending-update conflict as a restore-scope erro
       takePendingTransactions: async () => [
         { transactionId: "tx-drain-bad", originalTransactionId: "orig-drain-bad" },
       ],
+      subscriptionAudit: async () => ({ chains: auditChains }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((originalTransactionId) => ({
+          originalTransactionId,
+          status: ownership,
+        })),
+      }),
     },
     submit: async () => {
       throw { code: "MEMBERSHIP_CONFLICT" };
@@ -2124,14 +2197,31 @@ test("restore surfaces a drained pending-update conflict as a restore-scope erro
   });
   await harness.controller.refreshNow();
   await flush();
+  auditChains = [
+    {
+      originalTransactionId: "orig-drain-bad",
+      productId: MEMBERSHIP_PRODUCT_IDS.annual,
+      state: "expired",
+    },
+  ];
+  ownership = "bound_other";
   const outcome = await harness.controller.restore();
   assert.equal(outcome, null);
   await flush();
-  assert.equal(harness.store.error?.code, "MEMBERSHIP_CONFLICT");
-  assert.equal(harness.store.error?.scope, "restore");
+  await flush();
+  assert.equal(harness.store.error, null, "no legacy errorConflict banner");
   assert.equal(harness.store.notice, null);
   assert.equal(harness.store.operation, null);
   assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "BLOCKED",
+  );
+  assert.equal(harness.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(harness.store.ownershipConflict?.confirmed, true);
+  assert.equal(harness.store.ownershipConflict?.detectedVia, "restore");
+  assert.equal(harness.store.purchaseConflict, null);
+  assert.equal(harness.store.conflictHint?.kind, "restore");
   harness.controller.stop();
   t.mock.timers.reset();
 });
@@ -2487,12 +2577,29 @@ test("restore controller can be retried after cancellation and after a permanent
   cancelThenRetry.controller.stop();
 
   let conflictMode = true;
+  let restoreInvocations = 0;
+  let auditChains: {
+    originalTransactionId: string;
+    productId: string;
+    state: "expired";
+  }[] = [];
+  let ownership: "owned_current" | "bound_other" = "owned_current";
   const conflictThenRetry = makeHarness({
     status: async () => freeStatus(),
     adapter: {
-      restore: async () => ({
-        transactionIds: [],
-        originalTransactionIds: ["orig-conflict"],
+      restore: async () => {
+        restoreInvocations += 1;
+        return {
+          transactionIds: [],
+          originalTransactionIds: ["orig-conflict"],
+        };
+      },
+      subscriptionAudit: async () => ({ chains: auditChains }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((originalTransactionId) => ({
+          originalTransactionId,
+          status: ownership,
+        })),
       }),
     },
     submit: async () => {
@@ -2504,11 +2611,19 @@ test("restore controller can be retried after cancellation and after a permanent
   });
   await conflictThenRetry.controller.refreshNow();
   await flush();
+  auditChains = [
+    {
+      originalTransactionId: "orig-conflict",
+      productId: MEMBERSHIP_PRODUCT_IDS.annual,
+      state: "expired",
+    },
+  ];
+  ownership = "bound_other";
   const failed = await conflictThenRetry.controller.restore();
   assert.equal(failed, null);
   await flush();
-  assert.equal(conflictThenRetry.store.error?.scope, "restore");
-  assert.equal(conflictThenRetry.store.error?.code, "MEMBERSHIP_CONFLICT");
+  await flush();
+  assert.equal(conflictThenRetry.store.error, null);
   assert.equal(conflictThenRetry.store.operation, null);
   assert.equal(conflictThenRetry.store.notice, null);
   assert.equal(conflictThenRetry.store.banner, null);
@@ -2516,7 +2631,32 @@ test("restore controller can be retried after cancellation and after a permanent
     membershipTopState(conflictThenRetry.store, conflictThenRetry.clock.value),
     "FREE",
   );
+  assert.equal(
+    membershipPageState(conflictThenRetry.store, conflictThenRetry.clock.value, true),
+    "BLOCKED",
+  );
+  assert.equal(conflictThenRetry.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(conflictThenRetry.store.ownershipConflict?.confirmed, true);
+  assert.equal(conflictThenRetry.store.ownershipConflict?.detectedVia, "restore");
+  assert.equal(conflictThenRetry.store.purchaseConflict, null);
+  // A permanent restore conflict keeps the controller blocked until the user
+  // force-rechecks and the audit confirms no conflict remains.
   conflictMode = false;
+  const blockedRetry = await conflictThenRetry.controller.restore();
+  assert.equal(blockedRetry, null);
+  assert.equal(restoreInvocations, 1);
+  auditChains = [];
+  ownership = "owned_current";
+  const rechecked = await conflictThenRetry.controller.recheckEntitlement();
+  assert.equal(rechecked.result, "done");
+  assert.equal(rechecked.conflict, null);
+  await flush();
+  assert.equal(conflictThenRetry.store.ownershipConflict, null);
+  assert.equal(conflictThenRetry.store.conflictHint, null);
+  assert.equal(
+    membershipPageState(conflictThenRetry.store, conflictThenRetry.clock.value, true),
+    "FREE",
+  );
   const afterConflict = await conflictThenRetry.controller.restore();
   assert.equal(afterConflict?.submitted, 1);
   assert.equal(conflictThenRetry.store.banner, "restored");
@@ -3125,13 +3265,14 @@ test("pending=false+lastError cold start prompts once, reconciles GET before/aft
   t.mock.timers.reset();
 });
 
-test("lastError acknowledgment resets for a new attempt or successful settlement and re-prompts for a later failure", async (t) => {
+test("legacy MEMBERSHIP_CONFLICT lastError never prompts; failure acknowledgments still reset for new attempts", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const storage = memoryStorage();
   let summary: PendingMembershipSummary = {
     pending: false,
     count: 0,
     lastError: "MEMBERSHIP_CONFLICT",
+    origin: "manual",
   };
   const harness = makeHarness({
     storage,
@@ -3141,18 +3282,14 @@ test("lastError acknowledgment resets for a new attempt or successful settlement
   await harness.controller.refreshNow();
   await flush();
   await flush();
-  assert.equal(harness.store.error?.code, "MEMBERSHIP_CONFLICT");
-  assert.equal(harness.store.error?.scope, "purchase");
-  assert.equal(
-    membershipErrorStrings(harness.store.error?.code, "en"),
-    MEMBERSHIP_STRINGS.en.errorConflict,
-  );
+  assert.equal(harness.store.error, null, "old errorConflict banner suppressed");
   assert.equal(membershipTopState(harness.store, harness.clock.value), "PLUS");
   assert.equal(
     readLastErrorAck(harness.storage as MembershipStorage, "kl1accounta"),
-    "MEMBERSHIP_CONFLICT",
+    null,
+    "legacy conflict lastError is never acknowledged",
   );
-  // Shell cleared lastError after settlement/next attempt: ack resets.
+  // Shell cleared lastError after settlement/next attempt: still silent.
   harness.store.setError(null);
   summary = { pending: false, count: 0 };
   harness.controller.handlePendingEvent();
@@ -3162,65 +3299,98 @@ test("lastError acknowledgment resets for a new attempt or successful settlement
     readLastErrorAck(harness.storage as MembershipStorage, "kl1accounta"),
     null,
   );
-  // A later failure with the same code is a new prompt.
+  // A later legacy conflict failure never turns into an old-style prompt.
   summary = { pending: false, count: 0, lastError: "MEMBERSHIP_CONFLICT" };
   harness.controller.handlePendingEvent();
   await flush();
   await flush();
-  assert.equal(harness.store.error?.code, "MEMBERSHIP_CONFLICT");
+  assert.equal(harness.store.error, null);
   harness.controller.stop();
 
-  // Initiating purchase or restore also clears the local acknowledgment.
+  // Non-conflict failures keep the existing acknowledgment lifecycle once the
+  // preflight probe has settled.
   const freeStorage = memoryStorage();
+  let resolveRestore: (() => void) | undefined;
+  const restoreGate = new Promise<void>((resolve) => {
+    resolveRestore = resolve;
+  });
+  let freeSummary: PendingMembershipSummary = { pending: false, count: 0 };
   const free = makeHarness({
     storage: freeStorage,
     status: async () => freeStatus(),
-    pending: async () => ({
-      pending: false,
-      count: 0,
-      lastError: "INVALID_INPUT",
-    }),
+    pending: async () => freeSummary,
+    adapter: {
+      restore: async () => {
+        await restoreGate;
+        return { transactionIds: [], originalTransactionIds: [] };
+      },
+    },
   });
   await free.controller.refreshNow();
   await flush();
   await flush();
+  freeSummary = { pending: false, count: 0, lastError: "INVALID_INPUT" };
+  free.controller.handlePendingEvent();
+  await flush();
+  await flush();
+  assert.equal(free.store.error?.code, "INVALID_INPUT");
+  assert.equal(free.store.error?.scope, "purchase");
   assert.equal(
     readLastErrorAck(freeStorage, "kl1accounta"),
     "INVALID_INPUT",
   );
   const restoreRun = free.controller.restore();
+  await flush();
   assert.equal(
     readLastErrorAck(freeStorage, "kl1accounta"),
     null,
     "restore initiation clears the previous failure ack",
   );
+  resolveRestore?.();
   await restoreRun;
   await flush();
   await flush();
 
   const purchaseStorage = memoryStorage();
+  let resolvePurchase: (() => void) | undefined;
+  const purchaseGate = new Promise<void>((resolve) => {
+    resolvePurchase = resolve;
+  });
+  let buyerSummary: PendingMembershipSummary = { pending: false, count: 0 };
   const buyer = makeHarness({
     storage: purchaseStorage,
     status: async () => freeStatus(),
-    pending: async () => ({
-      pending: false,
-      count: 0,
-      lastError: "MEMBERSHIP_CONFLICT",
-    }),
+    pending: async () => buyerSummary,
+    adapter: {
+      purchase: async () => {
+        await purchaseGate;
+        return {
+          result: "purchased",
+          transactionId: "tx-1",
+          originalTransactionId: "orig-1",
+        };
+      },
+    },
   });
   await buyer.controller.refreshNow();
   await flush();
   await flush();
+  buyerSummary = { pending: false, count: 0, lastError: "INVALID_INPUT" };
+  buyer.controller.handlePendingEvent();
+  await flush();
+  await flush();
   assert.equal(
     readLastErrorAck(purchaseStorage, "kl1accounta"),
-    "MEMBERSHIP_CONFLICT",
+    "INVALID_INPUT",
   );
   const purchaseRun = buyer.controller.purchase("annual");
+  await flush();
   assert.equal(
     readLastErrorAck(purchaseStorage, "kl1accounta"),
     null,
     "purchase initiation clears the previous failure ack",
   );
+  resolvePurchase?.();
   await purchaseRun;
   await flush();
   buyer.controller.stop();
@@ -3434,7 +3604,7 @@ test("lastError is not consumed when the pre-display GET fails; the next success
   t.mock.timers.reset();
 });
 
-test("automatic drain conflict stays silent and deduped while manual restore resubmits and shows 409", async (t) => {
+test("automatic drain conflict stays silent and deduped while manual restore resubmits and enters blocked conflict", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const pendingTransactions = [
     {
@@ -3442,6 +3612,12 @@ test("automatic drain conflict stays silent and deduped while manual restore res
       originalTransactionId: "orig-auto-conflict",
     },
   ];
+  let auditChains: {
+    originalTransactionId: string;
+    productId: string;
+    state: "expired";
+  }[] = [];
+  let ownership: "owned_current" | "bound_other" = "owned_current";
   const harness = makeHarness({
     status: async () => freeStatus(),
     adapter: {
@@ -3449,6 +3625,13 @@ test("automatic drain conflict stays silent and deduped while manual restore res
       restore: async () => ({
         transactionIds: [],
         originalTransactionIds: ["orig-manual-conflict"],
+      }),
+      subscriptionAudit: async () => ({ chains: auditChains }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((originalTransactionId) => ({
+          originalTransactionId,
+          status: ownership,
+        })),
       }),
     },
     submit: async () => {
@@ -3489,6 +3672,15 @@ test("automatic drain conflict stays silent and deduped while manual restore res
     harness.controller.shouldSkipAutoDrainTransaction("tx-auto-conflict"),
     true,
   );
+  // The hint invalidates the fresh probe; a clean re-probe clears it and the
+  // page is back to a verified FREE (a hint alone never blocks).
+  assert.equal(harness.store.conflictHint === null, true);
+  assert.equal(harness.store.ownershipConflict === null, true);
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "FREE",
+    "an automatic-drain hint alone never blocks",
+  );
 
   const second = await drainPendingStoreTransactions({
     core: harness.core,
@@ -3503,8 +3695,22 @@ test("automatic drain conflict stays silent and deduped while manual restore res
     "the same transaction is not reposted by automatic drain in this session",
   );
 
+  auditChains = [
+    {
+      originalTransactionId: "orig-manual-conflict",
+      productId: MEMBERSHIP_PRODUCT_IDS.annual,
+      state: "expired",
+    },
+    {
+      originalTransactionId: "orig-auto-conflict",
+      productId: MEMBERSHIP_PRODUCT_IDS.annual,
+      state: "expired",
+    },
+  ];
+  ownership = "bound_other";
   const restored = await harness.controller.restore();
   assert.equal(restored, null);
+  await flush();
   await flush();
   const manualSubmits = harness.calls.submit.slice(1);
   assert.ok(manualSubmits.length >= 2, "manual restore still posts originals and pending updates");
@@ -3526,21 +3732,19 @@ test("automatic drain conflict stays silent and deduped while manual restore res
       origin: "manual",
     });
   }
-  const restoreError = harness.store.error as {
-    code: string;
-    scope?: string;
-  } | null;
-  assert.ok(restoreError);
-  assert.equal(restoreError.code, "MEMBERSHIP_CONFLICT");
-  assert.equal(restoreError.scope, "restore");
+  assert.equal(harness.store.error, null, "no legacy errorConflict banner");
+  assert.equal(harness.store.notice, null);
+  assert.equal(harness.store.operation, null);
+  assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
   assert.equal(
-    membershipErrorStrings(restoreError.code, "en"),
-    MEMBERSHIP_STRINGS.en.errorConflict,
+    membershipPageState(harness.store, harness.clock.value, true),
+    "BLOCKED",
   );
-  assert.equal(
-    membershipErrorStrings(restoreError.code, "zh-Hans"),
-    MEMBERSHIP_STRINGS["zh-Hans"].errorConflict,
-  );
+  assert.equal(harness.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(harness.store.ownershipConflict?.confirmed, true);
+  assert.equal(harness.store.ownershipConflict?.detectedVia, "restore");
+  assert.equal(harness.store.purchaseConflict, null);
+  assert.equal(harness.store.conflictHint?.kind, "restore");
 
   harness.controller.syncSession({ loggedIn: true, address: "kl1accountb" });
   await flush();
@@ -3566,7 +3770,7 @@ test("automatic drain conflict stays silent and deduped while manual restore res
   t.mock.timers.reset();
 });
 
-test("auto-origin lastError remnants never pre-show while manual-origin conflicts still surface once", async (t) => {
+test("auto-origin lastError remnants never pre-show while manual-origin conflicts only surface after probe confirmation", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const autoStorage = memoryStorage();
   const autoHarness = makeHarness({
@@ -3587,6 +3791,11 @@ test("auto-origin lastError remnants never pre-show while manual-origin conflict
     readLastErrorAck(autoStorage, "kl1accounta"),
     null,
   );
+  assert.equal(
+    membershipPageState(autoHarness.store, autoHarness.clock.value, true),
+    "FREE",
+  );
+  assert.equal(autoHarness.store.conflictHint, null);
   autoHarness.controller.stop();
 
   const manualStorage = memoryStorage();
@@ -3598,21 +3807,48 @@ test("auto-origin lastError remnants never pre-show while manual-origin conflict
       count: 0,
       lastError: "MEMBERSHIP_CONFLICT",
       origin: "manual",
+      conflictHint: { kind: "purchase", at: now - 1_000 },
     }),
+    adapter: {
+      subscriptionAudit: async () => ({
+        chains: [
+          {
+            originalTransactionId: "orig-legacy",
+            productId: MEMBERSHIP_PRODUCT_IDS.annual,
+            state: "active",
+          },
+        ],
+      }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((originalTransactionId) => ({
+          originalTransactionId,
+          status: "bound_other" as const,
+        })),
+      }),
+    },
   });
   await manual.controller.refreshNow();
   await flush();
   await flush();
-  assert.equal(manual.store.error?.code, "MEMBERSHIP_CONFLICT");
-  assert.equal(manual.store.error?.scope, "purchase");
   assert.equal(
-    membershipErrorStrings(manual.store.error?.code, "zh-Hans"),
-    MEMBERSHIP_STRINGS["zh-Hans"].errorConflict,
+    manual.store.error,
+    null,
+    "legacy manual conflict never pre-shows the old error banner",
   );
   assert.equal(
     readLastErrorAck(manualStorage, "kl1accounta"),
-    "MEMBERSHIP_CONFLICT",
+    null,
   );
+  assert.equal(membershipTopState(manual.store, manual.clock.value), "FREE");
+  assert.equal(
+    membershipPageState(manual.store, manual.clock.value, true),
+    "BLOCKED",
+  );
+  assert.equal(manual.store.ownershipConflict?.kind, "active_other");
+  assert.equal(manual.store.ownershipConflict?.confirmed, true);
+  assert.equal(manual.store.ownershipConflict?.detectedVia, "preflight");
+  assert.equal(manual.store.purchaseConflict, null);
+  assert.equal(manual.store.conflictHint?.kind, "purchase");
   manual.controller.stop();
   t.mock.timers.reset();
 });
@@ -4026,4 +4262,352 @@ test("restore VaultLocked with no pending entry settles the restore operation wi
   );
   harness.controller.stop();
   t.mock.timers.reset();
+});
+
+test("#22 sticky purchase conflict survives probe confirmation, unbound/owned audits and probe failure", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const run = async (mode: "confirm" | "unbound" | "owned" | "fail") => {
+    let after = false;
+    const harness = makeHarness({
+      status: async () => freeStatus(),
+      adapter: {
+        subscriptionAudit: async () => {
+          if (!after) {
+            return { chains: [] };
+          }
+          if (mode === "fail") {
+            throw { code: "APPSTORE_UNAVAILABLE" };
+          }
+          return {
+            chains: [
+              {
+                originalTransactionId: "orig-1",
+                productId: MEMBERSHIP_PRODUCT_IDS.annual,
+                state:
+                  mode === "confirm" || mode === "unbound"
+                    ? ("active" as const)
+                    : ("expired" as const),
+              },
+            ],
+          };
+        },
+        ownershipCheck: async (ids) => ({
+          results: ids.map((originalTransactionId) => ({
+            originalTransactionId,
+            status:
+              mode === "unbound"
+                ? ("unbound" as const)
+                : mode === "owned"
+                  ? ("owned_current" as const)
+                  : ("bound_other" as const),
+          })),
+        }),
+        manageSubscriptions: async () => {
+          throw { code: "NETWORK" };
+        },
+      },
+      submit: async () => {
+        throw { code: "MEMBERSHIP_CONFLICT" };
+      },
+    });
+    await harness.controller.refreshNow();
+    await flush();
+    const outcome = await harness.controller.purchase("annual");
+    assert.equal(outcome, null);
+    await flush();
+    assert.equal(harness.store.error, null);
+    assert.equal(harness.store.notice, null);
+    assert.equal(harness.store.purchaseConflict?.confirmed, false);
+    assert.equal(harness.store.purchaseConflict?.detectedVia, "purchase");
+    assert.equal(harness.store.ownershipConflict?.confirmed, false);
+    assert.equal(harness.store.ownershipConflict?.detectedVia, "purchase");
+    assert.equal(harness.store.conflictHint?.kind, "purchase");
+    assert.equal(
+      membershipPageState(harness.store, harness.clock.value, true),
+      "BLOCKED",
+    );
+    assert.equal(membershipTopState(harness.store, harness.clock.value), "FREE");
+    after = true;
+    const rechecked = await harness.controller.recheckEntitlement();
+    await flush();
+    if (mode === "confirm") {
+      assert.equal(rechecked.result, "done");
+      assert.equal(rechecked.conflict, "active_other");
+      assert.equal(harness.store.ownershipConflict?.kind, "active_other");
+      assert.equal(harness.store.ownershipConflict?.confirmed, true);
+      assert.equal(harness.store.ownershipConflict?.detectedVia, "purchase");
+      assert.equal(harness.store.purchaseConflict?.kind, "active_other");
+      assert.equal(harness.store.purchaseConflict?.confirmed, true);
+    } else {
+      // unbound / owned_current / probe failure never clear the sticky #22
+      // prompt or drop back to a purchasable FREE (including #8a).
+      assert.equal(harness.store.purchaseConflict?.confirmed, false);
+      assert.equal(harness.store.ownershipConflict?.confirmed, false);
+      assert.equal(
+        rechecked.result,
+        mode === "fail" ? "failed" : "done",
+      );
+    }
+    assert.equal(
+      membershipPageState(harness.store, harness.clock.value, true),
+      "BLOCKED",
+    );
+    assert.equal(harness.store.conflictHint?.kind, "purchase");
+    assert.equal(harness.store.unboundState, null);
+    assert.equal(harness.store.error, null);
+    assert.equal(harness.store.notice, null);
+    // Blocked pages refuse purchase/restore and a management failure stays
+    // scoped inside the conflict without clearing it.
+    assert.equal(await harness.controller.purchase("annual"), null);
+    assert.equal(await harness.controller.restore(), null);
+    assert.equal(harness.calls.purchase.length, 1);
+    assert.equal(harness.calls.restore, 0);
+    await harness.controller.openManagement();
+    assert.deepEqual(harness.store.error, {
+      scope: "management",
+      code: "NETWORK",
+    });
+    assert.equal(harness.store.ownershipConflict?.detectedVia, "purchase");
+    assert.equal(
+      harness.store.purchaseConflict?.confirmed,
+      mode === "confirm",
+    );
+    assert.equal(
+      membershipPageState(harness.store, harness.clock.value, true),
+      "BLOCKED",
+    );
+    harness.controller.stop();
+  };
+  for (const mode of ["confirm", "unbound", "owned", "fail"] as const) {
+    await run(mode);
+  }
+  t.mock.timers.reset();
+});
+
+test("Android and non-purchasable hosts never probe or write ownership conflict state", async () => {
+  const storage = memoryStorage();
+  const store = createMembershipStore();
+  const calls = { status: 0, audit: 0, ownership: 0 };
+  const adapter = {
+    products: async () => ALL_PRODUCTS,
+    purchase: async () => ({
+      result: "purchased" as const,
+      transactionId: "tx-1",
+      originalTransactionId: "orig-1",
+    }),
+    restore: async () => ({ transactionIds: [], originalTransactionIds: [] }),
+    manageSubscriptions: async () => undefined,
+    takePendingTransactions: async () => [],
+    subscriptionAudit: async () => {
+      calls.audit += 1;
+      return { chains: [] };
+    },
+    ownershipCheck: async () => {
+      calls.ownership += 1;
+      return { results: [] };
+    },
+  };
+  const platform = {
+    kind: "android",
+    purchases: adapter,
+    getAppState: () => "active",
+    subscribeAppState: () => () => {},
+  };
+  const core = {
+    membershipStatus: async () => {
+      calls.status += 1;
+      return freeStatus();
+    },
+    membershipAppAccountToken: async () => ({ token: "app-token" }),
+    membershipSubmitAppstore: async () => freeStatus(),
+  };
+  const controller = new MembershipController({
+    store,
+    core: core as never,
+    platform: platform as never,
+    storage,
+    now: () => now,
+  });
+  controller.start();
+  controller.syncSession({ loggedIn: true, address: "kl1accounta" });
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  await controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(controller.canPurchase(), false);
+  assert.equal(controller.pageState(now), "FREE");
+  assert.equal(membershipTopState(store, now), "FREE");
+  assert.equal(store.entitlementProbe.status, "idle");
+  assert.equal(store.ownershipConflict, null);
+  assert.equal(store.purchaseConflict, null);
+  assert.equal(store.unboundState, null);
+  assert.equal(calls.audit, 0);
+  assert.equal(calls.ownership, 0);
+  assert.equal(calls.status, 1);
+  assert.equal(
+    (await controller.runEntitlementProbe({ sync: true, reason: "recheck" }))
+      .result,
+    "skipped",
+  );
+  assert.equal((await controller.recheckEntitlement()).result, "skipped");
+  assert.equal(await controller.purchase("annual"), null);
+  assert.equal(await controller.restore(), null);
+  assert.equal(calls.audit, 0);
+  assert.equal(calls.ownership, 0);
+  assert.equal(calls.status, 1);
+  assert.equal(controller.pageState(now), "FREE");
+  assert.equal(store.ownershipConflict, null);
+  assert.equal(store.entitlementProbe.status, "idle");
+  controller.stop();
+});
+
+test("openManagement failure keeps confirmed conflict intact and records management-scope error", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const harness = makeHarness({
+    status: async () => freeStatus(),
+    adapter: {
+      subscriptionAudit: async () => ({
+        chains: [
+          {
+            originalTransactionId: "orig-1",
+            productId: MEMBERSHIP_PRODUCT_IDS.annual,
+            state: "expired",
+          },
+        ],
+      }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((originalTransactionId) => ({
+          originalTransactionId,
+          status: "bound_other" as const,
+        })),
+      }),
+      manageSubscriptions: async () => {
+        throw { code: "APPSTORE_UNAVAILABLE" };
+      },
+    },
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "BLOCKED",
+  );
+  assert.equal(harness.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(harness.store.ownershipConflict?.confirmed, true);
+  await harness.controller.openManagement();
+  assert.deepEqual(harness.store.error, {
+    scope: "management",
+    code: "APPSTORE_UNAVAILABLE",
+  });
+  assert.equal(harness.store.ownershipConflict?.kind, "expired_other");
+  assert.equal(harness.store.ownershipConflict?.confirmed, true);
+  assert.equal(harness.store.conflictHint, null);
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "BLOCKED",
+  );
+  harness.controller.stop();
+  t.mock.timers.reset();
+});
+
+test("PLUS switch 409 keeps its switch hint across PLUS; PLUS→FREE bound_other shows #22 and a clean probe clears it", async () => {
+  let current = activeStatus({
+    tier: "annual",
+    productId: MEMBERSHIP_PRODUCT_IDS.annual,
+  });
+  let hint: { kind: "purchase" | "switch" | "restore" | "unknown"; at: number } | undefined;
+  let cleared = 0;
+  let auditChains: Array<{
+    originalTransactionId: string;
+    productId: string;
+    state: "active" | "expired";
+  }> = [];
+  const harness = makeHarness({
+    status: async () => current,
+    submit: async () => {
+      throw { code: "MEMBERSHIP_CONFLICT" };
+    },
+    pending: async () => ({
+      pending: false,
+      count: 0,
+      ...(hint ? { conflictHint: hint } : {}),
+    }),
+    adapter: {
+      recordConflictHint: async (kind) => {
+        hint = { kind, at: harness.clock.value };
+      },
+      clearConflictHint: async () => {
+        cleared += 1;
+        hint = undefined;
+      },
+      subscriptionAudit: async () => ({ chains: auditChains }),
+      ownershipCheck: async (ids) => ({
+        results: ids.map((originalTransactionId) => ({
+          originalTransactionId,
+          status: "bound_other" as const,
+        })),
+      }),
+    },
+  });
+  await harness.controller.refreshNow();
+  await flush();
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "PLUS",
+  );
+  const outcome = await harness.controller.purchase("quarterly");
+  assert.equal(outcome, null);
+  await flush();
+  // PLUS stays; only the non-blocking error and a persisted switch hint remain.
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "PLUS",
+  );
+  assert.deepEqual(harness.store.error, {
+    scope: "purchase",
+    code: "MEMBERSHIP_CONFLICT",
+  });
+  assert.equal(harness.store.ownershipConflict === null, true);
+  assert.equal(harness.store.purchaseConflict, null);
+  assert.equal(hint?.kind, "switch");
+  assert.equal(cleared, 0, "PLUS never clears the persisted switch hint");
+
+  // PLUS ends → FREE; the next probe confirms bound_other and the retained
+  // switch hint attaches the #22 strong prompt.
+  current = freeStatus();
+  auditChains = [
+    {
+      originalTransactionId: "orig-switch",
+      productId: MEMBERSHIP_PRODUCT_IDS.annual,
+      state: "active",
+    },
+  ];
+  await harness.controller.refreshNow();
+  await flush();
+  await flush();
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "BLOCKED",
+  );
+  assert.equal(harness.store.ownershipConflict?.kind, "active_other");
+  assert.equal(harness.store.ownershipConflict?.confirmed, true);
+  assert.equal(harness.store.conflictHint?.kind, "switch");
+  assert.equal(harness.store.purchaseConflict, null);
+  assert.equal(hint?.kind, "switch", "persisted switch hint stays until a clean probe");
+
+  // A later clean probe clears both the in-memory and persisted hint.
+  auditChains = [];
+  harness.clock.value += 1_000;
+  const rechecked = await harness.controller.recheckEntitlement();
+  assert.equal(rechecked.result, "done");
+  await flush();
+  assert.equal(
+    membershipPageState(harness.store, harness.clock.value, true),
+    "FREE",
+  );
+  assert.equal(harness.store.conflictHint, null);
+  assert.equal(hint, undefined, "clean probe clears the persisted hint");
+  assert.ok(cleared >= 1);
+  harness.controller.stop();
 });
