@@ -126,6 +126,8 @@ export type MessageSendRequest =
       clientId: string;
       kind: "text";
       text: string;
+      /** Optional target message id (canonical 22-char base64url) this message replies to. */
+      replyTo?: string;
     }
   | {
       to: string;
@@ -135,6 +137,8 @@ export type MessageSendRequest =
       text?: string;
       /** Non-empty, in display order; media only after the peer accepted. */
       attachments: MessageAttachment[];
+      /** Optional target message id (canonical 22-char base64url) this message replies to. */
+      replyTo?: string;
     };
 
 export interface MessageSendResponse {
@@ -220,6 +224,17 @@ export interface Message {
    * on non-failed and legacy rows.
    */
   failureKind?: MessageFailureKind;
+  /**
+   * Unix epoch milliseconds when the server received this outgoing message,
+   * same unit as `sentAt`. IPC only; present only for outgoing rows with
+   * status `sent`/`delivered`.
+   */
+  receivedAt?: number;
+  /**
+   * Target message id (canonical 22-char base64url) this message replies to.
+   * IPC only; present only when decrypted content carried a valid reply ref.
+   */
+  replyTo?: string;
 }
 
 export interface MessageListResponse {
@@ -238,6 +253,8 @@ export interface MessageRevealResponse {
   kind: MessageKind;
   text?: string | null;
   attachments?: MessageAttachment[];
+  /** Target message id (canonical 22-char base64url) this message replies to, when the inner carries one. */
+  replyTo?: string;
 }
 
 export interface ConversationSummary {

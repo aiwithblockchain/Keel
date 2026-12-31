@@ -23357,6 +23357,7 @@ mod tests {
             kind: keel_contracts::messaging::MessageKind::Text,
             text: Some("hello".to_owned()),
             attachments: None,
+            reply_to: None,
         }))
         .map(|_| ())
         .expect_err("backgrounded send fails closed");
@@ -23457,6 +23458,7 @@ mod tests {
             kind: keel_contracts::messaging::MessageKind::Text,
             text: Some("hello".to_owned()),
             attachments: None,
+            reply_to: None,
         }))
         .map(|_| ())
         .expect_err("timed out send fails closed");
@@ -23547,6 +23549,7 @@ mod tests {
                 kind: keel_contracts::messaging::MessageKind::Text,
                 text: Some("hello".to_owned()),
                 attachments: None,
+                reply_to: None,
             }))
             .map(|_| ())
         });

@@ -738,6 +738,8 @@ impl MessagingService {
                     undecodable: row.inbound_placeholder.is_some().then_some(true),
                     client_id: row.client_id.clone(),
                     failure_kind: message_failure_kind(row),
+                    received_at: None,
+                    reply_to: None,
                 })
             })
             .collect::<Result<Vec<_>, CommandError>>()?;
@@ -815,6 +817,7 @@ impl MessagingService {
             kind,
             text,
             attachments,
+            reply_to: None,
         })
     }
 

@@ -20073,6 +20073,7 @@ mod tests {
             kind: MessageKind::Text,
             text: Some("hello".to_owned()),
             attachments: None,
+            reply_to: None,
         };
 
         http.push_error(TransportError::server(403, Some("blocked"), None));

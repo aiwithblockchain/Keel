@@ -295,11 +295,11 @@ pub struct MessageAttachment {
 impl fmt::Debug for MessageAttachment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MessageAttachment")
-            .field("attachment_id", &self.attachment_id)
+            .field("attachment_id", &"<id>")
             .field("kind", &self.kind)
             .field("mime", &"<redacted>")
             .field("plaintext_size", &self.plaintext_size)
-            .field("media_id", &self.media_id)
+            .field("media_id", &"<id>")
             .field(
                 "preview_media_id",
                 &self.preview_media_id.as_ref().map(|_| "<set>"),
@@ -328,21 +328,27 @@ pub struct MessageSendRequest {
     #[zeroize(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<MessageAttachment>>,
+    /// Optional target message id (canonical 22-char base64url) this message
+    /// replies to.
+    #[zeroize(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 impl fmt::Debug for MessageSendRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MessageSendRequest")
             .field("to", &"<redacted>")
-            .field("client_id", &self.client_id)
+            .field("client_id", &"<id>")
             .field("kind", &self.kind)
             .field("text", &self.text.as_ref().map(|_| "<redacted>"))
             .field("attachments", &self.attachments.as_ref().map(Vec::len))
+            .field("reply_to", &self.reply_to.as_ref().map(|_| "<id>"))
             .finish()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageSendResponse {
     pub id: String,
@@ -351,44 +357,104 @@ pub struct MessageSendResponse {
     pub sent_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for MessageSendResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageSendResponse")
+            .field("id", &"<id>")
+            .field("status", &self.status)
+            .field("sent_at", &self.sent_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageRetryRequest {
     pub id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for MessageRetryRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageRetryRequest")
+            .field("id", &"<id>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageRetryResponse {
     pub id: String,
     pub status: MessageStatus,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for MessageRetryResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageRetryResponse")
+            .field("id", &"<id>")
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAckRequest {
     pub ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for MessageAckRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageAckRequest")
+            .field("ids", &format_args!("<{} ids>", self.ids.len()))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAckResponse {
     pub acked: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for MessageAckResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageAckResponse")
+            .field("acked", &format_args!("<{} ids>", self.acked.len()))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagePeerGetRequest {
     pub message_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for MessagePeerGetRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessagePeerGetRequest")
+            .field("message_id", &"<id>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagePeerGetResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation: Option<Relation>,
+}
+
+impl fmt::Debug for MessagePeerGetResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessagePeerGetResponse")
+            .field("address", &self.address.as_ref().map(|_| "<redacted>"))
+            .field("relation", &self.relation)
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,12 +517,22 @@ pub struct Message {
     /// omitted for non-failed and legacy rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kind: Option<MessageFailureKind>,
+    /// Unix epoch milliseconds when the server received this outgoing message,
+    /// same unit as `sent_at`. IPC only; set only for outgoing rows with
+    /// status `sent`/`delivered`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at: Option<u64>,
+    /// Target message id (canonical 22-char base64url) this message replies
+    /// to. IPC only; present only when decrypted content carried a valid reply
+    /// reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Message")
-            .field("id", &self.id)
+            .field("id", &"<id>")
             .field("address", &"<redacted>")
             .field("direction", &self.direction)
             .field("status", &self.status)
@@ -468,8 +544,10 @@ impl fmt::Debug for Message {
             .field("attachments", &self.attachments.as_ref().map(Vec::len))
             .field("sealed", &self.sealed)
             .field("undecodable", &self.undecodable)
-            .field("client_id", &self.client_id.is_some())
+            .field("client_id", &self.client_id.as_ref().map(|_| "<set>"))
             .field("failure_kind", &self.failure_kind)
+            .field("received_at", &self.received_at)
+            .field("reply_to", &self.reply_to.as_ref().map(|_| "<id>"))
             .finish()
     }
 }
@@ -492,7 +570,7 @@ impl fmt::Debug for MessageRevealRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MessageRevealRequest")
             .field("address", &"<redacted>")
-            .field("message_id", &self.message_id)
+            .field("message_id", &"<id>")
             .finish()
     }
 }
@@ -511,15 +589,21 @@ pub struct MessageRevealResponse {
     #[zeroize(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<MessageAttachment>>,
+    /// Target message id (canonical 22-char base64url) this message replies
+    /// to, when the inner carried a valid reply reference.
+    #[zeroize(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 impl fmt::Debug for MessageRevealResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MessageRevealResponse")
-            .field("id", &self.id)
+            .field("id", &"<id>")
             .field("kind", &self.kind)
             .field("text", &self.text.as_ref().map(|_| "<redacted>"))
             .field("attachments", &self.attachments.as_ref().map(Vec::len))
+            .field("reply_to", &self.reply_to.as_ref().map(|_| "<id>"))
             .finish()
     }
 }
@@ -726,7 +810,7 @@ impl fmt::Debug for SyncChange {
         f.debug_struct("SyncChange")
             .field("address", &"<redacted>")
             .field("server_seq", &self.server_seq)
-            .field("id", &self.id)
+            .field("id", &"<id>")
             .finish()
     }
 }
@@ -768,11 +852,14 @@ pub struct MessageRequest {
 impl fmt::Debug for MessageRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MessageRequest")
-            .field("id", &self.id)
+            .field("id", &"<id>")
             .field("peer", &"<redacted>")
             .field("received_at", &self.received_at)
             .field("preview", &self.preview.as_ref().map(|_| "<redacted>"))
-            .field("preview_message_id", &self.preview_message_id)
+            .field(
+                "preview_message_id",
+                &self.preview_message_id.as_ref().map(|_| "<id>"),
+            )
             .field("filtered", &self.filtered)
             .field(
                 "peer_nickname",
@@ -946,24 +1033,52 @@ impl fmt::Debug for DirectoryLookupResponse {
 }
 
 /// Sender-side status query. At most 200 ids per request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageStatusRequest {
     pub ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for MessageStatusRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageStatusRequest")
+            .field("ids", &format_args!("<{} ids>", self.ids.len()))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageStatusEntry {
     pub id: String,
     pub status: DeliveryStatus,
 }
 
+impl fmt::Debug for MessageStatusEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageStatusEntry")
+            .field("id", &"<id>")
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
 /// Only messages sent by the caller are returned; other ids are omitted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageStatusResponse {
     pub statuses: Vec<MessageStatusEntry>,
+}
+
+impl fmt::Debug for MessageStatusResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageStatusResponse")
+            .field(
+                "statuses",
+                &format_args!("<{} entries>", self.statuses.len()),
+            )
+            .finish()
+    }
 }
 
 /// Size of the preset avatar pool. The kernel derives default avatars with
@@ -1017,7 +1132,7 @@ impl fmt::Debug for ProfileGetResponse {
 
 /// Wire shape: an absent key leaves the field unchanged, an explicit `null`
 /// clears it. `nickname: ""` is `INVALID_INPUT`; an empty note deletes the row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileSetRequest {
     #[serde(
@@ -1034,13 +1149,30 @@ pub struct ProfileSetRequest {
     pub avatar_id: Option<Option<u32>>,
 }
 
+impl fmt::Debug for ProfileSetRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfileSetRequest")
+            .field("nickname", &self.nickname.as_ref().map(|_| "<redacted>"))
+            .field("avatar_id", &self.avatar_id)
+            .finish()
+    }
+}
+
 /// `profile_set` answers with the same shape as `profile_get`.
 pub type ProfileSetResponse = ProfileGetResponse;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerProfileGetRequest {
     pub peer: String,
+}
+
+impl fmt::Debug for PeerProfileGetRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerProfileGetRequest")
+            .field("peer", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1069,7 +1201,7 @@ impl fmt::Debug for PeerProfileGetResponse {
 }
 
 /// `note` absent keeps the stored note; `null` or an empty string deletes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactNoteSetRequest {
     pub peer: String,
@@ -1079,6 +1211,15 @@ pub struct ContactNoteSetRequest {
         deserialize_with = "deserialize_some"
     )]
     pub note: Option<Option<String>>,
+}
+
+impl fmt::Debug for ContactNoteSetRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContactNoteSetRequest")
+            .field("peer", &"<redacted>")
+            .field("note", &self.note.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1106,6 +1247,36 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const SECRET_MESSAGE_ID: &str = "QkJCQkJCQkJCQkJCQkJCQg";
+    const SECRET_MESSAGE_ID_2: &str = "YWJjZGVmZ2hpamtsbW5vcA";
+    const SECRET_ADDRESS: &str = "kl1secretpeeraddress";
+    const SECRET_PEER: &str = "kl1secretpeer";
+    const SECRET_TEXT: &str = "secret message text";
+    const SECRET_NICKNAME: &str = "secret nickname";
+    const SECRET_NOTE: &str = "secret local note";
+    const SECRET_ATTACHMENT_ID: &str = "secret-attachment-id";
+    const SECRET_MEDIA_ID: &str = "secret-media-id";
+    const SECRET_PREVIEW_MEDIA_ID: &str = "secret-preview-media-id";
+    const SECRET_FILE_NAME: &str = "secret-filename.jpg";
+    const SECRET_MIME: &str = "image/secret-mime";
+
+    /// Asserts a `Debug` rendering contains none of `secrets` and still carries
+    /// the expected redaction placeholders.
+    fn assert_debug_redacted(label: &str, debug: &str, secrets: &[&str], placeholders: &[&str]) {
+        for secret in secrets {
+            assert!(
+                !debug.contains(secret),
+                "{label} Debug leaked {secret:?}: {debug}"
+            );
+        }
+        for placeholder in placeholders {
+            assert!(
+                debug.contains(placeholder),
+                "{label} Debug missing {placeholder:?}: {debug}"
+            );
+        }
+    }
+
     #[test]
     fn message_send_uses_camel_case_and_redacts_text() {
         let request = MessageSendRequest {
@@ -1114,6 +1285,7 @@ mod tests {
             kind: MessageKind::Text,
             text: Some("hello".to_string()),
             attachments: None,
+            reply_to: None,
         };
         let value = serde_json::to_value(&request).expect("serialize");
         assert_eq!(
@@ -1144,6 +1316,7 @@ mod tests {
                 width: Some(640),
                 height: Some(480),
             }]),
+            reply_to: None,
         };
         let value = serde_json::to_value(&request).expect("serialize");
         assert_eq!(value["kind"], json!("media"));
@@ -1224,6 +1397,8 @@ mod tests {
             undecodable: None,
             client_id: None,
             failure_kind: None,
+            received_at: None,
+            reply_to: None,
         };
         let debug = format!("{message:?}");
         assert!(!debug.contains("secret text"));
@@ -1384,9 +1559,12 @@ mod tests {
             kind: MessageKind::Text,
             text: Some("leave no trace".to_string()),
             attachments: None,
+            reply_to: Some(SECRET_MESSAGE_ID.to_string()),
         };
         request.zeroize();
         assert!(request.text.as_deref().is_none_or(str::is_empty));
+        // `reply_to` is `#[zeroize(skip)]`: the id is not plaintext and stays.
+        assert_eq!(request.reply_to.as_deref(), Some(SECRET_MESSAGE_ID));
     }
 
     #[test]
@@ -1686,6 +1864,8 @@ mod tests {
             undecodable: None,
             client_id: Some("c1".into()),
             failure_kind: None,
+            received_at: None,
+            reply_to: None,
         };
         assert!(
             serde_json::to_value(&base)
@@ -1821,6 +2001,8 @@ mod tests {
             undecodable: None,
             client_id: None,
             failure_kind: None,
+            received_at: None,
+            reply_to: None,
         };
         let value = serde_json::to_value(&message).expect("serialize");
         assert_eq!(value["kind"], json!({ "kind": "unknown", "innerKind": 99 }));
@@ -1861,6 +2043,8 @@ mod tests {
             undecodable: None,
             client_id: None,
             failure_kind: None,
+            received_at: None,
+            reply_to: None,
         };
         let plain = serde_json::to_value(&base).expect("serialize");
         assert!(plain.get("undecodable").is_none(), "{plain}");
@@ -2146,6 +2330,7 @@ mod tests {
             kind: MessageKind::Text,
             text: Some("secret reveal".into()),
             attachments: None,
+            reply_to: None,
         };
         assert_eq!(
             serde_json::to_value(&response).unwrap(),
@@ -2164,5 +2349,796 @@ mod tests {
         )
         .expect("unknown kind");
         assert_eq!(unknown.kind, MessageKind::Unknown { inner_kind: 99 });
+    }
+
+    #[test]
+    fn message_received_at_and_reply_to_are_optional_camel_case() {
+        let plain: Message = serde_json::from_value(json!({
+            "id": "m1",
+            "address": "keel1peer",
+            "direction": "in",
+            "status": "delivered",
+            "sentAt": 1,
+        }))
+        .expect("decode without receivedAt/replyTo");
+        assert_eq!(plain.received_at, None);
+        assert_eq!(plain.reply_to, None);
+        let value = serde_json::to_value(&plain).expect("serialize");
+        assert!(value.get("receivedAt").is_none(), "{value}");
+        assert!(value.get("replyTo").is_none(), "{value}");
+
+        let with_fields: Message = serde_json::from_value(json!({
+            "id": "m1",
+            "address": "keel1peer",
+            "direction": "out",
+            "status": "sent",
+            "sentAt": 1,
+            "receivedAt": 1_700_000_000_000u64,
+            "replyTo": SECRET_MESSAGE_ID,
+        }))
+        .expect("decode with receivedAt/replyTo");
+        assert_eq!(with_fields.received_at, Some(1_700_000_000_000));
+        assert_eq!(with_fields.reply_to.as_deref(), Some(SECRET_MESSAGE_ID));
+        let value = serde_json::to_value(&with_fields).expect("serialize");
+        assert_eq!(value["receivedAt"], json!(1_700_000_000_000u64));
+        assert_eq!(value["replyTo"], json!(SECRET_MESSAGE_ID));
+    }
+
+    #[test]
+    fn message_send_request_reply_to_is_optional_camel_case() {
+        let text_request = MessageSendRequest {
+            to: "keel1peer".into(),
+            client_id: "c1".into(),
+            kind: MessageKind::Text,
+            text: Some("hello".into()),
+            attachments: None,
+            reply_to: None,
+        };
+        let value = serde_json::to_value(&text_request).expect("serialize");
+        assert!(value.get("replyTo").is_none(), "{value}");
+        let decoded: MessageSendRequest = serde_json::from_value(json!({
+            "to": "keel1peer",
+            "clientId": "c1",
+            "kind": "text",
+            "text": "hello",
+        }))
+        .expect("decode without replyTo");
+        assert_eq!(decoded.reply_to, None);
+
+        let text_reply = MessageSendRequest {
+            to: "keel1peer".into(),
+            client_id: "c1".into(),
+            kind: MessageKind::Text,
+            text: Some("hello".into()),
+            attachments: None,
+            reply_to: Some(SECRET_MESSAGE_ID.into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&text_reply).expect("serialize")["replyTo"],
+            json!(SECRET_MESSAGE_ID)
+        );
+        let decoded: MessageSendRequest = serde_json::from_value(json!({
+            "to": "keel1peer",
+            "clientId": "c1",
+            "kind": "text",
+            "text": "hello",
+            "replyTo": SECRET_MESSAGE_ID,
+        }))
+        .expect("decode with replyTo");
+        assert_eq!(decoded.reply_to.as_deref(), Some(SECRET_MESSAGE_ID));
+
+        let media_reply = MessageSendRequest {
+            to: "keel1peer".into(),
+            client_id: "c2".into(),
+            kind: MessageKind::Media,
+            text: None,
+            attachments: None,
+            reply_to: Some(SECRET_MESSAGE_ID_2.into()),
+        };
+        let value = serde_json::to_value(&media_reply).expect("serialize");
+        assert_eq!(value["replyTo"], json!(SECRET_MESSAGE_ID_2));
+    }
+
+    #[test]
+    fn message_reveal_response_reply_to_is_optional_camel_case() {
+        let minimal: MessageRevealResponse =
+            serde_json::from_value(json!({ "id": "m1", "kind": "text" }))
+                .expect("decode without replyTo");
+        assert_eq!(minimal.reply_to, None);
+        let value = serde_json::to_value(&minimal).expect("serialize");
+        assert!(value.get("replyTo").is_none(), "{value}");
+
+        let with_reply: MessageRevealResponse = serde_json::from_value(json!({
+            "id": "m1",
+            "kind": "text",
+            "replyTo": SECRET_MESSAGE_ID,
+        }))
+        .expect("decode with replyTo");
+        assert_eq!(with_reply.reply_to.as_deref(), Some(SECRET_MESSAGE_ID));
+        assert_eq!(
+            serde_json::to_value(&with_reply).expect("serialize")["replyTo"],
+            json!(SECRET_MESSAGE_ID)
+        );
+    }
+
+    #[test]
+    fn message_reveal_response_zeroize_skips_reply_to() {
+        let mut response = MessageRevealResponse {
+            id: "m1".into(),
+            kind: MessageKind::Text,
+            text: Some("leave no trace".into()),
+            attachments: None,
+            reply_to: Some(SECRET_MESSAGE_ID.into()),
+        };
+        response.zeroize();
+        assert!(response.text.as_deref().is_none_or(str::is_empty));
+        // `reply_to` is `#[zeroize(skip)]`: the id is not plaintext and stays.
+        assert_eq!(response.reply_to.as_deref(), Some(SECRET_MESSAGE_ID));
+    }
+
+    #[test]
+    fn debug_redaction_matrix_covers_sensitive_messaging_dtos() {
+        let attachment = MessageAttachment {
+            attachment_id: SECRET_ATTACHMENT_ID.into(),
+            kind: MediaKind::Image,
+            mime: SECRET_MIME.into(),
+            plaintext_size: 9,
+            media_id: SECRET_MEDIA_ID.into(),
+            preview_media_id: Some(SECRET_PREVIEW_MEDIA_ID.into()),
+            filename: Some(SECRET_FILE_NAME.into()),
+            duration_ms: Some(1_500),
+            width: Some(64),
+            height: Some(48),
+        };
+
+        let message = Message {
+            id: SECRET_MESSAGE_ID.into(),
+            address: SECRET_ADDRESS.into(),
+            direction: MessageDirection::Out,
+            status: MessageStatus::Sent,
+            kind: MessageKind::Text,
+            sent_at: 1,
+            server_seq: Some(2),
+            local_seq: Some(3),
+            text: Some(SECRET_TEXT.into()),
+            attachments: Some(vec![attachment.clone()]),
+            sealed: None,
+            undecodable: None,
+            client_id: Some(SECRET_MESSAGE_ID_2.into()),
+            failure_kind: None,
+            received_at: Some(1_700_000_000_000),
+            reply_to: Some(SECRET_MESSAGE_ID.into()),
+        };
+        let message_absent = Message {
+            id: SECRET_MESSAGE_ID.into(),
+            address: SECRET_ADDRESS.into(),
+            direction: MessageDirection::In,
+            status: MessageStatus::Delivered,
+            kind: MessageKind::Text,
+            sent_at: 1,
+            server_seq: None,
+            local_seq: None,
+            text: None,
+            attachments: None,
+            sealed: None,
+            undecodable: None,
+            client_id: None,
+            failure_kind: None,
+            received_at: None,
+            reply_to: None,
+        };
+        let text_send = MessageSendRequest {
+            to: SECRET_PEER.into(),
+            client_id: SECRET_MESSAGE_ID.into(),
+            kind: MessageKind::Text,
+            text: Some(SECRET_TEXT.into()),
+            attachments: None,
+            reply_to: Some(SECRET_MESSAGE_ID_2.into()),
+        };
+        let media_send = MessageSendRequest {
+            to: SECRET_PEER.into(),
+            client_id: SECRET_MESSAGE_ID.into(),
+            kind: MessageKind::Media,
+            text: Some(SECRET_TEXT.into()),
+            attachments: Some(vec![attachment.clone()]),
+            reply_to: None,
+        };
+
+        #[allow(clippy::type_complexity)]
+        let cases: Vec<(&str, String, &[&str], &[&str])> = vec![
+            (
+                "Message",
+                format!("{message:?}"),
+                &[
+                    SECRET_MESSAGE_ID,
+                    SECRET_MESSAGE_ID_2,
+                    SECRET_ADDRESS,
+                    SECRET_TEXT,
+                    SECRET_ATTACHMENT_ID,
+                    SECRET_MEDIA_ID,
+                ],
+                &[
+                    "id: \"<id>\"",
+                    "client_id: Some(\"<set>\")",
+                    "reply_to: Some(\"<id>\")",
+                    "received_at: Some(1700000000000)",
+                    "attachments: Some(1)",
+                ],
+            ),
+            (
+                "Message with absent optionals",
+                format!("{message_absent:?}"),
+                &[SECRET_MESSAGE_ID, SECRET_ADDRESS],
+                &[
+                    "id: \"<id>\"",
+                    "client_id: None",
+                    "reply_to: None",
+                    "received_at: None",
+                ],
+            ),
+            (
+                "MessageSendRequest text",
+                format!("{text_send:?}"),
+                &[
+                    SECRET_PEER,
+                    SECRET_MESSAGE_ID,
+                    SECRET_MESSAGE_ID_2,
+                    SECRET_TEXT,
+                ],
+                &[
+                    "to: \"<redacted>\"",
+                    "client_id: \"<id>\"",
+                    "reply_to: Some(\"<id>\")",
+                    "text: Some(\"<redacted>\")",
+                ],
+            ),
+            (
+                "MessageSendRequest media",
+                format!("{media_send:?}"),
+                &[
+                    SECRET_PEER,
+                    SECRET_MESSAGE_ID,
+                    SECRET_ATTACHMENT_ID,
+                    SECRET_MEDIA_ID,
+                    SECRET_TEXT,
+                ],
+                &["attachments: Some(1)", "reply_to: None"],
+            ),
+            (
+                "MessageSendResponse",
+                format!(
+                    "{:?}",
+                    MessageSendResponse {
+                        id: SECRET_MESSAGE_ID.into(),
+                        status: MessageStatus::Sent,
+                        sent_at: Some(5),
+                    }
+                ),
+                &[SECRET_MESSAGE_ID],
+                &["id: \"<id>\"", "status: Sent", "sent_at: Some(5)"],
+            ),
+            (
+                "MessageRetryRequest",
+                format!(
+                    "{:?}",
+                    MessageRetryRequest {
+                        id: SECRET_MESSAGE_ID.into(),
+                    }
+                ),
+                &[SECRET_MESSAGE_ID],
+                &["id: \"<id>\""],
+            ),
+            (
+                "MessageRetryResponse",
+                format!(
+                    "{:?}",
+                    MessageRetryResponse {
+                        id: SECRET_MESSAGE_ID.into(),
+                        status: MessageStatus::Failed,
+                    }
+                ),
+                &[SECRET_MESSAGE_ID],
+                &["id: \"<id>\"", "status: Failed"],
+            ),
+            (
+                "MessageAckRequest",
+                format!(
+                    "{:?}",
+                    MessageAckRequest {
+                        ids: vec![SECRET_MESSAGE_ID.into(), SECRET_MESSAGE_ID_2.into()],
+                    }
+                ),
+                &[SECRET_MESSAGE_ID, SECRET_MESSAGE_ID_2],
+                &["ids: <2 ids>"],
+            ),
+            (
+                "MessageAckResponse",
+                format!(
+                    "{:?}",
+                    MessageAckResponse {
+                        acked: vec![SECRET_MESSAGE_ID.into()],
+                    }
+                ),
+                &[SECRET_MESSAGE_ID],
+                &["acked: <1 ids>"],
+            ),
+            (
+                "MessagePeerGetRequest",
+                format!(
+                    "{:?}",
+                    MessagePeerGetRequest {
+                        message_id: SECRET_MESSAGE_ID.into(),
+                    }
+                ),
+                &[SECRET_MESSAGE_ID],
+                &["message_id: \"<id>\""],
+            ),
+            (
+                "MessagePeerGetResponse",
+                format!(
+                    "{:?}",
+                    MessagePeerGetResponse {
+                        address: Some(SECRET_ADDRESS.into()),
+                        relation: Some(Relation::Blocked),
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: Some(\"<redacted>\")", "relation: Some(Blocked)"],
+            ),
+            (
+                "MessagePeerGetResponse absent",
+                format!(
+                    "{:?}",
+                    MessagePeerGetResponse {
+                        address: None,
+                        relation: None,
+                    }
+                ),
+                &[],
+                &["address: None", "relation: None"],
+            ),
+            (
+                "MessageListRequest",
+                format!(
+                    "{:?}",
+                    MessageListRequest {
+                        address: SECRET_ADDRESS.into(),
+                        before_seq: Some(4),
+                        limit: 20,
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\"", "limit: 20"],
+            ),
+            (
+                "MessageRevealRequest",
+                format!(
+                    "{:?}",
+                    MessageRevealRequest {
+                        address: SECRET_ADDRESS.into(),
+                        message_id: SECRET_MESSAGE_ID.into(),
+                    }
+                ),
+                &[SECRET_ADDRESS, SECRET_MESSAGE_ID],
+                &["address: \"<redacted>\"", "message_id: \"<id>\""],
+            ),
+            (
+                "MessageRevealResponse",
+                format!(
+                    "{:?}",
+                    MessageRevealResponse {
+                        id: SECRET_MESSAGE_ID.into(),
+                        kind: MessageKind::Text,
+                        text: Some(SECRET_TEXT.into()),
+                        attachments: Some(vec![attachment.clone()]),
+                        reply_to: Some(SECRET_MESSAGE_ID_2.into()),
+                    }
+                ),
+                &[
+                    SECRET_MESSAGE_ID,
+                    SECRET_MESSAGE_ID_2,
+                    SECRET_TEXT,
+                    SECRET_ATTACHMENT_ID,
+                    SECRET_MEDIA_ID,
+                ],
+                &[
+                    "id: \"<id>\"",
+                    "text: Some(\"<redacted>\")",
+                    "attachments: Some(1)",
+                    "reply_to: Some(\"<id>\")",
+                ],
+            ),
+            (
+                "MessageAttachment",
+                format!("{attachment:?}"),
+                &[
+                    SECRET_ATTACHMENT_ID,
+                    SECRET_MEDIA_ID,
+                    SECRET_PREVIEW_MEDIA_ID,
+                    SECRET_MIME,
+                    SECRET_FILE_NAME,
+                ],
+                &[
+                    "attachment_id: \"<id>\"",
+                    "media_id: \"<id>\"",
+                    "preview_media_id: Some(\"<set>\")",
+                    "filename: Some(\"<redacted>\")",
+                    "mime: \"<redacted>\"",
+                ],
+            ),
+            (
+                "SyncChange",
+                format!(
+                    "{:?}",
+                    SyncChange {
+                        address: SECRET_ADDRESS.into(),
+                        server_seq: 8,
+                        id: SECRET_MESSAGE_ID.into(),
+                    }
+                ),
+                &[SECRET_ADDRESS, SECRET_MESSAGE_ID],
+                &["address: \"<redacted>\"", "id: \"<id>\""],
+            ),
+            (
+                "MessageRequest",
+                format!(
+                    "{:?}",
+                    MessageRequest {
+                        id: SECRET_MESSAGE_ID.into(),
+                        peer: SECRET_PEER.into(),
+                        received_at: 9,
+                        preview: Some(SECRET_TEXT.into()),
+                        preview_message_id: Some(SECRET_MESSAGE_ID_2.into()),
+                        filtered: true,
+                        peer_nickname: Some(SECRET_NICKNAME.into()),
+                        peer_avatar_id: 7,
+                    }
+                ),
+                &[
+                    SECRET_MESSAGE_ID,
+                    SECRET_MESSAGE_ID_2,
+                    SECRET_PEER,
+                    SECRET_TEXT,
+                    SECRET_NICKNAME,
+                ],
+                &[
+                    "id: \"<id>\"",
+                    "preview_message_id: Some(\"<id>\")",
+                    "peer: \"<redacted>\"",
+                    "preview: Some(\"<redacted>\")",
+                    "peer_nickname: Some(\"<redacted>\")",
+                ],
+            ),
+            (
+                "RequestAcceptRequest",
+                format!(
+                    "{:?}",
+                    RequestAcceptRequest {
+                        peer: SECRET_PEER.into(),
+                    }
+                ),
+                &[SECRET_PEER],
+                &["peer: \"<redacted>\""],
+            ),
+            (
+                "RequestRejectRequest",
+                format!(
+                    "{:?}",
+                    RequestRejectRequest {
+                        peer: SECRET_PEER.into(),
+                    }
+                ),
+                &[SECRET_PEER],
+                &["peer: \"<redacted>\""],
+            ),
+            (
+                "BlockRequest",
+                format!(
+                    "{:?}",
+                    BlockRequest {
+                        address: SECRET_ADDRESS.into(),
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "BlockedAddress",
+                format!(
+                    "{:?}",
+                    BlockedAddress {
+                        address: SECRET_ADDRESS.into(),
+                        blocked_at: 11,
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\"", "blocked_at: 11"],
+            ),
+            (
+                "DirectoryLookupRequest",
+                format!(
+                    "{:?}",
+                    DirectoryLookupRequest {
+                        address: SECRET_ADDRESS.into(),
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "DirectoryLookupResponse",
+                format!(
+                    "{:?}",
+                    DirectoryLookupResponse {
+                        address: SECRET_ADDRESS.into(),
+                        exists: true,
+                        suites: vec![1],
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "SessionStatus",
+                format!(
+                    "{:?}",
+                    SessionStatus {
+                        address: Some(SECRET_ADDRESS.into()),
+                        logged_in: true,
+                        access_expires_at: Some(14),
+                        refresh_expires_at: None,
+                        connection_error: None,
+                        connection: None,
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: Some(\"<redacted>\")", "logged_in: true"],
+            ),
+            (
+                "ConversationSummary",
+                format!(
+                    "{:?}",
+                    ConversationSummary {
+                        address: SECRET_ADDRESS.into(),
+                        unread: 1,
+                        last_message_at: Some(3),
+                        relation: Relation::Accepted,
+                        last_preview: Some(SECRET_TEXT.into()),
+                        last_message_status: Some(MessageStatus::Delivered),
+                        peer_nickname: Some(SECRET_NICKNAME.into()),
+                        peer_avatar_id: 7,
+                        peer_avatar_source: AvatarSource::Derived,
+                        peer_note: Some(SECRET_NOTE.into()),
+                        pinned: false,
+                        folded: false,
+                        marked_unread: false,
+                    }
+                ),
+                &[SECRET_ADDRESS, SECRET_TEXT, SECRET_NICKNAME, SECRET_NOTE],
+                &[
+                    "address: \"<redacted>\"",
+                    "last_preview: Some(\"<redacted>\")",
+                    "peer_nickname: Some(\"<redacted>\")",
+                    "peer_note: Some(\"<redacted>\")",
+                ],
+            ),
+            (
+                "ConversationMarkReadResponse",
+                format!(
+                    "{:?}",
+                    ConversationMarkReadResponse {
+                        address: SECRET_ADDRESS.into(),
+                        unread: 1,
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "ConversationPinSetRequest",
+                format!(
+                    "{:?}",
+                    ConversationPinSetRequest {
+                        address: SECRET_ADDRESS.into(),
+                        pinned: true,
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "ConversationFoldSetRequest",
+                format!(
+                    "{:?}",
+                    ConversationFoldSetRequest {
+                        address: SECRET_ADDRESS.into(),
+                        folded: true,
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "ConversationMarkedUnreadSetRequest",
+                format!(
+                    "{:?}",
+                    ConversationMarkedUnreadSetRequest {
+                        address: SECRET_ADDRESS.into(),
+                        marked_unread: true,
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "ConversationLocalDeleteRequest",
+                format!(
+                    "{:?}",
+                    ConversationLocalDeleteRequest {
+                        address: SECRET_ADDRESS.into(),
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "ConversationPreferenceResponse",
+                format!(
+                    "{:?}",
+                    ConversationPreferenceResponse {
+                        address: SECRET_ADDRESS.into(),
+                        pinned: false,
+                        folded: true,
+                        marked_unread: false,
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "ConversationLocalDeleteResponse",
+                format!(
+                    "{:?}",
+                    ConversationLocalDeleteResponse {
+                        address: SECRET_ADDRESS.into(),
+                    }
+                ),
+                &[SECRET_ADDRESS],
+                &["address: \"<redacted>\""],
+            ),
+            (
+                "MessageStatusRequest",
+                format!(
+                    "{:?}",
+                    MessageStatusRequest {
+                        ids: vec![SECRET_MESSAGE_ID.into(), SECRET_MESSAGE_ID_2.into()],
+                    }
+                ),
+                &[SECRET_MESSAGE_ID, SECRET_MESSAGE_ID_2],
+                &["ids: <2 ids>"],
+            ),
+            (
+                "MessageStatusEntry",
+                format!(
+                    "{:?}",
+                    MessageStatusEntry {
+                        id: SECRET_MESSAGE_ID.into(),
+                        status: DeliveryStatus::Delivered,
+                    }
+                ),
+                &[SECRET_MESSAGE_ID],
+                &["id: \"<id>\"", "status: Delivered"],
+            ),
+            (
+                "MessageStatusResponse",
+                format!(
+                    "{:?}",
+                    MessageStatusResponse {
+                        statuses: vec![
+                            MessageStatusEntry {
+                                id: SECRET_MESSAGE_ID.into(),
+                                status: DeliveryStatus::Delivered,
+                            },
+                            MessageStatusEntry {
+                                id: SECRET_MESSAGE_ID_2.into(),
+                                status: DeliveryStatus::Undelivered,
+                            },
+                        ],
+                    }
+                ),
+                &[SECRET_MESSAGE_ID, SECRET_MESSAGE_ID_2],
+                &["statuses: <2 entries>"],
+            ),
+            (
+                "ProfileGetResponse",
+                format!(
+                    "{:?}",
+                    ProfileGetResponse {
+                        nickname: Some(SECRET_NICKNAME.into()),
+                        avatar_id: Some(3),
+                        effective_avatar_id: 3,
+                        avatar_source: AvatarSource::Set,
+                        updated_at: Some(12),
+                    }
+                ),
+                &[SECRET_NICKNAME],
+                &["nickname: Some(\"<redacted>\")", "avatar_id: Some(3)"],
+            ),
+            (
+                "ProfileSetRequest",
+                format!(
+                    "{:?}",
+                    ProfileSetRequest {
+                        nickname: Some(Some(SECRET_NICKNAME.into())),
+                        avatar_id: Some(Some(3)),
+                    }
+                ),
+                &[SECRET_NICKNAME],
+                &["nickname: Some(\"<redacted>\")", "avatar_id: Some(Some(3))"],
+            ),
+            (
+                "PeerProfileGetRequest",
+                format!(
+                    "{:?}",
+                    PeerProfileGetRequest {
+                        peer: SECRET_PEER.into(),
+                    }
+                ),
+                &[SECRET_PEER],
+                &["peer: \"<redacted>\""],
+            ),
+            (
+                "PeerProfileGetResponse",
+                format!(
+                    "{:?}",
+                    PeerProfileGetResponse {
+                        nickname: Some(SECRET_NICKNAME.into()),
+                        avatar_id: Some(7),
+                        effective_avatar_id: 7,
+                        avatar_source: AvatarSource::Set,
+                        note: Some(SECRET_NOTE.into()),
+                    }
+                ),
+                &[SECRET_NICKNAME, SECRET_NOTE],
+                &[
+                    "nickname: Some(\"<redacted>\")",
+                    "note: Some(\"<redacted>\")",
+                ],
+            ),
+            (
+                "ContactNoteSetRequest",
+                format!(
+                    "{:?}",
+                    ContactNoteSetRequest {
+                        peer: SECRET_PEER.into(),
+                        note: Some(Some(SECRET_NOTE.into())),
+                    }
+                ),
+                &[SECRET_PEER, SECRET_NOTE],
+                &["peer: \"<redacted>\"", "note: Some(\"<redacted>\")"],
+            ),
+            (
+                "ContactNoteSetResponse",
+                format!(
+                    "{:?}",
+                    ContactNoteSetResponse {
+                        peer: SECRET_PEER.into(),
+                        note: Some(SECRET_NOTE.into()),
+                        updated_at: Some(13),
+                    }
+                ),
+                &[SECRET_PEER, SECRET_NOTE],
+                &["peer: \"<redacted>\"", "note: Some(\"<redacted>\")"],
+            ),
+        ];
+
+        assert!(
+            cases.len() >= 40,
+            "sensitive DTO matrix must stay exhaustive: {}",
+            cases.len()
+        );
+        for (label, debug, secrets, placeholders) in cases {
+            assert_debug_redacted(label, &debug, secrets, placeholders);
+        }
     }
 }

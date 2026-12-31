@@ -273,7 +273,7 @@ pub struct AppLockedPayload {
     pub reason: VaultLockReason,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaUploadProgressPayload {
     pub task_id: String,
@@ -291,7 +291,23 @@ pub struct MediaUploadProgressPayload {
     pub error: Option<crate::error::CommandError>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl fmt::Debug for MediaUploadProgressPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MediaUploadProgressPayload")
+            .field("task_id", &"<id>")
+            .field("upload_id", &"<id>")
+            .field("message_id", &self.message_id.as_ref().map(|_| "<id>"))
+            .field("media_id", &self.media_id.as_ref().map(|_| "<id>"))
+            .field("phase", &self.phase)
+            .field("stage", &self.stage)
+            .field("uploaded_bytes", &self.uploaded_bytes)
+            .field("total_bytes", &self.total_bytes)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaDownloadProgressPayload {
     pub task_id: String,
@@ -305,8 +321,22 @@ pub struct MediaDownloadProgressPayload {
     pub error: Option<crate::error::CommandError>,
 }
 
+impl fmt::Debug for MediaDownloadProgressPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MediaDownloadProgressPayload")
+            .field("task_id", &"<id>")
+            .field("media_id", &"<id>")
+            .field("phase", &self.phase)
+            .field("stage", &self.stage)
+            .field("downloaded_bytes", &self.downloaded_bytes)
+            .field("total_bytes", &self.total_bytes)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
 /// New message persisted by core; carries identifiers only, never plaintext.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageReceivedPayload {
     pub message_id: String,
@@ -315,13 +345,35 @@ pub struct MessageReceivedPayload {
     pub unread_count: Option<u32>,
 }
 
+impl fmt::Debug for MessageReceivedPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageReceivedPayload")
+            .field("message_id", &"<id>")
+            .field("server_seq", &self.server_seq)
+            .field("unread_count", &self.unread_count)
+            .finish()
+    }
+}
+
 /// Messages were tombstoned locally after expiry; carries identifiers only,
 /// never addresses, plaintext, keys, paths or timestamps.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagesExpiredPayload {
     pub message_ids: Vec<String>,
     pub media_ids: Vec<String>,
+}
+
+impl fmt::Debug for MessagesExpiredPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessagesExpiredPayload")
+            .field(
+                "message_ids",
+                &format_args!("<{} ids>", self.message_ids.len()),
+            )
+            .field("media_ids", &format_args!("<{} ids>", self.media_ids.len()))
+            .finish()
+    }
 }
 
 /// Pending request count changed; UI refetches `request_list`.
@@ -332,11 +384,20 @@ pub struct RequestUpdatedPayload {
 }
 
 /// Delivery receipt for an outgoing message; requestor results also arrive here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptUpdatedPayload {
     pub message_id: String,
     pub status: DeliveryStatus,
+}
+
+impl fmt::Debug for ReceiptUpdatedPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReceiptUpdatedPayload")
+            .field("message_id", &"<id>")
+            .field("status", &self.status)
+            .finish()
+    }
 }
 
 /// Block list changed; carries a count only, never an address.
@@ -384,3 +445,166 @@ pub struct WsStatusPayload {
 /// The live connection stopped and the client will not auto-reconnect; the
 /// session and local data are kept. Carries the close code only.
 pub use crate::messaging::ConnectionError as ConnectionErrorPayload;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECRET_ID: &str = "QkJCQkJCQkJCQkJCQkJCQg";
+    const SECRET_ID_2: &str = "YWJjZGVmZ2hpamtsbW5vcA";
+    const SECRET_TASK_ID: &str = "secret-task-id";
+    const SECRET_UPLOAD_ID: &str = "secret-upload-id";
+    const SECRET_MEDIA_ID: &str = "secret-media-id";
+
+    /// Asserts a `Debug` rendering contains none of `secrets` and still carries
+    /// the expected redaction placeholders.
+    fn assert_debug_redacted(label: &str, debug: &str, secrets: &[&str], placeholders: &[&str]) {
+        for secret in secrets {
+            assert!(
+                !debug.contains(secret),
+                "{label} Debug leaked {secret:?}: {debug}"
+            );
+        }
+        for placeholder in placeholders {
+            assert!(
+                debug.contains(placeholder),
+                "{label} Debug missing {placeholder:?}: {debug}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_redaction_matrix_covers_sensitive_event_payloads() {
+        #[allow(clippy::type_complexity)]
+        let cases: Vec<(&str, String, &[&str], &[&str])> = vec![
+            (
+                "MediaUploadProgressPayload",
+                format!(
+                    "{:?}",
+                    MediaUploadProgressPayload {
+                        task_id: SECRET_TASK_ID.into(),
+                        upload_id: SECRET_UPLOAD_ID.into(),
+                        message_id: Some(SECRET_ID.into()),
+                        media_id: Some(SECRET_MEDIA_ID.into()),
+                        phase: MediaTaskPhase::Running,
+                        stage: Some(MediaTaskStage::Uploading),
+                        uploaded_bytes: 10,
+                        total_bytes: Some(20),
+                        error: None,
+                    }
+                ),
+                &[SECRET_TASK_ID, SECRET_UPLOAD_ID, SECRET_ID, SECRET_MEDIA_ID],
+                &[
+                    "task_id: \"<id>\"",
+                    "upload_id: \"<id>\"",
+                    "message_id: Some(\"<id>\")",
+                    "media_id: Some(\"<id>\")",
+                    "phase: Running",
+                    "stage: Some(Uploading)",
+                    "uploaded_bytes: 10",
+                ],
+            ),
+            (
+                "MediaUploadProgressPayload absent options",
+                format!(
+                    "{:?}",
+                    MediaUploadProgressPayload {
+                        task_id: SECRET_TASK_ID.into(),
+                        upload_id: SECRET_UPLOAD_ID.into(),
+                        message_id: None,
+                        media_id: None,
+                        phase: MediaTaskPhase::Completed,
+                        stage: None,
+                        uploaded_bytes: 1,
+                        total_bytes: None,
+                        error: None,
+                    }
+                ),
+                &[SECRET_TASK_ID, SECRET_UPLOAD_ID],
+                &["message_id: None", "media_id: None"],
+            ),
+            (
+                "MediaDownloadProgressPayload",
+                format!(
+                    "{:?}",
+                    MediaDownloadProgressPayload {
+                        task_id: SECRET_TASK_ID.into(),
+                        media_id: SECRET_MEDIA_ID.into(),
+                        phase: MediaTaskPhase::Running,
+                        stage: Some(MediaTaskStage::Downloading),
+                        downloaded_bytes: 5,
+                        total_bytes: Some(10),
+                        error: None,
+                    }
+                ),
+                &[SECRET_TASK_ID, SECRET_MEDIA_ID],
+                &[
+                    "task_id: \"<id>\"",
+                    "media_id: \"<id>\"",
+                    "phase: Running",
+                    "downloaded_bytes: 5",
+                ],
+            ),
+            (
+                "MessageReceivedPayload",
+                format!(
+                    "{:?}",
+                    MessageReceivedPayload {
+                        message_id: SECRET_ID.into(),
+                        server_seq: 42,
+                        unread_count: Some(3),
+                    }
+                ),
+                &[SECRET_ID],
+                &[
+                    "message_id: \"<id>\"",
+                    "server_seq: 42",
+                    "unread_count: Some(3)",
+                ],
+            ),
+            (
+                "MessagesExpiredPayload",
+                format!(
+                    "{:?}",
+                    MessagesExpiredPayload {
+                        message_ids: vec![SECRET_ID.into(), SECRET_ID_2.into()],
+                        media_ids: vec![SECRET_MEDIA_ID.into()],
+                    }
+                ),
+                &[SECRET_ID, SECRET_ID_2, SECRET_MEDIA_ID],
+                &["message_ids: <2 ids>", "media_ids: <1 ids>"],
+            ),
+            (
+                "ReceiptUpdatedPayload",
+                format!(
+                    "{:?}",
+                    ReceiptUpdatedPayload {
+                        message_id: SECRET_ID.into(),
+                        status: DeliveryStatus::Delivered,
+                    }
+                ),
+                &[SECRET_ID],
+                &["message_id: \"<id>\"", "status: Delivered"],
+            ),
+            (
+                "PushWakePayload",
+                format!(
+                    "{:?}",
+                    PushWakePayload {
+                        message_id: Some(SECRET_ID.into()),
+                    }
+                ),
+                &[SECRET_ID],
+                &["message_id: Some(\"<redacted>\")"],
+            ),
+        ];
+        assert!(
+            cases.len() >= 7,
+            "sensitive event payload matrix must stay exhaustive: {}",
+            cases.len()
+        );
+        for (label, debug, secrets, placeholders) in cases {
+            assert_debug_redacted(label, &debug, secrets, placeholders);
+        }
+    }
+}

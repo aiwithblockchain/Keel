@@ -322,6 +322,7 @@ fn send_request(peer_address: &str, client_id: &str, text: &str) -> MessageSendR
         kind: MessageKind::Text,
         text: Some(text.to_owned()),
         attachments: None,
+        reply_to: None,
     }
 }
 
@@ -4672,6 +4673,7 @@ async fn media_upload_then_send_and_list_round_trip() {
                 width: Some(1),
                 height: Some(1),
             }]),
+            reply_to: None,
         })
         .await
         .expect("send");
@@ -4745,6 +4747,7 @@ async fn media_send_rejects_duplicate_attachments_locally() {
             kind: MessageKind::Media,
             text: None,
             attachments: Some(vec![attachment.clone(), attachment]),
+            reply_to: None,
         })
         .await
         .unwrap_err();
@@ -5656,6 +5659,7 @@ async fn media_upload_rejects_format_size_and_unknown_media() {
                 width: None,
                 height: None,
             }]),
+            reply_to: None,
         })
         .await
         .unwrap_err();
@@ -6521,6 +6525,7 @@ async fn media_send_carries_nickname_and_avatar() {
                 width: Some(1),
                 height: Some(1),
             }]),
+            reply_to: None,
         })
         .await
         .expect("send");
@@ -6980,6 +6985,7 @@ async fn media_never_reaches_the_first_request_cap() {
             kind: MessageKind::Media,
             text: Some("c".repeat(3_900)),
             attachments: Some(vec![]),
+            reply_to: None,
         })
         .await
         .unwrap_err();
@@ -7280,6 +7286,7 @@ async fn outbound_media_rebinds_main_and_preview_and_expiry_cleans_all_artifacts
                 width: Some(1),
                 height: Some(1),
             }]),
+            reply_to: None,
         })
         .await
         .expect("send media");
@@ -7442,6 +7449,7 @@ async fn invalid_outbound_media_ownership_rolls_back_the_send() {
                 width: Some(1),
                 height: Some(1),
             }]),
+            reply_to: None,
         })
         .await
         .unwrap_err();
@@ -13809,6 +13817,7 @@ async fn media_filename_round_trip_sanitizes_send_and_tolerates_bad_inbound() {
                 width: Some(1),
                 height: Some(1),
             }]),
+            reply_to: None,
         })
         .await
         .expect("send named media");
@@ -13873,6 +13882,7 @@ async fn media_filename_round_trip_sanitizes_send_and_tolerates_bad_inbound() {
                 width: Some(1),
                 height: Some(1),
             }]),
+            reply_to: None,
         })
         .await
         .expect("overlong filename omitted, not rejected");
@@ -14668,6 +14678,7 @@ async fn media_gates_use_base_relation_and_local_block_precedes_cache() {
                 width: Some(1),
                 height: Some(1),
             }]),
+            reply_to: None,
         })
         .await
         .unwrap_err();

@@ -1954,6 +1954,7 @@ mod tests {
                 kind: MessageKind::Text,
                 text: Some("hello".into()),
                 attachments: None,
+                reply_to: None,
             })
             .await
             .expect("send");
