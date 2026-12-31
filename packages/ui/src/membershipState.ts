@@ -92,9 +92,6 @@ export type MembershipPageState =
   | "BLOCKED_UNBOUND"
   | "PROBE_FAILED";
 
-/** Preflight results older than this are stale and trigger a rescan. */
-export const MEMBERSHIP_PROBE_TTL_MS = 60_000;
-
 export type MembershipOperationKind =
   | "purchase"
   | "restore"
@@ -344,7 +341,7 @@ export function membershipTopState(
  * `!canPurchase` (Android/desktop/web) skips probe/conflict/blocked rules and
  * falls straight back to the existing top state so `platformNote`/`androidNote`
  * keep rendering. With `canPurchase`, a FREE answer stays CHECKING until the
- * probe for the current address/epoch is done and fresh.
+ * probe for the current address/epoch/unlock is done.
  */
 export function membershipPageState(
   store: MembershipStore,
@@ -401,12 +398,13 @@ export function membershipPageState(
   if (store.pendingHydration !== "loaded") {
     return "CHECKING";
   }
+  // The probe answer holds until the controller resets it on the next unlock,
+  // address/epoch change or conflict hint; elapsed time never invalidates it.
   const probeFresh =
     probeScoped &&
     probe.status === "done" &&
     probe.checkedAt !== undefined &&
-    !probe.inFlight &&
-    now - probe.checkedAt < MEMBERSHIP_PROBE_TTL_MS;
+    !probe.inFlight;
   if (!probeFresh) {
     return "CHECKING";
   }

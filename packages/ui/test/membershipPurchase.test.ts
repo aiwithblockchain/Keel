@@ -35,17 +35,15 @@ import {
   isPermanentMembershipError,
   membershipErrorCode,
   membershipProductsView,
+  observeVaultUnlocks,
   openMembershipManagement,
   purchaseMembershipPlan,
   restoreMembershipPurchases,
   startPendingStoreDrain,
   type PendingStoreOutcome,
 } from "../src/membershipPurchase.ts";
-import {
-  MEMBERSHIP_PROBE_TTL_MS,
-  createMembershipStore,
-  membershipPageState,
-} from "../src/membershipState.ts";
+import { createMembershipStore, membershipPageState } from "../src/membershipState.ts";
+import type { VaultCoreClient } from "../src/types.ts";
 
 function status(overrides: Partial<MembershipStatus> = {}): MembershipStatus {
   return { active: true, until: 4_000_000, tier: "annual", source: "ios", ...overrides };
@@ -1189,6 +1187,14 @@ test("preflight is a strict no-op on Android/desktop (canPurchase=false)", async
     assert.equal(await h.controller.recheckEntitlement().then((o) => o.result), "skipped");
     assert.equal(h.calls.purchase, 0);
     assert.equal(h.calls.restore, 0);
+    // A password unlock on a non-purchasable host triggers no probe either.
+    h.controller.setLocked(true);
+    h.controller.setLocked(false);
+    await flush();
+    assert.equal(h.calls.audit.length, 0, `${kind}: unlock triggers no probe`);
+    assert.equal(h.calls.ownership.length, 0, `${kind}: no ownership request`);
+    assert.equal(h.calls.status, 0, `${kind}: unlock triggers no GET`);
+    assert.equal(h.controller.pageState(), "FREE");
   }
 });
 
@@ -1205,7 +1211,7 @@ test("cold start settles FREE into CHECKING and the auto probe confirms FREE", a
   assert.equal(h.store.entitlementProbe.status, "done");
   assert.equal(h.store.entitlementProbe.checkedAt, PROBE_NOW);
   assert.equal(h.controller.pageState(), "FREE");
-  // Fresh probe is reused inside TTL: no extra audit on repeated refresh.
+  // A done probe is reused until the next unlock: no extra audit on refresh.
   await h.controller.refreshNow();
   await flush();
   assert.equal(h.calls.audit.length, 1);
@@ -1561,7 +1567,7 @@ test("force recheck runs sync=true; failure keeps the block, success clears it",
   assert.equal(h.store.ownershipConflict, null);
 });
 
-test("purchase/restore guards: fresh probe required, stale rescans without sync, ownedSubmitting blocks", async () => {
+test("purchase/restore guards: done probe holds until next unlock, ownedSubmitting blocks", async () => {
   const h = probeHarness();
   await h.start();
   h.store.apply(freeStatus(), PROBE_NOW);
@@ -1569,25 +1575,24 @@ test("purchase/restore guards: fresh probe required, stale rescans without sync,
   assert.equal(h.controller.pageState(), "FREE");
   assert.equal(h.calls.audit.length, 1);
 
-  // Fresh done probe → purchase proceeds (pre-gate GET + purchase + submit).
+  // Done probe → purchase proceeds (pre-gate GET + purchase + submit).
   const bought = await h.controller.purchase("annual");
   assert.equal(bought?.result, "purchased");
   assert.equal(h.calls.purchase, 1);
   assert.equal(h.controller.pageState(), "PLUS");
 
-  // Fresh FREE again; make the probe stale: purchase rescans (sync=false)
-  // once before ordering.
+  // FREE again: elapsed time never invalidates the done probe and restore
+  // reuses it without rescanning; only a new unlock runs the preflight again.
   const h2 = probeHarness();
   await h2.start();
   h2.store.apply(freeStatus(), PROBE_NOW);
   await flush();
   assert.equal(h2.calls.audit.length, 1);
-  h2.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
-  assert.equal(h2.controller.pageState(), "CHECKING", "stale probe is not FREE");
+  h2.advance(10 * 60_000);
+  assert.equal(h2.controller.pageState(), "FREE", "elapsed time never expires the probe");
   const restored = await h2.controller.restore();
   assert.equal(restored?.pendingConfirmation, false);
-  assert.equal(h2.calls.audit.length, 2);
-  assert.deepEqual(h2.calls.audit[1], { sync: false });
+  assert.equal(h2.calls.audit.length, 1, "restore reuses the done probe");
   assert.equal(h2.calls.restore, 1);
 
   // ownedSubmitting drives PROCESSING and rejects purchase/restore.
@@ -1601,11 +1606,12 @@ test("purchase/restore guards: fresh probe required, stale rescans without sync,
   h2.store.setOwnedSubmitting(false);
 });
 
-test("purchase guard refuses when re-probe finds a conflict or probe failed", async () => {
+test("purchase guard refuses after an unlock probe finds a conflict or fails", async () => {
   let mode: "empty" | "bound" | "fail" = "empty";
   const h = probeHarness({
     adapter: {
-      subscriptionAudit: async () => {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
         if (mode === "fail") {
           throw { code: "INTERNAL" };
         }
@@ -1625,17 +1631,27 @@ test("purchase guard refuses when re-probe finds a conflict or probe failed", as
   h.store.apply(freeStatus(), PROBE_NOW);
   await flush();
   assert.equal(h.controller.pageState(), "FREE");
+  assert.equal(h.calls.audit.length, 1);
 
+  // The next password unlock re-runs the read-only probe; the found conflict
+  // blocks purchase and no second probe loops inside the unlock.
   mode = "bound";
-  h.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+  h.advance(10 * 60_000);
+  h.controller.setLocked(true);
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.calls.audit.length, 2);
+  assert.deepEqual(h.calls.audit[1], { sync: false });
+  assert.equal(h.controller.pageState(), "BLOCKED");
   assert.equal(await h.controller.purchase("annual"), null);
   assert.equal(h.calls.purchase, 0);
-  assert.equal(h.controller.pageState(), "BLOCKED");
 
-  mode = "fail";
+  // PROBE_FAILED inside one unlock never auto-retries, even across time and
+  // repeated already-unlocked setLocked(false); the next unlock probes once.
   const h2 = probeHarness({
     adapter: {
-      subscriptionAudit: async () => {
+      subscriptionAudit: async (opts) => {
+        h2.calls.audit.push(opts ?? {});
         throw { code: "INTERNAL" };
       },
     },
@@ -1644,7 +1660,21 @@ test("purchase guard refuses when re-probe finds a conflict or probe failed", as
   h2.store.apply(freeStatus(), PROBE_NOW);
   await flush();
   assert.equal(h2.controller.pageState(), "PROBE_FAILED");
-  h2.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+  assert.equal(h2.calls.audit.length, 1);
+  h2.advance(10 * 60_000);
+  h2.controller.setLocked(false);
+  await flush();
+  assert.equal(h2.calls.audit.length, 1, "PROBE_FAILED is not retried automatically");
+  assert.equal(await h2.controller.purchase("annual"), null);
+  assert.equal(h2.calls.purchase, 0);
+  h2.controller.setLocked(true);
+  h2.controller.setLocked(false);
+  await flush();
+  assert.equal(h2.calls.audit.length, 2, "the next unlock runs one probe");
+  assert.deepEqual(h2.calls.audit[1], { sync: false });
+  await flush();
+  assert.equal(h2.calls.audit.length, 2, "failure does not loop within the unlock");
+  assert.equal(h2.controller.pageState(), "PROBE_FAILED");
   assert.equal(await h2.controller.purchase("annual"), null);
   assert.equal(h2.calls.purchase, 0);
 });
@@ -1705,9 +1735,9 @@ test("purchase 409 sets sticky #22 conflict that unbound/owned/failure never cle
     assert.equal(h.store.error, null, "no legacy errorConflict banner");
     // Follow-up probe from the 409 itself runs with the old (empty) audit.
     await flush();
-    // A later probe (stale) classifies or fails, never clearing the prompt.
+    // A later probe classifies or fails, never clearing the prompt.
     switchPhase();
-    h.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
+    h.advance(10 * 60_000);
     await h.controller.runEntitlementProbe({ reason: "purchase" });
     await flush();
     assert.equal(h.controller.pageState(), "BLOCKED", `${after}: stays blocked`);
@@ -2103,7 +2133,7 @@ test("probe is single-flight and a late response after account switch is discard
   assert.equal(h.store.address, "kl1otheraddress");
 });
 
-test("TTL-stale probe is re-armed read-only by ensureProbeCurrent without AppStore.sync", async () => {
+test("a completed probe holds until the next unlock; each unlock runs one read-only probe", async () => {
   const h = probeHarness();
   await h.start();
   h.store.apply(freeStatus(), PROBE_NOW);
@@ -2112,30 +2142,351 @@ test("TTL-stale probe is re-armed read-only by ensureProbeCurrent without AppSto
   assert.equal(h.calls.audit.length, 1);
   assert.deepEqual(h.calls.audit[0], { sync: false });
 
-  h.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
-  assert.equal(h.controller.pageState(), "CHECKING", "TTL-stale FREE falls back to CHECKING");
-  h.controller.ensureProbeCurrent("ttl");
+  // Elapsed time never invalidates or re-arms the probe.
+  h.advance(30 * 60_000);
+  assert.equal(h.controller.pageState(), "FREE");
+  await h.controller.refreshNow();
   await flush();
-  assert.equal(h.calls.audit.length, 2, "page tick re-arms exactly one read-only probe");
+  assert.equal(h.calls.audit.length, 1);
+
+  // Already unlocked: setLocked(false) does not reset the completed probe.
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.calls.audit.length, 1);
+  assert.equal(h.store.entitlementProbe.status, "done");
+  assert.equal(h.controller.pageState(), "FREE");
+
+  // Lock, then unlock: one new read-only probe (never AppStore.sync).
+  h.controller.setLocked(true);
+  await flush();
+  assert.equal(h.calls.audit.length, 1, "no probe starts while locked");
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.calls.audit.length, 2);
   assert.deepEqual(h.calls.audit[1], { sync: false });
   assert.ok(h.calls.audit.every((call) => call.sync === false));
   assert.equal(h.controller.pageState(), "FREE");
 
-  // While the probe is fresh, a tick is a no-op (no extra requests); Android
-  // and non-purchasable hosts never probe at all.
-  h.controller.ensureProbeCurrent("ttl");
+  // Within the same unlock nothing re-triggers the probe.
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.calls.audit.length, 2);
+});
+
+test("a lost lock event still probes once when the next vault unlock succeeds", async () => {
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
+        return { chains: [chain("orig-u", "expired")] };
+      },
+    },
+  });
+  let unlockCalls = 0;
+  const observed = observeVaultUnlocks(
+    {
+      vaultUnlock: async (_password: string) => {
+        unlockCalls += 1;
+        return { state: "unlocked" as const };
+      },
+      vaultUnlockBiometric: async () => ({ state: "unlocked" as const }),
+    } as unknown as VaultCoreClient,
+    () => h.controller.onVaultUnlocked(),
+  );
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "FREE");
+  assert.equal(h.calls.audit.length, 1);
+  assert.deepEqual(h.calls.audit[0], { sync: false });
+  assert.equal(h.calls.ownership.length, 1);
+  assert.equal(h.calls.status, 1);
+
+  // The app-locked event was lost while suspended: the controller never saw
+  // setLocked(true), yet a real password unlock must still open a new scope.
+  h.advance(6 * 60 * 60_000);
+  await observed.vaultUnlock("pw");
+  await flush();
+  assert.equal(unlockCalls, 1);
+  assert.equal(h.calls.audit.length, 2, "exactly one read-only audit");
+  assert.deepEqual(h.calls.audit[1], { sync: false });
+  assert.equal(h.calls.ownership.length, 2, "exactly one ownership check");
+  assert.equal(h.calls.status, 2, "exactly one authoritative GET");
+  assert.equal(h.controller.pageState(), "FREE");
+
+  // Same unlock: repeated setLocked(false) and elapsed time never re-probe.
+  h.controller.setLocked(false);
+  await flush();
+  h.advance(6 * 60 * 60_000);
+  await flush();
+  assert.equal(h.calls.audit.length, 2);
+  assert.equal(h.calls.ownership.length, 2);
+  assert.equal(h.calls.status, 2);
+  assert.equal(h.controller.pageState(), "FREE");
+});
+
+test("a normal lock followed by a vault unlock probes exactly once (no double reset)", async () => {
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
+        return { chains: [] };
+      },
+    },
+  });
+  const observed = observeVaultUnlocks(
+    {
+      vaultUnlock: async (_password: string) => ({
+        state: "unlocked" as const,
+      }),
+    } as unknown as VaultCoreClient,
+    () => h.controller.onVaultUnlocked(),
+  );
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.calls.audit.length, 1);
+  assert.equal(h.calls.status, 1);
+
+  h.controller.setLocked(true);
+  await observed.vaultUnlock("pw");
+  // The session-view follow-up after unlock must not reset a second time.
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.calls.audit.length, 2, "one audit for the unlock");
+  assert.deepEqual(h.calls.audit[1], { sync: false });
+  assert.equal(h.calls.status, 2, "one authoritative GET for the unlock");
+  assert.equal(h.controller.pageState(), "FREE");
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.calls.audit.length, 2);
+});
+
+test("PROBE_FAILED does not auto-retry; manual recheck and retry stay sync=true", async () => {
+  let fail = true;
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
+        if (fail) {
+          throw { code: "INTERNAL" };
+        }
+        return { chains: [] };
+      },
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "PROBE_FAILED");
+  assert.equal(h.calls.audit.length, 1);
+  assert.deepEqual(h.calls.audit[0], { sync: false });
+
+  // Time and repeated already-unlocked calls never auto-retry a failure.
+  h.advance(10 * 60_000);
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.calls.audit.length, 1);
+  assert.equal(h.controller.pageState(), "PROBE_FAILED");
+
+  // Manual "Check again" always runs the audit with AppStore.sync.
+  fail = false;
+  const rechecked = await h.controller.recheckEntitlement();
+  assert.equal(rechecked.result, "done");
+  assert.deepEqual(h.calls.audit.at(-1), { sync: true });
+  assert.equal(h.controller.pageState(), "FREE");
+  assert.equal(h.calls.audit.length, 2);
+
+  // A failed unlock probe followed by manual retryStatus also stays sync=true.
+  fail = true;
+  h.controller.setLocked(true);
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.controller.pageState(), "PROBE_FAILED");
+  assert.equal(h.calls.audit.length, 3);
+  assert.deepEqual(h.calls.audit[2], { sync: false });
+  fail = false;
+  await h.controller.retryStatus();
+  await flush();
+  assert.deepEqual(h.calls.audit.at(-1), { sync: true });
+  assert.equal(h.controller.pageState(), "FREE");
+});
+
+test("unlocking after PROBE_FAILED resets the failure and probes once more", async () => {
+  let fail = true;
+  const h = probeHarness({
+    adapter: {
+      subscriptionAudit: async (opts) => {
+        h.calls.audit.push(opts ?? {});
+        if (fail) {
+          throw { code: "INTERNAL" };
+        }
+        return { chains: [] };
+      },
+    },
+  });
+  await h.start();
+  h.store.apply(freeStatus(), PROBE_NOW);
+  await flush();
+  assert.equal(h.controller.pageState(), "PROBE_FAILED");
+  assert.equal(h.calls.audit.length, 1);
+
+  // The failure holds until a new unlock scope: no auto retry over time.
+  h.advance(10 * 60_000);
+  h.controller.setLocked(false);
+  await flush();
+  assert.equal(h.calls.audit.length, 1);
+  assert.equal(h.controller.pageState(), "PROBE_FAILED");
+
+  // A vault unlock resets the failed probe and re-arms one read-only probe.
+  fail = false;
+  h.controller.onVaultUnlocked();
+  await flush();
+  assert.equal(h.calls.audit.length, 2);
+  assert.deepEqual(h.calls.audit[1], { sync: false });
+  assert.equal(h.controller.pageState(), "FREE");
+
+  // No loop within the unlock.
+  h.controller.setLocked(false);
+  h.advance(10 * 60_000);
   await flush();
   assert.equal(h.calls.audit.length, 2);
 
-  const android = probeHarness({ kind: "android" });
-  await android.start();
-  android.store.apply(freeStatus(), PROBE_NOW);
+  // A failure after unlock keeps PROBE_FAILED without looping.
+  fail = true;
+  h.controller.onVaultUnlocked();
   await flush();
-  android.advance(MEMBERSHIP_PROBE_TTL_MS + 1_000);
-  android.controller.ensureProbeCurrent("ttl");
+  assert.equal(h.calls.audit.length, 3);
+  assert.deepEqual(h.calls.audit[2], { sync: false });
   await flush();
-  assert.equal(android.calls.audit.length, 0);
-  assert.equal(android.controller.pageState(), "FREE");
+  h.advance(10 * 60_000);
+  await flush();
+  assert.equal(h.calls.audit.length, 3, "failure does not auto-retry");
+  assert.equal(h.controller.pageState(), "PROBE_FAILED");
+});
+
+test("an in-flight probe discarded by unlock cannot land after the new unlock's probe", async () => {
+  for (const unlock of ["lock-toggle", "vault-unlock"] as const) {
+    const gates: Array<ReturnType<typeof defer<SubscriptionAuditResult>>> = [];
+    const h = probeHarness({
+      adapter: {
+        subscriptionAudit: async (opts) => {
+          h.calls.audit.push(opts ?? {});
+          const gate = defer<SubscriptionAuditResult>();
+          gates.push(gate);
+          return await gate.promise;
+        },
+        ownershipCheck: async (ids) => ({
+          results: ids.map((id) => ({
+            originalTransactionId: id,
+            status: "bound_other" as const,
+          })),
+        }),
+      },
+    });
+    await h.start();
+    h.store.apply(freeStatus(), PROBE_NOW);
+    await flush();
+    assert.equal(gates.length, 1, `${unlock}: first probe in flight`);
+
+    // Resetting the probe scope leaves the old probe holding the flow token
+    // until it settles, so the replacement probe waits for it.
+    if (unlock === "lock-toggle") {
+      h.controller.setLocked(true);
+      h.controller.setLocked(false);
+    } else {
+      h.controller.onVaultUnlocked();
+    }
+    await flush();
+    assert.equal(h.controller.pageState(), "CHECKING", unlock);
+    assert.equal(gates.length, 1, `${unlock}: new probe waits for the flow`);
+
+    // The old probe settles with a conflict: it is stale, not applied, and the
+    // new unlock's probe starts right after the flow token is released.
+    gates[0]?.resolve({ chains: [chain("orig-stale", "active")] });
+    await flush();
+    assert.equal(
+      h.store.ownershipConflict,
+      null,
+      `${unlock}: stale unlock probe discarded`,
+    );
+    assert.equal(gates.length, 2, `${unlock}: replacement probe starts`);
+    assert.deepEqual(h.calls.audit[1], { sync: false });
+
+    gates[1]?.resolve({ chains: [] });
+    await flush();
+    assert.equal(h.controller.pageState(), "FREE", unlock);
+    assert.equal(h.calls.audit.length, 2, unlock);
+  }
+});
+
+test("observeVaultUnlocks forwards resolved unlocks and preserves other client members", async () => {
+  class FakeClient {
+    #state = "locked";
+    unlockCalls = 0;
+    getState(): string {
+      return this.#state;
+    }
+    async setState(next: string): Promise<string> {
+      this.#state = next;
+      return next;
+    }
+    async vaultUnlock(password: string): Promise<{ state: string }> {
+      if (password !== "pw") {
+        throw { code: "AUTH_FAILED" };
+      }
+      this.unlockCalls += 1;
+      this.#state = "unlocked";
+      return { state: "unlocked" };
+    }
+    async vaultUnlockBiometric(): Promise<{ state: string }> {
+      this.#state = "unlocked";
+      return { state: "unlocked" };
+    }
+    async vaultLock(_reason?: unknown): Promise<{ state: string }> {
+      this.#state = "locked";
+      return { state: "locked" };
+    }
+  }
+  const fake = new FakeClient();
+  let notified = 0;
+  const observed = observeVaultUnlocks(
+    fake as unknown as VaultCoreClient,
+    () => {
+      notified += 1;
+    },
+  ) as unknown as FakeClient;
+  assert.equal(observed.getState(), "locked", "plain methods keep their receiver");
+  assert.equal(await observed.setState("locked"), "locked");
+  await assert.rejects(() => observed.vaultUnlock("wrong"));
+  assert.equal(notified, 0, "a failed unlock does not notify");
+  assert.equal(fake.getState(), "locked");
+  assert.equal((await observed.vaultUnlock("pw")).state, "unlocked");
+  assert.equal(notified, 1);
+  assert.equal(fake.unlockCalls, 1, "the wrapped call reaches the original client");
+  await observed.vaultUnlockBiometric?.();
+  assert.equal(notified, 2);
+  assert.equal((await observed.vaultLock({} as never)).state, "locked");
+  assert.equal(notified, 2, "a lock is not an unlock");
+
+  // A throwing listener never turns a completed unlock into a rejection, and
+  // the unlock's own failure still rejects.
+  const throwing = observeVaultUnlocks(
+    fake as unknown as VaultCoreClient,
+    () => {
+      throw new Error("listener failed");
+    },
+  );
+  assert.equal(
+    (await throwing.vaultUnlock("pw")).state,
+    "unlocked",
+    "the resolved unlock status survives a throwing listener",
+  );
+  assert.equal(
+    (await throwing.vaultUnlockBiometric?.())?.state,
+    "unlocked",
+  );
+  await assert.rejects(() => throwing.vaultUnlock("wrong"));
 });
 
 test("a conflict hint written while an audit probe is in flight is not cleared by that stale clean result", async () => {

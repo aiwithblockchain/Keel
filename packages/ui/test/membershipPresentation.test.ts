@@ -1172,21 +1172,25 @@ test("v3.4 recheck disables with aria-busy, restores focus and #22 uses a sticky
   );
 });
 
-test("v3.4 TTL-stale probe re-arms read-only from the page tick, iOS-purchasable only", () => {
-  assert.match(
-    page,
-    /if \(canPurchase && platform === "ios"\) \{\s*\/\/ A TTL-stale probe leaves the page in CHECKING;[\s\S]*?controller\.ensureProbeCurrent\("ttl"\);\s*\}/,
-  );
+test("v3.4 membership page tick never re-arms the probe; vault unlock triggers it instead", () => {
   const tickStart = page.indexOf("const timer = setInterval(() => {");
   const tickEnd = page.indexOf("}, 30_000);", tickStart);
   assert.ok(tickStart > 0 && tickEnd > tickStart, "tick slice exists");
   const tick = page.slice(tickStart, tickEnd);
   assert.match(tick, /store\.expireIfDue\(next\);/);
-  assert.match(
+  assert.doesNotMatch(
     tick,
-    /if \(canPurchase && platform === "ios"\) \{[\s\S]*?controller\.ensureProbeCurrent\("ttl"\);/,
+    /ensureProbeCurrent|sync: true|subscriptionAudit|ownershipCheck/,
   );
-  assert.doesNotMatch(tick, /sync: true|subscriptionAudit|ownershipCheck/);
+  assert.doesNotMatch(page, /ensureProbeCurrent/);
+  assert.doesNotMatch(provider, /ensureProbeCurrent/);
+  // A soft lock keeps the session view and a hard lock event may be lost, so
+  // CoreProvider observes the vault unlock itself and opens a new scope.
+  assert.match(
+    provider,
+    /observeVaultUnlocks\(client, \(\) => controller\.onVaultUnlocked\(\)\)/,
+  );
+  assert.match(provider, /<CoreContext\.Provider value=\{observedClient\}>/);
 });
 
 test("v3.4 paywall gates blocked/unbound/failed/checking and preserves non-purchasable fallback", () => {

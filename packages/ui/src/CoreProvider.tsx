@@ -17,6 +17,7 @@ import {
 import {
   MembershipController,
   drainPendingStoreTransactions,
+  observeVaultUnlocks,
   startPendingStoreDrain,
 } from "./membershipPurchase.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
@@ -48,6 +49,13 @@ export function CoreProvider({
         platform,
       }),
     [client, membership, platform],
+  );
+  // A soft lock never clears the session view, and a hard lock event can be
+  // lost while suspended, so a resolved vault unlock itself opens the new
+  // preflight scope through onVaultUnlocked().
+  const observedClient = useMemo(
+    () => observeVaultUnlocks(client, () => controller.onVaultUnlocked()),
+    [client, controller],
   );
   const loopRef = useRef<{ poke(): void } | null>(null);
   // The entitlement belongs to an address. Logged-out views clear the cache
@@ -156,7 +164,7 @@ export function CoreProvider({
     };
   }, [client, controller, membership, platform]);
   return (
-    <CoreContext.Provider value={client}>
+    <CoreContext.Provider value={observedClient}>
       <MembershipContext.Provider value={membership}>
         <MembershipControllerContext.Provider value={controller}>
           {children}

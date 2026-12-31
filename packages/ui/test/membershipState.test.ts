@@ -7,7 +7,6 @@ import type { AppState, MembershipStatus } from "@keel/contracts";
 import {
   MEMBERSHIP_OFFLINE_GRACE_MS,
   MEMBERSHIP_PRE_GATE_REFRESH_TIMEOUT_MS,
-  MEMBERSHIP_PROBE_TTL_MS,
   MEMBERSHIP_REFRESH_BACKOFF_MS,
   MEMBERSHIP_REFRESH_MIN_INTERVAL_MS,
   MEMBERSHIP_REFRESH_TICK_MS,
@@ -2057,11 +2056,16 @@ test("membershipPageState (canPurchase) follows the v3.4 priority order", () => 
   free.setPendingSummary({ pending: false, count: 0 });
   free.completeProbeDone({ checkedAt: now });
   assert.equal(membershipPageState(free, now, true), "FREE");
-  // Probe results expire after the TTL.
+  // Elapsed time never expires a done probe; only the controller's
+  // unlock/scope reset turns the answer back to CHECKING.
   assert.equal(
-    membershipPageState(free, now + MEMBERSHIP_PROBE_TTL_MS, true),
-    "CHECKING",
+    membershipPageState(free, now + 24 * 60 * 60 * 1000, true),
+    "FREE",
   );
+  free.resetProbeState();
+  assert.equal(membershipPageState(free, now, true), "CHECKING");
+  free.completeProbeDone({ checkedAt: now });
+  assert.equal(membershipPageState(free, now, true), "FREE");
   // ownedSubmitting (owned-current sync) outranks pending.
   free.setOwnedSubmitting(true);
   free.setPendingSummary({ pending: true, count: 1, startedAt: now });

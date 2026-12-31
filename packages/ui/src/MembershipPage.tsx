@@ -199,14 +199,9 @@ export function MembershipPage({
       const next = Date.now();
       setNow(next);
       store.expireIfDue(next);
-      if (canPurchase && platform === "ios") {
-        // A TTL-stale probe leaves the page in CHECKING; re-arm the read-only
-        // probe (never AppStore.sync) instead of waiting for the slow tick.
-        controller.ensureProbeCurrent("ttl");
-      }
     }, 30_000);
     return () => clearInterval(timer);
-  }, [canPurchase, controller, platform, store]);
+  }, [controller, store]);
 
   // Local expiry tick keeps the date/remaining text and FREE transition exact
   // even before the confirmation/refresh request returns.

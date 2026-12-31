@@ -13,6 +13,7 @@ import type {
   PurchaseProduct,
   SubscriptionAuditChain,
   SubscriptionAuditResult,
+  VaultStatus,
 } from "@keel/contracts";
 import { MEMBERSHIP_PRODUCT_IDS } from "@keel/contracts";
 
@@ -20,7 +21,6 @@ import {
   AWAITING_APPROVAL_TTL_MS,
   MEMBERSHIP_CONFIRM_POLL_DELAYS_MS,
   MEMBERSHIP_PRE_GATE_REFRESH_TIMEOUT_MS,
-  MEMBERSHIP_PROBE_TTL_MS,
   MEMBERSHIP_SWITCH_CONFIRM_TIMEOUT_MS,
   PENDING_DRAIN_RETRY_DELAYS_MS,
   classifyOwnershipConflictKind,
@@ -54,6 +54,7 @@ import {
   type MembershipStore,
   type OwnershipConflictKind,
 } from "./membershipState.ts";
+import type { VaultCoreClient } from "./types.ts";
 
 export { PENDING_DRAIN_RETRY_DELAYS_MS } from "./membershipState.ts";
 
@@ -208,8 +209,7 @@ export type EntitlementProbeReason =
   | "restore"
   | "purchase"
   | "drain"
-  | "recheck"
-  | "ttl";
+  | "recheck";
 
 export interface ProbeOutcome {
   result: "done" | "failed" | "skipped" | "stale";
@@ -218,6 +218,16 @@ export interface ProbeOutcome {
   reason: EntitlementProbeReason | "";
   failure?: EntitlementProbeFailureReason;
   retryAfterMs?: number;
+}
+
+interface ProbeContext {
+  sync: boolean;
+  reason: EntitlementProbeReason;
+  epoch: number;
+  generation: number;
+  probeReset: number;
+  address: string;
+  startedAt: number;
 }
 
 /** Error carrying a stable shell/contract error code for localized copy. */
@@ -430,6 +440,43 @@ async function submitOne(
       retryableError: error,
     };
   }
+}
+
+/**
+ * Soft locks keep the session view, so a password or biometric unlock is only
+ * observable at the vault unlock call itself. Wraps the client so a resolved
+ * `unlocked` status notifies the caller; every other member forwards through.
+ */
+export function observeVaultUnlocks(
+  client: VaultCoreClient,
+  onUnlocked: () => void,
+): VaultCoreClient {
+  const watched = new Set<PropertyKey>(["vaultUnlock", "vaultUnlockBiometric"]);
+  return new Proxy(client, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== "function") {
+        return value;
+      }
+      if (!watched.has(prop)) {
+        return value.bind(target);
+      }
+      return (...args: unknown[]) => {
+        const pending = value.apply(target, args) as Promise<VaultStatus>;
+        return pending.then((status) => {
+          if (status?.state === "unlocked") {
+            try {
+              onUnlocked();
+            } catch {
+              // A listener failure must never turn a completed unlock into
+              // a failed one; the original rejection still propagates below.
+            }
+          }
+          return status;
+        });
+      };
+    },
+  });
 }
 
 function defaultContext(
@@ -1068,6 +1115,7 @@ export class MembershipController {
     key: string;
     promise: Promise<ProbeOutcome>;
   } | null = null;
+  #probeResetSeq = 0;
   #ownedSubmitted = new Map<string, number>();
   #hintWritten = false;
   #hintKind: ConflictHintKind | null = null;
@@ -1176,13 +1224,43 @@ export class MembershipController {
     this.#stopStore = null;
   }
 
+  #resetProbeForUnlock(): void {
+    // A new preflight scope: drop the previous answer and any in-flight probe
+    // so exactly one read-only probe follows, and stale results are discarded.
+    this.#probeResetSeq += 1;
+    this.#probeInFlight = null;
+    this.#store.resetProbeState();
+  }
+
   setLocked(locked: boolean): void {
+    const wasLocked = this.#locked;
     this.#locked = locked;
     if (locked) {
       this.#pauseQuickPolling();
-    } else if (this.#appActive) {
+      return;
+    }
+    if (wasLocked) {
+      this.#resetProbeForUnlock();
+    }
+    if (this.#appActive) {
       this.#resumeQuickPolling();
     }
+    this.#scheduleReconcile();
+  }
+
+  /**
+   * A resolved password/biometric unlock always opens a new preflight scope,
+   * even when the app-locked/soft-locked event was lost while the WebView was
+   * suspended and #locked was already false. Shares the reset with
+   * setLocked(true→false); the follow-up setLocked(false) does not reset again.
+   */
+  onVaultUnlocked(): void {
+    this.#locked = false;
+    this.#resetProbeForUnlock();
+    if (this.#appActive) {
+      this.#resumeQuickPolling();
+    }
+    this.#scheduleReconcile();
   }
 
   /** Keeps controller state aligned with session view changes. */
@@ -1218,6 +1296,7 @@ export class MembershipController {
       this.#pendingCleared = null;
       this.#clearSwitchConfirmTimer();
       this.#probeInFlight = null;
+      this.#probeResetSeq += 1;
       this.#ownedSubmitted.clear();
       this.#resetHintMemory();
       this.#store.resetProbeState();
@@ -1233,6 +1312,7 @@ export class MembershipController {
     }
     this.#autoDrainRejected.clear();
     this.#probeInFlight = null;
+    this.#probeResetSeq += 1;
     this.#ownedSubmitted.clear();
     this.#resetHintMemory();
     this.#store.resetProbeState();
@@ -1305,7 +1385,8 @@ export class MembershipController {
     await refreshMembership(this.#store, this.#core, this.#now());
     this.#reconcile();
     if (this.pageState() === "PROBE_FAILED") {
-      await this.runEntitlementProbe({ sync: false, reason: "preflight" });
+      // Manual retry always runs the audit with AppStore.sync.
+      await this.runEntitlementProbe({ sync: true, reason: "recheck" });
     }
   }
 
@@ -1441,11 +1522,12 @@ export class MembershipController {
     }
     const epoch = store.epoch;
     const generation = this.#sessionGeneration;
+    const probeReset = this.#probeResetSeq;
     const address = store.address;
     if (address !== this.#sessionAddress) {
       return skipped;
     }
-    const key = `${epoch}:${generation}:${address}`;
+    const key = `${epoch}:${generation}:${probeReset}:${address}`;
     if (this.#probeInFlight) {
       return this.#probeInFlight.key === key
         ? this.#probeInFlight.promise
@@ -1461,12 +1543,13 @@ export class MembershipController {
         ownership === null &&
         store.purchaseConflict === null &&
         store.unboundState === null;
+      // A clean probe done for this unlock/address/epoch is reused regardless
+      // of age; only an unlock, address switch or conflict hint resets it.
       if (
         clean &&
         scoped &&
         probe.status === "done" &&
         probe.checkedAt !== undefined &&
-        now - probe.checkedAt < MEMBERSHIP_PROBE_TTL_MS &&
         !probe.inFlight
       ) {
         return {
@@ -1501,11 +1584,12 @@ export class MembershipController {
       key,
       promise: Promise.resolve(skipped),
     };
-    const ctx = {
+    const ctx: ProbeContext = {
       sync,
       reason,
       epoch,
       generation,
+      probeReset,
       address,
       startedAt: this.#now(),
     };
@@ -1519,19 +1603,13 @@ export class MembershipController {
     return entry.promise;
   }
 
-  async #executeProbe(ctx: {
-    sync: boolean;
-    reason: EntitlementProbeReason;
-    epoch: number;
-    generation: number;
-    address: string;
-    startedAt: number;
-  }): Promise<ProbeOutcome> {
+  async #executeProbe(ctx: ProbeContext): Promise<ProbeOutcome> {
     const store = this.#store;
     const purchases = this.#platform.purchases;
     const scopeOk = (): boolean =>
       store.epoch === ctx.epoch &&
       this.#sessionGeneration === ctx.generation &&
+      this.#probeResetSeq === ctx.probeReset &&
       store.address === ctx.address &&
       this.#loggedIn &&
       store.address === this.#sessionAddress;
@@ -1934,14 +2012,7 @@ export class MembershipController {
   }
 
   #failProbe(
-    ctx: {
-      sync: boolean;
-      reason: EntitlementProbeReason;
-      epoch: number;
-      generation: number;
-      address: string;
-      startedAt: number;
-    },
+    ctx: ProbeContext,
     failure: EntitlementProbeFailureReason,
     retryAfterMs: number | undefined,
     scopeOk: () => boolean,
@@ -2116,15 +2187,6 @@ export class MembershipController {
     }
   }
 
-  /**
-   * Page tick hook: re-arms a stale read-only probe (never AppStore.sync) when
-   * a TTL-expired answer left the page in CHECKING. Reuses every guard of the
-   * reactive trigger, including single-flight and Android/desktop no-op.
-   */
-  ensureProbeCurrent(reason: "ttl" | "preflight" = "ttl"): void {
-    this.#maybeStartProbe(reason);
-  }
-
   /** Reactive probe trigger evaluated from reconcile on store changes. */
   #maybeStartProbe(reason: EntitlementProbeReason = "preflight"): void {
     if (!this.#platformCanProbe() || !this.#loggedIn) {
@@ -2176,8 +2238,9 @@ export class MembershipController {
   }
 
   /**
-   * FREE action guard: a fresh done probe with no conflict/unbound state is
-   * required. A stale done probe is rescanned once without AppStore.sync.
+   * FREE action guard: a done probe for this unlock with no conflict/unbound
+   * state is required. It never starts a probe or rescans on its own; only a
+   * new unlock runs the read-only preflight again.
    */
   async #ensureActionProbe(): Promise<boolean> {
     const store = this.#store;
@@ -2187,7 +2250,6 @@ export class MembershipController {
     if (!this.#loggedIn || !store.address || store.address !== this.#sessionAddress) {
       return false;
     }
-    const now = this.#now();
     const probe = store.entitlementProbe;
     const scoped = probe.address === store.address && probe.epoch === store.epoch;
     if (
@@ -2200,31 +2262,7 @@ export class MembershipController {
     if (probe.ownedSubmitting || probe.inFlight) {
       return false;
     }
-    if (!scoped || probe.status !== "done" || probe.checkedAt === undefined) {
-      return false;
-    }
-    if (now - probe.checkedAt < MEMBERSHIP_PROBE_TTL_MS) {
-      return true;
-    }
-    const outcome = await this.runEntitlementProbe({
-      sync: false,
-      reason: "purchase",
-    });
-    if (outcome.result !== "done") {
-      return false;
-    }
-    if (
-      store.ownershipConflict !== null ||
-      store.purchaseConflict !== null ||
-      store.unboundState !== null
-    ) {
-      return false;
-    }
-    const after = store.entitlementProbe;
-    if (after.ownedSubmitting || after.inFlight || after.status !== "done") {
-      return false;
-    }
-    return membershipPageState(store, this.#now(), true) === "FREE";
+    return scoped && probe.status === "done" && probe.checkedAt !== undefined;
   }
 
   /**
@@ -2255,9 +2293,9 @@ export class MembershipController {
     }
     let phase = membershipPhase(snapshot, now);
     if (phase !== "active") {
-      // FREE purchase requires a fresh, conflict-free preflight probe. Blocked
-      // / failed / unbound states refuse outright; a stale done probe is
-      // rescanned once without AppStore.sync.
+      // FREE purchase requires a conflict-free done probe for this unlock. A
+      // blocked / failed / unbound state refuses outright; a not-done probe is
+      // never rescanned here, and a done probe holds until the next unlock.
       const state = membershipPageState(store, now, true);
       if (
         state === "BLOCKED" ||
@@ -3861,7 +3899,7 @@ export class MembershipController {
       return false;
     }
     // A legacy persisted MEMBERSHIP_CONFLICT never renders the old error
-    // banner or blocks directly; only a fresh probe decides (weak signal).
+    // banner or blocks directly; only a completed probe decides (weak signal).
     if (code === "MEMBERSHIP_CONFLICT") {
       return false;
     }
