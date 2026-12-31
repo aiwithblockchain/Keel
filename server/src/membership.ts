@@ -25,11 +25,14 @@ import {
   fetchSubscriptionStatus,
   fetchTransaction,
   membershipTierForProduct,
+  type AppStoreRequestOptions,
   type AppStoreSubscriptionSnapshot,
   type AppStoreTransaction,
   type MembershipTier,
 } from "./appstore-api";
 import {
+  MEMBERSHIP_OWNERSHIP_CHECK_RATE_LIMIT,
+  MEMBERSHIP_OWNERSHIP_CHECK_TIMEOUT_MS,
   MEMBERSHIP_TOKEN_RATE_LIMIT,
   MEMBERSHIP_VERIFY_RATE_LIMIT,
   RATE_LIMIT_MINUTE_WINDOW_MS,
@@ -103,12 +106,27 @@ export interface AppStoreLookup {
     originalTransactionId: string,
     address: string,
     now: number,
+    options?: AppStoreRequestOptions,
   ) => Promise<AppStoreSubscriptionSnapshot>;
 }
 
 const DEFAULT_LOOKUP: AppStoreLookup = {
   fetchTransaction,
-  fetchSubscriptionStatus,
+  fetchSubscriptionStatus: (
+    env,
+    originalTransactionId,
+    address,
+    now,
+    options,
+  ) =>
+    fetchSubscriptionStatus(
+      env,
+      originalTransactionId,
+      address,
+      now,
+      fetch,
+      options,
+    ),
 };
 
 export interface AppStoreRenewalMeta {
@@ -866,4 +884,145 @@ export async function handleSubmitAppStoreTransaction(
     );
   }
   return jsonResponse(await readMembership(env, auth.address, now, auth.platform));
+}
+
+export type AppStoreOwnershipStatus =
+  | "owned_current"
+  | "bound_other"
+  | "unbound";
+
+export interface AppStoreOwnershipResult {
+  originalTransactionId: string;
+  status: AppStoreOwnershipStatus;
+}
+
+const OWNERSHIP_CHECK_ID_PATTERN = /^\d{1,64}$/;
+
+/**
+ * `POST /v1/membership/appstore/ownership-check`：只读归属预检（v3 §2.2）。
+ *
+ * - 参数：`{ originalTransactionIds: string[] }`，1–4 条、trim 后 `^\d{1,64}$`、
+ *   重复直接 400（不去重/不静默丢弃）。
+ * - 限流：参数校验后、Apple 查询前按原始地址 `membership_ownership_check` 计数。
+ * - Apple：整批并行，共享同一 10s deadline + AbortController；每 id 至多 1 次
+ *   `fetchSubscriptionStatus`（其内 host fallback 复用剩余预算）。任一失败/ambiguous
+ *   整批失败，绝不返回部分结果。
+ * - 实现选项：不在 Apple 查询前做 D1 `bound_other` 短路；Apple 失败仍整批 400/503
+ *   （客户端 fail-closed 走 PROBE_FAILED）。
+ * - 判定（fail-closed 严格顺序）：存在其他地址账本行 → `bound_other`；否则
+ *   Apple 候选 `latestTransaction !== null` → `owned_current`；否则 `unbound`。
+ * - 无任何业务表写入（仅 `rate_counters` UPSERT 与只读查询）；不记录请求体/交易 ID。
+ */
+export async function handleCheckAppStoreOwnership(
+  request: Request,
+  env: Env,
+  auth: AccessContext,
+  lookup: AppStoreLookup = DEFAULT_LOOKUP,
+  timeoutMs: number = MEMBERSHIP_OWNERSHIP_CHECK_TIMEOUT_MS,
+): Promise<Response> {
+  const body = await parseJsonObject(request);
+  assertOnlyKeys(body, ["originalTransactionIds"]);
+
+  const rawIds = body.originalTransactionIds;
+  if (!Array.isArray(rawIds) || rawIds.length < 1 || rawIds.length > 4) {
+    throw invalidRequest("originalTransactionIds must contain 1-4 ids");
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawIds) {
+    if (typeof raw !== "string") {
+      throw invalidRequest("Transaction ids must be strings");
+    }
+    const id = raw.trim();
+    if (!OWNERSHIP_CHECK_ID_PATTERN.test(id)) {
+      throw invalidRequest("Invalid transaction id");
+    }
+    if (seen.has(id)) {
+      throw invalidRequest("Duplicate transaction ids");
+    }
+    seen.add(id);
+    ids.push(id);
+  }
+
+  await enforceRateLimit(
+    env,
+    "membership_ownership_check",
+    auth.address,
+    MEMBERSHIP_OWNERSHIP_CHECK_RATE_LIMIT,
+    RATE_LIMIT_MINUTE_WINDOW_MS,
+  );
+
+  const now = Date.now();
+  const deadline = now + timeoutMs;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new AppStoreUnavailableError());
+    }, timeoutMs);
+  });
+  const pending = Promise.all(
+    ids.map((id) => {
+      try {
+        return lookup.fetchSubscriptionStatus(env, id, auth.address, now, {
+          deadline,
+          signal: controller.signal,
+        });
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }),
+  );
+  // budget 先到时避免 pending 后续拒绝成为未处理拒绝。
+  pending.catch(() => {});
+  let snapshots: AppStoreSubscriptionSnapshot[];
+  try {
+    snapshots = await Promise.race([pending, budget]);
+  } catch (error) {
+    const aborted = controller.signal.aborted;
+    controller.abort();
+    if (error instanceof AppStoreInvalidTransactionError) {
+      throw invalidTransaction();
+    }
+    if (
+      error instanceof AppStoreUnavailableError ||
+      aborted ||
+      (error instanceof Error && error.name === "AbortError")
+    ) {
+      throw appstoreUnavailable();
+    }
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  if (snapshots.some((snapshot) => snapshot.ambiguous)) {
+    throw appstoreUnavailable();
+  }
+
+  const placeholders = ids.map(() => "?").join(", ");
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT original_transaction_id, address
+       FROM app_store_transactions
+      WHERE original_transaction_id IN (${placeholders})`,
+  )
+    .bind(...ids)
+    .all<{ original_transaction_id: string; address: string }>();
+
+  const otherAddressIds = new Set<string>();
+  for (const row of rows.results ?? []) {
+    if (row.address !== auth.address) {
+      otherAddressIds.add(row.original_transaction_id);
+    }
+  }
+  const results: AppStoreOwnershipResult[] = ids.map((id, index) => {
+    const snapshot = snapshots[index]!;
+    const status: AppStoreOwnershipStatus = otherAddressIds.has(id)
+      ? "bound_other"
+      : snapshot.latestTransaction !== null
+        ? "owned_current"
+        : "unbound";
+    return { originalTransactionId: id, status };
+  });
+  return jsonResponse({ results });
 }

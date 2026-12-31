@@ -41,6 +41,7 @@ import {
   handleAppStoreWebhook,
 } from "./appstore-notifications";
 import {
+  handleCheckAppStoreOwnership,
   handleGetAppAccountToken,
   handleGetMembership,
   handleSubmitAppStoreTransaction,
@@ -282,6 +283,13 @@ const routes: Route[] = [
     allowDeleting: true,
     handler: ({ request, env, auth }) =>
       handleSubmitAppStoreTransaction(request, env, auth!),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/membership\/appstore\/ownership-check$/,
+    requiresAccess: true,
+    handler: ({ request, env, auth }) =>
+      handleCheckAppStoreOwnership(request, env, auth!),
   },
   {
     method: "POST",

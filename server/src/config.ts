@@ -172,6 +172,10 @@ export const MEDIA_SIGN_TTL_MS = 60 * 60 * 1000;
 
 /** 会员交易校验/恢复购买端点：每地址 10 次/分钟（Apple API 放大保护）。 */
 export const MEMBERSHIP_VERIFY_RATE_LIMIT = 10;
+/** 会员归属只读校验端点：每地址 10 次/分钟（参数校验后、Apple 查询前计数）。 */
+export const MEMBERSHIP_OWNERSHIP_CHECK_RATE_LIMIT = 10;
+/** 归属校验整批 Apple 只读查询共享总预算：10s（1–4 条并行，透传 deadline/AbortSignal）。 */
+export const MEMBERSHIP_OWNERSHIP_CHECK_TIMEOUT_MS = 10_000;
 /** appAccountToken 申领：每地址 10 次/分钟（幂等，正常每次安装只调一次）。 */
 export const MEMBERSHIP_TOKEN_RATE_LIMIT = 10;
 

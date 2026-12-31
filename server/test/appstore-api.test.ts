@@ -1009,3 +1009,130 @@ describe("fetchLatestSubscriptionTransaction", () => {
     ).rejects.toBeInstanceOf(AppStoreInvalidTransactionError);
   });
 });
+
+describe("shared request deadline and external abort signal", () => {
+  const PROD_PREFIX = "https://api.storekit.apple.com/";
+  const SANDBOX_PREFIX = "https://api.storekit-sandbox.apple.com/";
+
+  function hangingProductionFetch(urls: string[]): typeof fetch {
+    const impl = async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const url = typeof input === "string" ? input : input.toString();
+      urls.push(url);
+      if (url.startsWith(PROD_PREFIX)) {
+        return await new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal ?? null;
+          const abort = () =>
+            reject(new DOMException("aborted", "AbortError"));
+          if (signal?.aborted === true) {
+            abort();
+            return;
+          }
+          signal?.addEventListener("abort", abort, { once: true });
+        });
+      }
+      return jsonResponse({}, 500);
+    };
+    return impl as unknown as typeof fetch;
+  }
+
+  it("skips all hosts without network when the shared deadline is already exhausted", async () => {
+    const { env: keyEnv } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = fakeFetch((url) => {
+      urls.push(url);
+      return jsonResponse({}, 500);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(
+        fetchSubscriptionStatus(
+          statusEnv({ env: keyEnv }),
+          STATUS_ORIGINAL_ID,
+          STATUS_ADDRESS,
+          STATUS_NOW,
+          fetchImpl,
+          { deadline: Date.now() - 1 },
+        ),
+      ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+      await expect(
+        fetchTransaction(keyEnv, "2000000000000001", STATUS_NOW, fetchImpl, {
+          deadline: Date.now() - 1,
+        }),
+      ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+      expect(urls).toEqual([]);
+      expect(String(warn.mock.calls[0]?.[0] ?? "")).toContain(
+        "production=timeout_budget",
+      );
+      expect(String(warn.mock.calls[0]?.[0] ?? "")).toContain(
+        "sandbox=timeout_budget",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("skips the second host when the first consumes the whole shared budget", async () => {
+    const { env: keyEnv } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = hangingProductionFetch(urls);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const started = Date.now();
+    try {
+      await expect(
+        fetchSubscriptionStatus(
+          statusEnv({ env: keyEnv }),
+          STATUS_ORIGINAL_ID,
+          STATUS_ADDRESS,
+          STATUS_NOW,
+          fetchImpl,
+          { deadline: Date.now() + 30 },
+        ),
+      ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(urls).toEqual([
+        `${PROD_PREFIX}inApps/v1/subscriptions/${STATUS_ORIGINAL_ID}`,
+      ]);
+      const text = String(warn.mock.calls[0]?.[0] ?? "");
+      expect(text).toContain("production=timeout");
+      expect(text).toContain("sandbox=timeout_budget");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("aborts in-flight fetches on external signal and maps to unavailable", async () => {
+    const { env: keyEnv } = await makeTestKey();
+    const urls: string[] = [];
+    const fetchImpl = hangingProductionFetch(urls);
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), 20);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const started = Date.now();
+    try {
+      await expect(
+        fetchSubscriptionStatus(
+          statusEnv({ env: keyEnv }),
+          STATUS_ORIGINAL_ID,
+          STATUS_ADDRESS,
+          STATUS_NOW,
+          fetchImpl,
+          { deadline: Date.now() + 5_000, signal: controller.signal },
+        ),
+      ).rejects.toBeInstanceOf(AppStoreUnavailableError);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(urls).toEqual([
+        `${PROD_PREFIX}inApps/v1/subscriptions/${STATUS_ORIGINAL_ID}`,
+      ]);
+      expect(urls.some((url) => url.startsWith(SANDBOX_PREFIX))).toBe(false);
+      const text = String(warn.mock.calls[0]?.[0] ?? "");
+      expect(text).toContain("production=timeout");
+      expect(text).toContain("sandbox=timeout_budget");
+    } finally {
+      clearTimeout(abortTimer);
+      warn.mockRestore();
+    }
+  });
+});

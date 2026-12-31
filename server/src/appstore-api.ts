@@ -123,6 +123,16 @@ export type AppStoreEnv = Pick<
 
 type FetchLike = typeof fetch;
 
+/**
+ * 可选请求预算控制（向后兼容；省略时保持原有「每次调用 10s deadline」语义）。
+ * - `deadline`：绝对截止时间（ms epoch），多个调用可共享同一总预算；
+ * - `signal`：外部取消信号（如整批共享 AbortController）；中止按超时/预算耗尽处理。
+ */
+export interface AppStoreRequestOptions {
+  deadline?: number;
+  signal?: AbortSignal;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -233,8 +243,12 @@ async function authorizedGet(
   url: string,
   fetchImpl: FetchLike,
   timeoutMs: number,
+  externalSignal?: AbortSignal,
 ): Promise<AuthorizedGetResult> {
+  if (externalSignal?.aborted === true) return { kind: "timeout" };
   const controller = new AbortController();
+  const onExternalAbort = (): void => controller.abort();
+  externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(url, {
@@ -253,6 +267,7 @@ async function authorizedGet(
     return { kind: aborted ? "timeout" : "network" };
   } finally {
     clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
   }
 }
 
@@ -268,8 +283,9 @@ async function getWithHostFallback(
   path: string,
   now: number,
   fetchImpl: FetchLike,
+  options: AppStoreRequestOptions = {},
 ): Promise<unknown | null> {
-  const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+  const deadline = options.deadline ?? Date.now() + REQUEST_TIMEOUT_MS;
   let jwt: string;
   try {
     jwt = await buildAppStoreJwt(env, now);
@@ -284,7 +300,7 @@ async function getWithHostFallback(
   let sawUnavailableFailure = false;
   for (const [label, origin] of HOSTS) {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) {
+    if (remaining <= 0 || options.signal?.aborted === true) {
       sawUnavailableFailure = true;
       failures.push(`${label}=timeout_budget`);
       continue;
@@ -294,6 +310,7 @@ async function getWithHostFallback(
       `${origin}${path}`,
       fetchImpl,
       remaining,
+      options.signal,
     );
     if (result.kind !== "response") {
       sawUnavailableFailure = true;
@@ -414,12 +431,14 @@ export async function fetchTransaction(
   transactionId: string,
   now: number = Date.now(),
   fetchImpl: FetchLike = fetch,
+  options?: AppStoreRequestOptions,
 ): Promise<AppStoreTransaction> {
   const body = await getWithHostFallback(
     env,
     `/inApps/v1/transactions/${encodeURIComponent(transactionId)}`,
     now,
     fetchImpl,
+    options,
   );
   if (!isRecord(body)) throw new AppStoreInvalidTransactionError();
   const jws = body.signedTransactionInfo;
@@ -492,12 +511,14 @@ export async function fetchSubscriptionStatus(
   address: string,
   now: number = Date.now(),
   fetchImpl: FetchLike = fetch,
+  options?: AppStoreRequestOptions,
 ): Promise<AppStoreSubscriptionSnapshot> {
   const body = await getWithHostFallback(
     env,
     `/inApps/v1/subscriptions/${encodeURIComponent(originalTransactionId)}`,
     now,
     fetchImpl,
+    options,
   );
   if (!isRecord(body) || !Array.isArray(body.data)) {
     throw new AppStoreInvalidTransactionError();
@@ -623,6 +644,7 @@ export async function fetchLatestSubscriptionTransaction(
   address: string,
   now: number = Date.now(),
   fetchImpl: FetchLike = fetch,
+  options?: AppStoreRequestOptions,
 ): Promise<AppStoreTransaction> {
   const snapshot = await fetchSubscriptionStatus(
     env,
@@ -630,6 +652,7 @@ export async function fetchLatestSubscriptionTransaction(
     address,
     now,
     fetchImpl,
+    options,
   );
   if (snapshot.ambiguous) throw new AppStoreUnavailableError();
   const transaction = snapshot.activeTransaction ?? snapshot.latestTransaction;

@@ -2076,3 +2076,73 @@ describe("ws_auth rate counter cleanup and residual coverage", () => {
     }
   });
 });
+
+describe("membership_ownership_check rate counter cleanup and residual coverage", () => {
+  it("deletes membership_ownership_check raw-address rows for the address only", async () => {
+    const address = "kl1ownrc";
+    const other = "kl1ownrcother";
+    const now = Date.now();
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO rate_counters (dimension, key, window_start, count) VALUES (?, ?, ?, ?)",
+      ).bind("membership_ownership_check", address, now, 5),
+      env.DB.prepare(
+        "INSERT INTO rate_counters (dimension, key, window_start, count) VALUES (?, ?, ?, ?)",
+      ).bind("membership_ownership_check", other, now, 3),
+    ]);
+    const taskId = await insertJob(address, { acceptedAt: now, updatedAt: now });
+    await runAccountDeletionJobs(env, now);
+    expect((await jobRow(taskId))?.status).toBe("done");
+    expect(
+      await count(
+        "rate_counters WHERE dimension = 'membership_ownership_check' AND key = ?",
+        address,
+      ),
+    ).toBe(0);
+    expect(
+      await count(
+        "rate_counters WHERE dimension = 'membership_ownership_check' AND key = ?",
+        other,
+      ),
+    ).toBe(1);
+  });
+
+  it("detects a late membership_ownership_check raw-address row in residual check and retries", async () => {
+    const address = "kl1ownrcres";
+    const now = Date.now();
+    const taskId = await insertJob(address, { acceptedAt: now, updatedAt: now });
+    let deleteAccountsCalls = 0;
+    const racing = withDbRunHook(
+      env,
+      (sql) => sql === "DELETE FROM accounts WHERE address = ?",
+      async (inner) => {
+        const result = await inner();
+        deleteAccountsCalls += 1;
+        if (deleteAccountsCalls === 2) {
+          await env.DB.prepare(
+            `INSERT INTO rate_counters (dimension, key, window_start, count)
+             VALUES ('membership_ownership_check', ?, ?, 1)`,
+          )
+            .bind(address, now)
+            .run();
+        }
+        return result;
+      },
+    );
+    await runAccountDeletionJobs(racing, now);
+    const failed = await jobRow(taskId);
+    expect(failed?.status).toBe("pending");
+    expect(failed?.attempts).toBe(1);
+    expect(failed?.last_error).toContain("account delete residual");
+    expect(failed?.last_error).toContain("rate_counters");
+
+    await runAccountDeletionJobs(env, now + 5 * 60_000);
+    expect((await jobRow(taskId))?.status).toBe("done");
+    expect(
+      await count(
+        "rate_counters WHERE dimension = 'membership_ownership_check' AND key = ?",
+        address,
+      ),
+    ).toBe(0);
+  });
+});
