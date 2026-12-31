@@ -278,6 +278,34 @@ fn not_found() -> CommandError {
     CommandError::new(ErrorCode::NotFound)
 }
 
+/// Decrypted presentation fields for one stored row. `Debug` never prints the
+/// text or the reply target id.
+struct ContentFields {
+    kind: MessageKind,
+    text: Option<String>,
+    attachments: Option<Vec<MessageAttachment>>,
+    reply_to: Option<String>,
+}
+
+impl std::fmt::Debug for ContentFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContentFields")
+            .field("kind", &self.kind)
+            .field("text", &self.text.as_ref().map(|_| "<redacted>"))
+            .field("attachments", &self.attachments.as_ref().map(Vec::len))
+            .field("reply_to", &self.reply_to.as_ref().map(|_| "<id>"))
+            .finish()
+    }
+}
+
+fn outer_kind(row: &StoredMessage) -> MessageKind {
+    if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
+        MessageKind::Media
+    } else {
+        MessageKind::Text
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendAccepted {
@@ -372,6 +400,17 @@ impl MessagingService {
                 sent_at: Some(row.sent_at),
             });
         }
+        // Reply target validation runs after idempotency dedupe and before
+        // expiry/profile capture or inner construction. A stored failed row
+        // was already resent above and is never re-validated.
+        let reply_to = match request.reply_to.as_deref() {
+            Some(raw) => Some(self.validate_reply_target(
+                raw,
+                &peer,
+                self.clock.now_ms(),
+            )?),
+            None => None,
+        };
         // New-message only: snapshot the setting after (peer, clientId) dedupe
         // and before building the inner payload; retries reuse the stored row.
         let expiry_secs = self
@@ -389,10 +428,11 @@ impl MessagingService {
                 }
                 (
                     keel_core::envelope::KIND_TEXT,
-                    Zeroizing::new(keel_core::envelope::text_inner_with_exp(
+                    Zeroizing::new(keel_core::envelope::text_inner_with_reply(
                         text,
                         profile.as_ref(),
                         expiry_secs,
+                        reply_to.as_ref(),
                     )),
                     Vec::new(),
                 )
@@ -415,12 +455,13 @@ impl MessagingService {
                 let caption = (!text.is_empty()).then_some(text);
                 (
                     keel_core::envelope::KIND_MEDIA,
-                    keel_core::envelope::media_inner_with_exp(
+                    keel_core::envelope::media_inner_with_reply(
                         kind_code,
                         caption,
                         &inner_atts,
                         profile.as_ref(),
                         expiry_secs,
+                        reply_to.as_ref(),
                     ),
                     media_ids,
                 )
@@ -525,10 +566,10 @@ impl MessagingService {
         } else {
             keel_core::envelope::KIND_TEXT
         };
-        let parsed = keel_core::envelope::parse_inner(&inner)
+        let parsed = keel_core::envelope::parse_inner_with_meta(&inner)
             .ok()
             .map(Zeroizing::new);
-        let media_ids = match parsed.as_deref() {
+        let media_ids = match parsed.as_deref().map(|parsed| &parsed.payload) {
             Some(keel_core::envelope::InnerPayload::Media(media)) => media
                 .attachments
                 .iter()
@@ -550,6 +591,52 @@ impl MessagingService {
                 Err(error)
             }
         }
+    }
+
+    /// Validates a reply target without touching network or auto-decrypt
+    /// settings. Every rejection is `INVALID_INPUT`; no id is logged.
+    fn validate_reply_target(
+        &self,
+        raw: &str,
+        request_peer: &str,
+        now: u64,
+    ) -> Result<[u8; keel_core::envelope::MESSAGE_ID_BYTES], CommandError> {
+        let target_id = rows::parse_message_id(raw).ok_or_else(invalid)?;
+        if rows::message_id_text(&target_id) != raw {
+            return Err(invalid());
+        }
+        let canonical = rows::message_id_text(&target_id);
+        let row = self.stored_by("id", &canonical)?.ok_or_else(invalid)?;
+        let (_, target_peer) = rows::peer_key(&row.peer).map_err(|_| invalid())?;
+        if target_peer != request_peer {
+            return Err(invalid());
+        }
+        if row.deleted_at.is_some()
+            || row.inbound_placeholder.is_some()
+            || row.expire_at.is_some_and(|expire_at| expire_at <= now)
+            || rows::parse_status(&row.status) == MessageStatus::Expired
+        {
+            return Err(invalid());
+        }
+        if row.kind != i64::from(keel_core::envelope::KIND_TEXT)
+            && row.kind != i64::from(keel_core::envelope::KIND_MEDIA)
+        {
+            return Err(invalid());
+        }
+        let parsed = self.open_row_inner_meta(&row).ok_or_else(invalid)?;
+        let consistent = match &parsed.payload {
+            keel_core::envelope::InnerPayload::Text(_) => {
+                row.kind == i64::from(keel_core::envelope::KIND_TEXT)
+            }
+            keel_core::envelope::InnerPayload::Media(_) => {
+                row.kind == i64::from(keel_core::envelope::KIND_MEDIA)
+            }
+            _ => false,
+        };
+        if !consistent {
+            return Err(invalid());
+        }
+        Ok(target_id)
     }
 
     /// Applies a delivery outcome to the row and its request relation; returns
@@ -709,13 +796,13 @@ impl MessagingService {
                 // sealed when delayed decrypt is active, and no content
                 // decryption happens for it here.
                 let sealed = !auto_decrypt && row.inbound_placeholder.is_none();
-                let (kind, text, attachments) = if sealed {
-                    let kind = if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
-                        MessageKind::Media
-                    } else {
-                        MessageKind::Text
-                    };
-                    (kind, None, None)
+                let content = if sealed {
+                    ContentFields {
+                        kind: outer_kind(row),
+                        text: None,
+                        attachments: None,
+                        reply_to: None,
+                    }
                 } else {
                     self.message_content(row)
                 };
@@ -739,18 +826,18 @@ impl MessagingService {
                         MessageDirection::Out
                     },
                     status,
-                    kind,
+                    kind: content.kind,
                     sent_at: row.sent_at,
                     server_seq: row.server_seq,
                     local_seq: Some(row.local_seq),
-                    text,
-                    attachments,
+                    text: content.text,
+                    attachments: content.attachments,
                     sealed: sealed.then_some(true),
                     undecodable: row.inbound_placeholder.is_some().then_some(true),
                     client_id: row.client_id.clone(),
                     failure_kind: message_failure_kind(row),
                     received_at,
-                    reply_to: None,
+                    reply_to: content.reply_to,
                 })
             })
             .collect::<Result<Vec<_>, CommandError>>()?;
@@ -822,13 +909,13 @@ impl MessagingService {
         if !self.vault.is_unlocked() {
             return Err(super::vault_locked_error());
         }
-        let (kind, text, attachments) = self.message_content(&row);
+        let content = self.message_content(&row);
         Ok(MessageRevealResponse {
             id: row.id,
-            kind,
-            text,
-            attachments,
-            reply_to: None,
+            kind: content.kind,
+            text: content.text,
+            attachments: content.attachments,
+            reply_to: content.reply_to,
         })
     }
 
@@ -882,65 +969,65 @@ impl MessagingService {
     /// *outer* envelope kind (1/2), so an inner type this client does not know
     /// (`t: 99`) is only visible here. Unknown rows keep their envelope and row
     /// but expose no content and never trigger a download.
-    fn message_content(
-        &self,
-        row: &StoredMessage,
-    ) -> (MessageKind, Option<String>, Option<Vec<MessageAttachment>>) {
-        if row.inbound_placeholder.is_some() {
-            // Placeholder rows are never decrypted and never expose content.
-            let kind = if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
-                MessageKind::Media
-            } else {
-                MessageKind::Text
-            };
-            return (kind, None, None);
-        }
-        let inner = self.open_row_inner(row);
-        let kind = match inner.as_deref() {
-            Some(keel_core::envelope::InnerPayload::Text(_)) => MessageKind::Text,
-            Some(keel_core::envelope::InnerPayload::Media(_)) => MessageKind::Media,
-            Some(keel_core::envelope::InnerPayload::Unsupported(inner_kind)) => {
-                MessageKind::Unknown {
-                    inner_kind: *inner_kind,
-                }
-            }
-            // An undecryptable row falls back to its stored outer kind.
-            _ => {
-                if row.kind == i64::from(keel_core::envelope::KIND_MEDIA) {
-                    MessageKind::Media
-                } else {
-                    MessageKind::Text
-                }
-            }
+    fn message_content(&self, row: &StoredMessage) -> ContentFields {
+        let empty = |kind| ContentFields {
+            kind,
+            text: None,
+            attachments: None,
+            reply_to: None,
         };
-        match inner.as_deref() {
-            Some(keel_core::envelope::InnerPayload::Text(text)) => (kind, Some(text.clone()), None),
-            Some(keel_core::envelope::InnerPayload::Media(media)) => (
-                kind,
-                media.caption.clone(),
-                Some(attachments_from_media(media)),
-            ),
-            _ => (kind, None, None),
+        if row.inbound_placeholder.is_some() {
+            // Placeholder rows are never decrypted and retain only their
+            // outer text/media kind.
+            return empty(outer_kind(row));
+        }
+        let Some(parsed) = self.open_row_inner_meta(row) else {
+            // An undecryptable row falls back to its stored outer kind.
+            return empty(outer_kind(row));
+        };
+        let reply_to = parsed
+            .reply_to
+            .as_ref()
+            .map(rows::message_id_text);
+        match &parsed.payload {
+            keel_core::envelope::InnerPayload::Text(text) => ContentFields {
+                kind: MessageKind::Text,
+                text: Some(text.clone()),
+                attachments: None,
+                reply_to,
+            },
+            keel_core::envelope::InnerPayload::Media(media) => ContentFields {
+                kind: MessageKind::Media,
+                text: media.caption.clone(),
+                attachments: Some(attachments_from_media(media)),
+                reply_to,
+            },
+            keel_core::envelope::InnerPayload::Unsupported(inner_kind) => {
+                empty(MessageKind::Unknown {
+                    inner_kind: *inner_kind,
+                })
+            }
+            _ => empty(outer_kind(row)),
         }
     }
 
-    fn open_row_inner(
+    fn open_row_inner_meta(
         &self,
         row: &StoredMessage,
-    ) -> Option<Zeroizing<keel_core::envelope::InnerPayload>> {
+    ) -> Option<Zeroizing<keel_core::envelope::ParsedInner>> {
         if row.direction == rows::DIRECTION_OUT {
             let lsk = self.vault.lsk_copy().ok()?;
             let nonce: [u8; keel_core::lsk::NONCE_BYTES] =
                 row.nonce.as_ref()?.as_slice().try_into().ok()?;
             let inner = keel_core::lsk::open(&lsk, &nonce, row.local_blob.as_ref()?).ok()?;
-            return keel_core::envelope::parse_inner(&inner)
+            return keel_core::envelope::parse_inner_with_meta(&inner)
                 .ok()
                 .map(Zeroizing::new);
         }
         let bytes = row.envelope.as_ref()?;
         let (key, canonical) = rows::peer_key(&row.peer).ok()?;
         let opened = self.vault.open_envelope(&canonical, &key, bytes).ok()?;
-        keel_core::envelope::parse_inner(&opened.inner)
+        keel_core::envelope::parse_inner_with_meta(&opened.inner)
             .ok()
             .map(Zeroizing::new)
     }
@@ -1822,5 +1909,48 @@ impl MessagingService {
                 }
             })
             .map_err(CommandError::from)
+    }
+}
+
+#[cfg(test)]
+mod content_fields_debug_tests {
+    use super::*;
+
+    #[test]
+    fn content_fields_debug_redacts_text_attachments_and_reply_id() {
+        let reply_id = "q6urq6urq6urq6urq6urqw";
+        let fields = ContentFields {
+            kind: MessageKind::Media,
+            text: Some("secret caption".into()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-secret".into(),
+                kind: MediaKind::Image,
+                mime: "image/secret-mime".into(),
+                plaintext_size: 99,
+                media_id: "media-secret".into(),
+                preview_media_id: Some("preview-secret".into()),
+                filename: Some("secret-file.jpg".into()),
+                duration_ms: None,
+                width: None,
+                height: None,
+            }]),
+            reply_to: Some(reply_id.into()),
+        };
+        let debug = format!("{fields:?}");
+        for forbidden in [
+            "secret caption",
+            "att-secret",
+            "image/secret-mime",
+            "media-secret",
+            "preview-secret",
+            "secret-file.jpg",
+            reply_id,
+        ] {
+            assert!(!debug.contains(forbidden), "leaked {forbidden}: {debug}");
+        }
+        assert!(debug.contains("kind: Media"), "{debug}");
+        assert!(debug.contains("text: Some(\"<redacted>\")"), "{debug}");
+        assert!(debug.contains("attachments: Some(1)"), "{debug}");
+        assert!(debug.contains("reply_to: Some(\"<id>\")"), "{debug}");
     }
 }

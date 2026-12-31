@@ -524,12 +524,26 @@ impl fmt::Debug for ProfileFields {
 /// profile and disappearing-message expiry it carried. The payload is
 /// unchanged from [`parse_inner`]; `profile` and `exp` are only populated for
 /// text/media frames.
-#[derive(Clone, PartialEq, Eq, Debug, Zeroize)]
+#[derive(Clone, PartialEq, Eq, Zeroize)]
 pub struct ParsedInner {
     pub payload: InnerPayload,
     pub profile: Option<ProfileFields>,
     /// Inner `exp` in relative seconds after inbound bounds are applied.
     pub exp: Option<u64>,
+    /// Inner `r` target id when it is a single 16-byte byte string on a
+    /// text/media frame; malformed or duplicate values are dropped.
+    pub reply_to: Option<[u8; MESSAGE_ID_BYTES]>,
+}
+
+impl fmt::Debug for ParsedInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParsedInner")
+            .field("payload", &self.payload)
+            .field("profile", &self.profile)
+            .field("exp", &self.exp)
+            .field("reply_to", &self.reply_to.as_ref().map(|_| "<id>"))
+            .finish()
+    }
 }
 
 /// Canonical inner payload for a text message: `{b:"...", t:1}`.
@@ -551,13 +565,34 @@ pub fn text_inner_with_exp(
     profile: Option<&ProfileFields>,
     exp_secs: Option<u64>,
 ) -> Vec<u8> {
+    text_inner_with_reply(text, profile, exp_secs, None)
+}
+
+/// Text inner carrying the sender profile, optional expiry and optional reply
+/// target (`r`, a raw 16-byte message id).
+pub fn text_inner_with_reply(
+    text: &str,
+    profile: Option<&ProfileFields>,
+    exp_secs: Option<u64>,
+    reply_to: Option<&[u8; MESSAGE_ID_BYTES]>,
+) -> Vec<u8> {
+    cbor::canonical_map(text_pairs(text, profile, exp_secs, reply_to))
+}
+
+fn text_pairs(
+    text: &str,
+    profile: Option<&ProfileFields>,
+    exp_secs: Option<u64>,
+    reply_to: Option<&[u8; MESSAGE_ID_BYTES]>,
+) -> Vec<(&'static str, Value)> {
     let mut pairs = vec![
         ("b", Value::Text(text.to_owned())),
         ("t", Value::from(INNER_TEXT)),
     ];
     push_profile(&mut pairs, profile);
+    push_reply(&mut pairs, INNER_TEXT, reply_to);
     push_exp(&mut pairs, INNER_TEXT, exp_secs);
-    cbor::canonical_map(pairs)
+    pairs
 }
 
 /// Appends the present profile fields (`n`, `a`) to a canonical map. The key
@@ -571,6 +606,20 @@ fn push_profile(pairs: &mut Vec<(&'static str, Value)>, profile: Option<&Profile
     }
     if let Some(avatar_id) = profile.avatar_id {
         pairs.push(("a", Value::from(u64::from(avatar_id))));
+    }
+}
+
+/// Appends the optional reply target (`r`) for text/media payloads only.
+fn push_reply(
+    pairs: &mut Vec<(&'static str, Value)>,
+    kind: u64,
+    reply_to: Option<&[u8; MESSAGE_ID_BYTES]>,
+) {
+    if !matches!(kind, INNER_TEXT | INNER_IMAGE | INNER_VOICE) {
+        return;
+    }
+    if let Some(id) = reply_to {
+        pairs.push(("r", Value::Bytes(id.to_vec())));
     }
 }
 
@@ -626,11 +675,40 @@ pub fn media_inner_with_exp(
     profile: Option<&ProfileFields>,
     exp_secs: Option<u64>,
 ) -> Zeroizing<Vec<u8>> {
+    media_inner_with_reply(kind, caption, attachments, profile, exp_secs, None)
+}
+
+/// Media inner carrying the sender profile, optional expiry and optional reply
+/// target. Content keys are held in a zeroized temporary map as before.
+pub fn media_inner_with_reply(
+    kind: u64,
+    caption: Option<&str>,
+    attachments: &[InnerAttachment],
+    profile: Option<&ProfileFields>,
+    exp_secs: Option<u64>,
+    reply_to: Option<&[u8; MESSAGE_ID_BYTES]>,
+) -> Zeroizing<Vec<u8>> {
+    let pairs = media_pairs(kind, caption, attachments, profile, exp_secs, reply_to);
+    let mut map = cbor::canonical_value_map(pairs);
+    let bytes = cbor::encode(&map);
+    cbor::zeroize_value(&mut map);
+    Zeroizing::new(bytes)
+}
+
+fn media_pairs(
+    kind: u64,
+    caption: Option<&str>,
+    attachments: &[InnerAttachment],
+    profile: Option<&ProfileFields>,
+    exp_secs: Option<u64>,
+    reply_to: Option<&[u8; MESSAGE_ID_BYTES]>,
+) -> Vec<(&'static str, Value)> {
     let mut pairs = vec![("t", Value::from(kind))];
     if let Some(caption) = caption.filter(|caption| !caption.is_empty()) {
         pairs.push(("b", Value::Text(caption.to_owned())));
     }
     push_profile(&mut pairs, profile);
+    push_reply(&mut pairs, kind, reply_to);
     push_exp(&mut pairs, kind, exp_secs);
     let atts = attachments
         .iter()
@@ -670,10 +748,7 @@ pub fn media_inner_with_exp(
         })
         .collect();
     pairs.push(("atts", Value::Array(atts)));
-    let mut map = cbor::canonical_value_map(pairs);
-    let bytes = cbor::encode(&map);
-    cbor::zeroize_value(&mut map);
-    Zeroizing::new(bytes)
+    pairs
 }
 
 /// Parses an inner payload; unknown fields and unknown types are tolerated.
@@ -712,11 +787,36 @@ pub fn parse_inner_with_meta(bytes: &[u8]) -> Result<ParsedInner, EnvelopeError>
     let payload = parse_payload(entries, kind)?;
     let profile = profile_fields(entries, kind);
     let exp = inner_exp_fields(entries, kind);
+    let reply_to = inner_reply_to(entries, kind);
     Ok(ParsedInner {
         payload,
         profile,
         exp,
+        reply_to,
     })
+}
+
+/// Extracts the optional `r` reply target. Only text/media frames carry it;
+/// duplicate `r` entries, non-byte values and lengths other than 16 are all
+/// ignored without rejecting the frame.
+fn inner_reply_to(
+    entries: &[(Value, Value)],
+    kind: u64,
+) -> Option<[u8; MESSAGE_ID_BYTES]> {
+    if !matches!(kind, INNER_TEXT | INNER_IMAGE | INNER_VOICE) {
+        return None;
+    }
+    let mut matches = entries
+        .iter()
+        .filter(|(key, _)| matches!(key, Value::Text(text) if text == "r"));
+    let (_, value) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let Value::Bytes(bytes) = value else {
+        return None;
+    };
+    bytes.as_slice().try_into().ok()
 }
 
 /// Extracts `exp` from a decoded inner map. Only text/media frames carry it;
@@ -2036,6 +2136,218 @@ mod tests {
     }
 
     #[test]
+    fn reply_inner_fields_round_trip_and_unreferenced_bytes_are_unchanged() {
+        let profile = sample_profile();
+        let reply_id = [0x5Au8; MESSAGE_ID_BYTES];
+        let attachment = sample_attachment();
+
+        // Text: explicit reference round-trips; absent reference stays
+        // byte-identical to the pre-reply encoder.
+        assert_eq!(
+            text_inner_with_reply("hello", Some(&profile), Some(86_400), None),
+            text_inner_with_exp("hello", Some(&profile), Some(86_400))
+        );
+        assert_eq!(text_inner_with_reply("hello", None, None, None), text_inner("hello"));
+        let text = text_inner_with_reply("hello", Some(&profile), Some(86_400), Some(&reply_id));
+        let parsed = parse_inner_with_meta(&text).expect("text reply");
+        assert_eq!(parsed.payload, InnerPayload::Text("hello".into()));
+        assert_eq!(parsed.profile, Some(profile.clone()));
+        assert_eq!(parsed.exp, Some(86_400));
+        assert_eq!(parsed.reply_to, Some(reply_id));
+        assert_eq!(
+            parse_inner(&text).expect("payload"),
+            InnerPayload::Text("hello".into())
+        );
+
+        // Media: explicit reference round-trips; absent reference stays
+        // byte-identical; the returned buffer is `Zeroizing`.
+        assert_eq!(
+            *media_inner_with_reply(
+                INNER_IMAGE,
+                Some("cap"),
+                std::slice::from_ref(&attachment),
+                Some(&profile),
+                Some(604_800),
+                None,
+            ),
+            *media_inner_with_exp(
+                INNER_IMAGE,
+                Some("cap"),
+                std::slice::from_ref(&attachment),
+                Some(&profile),
+                Some(604_800),
+            )
+        );
+        let bare_media = media_inner(INNER_IMAGE, Some("cap"), std::slice::from_ref(&attachment));
+        assert_eq!(
+            *media_inner_with_reply(
+                INNER_IMAGE,
+                Some("cap"),
+                std::slice::from_ref(&attachment),
+                None,
+                None,
+                None,
+            ),
+            *bare_media
+        );
+        let media: Zeroizing<Vec<u8>> = media_inner_with_reply(
+            INNER_IMAGE,
+            Some("cap"),
+            std::slice::from_ref(&attachment),
+            Some(&profile),
+            Some(604_800),
+            Some(&reply_id),
+        );
+        let parsed = parse_inner_with_meta(&media).expect("media reply");
+        assert!(matches!(parsed.payload, InnerPayload::Media(_)));
+        assert_eq!(parsed.profile, Some(profile));
+        assert_eq!(parsed.exp, Some(604_800));
+        assert_eq!(parsed.reply_to, Some(reply_id));
+
+        // Canonical key order includes `r` among the single-character keys.
+        let decoded = cbor::decode(&media).expect("decode media");
+        let Value::Map(entries) = decoded else {
+            panic!("media inner is a map");
+        };
+        let keys: Vec<_> = entries
+            .iter()
+            .map(|(key, _)| match key {
+                Value::Text(text) => text.as_str(),
+                _ => panic!("text key"),
+            })
+            .collect();
+        assert_eq!(keys, ["a", "b", "n", "r", "t", "exp", "atts"]);
+    }
+
+    #[test]
+    fn malformed_or_duplicate_reply_fields_are_ignored() {
+        let valid = [0x7Au8; MESSAGE_ID_BYTES];
+        let other = [0x7Bu8; MESSAGE_ID_BYTES];
+        let with_reply = |reply: Value| {
+            cbor::canonical_map(vec![
+                ("b", Value::Text("hi".into())),
+                ("t", Value::from(INNER_TEXT)),
+                ("r", reply),
+            ])
+        };
+
+        // One malformed `r` never rejects the frame; body/profile/exp remain.
+        let parsed = parse_inner_with_meta(&with_reply(Value::Bytes(valid.to_vec())))
+            .expect("valid reply");
+        assert_eq!(parsed.reply_to, Some(valid));
+        for bad in [
+            Value::Bytes(Vec::new()),
+            Value::Bytes(vec![1; MESSAGE_ID_BYTES - 1]),
+            Value::Bytes(vec![1; MESSAGE_ID_BYTES + 1]),
+            Value::Text("hi".into()),
+            Value::Integer(1.into()),
+            Value::Null,
+        ] {
+            let parsed = parse_inner_with_meta(&with_reply(bad.clone()))
+                .expect("malformed r must not reject the frame");
+            assert_eq!(parsed.reply_to, None, "bad r={bad:?}");
+            assert_eq!(parsed.payload, InnerPayload::Text("hi".into()));
+        }
+        let with_meta = cbor::canonical_map(vec![
+            ("b", Value::Text("hi".into())),
+            ("t", Value::from(INNER_TEXT)),
+            ("n", Value::Text("Bob".into())),
+            ("a", Value::from(3u64)),
+            ("exp", Value::from(86_400u64)),
+            ("r", Value::Bytes(vec![1; MESSAGE_ID_BYTES - 1])),
+        ]);
+        let parsed = parse_inner_with_meta(&with_meta).expect("malformed r meta");
+        assert_eq!(parsed.reply_to, None);
+        assert_eq!(
+            parsed.profile,
+            Some(ProfileFields {
+                nickname: Some("Bob".into()),
+                avatar_id: Some(3),
+            })
+        );
+        assert_eq!(parsed.exp, Some(86_400));
+
+        // Duplicate `r` entries always yield None, even when the first is valid
+        // or the other is malformed.
+        let duplicate = cbor::canonical_map(vec![
+            ("b", Value::Text("hi".into())),
+            ("t", Value::from(INNER_TEXT)),
+            ("r", Value::Bytes(valid.to_vec())),
+            ("r", Value::Bytes(other.to_vec())),
+        ]);
+        assert_eq!(
+            parse_inner_with_meta(&duplicate).expect("dup").reply_to,
+            None
+        );
+        let duplicate_second_bad = cbor::canonical_map(vec![
+            ("b", Value::Text("hi".into())),
+            ("t", Value::from(INNER_TEXT)),
+            ("r", Value::Bytes(valid.to_vec())),
+            ("r", Value::Text("bad".into())),
+        ]);
+        assert_eq!(
+            parse_inner_with_meta(&duplicate_second_bad)
+                .expect("dup bad")
+                .reply_to,
+            None
+        );
+        let duplicate_first_bad = cbor::canonical_map(vec![
+            ("b", Value::Text("hi".into())),
+            ("t", Value::from(INNER_TEXT)),
+            ("r", Value::Bytes(vec![1])),
+            ("r", Value::Bytes(valid.to_vec())),
+        ]);
+        assert_eq!(
+            parse_inner_with_meta(&duplicate_first_bad)
+                .expect("bad then valid")
+                .reply_to,
+            None
+        );
+
+        // Ack and unknown inner kinds ignore `r` entirely.
+        let ack = cbor::canonical_map(vec![
+            ("t", Value::from(INNER_CONTROL)),
+            ("ack", Value::Array(vec![Value::Bytes(valid.to_vec())])),
+            ("r", Value::Bytes(valid.to_vec())),
+        ]);
+        let parsed = parse_inner_with_meta(&ack).expect("ack");
+        assert!(matches!(parsed.payload, InnerPayload::Ack(_)));
+        assert_eq!(parsed.reply_to, None);
+        let unknown = cbor::canonical_map(vec![
+            ("t", Value::from(99u64)),
+            ("r", Value::Bytes(valid.to_vec())),
+        ]);
+        let parsed = parse_inner_with_meta(&unknown).expect("unknown");
+        assert_eq!(parsed.payload, InnerPayload::Unsupported(99));
+        assert_eq!(parsed.reply_to, None);
+    }
+
+    #[test]
+    fn parsed_inner_debug_redacts_reply_id_and_zeroize_clears_it() {
+        use zeroize::Zeroize as _;
+
+        let reply_id = [0xABu8; MESSAGE_ID_BYTES];
+        let mut parsed = ParsedInner {
+            payload: InnerPayload::Text("secret body".into()),
+            profile: Some(sample_profile()),
+            exp: Some(86_400),
+            reply_to: Some(reply_id),
+        };
+        let debug = format!("{parsed:?}");
+        assert!(!debug.contains("secret body"), "{debug}");
+        assert!(!debug.contains("Alice"), "{debug}");
+        assert!(!debug.contains("171, 171"), "{debug}");
+        assert!(
+            !debug.contains("q6urq6urq6urq6urq6urqw"),
+            "base64url reply id leaked: {debug}"
+        );
+        assert!(debug.contains("reply_to: Some(\"<id>\")"), "{debug}");
+        parsed.zeroize();
+        assert_eq!(parsed.reply_to, None);
+        assert!(parsed.payload == InnerPayload::Text(String::new()));
+    }
+
+    #[test]
     fn inbound_exp_is_bounded_and_malformed_values_are_ignored() {
         let with = |kind: u64, value: Option<Value>| {
             let mut pairs = vec![("t", Value::from(kind)), ("b", Value::Text("hi".into()))];
@@ -2153,6 +2465,7 @@ mod tests {
             payload: InnerPayload::Text("body".into()),
             profile: Some(profile),
             exp: None,
+            reply_to: None,
         };
         let debug = format!("{parsed:?}");
         assert!(!debug.contains("Alice"));

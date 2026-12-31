@@ -17864,3 +17864,1706 @@ async fn stored_message_debug_redacts_id_peer_and_client_id_and_prints_received_
     );
     assert!(debug.contains("received_at: Some(100)"), "debug: {debug}");
 }
+
+// ---------------------------------------------------------------------------
+// Long-press reply: inner `r`, send target validation, retry/list/reveal.
+// ---------------------------------------------------------------------------
+
+fn send_request_with_reply(
+    peer_address: &str,
+    client_id: &str,
+    text: &str,
+    reply_to: Option<&str>,
+) -> MessageSendRequest {
+    let mut request = send_request(peer_address, client_id, text);
+    request.reply_to = reply_to.map(str::to_owned);
+    request
+}
+
+async fn assert_reply_rejected(
+    harness: &Harness,
+    peer_address: &str,
+    client_id: &str,
+    reply_to: Option<&str>,
+    label: &str,
+) {
+    let error = harness
+        .service
+        .message_send(send_request_with_reply(
+            peer_address,
+            client_id,
+            "reply body",
+            reply_to,
+        ))
+        .await
+        .expect_err(&format!("{label} must be rejected"));
+    assert_eq!(error.code, ErrorCode::InvalidInput, "{label}: {error:?}");
+    let created: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COUNT(*) FROM messages WHERE client_id = ?1",
+                [client_id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count outbound");
+    assert_eq!(created, 0, "{label} must not insert a row");
+}
+
+fn outbound_id_for_client(harness: &Harness, peer_address: &str, client_id: &str) -> String {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT message_id FROM client_id_map WHERE peer = ?1 AND client_id = ?2",
+                rusqlite::params![peer_address, client_id],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .expect("outbound id for client")
+}
+
+fn set_message_field(harness: &Harness, id: &str, assignment: &str, value: &str) {
+    let sql = format!("UPDATE messages SET {assignment} = ?2 WHERE id = ?1");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(&sql, rusqlite::params![id, value])?;
+            Ok(())
+        })
+        .expect("update message field");
+}
+
+fn set_message_status(harness: &Harness, id: &str, status: &str) {
+    set_message_field(harness, id, "status", status);
+}
+
+fn set_message_expire_at(harness: &Harness, id: &str, expire_at: Option<i64>) {
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET expire_at = ?2 WHERE id = ?1",
+                rusqlite::params![id, expire_at],
+            )?;
+            Ok(())
+        })
+        .expect("set expire_at");
+}
+
+fn inbound_text_with_reply(
+    harness: &Harness,
+    peer_key: &KeyPair,
+    address: &str,
+    id: [u8; 16],
+    text: &str,
+    reply_to: Option<&[u8; 16]>,
+    server_seq: u64,
+) -> bool {
+    let inner = envelope::text_inner_with_reply(text, None, None, reply_to);
+    let bytes = seal_with_inner(harness, peer_key, address, id, envelope::KIND_TEXT, &inner);
+    harness
+        .service
+        .apply_inbound(&bytes, server_seq)
+        .expect("apply inbound reply text")
+        .is_some()
+}
+
+fn inbound_media_with_reply(
+    harness: &Harness,
+    media_id: &str,
+    tag: u8,
+    reply_to: [u8; 16],
+) -> Vec<u8> {
+    let (peer_key, peer_address) = peer();
+    let key = [0x45u8; 32];
+    let sealed = keel_core::media_stream::encrypt(&key, &[8u8; 5], |_, _| {}).expect("encrypt");
+    let attachment = envelope::InnerAttachment {
+        attachment_id: format!("att-{tag:02x}"),
+        variant: 0,
+        media_id: media_id.into(),
+        content_key: key,
+        header: sealed.header.to_vec(),
+        ciphertext_size: sealed.ciphertext.len() as u64,
+        plaintext_sha256: Some(sealed.plaintext_sha256),
+        mime: "image/jpeg".into(),
+        width: None,
+        height: None,
+        duration_ms: None,
+        filename: None,
+        chunk_bytes: sealed.chunk_bytes,
+        chunks: sealed.chunks,
+    };
+    let inner = envelope::media_inner_with_reply(
+        envelope::INNER_IMAGE,
+        Some("reply media"),
+        std::slice::from_ref(&attachment),
+        None,
+        None,
+        Some(&reply_to),
+    );
+    seal_with_inner(
+        harness,
+        &peer_key,
+        &peer_address,
+        [tag; 16],
+        envelope::KIND_MEDIA,
+        &inner,
+    )
+}
+
+#[tokio::test]
+async fn reply_send_accepts_peer_self_media_and_status_targets_and_preserves_r() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock("reply-send-valid", true, clock.clone());
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    // Peer inbound text target.
+    let peer_target = [0xD1u8; 16];
+    let peer_target_text = http::base64url_encode(&peer_target);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        peer_target,
+        "target text",
+        None,
+        20,
+    ));
+    harness.mock.push_fn(accepted(21));
+    let reply = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "reply-peer",
+            "reply to peer",
+            Some(&peer_target_text),
+        ))
+        .await
+        .expect("reply to peer");
+    assert_eq!(reply.status, MessageStatus::Sent);
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("reply request");
+    let parsed = open_text_inner(&harness, &request);
+    assert_eq!(parsed.payload, envelope::InnerPayload::Text("reply to peer".into()));
+    assert_eq!(parsed.reply_to, Some(peer_target));
+
+    // Self target: send a normal message, then reply to our own message.
+    harness.mock.push_fn(accepted(22));
+    let own_target = harness
+        .service
+        .message_send(send_request(&peer_address, "own-target", "mine"))
+        .await
+        .expect("own target")
+        .id;
+    let own_target_bytes: [u8; 16] = rows::parse_message_id(&own_target).expect("own id");
+    harness.mock.push_fn(accepted(23));
+    harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "reply-self",
+            "reply to self",
+            Some(&own_target),
+        ))
+        .await
+        .expect("reply to self");
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("self reply request");
+    let parsed = open_text_inner(&harness, &request);
+    assert_eq!(parsed.reply_to, Some(own_target_bytes));
+
+    // Valid target statuses sending/sent/delivered/failed, future expiry, null
+    // expiry and sealed target all remain replyable.
+    harness.mock.push_fn(accepted(24));
+    let status_target = harness
+        .service
+        .message_send(send_request(&peer_address, "status-target", "status"))
+        .await
+        .expect("status target")
+        .id;
+    for (index, status) in ["sending", "sent", "delivered", "failed"].iter().enumerate() {
+        set_message_status(&harness, &status_target, status);
+        harness.mock.push_fn(accepted(30 + index as u64));
+        harness
+            .service
+            .message_send(send_request_with_reply(
+                &peer_address,
+                &format!("reply-status-{status}"),
+                "status reply",
+                Some(&status_target),
+            ))
+            .await
+            .unwrap_or_else(|error| panic!("status {status} must be allowed: {error:?}"));
+    }
+    set_message_expire_at(&harness, &status_target, Some(1_700_000_000_000 + 10_000));
+    harness.mock.push_fn(accepted(40));
+    harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "reply-future-expiry",
+            "future expiry",
+            Some(&status_target),
+        ))
+        .await
+        .expect("future expiry target");
+    set_message_expire_at(&harness, &status_target, None);
+    harness.mock.push_fn(accepted(41));
+    harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "reply-null-expiry",
+            "null expiry",
+            Some(&status_target),
+        ))
+        .await
+        .expect("null expiry target");
+    set_auto_decrypt_messages(&harness, false);
+    harness.mock.push_fn(accepted(42));
+    harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "reply-sealed-target",
+            "sealed target reply",
+            Some(&status_target),
+        ))
+        .await
+        .expect("sealed target");
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("sealed target reply request");
+    let parsed = open_text_inner(&harness, &request);
+    assert_eq!(
+        parsed.reply_to.as_ref().map(rows::message_id_text),
+        Some(status_target.clone())
+    );
+    set_auto_decrypt_messages(&harness, true);
+
+    // Inbound media target.
+    let media_bytes = inbound_media_object_for(&harness, "media-target", 0xD4);
+    harness
+        .service
+        .apply_inbound(&media_bytes.0, 50)
+        .expect("media target inbound");
+    let media_target = http::base64url_encode(&[0xD4u8; 16]);
+    harness.mock.push_fn(accepted(51));
+    harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "reply-media-target",
+            "reply to media",
+            Some(&media_target),
+        ))
+        .await
+        .expect("media target reply");
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("media target reply request");
+    let parsed = open_text_inner(&harness, &request);
+    assert_eq!(
+        parsed.reply_to.as_ref().map(rows::message_id_text),
+        Some(media_target)
+    );
+}
+
+#[tokio::test]
+async fn media_send_with_reply_carries_r_in_the_media_inner() {
+    let harness = harness("reply-send-media", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let target = [0xD5u8; 16];
+    let target_text = http::base64url_encode(&target);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target,
+        "media reply target",
+        None,
+        20,
+    ));
+
+    harness.mock.push_fn(upload_accepted);
+    harness
+        .service
+        .media_upload(media_upload_request(&peer_address))
+        .await
+        .expect("upload");
+    harness.mock.push_fn(accepted(21));
+    harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address.clone(),
+            client_id: "client-media-reply".into(),
+            kind: MessageKind::Media,
+            text: Some("caption".into()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-1".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-1".into(),
+                preview_media_id: None,
+                filename: None,
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+            reply_to: Some(target_text.clone()),
+        })
+        .await
+        .expect("send media reply");
+
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("media reply request");
+    let wire = wire_envelope(&request);
+    assert_eq!(wire.header.kind, envelope::KIND_MEDIA);
+    let sender_public = harness.vault.comm_public_key().expect("own key");
+    let (_, inner) = envelope::open(&peer_key, &sender_public, &wire).expect("open");
+    let parsed = envelope::parse_inner_with_meta(&inner).expect("inner");
+    assert!(matches!(parsed.payload, envelope::InnerPayload::Media(_)));
+    assert_eq!(
+        parsed.reply_to.as_ref().map(rows::message_id_text),
+        Some(target_text)
+    );
+}
+
+#[tokio::test]
+async fn reply_send_rejects_bad_ids_and_ineligible_targets_without_network_or_rows() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock("reply-send-invalid", true, clock.clone());
+    let (peer_key, peer_address) = peer();
+
+    let ensure_inbound_target = |id: [u8; 16]| -> String {
+        let text = http::base64url_encode(&id);
+        assert!(inbound_text_with_reply(
+            &harness,
+            &peer_key,
+            &peer_address,
+            id,
+            "target",
+            None,
+            100 + u64::from(id[0]),
+        ));
+        text
+    };
+
+    let requests_before = harness.mock.requests().len();
+
+    // Malformed, padded, wrong length and non-canonical reply ids.
+    let canonical = ensure_inbound_target([0u8; 16]);
+    assert_eq!(canonical.len(), 22);
+    let mut noncanonical = canonical.clone();
+    noncanonical.replace_range(21..22, "B");
+    let padded_one = format!("{canonical}=");
+    let padded_two = format!("{canonical}==");
+    let fifteen = http::base64url_encode(&[1u8; 15]);
+    let seventeen = http::base64url_encode(&[1u8; 17]);
+    let illegal = format!("!{}", &canonical[1..]);
+    let missing = http::base64url_encode(&[0xEEu8; 16]);
+    for (label, raw) in [
+        ("empty", ""),
+        ("short", "short"),
+        ("padding-one", padded_one.as_str()),
+        ("padding-two", padded_two.as_str()),
+        ("length-15", fifteen.as_str()),
+        ("length-17", seventeen.as_str()),
+        ("illegal-char", illegal.as_str()),
+        ("noncanonical-tail", noncanonical.as_str()),
+        ("missing", missing.as_str()),
+    ] {
+        assert_reply_rejected(
+            &harness,
+            &peer_address,
+            &format!("bad-id-{label}"),
+            Some(raw),
+            label,
+        )
+        .await;
+    }
+
+    // Cross-peer target.
+    let (peer2_key, peer2_address) = peer_with([0x33u8; 16]);
+    let cross_id = [0xE2u8; 16];
+    let cross_text = http::base64url_encode(&cross_id);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer2_key,
+        &peer2_address,
+        cross_id,
+        "other peer target",
+        None,
+        100 + u64::from(cross_id[0]),
+    ));
+    assert_reply_rejected(&harness, &peer_address, "cross-peer", Some(&cross_text), "cross-peer")
+        .await;
+
+    // Deleted target.
+    let deleted_id = ensure_inbound_target([0xE3u8; 16]);
+    set_message_field(&harness, &deleted_id, "deleted_at", "1");
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "deleted",
+        Some(&deleted_id),
+        "deleted",
+    )
+    .await;
+
+    // Past and exact-now expiry, plus Expired status with no/future expiry.
+    let past_id = ensure_inbound_target([0xE4u8; 16]);
+    let now_ms = 1_700_000_000_000u64;
+    set_message_expire_at(&harness, &past_id, Some(now_ms as i64 - 1));
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "past-expiry",
+        Some(&past_id),
+        "past expiry",
+    )
+    .await;
+    let now_id = ensure_inbound_target([0xE5u8; 16]);
+    set_message_expire_at(&harness, &now_id, Some(now_ms as i64));
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "now-expiry",
+        Some(&now_id),
+        "expire_at == now",
+    )
+    .await;
+    let expired_null_id = ensure_inbound_target([0xE6u8; 16]);
+    set_message_status(&harness, &expired_null_id, "expired");
+    set_message_expire_at(&harness, &expired_null_id, None);
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "expired-null",
+        Some(&expired_null_id),
+        "expired null expiry",
+    )
+    .await;
+    let expired_future_id = ensure_inbound_target([0xE7u8; 16]);
+    set_message_status(&harness, &expired_future_id, "expired");
+    set_message_expire_at(
+        &harness,
+        &expired_future_id,
+        Some(now_ms as i64 + 10_000),
+    );
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "expired-future",
+        Some(&expired_future_id),
+        "expired future expiry",
+    )
+    .await;
+
+    // Placeholder row.
+    let poison_id = [0xE8u8; 16];
+    let poison_text = http::base64url_encode(&poison_id);
+    let poison = seal_poison_inbound(&harness, &peer_key, &peer_address, poison_id);
+    harness
+        .service
+        .apply_inbound(&poison, 100 + u64::from(poison_id[0]))
+        .expect("poison apply");
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "placeholder",
+        Some(&poison_text),
+        "placeholder",
+    )
+    .await;
+
+    // Non-placeholder row whose envelope cannot be opened.
+    let undecryptable_id = [0xE9u8; 16];
+    let undecryptable_text = http::base64url_encode(&undecryptable_id);
+    let poison = seal_poison_inbound(&harness, &peer_key, &peer_address, undecryptable_id);
+    harness
+        .service
+        .apply_inbound(&poison, 100 + u64::from(undecryptable_id[0]))
+        .expect("undecryptable apply");
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE messages SET inbound_placeholder = NULL WHERE id = ?1",
+                [undecryptable_text.as_str()],
+            )?;
+            Ok(())
+        })
+        .expect("clear placeholder");
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "undecryptable",
+        Some(&undecryptable_text),
+        "undecryptable target",
+    )
+    .await;
+
+    // Unsupported inner kind.
+    let unknown_id = [0xEAu8; 16];
+    let unknown_text = http::base64url_encode(&unknown_id);
+    let unknown = seal_unsupported_inbound(&harness, &peer_key, &peer_address, unknown_id);
+    harness
+        .service
+        .apply_inbound(&unknown, 100 + u64::from(unknown_id[0]))
+        .expect("unknown apply");
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "unknown-inner",
+        Some(&unknown_text),
+        "unknown inner",
+    )
+    .await;
+
+    // Outer row kind not text/media.
+    let wrong_outer_id = ensure_inbound_target([0xEBu8; 16]);
+    set_message_field(&harness, &wrong_outer_id, "kind", "3");
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "wrong-outer-kind",
+        Some(&wrong_outer_id),
+        "outer kind",
+    )
+    .await;
+
+    // Outer text + inner media mismatch (row kind mutated to text).
+    let media_bytes = inbound_media_object_for(&harness, "media-mismatch", 0xEC);
+    harness
+        .service
+        .apply_inbound(&media_bytes.0, 100 + 0xEC)
+        .expect("media mismatch apply");
+    let media_id = http::base64url_encode(&[0xECu8; 16]);
+    set_message_field(&harness, &media_id, "kind", "1");
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "text-outer-media-inner",
+        Some(&media_id),
+        "text/media mismatch",
+    )
+    .await;
+
+    // Outer media + inner text mismatch.
+    let mismatch_id = [0xEDu8; 16];
+    let mismatch_text = http::base64url_encode(&mismatch_id);
+    let mismatch = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        mismatch_id,
+        envelope::KIND_MEDIA,
+        &envelope::text_inner("text in media shell"),
+    );
+    harness
+        .service
+        .apply_inbound(&mismatch, 100 + u64::from(mismatch_id[0]))
+        .expect("outer media inner text apply");
+    assert_reply_rejected(
+        &harness,
+        &peer_address,
+        "media-outer-text-inner",
+        Some(&mismatch_text),
+        "media/text mismatch",
+    )
+    .await;
+
+    // Every rejection happened before any network request.
+    assert_eq!(harness.mock.requests().len(), requests_before);
+}
+
+#[tokio::test]
+async fn reply_send_offline_returns_network_before_target_validation() {
+    let harness = harness("reply-send-offline", false);
+    let (_, peer_address) = peer();
+    let error = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "offline-client",
+            "offline",
+            Some("not-a-valid-id"),
+        ))
+        .await
+        .expect_err("offline");
+    assert_eq!(error.code, ErrorCode::Network);
+    assert!(harness.mock.requests().is_empty());
+}
+
+#[tokio::test]
+async fn reply_send_is_idempotent_before_target_validation() {
+    let harness = harness("reply-send-idempotent", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let target = [0xF1u8; 16];
+    let target_text = http::base64url_encode(&target);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target,
+        "target",
+        None,
+        300,
+    ));
+    harness.mock.push_fn(accepted(301));
+    let first = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "repeat-client",
+            "original reply",
+            Some(&target_text),
+        ))
+        .await
+        .expect("first send");
+    let requests_after_first = harness.mock.requests().len();
+    let repeated = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "repeat-client",
+            "different body",
+            Some("not-a-target"),
+        ))
+        .await
+        .expect("idempotent repeat must not revalidate reply_to");
+    assert_eq!(repeated.id, first.id);
+    assert_eq!(repeated.status, first.status);
+    assert_eq!(harness.mock.requests().len(), requests_after_first);
+}
+
+#[tokio::test]
+async fn failed_reply_retry_preserves_stored_r_without_revalidating_target() {
+    let harness = harness("reply-send-retry", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+
+    // Repeated clientId: failed row is resent in place with its stored inner.
+    let target_a = [0xF2u8; 16];
+    let target_a_text = http::base64url_encode(&target_a);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target_a,
+        "target A",
+        None,
+        310,
+    ));
+    harness.mock.push_error(unanswered_timeout());
+    let failed = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "failed-repeat-client",
+            "reply A retry",
+            Some(&target_a_text),
+        ))
+        .await
+        .expect_err("network failure");
+    assert_eq!(failed.code, ErrorCode::Network);
+    let row_a = outbound_id_for_client(&harness, &peer_address, "failed-repeat-client");
+    set_message_field(&harness, &target_a_text, "deleted_at", "1");
+    harness.mock.push_fn(accepted(311));
+    let repeated = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "failed-repeat-client",
+            "new body ignored",
+            Some("not-a-target"),
+        ))
+        .await
+        .expect("failed repeat resend");
+    assert_eq!(repeated.id, row_a);
+    assert_eq!(repeated.status, MessageStatus::Sent);
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("resend request");
+    let parsed = open_text_inner(&harness, &request);
+    assert_eq!(parsed.payload, envelope::InnerPayload::Text("reply A retry".into()));
+    assert_eq!(parsed.reply_to, Some(target_a));
+
+    // Explicit message_retry uses the same stored inner and skips target checks.
+    let target_b = [0xF3u8; 16];
+    let target_b_text = http::base64url_encode(&target_b);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target_b,
+        "target B",
+        None,
+        312,
+    ));
+    harness.mock.push_error(unanswered_timeout());
+    let failed = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "failed-retry-client",
+            "reply B retry",
+            Some(&target_b_text),
+        ))
+        .await
+        .expect_err("network failure B");
+    assert_eq!(failed.code, ErrorCode::Network);
+    let row_b = outbound_id_for_client(&harness, &peer_address, "failed-retry-client");
+    set_message_field(&harness, &target_b_text, "deleted_at", "1");
+    harness.mock.push_fn(accepted(313));
+    let retried = harness
+        .service
+        .message_retry(MessageRetryRequest { id: row_b.clone() })
+        .await
+        .expect("message_retry");
+    assert_eq!(retried.id, row_b);
+    assert_eq!(retried.status, MessageStatus::Sent);
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("message_retry request");
+    let parsed = open_text_inner(&harness, &request);
+    assert_eq!(parsed.payload, envelope::InnerPayload::Text("reply B retry".into()));
+    assert_eq!(parsed.reply_to, Some(target_b));
+}
+
+#[tokio::test]
+async fn first_request_cap_counts_the_reply_field() {
+    let harness = harness("reply-first-request-cap", true);
+    let (peer_key, peer_address) = peer();
+    let target = [0xF4u8; 16];
+    let target_text = http::base64url_encode(&target);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target,
+        "cap target",
+        None,
+        320,
+    ));
+    let (text, _) = (3500usize..3900)
+        .find_map(|len| {
+            let text = "x".repeat(len);
+            let base = envelope::text_inner(&text).len();
+            let with_reply =
+                envelope::text_inner_with_reply(&text, None, None, Some(&target)).len();
+            (super::messages::first_request_fits(base)
+                && !super::messages::first_request_fits(with_reply))
+            .then_some((text, with_reply))
+        })
+        .expect("a text length where r crosses the 4 KiB first-request cap");
+    let error = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "cap-client",
+            &text,
+            Some(&target_text),
+        ))
+        .await
+        .expect_err("reply field must count toward the cap");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(
+        error
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("首条请求上限")),
+        "{error:?}"
+    );
+    assert!(harness.mock.requests().is_empty());
+    let created: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COUNT(*) FROM messages WHERE client_id = ?1",
+                ["cap-client"],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count cap");
+    assert_eq!(created, 0);
+}
+
+/// Raw CBOR `{b:"hi", r:h'11...'(15 bytes), t:1}`: a malformed reply field
+/// that must not reject the text body.
+fn malformed_reply_text_inner() -> Vec<u8> {
+    let mut bytes = vec![0xA3, 0x61, b'b', 0x62, b'h', b'i', 0x61, b'r', 0x4F];
+    bytes.extend_from_slice(&[0x11u8; 15]);
+    bytes.extend_from_slice(&[0x61, b't', 0x01]);
+    bytes
+}
+
+#[tokio::test]
+async fn message_list_and_reveal_expose_reply_to_with_sealed_and_placeholder_rules() {
+    let harness = harness("reply-list-reveal", false);
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let target = [0xC0u8; 16];
+    let target_text = http::base64url_encode(&target);
+    let reply_text = [0xC1u8; 16];
+    let reply_text_id = http::base64url_encode(&reply_text);
+    let plain_text = [0xC2u8; 16];
+    let plain_text_id = http::base64url_encode(&plain_text);
+    let malformed_id = [0xC3u8; 16];
+    let malformed_text_id = http::base64url_encode(&malformed_id);
+    let media_id = [0xC4u8; 16];
+    let media_text_id = http::base64url_encode(&media_id);
+    let unknown_id = [0xC5u8; 16];
+    let unknown_text_id = http::base64url_encode(&unknown_id);
+    let poison_id = [0xC6u8; 16];
+    let poison_text_id = http::base64url_encode(&poison_id);
+
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target,
+        "target text",
+        None,
+        400,
+    ));
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        reply_text,
+        "reply body",
+        Some(&target),
+        401,
+    ));
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        plain_text,
+        "plain body",
+        None,
+        402,
+    ));
+    let malformed = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        malformed_id,
+        envelope::KIND_TEXT,
+        &malformed_reply_text_inner(),
+    );
+    harness
+        .service
+        .apply_inbound(&malformed, 403)
+        .expect("malformed reply frame");
+    let media_reply = inbound_media_with_reply(&harness, "media-reply", 0xC4, target);
+    harness
+        .service
+        .apply_inbound(&media_reply, 404)
+        .expect("media reply frame");
+    let unknown = seal_unsupported_inbound(&harness, &peer_key, &peer_address, unknown_id);
+    harness
+        .service
+        .apply_inbound(&unknown, 405)
+        .expect("unknown frame");
+    let poison = seal_poison_inbound(&harness, &peer_key, &peer_address, poison_id);
+    harness
+        .service
+        .apply_inbound(&poison, 406)
+        .expect("placeholder frame");
+
+    // Auto-decrypt on: content and valid replyTo are exposed; malformed r,
+    // unknown inner and placeholder omit replyTo.
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 50,
+        })
+        .expect("list enabled");
+    let by_id: std::collections::HashMap<_, _> = listed
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message))
+        .collect();
+    let reply = by_id[reply_text_id.as_str()];
+    assert_eq!(reply.text.as_deref(), Some("reply body"));
+    assert_eq!(reply.reply_to.as_deref(), Some(target_text.as_str()));
+    assert_eq!(
+        serde_json::to_value(reply).expect("json")["replyTo"],
+        json!(target_text)
+    );
+    let plain = by_id[plain_text_id.as_str()];
+    assert_eq!(plain.text.as_deref(), Some("plain body"));
+    assert_eq!(plain.reply_to, None);
+    assert!(
+        serde_json::to_value(plain)
+            .expect("json")
+            .get("replyTo")
+            .is_none()
+    );
+    let target_message = by_id[target_text.as_str()];
+    assert_eq!(target_message.reply_to, None);
+    let malformed_message = by_id[malformed_text_id.as_str()];
+    assert_eq!(malformed_message.text.as_deref(), Some("hi"));
+    assert_eq!(malformed_message.reply_to, None);
+    let media = by_id[media_text_id.as_str()];
+    assert_eq!(media.kind, MessageKind::Media);
+    assert_eq!(media.text.as_deref(), Some("reply media"));
+    assert!(media.attachments.as_ref().is_some_and(|items| items.len() == 1));
+    assert_eq!(media.reply_to.as_deref(), Some(target_text.as_str()));
+    let unknown_message = by_id[unknown_text_id.as_str()];
+    assert_eq!(
+        unknown_message.kind,
+        MessageKind::Unknown { inner_kind: 99 }
+    );
+    assert_eq!(unknown_message.reply_to, None);
+    let placeholder = by_id[poison_text_id.as_str()];
+    assert_eq!(placeholder.undecodable, Some(true));
+    assert_eq!(placeholder.kind, MessageKind::Text);
+    assert_eq!(placeholder.text, None);
+    assert_eq!(placeholder.reply_to, None);
+
+    // Sealed list: no content and no replyTo; placeholder keeps its outer kind
+    // and stays a system row.
+    set_auto_decrypt_messages(&harness, false);
+    let sealed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 50,
+        })
+        .expect("list sealed");
+    let sealed_by_id: std::collections::HashMap<_, _> = sealed
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message))
+        .collect();
+    for (id, expected_kind) in [
+        (reply_text_id.as_str(), MessageKind::Text),
+        (media_text_id.as_str(), MessageKind::Media),
+        (target_text.as_str(), MessageKind::Text),
+    ] {
+        let message = sealed_by_id[id];
+        assert_eq!(message.sealed, Some(true), "{id}");
+        assert_eq!(message.kind, expected_kind, "{id}");
+        assert_eq!(message.text, None, "{id}");
+        assert_eq!(message.attachments, None, "{id}");
+        assert_eq!(message.reply_to, None, "{id}");
+        let json = serde_json::to_value(message).expect("sealed json");
+        for forbidden in ["replyTo", "text", "attachments"] {
+            assert!(json.get(forbidden).is_none(), "{id}: {forbidden} leaked");
+        }
+    }
+    let sealed_placeholder = sealed_by_id[poison_text_id.as_str()];
+    assert_eq!(sealed_placeholder.sealed, None);
+    assert_eq!(sealed_placeholder.undecodable, Some(true));
+    assert_eq!(sealed_placeholder.kind, MessageKind::Text);
+    assert_eq!(sealed_placeholder.reply_to, None);
+
+    // Reveal works while auto-decrypt is off and returns the valid replyTo on
+    // accepted text/media rows; malformed r and unknown rows stay omitted.
+    let revealed = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: reply_text_id.clone(),
+        })
+        .expect("reveal reply text");
+    assert_eq!(revealed.text.as_deref(), Some("reply body"));
+    assert_eq!(revealed.reply_to.as_deref(), Some(target_text.as_str()));
+    let revealed_media = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: media_text_id.clone(),
+        })
+        .expect("reveal reply media");
+    assert_eq!(revealed_media.kind, MessageKind::Media);
+    assert_eq!(revealed_media.reply_to.as_deref(), Some(target_text.as_str()));
+    assert!(
+        revealed_media
+            .attachments
+            .as_ref()
+            .is_some_and(|items| items.len() == 1)
+    );
+    let revealed_malformed = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: malformed_text_id,
+        })
+        .expect("reveal malformed r");
+    assert_eq!(revealed_malformed.text.as_deref(), Some("hi"));
+    assert_eq!(revealed_malformed.reply_to, None);
+    let revealed_unknown = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: unknown_text_id,
+        })
+        .expect("reveal unknown");
+    assert_eq!(revealed_unknown.reply_to, None);
+    assert_eq!(
+        revealed_unknown.kind,
+        MessageKind::Unknown { inner_kind: 99 }
+    );
+    assert_eq!(
+        harness
+            .service
+            .message_reveal(MessageRevealRequest {
+                address: peer_address,
+                message_id: poison_text_id,
+            })
+            .expect_err("reveal placeholder")
+            .code,
+        ErrorCode::NotFound
+    );
+
+    // Requested preview path carries replyTo too.
+    let (peer2_key, peer2_address) = peer_with([0x44u8; 16]);
+    harness
+        .service
+        .set_relation(&peer2_address, "requested", None, None)
+        .expect("requested relation");
+    let preview_reply_id = [0xC7u8; 16];
+    let preview_reply_text = http::base64url_encode(&preview_reply_id);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer2_key,
+        &peer2_address,
+        preview_reply_id,
+        "preview reply",
+        Some(&target),
+        407,
+    ));
+    let preview = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer2_address,
+            message_id: preview_reply_text,
+        })
+        .expect("requested preview reveal");
+    assert_eq!(preview.text.as_deref(), Some("preview reply"));
+    assert_eq!(preview.reply_to.as_deref(), Some(target_text.as_str()));
+}
+
+async fn assert_media_reply_rejected(
+    harness: &Harness,
+    peer_address: &str,
+    client_id: &str,
+    reply_to: &str,
+    label: &str,
+) {
+    let request = MessageSendRequest {
+        to: peer_address.to_owned(),
+        client_id: client_id.to_owned(),
+        kind: MessageKind::Media,
+        text: Some("caption".into()),
+        attachments: Some(vec![MessageAttachment {
+            attachment_id: "att-1".into(),
+            kind: MediaKind::Image,
+            mime: "image/jpeg".into(),
+            plaintext_size: 3,
+            media_id: "media-1".into(),
+            preview_media_id: None,
+            filename: None,
+            duration_ms: None,
+            width: Some(1),
+            height: Some(1),
+        }]),
+        reply_to: Some(reply_to.to_owned()),
+    };
+    let error = harness
+        .service
+        .message_send(request)
+        .await
+        .expect_err(&format!("{label} must be rejected"));
+    assert_eq!(error.code, ErrorCode::InvalidInput, "{label}: {error:?}");
+    let created: i64 = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT COUNT(*) FROM messages WHERE client_id = ?1",
+                [client_id],
+                |row| row.get(0),
+            )?)
+        })
+        .expect("count media outbound");
+    assert_eq!(created, 0, "{label} must not insert a row");
+}
+
+#[tokio::test]
+async fn outbound_message_list_and_reveal_expose_lsk_reply_to() {
+    let harness = harness("reply-outbound-list-reveal", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let target = [0xB1u8; 16];
+    let target_text = http::base64url_encode(&target);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target,
+        "outbound target",
+        None,
+        410,
+    ));
+    harness.mock.push_fn(accepted(411));
+    let sent = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "outbound-reply-client",
+            "outbound reply body",
+            Some(&target_text),
+        ))
+        .await
+        .expect("send outbound reply");
+
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 20,
+        })
+        .expect("list outbound");
+    let outbound = listed
+        .messages
+        .iter()
+        .find(|message| message.id == sent.id)
+        .expect("outbound row");
+    assert_eq!(outbound.direction, MessageDirection::Out);
+    assert_eq!(outbound.text.as_deref(), Some("outbound reply body"));
+    assert_eq!(outbound.reply_to.as_deref(), Some(target_text.as_str()));
+    assert_eq!(
+        serde_json::to_value(outbound).expect("outbound json")["replyTo"],
+        json!(target_text)
+    );
+
+    set_auto_decrypt_messages(&harness, false);
+    let sealed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 20,
+        })
+        .expect("list sealed outbound");
+    let sealed_outbound = sealed
+        .messages
+        .iter()
+        .find(|message| message.id == sent.id)
+        .expect("sealed outbound row");
+    assert_eq!(sealed_outbound.sealed, Some(true));
+    assert_eq!(sealed_outbound.text, None);
+    assert_eq!(sealed_outbound.attachments, None);
+    assert_eq!(sealed_outbound.reply_to, None);
+    let sealed_json = serde_json::to_value(sealed_outbound).expect("sealed json");
+    assert!(sealed_json.get("replyTo").is_none());
+
+    let revealed = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address,
+            message_id: sent.id,
+        })
+        .expect("reveal outbound reply");
+    assert_eq!(revealed.kind, MessageKind::Text);
+    assert_eq!(revealed.text.as_deref(), Some("outbound reply body"));
+    assert_eq!(revealed.reply_to.as_deref(), Some(target_text.as_str()));
+}
+
+#[tokio::test]
+async fn reply_send_accepts_noncanonical_peer_spelling_with_canonical_target() {
+    let harness = harness("reply-noncanonical-peer", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    let noncanonical = peer_address.to_uppercase();
+    assert_ne!(noncanonical, peer_address);
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let target = [0xB2u8; 16];
+    let target_text = http::base64url_encode(&target);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target,
+        "canonical target",
+        None,
+        420,
+    ));
+    harness.mock.push_fn(accepted(421));
+    let sent = harness
+        .service
+        .message_send(send_request_with_reply(
+            &noncanonical,
+            "noncanonical-peer-client",
+            "reply via uppercase peer",
+            Some(&target_text),
+        ))
+        .await
+        .expect("noncanonical peer spelling must canonicalize");
+    assert_eq!(sent.status, MessageStatus::Sent);
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("noncanonical peer request");
+    let parsed = open_text_inner(&harness, &request);
+    assert_eq!(
+        parsed.reply_to.as_ref().map(rows::message_id_text),
+        Some(target_text)
+    );
+}
+
+#[tokio::test]
+async fn reply_send_accepts_target_that_already_has_a_reply() {
+    let harness = harness("reply-target-has-reply", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let original = [0xB3u8; 16];
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        original,
+        "original",
+        None,
+        430,
+    ));
+    let target = [0xB4u8; 16];
+    let target_text = http::base64url_encode(&target);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target,
+        "target already replies",
+        Some(&original),
+        431,
+    ));
+    harness.mock.push_fn(accepted(432));
+    harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "reply-to-replying-target",
+            "reply to target with reply",
+            Some(&target_text),
+        ))
+        .await
+        .expect("target with existing reply must be allowed");
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("target-with-reply request");
+    let parsed = open_text_inner(&harness, &request);
+    assert_eq!(
+        parsed.reply_to.as_ref().map(rows::message_id_text),
+        Some(target_text)
+    );
+}
+
+#[tokio::test]
+async fn media_reply_send_rejects_ineligible_targets_with_same_error_path() {
+    let clock = ManualClock::new(1_700_000_000_000);
+    let harness = harness_with_clock("reply-media-invalid-targets", true, clock);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    // A real upload and accepted relation make every non-reply check pass;
+    // the INVALID_INPUT below can only come from reply-target validation.
+    harness.mock.push_fn(upload_accepted);
+    harness
+        .service
+        .media_upload(media_upload_request(&peer_address))
+        .await
+        .expect("media upload");
+    let requests_after_upload = harness.mock.requests().len();
+    let now_ms = 1_700_000_000_000u64;
+
+    // Control target for the same fixture; used after the rejection matrix.
+    let control = [0xA6u8; 16];
+    let control_text = http::base64url_encode(&control);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        control,
+        "valid media reply target",
+        None,
+        606,
+    ));
+
+    // Cross-peer target.
+    let (peer2_key, peer2_address) = peer_with([0x33u8; 16]);
+    let cross = [0x81u8; 16];
+    let cross_text = http::base64url_encode(&cross);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer2_key,
+        &peer2_address,
+        cross,
+        "other peer",
+        None,
+        600,
+    ));
+    assert_media_reply_rejected(
+        &harness,
+        &peer_address,
+        "media-cross-peer",
+        &cross_text,
+        "cross peer",
+    )
+    .await;
+
+    // Deleted target.
+    let deleted = [0x82u8; 16];
+    let deleted_text = http::base64url_encode(&deleted);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        deleted,
+        "deleted target",
+        None,
+        601,
+    ));
+    set_message_field(&harness, &deleted_text, "deleted_at", "1");
+    assert_media_reply_rejected(
+        &harness,
+        &peer_address,
+        "media-deleted",
+        &deleted_text,
+        "deleted",
+    )
+    .await;
+
+    // Past expiry target.
+    let expired_past = [0x83u8; 16];
+    let expired_past_text = http::base64url_encode(&expired_past);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        expired_past,
+        "past expiry",
+        None,
+        602,
+    ));
+    set_message_expire_at(&harness, &expired_past_text, Some(now_ms as i64 - 1));
+    assert_media_reply_rejected(
+        &harness,
+        &peer_address,
+        "media-expired-past",
+        &expired_past_text,
+        "past expiry",
+    )
+    .await;
+
+    // Expired status target (with NULL expiry).
+    let expired_status = [0x84u8; 16];
+    let expired_status_text = http::base64url_encode(&expired_status);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        expired_status,
+        "expired status",
+        None,
+        603,
+    ));
+    set_message_status(&harness, &expired_status_text, "expired");
+    set_message_expire_at(&harness, &expired_status_text, None);
+    assert_media_reply_rejected(
+        &harness,
+        &peer_address,
+        "media-expired-status",
+        &expired_status_text,
+        "Expired status",
+    )
+    .await;
+
+    // Outer media + inner text mismatch.
+    let mismatch_outer_media = [0x85u8; 16];
+    let mismatch_outer_media_text = http::base64url_encode(&mismatch_outer_media);
+    let mismatch = seal_with_inner(
+        &harness,
+        &peer_key,
+        &peer_address,
+        mismatch_outer_media,
+        envelope::KIND_MEDIA,
+        &envelope::text_inner("text inside media shell"),
+    );
+    harness
+        .service
+        .apply_inbound(&mismatch, 604)
+        .expect("outer media mismatch apply");
+    assert_media_reply_rejected(
+        &harness,
+        &peer_address,
+        "media-outer-text-inner",
+        &mismatch_outer_media_text,
+        "outer media inner text",
+    )
+    .await;
+
+    // Outer text + inner media mismatch.
+    let media_bytes = inbound_media_object_for(&harness, "media-invalid-target", 0x86);
+    harness
+        .service
+        .apply_inbound(&media_bytes.0, 605)
+        .expect("media target apply");
+    let mismatch_outer_text = http::base64url_encode(&[0x86u8; 16]);
+    set_message_field(&harness, &mismatch_outer_text, "kind", "1");
+    assert_media_reply_rejected(
+        &harness,
+        &peer_address,
+        "media-text-outer-media-inner",
+        &mismatch_outer_text,
+        "outer text inner media",
+    )
+    .await;
+
+    assert_eq!(
+        harness.mock.requests().len(),
+        requests_after_upload,
+        "rejected media replies must not reach the upload/delivery network path"
+    );
+
+    // Same fixture, valid reply target: the media request succeeds and carries r.
+    harness.mock.push_fn(accepted(607));
+    let sent = harness
+        .service
+        .message_send(MessageSendRequest {
+            to: peer_address.clone(),
+            client_id: "media-valid-control".into(),
+            kind: MessageKind::Media,
+            text: Some("caption".into()),
+            attachments: Some(vec![MessageAttachment {
+                attachment_id: "att-1".into(),
+                kind: MediaKind::Image,
+                mime: "image/jpeg".into(),
+                plaintext_size: 3,
+                media_id: "media-1".into(),
+                preview_media_id: None,
+                filename: None,
+                duration_ms: None,
+                width: Some(1),
+                height: Some(1),
+            }]),
+            reply_to: Some(control_text.clone()),
+        })
+        .await
+        .expect("valid media reply control must succeed");
+    assert_eq!(sent.status, MessageStatus::Sent);
+    assert_eq!(
+        harness.mock.requests().len(),
+        requests_after_upload + 1,
+        "control media send must make exactly one /v1/messages request"
+    );
+    let request = harness
+        .mock
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|request| request.url.ends_with("/v1/messages"))
+        .expect("control media request");
+    let wire = wire_envelope(&request);
+    assert_eq!(wire.header.kind, envelope::KIND_MEDIA);
+    let sender_public = harness.vault.comm_public_key().expect("own key");
+    let (_, inner) = envelope::open(&peer_key, &sender_public, &wire).expect("open");
+    let parsed = envelope::parse_inner_with_meta(&inner).expect("inner");
+    assert!(matches!(parsed.payload, envelope::InnerPayload::Media(_)));
+    assert_eq!(
+        parsed.reply_to.as_ref().map(rows::message_id_text),
+        Some(control_text)
+    );
+}
+
+#[tokio::test]
+async fn reply_flow_does_not_log_reply_ids_or_body() {
+    struct Restore(Option<keel_core::log::LogSink>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(sink) => {
+                    keel_core::log::set_sink(sink);
+                }
+                None => {
+                    keel_core::log::clear_sink();
+                }
+            }
+        }
+    }
+
+    let _serial = super::LOG_SINK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let harness = harness("reply-log-sink", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let target = [0xB5u8; 16];
+    let target_text = http::base64url_encode(&target);
+    assert!(inbound_text_with_reply(
+        &harness,
+        &peer_key,
+        &peer_address,
+        target,
+        "log target secret body",
+        None,
+        440,
+    ));
+
+    let observed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink_observed = Arc::clone(&observed);
+    let previous = keel_core::log::set_sink(Arc::new(move |line: &str| {
+        sink_observed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(line.to_owned());
+    }));
+    let _restore = Restore(previous);
+
+    // Prove the sink is live in this test process before checking the reply flow.
+    keel_core::log::write(format_args!("reply-log-sink-probe"));
+    harness.mock.push_fn(accepted(441));
+    let sent = harness
+        .service
+        .message_send(send_request_with_reply(
+            &peer_address,
+            "log-client",
+            "log reply secret body",
+            Some(&target_text),
+        ))
+        .await
+        .expect("log send");
+    let _ = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 10,
+        })
+        .expect("log list");
+    let _ = harness
+        .service
+        .message_reveal(MessageRevealRequest {
+            address: peer_address.clone(),
+            message_id: sent.id.clone(),
+        })
+        .expect("log reveal");
+
+    let lines = observed
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    assert!(!lines.is_empty(), "log sink must capture the probe line");
+    assert!(
+        lines.iter().any(|line| line == "reply-log-sink-probe"),
+        "probe line missing from sink: {lines:?}"
+    );
+    for line in &lines {
+        for forbidden in [
+            target_text.as_str(),
+            sent.id.as_str(),
+            "log target secret body",
+            "log reply secret body",
+            peer_address.as_str(),
+        ] {
+            assert!(!line.contains(forbidden), "sensitive log line: {line}");
+        }
+    }
+}
