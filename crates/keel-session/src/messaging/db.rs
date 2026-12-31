@@ -811,7 +811,7 @@ CREATE TABLE IF NOT EXISTS inbound_quarantine (
 "#;
 
 /// Column list matching [`StoredMessage::read`], in order.
-pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder, exp_secs, read_at, expire_at, deleted_at, exp_checked, client_id, failure_kind";
+pub(crate) const MESSAGE_COLUMNS: &str = "id, direction, peer, kind, status, sent_at, server_seq, envelope, local_blob, nonce, local_seq, inbound_placeholder, exp_secs, read_at, expire_at, deleted_at, exp_checked, client_id, failure_kind, received_at";
 
 /// One row of `messages` as the messaging layer reads it.
 #[derive(Clone)]
@@ -841,14 +841,17 @@ pub(crate) struct StoredMessage {
     pub client_id: Option<String>,
     /// Local failure classification on failed outgoing rows.
     pub failure_kind: Option<String>,
+    /// Server acceptance time in epoch milliseconds from `messages.received_at`
+    /// (written only by `mark_sent` on outgoing rows; NULL otherwise).
+    pub received_at: Option<u64>,
 }
 
 impl fmt::Debug for StoredMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoredMessage")
-            .field("id", &self.id)
+            .field("id", &"<id>")
             .field("direction", &self.direction)
-            .field("peer", &self.peer)
+            .field("peer", &"<redacted>")
             .field("kind", &self.kind)
             .field("status", &self.status)
             .field("sent_at", &self.sent_at)
@@ -863,6 +866,7 @@ impl fmt::Debug for StoredMessage {
             .field("deleted_at", &self.deleted_at)
             .field("client_id", &self.client_id.as_ref().map(|_| "<id>"))
             .field("failure_kind", &self.failure_kind)
+            .field("received_at", &self.received_at)
             .finish()
     }
 }
@@ -903,6 +907,9 @@ impl StoredMessage {
             exp_checked: row.get::<_, i64>(16)? != 0,
             client_id: row.get(17)?,
             failure_kind: row.get(18)?,
+            received_at: row
+                .get::<_, Option<i64>>(19)?
+                .and_then(|value| u64::try_from(value).ok()),
         })
     }
 }

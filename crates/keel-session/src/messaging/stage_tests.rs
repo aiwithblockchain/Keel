@@ -17612,3 +17612,255 @@ async fn ownership_check_rejects_invalid_batch_without_request() {
     }
     assert_eq!(harness.mock.requests().len(), before);
 }
+
+#[tokio::test]
+async fn message_list_received_at_matrix_gates_direction_status_and_value() {
+    let harness = harness("received-at-matrix", true);
+    login(&harness).await;
+    let (peer_key, peer_address) = peer();
+    let mut ids = Vec::new();
+    for index in 0..7u64 {
+        harness.mock.push_fn(accepted(20 + index));
+        let response = harness
+            .service
+            .message_send(send_request(
+                &peer_address,
+                &format!("client-ra-{index}"),
+                &format!("body {index}"),
+            ))
+            .await
+            .expect("send");
+        ids.push(response.id);
+    }
+    let set_row = |id: &str, status: &str, received_at: Option<i64>| {
+        harness
+            .service
+            .db()
+            .with_connection(|connection| {
+                Ok(connection.execute(
+                    "UPDATE messages SET status = ?2, received_at = ?3 WHERE id = ?1",
+                    rusqlite::params![id, status, received_at],
+                )? > 0)
+            })
+            .expect("update row");
+    };
+
+    // ids[0] stays sent with the server's received_at; ids[1] reaches
+    // delivered through a receipt while keeping received_at.
+    harness
+        .service
+        .apply_receipt(&ids[1], DeliveryStatus::Delivered)
+        .expect("delivered receipt");
+    // Receipt-only delivered row: no server acceptance time was ever stored.
+    set_row(&ids[2], "sent", None);
+    harness
+        .service
+        .apply_receipt(&ids[2], DeliveryStatus::Delivered)
+        .expect("receipt-only delivered");
+    // Stale received_at values on non-accepted/terminal rows must not leak.
+    set_row(&ids[3], "sending", Some(777));
+    set_row(&ids[4], "failed", Some(888));
+    set_row(&ids[5], "expired", Some(999));
+    set_row(&ids[6], "mystery-status", Some(444));
+
+    // Inbound rows never expose received_at, even if the column holds a value
+    // and their stored status is "delivered".
+    harness
+        .service
+        .set_relation(&peer_address, "accepted", None, None)
+        .expect("accept");
+    let inbound_id = [0x5Au8; 16];
+    let inbound_id_text = http::base64url_encode(&inbound_id);
+    assert!(apply_inbound_text_from(
+        &harness,
+        &peer_key,
+        &peer_address,
+        inbound_id,
+        "inbound body",
+        30,
+    ));
+    harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            Ok(connection.execute(
+                "UPDATE messages SET received_at = 12345 WHERE id = ?1",
+                [inbound_id_text.as_str()],
+            )? > 0)
+        })
+        .expect("seed inbound received_at");
+
+    let listed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 50,
+        })
+        .expect("list");
+    let by_id: std::collections::HashMap<_, _> = listed
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message))
+        .collect();
+
+    let sent = by_id[ids[0].as_str()];
+    assert_eq!(sent.status, MessageStatus::Sent);
+    assert_eq!(sent.received_at, Some(100));
+
+    let delivered = by_id[ids[1].as_str()];
+    assert_eq!(delivered.status, MessageStatus::Delivered);
+    assert_eq!(delivered.received_at, Some(100));
+
+    let receipt_only = by_id[ids[2].as_str()];
+    assert_eq!(receipt_only.status, MessageStatus::Delivered);
+    assert_eq!(receipt_only.received_at, None);
+
+    let sending = by_id[ids[3].as_str()];
+    assert_eq!(sending.status, MessageStatus::Sending);
+    assert_eq!(sending.received_at, None, "stale sending value is hidden");
+
+    let failed = by_id[ids[4].as_str()];
+    assert_eq!(failed.status, MessageStatus::Failed);
+    assert_eq!(failed.received_at, None, "stale failed value is hidden");
+
+    let expired = by_id[ids[5].as_str()];
+    assert_eq!(expired.status, MessageStatus::Expired);
+    assert_eq!(expired.received_at, None, "stale expired value is hidden");
+
+    let unknown_status = by_id[ids[6].as_str()];
+    assert_eq!(unknown_status.status, MessageStatus::Failed);
+    assert_eq!(unknown_status.received_at, None);
+
+    let inbound = by_id[inbound_id_text.as_str()];
+    assert_eq!(inbound.direction, MessageDirection::In);
+    assert_eq!(inbound.status, MessageStatus::Delivered);
+    assert_eq!(inbound.received_at, None, "inbound rows never expose it");
+
+    // Serialization: the field appears as camelCase only when gated in.
+    let sent_json = serde_json::to_value(sent).expect("json");
+    assert_eq!(sent_json["receivedAt"], json!(100));
+    let receipt_only_json = serde_json::to_value(receipt_only).expect("json");
+    assert!(receipt_only_json.get("receivedAt").is_none());
+    let inbound_json = serde_json::to_value(inbound).expect("json");
+    assert!(inbound_json.get("receivedAt").is_none());
+    assert!(inbound_json.get("replyTo").is_none());
+
+    // Same unit as sent_at: epoch milliseconds, surfaced verbatim.
+    let stored_ms = 1_700_000_000_123_i64;
+    set_row(&ids[0], "sent", Some(stored_ms));
+    let listed_ms = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 50,
+        })
+        .expect("list ms");
+    let sent_ms = listed_ms
+        .messages
+        .iter()
+        .find(|message| message.id == ids[0])
+        .expect("sent row");
+    assert_eq!(sent_ms.received_at, Some(1_700_000_000_123));
+
+    // Delayed decrypt (auto-decrypt off): sealed rows keep the gated value
+    // without their content; inbound rows still omit it.
+    set_auto_decrypt_messages(&harness, false);
+    let sealed = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address.clone(),
+            before_seq: None,
+            limit: 50,
+        })
+        .expect("list sealed");
+    let sealed_by_id: std::collections::HashMap<_, _> = sealed
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message))
+        .collect();
+    let sealed_sent = sealed_by_id[ids[0].as_str()];
+    assert_eq!(sealed_sent.sealed, Some(true));
+    assert_eq!(sealed_sent.text, None);
+    assert_eq!(sealed_sent.received_at, Some(1_700_000_000_123));
+    let sealed_delivered = sealed_by_id[ids[1].as_str()];
+    assert_eq!(sealed_delivered.sealed, Some(true));
+    assert_eq!(sealed_delivered.received_at, Some(100));
+    assert_eq!(sealed_by_id[ids[2].as_str()].received_at, None);
+    let sealed_inbound = sealed_by_id[inbound_id_text.as_str()];
+    assert_eq!(sealed_inbound.sealed, Some(true));
+    assert_eq!(sealed_inbound.received_at, None);
+
+    // Re-enabling auto-decrypt restores text and keeps the same gated value.
+    set_auto_decrypt_messages(&harness, true);
+    let plain = harness
+        .service
+        .message_list(MessageListRequest {
+            address: peer_address,
+            before_seq: None,
+            limit: 50,
+        })
+        .expect("list plain");
+    let plain_sent = plain
+        .messages
+        .iter()
+        .find(|message| message.id == ids[0])
+        .expect("plain sent");
+    assert_eq!(plain_sent.text.as_deref(), Some("body 0"));
+    assert_eq!(plain_sent.received_at, Some(1_700_000_000_123));
+}
+
+#[tokio::test]
+async fn stored_message_debug_redacts_id_peer_and_client_id_and_prints_received_at() {
+    let harness = harness("stored-debug-redaction", true);
+    login(&harness).await;
+    let (_, peer_address) = peer();
+    harness.mock.push_fn(accepted(5));
+    let response = harness
+        .service
+        .message_send(send_request(
+            &peer_address,
+            "client-debug-secret",
+            "debug secret body",
+        ))
+        .await
+        .expect("send");
+    let stored = harness
+        .service
+        .db()
+        .with_connection(|connection| {
+            let sql = format!(
+                "SELECT {} FROM messages WHERE id = ?1",
+                super::db::MESSAGE_COLUMNS
+            );
+            Ok(connection.query_row(
+                &sql,
+                [response.id.as_str()],
+                super::db::StoredMessage::read,
+            )?)
+        })
+        .expect("stored row");
+    assert_eq!(stored.received_at, Some(100));
+    let debug = format!("{stored:?}");
+    assert!(!debug.contains(&response.id), "raw id leaked: {debug}");
+    assert!(
+        !debug.contains(&peer_address),
+        "raw peer address leaked: {debug}"
+    );
+    assert!(
+        !debug.contains("client-debug-secret"),
+        "raw client_id leaked: {debug}"
+    );
+    assert!(
+        !debug.contains("debug secret body"),
+        "plaintext leaked: {debug}"
+    );
+    assert!(debug.contains("id: \"<id>\""), "debug: {debug}");
+    assert!(debug.contains("peer: \"<redacted>\""), "debug: {debug}");
+    assert!(
+        debug.contains("client_id: Some(\"<id>\")"),
+        "debug: {debug}"
+    );
+    assert!(debug.contains("received_at: Some(100)"), "debug: {debug}");
+}

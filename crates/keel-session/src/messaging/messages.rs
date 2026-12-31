@@ -719,6 +719,17 @@ impl MessagingService {
                 } else {
                     self.message_content(row)
                 };
+                let status = rows::parse_status(&row.status);
+                // `receivedAt` is exposed only for outgoing rows the server
+                // accepted (sent/delivered); inbound rows and rows that fell
+                // back to sending/failed/expired never surface a stale column.
+                let received_at = if row.direction == rows::DIRECTION_OUT
+                    && matches!(status, MessageStatus::Sent | MessageStatus::Delivered)
+                {
+                    row.received_at
+                } else {
+                    None
+                };
                 Ok(Message {
                     id: row.id.clone(),
                     address: row.peer.clone(),
@@ -727,7 +738,7 @@ impl MessagingService {
                     } else {
                         MessageDirection::Out
                     },
-                    status: rows::parse_status(&row.status),
+                    status,
                     kind,
                     sent_at: row.sent_at,
                     server_seq: row.server_seq,
@@ -738,7 +749,7 @@ impl MessagingService {
                     undecodable: row.inbound_placeholder.is_some().then_some(true),
                     client_id: row.client_id.clone(),
                     failure_kind: message_failure_kind(row),
-                    received_at: None,
+                    received_at,
                     reply_to: None,
                 })
             })
