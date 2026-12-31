@@ -1340,6 +1340,23 @@ test("the app-active banner gate preserves cold start and background recovery", 
   );
 });
 
+test("the connection banner is scoped to the Chats list root", () => {
+  const source = readKeelAppSource();
+  const condition = bannerVisibleCondition(source);
+  assert.match(condition, /chatsRootActive/, "banner renders only on the Chats list");
+  assert.match(source, /onChatsRootActiveChange=\{setChatsRootActive\}/);
+  const tabs = readFileSync(
+    new URL("../src/AppTabs.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    tabs,
+    /const chatsRootActive =\s*tabs\.active === "chats" &&\s*atTabRoot\(tabs\)/,
+  );
+  assert.match(tabs, /onChatsRootActiveChangeRef\.current\?\.\(chatsRootActive\)/);
+  assert.match(tabs, /onChatsRootActiveChangeRef\.current\?\.\(false\)/);
+});
+
 test("the connection module schedules no probe of its own", () => {
   const source = readFileSync(
     new URL("../src/connection.ts", import.meta.url),

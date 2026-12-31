@@ -355,6 +355,8 @@ export interface Strings {
     loading: string;
     inputPlaceholder: string;
     send: string;
+    sendToCurrentChat: string;
+    cancel: string;
     pendingNotice: string;
     newMessages: string;
     pendingPlaceholder: string;
@@ -1383,6 +1385,8 @@ const en: Strings = {
     loading: "Loading messages…",
     inputPlaceholder: "Message",
     send: "Send",
+    sendToCurrentChat: "Send to current chat",
+    cancel: "Cancel",
     pendingNotice:
       "Request sent — waiting for acceptance. They need to accept before you can send more or add photos and voice.",
     newMessages: "New messages",
@@ -2483,6 +2487,8 @@ const zhHans: Strings = {
     loading: "正在加载消息…",
     inputPlaceholder: "消息",
     send: "发送",
+    sendToCurrentChat: "发送到当前聊天",
+    cancel: "取消",
     pendingNotice: "请求已发送，等待对方接受。对方接受后，你才能继续发送或添加图片和语音。",
     newMessages: "新消息",
     pendingPlaceholder: "等待对方接受…",

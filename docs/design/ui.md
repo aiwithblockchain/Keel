@@ -557,7 +557,7 @@
 
 - `Choose photos`（`.sheet.sheet-dock`）：标题 + Close；说明 `Up to 9 images per send` /「最多发送前 9 张」；文件行 `.dock-option` 可多选（选中 `.selected` + ✓ + `aria-pressed="true"`），显示文件名、大小、格式。不合法文件（>10 MB 或非 JPEG / PNG / WebP）点击即就地 `.report-error` `role="alert"` 提示（如 `This photo is 12.4 MB. The limit is 10 MB.` / `This format isn’t supported. Use JPEG, PNG or WebP.`），不选中；超过 9 张同样就地提示 `Up to 9 images per send`。
 - 底部主按钮：选中 1 张显示 `Preview photo`（进入 Preview）；选中 2–9 张显示 `Add N photos to send`（直接按序把 N 张加入发送队列、关闭面板并 toast `N photos added to send queue`，每张独立上传/进度/失败重试）；未选中任何文件禁用。
-- `Preview`（单图）：宽预览图 + 名称/大小行（`.dock-group-card` / `.dock-row`）+ 主按钮 `Send photo` + `Cancel` + 同一隐私说明；无草稿时 `No photo selected.`；发送后关闭并生成图片气泡（sending `Sending N%` + 进度条 + Cancel；失败 `Upload failed` / `Couldn’t load image` + Retry；成功可点开 MediaViewer）。
+- `Preview`（单图）：选 1 张后弹出内容自适应高度的底部确认 sheet（`role="dialog"`、`aria-modal="true"`，`.sheet-wrap.media-draft-wrap` + `.sheet.media-draft-sheet`，`max-height: 100%` 贴底）：左上标题 `Send to current chat` /「发送到当前聊天」（`chat.sendToCurrentChat`，15px/700）、居中预览图（`max-height: 136px`、`object-fit: contain`）、底部居中并排「取消」（左，`chat.cancel`）与「发送」（右，`chat.send`，离线禁用，应用主色 `--accent` / `--on-accent`）`120×48px` 圆角 10px 大按钮；点图 / 取消 / 返回 / Escape 均取消草稿并清理临时文件；发送后关闭并生成图片气泡（sending `Sending N%` + 进度条 + Cancel；失败 `Upload failed` / `Couldn’t load image` + Retry；成功可点开 MediaViewer）。选图 `picking` 与失败 `failed` 仍用内联 `.media-draft` 卡片（含重试/关闭与错误提示）。
 - 保留实现既有约束：单张 ≤10 MB（按明文）、JPEG / PNG / WebP、发送前统一转 JPEG 与压缩、outbox 队列/阶段标签、media-draft 与失败重试。
 
 **MediaViewer（全屏图片查看器）**

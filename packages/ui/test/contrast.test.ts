@@ -132,6 +132,8 @@ const LIGHT_SEMANTIC_TOKENS: Record<string, string> = {
   "--scrim-strong": "rgba(11, 18, 32, 0.55)",
   "--sheet-bg": "#FFFFFF",
   "--dialog-bg": "#FFFFFF",
+  "--media-sheet-bg": "#EDEDED",
+  "--media-cancel-bg": "#E1E1E1",
   "--input-bg": "#EDEEEF",
   "--input-bg-strong": "#EDEEEF",
   "--notice-bg": "rgba(11, 18, 32, 0.06)",
@@ -335,6 +337,8 @@ test("legacy dark tokens keep their original values and dark semantics match the
     "--doc-text": "rgba(233, 244, 242, 0.82)",
     "--text-body": "rgba(233, 244, 242, 0.84)",
     "--shadow": "rgba(0, 0, 0, 0.35)",
+    "--media-sheet-bg": "#1C1C1E",
+    "--media-cancel-bg": "#2C2C2E",
   };
   for (const [name, expected] of Object.entries(expectedDarkSemantics)) {
     assert.equal(
@@ -393,6 +397,8 @@ test("light tokens match the approved palette and meet WCAG AA", () => {
     ["--danger-soft", "--surface", 4.5],
     ["--text", "--dialog-bg", 4.5],
     ["--text-muted", "--sheet-bg", 4.5],
+    ["--text", "--media-sheet-bg", 4.5],
+    ["--text", "--media-cancel-bg", 4.5],
     ["--text", "--warn-dim", 4.5],
     ["--text-muted", "--warn-dim", 4.5],
     ["--text-body", "--bg", 4.5],

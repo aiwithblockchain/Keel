@@ -674,6 +674,7 @@ export function KeelApp({
     () => platform.getAppState() === "active",
   );
   const [mainSurfaceReady, setMainSurfaceReady] = useState(false);
+  const [chatsRootActive, setChatsRootActive] = useState(false);
   const [edgeSwipeRoute, setEdgeSwipeRoute] = useState<EdgeSwipeRouteStatus>({
     covered: false,
     blocked: false,
@@ -1903,7 +1904,8 @@ export function KeelApp({
     pageVisible &&
     !networkPermissionView.dialogOpen &&
     !permissionSetupActive &&
-    !(homeVisible && networkFailed);
+    !(homeVisible && networkFailed) &&
+    chatsRootActive;
 
   // Page-level pull-to-retry: the banner only reports status, and a downward
   // drag from anywhere on the page moves the body. The gesture machine lives in
@@ -2717,6 +2719,7 @@ export function KeelApp({
           onAuthFailed={clearPendingPushTarget}
           modalOpen={strongOpen || permissionSetupActive}
           onMainSurfaceChange={setMainSurfaceReady}
+          onChatsRootActiveChange={setChatsRootActive}
           onEdgeSwipeRouteChange={handleEdgeSwipeRouteChange}
         />
       )}

@@ -82,6 +82,8 @@
   --scrim-strong: rgba(11, 18, 32, 0.94);
   --sheet-bg: #0b1220;
   --dialog-bg: #0b1220;
+  --media-sheet-bg: #1C1C1E;
+  --media-cancel-bg: #2C2C2E;
   --input-bg: rgba(233, 244, 242, 0.055);
   --input-bg-strong: rgba(233, 244, 242, 0.095);
   --notice-bg: rgba(127, 127, 127, 0.14);
@@ -202,6 +204,8 @@
   --scrim-strong: rgba(11, 18, 32, 0.55);
   --sheet-bg: #FFFFFF;
   --dialog-bg: #FFFFFF;
+  --media-sheet-bg: #EDEDED;
+  --media-cancel-bg: #E1E1E1;
   --input-bg: #EDEEEF;
   --input-bg-strong: #EDEEEF;
   --notice-bg: rgba(11, 18, 32, 0.06);
@@ -289,6 +293,8 @@
     --scrim-strong: rgba(11, 18, 32, 0.55);
     --sheet-bg: #FFFFFF;
     --dialog-bg: #FFFFFF;
+    --media-sheet-bg: #EDEDED;
+    --media-cancel-bg: #E1E1E1;
     --input-bg: #EDEEEF;
     --input-bg-strong: #EDEEEF;
     --notice-bg: rgba(11, 18, 32, 0.06);
@@ -4505,12 +4511,41 @@ html.keel-keyboard-open .composer {
   background: var(--surface);
 }
 
+/* Single-image preview confirmation sheet (2026-12-31 screenshot). */
+.sheet-wrap.media-draft-wrap {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 8px);
+}
+
+.sheet.media-draft-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  padding: 22px 24px calc(24px + var(--keel-safe-bottom, 0px));
+  border-top: 0;
+  border-radius: 20px 20px 0 0;
+  background: var(--media-sheet-bg);
+}
+
+.media-draft-title {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.media-draft-preview {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
+}
+
 .media-draft-image {
-  width: 100%;
-  max-height: 180px;
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 136px;
   object-fit: contain;
-  border-radius: 10px;
-  background: var(--surface-2);
 }
 
 .media-draft-actions {
@@ -4518,6 +4553,33 @@ html.keel-keyboard-open .composer {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.media-draft-sheet .media-draft-actions {
+  justify-content: center;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.media-draft-cancel,
+.media-draft-send {
+  width: 120px;
+  min-height: 48px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 17px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.media-draft-cancel {
+  background: var(--media-cancel-bg);
+  color: var(--text);
+}
+
+.media-draft-send {
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .voice-time {
