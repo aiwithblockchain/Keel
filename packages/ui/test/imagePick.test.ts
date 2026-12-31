@@ -119,7 +119,7 @@ test("screen wiring: multi-pick, caption and bubble caption", () => {
     /item\.kind === "image" && item\.text[\s\S]{0,120}body msg-caption/,
   );
   const queue = read("sendQueue.ts");
-  assert.match(queue, /text\?: string;\s*\n\s*\}\): OutboxItem \{/);
+  assert.match(queue, /text\?: string;\s*\n\s*replyTo\?: string;\s*\n\s*\}\): OutboxItem \{/);
   assert.match(queue, /\.\.\.\(item\.text \? \{ text: item\.text \} : \{\}\)/);
   const i18n = read("i18n.ts");
   assert.match(i18n, /failed[^\n]*of[^\n]*images couldn't be read/);

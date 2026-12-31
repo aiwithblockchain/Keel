@@ -422,6 +422,7 @@ export interface Strings {
     buffering: string;
     voiceMessage: string;
     playThroughSpeaker: string;
+    reply: string;
     info: string;
     messageDetails: string;
     from: string;
@@ -430,7 +431,11 @@ export interface Strings {
     receivedByServer: string;
     received: string;
     copyMessage: string;
+    replyUnavailable: string;
     you: string;
+    cancelReply: string;
+    voice: string;
+    quoteFrom: (name: string) => string;
     playThroughEarpiece: string;
     playingThroughHeadphones: string;
     playingThroughBluetooth: string;
@@ -1466,6 +1471,7 @@ const en: Strings = {
     pause: "Pause",
     buffering: "Buffering…",
     voiceMessage: "Voice message",
+    reply: "Reply",
     info: "Info",
     messageDetails: "Message details",
     from: "From",
@@ -1474,7 +1480,11 @@ const en: Strings = {
     receivedByServer: "Received by server",
     received: "Received",
     copyMessage: "Copy message",
+    replyUnavailable: "Quoted message unavailable",
     you: "You",
+    cancelReply: "Cancel reply",
+    voice: "Voice",
+    quoteFrom: (name) => `Quoted message from ${name}`,
     playThroughSpeaker: "Play through speaker",
     playThroughEarpiece: "Play through earpiece",
     playingThroughHeadphones: "Playing through headphones",
@@ -2572,6 +2582,7 @@ const zhHans: Strings = {
     pause: "暂停",
     buffering: "缓冲中…",
     voiceMessage: "语音消息",
+    reply: "回复",
     info: "信息",
     messageDetails: "消息详情",
     from: "发送自",
@@ -2580,7 +2591,11 @@ const zhHans: Strings = {
     receivedByServer: "服务端接收时间",
     received: "已接收",
     copyMessage: "复制消息",
+    replyUnavailable: "引用的消息不可用",
     you: "您",
+    cancelReply: "取消回复",
+    voice: "语音",
+    quoteFrom: (name) => `引用 ${name} 的消息`,
     playThroughSpeaker: "通过扬声器播放",
     playThroughEarpiece: "通过听筒播放",
     playingThroughHeadphones: "通过耳机播放",

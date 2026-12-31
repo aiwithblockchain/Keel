@@ -10,6 +10,7 @@ export interface RevealedBody {
   kind: MessageKind;
   text?: string;
   attachments?: MessageAttachment[];
+  replyTo?: string;
 }
 
 /** Minimal fields an envelope may expose; never content or media type. */
@@ -33,6 +34,7 @@ export interface MessageContentFields {
   kind?: MessageKind;
   text?: string | null;
   attachments?: MessageAttachment[];
+  replyTo?: string;
 }
 
 /** Build the minimum body Contract shape from a plaintext Message row. */
@@ -46,6 +48,9 @@ export function revealedBodyFromFields(
       : {}),
     ...(fields.attachments !== undefined
       ? { attachments: fields.attachments }
+      : {}),
+    ...(fields.replyTo !== undefined && fields.replyTo !== null
+      ? { replyTo: fields.replyTo }
       : {}),
   };
 }

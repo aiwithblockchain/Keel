@@ -3902,7 +3902,7 @@ button.perm-row:focus-visible {
 /* Sent image-only bubbles sit directly on the thread background: no bubble
    fill or padding around the photo (captions keep the bubble for contrast).
    `.msg-media` can sit behind the VisibleMedia wrapper, so match descendants. */
-.msg.me:has(.msg-media):not(:has(> .msg-caption)) {
+.msg.me:has(.msg-media):not(:has(> .msg-caption)):not(:has(> .msg-quote)) {
   padding: 0;
   background: transparent;
 }
@@ -9179,4 +9179,169 @@ html:not(.keel-native-nav-visible)
 }
 .ob-toast.detail {
   bottom: 24px;
+}
+
+/* Message reply quote block (long-press menu stage C). */
+.msg-quote {
+  margin: 0 0 7px;
+  padding: 0;
+  padding-left: 9px;
+  border-left: 3px solid var(--accent-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+.msg-quote-sender {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--accent-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.msg-quote-text {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.msg-quote.unavailable {
+  border-left-color: var(--line-strong);
+}
+.msg.me .msg-quote {
+  border-left-color: var(--on-accent);
+}
+.msg.me .msg-quote-sender {
+  color: var(--on-accent);
+  font-weight: 700;
+}
+.msg.me .msg-quote-text {
+  color: color-mix(in srgb, var(--on-accent) 74%, transparent);
+}
+.msg.me .msg-quote.unavailable {
+  border-left-color: color-mix(in srgb, var(--on-accent) 35%, transparent);
+}
+.msg.me .msg-quote.unavailable .msg-quote-text {
+  color: color-mix(in srgb, var(--on-accent) 72%, transparent);
+}
+
+/* Composer reply bar (stage C): above the input row, full width. */
+.composer-reply {
+  flex-basis: 100%;
+  order: -1;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-sizing: border-box;
+}
+.composer-reply-bar {
+  flex: none;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent-ink);
+}
+.composer-reply.unavailable .composer-reply-bar {
+  background: var(--line-strong);
+}
+.composer-reply-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+.composer-reply-sender {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--accent-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-reply-text {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.composer-reply-cancel {
+  flex: none;
+  align-self: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-muted);
+  line-height: 1;
+  cursor: pointer;
+}
+.composer-reply-cancel svg {
+  width: 18px;
+  height: 18px;
+}
+.composer-reply-cancel:active {
+  background: var(--surface-2);
+}
+.composer-reply-cancel:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+:root[data-theme="light"] .composer-reply {
+  background: var(--surface-2);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-appearance="on"]:not([data-theme]) .composer-reply {
+    background: var(--surface-2);
+  }
+}
+
+.detail-btn.primary {
+  border: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.detail-btn.primary.disabled,
+.detail-btn.primary:disabled {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  opacity: 1;
+  pointer-events: none;
+}
+.detail-bubble-wrap:focus {
+  outline: none;
+}
+.detail-bubble-wrap:has(.msg.system) .msg-meta {
+  justify-content: center;
 }

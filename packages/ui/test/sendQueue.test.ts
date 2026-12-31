@@ -29,7 +29,7 @@ interface PendingSend {
 }
 
 interface PendingText {
-  input: { to: string; clientId: string; text: string };
+  input: { to: string; clientId: string; text: string; replyTo?: string };
   settle(status: MessageStatus, id: string): void;
   reject(code: string): void;
 }
@@ -1392,4 +1392,89 @@ test("a late VAULT_LOCKED pause keeps the soft-lock capture", async () => {
   await flush();
   assert.equal(h.textSends.length, 1);
   assert.equal(held.state, "sending");
+});
+
+test("replyTo rides text queue items, sendText and retries", async () => {
+  const h = harness();
+  const item = h.queue.enqueueText({
+    to: "x",
+    text: "hello",
+    replyTo: "target-1",
+  });
+  assert.equal(item.replyTo, "target-1");
+  await flush();
+  assert.equal(h.textSends.length, 1);
+  assert.equal(h.textSends[0].input.replyTo, "target-1");
+  h.textSends[0].reject("BLOCKED");
+  await flush();
+  assert.equal(item.state, "failed");
+  assert.equal(item.replyTo, "target-1");
+  const result = await h.queue.retry(item.id);
+  assert.deepEqual(result, { ok: true, errorCode: null, waiting: false });
+  await flush();
+  assert.equal(h.textSends.length, 2);
+  assert.equal(h.textSends[1].input.replyTo, "target-1");
+  h.textSends[1].settle("sent", "row-1");
+  await flush();
+  assert.equal(item.state, "sent");
+  assert.equal(item.replyTo, "target-1");
+});
+
+test("submitTextToQueue forwards replyTo only when provided", async () => {
+  const h = harness();
+  assert.equal(
+    submitTextToQueue(h.queue, "x", "hello", { replyTo: "target-1" }),
+    true,
+  );
+  assert.equal(h.queue.itemsFor("x")[0].replyTo, "target-1");
+  await flush();
+  assert.equal(h.textSends[0].input.replyTo, "target-1");
+
+  const plain = harness();
+  assert.equal(submitTextToQueue(plain.queue, "x", "hello"), true);
+  assert.equal("replyTo" in plain.queue.itemsFor("x")[0], false);
+  await flush();
+  assert.equal("replyTo" in plain.textSends[0].input, false);
+});
+
+test("replyTo rides media send options, survives failure and retries", async () => {
+  const h = harness();
+  const image = h.queue.enqueueImage({ ...img("x"), replyTo: "target-img" });
+  assert.equal(image.replyTo, "target-img");
+  await flush();
+  assert.equal(h.sends.length, 1);
+  assert.equal(h.sends[0].options.replyTo, "target-img");
+  h.sendFor(image.clientId).reject("BLOCKED");
+  await flush();
+  assert.equal(image.state, "failed");
+  assert.equal(image.replyTo, "target-img");
+  await h.queue.retry(image.id);
+  await flush();
+  assert.equal(h.sends.length, 2);
+  assert.equal(h.sends[1].options.replyTo, "target-img");
+  h.sends[1].settle("sent", "row-img");
+  await flush();
+
+  const voice = h.queue.enqueueVoice({
+    to: "y",
+    path: "clip.m4a",
+    mime: "audio/mp4",
+    durationMs: 1_000,
+    sizeBytes: 10,
+  });
+  await flush();
+  const voiceSend = h.sendFor(voice.clientId);
+  assert.equal("replyTo" in voiceSend.options, false);
+
+  const voiceReply = h.queue.enqueueVoice({
+    to: "y",
+    path: "clip-2.m4a",
+    mime: "audio/mp4",
+    durationMs: 1_000,
+    sizeBytes: 10,
+    replyTo: "target-voice",
+  });
+  assert.equal(voiceReply.replyTo, "target-voice");
+  await flush();
+  assert.equal(h.sendFor(voiceReply.clientId).options.replyTo, "target-voice");
 });

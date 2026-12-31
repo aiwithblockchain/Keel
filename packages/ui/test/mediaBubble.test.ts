@@ -66,7 +66,7 @@ test("sent image-only bubbles sit directly on the thread background", () => {
   // captioned image keeps the bubble so its text stays readable.
   assert.match(
     styles,
-    /\.msg\.me:has\(\.msg-media\):not\(:has\(> \.msg-caption\)\) \{[^}]*padding: 0;[^}]*background: transparent;/,
+    /\.msg\.me:has\(\.msg-media\):not\(:has\(> \.msg-caption\)\):not\(:has\(> \.msg-quote\)\) \{[^}]*padding: 0;[^}]*background: transparent;/,
   );
 });
 

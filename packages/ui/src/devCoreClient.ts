@@ -1720,7 +1720,12 @@ export function createDevCoreClient(): DevCoreClient {
             if (message.undecodable === true) {
               return message;
             }
-            const { text: _text, attachments: _attachments, ...meta } = message;
+            const {
+              text: _text,
+              attachments: _attachments,
+              replyTo: _replyTo,
+              ...meta
+            } = message;
             return { ...meta, sealed: true };
           });
       return {
@@ -1809,6 +1814,7 @@ export function createDevCoreClient(): DevCoreClient {
         ...(row.attachments !== undefined
           ? { attachments: row.attachments }
           : {}),
+        ...(row.replyTo ? { replyTo: row.replyTo } : {}),
       };
     },
 
@@ -1874,6 +1880,7 @@ export function createDevCoreClient(): DevCoreClient {
           ...(request.kind === "media"
             ? { attachments: request.attachments }
             : {}),
+          ...(request.replyTo ? { replyTo: request.replyTo } : {}),
           clientId: request.clientId,
           failureKind: "blocked",
         });
@@ -1906,6 +1913,7 @@ export function createDevCoreClient(): DevCoreClient {
         ...(request.kind === "media"
           ? { attachments: request.attachments }
           : {}),
+        ...(request.replyTo ? { replyTo: request.replyTo } : {}),
         clientId: request.clientId,
         ...(shouldFail ? { failureKind: "network" as const } : {}),
       });

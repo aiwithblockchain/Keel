@@ -42,6 +42,7 @@ export interface GateMessage {
   kind?: MessageKind;
   text?: string;
   attachments?: MessageAttachment[];
+  replyTo?: string;
 }
 
 export interface MessageBodyGateProps {

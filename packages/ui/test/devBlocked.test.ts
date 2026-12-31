@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach } from "node:test";
 import test from "node:test";
 
+import type {
+  MessageSendRequest,
+  MessageSendResponse,
+} from "@keel/contracts";
+
 import { createDevCoreClient } from "../src/devCoreClient.ts";
 import { createDevMediaAdapter } from "../src/devMediaAdapter.ts";
 
@@ -252,6 +257,138 @@ test("dev media adapter surfaces BLOCKED after onUploaded with ids", async () =>
       uploadId: first.uploadId,
       mediaId: first.mediaId,
     });
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("dev core stores, returns, reveals and strips replyTo across sealed lists", async () => {
+  installWindow();
+  const core = await unlockedClient();
+  try {
+    const address = (await core.conversationList()).conversations[0].address;
+    const before = (await core.messageList({ address, limit: 50 })).messages;
+    const target = before[0];
+    assert.ok(target);
+    const sent = await core.messageSend({
+      to: address,
+      clientId: "reply-client-1",
+      kind: "text",
+      text: "reply body",
+      replyTo: target.id,
+    });
+    const on = (await core.messageList({ address, limit: 50 })).messages;
+    const row = on.find((message) => message.id === sent.id);
+    assert.equal(row?.replyTo, target.id);
+    const revealed = await core.messageReveal({
+      address,
+      messageId: sent.id,
+    });
+    assert.equal(revealed.replyTo, target.id);
+
+    await core.settingsUpdate({ patch: { autoDecryptMessages: false } });
+    const sealed = (await core.messageList({ address, limit: 50 })).messages;
+    const sealedRow = sealed.find((message) => message.id === sent.id);
+    assert.equal(sealedRow?.sealed, true);
+    assert.equal("replyTo" in sealedRow!, false);
+    assert.equal("text" in sealedRow!, false);
+    assert.equal("attachments" in sealedRow!, false);
+    const revealedSealed = await core.messageReveal({
+      address,
+      messageId: sent.id,
+    });
+    assert.equal(revealedSealed.replyTo, target.id);
+  } finally {
+    core.dispose();
+  }
+});
+
+test("dev core messageRetry preserves replyTo on a failed row", async () => {
+  const win = installWindow({ __keelTestBlockedSend: true });
+  const core = await unlockedClient();
+  try {
+    const peer = "kl1qdev0replyretry8m2p4r6t8v1x3z5b7d9f2h4j6k";
+    await assert.rejects(
+      core.messageSend({
+        to: peer,
+        clientId: "reply-retry-1",
+        kind: "text",
+        text: "blocked reply",
+        replyTo: "target-retry",
+      }),
+      (failure) => (failure as { code?: string }).code === "BLOCKED",
+    );
+    const failed = (
+      await core.messageList({ address: peer, limit: 10 })
+    ).messages.find((message) => message.clientId === "reply-retry-1");
+    assert.ok(failed);
+    assert.equal(failed.replyTo, "target-retry");
+    delete win.__keelTestBlockedSend;
+    const retried = await core.messageRetry({ id: failed.id });
+    assert.equal(retried.status, "sent");
+    const after = (
+      await core.messageList({ address: peer, limit: 10 })
+    ).messages.find((message) => message.id === failed.id);
+    assert.equal(after?.replyTo, "target-retry");
+  } finally {
+    core.dispose();
+  }
+});
+
+test("dev media adapter forwards replyTo through an injected message_send", async () => {
+  installWindow();
+  const requests: MessageSendRequest[] = [];
+  const adapter = createDevMediaAdapter({
+    sendMessage: async (
+      request: MessageSendRequest,
+    ): Promise<MessageSendResponse> => {
+      requests.push(request);
+      return { id: "injected-msg", status: "sent", sentAt: 123 };
+    },
+  });
+  try {
+    const main = {
+      path: "dev-media/reply.jpg",
+      sizeBytes: 100,
+      mime: "image/jpeg",
+      kind: "image" as const,
+      width: 640,
+      height: 480,
+      filename: "reply.jpg",
+    };
+    const sent = await adapter.sendMedia({
+      to: "kl1peer",
+      clientId: "client-reply",
+      ids: {
+        messageId: "msg-reply",
+        attachmentId: "att-reply",
+        uploadId: "upload-reply",
+      },
+      main,
+      text: "caption",
+      replyTo: "target-media",
+    });
+    assert.equal(sent.response.id, "injected-msg");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].to, "kl1peer");
+    assert.equal(requests[0].clientId, "client-reply");
+    assert.equal(requests[0].kind, "media");
+    assert.equal(requests[0].text, "caption");
+    assert.equal(requests[0].replyTo, "target-media");
+    assert.equal(requests[0].attachments.length, 1);
+    assert.equal(requests[0].attachments[0].attachmentId, "att-reply");
+    assert.equal(requests[0].attachments[0].mediaId, sent.mediaId);
+    assert.equal(requests[0].attachments[0].filename, "reply.jpg");
+
+    const plain = await adapter.sendMedia({
+      to: "kl1peer",
+      clientId: "client-plain",
+      ids: { messageId: "msg-plain", attachmentId: "att-plain" },
+      main,
+    });
+    assert.equal(plain.response.id, "injected-msg");
+    assert.equal("replyTo" in requests[1], false);
+    assert.equal("text" in requests[1], false);
   } finally {
     adapter.dispose();
   }

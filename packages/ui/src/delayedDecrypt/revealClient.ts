@@ -60,6 +60,9 @@ function bodyFromResponse(response: MessageRevealResponse): RevealedBody {
     ...(response.attachments !== undefined
       ? { attachments: response.attachments }
       : {}),
+    ...(response.replyTo !== undefined && response.replyTo !== null
+      ? { replyTo: response.replyTo }
+      : {}),
   };
 }
 

@@ -98,6 +98,8 @@ export interface OutboxItem {
   kind: SendKind;
   /** Text body for `kind === "text"`. */
   text?: string;
+  /** Target message id this send replies to, when present. */
+  replyTo?: string;
   /** message_send idempotency key; minted at enqueue and reused on retry. */
   clientId: string;
   attachmentId: string | null;
@@ -155,6 +157,7 @@ export interface SendQueueOptions {
     to: string;
     clientId: string;
     text: string;
+    replyTo?: string;
   }) => Promise<MessageSendResponse>;
   /** Retry hop 1 for a row that already exists: `core.messageRetry({ id })`. */
   retryStored?: (rowId: string) => Promise<MessageRetryResponse>;
@@ -189,10 +192,15 @@ export function submitTextToQueue(
   queue: SendQueue,
   to: string,
   text: string,
+  options: { replyTo?: string } = {},
 ): boolean {
   let item: OutboxItem;
   try {
-    item = queue.enqueueText({ to, text });
+    item = queue.enqueueText({
+      to,
+      text,
+      ...(options.replyTo !== undefined ? { replyTo: options.replyTo } : {}),
+    });
   } catch {
     return false;
   }
@@ -271,12 +279,13 @@ export class SendQueue {
       .catch(() => {});
   }
 
-  enqueueText(input: { to: string; text: string }): OutboxItem {
+  enqueueText(input: { to: string; text: string; replyTo?: string }): OutboxItem {
     const clientId = this.newId();
     const item = this.makeItem({
       to: input.to,
       kind: "text",
       text: input.text,
+      ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
       clientId: clientId ?? "",
       attachmentId: null,
       uploadId: null,
@@ -303,6 +312,7 @@ export class SendQueue {
     filename?: string;
     /** Caption for the image message; the first of a multi-pick carries it. */
     text?: string;
+    replyTo?: string;
   }): OutboxItem {
     const clientId = this.newId();
     const attachmentId = this.newId();
@@ -325,6 +335,7 @@ export class SendQueue {
       },
       previewPath: input.previewPath ?? null,
       text: input.text,
+      ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
     });
     if (!clientId || !attachmentId || !uploadId) {
       this.fail(item, "INTERNAL");
@@ -339,6 +350,7 @@ export class SendQueue {
     mime: string;
     durationMs: number;
     sizeBytes: number;
+    replyTo?: string;
   }): OutboxItem {
     const clientId = this.newId();
     const attachmentId = this.newId();
@@ -358,6 +370,7 @@ export class SendQueue {
         durationMs: input.durationMs,
       },
       previewPath: null,
+      ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
     });
     if (!clientId || !attachmentId || !uploadId) {
       this.fail(item, "INTERNAL");
@@ -808,10 +821,12 @@ export class SendQueue {
       | "mediaId"
       | "source"
       | "previewPath"
-    > & { text?: string },
+    > & { text?: string; replyTo?: string },
   ): OutboxItem {
+    const { replyTo, ...rest } = base;
     return {
-      ...base,
+      ...rest,
+      ...(replyTo !== undefined ? { replyTo } : {}),
       id: `q-${++this.seqCounter}`,
       messageId: null,
       rowId: null,
@@ -898,6 +913,7 @@ export class SendQueue {
         to: item.to,
         clientId: item.clientId,
         text: item.text ?? "",
+        ...(item.replyTo !== undefined ? { replyTo: item.replyTo } : {}),
       });
       await this.handleResponse(item, response);
     } catch (failure) {
@@ -959,6 +975,7 @@ export class SendQueue {
         },
         main,
         ...(item.text ? { text: item.text } : {}),
+        ...(item.replyTo ? { replyTo: item.replyTo } : {}),
         onTask: (taskId) => {
           item.taskId = taskId;
         },

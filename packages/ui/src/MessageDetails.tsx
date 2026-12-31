@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 
 import {
   isKnownMessageKind,
@@ -29,6 +29,7 @@ import {
 } from "./media.ts";
 import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { BackIcon, CopyIcon } from "./NavIcons.tsx";
+import { QuoteBlock, ReplyIcon, canReply } from "./QuoteBlock.tsx";
 import type { VaultCoreClient } from "./types.ts";
 
 export interface MessageDetailsProps {
@@ -46,7 +47,10 @@ export interface MessageDetailsProps {
   copyText: string;
   copyError: string;
   toast: string;
+  quoteTarget?: Message;
+  quoteRevealed?: boolean;
   onBack: () => void;
+  onReply: () => void;
   onCopy: () => void;
   dialogRef: RefObject<HTMLDivElement | null>;
 }
@@ -105,6 +109,10 @@ function DetailsVoiceIcon() {
 function DetailsBubble({
   message,
   address,
+  peerNote,
+  peerNickname,
+  quoteTarget,
+  quoteRevealed,
   t,
   locale,
   core,
@@ -114,6 +122,10 @@ function DetailsBubble({
 }: {
   message: Message;
   address: string;
+  peerNote?: string;
+  peerNickname?: string;
+  quoteTarget?: Message;
+  quoteRevealed?: boolean;
   t: Strings;
   locale: string;
   core: Pick<VaultCoreClient, "messageReveal">;
@@ -121,6 +133,7 @@ function DetailsBubble({
   downloads: Record<string, MediaDownloadState>;
   localSeed?: LocalMediaSeed;
 }) {
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
   const mine = message.direction === "out";
   const bodyKind = messageBodyKind(message);
   const rawNoticeKind =
@@ -150,13 +163,22 @@ function DetailsBubble({
   const failed = mine && message.status === "failed";
   const expired = mine && message.status === "expired";
   return (
-    <div className={`detail-bubble-wrap ${mine ? "me" : "them"}`}>
+    <div
+      ref={bubbleRef}
+      tabIndex={-1}
+      className={`detail-bubble-wrap ${mine ? "me" : "them"}`}
+    >
       <MessageBodyGate
         address={address}
         message={message}
         core={core}
         t={t}
         setting={setting}
+        onRevealed={() => {
+          requestAnimationFrame(() => {
+            bubbleRef.current?.focus({ preventScroll: true });
+          });
+        }}
       >
         {(body: RevealedBody | undefined) => {
           const renderedKind = body?.kind;
@@ -167,9 +189,6 @@ function DetailsBubble({
             return (
               <div className="msg system msg-unknown">
                 <div className="body">{t.chat.unknownMessage}</div>
-                <div className="foot">
-                  <span>{formatMessageTime(message.sentAt, locale)}</span>
-                </div>
               </div>
             );
           }
@@ -184,12 +203,24 @@ function DetailsBubble({
           const view = isImage
             ? viewWithLocalCopy(downloads[previewId], localSeed)
             : undefined;
+          const replyTo = body?.replyTo ?? message.replyTo;
           return (
             <div
               className={`msg ${mine ? "me" : "them"} tail${
                 isVoice ? " msg-voice-wrap" : ""
               }`}
             >
+              {replyTo ? (
+                <QuoteBlock
+                  replyTo={replyTo}
+                  target={quoteTarget}
+                  revealed={quoteRevealed}
+                  address={address}
+                  peerNote={peerNote}
+                  peerNickname={peerNickname}
+                  t={t}
+                />
+              ) : null}
               <div className="body">
                 {attachment ? (
                   isImage ? (
@@ -294,7 +325,10 @@ export function MessageDetails({
   copyText,
   copyError,
   toast,
+  quoteTarget,
+  quoteRevealed,
   onBack,
+  onReply,
   onCopy,
   dialogRef,
 }: MessageDetailsProps) {
@@ -317,6 +351,7 @@ export function MessageDetails({
       : ""
     : displayAddress(message.address);
   const canCopy = copyText.trim().length > 0;
+  const replyable = canReply(message);
   const statusLabel = mine
     ? statusText(message.status, t)
     : t.chat.received;
@@ -344,6 +379,10 @@ export function MessageDetails({
         <DetailsBubble
           message={message}
           address={address}
+          peerNote={peerNote}
+          peerNickname={peerNickname}
+          quoteTarget={quoteTarget}
+          quoteRevealed={quoteRevealed}
           t={t}
           locale={locale}
           core={core}
@@ -396,6 +435,16 @@ export function MessageDetails({
           ) : null}
         </dl>
         <div className="detail-actions" role="group">
+          <button
+            className={`detail-btn primary${replyable ? "" : " disabled"}`}
+            type="button"
+            disabled={!replyable}
+            aria-disabled={!replyable ? "true" : undefined}
+            onClick={onReply}
+          >
+            <ReplyIcon />
+            <span>{t.chat.reply}</span>
+          </button>
           <button
             className="detail-btn secondary"
             type="button"

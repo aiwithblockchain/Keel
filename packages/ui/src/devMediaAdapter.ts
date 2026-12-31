@@ -1,6 +1,9 @@
 import type {
   MediaDownloadProgressPayload,
   MediaUploadProgressPayload,
+  MessageAttachment,
+  MessageSendRequest,
+  MessageSendResponse,
 } from "@keel/contracts";
 import type {
   DownloadedMedia,
@@ -12,6 +15,11 @@ import type {
 
 export interface DevMediaAdapter extends MediaAdapter {
   dispose(): void;
+}
+
+export interface DevMediaAdapterOptions {
+  /** Optional message_send hop; when absent the adapter keeps its fake response. */
+  sendMessage?: (request: MessageSendRequest) => Promise<MessageSendResponse>;
 }
 
 const DEV_DIR = "dev-media";
@@ -111,7 +119,9 @@ interface DevMediaObject {
   height?: number;
 }
 
-export function createDevMediaAdapter(): DevMediaAdapter {
+export function createDevMediaAdapter(
+  adapterOptions: DevMediaAdapterOptions = {},
+): DevMediaAdapter {
   let nextId = 1;
   let recordStartedAt: number | null = null;
   let recordPath: string | null = null;
@@ -323,6 +333,36 @@ export function createDevMediaAdapter(): DevMediaAdapter {
       options.onUploaded?.({ uploadId, mediaId });
       if (flag("__keelTestMediaBlocked")) {
         throw { code: "BLOCKED", uploadId, mediaId };
+      }
+      if (adapterOptions.sendMessage) {
+        const attachment: MessageAttachment = {
+          attachmentId: options.ids.attachmentId,
+          kind: options.main.kind,
+          mime: options.main.mime,
+          plaintextSize: options.main.sizeBytes,
+          mediaId,
+          ...(options.main.durationMs !== undefined
+            ? { durationMs: options.main.durationMs }
+            : {}),
+          ...(options.main.width !== undefined
+            ? { width: options.main.width }
+            : {}),
+          ...(options.main.height !== undefined
+            ? { height: options.main.height }
+            : {}),
+          ...(options.main.filename
+            ? { filename: options.main.filename }
+            : {}),
+        };
+        const response = await adapterOptions.sendMessage({
+          to: options.to,
+          clientId: options.clientId,
+          kind: "media",
+          ...(options.text !== undefined ? { text: options.text } : {}),
+          attachments: [attachment],
+          ...(options.replyTo ? { replyTo: options.replyTo } : {}),
+        });
+        return { uploadId, mediaId, response };
       }
       return {
         uploadId,

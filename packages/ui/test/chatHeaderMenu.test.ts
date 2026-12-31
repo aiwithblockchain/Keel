@@ -179,13 +179,14 @@ test("chat dialogs take their accessible name from the heading once", () => {
   assert.doesNotMatch(message, /msg-menu-time/);
   assert.doesNotMatch(message, /<h2/);
   assert.doesNotMatch(message, /className="sheet sheet-dock"/);
-  // Stage B offers Copy, Info and inbound Copy address; Report lives in the
-  // header menu and on message request cards.
+  // Stage C offers Reply, Copy, Info and inbound Copy address; Report lives in
+  // the header menu and on message request cards.
+  assert.match(message, /\{t\.chat\.reply\}/);
   assert.match(message, /\{t\.report\.copy\}/);
   assert.match(message, /\{t\.chat\.info\}/);
   assert.match(message, /\{t\.profile\.copyAddress\}/);
   assert.doesNotMatch(message, /\{t\.report\.report\}/);
-  assert.equal(message.match(/role="menuitem"/g)?.length, 3);
+  assert.equal(message.match(/role="menuitem"/g)?.length, 4);
   assert.doesNotMatch(message, /messageMenu\.direction/);
 
   const header = headerMenuSlice();

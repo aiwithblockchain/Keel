@@ -19,7 +19,9 @@ if (!container) {
 
 const platform = createDevAdapter("macos");
 const core = createDevCoreClient();
-const media = createDevMediaAdapter();
+const media = createDevMediaAdapter({
+  sendMessage: (request) => core.messageSend(request),
+});
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {

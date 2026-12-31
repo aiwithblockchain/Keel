@@ -38,7 +38,7 @@ test("details time is absolute date + time and rejects invalid timestamps", () =
   );
 });
 
-test("stage B details strings match the frozen copy table", () => {
+test("stage C details strings match the frozen copy table", () => {
   assert.equal(STRINGS.en.chat.info, "Info");
   assert.equal(STRINGS["zh-Hans"].chat.info, "信息");
   assert.equal(STRINGS.en.chat.messageDetails, "Message details");
@@ -57,55 +57,52 @@ test("stage B details strings match the frozen copy table", () => {
   assert.equal(STRINGS["zh-Hans"].chat.copyMessage, "复制消息");
   assert.equal(STRINGS.en.chat.you, "You");
   assert.equal(STRINGS["zh-Hans"].chat.you, "您");
-  // Stage C keys stay deferred to C2.
-  for (const locale of ["en", "zh-Hans"] as const) {
-    for (const key of [
-      "reply",
-      "replyUnavailable",
-      "cancelReply",
-      "voice",
-      "quoteFrom",
-    ]) {
-      assert.equal(
-        Object.prototype.hasOwnProperty.call(STRINGS[locale].chat, key),
-        false,
-        `${locale} chat.${key} is deferred to stage C`,
-      );
-    }
-  }
+  assert.equal(STRINGS.en.chat.reply, "Reply");
+  assert.equal(STRINGS["zh-Hans"].chat.reply, "回复");
+  assert.equal(STRINGS.en.chat.replyUnavailable, "Quoted message unavailable");
+  assert.equal(STRINGS["zh-Hans"].chat.replyUnavailable, "引用的消息不可用");
+  assert.equal(STRINGS.en.chat.cancelReply, "Cancel reply");
+  assert.equal(STRINGS["zh-Hans"].chat.cancelReply, "取消回复");
+  assert.equal(STRINGS.en.chat.voice, "Voice");
+  assert.equal(STRINGS["zh-Hans"].chat.voice, "语音");
+  assert.equal(STRINGS.en.chat.quoteFrom("You"), "Quoted message from You");
+  assert.equal(STRINGS["zh-Hans"].chat.quoteFrom("您"), "引用 您 的消息");
 });
 
-test("stage B menu adds Info for persisted rows only and updates item counts", () => {
+test("stage C menu adds Reply, Info for persisted rows only and updates item counts", () => {
   assert.match(
     chat,
-    /function messageMenuItemCount\(target: MessageMenuTarget\): number \{\s*if \(target\.kind !== "message"\) \{\s*return 1;\s*\}\s*return target\.message\.direction === "in" \? 3 : 2;\s*\}/,
+    /function messageMenuItemCount\(target: MessageMenuTarget\): number \{\s*if \(target\.kind !== "message"\) \{\s*return 1;\s*\}\s*return target\.message\.direction === "in" \? 4 : 3;\s*\}/,
   );
   const menu = chat.slice(
     chat.indexOf("{messageMenuTarget ? ("),
     chat.indexOf("{headerMenu ? ("),
   );
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 3);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 4);
   assert.match(menu, /\{messageMenuMessage \? \(/);
   assert.match(menu, /onClick=\{\(\) => openMessageDetails\(messageMenuMessage\)\}/);
   assert.match(menu, /<InfoIcon \/>/);
   assert.match(menu, /\{t\.chat\.info\}/);
+  assert.match(menu, /\{t\.chat\.reply\}/);
+  assert.ok(menu.indexOf("{t.chat.reply}") < menu.indexOf("{t.report.copy}"));
   assert.ok(menu.indexOf("{t.report.copy}") < menu.indexOf("{t.chat.info}"));
   assert.ok(
     menu.indexOf("{t.chat.info}") < menu.indexOf("{t.profile.copyAddress}"),
   );
-  assert.doesNotMatch(menu, /t\.chat\.reply/);
+  assert.match(menu, /disabled=\{!messageMenuReplyable\}/);
+  assert.match(menu, /aria-disabled=\{!messageMenuReplyable \? "true" : undefined\}/);
 });
 
 test("opening and closing details records focus and cleans state", () => {
   assert.match(
     chat,
-    /function openMessageDetails\(message: Message\) \{\s*detailsReturnRef\.current = messageAnchorRef\.current;\s*closeMessageMenu\(\{ restoreFocus: false \}\);\s*setDetailsTarget\(\{ id: message\.id \}\);\s*\}/,
+    /function openMessageDetails\(message: Message\) \{\s*detailsReturnRef\.current = messageAnchorRef\.current;\s*closeMessageMenu\(\{ restoreFocus: false \}\);\s*detailsTargetRef\.current = \{ id: message\.id \};\s*setDetailsTarget\(\{ id: message\.id \}\);\s*\}/,
   );
   const close = chat.slice(
     chat.indexOf("function closeDetails("),
     chat.indexOf("async function copyDetailsMessage("),
   );
-  assert.match(close, /setDetailsTarget\(null\);/);
+  assert.match(close, /detailsTargetRef\.current = null;\s*setDetailsTarget\(null\);/);
   assert.match(close, /setCopyError\(""\);/);
   assert.match(close, /const returnTo = detailsReturnRef\.current;/);
   assert.match(close, /returnTo instanceof HTMLElement &&\s*returnTo\.isConnected/);
@@ -221,8 +218,8 @@ test("MessageDetails is a read-only full-screen dialog with metadata and actions
   assert.match(details, /ref=\{dialogRef\}\s*className="detail-page"\s*role="dialog"\s*aria-modal="true"\s*aria-labelledby="message-details-title"/);
   assert.match(details, /aria-label=\{t\.back\}\s*data-native-action="back"\s*onClick=\{onBack\}/);
   assert.match(details, /<h1 id="message-details-title">\{t\.chat\.messageDetails\}<\/h1>/);
-  assert.match(details, /<MessageBodyGate[\s\S]{0,220}address=\{address\}[\s\S]{0,160}message=\{message\}[\s\S]{0,160}core=\{core\}[\s\S]{0,120}t=\{t\}[\s\S]{0,120}setting=\{setting\}/);
-  assert.doesNotMatch(details, /onRevealed=/);
+  assert.match(details, /<MessageBodyGate[\s\S]{0,220}address=\{address\}[\s\S]{0,160}message=\{message\}[\s\S]{0,160}core=\{core\}[\s\S]{0,120}t=\{t\}[\s\S]{0,120}setting=\{setting\}[\s\S]{0,200}onRevealed=\{\(\) => \{\s*requestAnimationFrame\(\(\) => \{\s*bubbleRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\}\);\s*\}\}/);
+  assert.match(details, /tabIndex=\{-1\}/);
   assert.match(details, /<dl className="detail-card">/);
   assert.match(details, /<dt className="detail-label">\{t\.chat\.from\}<\/dt>/);
   assert.match(details, /<dt className="detail-label">\{t\.chat\.sentAt\}<\/dt>/);
@@ -237,14 +234,18 @@ test("MessageDetails is a read-only full-screen dialog with metadata and actions
   assert.match(details, /mine &&\s*\(message\.status === "sent" \|\| message\.status === "delivered"\) &&\s*message\.receivedAt != null &&\s*Number\.isFinite\(message\.receivedAt\) &&\s*message\.receivedAt > 0/);
   assert.match(details, /<MessageStatusIcon status=\{message\.status\} \/>/);
   assert.match(details, /className="detail-actions" role="group"/);
+  assert.match(details, /className=\{`detail-btn primary\$\{replyable \? "" : " disabled"\}`\}/);
+  assert.match(details, /disabled=\{!replyable\}/);
+  assert.match(details, /aria-disabled=\{!replyable \? "true" : undefined\}/);
+  assert.match(details, /\{t\.chat\.reply\}/);
   assert.match(details, /className="detail-btn secondary"/);
   assert.match(details, /disabled=\{!canCopy\}/);
   assert.match(details, /aria-disabled=\{!canCopy \? "true" : undefined\}/);
   assert.match(details, /\{t\.chat\.copyMessage\}/);
   assert.match(details, /className="detail-alert" role="alert">\s*\{copyError\}/);
   assert.match(details, /className="ob-toast detail" role="status" aria-live="polite"/);
-  // No Reply in stage B, no delete/forward/edit/retract, no internal ids or read receipts.
-  assert.doesNotMatch(details, /t\.chat\.reply\b|replyTo|deleteMessage|forward|retract/);
+  // Reply and quote are supported; no delete/forward/edit/retract, no internal ids or read receipts.
+  assert.doesNotMatch(details, /deleteMessage|forward|retract/);
   assert.doesNotMatch(details, /message\.id|messageId|read_at|created_at|read receipt/i);
 });
 

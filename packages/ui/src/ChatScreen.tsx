@@ -98,6 +98,14 @@ import { buildViewerEntries, stepIndex, type ViewerEntry } from "./viewerPaging.
 import { VIEWER_CLOSE_OPEN_GUARD_MS } from "./viewerGestures.ts";
 import { OutboxBubble, visibleOutboxItems } from "./OutboxBubble.tsx";
 import {
+  QuoteBlock,
+  ReplyIcon,
+  canReply,
+  quoteSender,
+  quoteSummary,
+  quoteTargetAvailable,
+} from "./QuoteBlock.tsx";
+import {
   blockedFailedAttemptKeys,
   blockedSendNotice,
   blockedSendNoticeText,
@@ -198,12 +206,12 @@ interface MessageMenuLayout {
   vh: number;
 }
 
-/** Stage B menu rows: Copy + Info on persisted rows; Copy address on inbound. */
+/** Stage C menu rows: Reply + Copy + Info on persisted rows; Copy address on inbound. */
 function messageMenuItemCount(target: MessageMenuTarget): number {
   if (target.kind !== "message") {
     return 1;
   }
-  return target.message.direction === "in" ? 3 : 2;
+  return target.message.direction === "in" ? 4 : 3;
 }
 /** The composer grows to about six lines, then scrolls inside. */
 const COMPOSER_MAX_HEIGHT_PX = 132;
@@ -566,6 +574,7 @@ export function ChatScreen({
   const [detailsTarget, setDetailsTarget] = useState<{ id: string } | null>(
     null,
   );
+  const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
   const [menuLayout, setMenuLayout] = useState<MessageMenuLayout | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [attachPermissions, setAttachPermissions] = useState<{
@@ -714,6 +723,10 @@ export function ChatScreen({
   const detailsMessage = detailsTarget
     ? messageMap.get(detailsTarget.id) ?? null
     : null;
+  const detailsQuoteTarget = detailsMessage?.replyTo
+    ? messageMap.get(detailsMessage.replyTo)
+    : undefined;
+  const detailsQuoteRevealed = quoteTargetRevealed(detailsQuoteTarget);
 
   // D36: every chat modal/overlay, the MediaViewer and active voice recording
   // disable the native edge gesture. The back handler still closes overlays
@@ -866,6 +879,7 @@ export function ChatScreen({
         clientId: input.clientId,
         kind: "text",
         text: input.text,
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
       }),
     retryStored: (rowId) => core.messageRetry({ id: rowId }),
     loadMessages: async (to) =>
@@ -909,6 +923,7 @@ export function ChatScreen({
       mediaFlow.phase,
       flowImage,
       detailsTarget?.id ?? "",
+      replyTargetId ?? "",
     ].join("\u0000");
     if (key !== draftClearKeyRef.current) {
       draftClearKeyRef.current = key;
@@ -921,6 +936,7 @@ export function ChatScreen({
       recordStarting ||
       pickingImages ||
       mediaFlow.phase !== "idle" ||
+      replyTargetId !== null ||
       detailsTarget !== null;
   }, [
     draft,
@@ -930,6 +946,7 @@ export function ChatScreen({
     recordStarting,
     recording,
     detailsTarget,
+    replyTargetId,
   ]);
 
   useEffect(() => {
@@ -957,8 +974,10 @@ export function ChatScreen({
       setMenuLayout(null);
       setCopyError("");
       setDetailsTarget(null);
+      detailsTargetRef.current = null;
       detailsReturnRef.current = null;
       messageAnchorRef.current = null;
+      setReplyTargetId(null);
       if (wasRecording) {
         void session?.cancelRecording();
       }
@@ -1394,6 +1413,7 @@ export function ChatScreen({
       mime: clip.mime,
       durationMs: clip.durationMs,
       sizeBytes: clip.sizeBytes,
+      ...(replyTargetId ? { replyTo: replyTargetId } : {}),
     });
     if (item.state === "failed") {
       outboxQueue.discard(item.id);
@@ -1403,6 +1423,7 @@ export function ChatScreen({
     if (atLimit) {
       setLimitToast(t.chat.recordingLimitReached);
     }
+    setReplyTargetId(null);
     stickToBottom.current = true;
     outboxQueue.resumeProbe();
   }
@@ -1516,12 +1537,14 @@ export function ChatScreen({
         mime: clip.mime,
         durationMs: clip.durationMs,
         sizeBytes: clip.sizeBytes,
+        ...(replyTargetId ? { replyTo: replyTargetId } : {}),
       });
       if (item.state === "failed") {
         outboxQueue.discard(item.id);
         setSendError(t.chat.voiceSendFailed);
         return;
       }
+      setReplyTargetId(null);
       stickToBottom.current = true;
       outboxQueue.resumeProbe();
     } finally {
@@ -1569,12 +1592,14 @@ export function ChatScreen({
       // before upload.
       sizeBytes: 0,
       ...(caption ? { text: caption } : {}),
+      ...(replyTargetId ? { replyTo: replyTargetId } : {}),
     });
     if (item.state === "failed") {
       outboxQueue.discard(item.id);
       setSendError(t.chat.attachFailed);
       return;
     }
+    setReplyTargetId(null);
     if (caption) {
       setDraft("");
     }
@@ -1655,7 +1680,9 @@ export function ChatScreen({
           return;
         }
         const caption = draft;
+        const replyTo = replyTargetId ?? undefined;
         let firstFailed = false;
+        let firstSucceeded = false;
         let dropped = 0;
         clearBlockedAlertSuppression();
         setSendError("");
@@ -1670,6 +1697,7 @@ export function ChatScreen({
             height: image.height,
             sizeBytes: 0,
             ...(index === 0 && caption ? { text: caption } : {}),
+            ...(index === 0 && replyTo ? { replyTo } : {}),
           });
           if (item.state === "failed") {
             outboxQueue.discard(item.id);
@@ -1677,8 +1705,13 @@ export function ChatScreen({
             if (index === 0) {
               firstFailed = true;
             }
+          } else if (index === 0) {
+            firstSucceeded = true;
           }
         });
+        if (firstSucceeded) {
+          setReplyTargetId(null);
+        }
         setDraft(newDraftAfterEnqueue(!firstFailed, caption));
         if (firstFailed || dropped > 0) {
           setSendError(t.chat.attachFailed);
@@ -1940,10 +1973,12 @@ export function ChatScreen({
   function openMessageDetails(message: Message) {
     detailsReturnRef.current = messageAnchorRef.current;
     closeMessageMenu({ restoreFocus: false });
+    detailsTargetRef.current = { id: message.id };
     setDetailsTarget({ id: message.id });
   }
 
   function closeDetails(opts?: { restoreFocus?: boolean }) {
+    detailsTargetRef.current = null;
     setDetailsTarget(null);
     setCopyError("");
     const returnTo = detailsReturnRef.current;
@@ -1955,6 +1990,24 @@ export function ChatScreen({
     ) {
       returnTo.focus({ preventScroll: true });
     }
+  }
+
+  function startReplyFromMenu(message: Message) {
+    if (!canReply(message)) {
+      return;
+    }
+    setReplyTargetId(message.id);
+    closeMessageMenu();
+    draftRef.current?.focus();
+  }
+
+  function startReplyFromDetails(message: Message) {
+    if (!canReply(message)) {
+      return;
+    }
+    closeDetails();
+    setReplyTargetId(message.id);
+    draftRef.current?.focus();
   }
 
   async function copyDetailsMessage(message: Message) {
@@ -2476,7 +2529,21 @@ export function ChatScreen({
       ...(body.attachments !== undefined
         ? { attachments: body.attachments }
         : {}),
+      ...(body.replyTo !== undefined ? { replyTo: body.replyTo } : {}),
     };
+  }
+
+  function quoteTargetRevealed(target: Message | undefined): boolean {
+    if (!target) {
+      return false;
+    }
+    if (autoDecryptOn) {
+      return true;
+    }
+    return (
+      plaintextCache.peek(addressRef.current, target.id, target.clientId) !==
+      undefined
+    );
   }
 
   function focusRevealedRow(messageId: string) {
@@ -2934,6 +3001,14 @@ export function ChatScreen({
       document.removeEventListener("touchend", restoreIosComposerFocus, true);
       document.removeEventListener("touchcancel", restoreIosComposerFocus, true);
       document.removeEventListener("touchstart", preventSendCompatMouse, true);
+      messageMenuTargetRef.current = null;
+      messageAnchorRef.current = null;
+      messageReturnRef.current = null;
+      setReplyTargetId(null);
+      setDetailsTarget(null);
+      setMessageMenuTarget(null);
+      setCopyError("");
+      setSendError("");
     };
   }, []);
 
@@ -3324,6 +3399,9 @@ export function ChatScreen({
     setDetailsTarget(null);
     detailsReturnRef.current = null;
     messageReturnRef.current = null;
+    detailsTargetRef.current = null;
+    setReplyTargetId(null);
+    setSendError("");
   }, []);
 
   const scheduleReceiptRefresh = useCallback(() => {
@@ -3369,6 +3447,9 @@ export function ChatScreen({
     setCopyError("");
     detailsReturnRef.current = null;
     messageAnchorRef.current = null;
+    detailsTargetRef.current = null;
+    setReplyTargetId(null);
+    setSendError("");
   }, [sessionInvalidation]);
 
   // A lock freezes every in-flight read; once the shell is interactive again,
@@ -3408,6 +3489,9 @@ export function ChatScreen({
     messageAnchorRef.current = null;
     setDetailsTarget(null);
     detailsReturnRef.current = null;
+    detailsTargetRef.current = null;
+    setReplyTargetId(null);
+    setSendError("");
     setFocusedMessageId(null);
     setViewer(null);
     historyComplete.current = false;
@@ -4222,13 +4306,18 @@ export function ChatScreen({
     setSendError("");
     // The queue always exists; a failure to mint ids must keep the draft and
     // never silently drop the message.
-    if (!submitTextToQueue(outboxQueue, addressRef.current, text)) {
+    if (
+      !submitTextToQueue(outboxQueue, addressRef.current, text, {
+        replyTo: replyTargetId ?? undefined,
+      })
+    ) {
       textInFlight.current = false;
       setDraft(text);
       setSendError(t.chat.sendFailed);
       return;
     }
     setDraft("");
+    setReplyTargetId(null);
     stickToBottom.current = true;
     followSuppressedUntil.current = 0;
     outboxQueue.resumeProbe();
@@ -4517,12 +4606,34 @@ export function ChatScreen({
         : "";
   const messageMenuMessage =
     messageMenuTarget?.kind === "message" ? messageMenuTarget.message : null;
+  const messageMenuReplyable = messageMenuMessage
+    ? canReply(messageMenuMessage)
+    : false;
   const messageMenuInbound =
     messageMenuTarget?.kind === "message" &&
     messageMenuTarget.message.direction === "in";
   const detailsCopyText = detailsMessage
     ? messageCopyText(effectiveMessageForViewer(detailsMessage))
     : "";
+  const replyTarget = replyTargetId
+    ? messageMap.get(replyTargetId)
+    : undefined;
+  const replyTargetAvailable =
+    quoteTargetAvailable(replyTarget, quoteTargetRevealed(replyTarget)) &&
+    replyTarget !== undefined &&
+    quoteSummary(replyTarget, t).length > 0;
+  const replySender =
+    replyTarget && replyTargetAvailable
+      ? quoteSender(
+          replyTarget,
+          address,
+          peerProfile?.note,
+          peerProfile?.nickname,
+          t,
+        )
+      : "";
+  const replySummary =
+    replyTarget && replyTargetAvailable ? quoteSummary(replyTarget, t) : "";
   const messageMenuStyle: CSSProperties | undefined = menuLayout
     ? ({
         top: menuLayout.top,
@@ -4941,6 +5052,19 @@ export function ChatScreen({
                       openMessageMenu(message, event.currentTarget);
                     }}
                   >
+                  {body?.replyTo ? (
+                    <QuoteBlock
+                      replyTo={body.replyTo}
+                      target={messageMap.get(body.replyTo)}
+                      revealed={quoteTargetRevealed(
+                        messageMap.get(body.replyTo),
+                      )}
+                      address={address}
+                      peerNote={peerProfile?.note}
+                      peerNickname={peerProfile?.nickname}
+                      t={t}
+                    />
+                  ) : null}
                   {showVoiceUnread ? (
                     <span className="voice-unread" aria-hidden="true" />
                   ) : null}
@@ -5092,6 +5216,17 @@ export function ChatScreen({
                 showTime={index === items.length - 1}
                 t={t}
                 locale={locale}
+                quoteTarget={
+                  item.replyTo ? messageMap.get(item.replyTo) : undefined
+                }
+                quoteRevealed={
+                  item.replyTo
+                    ? quoteTargetRevealed(messageMap.get(item.replyTo))
+                    : false
+                }
+                address={address}
+                peerNote={peerProfile?.note}
+                peerNickname={peerProfile?.nickname}
                 urlFor={(path) => media?.displayUrl(path) ?? path}
                 retrying={outboxRetrying.has(item.id)}
                 onRetry={(itemId) => void retryOutbox(itemId)}
@@ -5430,6 +5565,47 @@ export function ChatScreen({
           </div>
         ) : (
           <div className="composer">
+            {replyTargetId ? (
+              <div
+                className={`composer-reply${
+                  replyTargetAvailable ? "" : " unavailable"
+                }`}
+                role="group"
+              >
+                <span className="composer-reply-bar" aria-hidden="true" />
+                <div className="composer-reply-copy">
+                  {replyTargetAvailable ? (
+                    <span className="composer-reply-sender">{replySender}</span>
+                  ) : null}
+                  <span className="composer-reply-text">
+                    {replyTargetAvailable
+                      ? replySummary
+                      : t.chat.replyUnavailable}
+                  </span>
+                </div>
+                <button
+                  className="composer-reply-cancel"
+                  type="button"
+                  aria-label={t.chat.cancelReply}
+                  onClick={() => {
+                    setReplyTargetId(null);
+                    draftRef.current?.focus();
+                  }}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    focusable="false"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  >
+                    <path d="m6 6 12 12M18 6 6 18" />
+                  </svg>
+                </button>
+              </div>
+            ) : null}
             {draftState !== "normal" ? (
               <p
                 className={`compose-hint${overLimit ? " over" : ""}`}
@@ -5679,7 +5855,14 @@ export function ChatScreen({
           copyText={detailsCopyText}
           copyError={copyError}
           toast={messageToast}
-          onBack={closeDetails}
+          quoteTarget={detailsQuoteTarget}
+          quoteRevealed={detailsQuoteRevealed}
+          onBack={() => closeDetails()}
+          onReply={() => {
+            if (detailsMessage) {
+              startReplyFromDetails(detailsMessage);
+            }
+          }}
           onCopy={() => {
             if (detailsMessage) {
               void copyDetailsMessage(detailsMessage);
@@ -5772,6 +5955,23 @@ export function ChatScreen({
               role="menu"
               aria-label={t.report.messageMenuTitle}
             >
+              {messageMenuMessage ? (
+                <button
+                  className="msg-menu-item"
+                  type="button"
+                  role="menuitem"
+                  disabled={!messageMenuReplyable}
+                  aria-disabled={!messageMenuReplyable ? "true" : undefined}
+                  onClick={() => {
+                    if (messageMenuMessage && messageMenuReplyable) {
+                      startReplyFromMenu(messageMenuMessage);
+                    }
+                  }}
+                >
+                  <ReplyIcon />
+                  <span className="label">{t.chat.reply}</span>
+                </button>
+              ) : null}
               <button
                 className="msg-menu-item"
                 type="button"
@@ -6040,7 +6240,7 @@ export function ChatScreen({
             {memberToast}
           </div>
         ) : null}
-        {messageToast ? (
+        {messageToast && !detailsTarget ? (
           <div className="ob-toast" role="status" aria-live="polite">
             {messageToast}
           </div>

@@ -53,7 +53,7 @@ test("C-6: copying a message shows a 2.4s status toast while failures stay inlin
   );
   assert.match(
     chat,
-    /\{messageToast \? \(\s*<div className="ob-toast" role="status" aria-live="polite">\s*\{messageToast\}\s*<\/div>\s*\) : null\}/,
+    /\{messageToast && !detailsTarget \? \(\s*<div className="ob-toast" role="status" aria-live="polite">\s*\{messageToast\}\s*<\/div>\s*\) : null\}/,
   );
 });
 

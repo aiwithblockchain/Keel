@@ -130,6 +130,8 @@ export interface MediaSendOptions {
   ids: MediaSendIds;
   main: MediaFileSource;
   text?: string;
+  /** Target message id this send replies to, when present. */
+  replyTo?: string;
   /** Called with the shell task id so the UI can cancel the transfer. */
   onTask?: (taskId: string) => void;
   /**

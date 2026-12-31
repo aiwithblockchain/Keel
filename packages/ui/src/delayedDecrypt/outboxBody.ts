@@ -13,7 +13,11 @@ export function revealedBodyFromOutboxItem(
   item: OutboxItem,
 ): RevealedBody | null {
   if (item.kind === "text") {
-    return { kind: "text", text: item.text ?? "" };
+    return {
+      kind: "text",
+      text: item.text ?? "",
+      ...(item.replyTo ? { replyTo: item.replyTo } : {}),
+    };
   }
   const source = item.source;
   if (!source || !item.mediaId) {
@@ -36,6 +40,7 @@ export function revealedBodyFromOutboxItem(
     kind: "media",
     ...(item.text !== undefined ? { text: item.text } : {}),
     attachments: [attachment],
+    ...(item.replyTo ? { replyTo: item.replyTo } : {}),
   };
 }
 

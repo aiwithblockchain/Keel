@@ -252,6 +252,33 @@ test("outbox body conversion covers text, image and voice metadata", () => {  as
     ),
     null,
   );
+  assert.equal(
+    revealedBodyFromOutboxItem(outboxItem({ replyTo: "target-text" }))?.replyTo,
+    "target-text",
+  );
+  assert.equal(
+    revealedBodyFromOutboxItem(
+      outboxItem({
+        kind: "image",
+        attachmentId: "att-reply",
+        mediaId: "media-reply",
+        replyTo: "target-media",
+        source: {
+          path: "/tmp/photo.jpg",
+          sizeBytes: 10,
+          mime: "image/jpeg",
+          kind: "image",
+          width: 1,
+          height: 1,
+        },
+      }),
+    )?.replyTo,
+    "target-media",
+  );
+  assert.equal(
+    "replyTo" in (revealedBodyFromOutboxItem(outboxItem()) ?? {}),
+    false,
+  );
 });
 
 test("persisted outbox rows stay plaintext through the alias and clear/reveal on LRU", () => {
@@ -279,6 +306,20 @@ test("persisted outbox rows stay plaintext through the alias and clear/reveal on
   });
   assert.equal(visibility.mode, "plain");
   assert.equal(visibility.mode === "plain" && visibility.body?.text, "outbox plaintext");
+  const replyCache = new PlaintextCache();
+  assert.equal(
+    rememberPersistedOutboxBody(
+      replyCache,
+      PEER_A,
+      persistedOutbound,
+      outboxItem({ replyTo: "target-persist" }),
+    ),
+    true,
+  );
+  assert.equal(
+    replyCache.peek(PEER_A, "persisted-1", "c-out")?.replyTo,
+    "target-persist",
+  );
 
   // Clearing by persisted id removes the entry and its alias.
   cache.clearMessages(["persisted-1"]);
@@ -717,6 +758,10 @@ test("ChatScreen switch, copy, viewer and block paths stay on the shared cache",
   assert.match(
     chat,
     /function effectiveMessageForViewer\(message: Message\): Message \{[\s\S]*?const body = plaintextCache\.peek\([\s\S]*?kind: body\.kind,[\s\S]*?attachments: body\.attachments/,
+  );
+  assert.match(
+    chat,
+    /function effectiveMessageForViewer\(message: Message\): Message \{[\s\S]*?body\.replyTo !== undefined \? \{ replyTo: body\.replyTo \} : \{\}/,
   );
   assert.match(chat, /buildViewerEntries\(\s*messages\.map\(effectiveMessageForViewer\),/);
   assert.match(

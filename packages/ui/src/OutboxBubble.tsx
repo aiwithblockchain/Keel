@@ -5,11 +5,14 @@ import type {
   ReactNode,
 } from "react";
 
+import type { Message } from "@keel/contracts";
+
 import { formatMessageTime } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
 import { formatVoiceDuration, mediaBubbleWidth } from "./media.ts";
 import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { outboxBubbleModel, visibleOutboxItems } from "./outbox.ts";
+import { QuoteBlock } from "./QuoteBlock.tsx";
 import type { OutboxItem } from "./sendQueue.ts";
 
 export { visibleOutboxItems };
@@ -44,6 +47,11 @@ export function OutboxBubble({
   renderText,
   showTime = true,
   menu,
+  quoteTarget,
+  quoteRevealed,
+  address,
+  peerNote,
+  peerNickname,
 }: {
   item: OutboxItem;
   t: Strings;
@@ -58,6 +66,12 @@ export function OutboxBubble({
   showTime?: boolean;
   /** Optional floating-menu trigger wiring; without it the bubble is not focusable. */
   menu?: OutboxBubbleMenu;
+  /** Resolved reply target from the loaded conversation map, if any. */
+  quoteTarget?: Message;
+  quoteRevealed?: boolean;
+  address?: string;
+  peerNote?: string;
+  peerNickname?: string;
 }) {
   const model = outboxBubbleModel(item, t.chat);
   const statusWrap =
@@ -110,6 +124,17 @@ export function OutboxBubble({
         onContextMenu={menu?.onContextMenu}
         onKeyDown={menu?.onKeyDown}
       >
+        {item.replyTo ? (
+          <QuoteBlock
+            replyTo={item.replyTo}
+            target={quoteTarget}
+            revealed={quoteRevealed}
+            address={address ?? item.to}
+            peerNote={peerNote}
+            peerNickname={peerNickname}
+            t={t}
+          />
+        ) : null}
         {item.kind === "text" ? (
           renderText ? (
             <div className="body">{renderText(item.text ?? "")}</div>

@@ -50,9 +50,10 @@ test("the message menu opens from long press and right click", () => {
   assert.match(chat, /onContextMenu=\{/);
   assert.match(chat, /function openMessageMenu\(/);
   assert.match(chat, /messageMenuTarget && .*sheet-wrap|messageMenuTarget \? \(/);
-  // Copy is available on every bubble; Reply and Report remain out of scope.
+  // Copy is available on every bubble; Report remains out of scope.
   assert.match(chat, /t\.report\.copy/);
-  assert.ok(!chat.includes("replyTo"));
+  assert.match(chat, /t\.chat\.reply/);
+  assert.match(chat, /replyTo/);
 });
 
 test("the message long-press menu offers Copy, Info and inbound Copy address, never Report", () => {
@@ -60,14 +61,16 @@ test("the message long-press menu offers Copy, Info and inbound Copy address, ne
   const messageEnd = chat.indexOf("{headerMenu ? (", messageStart);
   assert.ok(messageStart >= 0 && messageEnd > messageStart);
   const menu = chat.slice(messageStart, messageEnd);
-  // Stage B rows are Copy, Info (persisted only) and Copy address (inbound only).
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 3);
+  // Stage C rows are Reply, Copy, Info (persisted only) and Copy address (inbound only).
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 4);
+  assert.match(menu, /\{t\.chat\.reply\}/);
   assert.match(menu, /\{t\.report\.copy\}/);
   assert.match(menu, /\{t\.chat\.info\}/);
   assert.match(menu, /\{t\.profile\.copyAddress\}/);
   assert.match(menu, /\{messageMenuInbound \? \(/);
   assert.doesNotMatch(menu, /\{t\.report\.report\}/);
-  assert.doesNotMatch(menu, /\{t\.chat\.reply\}/);
+  assert.ok(menu.indexOf("{t.chat.reply}") < menu.indexOf("{t.report.copy}"));
+  assert.ok(menu.indexOf("{t.report.copy}") < menu.indexOf("{t.chat.info}"));
   assert.doesNotMatch(menu, /messageMenu\.direction/);
   assert.doesNotMatch(
     menu,
@@ -110,8 +113,8 @@ test("message menus offer Copy, Info (persisted) and inbound Copy address, never
   // Labels come from i18n, same as the inbound menu.
   assert.match(chat, /\{t\.report\.copy\}/);
   assert.match(chat, /\{t\.report\.cancel\}/);
-  // Copy everywhere, Info for persisted rows, Copy address for inbound rows; no Report.
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 3);
+  // Reply/Copy everywhere on persisted rows, Info for persisted rows, Copy address for inbound rows; no Report.
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 4);
   assert.ok(!chat.includes("messageMenu.direction"));
   assert.ok(!chat.includes("t.report.report"));
   // Both directions attach the same press and keyboard handlers.
