@@ -2,7 +2,7 @@
 
 > 状态：**v5 高保真定稿（2026-12-31）：在 v4（2026-12-21）基础上按用户确认口径增补「季度会员首季 $0.99 首购优惠（iOS 先行）」**。本轮只写 `docs/design/**`、`docs/product/requirements.md`、`docs/design/brand.md` 与 `site-keel/terms/index.html`（仅年价统一 $359.99），不改 `packages/ui` / `client/**` / `crates/**` 等实现代码；实现批按 §3.2.1 与 §4 落地。文件名沿用 `membership-hifi-20261220.md` 以保留既有引用，内容版本为 v5。
 >
-> **2026-12-31 用户确认（首购优惠，iOS 先行）**：现有季度自动续订会员（`keel.membership.quarterly`，正常价 $105.99 / 3 个月）首季 $0.99，首季后按正常价 $105.99 / 3 个月自动续订；不设全局活动窗口；年度价统一 **$359.99**（官网价格页与条款、requirements、brand 的 $352.99 随本批改为 $359.99）；先只做 iOS，Android 证书到位后做同等功能；各区由商店等价价位点自动换算。机制：Apple 原生 Introductory Offer 挂在现有季度商品（Pay Up Front、1 期、3 个月、$0.99），不新建独立商品；资格由 Apple ID / 订阅组判定。**总架构师补充**：涉及「首次订阅 / 切换或重订不适用」的绝对表述需等沙盒实测 annual→quarterly 资格后定稿；当前统一按准确口径「每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准 / Each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet」。规格见 §3.2.1、文案表 §4、验收 HF-43～HF-49；高保真见 `membership-hifi-20261220.html` §1b 与 `membership-free-hifi-20261221.html` §3。
+> **2026-12-31 用户确认（首购优惠，iOS 先行）**：现有季度自动续订会员（`keel.membership.quarterly`，正常价 $105.99 / 3 个月）首季 $0.99，首季后按正常价 $105.99 / 3 个月自动续订；不设全局活动窗口（界面不展示倒计时/限时话术；ASC 起止日期必选：开始=配置当天、结束取足够远期，默认建议 2030-12-31，创建后不可编辑只能删除重建）；年度价统一 **$359.99**（官网价格页与条款、requirements、brand 的 $352.99 随本批改为 $359.99）；先只做 iOS，Android 证书到位后做同等功能；各区由商店等价价位点自动换算。机制：Apple 原生 Introductory Offer 挂在现有季度商品（Pay Up Front、1 期、3 个月、$0.99），不新建独立商品；资格由 Apple ID / 订阅组判定。**总架构师补充**：涉及「首次订阅 / 切换或重订不适用」的绝对表述需等沙盒实测 annual→quarterly 资格后定稿；当前统一按准确口径「每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准 / Each Apple ID can use this offer once per subscription group; eligibility is shown on the App Store confirmation sheet」。规格见 §3.2.1、文案表 §4、验收 HF-43～HF-49；高保真见 `membership-hifi-20261220.html` §1b 与 `membership-free-hifi-20261221.html` §3。
 >
 > 状态：**v4 高保真定稿（2026-12-21）：在 v3（2026-12-20）基础上按用户确认的 FREE 态方案 A 修订**。本轮只写 `docs/design/**`，不改代码、不动 `packages/ui` / `client/**` / `crates/**`；实现由主 PM 协调共享 UI 按 [membership-v4-handoff-20261221.md](membership-v4-handoff-20261221.md) 同批落地。文件名沿用 `membership-hifi-20261220.md` 以保留既有引用，内容版本为 v4。
 >
@@ -243,7 +243,7 @@
 
 #### 3.2.1 首购优惠（2026-12-31，iOS 先行）
 
-> 用户口径：现有季度自动续订会员（`keel.membership.quarterly`，正常价 $105.99 / 3 个月）首季 $0.99，首季后按正常价 $105.99 / 3 个月自动续订；不设全局活动窗口；年度价统一 $359.99；先只做 iOS；各区由商店等价价位点自动换算。机制：Apple 原生 Introductory Offer 挂现有季度商品（**Pay Up Front、1 期、3 个月、$0.99**），不新建独立商品。
+> 用户口径：现有季度自动续订会员（`keel.membership.quarterly`，正常价 $105.99 / 3 个月）首季 $0.99，首季后按正常价 $105.99 / 3 个月自动续订；不设全局活动窗口（界面不展示倒计时/限时话术；ASC 起止日期必选：开始=配置当天、结束取足够远期，默认建议 2030-12-31，创建后不可编辑只能删除重建，见 ASC 清单）；年度价统一 $359.99；先只做 iOS；各区由商店等价价位点自动换算。机制：Apple 原生 Introductory Offer 挂现有季度商品（**Pay Up Front、1 期、3 个月、$0.99**），不新建独立商品。
 
 **展示门禁（单一派生布尔 `introOfferVisible`）**：
 
@@ -652,7 +652,7 @@ introOffer?: {
 ### 7.1 验收顺序（主 PM v3）
 
 1. **模拟器（StoreKit Testing）**：UI/客户端逻辑——FREE 页布局与文案、方案切换、系统页取消/成功返回、确认中轻量态、503/超时/429 重试与自动刷新（配合单测/可注入失败；Testing 交易不会让 staging 生效，P-9）、同档隐藏、双向切换入口/确认中/待生效、恢复各状态、日期格式、杀进程重放、浅色/深色/中英文、会话内门槛弹窗关闭/跳转会员页路径。
-2. **真机 Apple 沙盒**（`keel_tester@qq.com`）：端到端 P0——① 首次订阅成功（买完立刻 PLUS，之后无订阅按钮）；② 自动续约（优先季度等待 5–15 分钟，核对 `DID_RENEW`/`until` 顺延/UI 自动更新）；③ 季度 ↔ 年度双向切换（各一次，含延后生效观察）；随后恢复购买（含密码弹框与取消）、取消自动续订、取消购买负向、退款/撤销回 FREE。**首购优惠（v5）**：需使用从未订阅过该订阅组的**新沙盒 Apple ID** 验有资格（首季 $0.99 → 下一期 $105.99）；再用已订阅/取消重订的账号验无资格；annual→quarterly 资格待本批沙盒实测后定稿绝对措辞。
+2. **真机 Apple 沙盒**（`keel_tester@qq.com`）：端到端 P0——① 首次订阅成功（买完立刻 PLUS，之后无订阅按钮）；② 自动续约（优先季度等待 5–15 分钟，核对 `DID_RENEW`/`until` 顺延/UI 自动更新）；③ 季度 ↔ 年度双向切换（各一次，含延后生效观察）；随后恢复购买（含密码弹框与取消）、取消自动续订、取消购买负向、退款/撤销回 FREE。**首购优惠（v5）**：需使用从未订阅过该订阅组的**新沙盒 Apple ID** 验有资格（首季 $0.99 → 下一期 $105.99）；再用**已兑换过本订阅组首购优惠**的账号（先用其兑换首季优惠→取消→重订，或已知曾兑换过的账号）验不再显示优惠；按官方 FAQ `New and returning customers are only eligible to use one introductory offer per subscription group`，曾订阅但从未兑换过优惠的 returning customer 仍具资格，不能仅凭「已订阅 / 取消重订」判定无资格；annual→quarterly 资格待本批沙盒实测后定稿绝对措辞。
 3. **证据**：状态截图按浅/深色与 en/zh 留档；系统订阅页、Apple ID 密码框、交易 ID 不截图；日志/服务端记录核对；D49/D50 修复前后对照。
 
 ### 7.2 用例清单
@@ -751,13 +751,13 @@ introOffer?: {
 
 ### 9.4 v5（2026-12-31）首购优惠（iOS 先行，用户确认）
 
-1. **口径**：季度自动续订首季 $0.99（Apple 原生 Introductory Offer 挂现有 `keel.membership.quarterly`，Pay Up Front、1 期、3 个月）；首季后按正常价 $105.99 / 3 个月自动续订；不设活动窗口；年度价统一 $359.99；iOS 先行，Android 后补同等功能；各区商店等价换算。
+1. **口径**：季度自动续订首季 $0.99（Apple 原生 Introductory Offer 挂现有 `keel.membership.quarterly`，Pay Up Front、1 期、3 个月）；首季后按正常价 $105.99 / 3 个月自动续订；不设活动窗口（界面不展示倒计时/限时话术；ASC 起止日期必选：开始=配置当天、结束取足够远期，默认建议 2030-12-31，待用户确认；创建后不可编辑只能删除重建）；年度价统一 $359.99；iOS 先行，Android 后补同等功能；各区商店等价换算。
 2. **展示**：仅 `introOfferVisible === true`（§3.2.1 公式，含 `productsFresh`、`!offline`、`!purchaseBlocked`、`upfront`/1 期/3 个月、`eligible`、正常价存在）；年度保持默认推荐；季度卡 Brass 标签「首季 {offerPrice}」+ 裸优惠价 + `introOfferSub`；选中季度按钮 `订阅 — {offerPrice}` + 13px 披露 + 隐藏页脚 `autoRenewNote`；无资格/撤下/缺失/旧壳/刷新失败/离线/受限一律回原价 UI，无负面提示，不落盘。
 3. **数据与刷新（实现批 P1）**：`PurchaseProduct` 增可选 `introOffer`（独立周期形状 + `eligible`）；`membershipPurchase.ts` 强制刷新与清理触发（进入/回前台、购买/恢复/切换后、PLUS→FREE、到期、会话/账号重置）；视图透传；`purchases.rs`/`StoreKitBridge.swift` 容忍缺省。
 4. **文案与条款**：新增 `introOfferTag` / `introOfferSub` / `introOfferDisclosure`（en + zh-Hans，文案表 §4）；P2 可选 `introOfferSwitchNote` / `introOfferManageNote`（本批不显示，`MembershipStatus` 不扩）；绝对表述（首次订阅/切换重订不适用）待沙盒实测 annual→quarterly 资格后定稿，当前用准确口径「每个 Apple ID 在同一订阅组仅可享受一次首购优惠，资格以 App Store 确认页为准」。条款双源（`site-keel/terms/index.html` + `packages/ui/src/i18n.ts` `onboarding.docs.terms`）实现批同批更新：改「同价续订」为按正常价、统一 24 小时取消口径、新增首购优惠段、更新生效日期；开发期 `TERMS_VERSION` 保持 1。
 5. **本批已改（仅文档/设计，不改实现代码）**：`membership-hifi-20261220.md`（本稿）、`membership-hifi-20261220.html`、`membership-free-hifi-20261221.html`、`docs/design/ui.md` §6.3、`docs/design/brand.md`（年价 $359.99）、`docs/product/requirements.md`（§7/§10.9 年价 $359.99、按正常价续订、首购优惠口径）、`site-keel/terms/index.html`（仅年价 $352.99→$359.99；会员段完整改写随实现批与 App 内 Terms 同步）、`site-keel/index.html`（价格页两处年价 $352.99→$359.99，Vera P1）、`docs/design/intro-promo-asc-checklist-20261231.md`（用户 ASC 操作清单，新增）、`docs/tech/requirements.md`（§2.5.8 年价 $359.99、按正常价格扣款）、`docs/tech/architecture.md`（§3.1.3 年价 $359.99）、`docs/tech/messaging-mvp-plan.md`（年价 $359.99 注记）、`docs/acceptance/final-acceptance-plan.md`（§3.11 年价 $359.99 注记）。Vera v5 复核回填：§3.2.1 补条款第一段完整 en/zh 替换句；`introOfferSwitchNote` 改为不判断年度资格（待沙盒实测 annual→quarterly 后定稿）；free-hifi 影响面与门禁摘要措辞、本 HTML 页脚 v5 版本号同步。
-6. **验收**：新增 HF-43～HF-49；真机沙盒需使用从未订阅过该订阅组的新沙盒 Apple ID；StoreKit Testing 模拟撤下；金额取实际 storefront `displayPrice`，不写死。
-7. **评审**：首轮设计评审报告 `vera-report-intro-promo-design-review-20261231.md`（SHA `e87e5352…`，v2 回填后无剩余阻塞项）；v5 高保真/文档复核报告 `vera-report-intro-promo-v5-review-20261231.md`（SHA `441ffd4d…`，有条件 PASS：P0 0 / P1 1 / P2 4 / P3 4）；回填后收口复核报告 `vera-report-intro-promo-v5-close-review-20261231.md`（SHA `8f1612b9…`，**PASS**，全部关闭，无新增）。已回填：P1 `site-keel/index.html` 两处年价 → $359.99；P2-1 §3.2.1 补第一段完整 en/zh 替换句；P2-2 技术/验收文档年价与续订口径更新；P2-3 `introOfferSwitchNote` 改为不判断年度资格（待沙盒实测）；P2-4 ASC 清单同步官网已统一；P3 页脚 v5、影响面与门禁摘要措辞。保留事项（非本轮缺陷，实现批/开发侧）：实际条款正文 `site-keel/terms` 与 `i18n.ts` 双源待实现批逐字更新；本地 `Keel.storekit` 订阅组等级顺序待开发侧同步。
+6. **验收**：新增 HF-43～HF-49；真机沙盒有资格项需使用从未订阅过该订阅组的新沙盒 Apple ID，无资格项用已兑换过本组首购优惠的账号；StoreKit Testing 模拟撤下；金额取实际 storefront `displayPrice`，不写死。
+7. **评审**：首轮设计评审报告 `vera-report-intro-promo-design-review-20261231.md`（SHA `e87e5352…`，v2 回填后无剩余阻塞项）；v5 高保真/文档复核报告 `vera-report-intro-promo-v5-review-20261231.md`（SHA `441ffd4d…`，有条件 PASS：P0 0 / P1 1 / P2 4 / P3 4）；回填后收口复核报告 `vera-report-intro-promo-v5-close-review-20261231.md`（SHA `8f1612b9…`，**PASS**，全部关闭，无新增）。已回填：P1 `site-keel/index.html` 两处年价 → $359.99；P2-1 §3.2.1 补第一段完整 en/zh 替换句；P2-2 技术/验收文档年价与续订口径更新；P2-3 `introOfferSwitchNote` 改为不判断年度资格（待沙盒实测）；P2-4 ASC 清单同步官网已统一；P3 页脚 v5、影响面与门禁摘要措辞。保留事项（非本轮缺陷，实现批/开发侧）：实际条款正文 `site-keel/terms` 与 `i18n.ts` 双源待实现批逐字更新；本地 `Keel.storekit` 订阅组等级顺序待开发侧同步。ASC 官方帮助页口径复核报告 `vera-report-intro-promo-asc-official-review-20261231.md`（SHA `b652ebe3…`，有条件 PASS：P0 0 / P1 1 / P2 1 / P3 3）；已回填：账号 B 改为「已兑换过本订阅组首购优惠的账号」、`keel_tester@qq.com` 不凭「已订阅过」判无资格、§7.1/§9.4 无资格测试表述、顶部用户确认块补活动窗口括注、补官方补充（重叠新 offer 覆盖旧 offer、intro offer 自动出现在 App Store 产品页、角色要求、撤 offer 不影响已开始首季待沙盒顺带确认）；收口复核报告 `vera-report-intro-promo-asc-official-close-review-20261231.md`（SHA `d76d3da3…`，**PASS**，全部关闭）并吸收 P3 操作精度提示（账号 B 取消后需等当前周期结束回 FREE 再验原价 UI）。
 8. **ASC 用户操作清单**：主 PM 2026-12-31 转达用户指示——首购优惠先不写产品代码，待用户完成 ASC 配置、确认可落地且开发计划经用户确认开始后再实现；用户本人需在 ASC / 沙盒侧完成的步骤见 [intro-promo-asc-checklist-20261231.md](intro-promo-asc-checklist-20261231.md)（前置核对：协议、同订阅组、等级 Annual Level 1 / Quarterly Level 2、年度价 $359.99、季度正常价 $105.99；配置 Pay Up Front / 3 个月 / $0.99 首购优惠；沙盒账号 A/B/C 准备与 annual→quarterly 实测）。
 
 ### 9.1 本轮相对首版高保真稿的修订（对齐 v3 + Vera 两轮意见）
