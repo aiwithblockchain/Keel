@@ -509,14 +509,15 @@ test("message menu is a floating context card with Copy disabled when empty and 
     /aria-disabled=\{\s*!messageMenuCopyText\.trim\(\) \? "true" : undefined\s*\}/,
   );
   assert.doesNotMatch(menu, /messageMenu\.direction/);
-  // Stage A: Copy everywhere; Copy address only on inbound persisted rows.
+  // Stage B: Copy everywhere, Info on persisted rows, Copy address inbound only.
   assert.match(menu, /\{messageMenuInbound \? \(/);
   assert.match(menu, /\{t\.profile\.copyAddress\}/);
   assert.match(menu, /void copyAddressInMenu\(\)/);
   assert.match(menu, /t\.report\.copy/);
+  assert.match(menu, /t\.chat\.info/);
   assert.doesNotMatch(menu, /t\.report\.report/);
-  assert.doesNotMatch(menu, /t\.chat\.reply|t\.chat\.info/);
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 2);
+  assert.doesNotMatch(menu, /t\.chat\.reply/);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 3);
   assert.ok(!chat.includes("replyTo"));
   assert.match(chat, /useDialogFocus\(\s*messageMenuTarget !== null,/);
   assert.match(

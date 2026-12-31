@@ -422,8 +422,8 @@ test("the stylesheet matches the frozen multi-row menu spec", () => {
   assert.match(error, /overflow-wrap: anywhere/);
 });
 
-test("stage A menu offers Copy everywhere and Copy address only on inbound rows", () => {
-  assert.match(chatSource, /function messageMenuItemCount\(target: MessageMenuTarget\): number \{\s*return target\.kind === "message" && target\.message\.direction === "in" \? 2 : 1;\s*\}/);
+test("stage B menu offers Copy, Info and Copy address only on inbound persisted rows", () => {
+  assert.match(chatSource, /function messageMenuItemCount\(target: MessageMenuTarget\): number \{\s*if \(target\.kind !== "message"\) \{\s*return 1;\s*\}\s*return target\.message\.direction === "in" \? 3 : 2;\s*\}/);
   assert.match(chatSource, /\{messageMenuTarget \? \(/);
   assert.doesNotMatch(chatSource, /\{messageMenu \? \(/);
   assert.match(
@@ -438,9 +438,14 @@ test("stage A menu offers Copy everywhere and Copy address only on inbound rows"
   assert.match(menu, /void copyAddressInMenu\(\)/);
   assert.match(menu, /\{t\.profile\.copyAddress\}/);
   assert.match(menu, /\{t\.report\.copy\}/);
-  assert.doesNotMatch(menu, /t\.chat\.reply|t\.chat\.info|t\.chat\.messageDetails/);
+  assert.match(menu, /\{t\.chat\.info\}/);
+  assert.ok(menu.indexOf("{t.report.copy}") < menu.indexOf("{t.chat.info}"));
+  assert.ok(
+    menu.indexOf("{t.chat.info}") < menu.indexOf("{t.profile.copyAddress}"),
+  );
+  assert.doesNotMatch(menu, /t\.chat\.reply|t\.chat\.messageDetails/);
   assert.doesNotMatch(menu, /t\.report\.report|setReportTarget/);
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 2);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 3);
 
   const unknownNotice = chatSource.slice(
     chatSource.indexOf('className="msg system msg-unknown"'),

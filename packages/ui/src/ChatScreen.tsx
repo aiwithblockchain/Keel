@@ -76,6 +76,7 @@ import { useMedia } from "./MediaProvider.tsx";
 import { useMenuKeyboard } from "./menuKeyboard.ts";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
 import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
+import { MessageDetails } from "./MessageDetails.tsx";
 import { MediaViewer } from "./MediaViewer.tsx";
 import { MessageLinkSheet } from "./MessageLinkSheet.tsx";
 import { MessageText } from "./MessageText.tsx";
@@ -162,7 +163,7 @@ import { networkProbeFor } from "./connection.ts";
 import { subscribeNetworkReady } from "./networkPermission.ts";
 import type { VaultCoreClient } from "./types.ts";
 import { isVoicePlayed, markVoicePlayed } from "./voicePlayed.ts";
-import { isSessionInvalidated } from "./sessionState.ts";
+import { isSessionInvalidated, useSessionInvalidation } from "./sessionState.ts";
 import {
   createVoiceRouteSession,
   type VoiceRouteHintKey,
@@ -178,6 +179,9 @@ const RECEIPT_REFRESH_DEBOUNCE_MS = 200;
 const MAX_PARALLEL_DOWNLOADS = 2;
 /** Hold before a message opens its Copy menu. */
 const MESSAGE_LONG_PRESS_MS = 450;
+const subscribePlaintextCache = (listener: () => void) =>
+  plaintextCache.subscribe(listener);
+const getPlaintextCacheVersion = () => plaintextCache.version;
 /** Moving further than this cancels the pending long press (scroll/pan). */
 const PRESS_MOVE_CANCEL_PX = 10;
 
@@ -194,9 +198,12 @@ interface MessageMenuLayout {
   vh: number;
 }
 
-/** Stage A menu rows: Copy everywhere; Copy address only on inbound rows. */
+/** Stage B menu rows: Copy + Info on persisted rows; Copy address on inbound. */
 function messageMenuItemCount(target: MessageMenuTarget): number {
-  return target.kind === "message" && target.message.direction === "in" ? 2 : 1;
+  if (target.kind !== "message") {
+    return 1;
+  }
+  return target.message.direction === "in" ? 3 : 2;
 }
 /** The composer grows to about six lines, then scrolls inside. */
 const COMPOSER_MAX_HEIGHT_PX = 132;
@@ -429,6 +436,7 @@ export function ChatScreen({
 
   const platform = usePlatform();
   const membership = useMembership();
+  const sessionInvalidation = useSessionInvalidation();
   // The media gates and members-only entry styling must follow entitlement
   // changes while the chat stays mounted.
   useSyncExternalStore(
@@ -445,6 +453,13 @@ export function ChatScreen({
     (listener) => autoDecryptSetting.subscribe(listener),
     () => autoDecryptSetting.getState(),
     () => autoDecryptSetting.getState(),
+  );
+  // A manual reveal (or cache clear) must refresh the details copy state and
+  // the effective message map immediately, even while the details page is open.
+  const plaintextVersion = useSyncExternalStore(
+    subscribePlaintextCache,
+    getPlaintextCacheVersion,
+    getPlaintextCacheVersion,
   );
   const autoDecryptOn =
     autoDecryptState.loaded &&
@@ -548,6 +563,9 @@ export function ChatScreen({
   const voiceSendPendingRef = useRef(false);
   const [messageMenuTarget, setMessageMenuTarget] =
     useState<MessageMenuTarget | null>(null);
+  const [detailsTarget, setDetailsTarget] = useState<{ id: string } | null>(
+    null,
+  );
   const [menuLayout, setMenuLayout] = useState<MessageMenuLayout | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [attachPermissions, setAttachPermissions] = useState<{
@@ -616,6 +634,9 @@ export function ChatScreen({
   );
   const messageDialogRef = useRef<HTMLDivElement | null>(null);
   const messageMenuListRef = useRef<HTMLDivElement | null>(null);
+  const detailsDialogRef = useRef<HTMLDivElement | null>(null);
+  const detailsTargetRef = useRef<{ id: string } | null>(null);
+  const detailsReturnRef = useRef<HTMLElement | null>(null);
   const headerDialogRef = useRef<HTMLDivElement | null>(null);
   const headerMenuListRef = useRef<HTMLDivElement | null>(null);
   const attachDialogRef = useRef<HTMLDivElement | null>(null);
@@ -680,11 +701,25 @@ export function ChatScreen({
     width: number;
     height: number;
   } | null>(null);
+  const effectiveMessages = useMemo(
+    () => messages.map(effectiveMessageForViewer),
+    // effectiveMessageForViewer reads address, autoDecryptOn and the cache.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [messages, plaintextVersion, autoDecryptOn, address],
+  );
+  const messageMap = useMemo(
+    () => new Map(effectiveMessages.map((m) => [m.id, m])),
+    [effectiveMessages],
+  );
+  const detailsMessage = detailsTarget
+    ? messageMap.get(detailsTarget.id) ?? null
+    : null;
 
   // D36: every chat modal/overlay, the MediaViewer and active voice recording
   // disable the native edge gesture. The back handler still closes overlays
   // first if a stale popstate races with opening one.
   const edgeSwipeBlocked =
+    detailsTarget !== null ||
     linkTarget !== null ||
     contactOpen ||
     reportTarget !== null ||
@@ -873,6 +908,7 @@ export function ChatScreen({
       pickingImages ? "picking" : "",
       mediaFlow.phase,
       flowImage,
+      detailsTarget?.id ?? "",
     ].join("\u0000");
     if (key !== draftClearKeyRef.current) {
       draftClearKeyRef.current = key;
@@ -884,8 +920,17 @@ export function ChatScreen({
       recording !== null ||
       recordStarting ||
       pickingImages ||
-      mediaFlow.phase !== "idle";
-  }, [draft, heldVoice, mediaFlow, pickingImages, recordStarting, recording]);
+      mediaFlow.phase !== "idle" ||
+      detailsTarget !== null;
+  }, [
+    draft,
+    heldVoice,
+    mediaFlow,
+    pickingImages,
+    recordStarting,
+    recording,
+    detailsTarget,
+  ]);
 
   useEffect(() => {
     return registerAddressDraftClearer(address, () => {
@@ -908,6 +953,12 @@ export function ChatScreen({
       setHeldVoice(null);
       stopVoicePreview();
       setMediaFlow({ phase: "idle" });
+      setMessageMenuTarget(null);
+      setMenuLayout(null);
+      setCopyError("");
+      setDetailsTarget(null);
+      detailsReturnRef.current = null;
+      messageAnchorRef.current = null;
       if (wasRecording) {
         void session?.cancelRecording();
       }
@@ -942,6 +993,7 @@ export function ChatScreen({
     '[role="menuitem"]:not([disabled])',
     { deferInitialFocus: true, focusOptions: { preventScroll: true } },
   );
+  useDialogFocus(detailsTarget !== null, detailsDialogRef, closeDetails);
   useDialogFocus(
     headerMenu,
     headerDialogRef,
@@ -988,6 +1040,10 @@ export function ChatScreen({
   useEffect(() => {
     messageMenuTargetRef.current = messageMenuTarget;
   }, [messageMenuTarget]);
+
+  useEffect(() => {
+    detailsTargetRef.current = detailsTarget;
+  }, [detailsTarget]);
 
   useEffect(() => {
     headerMenuRef.current = headerMenu;
@@ -1881,6 +1937,45 @@ export function ChatScreen({
     }
   }
 
+  function openMessageDetails(message: Message) {
+    detailsReturnRef.current = messageAnchorRef.current;
+    closeMessageMenu({ restoreFocus: false });
+    setDetailsTarget({ id: message.id });
+  }
+
+  function closeDetails(opts?: { restoreFocus?: boolean }) {
+    setDetailsTarget(null);
+    setCopyError("");
+    const returnTo = detailsReturnRef.current;
+    detailsReturnRef.current = null;
+    if (
+      opts?.restoreFocus !== false &&
+      returnTo instanceof HTMLElement &&
+      returnTo.isConnected
+    ) {
+      returnTo.focus({ preventScroll: true });
+    }
+  }
+
+  async function copyDetailsMessage(message: Message) {
+    const text = messageCopyText(effectiveMessageForViewer(message));
+    if (!text.trim()) {
+      return;
+    }
+    try {
+      const clipboard =
+        typeof navigator === "undefined" ? undefined : navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        throw new Error("no clipboard");
+      }
+      await clipboard.writeText(text);
+      setCopyError("");
+      setMessageToast(t.report.messageCopied);
+    } catch {
+      setCopyError(t.report.copyFailed);
+    }
+  }
+
   // Whether this peer is already blocked decides which menu action shows and
   // which blocked-send copy to use. The offline local_blocks fact comes first
   // (including protected items); network calibration only refines it, and a
@@ -2577,6 +2672,10 @@ export function ChatScreen({
     () =>
       platform.subscribeBackButton(() => {
         // Overlays close first; the chat only leaves after them.
+        if (detailsTargetRef.current) {
+          closeDetails();
+          return true;
+        }
         if (linkTargetRef.current) {
           closeLinkSheet();
           return true;
@@ -2757,6 +2856,17 @@ export function ChatScreen({
     }
   }, [messageMenuTarget, messages, outboxItems]);
 
+  // If the details target expires or is deleted while open, close safely back
+  // to the conversation instead of rendering fabricated content.
+  useEffect(() => {
+    if (!detailsTarget) {
+      return;
+    }
+    if (!detailsMessage) {
+      closeDetails();
+    }
+  }, [detailsTarget, detailsMessage]);
+
   useEffect(() => {
     mounted.current = true;
     const cancelFocusRestore = (event: Event) => {
@@ -2815,6 +2925,8 @@ export function ChatScreen({
         receiptRefreshTimerRef.current = null;
       }
       receiptOverlayRef.current = new Map();
+      detailsTargetRef.current = null;
+      detailsReturnRef.current = null;
       document.removeEventListener("pointerdown", cancelFocusRestore, true);
       document.removeEventListener("touchmove", cancelFocusRestore, true);
       document.removeEventListener("wheel", cancelFocusRestore, true);
@@ -3209,6 +3321,8 @@ export function ChatScreen({
     setMenuLayout(null);
     setCopyError("");
     messageAnchorRef.current = null;
+    setDetailsTarget(null);
+    detailsReturnRef.current = null;
     messageReturnRef.current = null;
   }, []);
 
@@ -3242,6 +3356,20 @@ export function ChatScreen({
   useEffect(() => {
     clearReceiptOverlay();
   }, [address, vaultInteractive, clearReceiptOverlay]);
+
+  // Terminal session invalidation drops details/menu state even if this page
+  // is still mounted for a frame before the shell swaps screens.
+  useEffect(() => {
+    if (!sessionInvalidation || !isSessionInvalidated()) {
+      return;
+    }
+    setDetailsTarget(null);
+    setMessageMenuTarget(null);
+    setMenuLayout(null);
+    setCopyError("");
+    detailsReturnRef.current = null;
+    messageAnchorRef.current = null;
+  }, [sessionInvalidation]);
 
   // A lock freezes every in-flight read; once the shell is interactive again,
   // load once from scratch so the chat catches up and leaves the lock's
@@ -3278,6 +3406,8 @@ export function ChatScreen({
     setMenuLayout(null);
     setCopyError("");
     messageAnchorRef.current = null;
+    setDetailsTarget(null);
+    detailsReturnRef.current = null;
     setFocusedMessageId(null);
     setViewer(null);
     historyComplete.current = false;
@@ -4385,9 +4515,14 @@ export function ChatScreen({
       : messageMenuTarget?.kind === "outbox"
         ? (messageMenuTarget.item.text ?? "")
         : "";
+  const messageMenuMessage =
+    messageMenuTarget?.kind === "message" ? messageMenuTarget.message : null;
   const messageMenuInbound =
     messageMenuTarget?.kind === "message" &&
     messageMenuTarget.message.direction === "in";
+  const detailsCopyText = detailsMessage
+    ? messageCopyText(effectiveMessageForViewer(detailsMessage))
+    : "";
   const messageMenuStyle: CSSProperties | undefined = menuLayout
     ? ({
         top: menuLayout.top,
@@ -5524,6 +5659,35 @@ export function ChatScreen({
           </div>
         )}
       </div>
+      {detailsTarget && detailsMessage ? (
+        <MessageDetails
+          message={detailsMessage}
+          address={address}
+          ownAddress={ownAddress}
+          peerNote={peerProfile?.note}
+          peerNickname={peerProfile?.nickname}
+          t={t}
+          locale={locale}
+          core={core}
+          setting={autoDecryptSetting}
+          downloads={downloads}
+          localSeed={
+            !staleSeeds.has(detailsMessage.id)
+              ? localMedia.current.get(detailsMessage.id)
+              : undefined
+          }
+          copyText={detailsCopyText}
+          copyError={copyError}
+          toast={messageToast}
+          onBack={closeDetails}
+          onCopy={() => {
+            if (detailsMessage) {
+              void copyDetailsMessage(detailsMessage);
+            }
+          }}
+          dialogRef={detailsDialogRef}
+        />
+      ) : null}
       {viewer
         ? (() => {
             const entry = viewer.entries[viewer.index];
@@ -5627,6 +5791,17 @@ export function ChatScreen({
                 <CopyIcon />
                 <span className="label">{t.report.copy}</span>
               </button>
+              {messageMenuMessage ? (
+                <button
+                  className="msg-menu-item"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => openMessageDetails(messageMenuMessage)}
+                >
+                  <InfoIcon />
+                  <span className="label">{t.chat.info}</span>
+                </button>
+              ) : null}
               {messageMenuInbound ? (
                 <button
                   className="msg-menu-item"
@@ -5943,6 +6118,26 @@ function CopyIcon() {
     >
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </svg>
+  );
+}
+
+function InfoIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="20"
+      height="20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v6" />
+      <circle cx="12" cy="7.6" r="0.9" fill="currentColor" stroke="none" />
     </svg>
   );
 }

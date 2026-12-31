@@ -422,6 +422,15 @@ export interface Strings {
     buffering: string;
     voiceMessage: string;
     playThroughSpeaker: string;
+    info: string;
+    messageDetails: string;
+    from: string;
+    sentAt: string;
+    status: string;
+    receivedByServer: string;
+    received: string;
+    copyMessage: string;
+    you: string;
     playThroughEarpiece: string;
     playingThroughHeadphones: string;
     playingThroughBluetooth: string;
@@ -1457,6 +1466,15 @@ const en: Strings = {
     pause: "Pause",
     buffering: "Buffering…",
     voiceMessage: "Voice message",
+    info: "Info",
+    messageDetails: "Message details",
+    from: "From",
+    sentAt: "Sent at",
+    status: "Status",
+    receivedByServer: "Received by server",
+    received: "Received",
+    copyMessage: "Copy message",
+    you: "You",
     playThroughSpeaker: "Play through speaker",
     playThroughEarpiece: "Play through earpiece",
     playingThroughHeadphones: "Playing through headphones",
@@ -2554,6 +2572,15 @@ const zhHans: Strings = {
     pause: "暂停",
     buffering: "缓冲中…",
     voiceMessage: "语音消息",
+    info: "信息",
+    messageDetails: "消息详情",
+    from: "发送自",
+    sentAt: "发送时间",
+    status: "状态",
+    receivedByServer: "服务端接收时间",
+    received: "已接收",
+    copyMessage: "复制消息",
+    you: "您",
     playThroughSpeaker: "通过扬声器播放",
     playThroughEarpiece: "通过听筒播放",
     playingThroughHeadphones: "通过耳机播放",

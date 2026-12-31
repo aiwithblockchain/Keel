@@ -764,6 +764,20 @@ export function formatMessageTime(atMs: number, locale: string): string {
   }).format(new Date(atMs));
 }
 
+/** Absolute date + time for the message details page (same style as reports). */
+export function formatMessageDetailsTime(
+  atMs: number,
+  locale: string,
+): string {
+  if (!Number.isFinite(atMs) || atMs <= 0) {
+    return "";
+  }
+  return new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(atMs));
+}
+
 /**
  * UUID v4 idempotency key for `message_send`. Returns null when the runtime
  * has no crypto: minting a guessable key would defeat server-side dedupe, so
