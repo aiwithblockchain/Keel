@@ -449,6 +449,64 @@ test("sendMediaMessage keeps uploadId on retry and returns the uploaded mediaId"
   );
 });
 
+test("sendMediaMessage forwards replyTo only when present and keeps it on retry", async () => {
+  const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+
+  await withTauriInvoke(
+    (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === "media_upload") {
+        return { mediaId: "media-1" };
+      }
+      if (cmd === "message_send") {
+        return { messageId: "msg-1" };
+      }
+      throw new Error(`unexpected ${cmd}`);
+    },
+    async () => {
+      await sendMediaMessage(baseOptions());
+      const plain = calls[1].args.request as Record<string, unknown>;
+      assert.equal(plain.kind, "media");
+      assert.equal("replyTo" in plain, false);
+      assert.equal("replyTo" in (calls[0].args.request as object), false);
+
+      calls.length = 0;
+      await sendMediaMessage({ ...baseOptions(), replyTo: "" });
+      assert.equal(
+        "replyTo" in (calls[1].args.request as object),
+        false,
+        "an empty replyTo must not be sent",
+      );
+
+      calls.length = 0;
+      const replyOptions: MediaSendOptions = {
+        ...baseOptions(),
+        replyTo: "reply-target-1",
+      };
+      await sendMediaMessage(replyOptions);
+      await sendMediaMessage(replyOptions);
+
+      const uploads = calls
+        .filter((call) => call.cmd === "media_upload")
+        .map((call) => call.args.request as Record<string, unknown>);
+      assert.deepEqual(
+        uploads.map((upload) => upload.uploadId),
+        ["upload-1", "upload-1"],
+      );
+      const sends = calls
+        .filter((call) => call.cmd === "message_send")
+        .map((call) => call.args.request as Record<string, unknown>);
+      assert.equal(sends.length, 2);
+      for (const send of sends) {
+        assert.equal(send.replyTo, "reply-target-1");
+        assert.equal(send.kind, "media");
+        const attachments = send.attachments as Array<Record<string, unknown>>;
+        assert.equal(attachments[0].attachmentId, "att-1");
+      }
+    },
+  );
+});
+
 test("sendMediaMessage does not call onUploaded when upload fails", async () => {
   const uploadError = { code: "NETWORK" };
   const calls: string[] = [];
