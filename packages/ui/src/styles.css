@@ -4074,8 +4074,8 @@ button.perm-row:focus-visible {
   color: var(--accent-ink);
 }
 
-/* Message long-press menu: a compact floating frosted card anchored close to
-   the pressed bubble, holding only the Copy action. */
+/* Message long-press menu: a multi-row floating frosted card anchored close to
+   the pressed bubble (Copy everywhere; Copy address on inbound rows only). */
 .msg-menu-layer {
   position: fixed;
   inset: 0;
@@ -4085,9 +4085,15 @@ button.perm-row:focus-visible {
 
 .msg-menu {
   position: fixed;
-  width: 104px;
-  max-width: calc(100vw - 24px);
-  padding: 0;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  min-width: min(var(--msg-menu-width, 184px), calc(var(--msg-menu-vw, 100vw) - 24px));
+  max-width: calc(var(--msg-menu-vw, 100vw) - 24px);
+  max-height: calc(var(--msg-menu-vh, var(--keel-vv-height, 100dvh)) - 24px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: 4px 0;
   border: 1px solid var(--menu-glass-border);
   border-radius: 22px;
   background: var(--menu-glass-bg);
@@ -4100,30 +4106,51 @@ button.perm-row:focus-visible {
 
 .msg-menu-list {
   display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 
 .msg-menu-item {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 10px;
   width: 100%;
   min-height: 48px;
-  padding: 10px 14px;
+  padding: 0 16px;
   border: 0;
-  border-radius: 22px;
+  border-radius: 0;
   background: none;
   color: var(--text);
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 500;
-  text-align: center;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
 }
 
 .msg-menu-item svg {
   flex: 0 0 auto;
   width: 20px;
   height: 20px;
+  color: var(--text-muted);
+}
+
+.msg-menu-item .label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.msg-menu-item + .msg-menu-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--menu-glass-border);
+  pointer-events: none;
 }
 
 .msg-menu-item:active:not(:disabled) {
@@ -4132,16 +4159,29 @@ button.perm-row:focus-visible {
 
 .msg-menu-item:disabled {
   opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .msg-menu-item:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .msg-menu .report-error {
+  width: auto;
+  max-width: 100%;
   margin: 0;
-  padding: 6px 14px 8px;
+  padding: 6px 16px 8px;
+  border: 0;
+  border-top: 1px solid var(--menu-glass-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--danger-ink);
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .composer {

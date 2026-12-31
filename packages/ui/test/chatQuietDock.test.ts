@@ -492,7 +492,7 @@ test("dev client persists messageExpirySecs for preview and tests", async () => 
 });
 
 test("message menu is a floating context card with Copy disabled when empty and no Report item", () => {
-  const menu = slice(chat, "{messageMenu ? (", "{headerMenu ? (");
+  const menu = slice(chat, "{messageMenuTarget ? (", "{headerMenu ? (");
   assert.match(menu, /aria-label=\{t\.report\.messageMenuTitle\}/);
   // Compact floating frosted card anchored to the bubble, not a bottom sheet.
   assert.match(menu, /className="msg-menu"/);
@@ -502,18 +502,27 @@ test("message menu is a floating context card with Copy disabled when empty and 
   assert.match(menu, /ref=\{messageMenuListRef\}/);
   assert.match(menu, /className="msg-menu-item"/);
   assert.match(menu, /<CopyIcon \/>/);
+  assert.match(menu, /<AddressIcon \/>/);
   assert.match(menu, /disabled=\{!messageMenuCopyText\.trim\(\)\}/);
   assert.match(
     menu,
     /aria-disabled=\{\s*!messageMenuCopyText\.trim\(\) \? "true" : undefined\s*\}/,
   );
   assert.doesNotMatch(menu, /messageMenu\.direction/);
+  // Stage A: Copy everywhere; Copy address only on inbound persisted rows.
+  assert.match(menu, /\{messageMenuInbound \? \(/);
+  assert.match(menu, /\{t\.profile\.copyAddress\}/);
+  assert.match(menu, /void copyAddressInMenu\(\)/);
   assert.match(menu, /t\.report\.copy/);
   assert.doesNotMatch(menu, /t\.report\.report/);
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 1);
+  assert.doesNotMatch(menu, /t\.chat\.reply|t\.chat\.info/);
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 2);
   assert.ok(!chat.includes("replyTo"));
-  assert.match(chat, /useDialogFocus\(\s*messageMenu !== null,/);
-  assert.match(chat, /useMenuKeyboard\(messageMenu !== null, messageMenuListRef, closeMessageMenu\)/);
+  assert.match(chat, /useDialogFocus\(\s*messageMenuTarget !== null,/);
+  assert.match(
+    chat,
+    /useMenuKeyboard\(\s*messageMenuTarget !== null,\s*messageMenuListRef,\s*closeMessageMenu,\s*\{ deferAutoFocus: true, focusOptions: \{ preventScroll: true \} \},\s*\);/,
+  );
 });
 
 test("offline disables media/voice entry points and guards every enqueue", () => {

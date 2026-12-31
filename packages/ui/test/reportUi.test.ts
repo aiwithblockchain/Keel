@@ -49,20 +49,24 @@ test("the message menu opens from long press and right click", () => {
   assert.match(chat, /setTimeout\(/);
   assert.match(chat, /onContextMenu=\{/);
   assert.match(chat, /function openMessageMenu\(/);
-  assert.match(chat, /messageMenu && .*sheet-wrap|messageMenu \? \(/);
+  assert.match(chat, /messageMenuTarget && .*sheet-wrap|messageMenuTarget \? \(/);
   // Copy is the only menu item; Reply and Report are out of scope.
   assert.match(chat, /t\.report\.copy/);
   assert.ok(!chat.includes("replyTo"));
 });
 
-test("the message long-press menu offers only Copy, never Report", () => {
-  const messageStart = chat.indexOf("{messageMenu ? (");
+test("the message long-press menu offers Copy and inbound Copy address, never Report", () => {
+  const messageStart = chat.indexOf("{messageMenuTarget ? (");
   const messageEnd = chat.indexOf("{headerMenu ? (", messageStart);
   assert.ok(messageStart >= 0 && messageEnd > messageStart);
   const menu = chat.slice(messageStart, messageEnd);
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 1);
+  // Stage A rows are Copy (both directions) and Copy address (inbound only).
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 2);
   assert.match(menu, /\{t\.report\.copy\}/);
+  assert.match(menu, /\{t\.profile\.copyAddress\}/);
+  assert.match(menu, /\{messageMenuInbound \? \(/);
   assert.doesNotMatch(menu, /\{t\.report\.report\}/);
+  assert.doesNotMatch(menu, /\{t\.chat\.reply\}|\{t\.chat\.info\}/);
   assert.doesNotMatch(menu, /messageMenu\.direction/);
   assert.doesNotMatch(
     menu,
@@ -72,7 +76,7 @@ test("the message long-press menu offers only Copy, never Report", () => {
   assert.match(menu, /disabled=\{!messageMenuCopyText\.trim\(\)\}/);
   assert.match(
     chat,
-    /const messageMenuCopyText = messageMenu \? messageCopyText\(messageMenu\) : "";/,
+    /const messageMenuCopyText =\s*messageMenuTarget\?\.kind === "message"\s*\? messageCopyText\(messageMenuTarget\.message\)\s*: messageMenuTarget\?\.kind === "outbox"\s*\? \(messageMenuTarget\.item\.text \?\? ""\)\s*: "";/,
   );
 });
 
@@ -92,18 +96,21 @@ test("the message menu has a keyboard equivalent without taking Enter", () => {
   assert.match(styles, /\.msg\.them:focus-visible/);
 });
 
-test("message menus offer Copy only in both directions, never Report", () => {
-  const messageStart = chat.indexOf("{messageMenu ? (");
+test("message menus offer Copy (plus inbound Copy address) in both directions, never Report", () => {
+  const messageStart = chat.indexOf("{messageMenuTarget ? (");
   const messageEnd = chat.indexOf("{headerMenu ? (", messageStart);
   assert.ok(messageStart >= 0 && messageEnd > messageStart);
   const menu = chat.slice(messageStart, messageEnd);
-  assert.match(menu, /onClick=\{\(\) => void copyMessage\(messageMenu\)\}/);
+  assert.match(
+    menu,
+    /if \(messageMenuTarget\?\.kind === "message"\) \{\s*void copyMessage\(messageMenuTarget\.message\);\s*\} else if \(messageMenuTarget\?\.kind === "outbox"\) \{\s*void copyOutboxMessage\(messageMenuTarget\.item\);/,
+  );
   assert.match(chat, /navigator\.clipboard/);
   // Labels come from i18n, same as the inbound menu.
   assert.match(chat, /\{t\.report\.copy\}/);
   assert.match(chat, /\{t\.report\.cancel\}/);
-  // Copy is the only menu item for either direction; no Report branch exists.
-  assert.equal(menu.match(/role="menuitem"/g)?.length, 1);
+  // Copy everywhere plus Copy address for inbound rows; no Report branch exists.
+  assert.equal(menu.match(/role="menuitem"/g)?.length, 2);
   assert.ok(!chat.includes("messageMenu.direction"));
   assert.ok(!chat.includes("t.report.report"));
   // Both directions attach the same press and keyboard handlers.
@@ -139,10 +146,13 @@ test("all chat sheets share Escape, focus entry and focus return", () => {
     /el === document\.activeElement \|\| el\.getClientRects\(\)\.length > 0/,
   );
   assert.match(dialog, /input\[type="radio"\]:not\(:checked\)/);
-  assert.match(chat, /useDialogFocus\(\s*messageMenu !== null/);
+  assert.match(chat, /useDialogFocus\(\s*messageMenuTarget !== null/);
   assert.match(chat, /useDialogFocus\(\s*headerMenu/);
   assert.match(sheet, /useDialogFocus\(true/);
-  assert.match(chat, /messageReturnRef\.current\?\.focus\(\)/);
+  assert.match(
+    chat,
+    /messageReturnRef\.current\?\.focus\(\{ preventScroll: true \}\)/,
+  );
   assert.match(chat, /headerButtonRef\.current\?\.focus\(\)/);
   assert.match(
     chat,

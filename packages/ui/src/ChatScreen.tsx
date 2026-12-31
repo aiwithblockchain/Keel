@@ -3,10 +3,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -103,7 +105,7 @@ import {
 } from "./blockedSend.ts";
 import { normalizePeerAddress } from "./newChatFlow.ts";
 import { mediaFailureCopy, visibleThreadMessages } from "./outbox.ts";
-import { placeMessageMenu } from "./messageMenu.ts";
+import { placeMessageMenu, readMenuViewport } from "./messageMenu.ts";
 import {
   MediaSession,
   downloadAndAck,
@@ -178,6 +180,24 @@ const MAX_PARALLEL_DOWNLOADS = 2;
 const MESSAGE_LONG_PRESS_MS = 450;
 /** Moving further than this cancels the pending long press (scroll/pan). */
 const PRESS_MOVE_CANCEL_PX = 10;
+
+/** What the floating message menu is opened for (persisted row or outbox bubble). */
+type MessageMenuTarget =
+  | { kind: "message"; message: Message }
+  | { kind: "outbox"; item: OutboxItem };
+
+/** Layout-viewport position plus the visible viewport written to the menu style. */
+interface MessageMenuLayout {
+  top: number;
+  left: number;
+  vw: number;
+  vh: number;
+}
+
+/** Stage A menu rows: Copy everywhere; Copy address only on inbound rows. */
+function messageMenuItemCount(target: MessageMenuTarget): number {
+  return target.kind === "message" && target.message.direction === "in" ? 2 : 1;
+}
 /** The composer grows to about six lines, then scrolls inside. */
 const COMPOSER_MAX_HEIGHT_PX = 132;
 /** While text waits to send offline, re-check the relay at this cadence. */
@@ -526,11 +546,9 @@ export function ChatScreen({
   const voicePreviewAudio = useRef<HTMLAudioElement | null>(null);
   const [voiceSendPending, setVoiceSendPending] = useState(false);
   const voiceSendPendingRef = useRef(false);
-  const [messageMenu, setMessageMenu] = useState<Message | null>(null);
-  const [messageMenuPos, setMessageMenuPos] = useState<{
-    top: number;
-    left: number;
-  } | null>(null);
+  const [messageMenuTarget, setMessageMenuTarget] =
+    useState<MessageMenuTarget | null>(null);
+  const [menuLayout, setMenuLayout] = useState<MessageMenuLayout | null>(null);
   const [headerMenu, setHeaderMenu] = useState(false);
   const [attachPermissions, setAttachPermissions] = useState<{
     camera: AttachPermissionHint;
@@ -650,13 +668,18 @@ export function ChatScreen({
   paywallOpenRef.current = paywallOpen;
   const viewerReturnRef = useRef<HTMLElement | null>(null);
   const attachMenuRef = useRef(attachMenu);
-  const messageMenuRef = useRef(messageMenu);
+  const messageMenuTargetRef = useRef<MessageMenuTarget | null>(null);
   const headerMenuRef = useRef(headerMenu);
   const contactOpenRef = useRef(contactOpen);
   const reportTargetRef = useRef(reportTarget);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressOrigin = useRef<{ x: number; y: number } | null>(null);
   const openedMenuAt = useRef(0);
+  const messageAnchorRef = useRef<HTMLElement | null>(null);
+  const lastMenuViewportRef = useRef<{
+    width: number;
+    height: number;
+  } | null>(null);
 
   // D36: every chat modal/overlay, the MediaViewer and active voice recording
   // disable the native edge gesture. The back handler still closes overlays
@@ -666,7 +689,7 @@ export function ChatScreen({
     contactOpen ||
     reportTarget !== null ||
     blockConfirm ||
-    messageMenu !== null ||
+    messageMenuTarget !== null ||
     headerMenu ||
     attachMenu ||
     viewer !== null ||
@@ -913,10 +936,11 @@ export function ChatScreen({
 
   // Escape, initial focus and Tab trapping for the chat dialogs.
   useDialogFocus(
-    messageMenu !== null,
+    messageMenuTarget !== null,
     messageDialogRef,
     closeMessageMenu,
     '[role="menuitem"]:not([disabled])',
+    { deferInitialFocus: true, focusOptions: { preventScroll: true } },
   );
   useDialogFocus(
     headerMenu,
@@ -944,7 +968,12 @@ export function ChatScreen({
     closeLinkSheet,
     ".message-link-cancel",
   );
-  useMenuKeyboard(messageMenu !== null, messageMenuListRef, closeMessageMenu);
+  useMenuKeyboard(
+    messageMenuTarget !== null,
+    messageMenuListRef,
+    closeMessageMenu,
+    { deferAutoFocus: true, focusOptions: { preventScroll: true } },
+  );
   useMenuKeyboard(headerMenu, headerMenuListRef);
   useMenuKeyboard(attachMenu, attachMenuListRef, closeAttachMenu);
 
@@ -957,8 +986,8 @@ export function ChatScreen({
   }, [attachMenu]);
 
   useEffect(() => {
-    messageMenuRef.current = messageMenu;
-  }, [messageMenu]);
+    messageMenuTargetRef.current = messageMenuTarget;
+  }, [messageMenuTarget]);
 
   useEffect(() => {
     headerMenuRef.current = headerMenu;
@@ -1739,43 +1768,96 @@ export function ChatScreen({
     pressOrigin.current = null;
   }
 
-  function openMessageMenu(
-    message: Message,
+  function readMessageMenuLayout(
+    anchor: HTMLElement | null,
+    target: MessageMenuTarget,
+  ): MessageMenuLayout | null {
+    if (typeof window === "undefined") {
+      return null;
+    }
+    const reading = readMenuViewport(window, lastMenuViewportRef.current);
+    if (reading.width > 0 && reading.height > 0) {
+      lastMenuViewportRef.current = {
+        width: reading.width,
+        height: reading.height,
+      };
+    }
+    if (!reading.ready) {
+      return null;
+    }
+    const rect =
+      anchor instanceof HTMLElement && anchor.isConnected
+        ? anchor.getBoundingClientRect()
+        : null;
+    const position = placeMessageMenu(
+      rect
+        ? {
+            top: rect.top,
+            bottom: rect.bottom,
+            left: rect.left,
+            width: rect.width,
+            height: rect.height,
+          }
+        : null,
+      {
+        width: reading.width,
+        height: reading.height,
+        top: reading.top,
+        left: reading.left,
+      },
+      { itemCount: messageMenuItemCount(target) },
+    );
+    return {
+      top: position.top,
+      left: position.left,
+      vw: reading.width,
+      vh: reading.height,
+    };
+  }
+
+  function openMessageMenuTarget(
+    target: MessageMenuTarget,
     trigger?: HTMLElement | null,
   ) {
     cancelPress();
     openedMenuAt.current = Date.now();
     const active = document.activeElement;
-    const anchor = trigger ?? (active instanceof HTMLElement ? active : null);
+    const anchor =
+      trigger instanceof HTMLElement
+        ? trigger
+        : active instanceof HTMLElement
+          ? active
+          : null;
     messageReturnRef.current = anchor;
+    messageAnchorRef.current = anchor;
+    // Drop an active editor first so the IME closes before focus moves into a
+    // menuitem (the shell treats a real keyboard without an editable focus as
+    // stale). Focus itself lands on the first usable item on the next frame.
+    if (active instanceof HTMLElement && isEditableElement(active)) {
+      active.blur();
+    }
     setCopyError("");
-    const rect = anchor?.getBoundingClientRect() ?? null;
-    const viewport =
-      typeof window === "undefined"
-        ? { width: 393, height: 852 }
-        : { width: window.innerWidth, height: window.innerHeight };
-    setMessageMenuPos(
-      placeMessageMenu(
-        rect
-          ? {
-              top: rect.top,
-              bottom: rect.bottom,
-              left: rect.left,
-              width: rect.width,
-              height: rect.height,
-            }
-          : null,
-        viewport,
-      ),
-    );
-    setMessageMenu(message);
+    setMessageMenuTarget(target);
+    setMenuLayout(readMessageMenuLayout(anchor, target));
   }
 
-  function closeMessageMenu() {
-    setMessageMenu(null);
-    setMessageMenuPos(null);
+  function openMessageMenu(message: Message, trigger?: HTMLElement | null) {
+    openMessageMenuTarget({ kind: "message", message }, trigger);
+  }
+
+  function openOutboxMenu(item: OutboxItem, trigger?: HTMLElement | null) {
+    openMessageMenuTarget({ kind: "outbox", item }, trigger);
+  }
+
+  function closeMessageMenu(opts?: { restoreFocus?: boolean }) {
+    const restoreFocus = opts?.restoreFocus !== false;
+    setMessageMenuTarget(null);
+    setMenuLayout(null);
     setCopyError("");
-    messageReturnRef.current?.focus();
+    messageAnchorRef.current = null;
+    if (restoreFocus) {
+      messageReturnRef.current?.focus({ preventScroll: true });
+    }
   }
 
   function openLinkSheet(target: LinkTarget, trigger?: HTMLElement | null) {
@@ -2221,11 +2303,9 @@ export function ChatScreen({
     });
   }
 
-  // Long press (touch/pen) or right click opens Copy; moving past the
-  // threshold or lifting early cancels, so scrolling never opens the menu.
-  function startMessagePress(
-    message: Message,
+  function startLongPress(
     event: ReactPointerEvent<HTMLDivElement>,
+    onLongPress: (trigger: HTMLElement) => void,
   ) {
     if (event.pointerType === "mouse" && event.button !== 0) {
       return;
@@ -2235,8 +2315,24 @@ export function ChatScreen({
     const trigger = event.currentTarget;
     pressTimer.current = setTimeout(() => {
       pressTimer.current = null;
-      openMessageMenu(message, trigger);
+      onLongPress(trigger);
     }, MESSAGE_LONG_PRESS_MS);
+  }
+
+  // Long press (touch/pen) or right click opens Copy; moving past the
+  // threshold or lifting early cancels, so scrolling never opens the menu.
+  function startMessagePress(
+    message: Message,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) {
+    startLongPress(event, (trigger) => openMessageMenu(message, trigger));
+  }
+
+  function startOutboxPress(
+    item: OutboxItem,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) {
+    startLongPress(event, (trigger) => openOutboxMenu(item, trigger));
   }
 
   function moveMessagePress(event: ReactPointerEvent<HTMLDivElement>) {
@@ -2295,6 +2391,38 @@ export function ChatScreen({
       const target = bubble ?? row;
       target?.focus();
     });
+  }
+
+  async function copyOutboxMessage(item: OutboxItem) {
+    const text = item.text ?? "";
+    if (!text.trim()) {
+      closeMessageMenu();
+      return;
+    }
+    try {
+      const clipboard =
+        typeof navigator === "undefined" ? undefined : navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        throw new Error("no clipboard");
+      }
+      await clipboard.writeText(text);
+      closeMessageMenu();
+      setMessageToast(t.report.messageCopied);
+    } catch {
+      setCopyError(t.report.copyFailed);
+    }
+  }
+
+  // Copy address from the message menu: failure keeps the menu open with an
+  // inline alert instead of stacking an address toast under it.
+  async function copyAddressInMenu() {
+    const outcome = await copyAddressText(address);
+    if (outcome === "copied") {
+      closeMessageMenu();
+      setAddressToast(t.profile.addressCopied);
+    } else {
+      setCopyError(t.profile.copyFailed);
+    }
   }
 
   async function copyMessage(message: Message) {
@@ -2467,7 +2595,7 @@ export function ChatScreen({
           closeBlockConfirm();
           return true;
         }
-        if (messageMenuRef.current) {
+        if (messageMenuTargetRef.current) {
           closeMessageMenu();
           return true;
         }
@@ -2499,6 +2627,135 @@ export function ChatScreen({
       }),
     [platform],
   );
+
+  // Anchor the floating menu to the bubble while it stays in the visible
+  // viewport: measure the rendered card, follow resizes/rotation/scroll and
+  // keep --msg-menu-vw/--msg-menu-vh in step inside the same layout state.
+  useLayoutEffect(() => {
+    if (!messageMenuTarget) {
+      return;
+    }
+    const dialog = messageDialogRef.current;
+    if (!dialog) {
+      return;
+    }
+    let disposed = false;
+    let frame: number | null = null;
+
+    const update = () => {
+      if (disposed) {
+        return;
+      }
+      const anchor = messageAnchorRef.current;
+      if (!(anchor instanceof HTMLElement) || !anchor.isConnected) {
+        closeMessageMenu({ restoreFocus: false });
+        return;
+      }
+      if (typeof window === "undefined") {
+        return;
+      }
+      const reading = readMenuViewport(window, lastMenuViewportRef.current);
+      if (reading.width > 0 && reading.height > 0) {
+        lastMenuViewportRef.current = {
+          width: reading.width,
+          height: reading.height,
+        };
+      }
+      if (!reading.ready) {
+        return;
+      }
+      const rect = anchor.getBoundingClientRect();
+      const outside =
+        rect.bottom <= reading.top ||
+        rect.top >= reading.top + reading.height ||
+        rect.right <= reading.left ||
+        rect.left >= reading.left + reading.width;
+      if (outside) {
+        closeMessageMenu({ restoreFocus: false });
+        return;
+      }
+      const width = dialog.offsetWidth;
+      const height = dialog.offsetHeight;
+      const position = placeMessageMenu(
+        {
+          top: rect.top,
+          bottom: rect.bottom,
+          left: rect.left,
+          width: rect.width,
+          height: rect.height,
+        },
+        {
+          width: reading.width,
+          height: reading.height,
+          top: reading.top,
+          left: reading.left,
+        },
+        {
+          ...(width > 0 ? { width } : {}),
+          ...(height > 0 ? { height } : {}),
+          itemCount: messageMenuItemCount(messageMenuTarget),
+        },
+      );
+      setMenuLayout({
+        top: position.top,
+        left: position.left,
+        vw: reading.width,
+        vh: reading.height,
+      });
+    };
+    const schedule = () => {
+      if (disposed || frame !== null) {
+        return;
+      }
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
+
+    // First measurement after the menu is in the DOM; measured 0 keeps the
+    // estimate from placeMessageMenu.
+    update();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(schedule);
+    observer?.observe(dialog);
+    const viewport =
+      typeof window === "undefined" ? null : window.visualViewport;
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    return () => {
+      disposed = true;
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+        frame = null;
+      }
+      observer?.disconnect();
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+    };
+  }, [messageMenuTarget]);
+
+  // Close the menu when its source row disappears without a scroll/resize:
+  // an optimistic outbox item handed over to a persisted row, or a message
+  // removed by expiry/local delete.
+  useEffect(() => {
+    if (!messageMenuTarget) {
+      return;
+    }
+    const exists =
+      messageMenuTarget.kind === "message"
+        ? messages.some((message) => message.id === messageMenuTarget.message.id)
+        : outboxItems.some((item) => item.id === messageMenuTarget.item.id);
+    if (!exists) {
+      closeMessageMenu({ restoreFocus: false });
+    }
+  }, [messageMenuTarget, messages, outboxItems]);
 
   useEffect(() => {
     mounted.current = true;
@@ -2549,6 +2806,10 @@ export function ChatScreen({
     return () => {
       mounted.current = false;
       clearPendingSend();
+      if (pressTimer.current !== null) {
+        clearTimeout(pressTimer.current);
+        pressTimer.current = null;
+      }
       if (receiptRefreshTimerRef.current !== null) {
         clearTimeout(receiptRefreshTimerRef.current);
         receiptRefreshTimerRef.current = null;
@@ -2942,6 +3203,13 @@ export function ChatScreen({
       clearTimeout(receiptRefreshTimerRef.current);
       receiptRefreshTimerRef.current = null;
     }
+    // The floating message menu belongs to the current conversation and
+    // unlock session; switching chats or locking drops it with its anchor.
+    setMessageMenuTarget(null);
+    setMenuLayout(null);
+    setCopyError("");
+    messageAnchorRef.current = null;
+    messageReturnRef.current = null;
   }, []);
 
   const scheduleReceiptRefresh = useCallback(() => {
@@ -3006,7 +3274,10 @@ export function ChatScreen({
     lockEpochRef.current += 1;
     clearReceiptOverlay();
     applyMessages([]);
-    setMessageMenu(null);
+    setMessageMenuTarget(null);
+    setMenuLayout(null);
+    setCopyError("");
+    messageAnchorRef.current = null;
     setFocusedMessageId(null);
     setViewer(null);
     historyComplete.current = false;
@@ -4108,7 +4379,27 @@ export function ChatScreen({
       ? messages.filter((message) => message.direction === "out")
       : messages;
   const shownMessages = visibleThreadMessages(outboxItems, threadMessages);
-  const messageMenuCopyText = messageMenu ? messageCopyText(messageMenu) : "";
+  const messageMenuCopyText =
+    messageMenuTarget?.kind === "message"
+      ? messageCopyText(messageMenuTarget.message)
+      : messageMenuTarget?.kind === "outbox"
+        ? (messageMenuTarget.item.text ?? "")
+        : "";
+  const messageMenuInbound =
+    messageMenuTarget?.kind === "message" &&
+    messageMenuTarget.message.direction === "in";
+  const messageMenuStyle: CSSProperties | undefined = menuLayout
+    ? ({
+        top: menuLayout.top,
+        left: menuLayout.left,
+        ...(menuLayout.vw > 0
+          ? { "--msg-menu-vw": `${menuLayout.vw}px` }
+          : {}),
+        ...(menuLayout.vh > 0
+          ? { "--msg-menu-vh": `${menuLayout.vh}px` }
+          : {}),
+      } as CSSProperties)
+    : undefined;
 
   return (
     <VoiceUiContext.Provider value={voiceUi}>
@@ -4491,7 +4782,10 @@ export function ChatScreen({
                     }`}
                     tabIndex={0}
                     aria-haspopup="dialog"
-                    aria-expanded={messageMenu?.id === message.id}
+                    aria-expanded={
+                      messageMenuTarget?.kind === "message" &&
+                      messageMenuTarget.message.id === message.id
+                    }
                     onKeyDown={(event) => {
                       // Enter stays free for the media viewer; the menu has its
                       // own keys.
@@ -4666,6 +4960,26 @@ export function ChatScreen({
                 urlFor={(path) => media?.displayUrl(path) ?? path}
                 retrying={outboxRetrying.has(item.id)}
                 onRetry={(itemId) => void retryOutbox(itemId)}
+                menu={{
+                  expanded:
+                    messageMenuTarget?.kind === "outbox" &&
+                    messageMenuTarget.item.id === item.id,
+                  onPointerDown: (event) => startOutboxPress(item, event),
+                  onPointerMove: moveMessagePress,
+                  onPointerUp: cancelPress,
+                  onPointerCancel: cancelPress,
+                  onPointerLeave: cancelPress,
+                  onContextMenu: (event) => {
+                    event.preventDefault();
+                    openOutboxMenu(item, event.currentTarget);
+                  },
+                  onKeyDown: (event) => {
+                    if (isMessageMenuKey(event)) {
+                      event.preventDefault();
+                      openOutboxMenu(item, event.currentTarget);
+                    }
+                  },
+                }}
                 renderText={(text) => (
                   <MessageText
                     text={text}
@@ -4676,6 +4990,11 @@ export function ChatScreen({
                   />
                 )}
                 onOpenImage={(entry) => {
+                  // A long press opens the menu; the click that follows must
+                  // not also open the viewer underneath it.
+                  if (pressSuppressed()) {
+                    return;
+                  }
                   const path = entry.previewPath ?? entry.source?.path;
                   if (!path) {
                     return;
@@ -5265,7 +5584,7 @@ export function ChatScreen({
           dialogRef={linkDialogRef}
         />
       ) : null}
-      {messageMenu ? (
+      {messageMenuTarget ? (
         <div
           className="msg-menu-layer"
           role="presentation"
@@ -5281,11 +5600,7 @@ export function ChatScreen({
             role="dialog"
             aria-modal="true"
             aria-label={t.report.messageMenuTitle}
-            style={
-              messageMenuPos
-                ? { top: messageMenuPos.top, left: messageMenuPos.left }
-                : undefined
-            }
+            style={messageMenuStyle}
           >
             <div
               ref={messageMenuListRef}
@@ -5301,11 +5616,28 @@ export function ChatScreen({
                 aria-disabled={
                   !messageMenuCopyText.trim() ? "true" : undefined
                 }
-                onClick={() => void copyMessage(messageMenu)}
+                onClick={() => {
+                  if (messageMenuTarget?.kind === "message") {
+                    void copyMessage(messageMenuTarget.message);
+                  } else if (messageMenuTarget?.kind === "outbox") {
+                    void copyOutboxMessage(messageMenuTarget.item);
+                  }
+                }}
               >
                 <CopyIcon />
                 <span className="label">{t.report.copy}</span>
               </button>
+              {messageMenuInbound ? (
+                <button
+                  className="msg-menu-item"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void copyAddressInMenu()}
+                >
+                  <AddressIcon />
+                  <span className="label">{t.profile.copyAddress}</span>
+                </button>
+              ) : null}
             </div>
             {copyError ? (
               <p className="report-error" role="alert">
@@ -5604,13 +5936,32 @@ function CopyIcon() {
       height="16"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.8"
+      strokeWidth="1.7"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
     >
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </svg>
+  );
+}
+
+function AddressIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="20"
+      height="20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="4" />
+      <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
     </svg>
   );
 }

@@ -130,7 +130,10 @@ test("header and attach menus share the keyboard helper and roving tabindex", ()
     menu,
     /ref=\{headerMenuListRef\}\s*\n\s*role="menu"/,
   );
-  assert.match(chat, /useMenuKeyboard\(messageMenu !== null, messageMenuListRef, closeMessageMenu\);/);
+  assert.match(
+    chat,
+    /useMenuKeyboard\(\s*messageMenuTarget !== null,\s*messageMenuListRef,\s*closeMessageMenu,\s*\{ deferAutoFocus: true, focusOptions: \{ preventScroll: true \} \},\s*\);/,
+  );
   assert.doesNotMatch(chat, /expiryOpen|expiryMenuRef|closeExpiry/);
   const attachStart = chat.indexOf(
     "{attachMenu && media && !locked && !paywallOpen ? (",
@@ -163,7 +166,7 @@ test("header and attach menus share the keyboard helper and roving tabindex", ()
 });
 
 test("chat dialogs take their accessible name from the heading once", () => {
-  const messageStart = chat.indexOf("{messageMenu ? (");
+  const messageStart = chat.indexOf("{messageMenuTarget ? (");
   const messageEnd = chat.indexOf("{headerMenu ? (", messageStart);
   assert.ok(messageStart >= 0 && messageEnd > messageStart);
   const message = chat.slice(messageStart, messageEnd);
@@ -171,16 +174,17 @@ test("chat dialogs take their accessible name from the heading once", () => {
     message,
     /role="dialog"[\s\S]{0,120}aria-label=\{t\.report\.messageMenuTitle\}/,
   );
-  // The compact floating copy menu has no sheet heading, timestamp or title.
+  // The compact floating menu has no sheet heading, timestamp or title.
   assert.doesNotMatch(message, /message-menu-title/);
   assert.doesNotMatch(message, /msg-menu-time/);
   assert.doesNotMatch(message, /<h2/);
   assert.doesNotMatch(message, /className="sheet sheet-dock"/);
-  // The message menu offers only Copy; Report lives in the header menu and
-  // on message request cards.
+  // Stage A offers Copy everywhere and Copy address on inbound rows; Report
+  // lives in the header menu and on message request cards.
   assert.match(message, /\{t\.report\.copy\}/);
+  assert.match(message, /\{t\.profile\.copyAddress\}/);
   assert.doesNotMatch(message, /\{t\.report\.report\}/);
-  assert.equal(message.match(/role="menuitem"/g)?.length, 1);
+  assert.equal(message.match(/role="menuitem"/g)?.length, 2);
   assert.doesNotMatch(message, /messageMenu\.direction/);
 
   const header = headerMenuSlice();

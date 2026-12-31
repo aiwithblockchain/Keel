@@ -1,4 +1,9 @@
-import type { ReactNode } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+} from "react";
 
 import { formatMessageTime } from "./chats.ts";
 import type { Strings } from "./i18n.ts";
@@ -8,6 +13,18 @@ import { outboxBubbleModel, visibleOutboxItems } from "./outbox.ts";
 import type { OutboxItem } from "./sendQueue.ts";
 
 export { visibleOutboxItems };
+
+/** Menu trigger wiring for the shared floating menu (long press / keyboard / right click). */
+export interface OutboxBubbleMenu {
+  expanded: boolean;
+  onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerUp: () => void;
+  onPointerCancel: () => void;
+  onPointerLeave: () => void;
+  onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+}
 
 /**
  * Optimistic bubble for an outbound queued message. Purely presentational:
@@ -26,6 +43,7 @@ export function OutboxBubble({
   onOpenImage,
   renderText,
   showTime = true,
+  menu,
 }: {
   item: OutboxItem;
   t: Strings;
@@ -38,6 +56,8 @@ export function OutboxBubble({
   /** Optional body/caption renderer (shared message-link recognition). */
   renderText?: (text: string) => ReactNode;
   showTime?: boolean;
+  /** Optional floating-menu trigger wiring; without it the bubble is not focusable. */
+  menu?: OutboxBubbleMenu;
 }) {
   const model = outboxBubbleModel(item, t.chat);
   const statusWrap =
@@ -77,7 +97,19 @@ export function OutboxBubble({
           {retrying ? "…" : t.retry}
         </button>
       ) : null}
-      <div className={`msg me outbox-bubble outbox-${item.kind}`}>
+      <div
+        className={`msg me outbox-bubble outbox-${item.kind}`}
+        tabIndex={menu ? 0 : undefined}
+        aria-haspopup={menu ? "dialog" : undefined}
+        aria-expanded={menu ? menu.expanded : undefined}
+        onPointerDown={menu?.onPointerDown}
+        onPointerMove={menu?.onPointerMove}
+        onPointerUp={menu?.onPointerUp}
+        onPointerCancel={menu?.onPointerCancel}
+        onPointerLeave={menu?.onPointerLeave}
+        onContextMenu={menu?.onContextMenu}
+        onKeyDown={menu?.onKeyDown}
+      >
         {item.kind === "text" ? (
           renderText ? (
             <div className="body">{renderText(item.text ?? "")}</div>

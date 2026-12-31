@@ -672,7 +672,8 @@ test("ChatScreen switch, copy, viewer and block paths stay on the shared cache",
     /lockEpochRef\.current \+= 1;/,
     /clearReceiptOverlay\(\);/,
     /applyMessages\(\[\]\);/,
-    /setMessageMenu\(null\);/,
+    /setMessageMenuTarget\(null\);/,
+    /setMenuLayout\(null\);/,
     /setFocusedMessageId\(null\);/,
     /setViewer\(null\);/,
     /historyComplete\.current = false;/,
@@ -700,7 +701,10 @@ test("ChatScreen switch, copy, viewer and block paths stay on the shared cache",
     chat,
     /function messageCopyText\(message: Message\): string \{\s*if \(autoDecryptOn\) \{\s*return message\.text \?\? "";\s*\}\s*const cached = plaintextCache\.peek\(\s*addressRef\.current,\s*message\.id,\s*message\.clientId,\s*\);\s*return cached\?\.text \?\? message\.text \?\? "";\s*\}/,
   );
-  assert.match(chat, /const messageMenuCopyText = messageMenu \? messageCopyText\(messageMenu\) : "";/);
+  assert.match(
+    chat,
+    /const messageMenuCopyText =\s*messageMenuTarget\?\.kind === "message"\s*\? messageCopyText\(messageMenuTarget\.message\)\s*: messageMenuTarget\?\.kind === "outbox"\s*\? \(messageMenuTarget\.item\.text \?\? ""\)\s*: "";/,
+  );
   assert.match(chat, /async function copyMessage\(message: Message\) \{\s*const text = messageCopyText\(message\);/);
   const copyStart = chat.indexOf("async function copyMessage(message: Message) {");
   const emptyGuard = chat.indexOf("if (!text.trim())", copyStart);
