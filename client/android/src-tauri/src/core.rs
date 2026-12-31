@@ -2811,13 +2811,75 @@ impl CoreState {
     pub async fn media_image_to_jpeg(
         &self,
         path: String,
+        original: bool,
     ) -> Result<(String, String, u32, u32, u64), CommandError> {
         let inner = self.inner.clone();
-        let result = tauri::async_runtime::spawn_blocking(move || inner.media_image_to_jpeg(&path))
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            inner.media_image_to_jpeg(&path, original)
+        })
+        .await
+        .map_err(|_| error::internal())?;
+        self.guard_unlocked(result)
+            .map(crate::media::ImageFile::into_tuple)
+    }
+
+    pub async fn media_library_albums(
+        &self,
+    ) -> Result<Vec<(String, String, u32)>, CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || inner.media_library_albums())
+            .await
+            .map_err(|_| error::internal())?;
+        self.guard_unlocked(result).map(|albums| {
+            albums
+                .into_iter()
+                .map(crate::media::LibraryAlbum::into_tuple)
+                .collect()
+        })
+    }
+
+    pub async fn media_library_list(
+        &self,
+        album_id: String,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<(String, String, u32, u32, u64)>, u32, bool), CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            inner.media_library_list(&album_id, offset, limit)
+        })
+        .await
+        .map_err(|_| error::internal())?;
+        self.guard_unlocked(result).map(|(items, total, has_more)| {
+            (
+                items
+                    .into_iter()
+                    .map(crate::media::LibraryItem::into_tuple)
+                    .collect(),
+                total,
+                has_more,
+            )
+        })
+    }
+
+    pub async fn media_library_preview(&self, id: String) -> Result<String, CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || inner.media_library_preview(&id))
             .await
             .map_err(|_| error::internal())?;
         self.guard_unlocked(result)
-            .map(crate::media::ImageFile::into_tuple)
+    }
+
+    pub async fn media_library_import(
+        &self,
+        ids: Vec<String>,
+    ) -> Result<(Vec<crate::media::PickedMediaTuple>, u32), CommandError> {
+        let inner = self.inner.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || inner.media_library_import(&ids))
+            .await
+            .map_err(|_| error::internal())?;
+        self.guard_unlocked(result)
+            .map(crate::media::PickedImages::into_tuple)
     }
 
     pub async fn media_record_start(&self) -> Result<(), CommandError> {
@@ -4633,9 +4695,38 @@ impl CoreInner {
         crate::media::pick_images(&self.gate, &drafts, source)
     }
 
-    fn media_image_to_jpeg(&self, path: &str) -> Result<crate::media::ImageFile, CommandError> {
+    fn media_image_to_jpeg(
+        &self,
+        path: &str,
+        original: bool,
+    ) -> Result<crate::media::ImageFile, CommandError> {
         let drafts = self.media_drafts()?;
-        crate::media::image_to_jpeg(&self.gate, &drafts, path)
+        crate::media::image_to_jpeg(&self.gate, &drafts, path, original)
+    }
+
+    fn media_library_albums(&self) -> Result<Vec<crate::media::LibraryAlbum>, CommandError> {
+        crate::media::library_albums()
+    }
+
+    fn media_library_list(
+        &self,
+        album_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<crate::media::LibraryItem>, u32, bool), CommandError> {
+        crate::media::library_list(album_id, offset, limit)
+    }
+
+    fn media_library_preview(&self, id: &str) -> Result<String, CommandError> {
+        crate::media::library_preview(id)
+    }
+
+    fn media_library_import(
+        &self,
+        ids: &[String],
+    ) -> Result<crate::media::PickedImages, CommandError> {
+        let drafts = self.media_drafts()?;
+        crate::media::library_import(&self.gate, &drafts, ids)
     }
 
     /// The bridge is the recorder's source of truth: `Ok(None)` means a cancel

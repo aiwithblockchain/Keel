@@ -1098,8 +1098,25 @@ test("the gate runs before every enqueue and before any picker", () => {
     assert.ok(entryGate < at, `${opener} must come after the gate`);
   }
   assert.ok(
-    entryGate < chooseSource.indexOf("enqueueImage("),
+    entryGate < chooseSource.indexOf("enqueuePickedImages("),
     "the batch gate precedes its enqueues",
+  );
+  const batchGate = chooseSource.indexOf("mediaGateAllows()", entryGate + 1);
+  assert.ok(batchGate > entryGate, "the system picker batch keeps its gate");
+  assert.ok(
+    batchGate < chooseSource.indexOf("enqueuePickedImages("),
+    "the system picker batch gate precedes its enqueues",
+  );
+  const pickerSend = sliceBetween(
+    chatScreen,
+    "async function sendPickedFromLibrary",
+    "async function chooseSource",
+  );
+  const pickerGate = pickerSend.indexOf("mediaGateAllows()");
+  assert.notEqual(pickerGate, -1, "in-app picker send is gated");
+  assert.ok(
+    pickerGate < pickerSend.indexOf("enqueuePickedImages("),
+    "in-app picker send is gated before enqueue",
   );
   const pickerMounted = chooseSource.indexOf("!mounted.current", entryGate);
   assert.ok(

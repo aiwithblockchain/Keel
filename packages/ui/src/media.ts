@@ -55,6 +55,31 @@ export interface ConvertedImage {
   sizeBytes: number;
 }
 
+/** One device album for the in-app picker; `count` is the image count. */
+export interface LibraryAlbum {
+  id: string;
+  name: string;
+  count: number;
+}
+
+/** One library image in the in-app picker grid. */
+export interface LibraryPhoto {
+  /** Shell-local asset id, opaque to the UI. */
+  id: string;
+  /** Cached grid thumbnail path (displayed through `displayUrl`). */
+  thumbPath: string;
+  width: number;
+  height: number;
+  takenAt: number;
+}
+
+export interface LibraryPhotoPage {
+  items: LibraryPhoto[];
+  /** Total images in the current album. */
+  total: number;
+  hasMore: boolean;
+}
+
 export interface MediaAdapter {
   /** Opens the system picker or camera; `null` means the user cancelled. */
   pickImage(source: MediaSource): Promise<PickedImage | null>;
@@ -63,8 +88,26 @@ export interface MediaAdapter {
    * Optional: shells that have not wired it keep the single-image flow.
    */
   pickImages?(source: MediaSource): Promise<PickedImages>;
+  /**
+   * In-app photo picker support. Shells that wire all four methods show the
+   * custom "Recents" picker; the library permission is requested on first use
+   * and a refusal rejects with FORBIDDEN. `albumId` "" means all recent photos.
+   */
+  libraryAlbums?(): Promise<LibraryAlbum[]>;
+  libraryPhotos?(
+    albumId: string,
+    offset: number,
+    limit: number,
+  ): Promise<LibraryPhotoPage>;
+  /** Larger cached preview for the picker preview screen; returns a path. */
+  libraryPreview?(id: string): Promise<string>;
+  /** Copies the selected items into drafts in selection order. */
+  libraryImport?(ids: string[]): Promise<PickedImages>;
   /** Converts the picked original for sending (shell-side JPEG). */
-  imageToJpeg(path: string): Promise<ConvertedImage>;
+  imageToJpeg(
+    path: string,
+    options?: { original?: boolean },
+  ): Promise<ConvertedImage>;
   /** Requests the microphone on first use; throws FORBIDDEN when refused. */
   recordStart(): Promise<void>;
   recordStop(): Promise<Recording>;

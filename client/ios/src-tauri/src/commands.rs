@@ -1534,18 +1534,113 @@ pub async fn media_pick_images(
     state.guard_unlocked(result)
 }
 
-/// (path, mime, width, height, size_bytes) of the outgoing JPEG.
+/// (id, name, image count) of each device album for the in-app picker.
+/// First use may prompt for read access to the photo library.
+#[tauri::command]
+pub async fn media_library_albums(
+    state: State<'_, CoreState>,
+) -> Result<Vec<(String, String, u32)>, CommandError> {
+    state.guard_command("media_library_albums")?;
+    state.ensure_unlocked()?;
+    let data_dir = state.media_data_dir()?;
+    let gate = state.storage_gate();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::library_albums(&data_dir, &gate)
+            .map(|albums| albums.into_iter().map(|album| album.into_tuple()).collect())
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+/// (items, total, has_more) for one page of the in-app picker grid. Each item
+/// is (id, thumb_path, width, height, taken_at); `album_id` "" lists all recent
+/// photos, newest first.
+#[tauri::command]
+pub async fn media_library_list(
+    state: State<'_, CoreState>,
+    album_id: String,
+    offset: u32,
+    limit: u32,
+) -> Result<(Vec<(String, String, u32, u32, u64)>, u32, bool), CommandError> {
+    state.guard_command("media_library_list")?;
+    state.ensure_unlocked()?;
+    let data_dir = state.media_data_dir()?;
+    let gate = state.storage_gate();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::library_list(&data_dir, &gate, &album_id, offset, limit).map(
+            |(items, total, has_more)| {
+                (
+                    items.into_iter().map(|item| item.into_tuple()).collect(),
+                    total,
+                    has_more,
+                )
+            },
+        )
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+/// Cached larger JPEG preview path for one library item.
+#[tauri::command]
+pub async fn media_library_preview(
+    state: State<'_, CoreState>,
+    id: String,
+) -> Result<String, CommandError> {
+    state.guard_command("media_library_preview")?;
+    state.ensure_unlocked()?;
+    let data_dir = state.media_data_dir()?;
+    let gate = state.storage_gate();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::library_preview(&data_dir, &gate, &id)
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+/// Copies the selected library items into drafts in selection order: ordered
+/// picks plus the count that could not be read.
+#[tauri::command]
+pub async fn media_library_import(
+    state: State<'_, CoreState>,
+    ids: Vec<String>,
+) -> Result<(Vec<PickedImageTuple>, usize), CommandError> {
+    state.guard_command("media_library_import")?;
+    state.ensure_unlocked()?;
+    let data_dir = state.media_data_dir()?;
+    let gate = state.storage_gate();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::library_import(&data_dir, &gate, &ids).map(|(picks, failed)| {
+            (
+                picks.into_iter().map(|picked| picked.into_tuple()).collect(),
+                failed as usize,
+            )
+        })
+    })
+    .await
+    .map_err(|_| crate::error::internal())?;
+    state.guard_unlocked(result)
+}
+
+/// (path, mime, width, height, size_bytes) of the outgoing JPEG. `original`
+/// keeps full resolution at a higher quality for the picker's "Original"
+/// toggle.
 #[tauri::command]
 pub async fn media_image_to_jpeg(
     state: State<'_, CoreState>,
     path: String,
+    original: Option<bool>,
 ) -> Result<(String, String, u32, u32, u64), CommandError> {
     state.guard_command("media_image_to_jpeg")?;
     let started = std::time::Instant::now();
     let data_dir = state.media_data_dir()?;
     let gate = state.storage_gate();
+    let original = original.unwrap_or(false);
     let result = tauri::async_runtime::spawn_blocking(move || {
-        crate::media::image_to_jpeg(&data_dir, &gate, &path).map(|file| file.into_tuple())
+        crate::media::image_to_jpeg(&data_dir, &gate, &path, original).map(|file| file.into_tuple())
     })
     .await
     .map_err(|_| crate::error::internal())?;

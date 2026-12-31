@@ -217,9 +217,14 @@ test("ChatScreen clears blocked suppression on new send/retry actions and addres
     const body = chatScreen.slice(start, end);
     assert.match(body, /clearBlockedAlertSuppression\(\);/, `${label} clears suppression`);
   }
+  const enqueue = chatScreen.slice(
+    chatScreen.indexOf("function enqueuePickedImages"),
+    chatScreen.indexOf("async function sendPickedFromLibrary"),
+  );
+  assert.ok(enqueue.length > 0, "shared enqueue helper exists");
   assert.match(
-    chatScreen,
-    /clearBlockedAlertSuppression\(\);\s*setSendError\(""\);\s*plan\.images\.forEach/,
+    enqueue,
+    /clearBlockedAlertSuppression\(\);\s*setSendError\(""\);\s*images\.forEach/,
     "multi-image send clears suppression before enqueue",
   );
 });

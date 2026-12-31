@@ -89,6 +89,7 @@ targets:
         # checked-in Info.plist; declared here so regenerating keeps both keys.
         NSCameraUsageDescription: "Keel uses the camera to take photos you attach to messages and to scan Keel address QR codes."
         NSMicrophoneUsageDescription: "Keel uses the microphone only while you record a voice message."
+        NSPhotoLibraryUsageDescription: "Keel shows your photos in the in-app picker so you can choose images to attach to messages."
     entitlements:
       path: keel-ios_iOS/keel-ios_iOS.entitlements
       properties:

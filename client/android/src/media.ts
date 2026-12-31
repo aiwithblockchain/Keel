@@ -18,6 +18,8 @@ import type {
 import type {
   ConvertedImage,
   DownloadedMedia,
+  LibraryAlbum,
+  LibraryPhotoPage,
   MediaAdapter,
   MediaSendOptions,
   MediaSource,
@@ -100,6 +102,49 @@ export async function pickImages(
   };
 }
 
+/** Device albums for the in-app picker; first use may prompt for access. */
+export async function libraryAlbums(): Promise<LibraryAlbum[]> {
+  const raw = await invoke<[string, string, number][]>("media_library_albums");
+  return raw.map(([id, name, count]) => ({ id, name, count }));
+}
+
+/** One page of library photos, newest first; `albumId` "" is all recent. */
+export async function libraryPhotos(
+  albumId: string,
+  offset: number,
+  limit: number,
+): Promise<LibraryPhotoPage> {
+  const raw = await invoke<
+    [[string, string, number, number, number][], number, boolean]
+  >("media_library_list", { albumId, offset, limit });
+  const [entries, total, hasMore] = raw;
+  return {
+    items: entries.map(([id, thumbPath, width, height, takenAt]) => ({
+      id,
+      thumbPath,
+      width,
+      height,
+      takenAt,
+    })),
+    total,
+    hasMore,
+  };
+}
+
+/** Larger cached preview path for the picker preview screen. */
+export function libraryPreview(id: string): Promise<string> {
+  return invoke<string>("media_library_preview", { id });
+}
+
+/** Copies the selected library items into drafts in selection order. */
+export async function libraryImport(ids: string[]): Promise<PickedImages> {
+  const [rawPicks, failed] = await invoke<[PickedImageTuple[], number]>(
+    "media_library_import",
+    { ids },
+  );
+  return { picks: rawPicks.map(parsePickedImageTuple), failed };
+}
+
 /** Asks for the microphone on first use; a FORBIDDEN code means refused. */
 export async function recordStart(): Promise<void> {
   await invoke<void>("media_record_start");
@@ -116,11 +161,16 @@ export async function recordCancel(): Promise<void> {
   await invoke<void>("media_record_cancel");
 }
 
-/** Re-encodes inside the temp dir: long edge ≤ 1600, JPEG q80, white alpha. */
-export async function imageToJpeg(path: string): Promise<ConvertedImage> {
+/** Re-encodes inside the temp dir: long edge ≤ 1600, JPEG q80, white alpha.
+ *  `original` keeps the full resolution at higher quality for the picker's
+ *  "Original" toggle. */
+export async function imageToJpeg(
+  path: string,
+  options?: { original?: boolean },
+): Promise<ConvertedImage> {
   const raw = await invoke<[string, string, number, number, number]>(
     "media_image_to_jpeg",
-    { path },
+    { path, original: options?.original === true },
   );
   const [converted, mime, width, height, sizeBytes] = raw;
   return {
@@ -345,6 +395,10 @@ export function createAndroidMedia(): MediaAdapter {
   return {
     pickImage,
     pickImages,
+    libraryAlbums,
+    libraryPhotos,
+    libraryPreview,
+    libraryImport,
     imageToJpeg,
     recordStart,
     recordStop,

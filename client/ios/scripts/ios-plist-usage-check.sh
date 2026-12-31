@@ -24,7 +24,7 @@ if [ ! -f "$PLIST" ]; then
 fi
 
 status=0
-for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
+for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSPhotoLibraryUsageDescription; do
   if ! value="$(/usr/bin/plutil -extract "$key" raw "$PLIST" 2>/dev/null)"; then
     echo "error: $PLIST has no $key" >&2
     status=1
@@ -38,4 +38,4 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "keel-ios: $PLIST declares camera and microphone usage descriptions" >&2
+echo "keel-ios: $PLIST declares camera, microphone and photo library usage descriptions" >&2

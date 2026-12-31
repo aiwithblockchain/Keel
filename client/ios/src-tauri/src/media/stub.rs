@@ -37,7 +37,7 @@ pub(super) fn image_to_jpeg(
     _data_dir: &Path,
     _gate: &StorageGate,
     _source: &Path,
-    _max_edge: u32,
+    _max_edge: Option<u32>,
     _quality: f64,
 ) -> Result<ImageFile, CommandError> {
     unsupported()

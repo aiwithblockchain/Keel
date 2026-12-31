@@ -25,19 +25,40 @@ fn jni_failure() -> PlatformError {
     PlatformError::new(keel_platform::PlatformErrorCode::Internal)
 }
 
+/// One extra JNI argument for the `KeelMedia` static helpers.
+enum BridgeArg<'a> {
+    Str(&'a str),
+    Int(i32),
+    Bool(bool),
+}
+
 /// Calls a `KeelMedia` static whose arguments are the context followed by the
-/// given strings, and returns its reply string.
-fn call_strings(name: &str, signature: &str, arguments: &[&str]) -> Result<String, CommandError> {
+/// given values, and returns its reply string.
+fn call_bridge(
+    name: &str,
+    signature: &str,
+    arguments: &[BridgeArg<'_>],
+) -> Result<String, CommandError> {
     with_env(|env, context| {
         let class = class_by_name(env, &context, MEDIA_CLASS)?;
-        let strings = arguments
-            .iter()
-            .map(|argument| env.new_string(*argument).map_err(|_| jni_failure()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut values: Vec<JValue> = Vec::with_capacity(strings.len() + 1);
+        let mut strings = Vec::new();
+        for argument in arguments {
+            if let BridgeArg::Str(value) = argument {
+                strings.push(env.new_string(*value).map_err(|_| jni_failure())?);
+            }
+        }
+        let mut values: Vec<JValue> = Vec::with_capacity(arguments.len() + 1);
         values.push(JValue::Object(&context));
-        for value in &strings {
-            values.push(JValue::Object(value));
+        let mut string_index = 0usize;
+        for argument in arguments {
+            match argument {
+                BridgeArg::Str(_) => {
+                    values.push(JValue::Object(&strings[string_index]));
+                    string_index += 1;
+                }
+                BridgeArg::Int(value) => values.push(JValue::Int(*value)),
+                BridgeArg::Bool(value) => values.push(JValue::Bool(u8::from(*value))),
+            }
         }
         let result = env
             .call_static_method(&class, name, signature, &values)
@@ -49,6 +70,16 @@ fn call_strings(name: &str, signature: &str, arguments: &[&str]) -> Result<Strin
         read_string(env, &JString::from(object))
     })
     .map_err(|_| error::internal())
+}
+
+/// Calls a `KeelMedia` static whose arguments are the context followed by the
+/// given strings, and returns its reply string.
+fn call_strings(name: &str, signature: &str, arguments: &[&str]) -> Result<String, CommandError> {
+    let values: Vec<BridgeArg<'_>> = arguments
+        .iter()
+        .map(|argument| BridgeArg::Str(argument))
+        .collect();
+    call_bridge(name, signature, &values)
 }
 
 fn call_without_context(name: &str, signature: &str) -> Result<String, CommandError> {
@@ -284,13 +315,52 @@ pub fn record_cancel() -> Result<(), CommandError> {
     }
 }
 
-pub fn image_to_jpeg(path: &str, staged: &str) -> Result<(u32, u32, u64), CommandError> {
-    let raw = call_strings(
+pub fn image_to_jpeg(
+    path: &str,
+    staged: &str,
+    original: bool,
+) -> Result<(u32, u32, u64), CommandError> {
+    let raw = call_bridge(
         "mediaImageToJpeg",
-        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-        &[path, staged],
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
+        &[
+            BridgeArg::Str(path),
+            BridgeArg::Str(staged),
+            BridgeArg::Bool(original),
+        ],
     )?;
     parse_converted(&raw)
+}
+
+/// Raw reply of `mediaLibraryAlbums` (`OK...` / `FORBIDDEN` / `BUSY` / `ERROR`).
+pub fn library_albums() -> Result<String, CommandError> {
+    call_strings(
+        "mediaLibraryAlbums",
+        "(Landroid/content/Context;)Ljava/lang/String;",
+        &[],
+    )
+}
+
+/// Raw reply of `mediaLibraryList` (`OK...` / `FORBIDDEN` / `BUSY` / `INVALID` / `ERROR`).
+pub fn library_list(album_id: &str, offset: i32, limit: i32) -> Result<String, CommandError> {
+    call_bridge(
+        "mediaLibraryList",
+        "(Landroid/content/Context;Ljava/lang/String;II)Ljava/lang/String;",
+        &[
+            BridgeArg::Str(album_id),
+            BridgeArg::Int(offset),
+            BridgeArg::Int(limit),
+        ],
+    )
+}
+
+/// Raw reply of `mediaLibraryPreview` (`OK<SEP>path` / `FORBIDDEN` / `BUSY` / `INVALID` / `ERROR`).
+pub fn library_preview(id: &str) -> Result<String, CommandError> {
+    call_strings(
+        "mediaLibraryPreview",
+        "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+        &[id],
+    )
 }
 
 pub fn cleanup_temp() -> Result<u32, CommandError> {

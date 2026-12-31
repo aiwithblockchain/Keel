@@ -85,7 +85,7 @@ fn pixel_size(image: &UIImage) -> Option<(u32, u32)> {
 /// to `max_edge` when given, and writes JPEG bytes to `target`. Protection is
 /// the caller's step on the final path: a two-phase adopt writes here into a
 /// staging file that is renamed only after the fence check.
-fn write_jpeg(
+pub(super) fn write_jpeg(
     image: &Retained<UIImage>,
     target: &Path,
     max_edge: Option<u32>,
@@ -140,15 +140,15 @@ fn write_jpeg(
 /// A staged pick. `format` is `None` for containers the shell does not sniff
 /// (HEIC from PHPicker): UIKit still decodes them, and the outgoing copy is
 /// always re-encoded to JPEG.
-struct Drafted {
-    path: PathBuf,
-    format: Option<ImageFormat>,
+pub(super) struct Drafted {
+    pub(super) path: PathBuf,
+    pub(super) format: Option<ImageFormat>,
     /// Display filename from the library picker; never used for naming `path`
     /// or the preview. Camera picks leave it `None`.
-    filename: Option<String>,
+    pub(super) filename: Option<String>,
 }
 
-fn describe_drafted(
+pub(super) fn describe_drafted(
     drafted: Drafted,
     gate: &StorageGate,
 ) -> Result<PickedImage, CommandError> {
@@ -418,14 +418,14 @@ pub(super) fn image_to_jpeg(
     data_dir: &Path,
     gate: &StorageGate,
     source: &Path,
-    max_edge: u32,
+    max_edge: Option<u32>,
     quality: f64,
 ) -> Result<ImageFile, CommandError> {
     let image = load_image(source).ok_or_else(error::media_format_unsupported)?;
     let drafts = super::drafts_dir(data_dir);
     let target = super::unique_path(&drafts, "send", "jpg");
     let (width, height) = adopt_staged(gate, &drafts, &target, |staged| {
-        write_jpeg(&image, staged, Some(max_edge), quality)
+        write_jpeg(&image, staged, max_edge, quality)
     })?;
     if let Err(failure) = protect_file(&target) {
         let _ = std::fs::remove_file(&target);

@@ -110,6 +110,8 @@ export interface OutboxItem {
   mediaId: string | null;
   source: MediaFileSource | null;
   previewPath: string | null;
+  /** Send the full-resolution "Original" copy instead of the 1600px JPEG. */
+  original?: boolean;
   /** Enqueue time; the bubble's sentAt sort key. Retry moves it to the tail. */
   createdAt: number;
   sentAt: number | null;
@@ -301,6 +303,8 @@ export class SendQueue {
     sizeBytes: number;
     /** Display filename from the library picker; omitted for camera/empty. */
     filename?: string;
+    /** Picker "Original" toggle: keep full resolution/higher quality. */
+    original?: boolean;
     /** Caption for the image message; the first of a multi-pick carries it. */
     text?: string;
   }): OutboxItem {
@@ -325,6 +329,7 @@ export class SendQueue {
       },
       previewPath: input.previewPath ?? null,
       text: input.text,
+      ...(input.original ? { original: true } : {}),
     });
     if (!clientId || !attachmentId || !uploadId) {
       this.fail(item, "INTERNAL");
@@ -808,6 +813,7 @@ export class SendQueue {
       | "mediaId"
       | "source"
       | "previewPath"
+      | "original"
     > & { text?: string },
   ): OutboxItem {
     return {
@@ -1016,7 +1022,10 @@ export class SendQueue {
       };
     }
     try {
-      const converted = await this.adapter.imageToJpeg(item.source.path);
+      const converted = await this.adapter.imageToJpeg(
+        item.source.path,
+        item.original ? { original: true } : undefined,
+      );
       this.converted.set(item.id, converted);
       return {
         path: converted.path,

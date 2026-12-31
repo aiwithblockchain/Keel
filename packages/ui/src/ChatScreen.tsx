@@ -73,6 +73,11 @@ import type { Strings } from "./i18n.ts";
 import { useMedia } from "./MediaProvider.tsx";
 import { useMenuKeyboard } from "./menuKeyboard.ts";
 import { newDraftAfterEnqueue, planPickedImages } from "./imagePick.ts";
+import {
+  PhotoPickerSheet,
+  type PhotoPickerSendOutcome,
+} from "./PhotoPickerSheet.tsx";
+import { supportsLibraryPicker } from "./photoPicker.ts";
 import { MessageStatusIcon } from "./MessageStatusIcon.tsx";
 import { MediaViewer } from "./MediaViewer.tsx";
 import { MessageLinkSheet } from "./MessageLinkSheet.tsx";
@@ -121,6 +126,7 @@ import {
   type MediaDownloadState,
   type MediaFlow,
   type MediaSource,
+  type PickedImage,
   type Recording,
 } from "./media.ts";
 import { usePlatform } from "./PlatformProvider.tsx";
@@ -498,6 +504,8 @@ export function ChatScreen({
   const [attachMenu, setAttachMenu] = useState(false);
   // The multi-select picker is a shell round-trip; the + entry waits for it.
   const [pickingImages, setPickingImages] = useState(false);
+  // In-app "Recents" photo picker sheet (shells with library commands).
+  const [photoPickerOpen, setPhotoPickerOpen] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState<
     "microphone" | "camera" | null
   >(null);
@@ -601,6 +609,11 @@ export function ChatScreen({
   const headerDialogRef = useRef<HTMLDivElement | null>(null);
   const headerMenuListRef = useRef<HTMLDivElement | null>(null);
   const attachDialogRef = useRef<HTMLDivElement | null>(null);
+  const photoPickerDialogRef = useRef<HTMLDivElement | null>(null);
+  const photoPickerOpenRef = useRef(false);
+  // Lets Escape/back step back inside the picker (preview/albums → grid)
+  // before closing the whole sheet.
+  const photoPickerBackRef = useRef<(() => boolean) | null>(null);
   const mediaDraftDialogRef = useRef<HTMLDivElement | null>(null);
   const attachMenuListRef = useRef<HTMLDivElement | null>(null);
   const attachButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -669,6 +682,7 @@ export function ChatScreen({
     messageMenu !== null ||
     headerMenu ||
     attachMenu ||
+    photoPickerOpen ||
     viewer !== null ||
     paywallOpen ||
     recording !== null ||
@@ -879,6 +893,7 @@ export function ChatScreen({
       setRecordStarting(false);
       setPickingImages(false);
       setAttachMenu(false);
+      setPhotoPickerOpen(false);
       setVoiceSendPending(false);
       setDraft("");
       setSendError("");
@@ -931,6 +946,16 @@ export function ChatScreen({
     '[role="menuitem"]:not([disabled])',
   );
   useDialogFocus(
+    photoPickerOpen,
+    photoPickerDialogRef,
+    () => {
+      if (photoPickerBackRef.current?.()) {
+        return;
+      }
+      setPhotoPickerOpen(false);
+    },
+  );
+  useDialogFocus(
     mediaFlow.phase === "preview",
     mediaDraftDialogRef,
     () => {
@@ -955,6 +980,10 @@ export function ChatScreen({
   useEffect(() => {
     attachMenuRef.current = attachMenu;
   }, [attachMenu]);
+
+  useEffect(() => {
+    photoPickerOpenRef.current = photoPickerOpen;
+  }, [photoPickerOpen]);
 
   useEffect(() => {
     messageMenuRef.current = messageMenu;
@@ -994,6 +1023,7 @@ export function ChatScreen({
   const handleMembershipRequired = useCallback(() => {
     void refreshMembership(membership, core);
     setAttachMenu(false);
+    setPhotoPickerOpen(false);
     setPaywallOpen(true);
   }, [core, membership]);
   const membershipRequiredRef = useRef(handleMembershipRequired);
@@ -1259,6 +1289,7 @@ export function ChatScreen({
     if (decision === "block") {
       setAttachMenu(false);
       setPaywallOpen(true);
+      setPhotoPickerOpen(false);
       return false;
     }
     return true;
@@ -1497,6 +1528,101 @@ export function ChatScreen({
     outboxQueue.resumeProbe();
   }
 
+  /**
+   * Queues picked images in selection order; the composer caption rides on
+   * the first one. Shared by the system picker fallback and the in-app picker.
+   */
+  function enqueuePickedImages(
+    images: PickedImage[],
+    caption: string,
+    original: boolean,
+  ): { firstFailed: boolean; dropped: number } {
+    let firstFailed = false;
+    let dropped = 0;
+    clearBlockedAlertSuppression();
+    setSendError("");
+    images.forEach((image, index) => {
+      const item = outboxQueue.enqueueImage({
+        to: addressRef.current,
+        path: image.path,
+        previewPath: image.previewPath,
+        ...(image.filename ? { filename: image.filename } : {}),
+        mime: image.mime,
+        width: image.width,
+        height: image.height,
+        sizeBytes: 0,
+        ...(original ? { original: true } : {}),
+        ...(index === 0 && caption ? { text: caption } : {}),
+      });
+      if (item.state === "failed") {
+        outboxQueue.discard(item.id);
+        dropped += 1;
+        if (index === 0) {
+          firstFailed = true;
+        }
+      }
+    });
+    setDraft(newDraftAfterEnqueue(!firstFailed, caption));
+    stickToBottom.current = true;
+    outboxQueue.resumeProbe();
+    return { firstFailed, dropped };
+  }
+
+  /** In-app picker Send: imports the selected ids and queues them directly. */
+  async function sendPickedFromLibrary(
+    ids: string[],
+    original: boolean,
+  ): Promise<PhotoPickerSendOutcome> {
+    if (!onlineRef.current) {
+      return { close: false, error: t.chat.attachFailed };
+    }
+    // Send-time gate, same as the system picker path; a refusal opens the
+    // paywall and closes the sheet.
+    if (!(await mediaGateAllows())) {
+      return { close: true };
+    }
+    if (!onlineRef.current || !mounted.current) {
+      return { close: false, error: t.chat.attachFailed };
+    }
+    const importLibrary = media?.libraryImport;
+    if (!importLibrary) {
+      return { close: false, error: t.chat.attachFailed };
+    }
+    let result;
+    try {
+      result = await importLibrary.call(media, ids);
+    } catch {
+      return { close: false, error: t.chat.attachFailed };
+    }
+    if (!mounted.current) {
+      return { close: true };
+    }
+    if (!onlineRef.current) {
+      return { close: false, error: t.chat.attachFailed };
+    }
+    if (result.picks.length === 0) {
+      return {
+        close: false,
+        error:
+          result.failed > 0 ? t.media.pick.allFailed : t.chat.attachFailed,
+      };
+    }
+    const caption = draft;
+    const { firstFailed, dropped } = enqueuePickedImages(
+      result.picks,
+      caption,
+      original,
+    );
+    if (firstFailed || dropped > 0) {
+      setSendError(t.chat.attachFailed);
+    } else if (result.failed > 0) {
+      setSendError(
+        t.media.pick.partial(result.picks.length + result.failed, result.failed),
+      );
+    }
+    return { close: true };
+  }
+
   async function chooseSource(source: MediaSource) {
     if (!online) {
       return;
@@ -1530,6 +1656,11 @@ export function ChatScreen({
       // A new attach starts clean: the latest non-blocked error replaces any old
       // one, and a successful send re-derives the blocked alert afterwards.
       setSendError("");
+      if (source === "library" && supportsLibraryPicker(media)) {
+        // Shells with library commands open the in-app "Recents" picker.
+        setPhotoPickerOpen(true);
+        return;
+      }
       const pickImages = media?.pickImages;
       if (source === "camera" || typeof pickImages !== "function") {
         // Old shells and the camera keep the single-image flow.
@@ -1570,38 +1701,16 @@ export function ChatScreen({
           return;
         }
         const caption = draft;
-        let firstFailed = false;
-        let dropped = 0;
-        clearBlockedAlertSuppression();
-        setSendError("");
-        plan.images.forEach((image, index) => {
-          const item = outboxQueue.enqueueImage({
-            to: addressRef.current,
-            path: image.path,
-            previewPath: image.previewPath,
-            ...(image.filename ? { filename: image.filename } : {}),
-            mime: image.mime,
-            width: image.width,
-            height: image.height,
-            sizeBytes: 0,
-            ...(index === 0 && caption ? { text: caption } : {}),
-          });
-          if (item.state === "failed") {
-            outboxQueue.discard(item.id);
-            dropped += 1;
-            if (index === 0) {
-              firstFailed = true;
-            }
-          }
-        });
-        setDraft(newDraftAfterEnqueue(!firstFailed, caption));
+        const { firstFailed, dropped } = enqueuePickedImages(
+          plan.images,
+          caption,
+          false,
+        );
         if (firstFailed || dropped > 0) {
           setSendError(t.chat.attachFailed);
         } else if (plan.failed > 0) {
           setSendError(t.media.pick.partial(plan.total, plan.failed));
         }
-        stickToBottom.current = true;
-        outboxQueue.resumeProbe();
       } catch {
         // A command error is not a cancel: say the selection failed.
         setSendError(t.chat.attachFailed);
@@ -2484,6 +2593,13 @@ export function ChatScreen({
         }
         if (mediaFlowRef.current.phase === "preview") {
           void sessionRef.current?.cancel();
+          return true;
+        }
+        if (photoPickerOpenRef.current) {
+          if (photoPickerBackRef.current?.()) {
+            return true;
+          }
+          setPhotoPickerOpen(false);
           return true;
         }
         if (attachMenuRef.current) {
@@ -4882,6 +4998,19 @@ export function ChatScreen({
               </div>
               <p className="dock-note">{t.chat.attachPrivacyNote}</p>
             </div>
+          </div>
+        ) : null}
+
+        {photoPickerOpen && media && !locked && !paywallOpen ? (
+          <div ref={photoPickerDialogRef}>
+            <PhotoPickerSheet
+              media={media}
+              t={t}
+              backRef={photoPickerBackRef}
+              onClose={() => setPhotoPickerOpen(false)}
+              onSend={sendPickedFromLibrary}
+              onOpenSettings={() => void platform.openAppSettings("app")}
+            />
           </div>
         ) : null}
 
