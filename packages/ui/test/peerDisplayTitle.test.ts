@@ -226,7 +226,11 @@ test("chat header, dock identity, list rows and action sheet read the shared tit
     header,
     /peerDisplayTitle\(\s*peerProfile\?\.note,\s*peerProfile\?\.nickname,\s*address,?\s*\)/,
   );
-  const dock = slice(chatScreen, '<div className="dock-identity">', "</div>\n            </div>");
+  const dock = slice(
+    chatScreen,
+    '<div className="dock-identity">',
+    "</div>\n            <div\n              ref={headerMenuListRef}",
+  );
   assert.match(
     dock,
     /peerDisplayTitle\(\s*peerProfile\?\.note,\s*peerProfile\?\.nickname,\s*address,?\s*\)/,

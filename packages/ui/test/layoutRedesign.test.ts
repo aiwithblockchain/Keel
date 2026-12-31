@@ -137,7 +137,7 @@ test("root headers carry no back arrow; Chats has title + lock + New chat", () =
 
   const settingsHeadStart = settings.indexOf('<div className="settings-head">');
   const settingsHeadEnd = settings.indexOf(
-    '<div className="content settings">',
+    '<div className="content settings"',
     settingsHeadStart,
   );
   const settingsHead = settings.slice(settingsHeadStart, settingsHeadEnd);
@@ -521,7 +521,9 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
   assert.doesNotMatch(styles, /\.settings \{/);
   assert.match(styles, /\.chats > \* \{\s*flex: none;/);
   assert.match(styles, /\.chats-head,\s*\.settings-head \{[^}]*padding: 12px 16px;/);
-  assert.match(styles, /\.chats-list \{[^}]*margin-top: -16px;[^}]*margin-left: -16px;[^}]*margin-right: -16px;/);
+  assert.match(styles, /\.chats-list \{[^}]*margin-left: -16px;[^}]*margin-right: -16px;/);
+  assert.doesNotMatch(styles, /\.chats-list \{[^}]*margin-top:/);
+  assert.match(styles, /\.chats-list:first-child \{[^}]*margin-top: -16px;/);
   assert.match(styles, /\.convo \{[^}]*position: relative;[^}]*padding: 14px 16px;/);
   assert.doesNotMatch(styles, /\.convo:first-child/);
   const convo = styles.match(/\.convo \{[^}]*\}/);
@@ -564,8 +566,13 @@ test("Chats and New chat styles follow the Vera review decisions", () => {
   assert.match(styles, /\.chats-error \{[^}]*padding: 16px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 14px;[^}]*background: var\(--surface\);/);
   assert.match(styles, /\.chats-error-ref \{[^}]*font-size: 11px;/);
   assert.match(styles, /\.refresh-strip \{[^}]*padding: 8px 12px;[^}]*border: 1px solid var\(--line\);[^}]*border-radius: 12px;[^}]*background: var\(--surface\);[^}]*font-size: 12px;/);
-  assert.match(styles, /\.request-banner \{[^}]*padding: 12px 14px;[^}]*border: 1px solid var\(--control-border\);[^}]*border-radius: 14px;[^}]*background: var\(--surface\);/);
-  assert.match(styles, /\.request-banner \.tiny \{[^}]*color: var\(--text\);/);
+  assert.match(styles, /\.request-banner \{[^}]*display: block;[^}]*padding: 12px 14px;[^}]*border: 0;[^}]*border-radius: 14px;[^}]*background: var\(--request-banner-bg\);/);
+  assert.match(styles, /\.request-banner \.badge \{[^}]*min-width: 24px;[^}]*height: 24px;[^}]*padding: 0 6px;[^}]*border: 0;[^}]*background: var\(--warning\);[^}]*color: var\(--on-warning\);[^}]*font-size: 13px;[^}]*letter-spacing: 0;/);
+  assert.doesNotMatch(styles, /\.request-banner \.tiny/);
+  assert.match(chats, /<span className="request-banner-inner">\s*<strong>\{t\.chats\.requests\}<\/strong>\s*<span className="request-grow" \/>\s*<span className="badge signal">\s*\{unreadLabel\(requestCount\)\}\s*<\/span>\s*<span className="request-chevron" aria-hidden="true">\s*›\s*<\/span>\s*<\/span>/);
+  assert.match(styles, /\.request-banner-inner \{[^}]*display: flex;[^}]*align-items: center;[^}]*gap: 10px;[^}]*min-height: 24px;/);
+  assert.match(styles, /\.request-banner \.request-chevron \{[^}]*flex: none;[^}]*color: var\(--text-muted\);[^}]*font-size: 20px;/);
+  assert.ok(!chats.includes("t.chats.review"));
   const avatar = styles.match(/^\.avatar \{[^}]*\}/m);
   assert.ok(avatar);
   assert.match(avatar![0], /width: 48px;/);

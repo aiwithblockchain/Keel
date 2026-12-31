@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import {
   AUTO_LOCK_MINUTES_OPTIONS,
@@ -449,6 +449,23 @@ export function SettingsScreen({
   const lastMembershipTokenRef = useRef<number | null>(null);
   const pendingMembershipFocusRef = useRef(false);
   const settingsTitleRef = useRef<HTMLSpanElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  // All Settings pages share one .content scroller; a short subpage clamps its
+  // scrollTop to 0, so each page remembers where the reader left it.
+  const pageScrollRef = useRef<Partial<Record<SettingsPage, number>>>({});
+  const showPage = useCallback((next: SettingsPage) => {
+    const scroller = contentRef.current;
+    if (scroller) {
+      pageScrollRef.current[pageRef.current] = scroller.scrollTop;
+    }
+    setPage(next);
+  }, []);
+  useLayoutEffect(() => {
+    const scroller = contentRef.current;
+    if (scroller) {
+      scroller.scrollTop = pageScrollRef.current[page] ?? 0;
+    }
+  }, [page]);
   useEffect(() => {
     const token = membershipEntry?.token;
     if (token === undefined || lastMembershipTokenRef.current === token) {
@@ -459,8 +476,8 @@ export function SettingsScreen({
     setPassword("");
     setError("");
     pendingMembershipFocusRef.current = true;
-    setPage("membership");
-  }, [membershipEntry?.token]);
+    showPage("membership");
+  }, [membershipEntry?.token, showPage]);
   useEffect(() => {
     if (page !== "membership" || !pendingMembershipFocusRef.current) {
       return;
@@ -1002,7 +1019,7 @@ export function SettingsScreen({
         }
         if (action.page === "root") {
           securityReturnRef.current = "root";
-          setPage("root");
+          showPage("root");
           setAskingPassword(false);
           setPassword("");
           setError("");
@@ -1016,13 +1033,13 @@ export function SettingsScreen({
             setPermissionBanner(null);
             setPermissionPulseKind(null);
           }
-          setPage(action.page);
+          showPage(action.page);
         }
         return true;
       },
       () => ({ securityReturn: securityReturnRef.current }),
     );
-  }, [platform, onBack, onBackAtRoot]);
+  }, [platform, onBack, onBackAtRoot, showPage]);
 
   useEffect(() => {
     setCurrent(status);
@@ -1135,7 +1152,7 @@ export function SettingsScreen({
   function openPassword() {
     resetForm();
     setNotice("");
-    setPage("password");
+    showPage("password");
   }
 
   function openDuress() {
@@ -1245,7 +1262,7 @@ export function SettingsScreen({
   function backToSecurity() {
     resetForm();
     setNotice("");
-    setPage("security");
+    showPage("security");
   }
 
   // Entering Lock & password starts clean: no notice or error from a page the
@@ -1257,7 +1274,7 @@ export function SettingsScreen({
       securityReturnRef.current =
         pageRef.current === "permissions" ? "permissions" : "root";
     }
-    setPage(next);
+    showPage(next);
   }
 
   function chooseThemePreference(next: ThemePreference) {
@@ -1332,7 +1349,7 @@ export function SettingsScreen({
       setCurrent(next);
       onStatus(next);
       resetForm();
-      setPage("security");
+      showPage("security");
       setNotice(t.settings.passwordChanged);
     } catch (failure) {
       // AUTH_FAILED means the current password was wrong; INVALID_INPUT is the
@@ -1903,7 +1920,7 @@ export function SettingsScreen({
                   // The account page closes its dialogs, the delete page or
                   // the picker first; otherwise return to the Settings root.
                   if (!accountBackRef.current?.()) {
-                    setPage("root");
+                    showPage("root");
                   }
                 } else if (page === "security") {
                   const action = settingsBackAction("security", {
@@ -1911,7 +1928,7 @@ export function SettingsScreen({
                   });
                   const target = action.type === "page" ? action.page : "root";
                   securityReturnRef.current = "root";
-                  setPage(target);
+                  showPage(target);
                   setAskingPassword(false);
                   setPassword("");
                   setError("");
@@ -1925,22 +1942,22 @@ export function SettingsScreen({
                   // Same as system back: the page may hold the confirm
                   // dialog open (and block leaving while clearing).
                   if (!storageBackRef.current?.()) {
-                    setPage("root");
+                    showPage("root");
                   }
                 } else if (page === "membership") {
                   // Same as system back (settingsBackAction → root); the page
                   // is a direct child of the settings root, not of Security.
-                  setPage("root");
+                  showPage("root");
                 } else if (page === "about") {
                   // Direct child of the settings root as well.
-                  setPage("root");
+                  showPage("root");
                 } else if (
                   page === "blocked" ||
                   page === "permissions" ||
                   page === "appearance"
                 ) {
                   // Direct children of the root after the §5/S4 splits.
-                  setPage("root");
+                  showPage("root");
                 } else {
                   backToSecurity();
                 }
@@ -1962,7 +1979,7 @@ export function SettingsScreen({
               <span className="demo-badge">{t.demo.badge}</span>
             ) : null}
           </div>
-      <div className="content settings">
+      <div className="content settings" ref={contentRef}>
         {page === "root" ? (
           <>
             {/* §6.1/§6.2: account card, then the four fixed groups, nothing
@@ -1975,7 +1992,7 @@ export function SettingsScreen({
               <button
                 className="settings-account-main"
                 type="button"
-                onClick={() => setPage("account")}
+                onClick={() => showPage("account")}
               >
                 <span className="settings-avatar" aria-hidden="true">
                   {profile ? (
@@ -2330,7 +2347,7 @@ export function SettingsScreen({
             membershipCanUpgrade={
               membershipCanPurchase && membershipTop === "FREE"
             }
-            onOpenMembership={() => setPage("membership")}
+            onOpenMembership={() => showPage("membership")}
           />
         ) : null}
 
@@ -2663,7 +2680,12 @@ export function SettingsScreen({
           <div className="sheet doc" ref={docDialogRef}>
             <div className="sheet-head">
               <h2 id="keel-doc-title">{docContent(doc).title}</h2>
-              <button className="ghost" type="button" onClick={closeDoc}>
+              <button
+                className="ghost"
+                type="button"
+                data-native-close
+                onClick={closeDoc}
+              >
                 {t.close}
               </button>
             </div>

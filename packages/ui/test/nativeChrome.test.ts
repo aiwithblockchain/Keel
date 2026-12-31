@@ -10,6 +10,7 @@ const nativeChrome = source("../src/nativeChrome.ts");
 const styles = source("../src/styles.css");
 const chats = source("../src/ChatsScreen.tsx");
 const settings = source("../src/SettingsScreen.tsx");
+const onboarding = source("../src/Onboarding.tsx");
 const newChat = source("../src/NewChatScreen.tsx");
 const requests = source("../src/RequestsScreen.tsx");
 const chatScreen = source("../src/ChatScreen.tsx");
@@ -83,7 +84,27 @@ test("native chrome state source is imported and fail-safe", () => {
   }
   assert.match(nativeChrome, /readSafeInsets/);
   assert.match(nativeChrome, /insets: \{/);
-  assert.match(nativeChrome, /return \{ dark, accent, insets, nav, tabs \};/);
+  assert.match(
+    nativeChrome,
+    /return \{ dark, accent, insets, nav, tabs, sheetClose: readSheetClose\(doc\) \};/,
+  );
+  // The sheet close button is drawn by UIKit's system close button; the web
+  // marks its button with data-native-close and replays the click.
+  assert.match(nativeChrome, /sheetClose: \{/);
+  assert.match(nativeChrome, /\.sheet-wrap \[data-native-close\]/);
+  assert.match(nativeChrome, /data\.id === "close"/);
+  assert.match(nativeChrome, /closeButton\.click\(\);/);
+  assert.match(settings, /data-native-close[\s\S]*?onClick=\{closeDoc\}/);
+  assert.match(onboarding, /data-native-close[\s\S]*?setDoc\(null\)/);
+  assert.match(bridge, /UIButtonTypeClose/);
+  assert.match(bridge, /glassButtonConfiguration/);
+  assert.match(bridge, /@selector\(handleSheetClose:\)/);
+  assert.match(bridge, /\[state objectForKey:@"sheetClose"\]/);
+  assert.match(bridge, /keel-native-close-visible/);
+  assert.match(
+    styles,
+    /html\.keel-native-close-visible \.sheet-wrap \[data-native-close\] \{[^}]*visibility: hidden;/,
+  );
   // Chat headers ship the rendered peer avatar to the native bar; other
   // pages keep hasAvatar=false and the system centered title.
   assert.match(nativeChrome, /hasAvatar: boolean;/);
@@ -98,7 +119,7 @@ test("native chrome state source is imported and fail-safe", () => {
   assert.match(bridge, /const CGFloat sideLane = 60\.0;/);
   // Native actions are whitelisted before replaying a web click.
   assert.match(nativeChrome, /const ACTION_IDS: readonly NativeActionId\[\] = \[/);
-  for (const action of ["back", "share", "lock", "newChat", "menu"]) {
+  for (const action of ["back", "share", "lock", "newChat", "menu", "close"]) {
     assert.ok(nativeChrome.includes(`"${action}"`), action);
   }
 });
@@ -158,4 +179,21 @@ test("native chrome CSS only reacts to bridge-toggled classes", () => {
   assert.match(bridge, /gKeelWebSafeBottom/);
   assert.match(bridge, /keel-native-nav-visible/);
   assert.match(bridge, /keel-native-tabs-visible/);
+});
+
+test("native nav paints a bar backdrop once the active web scroller is scrolled", () => {
+  assert.match(nativeChrome, /scrolled: boolean;/);
+  assert.match(nativeChrome, /barBackground: string;/);
+  assert.match(nativeChrome, /barLine: string;/);
+  assert.match(nativeChrome, /function readContentScrolled\(panel: HTMLElement\): boolean/);
+  assert.match(nativeChrome, /content\.scrollTop > 0\.5/);
+  assert.match(nativeChrome, /scrolled: panel !== null && readContentScrolled\(panel\)/);
+  assert.match(nativeChrome, /readColorToken\(doc, "--bar-bg"\)/);
+  assert.match(nativeChrome, /readColorToken\(doc, "--line"\)/);
+  assert.match(bridge, /gKeelNavBackdrop/);
+  assert.match(bridge, /gKeelNavBackdropLine/);
+  assert.match(bridge, /\[nav objectForKey:@"scrolled"\]/);
+  assert.match(bridge, /\[nav objectForKey:@"barBackground"\]/);
+  assert.match(bridge, /\[nav objectForKey:@"barLine"\]/);
+  assert.match(bridge, /gKeelNavBackdrop\.hidden = !showNavBackdrop;/);
 });

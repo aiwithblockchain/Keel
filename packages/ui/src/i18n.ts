@@ -296,7 +296,6 @@ export interface Strings {
     shareAddress: string;
     requests: string;
     requestsAria: (count: number) => string;
-    review: string;
     pending: string;
     noMessages: string;
     newMessage: string;
@@ -1326,7 +1325,6 @@ const en: Strings = {
     shareAddress: "Share your address",
     requests: "Message requests",
     requestsAria: (count) => `Message requests, ${count} waiting`,
-    review: "Review ›",
     pending: "Pending",
     noMessages: "No messages yet",
     newMessage: "New message",
@@ -2427,7 +2425,6 @@ const zhHans: Strings = {
     shareAddress: "分享你的地址",
     requests: "消息请求",
     requestsAria: (count) => `消息请求，${count} 条待处理`,
-    review: "查看 ›",
     pending: "待接受",
     noMessages: "还没有消息",
     newMessage: "新消息",

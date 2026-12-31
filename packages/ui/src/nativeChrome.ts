@@ -11,7 +11,15 @@
 // Native action callbacks arrive through `window.__keelNativeChromeAction`
 // and replay the matching hidden web button click (or tab switch).
 
-export type NativeActionId = "back" | "share" | "lock" | "newChat" | "menu";
+import { markPointerModality } from "./focusModality.ts";
+
+export type NativeActionId =
+  | "back"
+  | "share"
+  | "lock"
+  | "newChat"
+  | "menu"
+  | "close";
 
 const ACTION_IDS: readonly NativeActionId[] = [
   "back",
@@ -19,6 +27,7 @@ const ACTION_IDS: readonly NativeActionId[] = [
   "lock",
   "newChat",
   "menu",
+  "close",
 ];
 
 export interface NativeChromeButton {
@@ -42,6 +51,12 @@ export interface NativeChromeState {
     hasAvatar: boolean;
     /** PNG data URL of the rendered avatar, or "" while it is unavailable. */
     avatar: string;
+    /** Active scroller has content under the bar, so native shows a backdrop. */
+    scrolled: boolean;
+    /** CSS --bar-bg hex for the scrolled bar backdrop. */
+    barBackground: string;
+    /** CSS --line hex (alpha in the low byte) for the backdrop hairline. */
+    barLine: string;
     left: NativeChromeButton[];
     right: NativeChromeButton[];
   };
@@ -51,6 +66,16 @@ export interface NativeChromeState {
     badge: string;
     chats: string;
     settings: string;
+  };
+  /** Sheet header close button drawn by UIKit (system close button). */
+  sheetClose: {
+    visible: boolean;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    label: string;
+    disabled: boolean;
   };
 }
 
@@ -117,6 +142,21 @@ function findHeader(panel: HTMLElement): HTMLElement | null {
   return null;
 }
 
+// The native bar floats over the WebView, so UIKit cannot see the web scroll
+// and keeps its transparent scroll-edge look. Report whether the active
+// scroller has content under the bar so native can show its bar background.
+function readContentScrolled(panel: HTMLElement): boolean {
+  for (const content of panel.querySelectorAll<HTMLElement>(".content")) {
+    if (content.closest("[hidden], [inert]") !== null) {
+      continue;
+    }
+    if (content.scrollTop > 0.5) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectButtons(header: HTMLElement): {
   left: NativeChromeButton[];
   right: NativeChromeButton[];
@@ -152,7 +192,7 @@ function collectButtons(header: HTMLElement): {
   return { left, right };
 }
 
-function readAccent(doc: Document): string {
+function readColorToken(doc: Document, name: string): string {
   try {
     const view = doc.defaultView;
     if (!view) {
@@ -160,9 +200,32 @@ function readAccent(doc: Document): string {
     }
     const value = view
       .getComputedStyle(doc.documentElement)
-      .getPropertyValue("--accent-ink")
+      .getPropertyValue(name)
       .trim();
-    return /^#[0-9a-fA-F]{6}$/.test(value) ? value : "";
+    if (/^#[0-9a-fA-F]{6}$/.test(value)) {
+      return value;
+    }
+    const match = value.match(
+      /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/,
+    );
+    if (!match) {
+      return "";
+    }
+    const channels: string[] = [];
+    for (const part of [match[1], match[2], match[3]]) {
+      const channel = Number(part);
+      if (!Number.isFinite(channel) || channel < 0 || channel > 255) {
+        return "";
+      }
+      channels.push(Math.round(channel).toString(16).padStart(2, "0"));
+    }
+    const alpha = match[4] === undefined ? 1 : Number(match[4]);
+    if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) {
+      return "";
+    }
+    const alphaHex =
+      alpha >= 1 ? "" : Math.round(alpha * 255).toString(16).padStart(2, "0");
+    return `#${channels.join("")}${alphaHex}`;
   } catch {
     return "";
   }
@@ -263,11 +326,47 @@ function readAvatar(
   }
 }
 
+function readSheetClose(doc: Document): NativeChromeState["sheetClose"] {
+  const empty = {
+    visible: false,
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    label: "",
+    disabled: false,
+  };
+  const button = doc.querySelector<HTMLElement>(
+    ".sheet-wrap [data-native-close]",
+  );
+  if (button === null || button.closest("[hidden], [inert]") !== null) {
+    return empty;
+  }
+  const rect = button.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) {
+    return empty;
+  }
+  const label =
+    normalizeText(button.getAttribute("aria-label")) ||
+    normalizeText(button.textContent);
+  return {
+    visible: true,
+    x: Math.round(rect.left),
+    y: Math.round(rect.top),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height),
+    label,
+    disabled:
+      button.hasAttribute("disabled") ||
+      button.getAttribute("aria-disabled") === "true",
+  };
+}
+
 export function computeNativeChromeState(
   doc: Document,
 ): NativeChromeState {
   const dark = doc.documentElement.dataset.theme !== "light";
-  const accent = readAccent(doc);
+  const accent = readColorToken(doc, "--accent-ink");
   const insets = readSafeInsets(doc);
   const blocked = hasBlockingOverlay(doc);
   const panel = blocked ? null : activePanel(doc);
@@ -279,6 +378,9 @@ export function computeNativeChromeState(
     subtitle: "",
     hasAvatar: false,
     avatar: "",
+    scrolled: false,
+    barBackground: "",
+    barLine: "",
     left: [],
     right: [],
   };
@@ -290,7 +392,18 @@ export function computeNativeChromeState(
     );
     const { hasAvatar, avatar } = readAvatar(doc, header);
     const { left, right } = collectButtons(header);
-    nav = { visible: true, title, subtitle, hasAvatar, avatar, left, right };
+    nav = {
+      visible: true,
+      title,
+      subtitle,
+      hasAvatar,
+      avatar,
+      scrolled: panel !== null && readContentScrolled(panel),
+      barBackground: readColorToken(doc, "--bar-bg"),
+      barLine: readColorToken(doc, "--line"),
+      left,
+      right,
+    };
   }
 
   const keyboardOpen = doc.documentElement.classList.contains(
@@ -316,7 +429,7 @@ export function computeNativeChromeState(
     settings: tabLabel(settingsTab, ""),
   };
 
-  return { dark, accent, insets, nav, tabs };
+  return { dark, accent, insets, nav, tabs, sheetClose: readSheetClose(doc) };
 }
 
 let attached = false;
@@ -371,6 +484,7 @@ function handleNativeAction(payload: unknown): void {
     return;
   }
   const data = payload as { type?: unknown; id?: unknown; tab?: unknown };
+  markPointerModality(document);
   if (data.type === "tab") {
     if (data.tab !== "chats" && data.tab !== "settings") {
       return;
@@ -382,6 +496,18 @@ function handleNativeAction(payload: unknown): void {
     return;
   }
   if (data.type !== "action" || !isNativeActionId(data.id)) {
+    return;
+  }
+  if (data.id === "close") {
+    const closeButton = document.querySelector<HTMLElement>(
+      ".sheet-wrap [data-native-close]",
+    );
+    if (
+      closeButton !== null &&
+      closeButton.closest("[hidden], [inert]") === null
+    ) {
+      closeButton.click();
+    }
     return;
   }
   if (hasBlockingOverlay(document)) {
@@ -441,6 +567,12 @@ export function attachNativeChrome(): boolean {
           "src",
         ],
       });
+    }
+    // The sheet close button rect tracks the viewport and the sheet's scroll
+    // position; neither changes the DOM, so observe them directly.
+    if (typeof win.addEventListener === "function") {
+      win.addEventListener("resize", scheduleUpdate);
+      document.addEventListener("scroll", scheduleUpdate, true);
     }
   }
   // Force a fresh post on every attach call so native re-syncs after a

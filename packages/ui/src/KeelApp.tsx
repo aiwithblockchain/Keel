@@ -44,6 +44,7 @@ import {
   createPeerCacheReconciler,
 } from "./delayedDecrypt/index.ts";
 import { exportClipboardCleanup } from "./exportSecret.ts";
+import { installFocusModality } from "./focusModality.ts";
 import { LockScreen } from "./LockScreen.tsx";
 import { NetworkUnreachableDialog } from "./NetworkUnreachableDialog.tsx";
 import { PermissionSetup } from "./PermissionSetup.tsx";
@@ -416,6 +417,13 @@ export function KeelApp({
     root.classList.toggle("keel-platform-android", platform.kind === "android");
     return () => root.classList.remove("keel-platform-android");
   }, [platform.kind]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    return installFocusModality(document);
+  }, []);
 
   const [boot, setBoot] = useState<Boot>("loading");
   const bootRef = useRef(boot);
@@ -2540,9 +2548,9 @@ export function KeelApp({
                   />
                 ) : (
                   <>
-                    <path d="M12 3l9 16H3z" />
-                    <path d="M12 10v4" />
-                    <path d="M12 17h.01" />
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 10.5v5" />
+                    <path d="M12 7.6h.01" />
                   </>
                 )}
               </svg>

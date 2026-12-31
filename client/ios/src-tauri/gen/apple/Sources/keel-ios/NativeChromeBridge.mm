@@ -42,6 +42,9 @@ static const int64_t kKeelChromeSlowRetryDelayMs = 500;
 static KeelChromeController *gKeelChromeController = nil;
 static KeelChromeOverlayView *gKeelChromeOverlay = nil;
 static UINavigationBar *gKeelNavBar = nil;
+static UIView *gKeelNavBackdrop = nil;
+static UIView *gKeelNavBackdropLine = nil;
+static BOOL gKeelNavScrolled = NO;
 static UINavigationItem *gKeelNavItem = nil;
 static KeelNavTitleView *gKeelNavTitleView = nil;
 static NSString *gKeelNavAvatarData = @"";
@@ -53,6 +56,11 @@ static BOOL gKeelNavVisible = NO;
 static BOOL gKeelTabsVisible = NO;
 static BOOL gKeelKeyboardVisible = NO;
 static BOOL gKeelChromeDark = NO;
+static UIButton *gKeelSheetCloseButton = nil;
+static UIButton *gKeelSheetCloseHitButton = nil;
+static CGRect gKeelSheetCloseRect = {0};
+static BOOL gKeelSheetCloseVisible = NO;
+static NSString *gKeelSheetCloseLabel = @"";
 static NSString *gKeelLastChromeJS = @"";
 static CGFloat gKeelWebSafeTop = 0.0;
 static CGFloat gKeelWebSafeBottom = 0.0;
@@ -228,19 +236,27 @@ static NSArray<NSDictionary *> *KeelActionArray(id value) {
 }
 
 static UIColor *KeelColorFromHex(NSString *hex) {
-    if (![hex isKindOfClass:[NSString class]] || hex.length != 7 ||
-        ![hex hasPrefix:@"#"]) {
+    if (![hex isKindOfClass:[NSString class]] || ![hex hasPrefix:@"#"]) {
+        return nil;
+    }
+    NSString *digits = [hex substringFromIndex:1];
+    if (digits.length != 6 && digits.length != 8) {
         return nil;
     }
     unsigned int value = 0;
-    NSScanner *scanner = [NSScanner scannerWithString:[hex substringFromIndex:1]];
+    NSScanner *scanner = [NSScanner scannerWithString:digits];
     if (![scanner scanHexInt:&value]) {
         return nil;
+    }
+    CGFloat alpha = 1.0;
+    if (digits.length == 8) {
+        alpha = (value & 0xFF) / 255.0;
+        value >>= 8;
     }
     return [UIColor colorWithRed:((value >> 16) & 0xFF) / 255.0
                            green:((value >> 8) & 0xFF) / 255.0
                             blue:(value & 0xFF) / 255.0
-                           alpha:1.0];
+                           alpha:alpha];
 }
 
 static BOOL KeelParseBadgeRequest(id body, NSInteger *outCount,
@@ -898,6 +914,20 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
     gKeelNavBar.prefersLargeTitles = NO;
     gKeelNavBar.translucent = YES;
     gKeelNavBar.hidden = YES;
+    // The bar sits over the WebView, so UIKit never detects the web scroller
+    // and its scroll-edge appearance stays transparent. The web side reports
+    // nav.scrolled and its --bar-bg/--line tokens; these views paint the bar
+    // backdrop underneath the system bar once content scrolls under it.
+    gKeelNavBackdrop = [[UIView alloc] initWithFrame:CGRectZero];
+    gKeelNavBackdrop.backgroundColor = [UIColor clearColor];
+    gKeelNavBackdrop.userInteractionEnabled = NO;
+    gKeelNavBackdrop.hidden = YES;
+    [gKeelChromeOverlay addSubview:gKeelNavBackdrop];
+    gKeelNavBackdropLine = [[UIView alloc] initWithFrame:CGRectZero];
+    gKeelNavBackdropLine.backgroundColor = [UIColor clearColor];
+    gKeelNavBackdropLine.userInteractionEnabled = NO;
+    gKeelNavBackdropLine.hidden = YES;
+    [gKeelChromeOverlay addSubview:gKeelNavBackdropLine];
     gKeelNavItem = [[UINavigationItem alloc] initWithTitle:@""];
     gKeelNavBar.items = @[ gKeelNavItem ];
     gKeelNavTitleView =
@@ -918,6 +948,41 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
     gKeelTabBar.items = @[ gKeelChatsItem, gKeelSettingsItem ];
     gKeelTabBar.selectedItem = gKeelChatsItem;
     [gKeelChromeOverlay addSubview:gKeelTabBar];
+
+    // The web sheet header marks its close button with data-native-close;
+    // the shell draws the system close button over that box instead of the
+    // web text button. A transparent hit button keeps the 44pt touch target.
+    // iOS 26+ uses the Liquid Glass button configuration with an xmark glyph;
+    // older systems fall back to the system close button type.
+    if (@available(iOS 26.0, *)) {
+        gKeelSheetCloseButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration *closeConfiguration =
+            [UIButtonConfiguration glassButtonConfiguration];
+        closeConfiguration.image = [UIImage systemImageNamed:@"xmark"];
+        closeConfiguration.preferredSymbolConfigurationForImage =
+            [UIImageSymbolConfiguration configurationWithPointSize:14.0
+                                                            weight:UIImageSymbolWeightSemibold];
+        closeConfiguration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        closeConfiguration.buttonSize = UIButtonConfigurationSizeMedium;
+        gKeelSheetCloseButton.configuration = closeConfiguration;
+    } else {
+        gKeelSheetCloseButton = [UIButton buttonWithType:UIButtonTypeClose];
+    }
+    gKeelSheetCloseButton.hidden = YES;
+    gKeelSheetCloseButton.userInteractionEnabled = NO;
+    gKeelSheetCloseButton.isAccessibilityElement = NO;
+    gKeelSheetCloseButton.accessibilityElementsHidden = YES;
+    [gKeelChromeOverlay addSubview:gKeelSheetCloseButton];
+
+    gKeelSheetCloseHitButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    gKeelSheetCloseHitButton.backgroundColor = [UIColor clearColor];
+    gKeelSheetCloseHitButton.hidden = YES;
+    gKeelSheetCloseHitButton.isAccessibilityElement = YES;
+    gKeelSheetCloseHitButton.accessibilityTraits = UIAccessibilityTraitButton;
+    [gKeelSheetCloseHitButton addTarget:self
+                                 action:@selector(handleSheetClose:)
+                       forControlEvents:UIControlEventTouchUpInside];
+    [gKeelChromeOverlay addSubview:gKeelSheetCloseHitButton];
 
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self
@@ -1016,6 +1081,15 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
         [items addObject:item];
     }
     return items;
+}
+
+- (void)handleSheetClose:(UIButton *)sender {
+    (void)sender;
+    if (!gKeelSheetCloseVisible) {
+        return;
+    }
+    KeelDismissLegacyPasteMenu();
+    KeelSendEvent(@{@"type": @"action", @"id": @"close"});
 }
 
 - (void)handleBarAction:(UIBarButtonItem *)sender {
@@ -1236,6 +1310,22 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
             : nil;
     gKeelNavVisible = navVisible;
     gKeelNavBar.hidden = !navVisible;
+    id navScrolledValue = [nav objectForKey:@"scrolled"];
+    gKeelNavScrolled = [navScrolledValue isKindOfClass:[NSNumber class]] &&
+                       [(NSNumber *)navScrolledValue boolValue];
+    BOOL showNavBackdrop = navVisible && gKeelNavScrolled;
+    UIColor *barBackground =
+        KeelColorFromHex(KeelTrimmedString([nav objectForKey:@"barBackground"], 9));
+    if (barBackground != nil) {
+        gKeelNavBackdrop.backgroundColor = barBackground;
+    }
+    UIColor *barLine =
+        KeelColorFromHex(KeelTrimmedString([nav objectForKey:@"barLine"], 9));
+    if (barLine != nil) {
+        gKeelNavBackdropLine.backgroundColor = barLine;
+    }
+    gKeelNavBackdrop.hidden = !showNavBackdrop;
+    gKeelNavBackdropLine.hidden = !showNavBackdrop;
 
     id tabsValue = [state objectForKey:@"tabs"];
     NSDictionary *tabs =
@@ -1254,6 +1344,37 @@ static void KeelPresentPasteMenuOnMain(WKWebView *webView,
     gKeelTabBar.selectedItem = settingsActive ? gKeelSettingsItem : gKeelChatsItem;
     gKeelTabsVisible = tabsVisible;
     gKeelTabBar.hidden = !tabsVisible || gKeelKeyboardVisible;
+
+    id sheetCloseValue = [state objectForKey:@"sheetClose"];
+    NSDictionary *sheetClose =
+        [sheetCloseValue isKindOfClass:[NSDictionary class]]
+            ? (NSDictionary *)sheetCloseValue
+            : nil;
+    id closeVisibleValue = [sheetClose objectForKey:@"visible"];
+    BOOL closeVisible =
+        [closeVisibleValue isKindOfClass:[NSNumber class]] &&
+        [(NSNumber *)closeVisibleValue boolValue];
+    CGFloat closeX = 0.0;
+    CGFloat closeY = 0.0;
+    CGFloat closeWidth = 0.0;
+    CGFloat closeHeight = 0.0;
+    closeVisible = closeVisible &&
+                   KeelReadAnchorNumber(sheetClose, @"x", &closeX) &&
+                   KeelReadAnchorNumber(sheetClose, @"y", &closeY) &&
+                   KeelReadAnchorNumber(sheetClose, @"width", &closeWidth) &&
+                   KeelReadAnchorNumber(sheetClose, @"height", &closeHeight) &&
+                   closeWidth > 0.0 && closeHeight > 0.0;
+    gKeelSheetCloseVisible = closeVisible;
+    gKeelSheetCloseRect =
+        closeVisible ? CGRectMake(closeX, closeY, closeWidth, closeHeight) : CGRectZero;
+    NSString *closeLabel = KeelTrimmedString([sheetClose objectForKey:@"label"], 80);
+    if (![closeLabel isEqualToString:gKeelSheetCloseLabel]) {
+        gKeelSheetCloseLabel = [closeLabel copy];
+        gKeelSheetCloseHitButton.accessibilityLabel =
+            gKeelSheetCloseLabel.length > 0 ? gKeelSheetCloseLabel : nil;
+    }
+    gKeelSheetCloseButton.hidden = !closeVisible;
+    gKeelSheetCloseHitButton.hidden = !closeVisible;
 
     [gKeelChromeOverlay setNeedsLayout];
     [gKeelChromeOverlay layoutIfNeeded];
@@ -1306,6 +1427,12 @@ static void KeelLayoutChrome(void) {
     // title or items inside the status-bar band when bar safe insets are
     // unavailable.
     gKeelNavBar.frame = CGRectMake(0.0, safe.top, width, 44.0);
+    if (gKeelNavBackdrop != nil) {
+        gKeelNavBackdrop.frame = CGRectMake(0.0, safe.top, width, 44.0);
+    }
+    if (gKeelNavBackdropLine != nil) {
+        gKeelNavBackdropLine.frame = CGRectMake(0.0, safe.top + 44.0, width, 1.0);
+    }
     if (gKeelNavTitleView != nil) {
         // The bar centers a fixed-size titleView, so spanning the space
         // between the symmetric Back/Menu item lanes left-aligns its content
@@ -1331,6 +1458,27 @@ static void KeelLayoutChrome(void) {
         tabHeight = 49.0 + safe.bottom;
     }
     gKeelTabBar.frame = CGRectMake(0.0, height - tabHeight, width, tabHeight);
+
+    if (gKeelSheetCloseButton != nil && gKeelSheetCloseHitButton != nil &&
+        gKeelSheetCloseVisible && !CGRectIsEmpty(gKeelSheetCloseRect)) {
+        // The web box is in CSS pixels (viewport points at zoom 1); clamp it
+        // inside the overlay so a stale rect never strands the button.
+        CGRect webRect = gKeelSheetCloseRect;
+        webRect.origin.x =
+            MAX(0.0, MIN(MAX(0.0, width - webRect.size.width), webRect.origin.x));
+        webRect.origin.y =
+            MAX(0.0, MIN(MAX(0.0, height - webRect.size.height), webRect.origin.y));
+        CGSize glyph =
+            [gKeelSheetCloseButton sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
+        if (glyph.width < 28.0 || glyph.height < 28.0) {
+            glyph = CGSizeMake(30.0, 30.0);
+        }
+        CGFloat glyphX = CGRectGetMidX(webRect) - glyph.width / 2.0;
+        CGFloat glyphY = CGRectGetMidY(webRect) - glyph.height / 2.0;
+        gKeelSheetCloseButton.frame =
+            CGRectMake(round(glyphX), round(glyphY), ceil(glyph.width), ceil(glyph.height));
+        gKeelSheetCloseHitButton.frame = webRect;
+    }
     KeelReportChrome(NO);
 }
 
@@ -1349,6 +1497,9 @@ static void KeelReportChrome(BOOL force) {
     BOOL tabsVisible =
         gKeelTabsVisible && !gKeelKeyboardVisible && gKeelTabBar != nil &&
         !gKeelTabBar.hidden;
+    BOOL sheetCloseVisible =
+        gKeelSheetCloseVisible && gKeelSheetCloseButton != nil &&
+        !gKeelSheetCloseButton.hidden;
     CGFloat navHeight = navVisible ? CGRectGetMaxY(gKeelNavBar.frame) : 0.0;
     CGFloat tabHeight = 0.0;
     if (tabsVisible) {
@@ -1361,12 +1512,14 @@ static void KeelReportChrome(BOOL force) {
             @"(function(){var d=document.documentElement;if(!d){return;}"
              "d.classList.toggle('keel-native-nav-visible',%@);"
              "d.classList.toggle('keel-native-tabs-visible',%@);"
+             "d.classList.toggle('keel-native-close-visible',%@);"
              "d.style.setProperty('--keel-native-safe-top','%.1fpx');"
              "d.style.setProperty('--keel-native-nav-h','%.1fpx');"
              "d.style.setProperty('--keel-native-tab-h','%.1fpx');})();",
             navVisible ? @"true" : @"false",
-            tabsVisible ? @"true" : @"false", (double)gKeelAppliedSafeTop,
-            (double)navHeight, (double)tabHeight];
+            tabsVisible ? @"true" : @"false",
+            sheetCloseVisible ? @"true" : @"false",
+            (double)gKeelAppliedSafeTop, (double)navHeight, (double)tabHeight];
     if (!force && [js isEqualToString:gKeelLastChromeJS]) {
         return;
     }

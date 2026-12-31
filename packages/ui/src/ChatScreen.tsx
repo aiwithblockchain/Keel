@@ -1960,6 +1960,14 @@ export function ChatScreen({
     setBlockConfirm(true);
   }
 
+  function openPeerContact() {
+    // Re-read before opening so the page reflects the last message's profile
+    // snapshot.
+    void refreshPeerProfile();
+    setHeaderMenu(false);
+    setContactOpen(true);
+  }
+
   async function copyPeerAddress(): Promise<void> {
     const outcome = await copyAddressText(address);
     setAddressToast(
@@ -5298,48 +5306,32 @@ export function ChatScreen({
                     address,
                   )}
                 </div>
-                <div className="addr mono">{shortAddress(address)}</div>
+                <div className="dock-identity-addr">
+                  <span className="addr mono">{shortAddress(address)}</span>
+                  <button
+                    className="dock-identity-copy"
+                    type="button"
+                    aria-label={t.profile.copyAddress}
+                    onClick={() => void copyPeerAddress()}
+                  >
+                    <CopyIcon />
+                  </button>
+                </div>
               </div>
+              <button
+                className="dock-identity-open"
+                type="button"
+                aria-label={t.chat.viewContact}
+                onClick={openPeerContact}
+              >
+                <span aria-hidden="true">›</span>
+              </button>
             </div>
             <div
               ref={headerMenuListRef}
               role="menu"
               aria-labelledby="header-menu-title"
             >
-              <div className="dock-group-card">
-                <button
-                  className="dock-row"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    // Re-read before opening so the page reflects the last
-                    // message's profile snapshot.
-                    void refreshPeerProfile();
-                    setHeaderMenu(false);
-                    setContactOpen(true);
-                  }}
-                >
-                  <span className="grow">
-                    <span className="label">{t.chat.viewContact}</span>
-                  </span>
-                  <span className="chev" aria-hidden="true">
-                    ›
-                  </span>
-                </button>
-                <button
-                  className="dock-row"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => void copyPeerAddress()}
-                >
-                  <span className="grow">
-                    <span className="label">{t.profile.copyAddress}</span>
-                  </span>
-                  <span className="dock-row-icon" aria-hidden="true">
-                    <CopyIcon />
-                  </span>
-                </button>
-              </div>
               <div className="dock-group-card">
                 <button
                   className="dock-row"

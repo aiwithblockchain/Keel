@@ -109,7 +109,7 @@ test("back closes the dialog before leaving the storage page", () => {
   const settings = settingsSource();
   assert.match(
     settings,
-    /page === "storage"\) \{\s*\/\/[\s\S]{0,200}if \(!storageBackRef\.current\?\.\(\)\) \{\s*setPage\("root"\);\s*\}/,
+    /page === "storage"\) \{\s*\/\/[\s\S]{0,200}if \(!storageBackRef\.current\?\.\(\)\) \{\s*showPage\("root"\);\s*\}/,
     "the header back consults the page before leaving",
   );
   const source = storageSource();

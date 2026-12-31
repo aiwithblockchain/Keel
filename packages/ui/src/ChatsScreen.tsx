@@ -2434,10 +2434,16 @@ export function ChatsScreen({
                 aria-label={t.chats.requestsAria(requestCount)}
                 onClick={() => onOpenRequests?.()}
               >
-                <strong>{t.chats.requests}</strong>
-                <span className="badge signal">{unreadLabel(requestCount)}</span>
-                <span className="request-grow" />
-                <span className="tiny">{t.chats.review}</span>
+                <span className="request-banner-inner">
+                  <strong>{t.chats.requests}</strong>
+                  <span className="request-grow" />
+                  <span className="badge signal">
+                    {unreadLabel(requestCount)}
+                  </span>
+                  <span className="request-chevron" aria-hidden="true">
+                    ›
+                  </span>
+                </span>
               </button>
             ) : null}
           </>
