@@ -182,6 +182,10 @@ test("sendMediaMessage wires the attachment through the helper", () => {
     "onUploaded must run before message_send",
   );
   assert.doesNotMatch(source, /extraMeta:\s*\{[^}]*filename/s);
+  assert.match(
+    source,
+    /\.\.\.\(options\.replyTo \? \{ replyTo: options\.replyTo \} : \{\}\)/,
+  );
 });
 
 type Invocation = { command: string; args?: Record<string, unknown> };
@@ -337,6 +341,101 @@ test("sendMediaMessage does not call onUploaded when upload fails", async () => 
       mock.calls.map((call) => call.command),
       ["media_upload"],
     );
+  } finally {
+    mock.restore();
+  }
+});
+
+test("sendMediaMessage forwards replyTo only when set", async () => {
+  const mock = installInvokeMock(async (command, args) => {
+    if (command === "media_upload") {
+      return uploadResponse(args?.request as MediaUploadRequest, "media-reply");
+    }
+    if (command === "message_send") {
+      return { id: "msg-1", status: "sent", sentAt: 123 };
+    }
+    return null;
+  });
+  try {
+    const withReply: MediaSendOptions = {
+      ...baseOptions(),
+      replyTo: "reply-target-1",
+    };
+    await sendMediaMessage(withReply);
+    const sentWithReply = mock.calls.find(
+      (call) => call.command === "message_send",
+    )?.args?.request as Extract<MessageSendRequest, { kind: "media" }>;
+    assert.equal(sentWithReply.replyTo, "reply-target-1");
+    assert.equal("replyTo" in sentWithReply, true);
+
+    mock.calls.length = 0;
+    await sendMediaMessage(baseOptions());
+    const sentPlain = mock.calls.find(
+      (call) => call.command === "message_send",
+    )?.args?.request as Extract<MessageSendRequest, { kind: "media" }>;
+    assert.equal("replyTo" in sentPlain, false);
+    assert.equal(JSON.stringify(sentPlain).includes("replyTo"), false);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("sendMediaMessage retry reuses uploadId and preserves replyTo", async () => {
+  let sendAttempts = 0;
+  const mock = installInvokeMock(async (command, args) => {
+    if (command === "media_upload") {
+      return uploadResponse(args?.request as MediaUploadRequest, "media-retry");
+    }
+    if (command === "message_send") {
+      sendAttempts += 1;
+      if (sendAttempts === 1) {
+        throw { code: "BLOCKED" };
+      }
+      return { id: "msg-retry", status: "sent", sentAt: 456 };
+    }
+    return null;
+  });
+  try {
+    const options: MediaSendOptions = {
+      ...baseOptions(),
+      ids: { messageId: "msg-retry", attachmentId: "att-retry" },
+      replyTo: "reply-target-retry",
+    };
+    await assert.rejects(sendMediaMessage(options), (error: unknown) => {
+      assert.deepEqual(error, { code: "BLOCKED" });
+      return true;
+    });
+    const firstUpload = mock.calls.find(
+      (call) => call.command === "media_upload",
+    )?.args?.request as MediaUploadRequest;
+    assert.equal(typeof firstUpload.uploadId, "string");
+    assert.ok(firstUpload.uploadId.length > 0);
+
+    const retried = await sendMediaMessage({
+      ...options,
+      ids: { ...options.ids, uploadId: firstUpload.uploadId },
+    });
+    assert.equal(retried.uploadId, firstUpload.uploadId);
+    assert.equal(retried.response.status, "sent");
+
+    const uploads = mock.calls.filter(
+      (call) => call.command === "media_upload",
+    );
+    assert.equal(uploads.length, 2);
+    assert.equal(
+      (uploads[1]?.args?.request as MediaUploadRequest).uploadId,
+      firstUpload.uploadId,
+    );
+    const sends = mock.calls.filter((call) => call.command === "message_send");
+    assert.equal(sends.length, 2);
+    for (const call of sends) {
+      const request = call.args?.request as Extract<
+        MessageSendRequest,
+        { kind: "media" }
+      >;
+      assert.equal(request.replyTo, "reply-target-retry");
+      assert.equal(request.attachments[0]?.attachmentId, "att-retry");
+    }
   } finally {
     mock.restore();
   }

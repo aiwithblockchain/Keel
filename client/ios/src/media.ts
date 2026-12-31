@@ -282,6 +282,7 @@ export async function sendMediaMessage(
       kind: "media",
       text: options.text,
       attachments: [attachment],
+      ...(options.replyTo ? { replyTo: options.replyTo } : {}),
     } satisfies MessageSendRequest,
   });
   return { uploadId, mediaId: main.mediaId, response };
